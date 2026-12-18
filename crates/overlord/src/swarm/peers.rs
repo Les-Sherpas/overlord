@@ -26,7 +26,8 @@ pub fn peers_start(f: &PeersStart<'_>) -> String {
         "Your overlord verbs are your MCP tools, `mcp__overlord_<verb>`: the verb's words joined by `_` (the verb
    `subject note` is the tool `subject_note`). The workspace and your own name are filled in for you; the verb's
    options are the tool's arguments, a text the verb reads from a file (`body`, `content`) given as the text itself.
-   Call them; never run a verb in your shell: the guard refuses a verb you have as a tool.
+   Call them; omp may list them among the commands you run through `bash` (`mcp__overlord_subject_note --help`):
+   those are the same tools. What the guard refuses is `overlord <verb>` in your shell for a verb you have as a tool.
    The other sessions are omp agents like you, each named after its session: `read agent://peers?all` lists them,
    one line `agent://<pid> (<status>): <name>` each; {main} is the main session. Names are unique across every
    workspace. Message one with `write` to `agent://<pid>`; a pid changes when its session restarts, so read the list
@@ -59,7 +60,8 @@ mod tests {
     const STANDING: &str = r"Your overlord verbs are your MCP tools, `mcp__overlord_<verb>`: the verb's words joined by `_` (the verb
    `subject note` is the tool `subject_note`). The workspace and your own name are filled in for you; the verb's
    options are the tool's arguments, a text the verb reads from a file (`body`, `content`) given as the text itself.
-   Call them; never run a verb in your shell: the guard refuses a verb you have as a tool.
+   Call them; omp may list them among the commands you run through `bash` (`mcp__overlord_subject_note --help`):
+   those are the same tools. What the guard refuses is `overlord <verb>` in your shell for a verb you have as a tool.
    The other sessions are omp agents like you, each named after its session: `read agent://peers?all` lists them,
    one line `agent://<pid> (<status>): <name>` each; RubyGorge is the main session. Names are unique across every
    workspace. Message one with `write` to `agent://<pid>`; a pid changes when its session restarts, so read the list

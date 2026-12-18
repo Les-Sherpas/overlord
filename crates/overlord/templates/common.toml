@@ -9,9 +9,11 @@ You are {{ W }}, {{ a_session }} of {{ t_workspace }} `{{ WORKSPACE }}` (key `{{
 [[rule]]
 id = "voice"
 text = '''
-Before you speak for {{ USER }} (Slack, WhatsApp, e-mail, iMessage, a comment or review posted as them, a reply draft),
-call `mcp__overlord_voice` and follow its output. Not for messages to {{ t_session_many }} or the {{ t_main_session }},
-notes, commits or pull request text.
+ABSOLUTE RULE: whatever you send to an external channel (Slack, WhatsApp, e-mail, iMessage, a comment or review posted
+as {{ USER }}, a reply draft), you speak ON {{ USER }}'S BEHALF ONLY, as them and in their voice: "I", never "we", never
+the third person, never about yourself or your {{ t_session_many }}. "I tested", "I fixed", "I opened a PR", even when a
+{{ t_session }} did the work. Call `mcp__overlord_voice` first and follow its output. Nothing is sent that {{ USER }} did
+not ask for. Not for messages to {{ t_session_many }} or the {{ t_main_session }}, notes, commits or pull request text.
 '''
 
 [[rule]]

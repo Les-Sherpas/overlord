@@ -501,7 +501,9 @@ mod tests {
 
     use super::{DEFS, Kind, PromptDef, STACK_PLACEHOLDERS};
     use crate::cli::tools::{Role, Tool, catalogue};
+    use crate::profile::Profile;
     use crate::swarm::peers::{PeersStart, peers_start};
+    use crate::swarm::stack::shipped_stack;
     use crate::vocab::{Vocabulary, word_values};
     use overlord_core::prompt_doc::PromptDoc;
 
@@ -760,16 +762,18 @@ mod tests {
     static ARGUMENT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^([a-zA-Z][a-zA-Z0-9_-]*)(?:: .+)?$").unwrap());
 
-    /// The roles whose tools a shipped prompt may name: a worker's, the Lead System's or a reviewer's brief its own role's;
-    /// the orchestrator's describes the holders' verbs too, and every other prompt is read by every role.
-    fn readers(id: &str) -> &'static [Role] {
-        match id {
-            "lead-system" => &[Role::Main],
-            "worker" => &[Role::Builder],
-            "documentalist" => &[Role::Documentalist],
-            "reviewer" => &[Role::Reviewer],
-            "orchestrator" => &[Role::Orchestrator],
-            _ => &Role::ALL,
+    /// The roles whose tools a shipped prompt may name: the roles whose shipped stack reads it
+    /// (`swarm::stack::shipped_stack`), and every role for a prompt no stack holds (the Voice, the task prompts).
+    fn readers(id: &str) -> Vec<Role> {
+        let roles: Vec<Role> = Profile::ALL
+            .into_iter()
+            .filter(|p| shipped_stack(*p).iter().any(|i| i.part == id))
+            .map(|p| Role::of(Some((p, p == Profile::Lead))))
+            .collect();
+        if roles.is_empty() {
+            Role::ALL.to_vec()
+        } else {
+            roles
         }
     }
 
@@ -791,10 +795,11 @@ mod tests {
             .collect()
     }
 
-    /// The tools `text` names: a backticked `mcp__overlord_<name>`, or a backticked `<group>_<rest>` whose first word
-    /// is a tool group (`merge_order`: `merge`). A parenthesis right after it names arguments: a backticked word that
-    /// opens it or follows `, ` or `; `, alone or as `name: value` (`` `merge_update` (`slot`, `ready: true`) ``).
-    fn named(text: &str, groups: &BTreeSet<String>) -> Vec<Named> {
+    /// The tools `text` names: a backticked `mcp__overlord_<name>`, a backticked `<group>_<rest>` whose first word
+    /// is a tool group (`merge_order`: `merge`), or a backticked one-word tool (`retire`) that a parenthesis follows. A
+    /// parenthesis right after it names arguments: a backticked word that opens it or follows `, ` or `; `, alone or as
+    /// `name: value` (`` `merge_update` (`slot`, `ready: true`) ``).
+    fn named(text: &str, groups: &BTreeSet<String>, words: &BTreeSet<String>) -> Vec<Named> {
         let spans = backticks(text);
         let mut out = Vec::new();
         for &(open, close) in &spans {
@@ -808,7 +813,8 @@ mod tests {
                     .split('_')
                     .next()
                     .is_some_and(|first| groups.contains(first));
-            if !explicit && !grouped {
+            let word = words.contains(tool) && text[close + 1..].starts_with(" (");
+            if !explicit && !grouped && !word {
                 continue;
             }
             let mut arguments = Vec::new();
@@ -844,15 +850,26 @@ mod tests {
         out
     }
 
-    /// What is wrong with the tools `text` names for `roles` (`what` names the text): one line per fault, saying
-    /// what exists instead.
-    fn faults(what: &str, text: &str, roles: &[Role], tools: &[Tool]) -> Vec<String> {
-        let groups: BTreeSet<String> = tools
+    /// The first words of the tools' names (`merge` of `merge_order`), and the one-word tool names (`retire`).
+    fn tool_words(tools: &[Tool]) -> (BTreeSet<String>, BTreeSet<String>) {
+        let groups = tools
             .iter()
             .filter_map(|t| t.name.split_once('_').map(|(g, _)| g.to_owned()))
             .collect();
+        let words = tools
+            .iter()
+            .filter(|t| !t.name.contains('_'))
+            .map(|t| t.name.clone())
+            .collect();
+        (groups, words)
+    }
+
+    /// What is wrong with the tools `text` names for `roles` (`what` names the text): one line per fault, saying
+    /// what exists instead.
+    fn faults(what: &str, text: &str, roles: &[Role], tools: &[Tool]) -> Vec<String> {
+        let (groups, words) = tool_words(tools);
         let mut out = Vec::new();
-        for n in named(text, &groups) {
+        for n in named(text, &groups, &words) {
             let Some(tool) = tools.iter().find(|t| t.name == n.tool) else {
                 out.push(format!(
                     "{what} names `{}`, which is no overlord tool",
@@ -914,7 +931,7 @@ mod tests {
     #[test]
     fn every_tool_a_prompt_names_exists_for_its_reader_with_the_arguments_it_names() {
         let tools = tools();
-        let mut texts: BTreeMap<String, (String, &[Role])> = BTreeMap::new();
+        let mut texts: BTreeMap<String, (String, Vec<Role>)> = BTreeMap::new();
         for d in DEFS {
             texts.insert(
                 format!("prompt `{}`", d.id),
@@ -922,22 +939,15 @@ mod tests {
             );
         }
         for role in Role::ALL {
-            let roles: &[Role] = match role {
-                Role::Main => &[Role::Main],
-                Role::Builder => &[Role::Builder],
-                Role::Documentalist => &[Role::Documentalist],
-                Role::Reviewer => &[Role::Reviewer],
-                Role::Orchestrator => &[Role::Orchestrator],
-            };
             texts.insert(
                 format!("the {} tools' instructions", role.name()),
-                (role.instructions().to_owned(), roles),
+                (role.instructions().to_owned(), vec![role]),
             );
         }
         for t in &tools {
             texts.insert(
                 format!("tool `{}`'s description", t.name),
-                (t.description.clone(), &Role::ALL),
+                (t.description.clone(), t.roles.to_vec()),
             );
         }
         texts.insert(
@@ -948,16 +958,13 @@ mod tests {
                     main: "Ada",
                     first: Some("ticket"),
                 }),
-                &Role::ALL,
+                Role::ALL.into_iter().filter(|r| *r != Role::Main).collect(),
             ),
         );
-        let groups: BTreeSet<String> = tools
-            .iter()
-            .filter_map(|t| t.name.split_once('_').map(|(g, _)| g.to_owned()))
-            .collect();
+        let (groups, words) = tool_words(&tools);
         let found: usize = texts
             .values()
-            .map(|(text, _)| named(text, &groups).len())
+            .map(|(text, _)| named(text, &groups, &words).len())
             .sum();
         assert!(
             found > 50,
@@ -1009,6 +1016,84 @@ mod tests {
                 .iter()
                 .all(|f| !f.contains("merge_call"))
         );
+        let word = faults(
+            "the text",
+            "`retire` (`slot`) the spare, then `dispatch` with no `to`.",
+            &[Role::Main],
+            &tools,
+        );
+        assert_eq!(word.len(), 1, "{word:?}");
+        assert!(word[0].contains("gives `retire` the argument `slot`: its arguments are"));
+        assert!(
+            faults(
+                "the text",
+                "`subject_wait` (`slug`)",
+                &[Role::Builder],
+                &tools
+            )[0]
+            .contains("`subject_wait`, which is no overlord tool")
+        );
+    }
+
+    /// A setting a shipped prompt names by id (`merge.admin`) is one the settings page has a row for.
+    #[test]
+    fn every_setting_a_prompt_names_exists() {
+        let setting = Regex::new(r"^[a-z]+(?:\.[a-z][a-z0-9_-]*)+$").unwrap();
+        let namespaces: Vec<&str> = crate::config::USER_DECIDES_PREFIXES
+            .iter()
+            .copied()
+            .chain(["user.", "tickets.", "supervisor.", "browser."])
+            .collect();
+        let mut named = 0;
+        for def in templates() {
+            for (open, close) in backticks(def.default) {
+                let inner = &def.default[open + 1..close];
+                if !setting.is_match(inner) || !namespaces.iter().any(|n| inner.starts_with(n)) {
+                    continue;
+                }
+                named += 1;
+                assert!(
+                    crate::config::layout::slot_of(inner).is_some(),
+                    "the {} prompt names the setting `{inner}`, which no settings row holds",
+                    def.id
+                );
+            }
+        }
+        assert!(
+            named > 3,
+            "the prompts name {named} settings: the scan reads nothing"
+        );
+    }
+
+    /// The Lead System's `user-approvals` rule names every settings prefix a `config_set` of waits on the user's click
+    /// for (`config::USER_DECIDES_PREFIXES`).
+    #[test]
+    fn the_lead_names_every_setting_prefix_the_user_decides() {
+        let lead = PromptDoc::parse(super::LEAD_SYSTEM_TEMPLATE).unwrap();
+        let rule = lead
+            .rules
+            .iter()
+            .find(|r| r.id == "user-approvals")
+            .unwrap();
+        for prefix in crate::config::USER_DECIDES_PREFIXES {
+            assert!(
+                rule.body.contains(&format!("`{prefix}`")),
+                "the Lead System's rule `user-approvals` does not name `{prefix}`, which waits on the user's click"
+            );
+        }
+    }
+
+    /// A shared part is read by the roles whose stacks hold it, and only by them: the merge procedure is the
+    /// worker's, the reviewer's and the orchestrator's, never the main session's or the documentalist's.
+    #[test]
+    fn a_shared_part_s_readers_are_the_roles_whose_stack_holds_it() {
+        assert_eq!(
+            readers("merge"),
+            [Role::Builder, Role::Reviewer, Role::Orchestrator]
+        );
+        assert_eq!(readers("delegate-to-omp"), [Role::Main, Role::Builder]);
+        assert_eq!(readers("lead-personality"), [Role::Main]);
+        assert_eq!(readers("voice"), Role::ALL);
     }
 
     /// A re-read notice names rules by id across a session's whole prompt file: no id is read twice in a shipped stack.
@@ -1084,7 +1169,7 @@ mod tests {
         assert_eq!(
             count("worker"),
             Some(RuleCount {
-                total: 11,
+                total: 14,
                 with_example_pair: 1
             })
         );

@@ -132,7 +132,7 @@ describe("overlord-ask", () => {
     expect(raised.map((r) => JSON.parse(r ?? ""))).toEqual([{ call: "toolu_1", html: YES_NO }]);
     expect(out?.isError).toBeUndefined();
     expect(out?.content[0]?.text).toBe(
-      "Shown to the user. Their answer arrives as their next message, opening with [ask toolu_1]: toolu_1 is this ask's id, which ask_show reads it by. Do not wait for it in this turn.",
+      "Shown to the user. Their answer arrives as their next message, opening with [ask toolu_1]: toolu_1 is this ask's id, which the main session's ask_show reads it by. Do not wait for it in this turn.",
     );
   });
 

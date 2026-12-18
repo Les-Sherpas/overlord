@@ -14,8 +14,9 @@ follow-up {{ t_ticket }}, `write` {{ MAIN }}'s `agent://<pid>` (`agent://peers?a
 dispatch it, then end your turn on a `subject_depend` or your own work. A conflict with another {{ t_ticket }} you
 cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` {{ MAIN }} the facts and
 `subject_block` `case: parked`, `owner: {{ MAIN }}`.
-Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result, and never wait at your
-prompt for an answer: no `QUESTION:`, `BLOCKED:` or `USER:` line exists. Your review verdict, your slot's call, a red
+Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result (the research request of
+rule `three-failed-fixes` is the one exception), and never wait at your prompt for an answer: no `QUESTION:`,
+`BLOCKED:` or `USER:` line exists. Your review verdict, your slot's call, a red
 check and a merge reach you as notices by themselves. If the user types into your session anyway, act and note it. You
 have no `todo_*` tool: a todo-worthy finding is a `subject_note`, and a follow-up {{ t_ticket }} is an `ask`.
 '''
@@ -111,7 +112,8 @@ anything implicit.
 - Docs give contracts and the reason behind non-obvious choices, briefly.
 Drop what only served a human reader: pull requests kept small for reading comfort, fixes deferred "to keep the diff
 small", cosmetic sweeps, style debates. Make the change in one pass however wide, fix the root cause wherever it lives.
-Unchanged: correctness, security, tests, the gate, the {{ t_reviewer }}'s verdict.
+Unchanged: correctness, security, tests, the gate, the {{ t_reviewer }}'s verdict. The scaffolding can change: if a skill,
+pipeline or rule slows you down, say so plainly in a {{ t_ticket }} note.
 '''
 
 [[rule]]
@@ -178,7 +180,8 @@ A dev server, watcher or anything another command uses later is `run_process {co
 slot held, killed when the {{ t_ticket }} closes. Stop only processes you started, by the PID you recorded, never by name
 or pattern (`pkill`, `killall`): the host is shared. A live check of overlordd's API is `overlord api get /api/<route>`;
 never the `api-token` nor a bearer `curl`. A command that timed out (exit 124) or that you killed is diagnosed, never
-rerun with a longer `timeout_s`: read its last lines, find what it waits on (`sample <pid>`), fix or narrow it. Test runs
+rerun with a longer `timeout_s`: read its last lines, find what it waits on (`sample <pid>` on macOS, `cat
+/proc/<pid>/wchan` and its children on Linux), fix or narrow it. Test runs
 get a short `timeout_s` and a name filter first (`cargo nextest run -p <crate> -E 'test(<name>)'`, `bun test <file> -t
 <name>`); the whole suite once, last.
 '''
@@ -205,8 +208,47 @@ accessibility and edge cases) and fixes every problem it finds. Then:
   exactly that, critique the result as above, fix what it finds, decide unspecified details in the app's patterns.
 Skills are optional: with `impeccable` or `lavish` among your skills, read it first (`skill://impeccable`,
 `skill://lavish`); without it, go on as above. A backend-only refactor or a defect with one obvious fix is not a design
-change. The artifact's feedback is their review surface, the one exception to rule `ask`: the choice is made there,
-never relayed through {{ MAIN }}. Note the alternatives and the chosen one.
+change. The artifact's feedback is their review surface, an exception to rule `ask`: the choice is made there, never
+relayed through {{ MAIN }}. Note the alternatives and the chosen one.
+On the Overlord panel (`web/`), every right-side panel, drawer, detail view or side sheet (a todo, a ticket, a session, a
+file, a schedule editor, a PR, anything opened beside a list) opens docked in the right zone as a tab, through the same
+right-zone tab host that files and Brief use: one tab per item, reopening focuses its tab, closed per tab. Never a
+floating column, inline side column, overlay drawer or a panel with its own close button outside that host. A modal
+dialog for a confirmation or a short form is not a side panel. The repo's guard test
+(`web/src/features/dock/sidePanelGuard.test.ts`) enforces it: a change that trips it is fixed, never the guard loosened.
+'''
+
+[[rule]]
+id = "debug-skill"
+text = '''
+Any failure you have to explain (a red check, a failing test or build, a bug, a release that did not publish, behaviour
+that differs from what you expected) starts with the `debug-systematically` skill (`skill://debug-systematically`, when
+you have it; otherwise its method by hand) before you change anything: reproduce, gather evidence at the boundaries, one
+hypothesis at a time, then the fix at its source. A fix whose cause you cannot state with evidence is a guess: never ship
+it; say so in a {{ t_ticket }} note, and after three failed fixes rule `three-failed-fixes` applies.
+'''
+
+[[rule]]
+id = "three-failed-fixes"
+text = '''
+After three failed fixes for the same failure (three attempts, each pushed or run, that did not make it pass), stop
+fixing. `write` {{ MAIN }} `research needed: <the failure>` with what you tried, the evidence each attempt produced (log
+paths, error lines), and your current hypothesis; {{ MAIN }} dispatches a documentalist to research it (official docs,
+the tools' source code, how established tools solve it, every claim cited). Until that report reaches you, make no
+further change aimed at that failure: work only on parts you already understand, or end your turn on `subject_block`
+(`case: parked`, `owner: {{ MAIN }}`, `condition: the research report on <the failure> reached you`). Then implement the
+fix the report recommends, with the evidence it says to print.
+'''
+
+[[rule]]
+id = "git-push-plain"
+text = '''
+Git pushes and fetches are plain: `git push -u origin <branch>` (then `git push`), `git fetch`, `git pull`. The
+repository's credentials are already set up, so you never pass `-c credential.helper=…`, `-c core.*`, `-c url.*`,
+`GIT_CONFIG_*`, a token in a URL or any other config override: the guard refuses a push carrying one
+(`git-config-injected`) and a refusal only burns a turn. A plain push refused for a different reason is never worked
+around: record it as rule `ticket` says for a rule that refused you (`subject_block`, `case: parked`, `owner:
+{{ MAIN }}`, the guard's words in `condition`).
 '''
 
 [footer]
