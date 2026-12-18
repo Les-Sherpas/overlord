@@ -302,8 +302,10 @@ function useTableModel<T extends RowData>({
     onVisibilityChange,
     phone,
     visibility,
-  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, rows, defaultHidden);
-  const stored = useStoredWidths(name);
+  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, rows, {
+    defaultHidden,
+    room: stored.room,
+  });
   const { sizes, setSizes, dragging } = stored;
   const viewed = viewTableOptions(view, onView);
   const table = useTable({

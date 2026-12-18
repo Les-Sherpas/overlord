@@ -103,6 +103,26 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
 }
 
 #[tokio::test]
+async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() {
+    let fx = Fx::new();
+    add(&fx, "digest", ScheduleProfile::Documentalist);
+    let payload = run_now(&fx, "digest").await;
+    let exec = FakeExec::new();
+    let (a, b) = tokio::join!(
+        dispatch_schedule(&fx.swarm, &exec, &payload),
+        dispatch_schedule(&fx.swarm, &exec, &payload)
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert!(
+        a.get("error").is_none() && b.get("error").is_none(),
+        "{a} {b}"
+    );
+    let mut tickets = [a["ticket"].as_str().unwrap(), b["ticket"].as_str().unwrap()];
+    tickets.sort_unstable();
+    assert_eq!(tickets, ["digest-20270115-0900", "digest-20270115-0900-2"]);
+}
+
+#[tokio::test]
 async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the_queue() {
     let fx = Fx::new();
     add(&fx, "fixes", ScheduleProfile::Worker);
