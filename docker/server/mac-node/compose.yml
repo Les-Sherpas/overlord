@@ -92,6 +92,51 @@ services:
   # directory refuses connections in the container: OrbStack forwards none but its own. Anyone on the Mac can open that
   # port; the helper answers only requests carrying the node's token (/etc/overlord-mac-helper.token in the node).
   # -t: after the node closes its write side, the helper may take its whole --timeout (600 s at most) to answer.
+  # omp's browser relay on the Mac, for the node's sessions (`browser.relayUrl: http://127.0.0.1:${OVERLORD_NODE_RELAY_PORT:-47824}`).
+  # The Mac's relay (Chrome's omp native host) serves on 127.0.0.1 and a port the OS picks, published as the file
+  # `<pid>-<port>` in ~/.omp/browser-relay/endpoints. socat listens on a fixed 127.0.0.1 port in the node's network
+  # namespace and, per connection, dials the newest endpoint file whose port answers on host.docker.internal: Chrome
+  # restarting changes the port and nothing else. The Mac's home is read-only here; the relay stays on the Mac's and
+  # the node's loopback (no LAN), without a token: the Mac's processes and OrbStack's containers can reach it.
+  relay-forward:
+    image: ${OVERLORD_SERVER_IMAGE}
+    network_mode: service:node
+    user: "1000:1000"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RELAY_PORT: ${OVERLORD_NODE_RELAY_PORT:-47824}
+      RELAY_ENDPOINTS: ${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.omp/browser-relay/endpoints
+    volumes:
+      - type: bind
+        source: ${OVERLORD_NODE_HOST_HOME}
+        target: ${OVERLORD_NODE_HOST_HOME}
+        read_only: true
+        bind: { create_host_path: false }
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - sh
+      - -c
+      - |
+        cat > /tmp/relay-dial <<'DIAL'
+        #!/bin/sh
+        for f in $$(ls -t "$$RELAY_ENDPOINTS" 2>/dev/null); do
+          port=$${f#*-}
+          case "$$port" in ""|*[!0-9]*) continue ;; esac
+          if socat -u /dev/null "TCP:host.docker.internal:$$port,connect-timeout=1" 2>/dev/null; then
+            exec socat - "TCP:host.docker.internal:$$port"
+          fi
+        done
+        exit 1
+        DIAL
+        chmod +x /tmp/relay-dial
+        exec socat "TCP-LISTEN:$${RELAY_PORT},bind=127.0.0.1,reuseaddr,fork" EXEC:/tmp/relay-dial
+    command: []
+
   helper-bridge:
     image: ${OVERLORD_SERVER_IMAGE}
     user: "1000:1000"

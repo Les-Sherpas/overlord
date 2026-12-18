@@ -219,65 +219,53 @@ Before step (f) the native node is untouched, so rollback of the trial is `overl
 `overlord node revoke loup-laptop-docker` on the central. The container node's data is the Docker volume
 `overlord-node-home` (`docker volume rm overlord-node-home` discards it).
 
-## (h) A Chrome the node's sessions drive
+## (h) Loup's own Chrome, driven by the node's sessions (omp's browser relay)
 
-The node's sessions drive a Chrome on the Mac over CDP, omp's `browser.cdpUrl`: no omp extension or relay (omp's relay
-listens on a port the OS picks, which a container cannot name). It is a dedicated profile, not Loup's everyday one:
-Chrome refuses remote debugging on its default user data directory, so the sites a session needs are signed in once in
-this profile, by hand, and stay signed in.
+Sessions on the node drive Loup's everyday Chrome, signed-in profile included, through omp's relay: the omp extension in
+that Chrome, its native host on the Mac, `browser.open({ app: "relay" })` and `browser.targets()` in the session.
 
-The Mac runs it as a LaunchAgent (started at login, restarted after a crash, left closed after Cmd-Q):
+How it fits together: Chrome starts omp's native host, which serves the relay on `127.0.0.1` and a port the OS picks
+and records it as the file `~/.omp/browser-relay/endpoints/<pid>-<port>`. The node's home is the Mac's (mounted at its
+own path), so those files are visible in the container. Compose's `relay-forward` service (node's network namespace,
+the Mac's home read-only) listens on the fixed `127.0.0.1:47824` (`OVERLORD_NODE_RELAY_PORT` in `node.env`) and, per
+connection, dials the newest endpoint file whose port answers on `host.docker.internal`. Chrome restarting changes the
+port and nothing else: no state, no watcher. The node's omp setting `browser.relayUrl: http://127.0.0.1:47824` names it.
+No omp code is changed.
 
-```bash
-mkdir -p "$HOME/Library/Application Support/Overlord Chrome"
-cat > ~/Library/LaunchAgents/io.spare-cycles.overlord.mac-chrome.plist <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>io.spare-cycles.overlord.mac-chrome</string>
-  <key>ProgramArguments</key><array>
-    <string>/Applications/Google Chrome.app/Contents/MacOS/Google Chrome</string>
-    <string>--user-data-dir=$HOME/Library/Application Support/Overlord Chrome</string>
-    <string>--remote-debugging-port=47823</string>
-    <string>--no-first-run</string>
-    <string>--no-default-browser-check</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ProcessType</key><string>Interactive</string>
-</dict></plist>
-EOF
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.spare-cycles.overlord.mac-chrome.plist
-lsof -nP -iTCP:47823 -sTCP:LISTEN            # Google Chrome on 127.0.0.1:47823 only, never *:47823
-```
+**On the Mac, once (Loup):**
 
-Sign in to each site the sessions need in the window it opens (github.com first). Then point the node's omp at it, by
-IP: Chrome answers its CDP endpoint only to a `Host` that is an IP address or `localhost`, so `host.docker.internal`
-by name gets an HTTP 500. The file is the node's omp settings (its agent dir's `config.yml`); the command refuses to
-overwrite one that exists:
+1. Install the extension and register the native host, with the Mac's omp: `omp browser-relay install`. It loads the
+   extension into Chrome and may restart Chrome; with Chrome already running the extension, `omp browser-relay install
+   --no-chrome` registers the native host only, then reload the extension at `chrome://extensions`.
+2. Check the host runs: `ls -lt ~/.omp/browser-relay/endpoints` shows a file `<pid>-<port>` of a live pid
+   (`ps -p <pid>`), and `curl -s http://127.0.0.1:<port>/json/version` prints JSON with `webSocketDebuggerUrl`
+   (a 503 `relay extension is not connected` means Chrome is closed or the extension is off).
+3. Roll the new service out: `overlord-mac-node up` (it starts `relay-forward` beside `node`).
+
+**On the node, once:** point its omp at the forwarder. The command refuses to overwrite a `config.yml`:
 
 ```bash
 mc() { docker compose --project-directory ~/.local/share/overlord-mac-node -f ~/.local/share/overlord-mac-node/compose.yml \
   --env-file ~/.local/share/overlord-mac-node/node.env --env-file ~/.local/share/overlord-mac-node/images.env "$@"; }
 mc exec -T -u overlord node sh -ec '
-  ip=$(getent ahostsv4 host.docker.internal | awk "NR==1{print \$1}")
-  curl -fsS "http://$ip:47823/json/version"
+  curl -fsS http://127.0.0.1:47824/json/version
   f=/var/lib/overlord/.local/share/overlord/agent/config.yml
-  if [ -e "$f" ]; then cat "$f"; echo "$f exists: add browser.cdpUrl: http://$ip:47823 to it by hand"; exit 1; fi
-  printf "browser:\n  cdpUrl: http://%s:47823\n" "$ip" > "$f"; cat "$f"'
+  if [ -e "$f" ]; then cat "$f"; echo "$f exists: set browser.relayUrl: http://127.0.0.1:47824 in it by hand (and remove browser.cdpUrl)"; exit 1; fi
+  printf "browser:\n  relayUrl: http://127.0.0.1:47824\n" > "$f"; cat "$f"'
 ```
 
-Sessions started after it open their pages in that Chrome (`browser.targets()` lists its tabs; a plain
-`browser.open` drives it). Proof, a session on the node: `overlord node spawn loup-laptop chrome-proof --prompt
-"browser.targets(), then open https://github.com and read meta[name=user-login]"`: the tabs are listed and the login is
-Loup's.
+(`mc` is the compose shell function of step (d), repeated here.) The first line is the proof of the path: the relay's
+`/json/version` through the forwarder.
+
+**Proof**, a session on the node: `browser.targets({ app: "relay" })` lists Loup's Chrome tabs; `browser.open({ name:
+"gh", app: "relay", url: "https://github.com" })` then reading `meta[name=user-login]` gives `loup-peluso`. A session
+that wants the relay passes `app: "relay"`: the `browser.relay` setting stays off, so a closed Chrome never bricks the
+browser tool.
 
 Limits:
-- Anything on the Mac, and any container OrbStack runs, can drive this Chrome: CDP has no token, only loopback. The LAN
-  cannot (127.0.0.1). Keep in this profile only the sign-ins sessions need.
-- Every session on the node gets it as its default browser (`browser.cdpUrl`); one wanting a private headless browser
-  passes `app: "own"`.
-- The IP is `host-gateway`'s on OrbStack's network: if OrbStack changes it, rerun the command above with the file
-  removed.
-- Removal: `launchctl bootout gui/$(id -u)/io.spare-cycles.overlord.mac-chrome`, delete the plist, the profile
-  directory and `browser.cdpUrl` from the node's `config.yml`.
+- No token: the relay has none, loopback is its boundary. It listens on the Mac's `127.0.0.1` (never the LAN), and
+  the forwarder on the node's loopback, but anything on the Mac and any container OrbStack runs can reach the Mac's
+  loopback port, hence the relay, hence Loup's logged-in Chrome. Same exposure as the node's other loopback forwards.
+- The relay exists only while Chrome runs with the extension (and the Mac is awake); otherwise `app: "relay"` fails
+  with "No omp browser relay" or an HTTP 503.
+- A Mac that also runs an omp terminal session: that omp discovers the same relay; no conflict.
