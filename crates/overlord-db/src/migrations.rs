@@ -1425,6 +1425,9 @@ END;",
              ) WITHOUT ROWID;",
         )
     },
+    // 125: the nudges a session was given once on a ticket (`overlord::store::nudges`): the first call a nudge applies
+    // to is refused with its advice and recorded here; every later one by that session on that ticket goes through.
+    &|c: &Connection| c.execute_batch(NUDGES),
 ];
 
 /// Step 122: number every task link in the `blockers` id sequence.
@@ -1458,6 +1461,17 @@ fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
     }
     Ok(())
 }
+
+/// Step 125: one row per (workspace, session, ticket, nudge) a session was nudged on.
+const NUDGES: &str = "
+    CREATE TABLE nudges (
+        workspace TEXT NOT NULL,
+        session TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        nudge TEXT NOT NULL,
+        nudged_ts REAL NOT NULL,
+        PRIMARY KEY (workspace, session, slug, nudge)
+    );";
 
 /// Step 121: `task_link_trunk_checks`.
 const TRUNK_CHECKS: &str = "

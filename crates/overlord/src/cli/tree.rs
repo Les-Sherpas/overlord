@@ -217,7 +217,7 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
 
 Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; a pool reviewer reads it first.
 
-`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused.", vec![
+`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused. Parking on the user lets a ticket rot: your first is refused once.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
@@ -228,7 +228,6 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("description").help("your own condition: one line saying what it checks"),
                 Opt::strings("params").help("your own condition: its param names"),
                 Opt::string("script").help("your own condition: #! python3 or bun"),
-                Opt::flag("shell").help("keep a shell script after the nudge"),
                 Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
                 Opt::string("every").help("probe: run interval, 5m to 24h, like 15m; default 5m"),
                 Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),

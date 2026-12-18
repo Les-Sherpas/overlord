@@ -5428,3 +5428,19 @@ fn step_123_adds_lenses_and_probe_purposes() {
     )
     .unwrap();
 }
+
+/// Step 125: `nudges` holds one row per workspace, session, ticket and nudge.
+#[test]
+fn step_125_records_each_nudge_once_per_session_and_ticket() {
+    let c = two_tickets(124);
+    migrate(&c, &MIGRATIONS[..125]).unwrap();
+    assert_eq!(version(&c), 125);
+    let insert = "INSERT OR IGNORE INTO nudges (workspace, session, slug, nudge, nudged_ts) VALUES (?1, 'Ann', 'a', ?2, 1)";
+    assert_eq!(c.execute(insert, ["/w", "park-on-user"]).unwrap(), 1);
+    assert_eq!(
+        c.execute(insert, ["/w", "park-on-user"]).unwrap(),
+        0,
+        "the same nudge twice is one row"
+    );
+    assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
+}

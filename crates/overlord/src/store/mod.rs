@@ -9,6 +9,7 @@ pub mod host_alerts;
 pub mod job_state;
 pub mod message_pins;
 pub mod notes;
+pub mod nudges;
 pub mod overrides;
 pub mod sessions;
 pub mod stored;
