@@ -1,6 +1,6 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
 import { clearBlocker, kindLabel, toneOf } from "@overlord/core/blockers/blockers";
-import { usePanel } from "@overlord/core/panel/context";
+import { sessionLink, ticketLink, usePanel } from "@overlord/core/panel/context";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,9 +34,10 @@ function ProbeNote({ probe }: { readonly probe: NonNullable<BlockerJson["probe"]
 }
 
 /**
- * One open Blockers entry: its kind as a chip in its tone, the task held and its session, the age, the sentence, the
- * detail in mono (a refused call, a probe's output), the probe when it has one, and Clear. A broken card draws the red
- * bar, and one a probe cannot run, the amber; a card the ladder has taken to the user says so.
+ * One open Blockers entry: its kind as a chip in its tone, the task held, the age, the sentence, the detail in mono (a
+ * refused call, a probe's output), the probe when it has one, and Clear. The whole row opens the task's session chat,
+ * or the task's panel when it has no session. A broken card draws the red bar, and one a probe cannot run, the amber;
+ * a card the ladder has taken to the user says so.
  */
 export function BlockerRow({
   blocker,
@@ -47,15 +48,26 @@ export function BlockerRow({
   readonly now: number;
   readonly project: string;
 }) {
-  const { act } = usePanel();
+  const { act, hrefOf, open } = usePanel();
   const tone = toneOf(blocker);
   const bar: RowBar | undefined =
     tone === "danger" ? "danger" : blocker.probe?.broken === true ? "warn" : undefined;
-  const holder = blocker.session === null ? blocker.slug : `${blocker.session} · ${blocker.slug}`;
+  const target =
+    blocker.session === null
+      ? { link: ticketLink(blocker.slug, project), title: `Open ${blocker.slug}` }
+      : {
+          link: sessionLink(blocker.session, project),
+          title: `Open ${blocker.slug} in ${blocker.session}'s chat`,
+        };
   return (
     <QuestionRowShell
       age={<Age at={blocker.raised} now={now} stale={false} verb="since" />}
-      asker={holder}
+      asker={blocker.slug}
+      link={{
+        follow: () => open(target.link),
+        href: hrefOf(target.link),
+        title: target.title,
+      }}
       bar={bar}
       chip={<Badge variant={CHIP[tone]}>{kindLabel(blocker)}</Badge>}
       {...(blocker.detail === null ? {} : { detail: blocker.detail })}
@@ -79,7 +91,7 @@ export function BlockerRow({
           })
         }
         size="xs"
-        variant="outline"
+        variant="destructive"
       >
         Clear
       </Button>
