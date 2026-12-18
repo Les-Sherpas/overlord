@@ -14,14 +14,19 @@ use std::path::PathBuf;
 pub struct Env {
     vars: BTreeMap<String, String>,
     http_routes: HttpRoutes,
+    /// The platform's home directory, read by [`Env::process`] alone: the fallback of [`Env::home`] when `$HOME` is
+    /// unset. Every other `Env` (a test's) has none, so its home never reaches the process's (the live state dir).
+    platform_home: Option<PathBuf>,
 }
 
 impl Env {
     /// The process's environment, read once: variables whose name or value is not UTF-8 are left out.
     pub fn process() -> Env {
-        std::env::vars_os()
+        let mut env: Env = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .collect()
+            .collect();
+        env.platform_home = std::env::home_dir();
+        env
     }
 
     /// The process's `PATH` alone, and a git identity: what a test needs to run git or a shell, and nothing of the
@@ -96,11 +101,12 @@ impl Env {
             .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
-    /// `$HOME`, else the platform's home directory, else `/`.
+    /// `$HOME`, else the platform's home directory when this is [`Env::process`], else `/`. An `Env` a test builds
+    /// never falls back to the process's home: a bug that loses its `HOME` lands under `/`, never in the live state.
     pub fn home(&self) -> PathBuf {
         self.get("HOME")
             .map(PathBuf::from)
-            .or_else(std::env::home_dir)
+            .or_else(|| self.platform_home.clone())
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
@@ -151,6 +157,7 @@ impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Env {
                 .map(|(name, value)| (name.into(), value.into()))
                 .collect(),
             http_routes: HttpRoutes::default(),
+            platform_home: None,
         }
     }
 }
@@ -179,6 +186,26 @@ mod tests {
     #[test]
     fn home_is_home() {
         assert_eq!(Env::empty().with("HOME", "/h").home(), PathBuf::from("/h"));
+    }
+
+    #[test]
+    fn a_built_env_without_home_never_reaches_the_process_home() {
+        let root = PathBuf::from("/");
+        assert_eq!(Env::empty().home(), root);
+        assert_eq!(Env::for_tests().home(), root);
+        assert_eq!(Env::empty().with("HOME", "").home(), root);
+        assert_eq!(
+            crate::state::live_state_dir(&Env::for_tests()),
+            root.join(crate::state::STATE_TAIL)
+        );
+    }
+
+    #[test]
+    fn the_process_env_without_home_keeps_the_platform_home() {
+        assert_eq!(
+            Env::process().without("HOME").home(),
+            std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+        );
     }
 
     #[test]
