@@ -451,3 +451,96 @@ async fn a_real_chrome_streams_a_sessions_tab_and_takes_the_users_typing() {
     assert_eq!(answer["result"]["result"]["value"], "secret-2fa");
     host.abort();
 }
+
+/// Against a real Chrome (`OVERLORD_TEST_CHROME=<path>`; run with `--ignored`): omp's `browser.open` handshake, as its
+/// CDP client sends it. Auto-attach to everything but pages turned on with `waitForDebuggerOnStart`, then a background
+/// `createTarget`; the client waits for `Target.attachedToTarget` of the new page's tab target and never attaches it itself.
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_attaches_the_page_omps_browser_open_creates() {
+    use crate::browser::host::{Options, run};
+    let chrome = std::env::var("OVERLORD_TEST_CHROME").expect("OVERLORD_TEST_CHROME");
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        chrome: chrome.into(),
+        profile: dir.path().join("profile"),
+        socket: dir.path().join("cdp.sock"),
+        xvfb: None,
+    };
+    let host = tokio::spawn({
+        let options = options.clone();
+        async move { run(&options).await }
+    });
+    let browser = Arc::new(Browser::new(Some(options.socket.clone())));
+    browser.spawn();
+    for _ in 0..600 {
+        if browser
+            .snapshot()
+            .await
+            .is_ok_and(|s| s.up && s.version.is_some())
+        {
+            break;
+        }
+        assert!(!host.is_finished(), "the host ended: {:?}", host.await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut ann = browser.connect("Ann").await.unwrap();
+    for (id, method, params) in [
+        (1, "Target.getBrowserContexts", json!({})),
+        (
+            2,
+            "Target.setDiscoverTargets",
+            json!({ "discover": true, "filter": [{}] }),
+        ),
+        (
+            3,
+            "Target.setAutoAttach",
+            json!({
+                "waitForDebuggerOnStart": true,
+                "flatten": true,
+                "autoAttach": true,
+                "filter": [{ "type": "page", "exclude": true }, {}],
+            }),
+        ),
+        (
+            4,
+            "Target.createTarget",
+            json!({ "url": "about:blank", "background": true }),
+        ),
+    ] {
+        browser
+            .send(
+                ann.id,
+                json!({ "id": id, "method": method, "params": params }),
+            )
+            .await;
+    }
+    let mut created = None;
+    let mut attached = None;
+    for _ in 0..40 {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ann.from_chrome.recv())
+            .await
+            .expect("no message from Chrome: the client would wait for ever")
+            .unwrap();
+        if msg["id"] == 4 {
+            created = Some(msg["result"]["targetId"].as_str().unwrap().to_owned());
+        } else if msg["method"] == "Target.attachedToTarget" {
+            attached = Some(
+                msg["params"]["targetInfo"]["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        if created.is_some() && attached.is_some() {
+            break;
+        }
+    }
+    assert!(created.is_some(), "Chrome answered the creation");
+    assert_eq!(
+        attached.as_deref(),
+        Some("tab"),
+        "Chrome attaches the creating session to the new page's tab target"
+    );
+    host.abort();
+}
