@@ -4,12 +4,13 @@
 //! not a session). Each run is recorded (`schedule_runs`); a failed dispatch is recorded and answered `{error}`, never
 //! retried by the queue.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use overlord_core::exec::{Exec, RealExec};
 use overlord_core::{Error, placement::NO_PLACEMENT_INPUTS};
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::trigger::format_paris_iso;
 use super::user::{RunOutcome, SCHEDULE_ACTION, ScheduleArgs, record_run};
@@ -18,6 +19,10 @@ use crate::jobs::{JobHandler, JobPayload, handler, payload_key};
 use crate::store::tickets::TITLE_MAX;
 use crate::swarm::Swarm;
 use crate::swarm::dispatch::{Dispatch, dispatch};
+
+/// Held from picking a run's free slug until its ticket exists: two runs of one minute (a Run now beside the slot, or
+/// a job retried) pick their slugs one after the other, so the second gets `-2` instead of failing on the first's.
+static SLUG_PICK: LazyLock<AsyncMutex<()>> = LazyLock::new(|| AsyncMutex::new(()));
 
 /// `name-YYYYMMDD-HHMM` from the Paris wall clock at `now`.
 pub fn run_slug(name: &str, now: f64) -> String {
@@ -109,6 +114,7 @@ async fn run(
     now: f64,
 ) -> RunOutcome {
     let attempt = async {
+        let _one_at_a_time = SLUG_PICK.lock().await;
         let slug = free_slug(s, key, &run_slug(name, now))?;
         let title = ticket_title(&args.title);
         let body = format!(

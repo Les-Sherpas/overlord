@@ -294,6 +294,7 @@ function useTableModel<T extends RowData>({
 }: DataTableOptions<T>) {
   const { folded: defaultFolded = [], hidden: defaultHidden = [] } = defaults;
   const [folded, setFolded] = useStoredList(`workspace.table.${name}.folded`, defaultFolded);
+  const stored = useStoredWidths(name);
   const {
     aside,
     empty: blankColumns,

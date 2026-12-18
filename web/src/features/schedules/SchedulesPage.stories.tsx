@@ -191,6 +191,25 @@ export const SystemOpen: Story = {
 /** The page on a phone: Runs, State, Next and Last run on the line under each name. */
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };
 
+/**
+ * Long titles beside an open panel: the table is too narrow for Does, Next and Last run, so they step aside, and Name
+ * keeps its floor and wraps by word, never by letter.
+ */
+export const LongNamesBesidePanel: Story = {
+  args: {
+    mine: mine([
+      userSchedule({
+        name: "queue-push",
+        schedule: "*/2 * * * *",
+        title: "Push the queue every 2 minutes and report what it could not land",
+      }),
+      userSchedule({ name: "free-disk", schedule: "0 2 * * *", title: "Free Disk Space" }),
+    ]),
+    panel: panelAt("user:queue-push"),
+  },
+  decorators: [withDockFrame, withDock],
+};
+
 /** The form for a new schedule open in the dock. */
 export const NewOpen: Story = {
   args: { panel: panelAt("new") },
