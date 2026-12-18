@@ -2,6 +2,7 @@ import type { BrowserTab } from "@overlord/api/browser/browser";
 import { describe, expect, it } from "vitest";
 import {
   buttonOf,
+  dialogFrame,
   frameOf,
   groupByOwner,
   heldButtonOf,
@@ -12,6 +13,7 @@ import {
   mouseFrame,
   pagePoint,
   parseLive,
+  STOP,
   textFrame,
   wheelFrame,
   wheelPixels,
@@ -149,6 +151,30 @@ describe("what the page is sent", () => {
     expect(isPasteShortcut({ ...KEY, key: "v", ctrlKey: true })).toBe(true);
     expect(isPasteShortcut({ ...KEY, key: "V", metaKey: true })).toBe(true);
     expect(isPasteShortcut({ ...KEY, key: "v" })).toBe(false);
+  });
+});
+
+describe("the user's answers to the page", () => {
+  it("answers a dialog, with the prompt's text only when there is one", () => {
+    expect(JSON.parse(dialogFrame(true))).toEqual({ accept: true, type: "dialog" });
+    expect(JSON.parse(dialogFrame(true, "ok"))).toEqual({
+      accept: true,
+      promptText: "ok",
+      type: "dialog",
+    });
+    expect(JSON.parse(STOP)).toEqual({ type: "stop" });
+  });
+
+  it("reads a tab's open dialog off the socket", () => {
+    const tab = {
+      dialog: { defaultPrompt: "", kind: "alert", message: "hi" },
+      held: false,
+      id: "T",
+      owner: null,
+      title: "t",
+      url: "u",
+    };
+    expect(parseLive(JSON.stringify({ tab, type: "state" }))).toEqual({ tab, type: "state" });
   });
 });
 

@@ -6,7 +6,8 @@
 //! Server → browser, text frames: `{"type":"frame","data":<base64 JPEG>,"width":n,"height":n}`,
 //! `{"type":"state","tab":{…}}` (the tab changed: its title, URL, owner or holder), `{"type":"gone","reason":…}` (the
 //! tab closed or the browser went away; the socket then closes). Browser → server: `{"type":"take"}`,
-//! `{"type":"release"}`, and while taken `mouse`, `wheel`, `key` and `text`.
+//! `{"type":"release"}`, `mouse`, `wheel`, `key`, `text` and `{"type":"dialog","accept":bool,"promptText":…}` (the
+//! answer to the page's JavaScript dialog). Input takes the tab over when the user does not hold it yet; a hover does not.
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,7 +23,7 @@ use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema;
 use crate::browser::gateway::{Browser, Unreachable};
-use crate::browser::mux::{Input, Tab, ViewerOut};
+use crate::browser::mux::{Dialog, Input, Tab, ViewerOut};
 
 const USER_ONLY: &str = "only the user's web session sees the server browser";
 
@@ -36,6 +37,19 @@ pub struct BrowserTab {
     pub owner: Option<String>,
     /// The user has taken it over: its session's commands wait.
     pub held: bool,
+    /// A JavaScript dialog (alert, confirm, prompt, leave-page) the page waits on; the screencast does not show it.
+    pub dialog: Option<BrowserDialog>,
+}
+
+/// A JavaScript dialog open on a tab: the page takes no input until it is answered.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDialog {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    /// A `prompt`'s default answer.
+    pub default_prompt: String,
 }
 
 impl From<Tab> for BrowserTab {
@@ -46,6 +60,11 @@ impl From<Tab> for BrowserTab {
             url: t.url,
             owner: t.owner,
             held: t.held,
+            dialog: t.dialog.map(|d: Dialog| BrowserDialog {
+                kind: d.kind,
+                message: d.message,
+                default_prompt: d.default_prompt,
+            }),
         }
     }
 }
@@ -64,6 +83,40 @@ pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(read().on(routes!(browser_get)))
         .routes(audited("browser.watch", Target::Param("id")).on(routes!(browser_live)))
+        .routes(audited("browser.close", Target::Param("id")).on(routes!(browser_close)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/browser/tabs/{id}/close",
+    tag = "browser",
+    params(("id" = String, Path)),
+    responses(
+        (status = 200, description = "The tab was asked to close; its owner's next call on it fails saying the user closed it", body = BrowserClosed),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 404, description = "There is no server browser, or no such tab is open", body = schema::Error),
+        (status = 409, description = "Not the user's web session", body = schema::Error),
+    )
+)]
+async fn browser_close(call: Call, Path(id): Path<String>) -> Result<Reply, ApiError> {
+    call.user_only(USER_ONLY)?;
+    let Ok(snapshot) = call.deps.browser.snapshot().await else {
+        return Err(ApiError::http(
+            StatusCode::NOT_FOUND,
+            "there is no server browser",
+        ));
+    };
+    if !snapshot.tabs.iter().any(|t| t.id == id) {
+        return Err(ApiError::http(StatusCode::NOT_FOUND, "no such tab is open"));
+    }
+    call.deps.browser.close(&id).await;
+    ok(BrowserClosed { closed: id })
+}
+
+/// The tab the user closed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BrowserClosed {
+    pub closed: String,
 }
 
 #[utoipa::path(
@@ -139,6 +192,13 @@ enum Inbound {
     },
     Text {
         text: String,
+    },
+    Stop,
+    #[serde(rename_all = "camelCase")]
+    Dialog {
+        accept: bool,
+        #[serde(default)]
+        prompt_text: Option<String>,
     },
 }
 
@@ -227,6 +287,14 @@ fn input_of(inbound: Inbound) -> Option<Input> {
             modifiers,
         }),
         Inbound::Text { text } => Some(Input::Text(text)),
+        Inbound::Stop => Some(Input::Stop),
+        Inbound::Dialog {
+            accept,
+            prompt_text,
+        } => Some(Input::Dialog {
+            accept,
+            prompt_text,
+        }),
     }
 }
 

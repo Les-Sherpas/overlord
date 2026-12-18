@@ -7,7 +7,9 @@
 //! - a tab (a target) belongs to the session that created it, a popup to its opener's owner, a target of a browser
 //!   context to that context's creator; a session sees, attaches to and acts on its own targets only;
 //! - the methods in [`refusal`] are refused, whatever the session;
-//! - a tab the user took over holds its owner's messages to it until the user hands it back.
+//! - a tab the user took over holds its owner's messages to it until the user hands it back;
+//! - every tab has a guard: the gateway's own CDP session on it for its whole life, so nothing the page or a session
+//!   does swallows the user's input (see [`Mux::guard_event`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -55,6 +57,18 @@ pub struct Tab {
     pub owner: Option<String>,
     /// The user took it over.
     pub held: bool,
+    /// A JavaScript dialog the page waits on: its input is blocked until someone answers it.
+    pub dialog: Option<Dialog>,
+}
+
+/// A JavaScript dialog open on a tab, as `Page.javascriptDialogOpening` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dialog {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    pub kind: String,
+    pub message: String,
+    /// A `prompt`'s default answer.
+    pub default_prompt: String,
 }
 
 /// What the user's input in a live view is, forwarded as `Input.dispatch*` while they hold the tab.
@@ -84,6 +98,13 @@ pub enum Input {
         modifiers: i64,
     },
     Text(String),
+    /// The answer to the tab's open JavaScript dialog.
+    Dialog {
+        accept: bool,
+        prompt_text: Option<String>,
+    },
+    /// Ends the script the page runs (a loop that never yields), so the page takes input again.
+    Stop,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +146,8 @@ enum Pending {
     DiscoveryAttach,
     ViewerAttach(ViewerId),
     ViewerCast(ViewerId),
+    /// The guard's attach to this tab.
+    GuardAttach(String),
     Version,
     Ignore,
 }
@@ -169,7 +192,32 @@ pub struct Mux {
     held: HashMap<String, (ViewerId, Vec<(ConnId, Value)>)>,
     viewers: HashMap<ViewerId, Viewer>,
     viewer_sessions: HashMap<String, ViewerId>,
+    /// Each page tab's guard session: none while its attach is in flight.
+    guards: HashMap<String, Option<String>>,
+    /// A guard session's tab.
+    guard_sessions: HashMap<String, String>,
+    /// The JavaScript dialog open on a tab.
+    dialogs: HashMap<String, Dialog>,
+    /// The tabs the user closed, newest last: their owner's calls on them say so.
+    closed_by_user: VecDeque<String>,
+    /// The page sessions of destroyed tabs, with their tab: a call on one says why it is gone.
+    gone_sessions: VecDeque<(String, String)>,
     version: Option<Value>,
+}
+
+/// The guard's virtual authenticator: the server has no security key, so a page's WebAuthn request finds this one, which
+/// never sees a user's presence; the request waits unanswered until the page's own timeout, and no native "use your
+/// security key" dialog (unseen in the screencast, and swallowing every click on the page) opens. Neither does a
+/// `create` register a credential that would vanish with the tab.
+fn absent_security_key() -> Value {
+    json!({ "options": {
+        "protocol": "ctap2",
+        "transport": "usb",
+        "hasResidentKey": true,
+        "hasUserVerification": true,
+        "isUserVerified": false,
+        "automaticPresenceSimulation": false,
+    } })
 }
 
 /// Why a method is refused to every session, whatever its params; none: it may pass on its params.
@@ -184,6 +232,13 @@ pub fn refusal(method: &str) -> Option<&'static str> {
         | "Tethering.bind"
         | "Browser.executeBrowserCommand"
         | "PWA.install" => Some("not available on the server browser"),
+        "Input.setIgnoreInputEvents" | "Overlay.setInspectMode" => Some(
+            "the user's input to a tab must always land: a session never makes the page ignore it or capture it",
+        ),
+        m if m.starts_with("WebAuthn.") => Some(
+            "the server browser has no security key: every tab's WebAuthn requests wait unanswered, so a page's \
+             security-key prompt never blocks the user's input",
+        ),
         "DOM.setFileInputFiles" => Some(
             "uploads are not available on the server browser: it reads its own disk, never the session's",
         ),
@@ -280,6 +335,7 @@ impl Mux {
                 url: t.url.clone(),
                 owner: t.owner.clone(),
                 held: self.held.contains_key(id),
+                dialog: self.dialogs.get(id).cloned(),
             })
             .collect()
     }
@@ -334,6 +390,16 @@ impl Mux {
             },
         );
         Some(id)
+    }
+
+    /// An omp page session ended: its tab is remembered, so a late call on it can say why it is gone.
+    fn forget_child(&mut self, sid: &str) {
+        if let Some((_, tab)) = self.children.remove(sid) {
+            self.gone_sessions.push_back((sid.to_owned(), tab));
+            while self.gone_sessions.len() > GONE_KEPT {
+                self.gone_sessions.pop_front();
+            }
+        }
     }
 
     fn forget_target(&mut self, id: &str) {
@@ -430,10 +496,13 @@ impl Mux {
         method: &str,
         params: &Value,
     ) -> Option<String> {
-        if let Some(target) = str_of(params, "targetId")
-            && self.targets.get(target).and_then(|t| t.owner.as_deref()) != Some(session)
-        {
-            return Some(format!("no tab {target} of session {session}"));
+        if let Some(target) = str_of(params, "targetId") {
+            if self.closed_by_user.iter().any(|id| id == target) {
+                return Some(format!("tab {target} was closed by the user"));
+            }
+            if self.targets.get(target).and_then(|t| t.owner.as_deref()) != Some(session) {
+                return Some(format!("no tab {target} of session {session}"));
+            }
         }
         if let Some(sid) = str_of(params, "sessionId")
             && self.children.get(sid).is_none_or(|(c, _)| *c != conn)
@@ -489,6 +558,16 @@ impl Mux {
             Some(sid) => match self.children.get(sid) {
                 Some((owner, tab)) if *owner == conn => Some(tab.clone()),
                 _ => {
+                    if let Some((_, tab)) = self.gone_sessions.iter().find(|(s, _)| s == sid)
+                        && self.closed_by_user.iter().any(|t| t == tab)
+                    {
+                        return vec![Self::error_to(
+                            conn,
+                            &id,
+                            session_id.as_deref(),
+                            &format!("tab {tab} was closed by the user"),
+                        )];
+                    }
                     return vec![Self::error_to(
                         conn,
                         &id,
@@ -499,6 +578,16 @@ impl Mux {
             },
             None => str_of(&params, "targetId").map(str::to_owned),
         };
+        if let Some(tab) = &tab
+            && self.closed_by_user.iter().any(|t| t == tab)
+        {
+            return vec![Self::error_to(
+                conn,
+                &id,
+                session_id.as_deref(),
+                &format!("tab {tab} was closed by the user"),
+            )];
+        }
         if let Some(why) = self.foreign_param(conn, &session, &method, &params) {
             return vec![Self::error_to(conn, &id, session_id.as_deref(), &why)];
         }
@@ -647,6 +736,20 @@ impl Mux {
                     && result.is_none()
                 {
                     v.casting = false;
+                }
+            }
+            Pending::GuardAttach(target) => {
+                let sid = result
+                    .and_then(|r| str_of(r, "sessionId"))
+                    .map(str::to_owned);
+                match sid {
+                    Some(sid) if self.guards.contains_key(&target) => {
+                        out.extend(self.guard_attached(&target, &sid));
+                    }
+                    Some(sid) => out.push(self.detach_from_discovery(&sid)),
+                    None => {
+                        self.guards.remove(&target);
+                    }
                 }
             }
             Pending::Client {
@@ -798,6 +901,9 @@ impl Mux {
         if let Some(&viewer) = self.viewer_sessions.get(&sid) {
             return self.viewer_event(viewer, &sid, &method, &params);
         }
+        if let Some(target) = self.guard_sessions.get(&sid).cloned() {
+            return self.guard_event(&target, &sid, &method, &params);
+        }
         if let Some(&conn) = self.browser_sessions.get(&sid) {
             return self.conn_browser_event(conn, &sid, &method, &params, msg);
         }
@@ -817,7 +923,7 @@ impl Mux {
             if method == "Target.detachedFromTarget"
                 && let Some(child) = str_of(&params, "sessionId")
             {
-                self.children.remove(child);
+                self.forget_child(child);
             }
             return vec![Out::Client(conn, msg)];
         }
@@ -827,10 +933,24 @@ impl Mux {
     fn discovery_event(&mut self, method: &str, params: &Value) -> Vec<Out> {
         match method {
             "Target.targetCreated" | "Target.targetInfoChanged" => {
-                if let Some(info) = params.get("targetInfo") {
-                    self.see_target(info);
+                let mut out = vec![Out::Changed];
+                if let Some(info) = params.get("targetInfo")
+                    && let Some(id) = self.see_target(info)
+                {
+                    out.extend(self.guard(&id));
                 }
-                vec![Out::Changed]
+                out
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(sid) = str_of(params, "sessionId")
+                    && let Some(target) = self.guard_sessions.remove(sid)
+                {
+                    self.guards.remove(&target);
+                    if self.dialogs.remove(&target).is_some() {
+                        return vec![Out::Changed];
+                    }
+                }
+                Vec::new()
             }
             "Target.targetDestroyed" => {
                 let Some(id) = str_of(params, "targetId").map(str::to_owned) else {
@@ -838,7 +958,27 @@ impl Mux {
                 };
                 self.forget_target(&id);
                 let mut out = vec![Out::Changed];
-                self.held.remove(&id);
+                let reason = if self.closed_by_user.iter().any(|t| *t == id) {
+                    format!("tab {id} was closed by the user")
+                } else {
+                    format!("tab {id} closed")
+                };
+                if let Some((_, queued)) = self.held.remove(&id) {
+                    for (conn, msg) in queued {
+                        // The queued message carries Chrome's id; the owner's own id is in what was pending on it.
+                        if let Some(Pending::Client { id, session_id, .. }) = msg
+                            .get("id")
+                            .and_then(Value::as_u64)
+                            .and_then(|upstream| self.pending.remove(&upstream))
+                        {
+                            out.push(Self::error_to(conn, &id, session_id.as_deref(), &reason));
+                        }
+                    }
+                }
+                self.dialogs.remove(&id);
+                if let Some(Some(sid)) = self.guards.remove(&id) {
+                    self.guard_sessions.remove(&sid);
+                }
                 let watching: Vec<ViewerId> = self
                     .viewers
                     .iter()
@@ -860,6 +1000,116 @@ impl Mux {
             }
             _ => Vec::new(),
         }
+    }
+
+    // ── the guard ───────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// The guard's attach to page tab `target`, unless it has one.
+    fn guard(&mut self, target: &str) -> Option<Out> {
+        let discovery = self.discovery.clone()?;
+        if self.guards.contains_key(target)
+            || self.targets.get(target).is_none_or(|t| t.kind != "page")
+        {
+            return None;
+        }
+        self.guards.insert(target.to_owned(), None);
+        Some(self.request(
+            Pending::GuardAttach(target.to_owned()),
+            "Target.attachToTarget",
+            json!({ "targetId": target, "flatten": true }),
+            Some(&discovery),
+        ))
+    }
+
+    /// The guard's session `sid` on `target` is open: it learns of the page's JavaScript dialogs, and its virtual
+    /// security key keeps WebAuthn from opening a native dialog. Both last while the session does, so it stays attached.
+    fn guard_attached(&mut self, target: &str, sid: &str) -> Vec<Out> {
+        self.guards.insert(target.to_owned(), Some(sid.to_owned()));
+        self.guard_sessions
+            .insert(sid.to_owned(), target.to_owned());
+        let mut out = vec![
+            self.request(Pending::Ignore, "Page.enable", json!({}), Some(sid)),
+            self.request(
+                Pending::Ignore,
+                "WebAuthn.enable",
+                json!({ "enableUI": false }),
+                Some(sid),
+            ),
+            self.request(
+                Pending::Ignore,
+                "WebAuthn.addVirtualAuthenticator",
+                absent_security_key(),
+                Some(sid),
+            ),
+        ];
+        if self.held.contains_key(target) {
+            out.extend(self.guard_take(sid));
+        }
+        out
+    }
+
+    /// What the guard does when the user takes the tab over: a page paused in the debugger (a session's breakpoint or
+    /// `Debugger.pause`) handles no input, so it resumes it, and every pause while the tab is held.
+    fn guard_take(&mut self, sid: &str) -> Vec<Out> {
+        vec![
+            self.request(Pending::Ignore, "Debugger.enable", json!({}), Some(sid)),
+            self.request(Pending::Ignore, "Debugger.resume", json!({}), Some(sid)),
+        ]
+    }
+
+    /// One event on `target`'s guard session `sid`.
+    fn guard_event(&mut self, target: &str, sid: &str, method: &str, params: &Value) -> Vec<Out> {
+        match method {
+            "Page.javascriptDialogOpening" => {
+                self.dialogs.insert(
+                    target.to_owned(),
+                    Dialog {
+                        kind: str_of(params, "type").unwrap_or_default().to_owned(),
+                        message: str_of(params, "message").unwrap_or_default().to_owned(),
+                        default_prompt: str_of(params, "defaultPrompt")
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                );
+                vec![Out::Changed]
+            }
+            "Page.javascriptDialogClosed" => {
+                if self.dialogs.remove(target).is_some() {
+                    vec![Out::Changed]
+                } else {
+                    Vec::new()
+                }
+            }
+            "Debugger.paused" if self.held.contains_key(target) => {
+                vec![self.request(Pending::Ignore, "Debugger.resume", json!({}), Some(sid))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn guard_session(&self, target: &str) -> Option<String> {
+        self.guards.get(target).cloned().flatten()
+    }
+
+    /// The user closes tab `target` from the Browser page, whoever drives it. Its owner's calls on it then fail with
+    /// "closed by the user" (see [`Mux::foreign_param`]) and its queued messages are answered the same way.
+    pub fn close_by_user(&mut self, target: &str) -> Vec<Out> {
+        let Some(discovery) = self.discovery.clone() else {
+            return Vec::new();
+        };
+        if self.targets.get(target).is_none_or(|t| t.kind != "page") {
+            return Vec::new();
+        }
+        self.closed_by_user.push_back(target.to_owned());
+        while self.closed_by_user.len() > GONE_KEPT {
+            self.closed_by_user.pop_front();
+        }
+        vec![self.request(
+            Pending::Ignore,
+            "Target.closeTarget",
+            json!({ "targetId": target }),
+            Some(&discovery),
+        )]
     }
 
     fn start_cast(&mut self, viewer: ViewerId, sid: &str) -> Out {
@@ -952,7 +1202,7 @@ impl Mux {
             }
             "Target.detachedFromTarget" => match str_of(params, "sessionId") {
                 Some(child) if self.children.get(child).is_some_and(|(c, _)| *c == conn) => {
-                    self.children.remove(child);
+                    self.forget_child(child);
                     true
                 }
                 _ => false,
@@ -1030,11 +1280,14 @@ impl Mux {
         let Some(target) = self.viewers.get(&viewer).map(|v| v.target.clone()) else {
             return Vec::new();
         };
-        self.held
-            .entry(target.clone())
-            .or_insert_with(|| (viewer, Vec::new()));
+        let taken = if let Some((holder, _)) = self.held.get(&target) {
+            *holder == viewer
+        } else {
+            self.held.insert(target.clone(), (viewer, Vec::new()));
+            true
+        };
         let discovery = self.discovery.clone();
-        vec![
+        let mut out = vec![
             self.request(
                 Pending::Ignore,
                 "Target.activateTarget",
@@ -1042,7 +1295,11 @@ impl Mux {
                 discovery.as_deref(),
             ),
             Out::Changed,
-        ]
+        ];
+        if taken && let Some(sid) = self.guard_session(&target) {
+            out.extend(self.guard_take(&sid));
+        }
+        out
     }
 
     /// The user hands the tab back: what its owner sent meanwhile goes to Chrome, in order.
@@ -1057,10 +1314,11 @@ impl Mux {
         let Some((_, queued)) = self.held.remove(&target) else {
             return Vec::new();
         };
-        let mut out: Vec<Out> = queued
-            .into_iter()
-            .map(|(_, msg)| Out::Upstream(msg))
-            .collect();
+        let mut out = Vec::new();
+        if let Some(sid) = self.guard_session(&target) {
+            out.push(self.request(Pending::Ignore, "Debugger.disable", json!({}), Some(&sid)));
+        }
+        out.extend(queued.into_iter().map(|(_, msg)| Out::Upstream(msg)));
         out.push(Out::Changed);
         out
     }
@@ -1074,7 +1332,40 @@ impl Mux {
             .held
             .get(&v.target)
             .is_some_and(|(holder, _)| *holder == viewer);
-        let Some(sid) = v.cdp_session.clone().filter(|_| holds) else {
+        if !holds {
+            return Vec::new();
+        }
+        if let Input::Stop = input {
+            let Some(sid) = self.guard_session(&v.target) else {
+                return Vec::new();
+            };
+            return vec![self.request(
+                Pending::Ignore,
+                "Runtime.terminateExecution",
+                json!({}),
+                Some(&sid),
+            )];
+        }
+        if let Input::Dialog {
+            accept,
+            prompt_text,
+        } = input
+        {
+            let Some(sid) = self.guard_session(&v.target) else {
+                return Vec::new();
+            };
+            let mut params = json!({ "accept": accept });
+            if let (Some(text), Some(obj)) = (prompt_text, params.as_object_mut()) {
+                obj.insert("promptText".into(), Value::String(text));
+            }
+            return vec![self.request(
+                Pending::Ignore,
+                "Page.handleJavaScriptDialog",
+                params,
+                Some(&sid),
+            )];
+        }
+        let Some(sid) = v.cdp_session.clone() else {
             return Vec::new();
         };
         let (method, params) = match input {
@@ -1120,6 +1411,7 @@ impl Mux {
                 ("Input.dispatchKeyEvent", params)
             }
             Input::Text(text) => ("Input.insertText", json!({ "text": text })),
+            Input::Dialog { .. } | Input::Stop => return Vec::new(),
         };
         vec![self.request(Pending::Ignore, method, params, Some(&sid))]
     }

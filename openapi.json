@@ -10276,6 +10276,65 @@
         ]
       }
     },
+    "/api/browser/tabs/{id}/close": {
+      "post": {
+        "tags": [
+          "browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "The tab was asked to close; its owner's next call on it fails saying the user closed it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserClosed"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no server browser, or no such tab is open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's web session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/chantiers": {
       "get": {
         "tags": [
@@ -20107,6 +20166,40 @@
           }
         }
       },
+      "BrowserClosed": {
+        "type": "object",
+        "description": "The tab the user closed.",
+        "required": [
+          "closed"
+        ],
+        "properties": {
+          "closed": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserDialog": {
+        "type": "object",
+        "description": "A JavaScript dialog open on a tab: the page takes no input until it is answered.",
+        "required": [
+          "kind",
+          "message",
+          "defaultPrompt"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`alert`, `confirm`, `prompt` or `beforeunload`."
+          },
+          "message": {
+            "type": "string"
+          },
+          "defaultPrompt": {
+            "type": "string",
+            "description": "A `prompt`'s default answer."
+          }
+        }
+      },
       "BrowserState": {
         "type": "object",
         "description": "The server browser's state.",
@@ -20161,6 +20254,17 @@
           "held": {
             "type": "boolean",
             "description": "The user has taken it over: its session's commands wait."
+          },
+          "dialog": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BrowserDialog",
+                "description": "A JavaScript dialog (alert, confirm, prompt, leave-page) the page waits on; the screencast does not show it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

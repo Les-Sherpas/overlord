@@ -27,7 +27,7 @@ const TABS: readonly BrowserTab[] = [
 const LIVE: BrowserState = { enabled: true, tabs: [...TABS], up: true };
 
 const meta = {
-  args: { onOpen: fn(), onShowAll: fn(), state: LIVE },
+  args: { onClose: fn(), onOpen: fn(), onShowAll: fn(), state: LIVE },
   component: BrowserPage,
   decorators: [withPage],
   parameters: { layout: "fullscreen" },

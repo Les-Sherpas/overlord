@@ -238,4 +238,27 @@ describe("the live view of a server-browser tab", () => {
     cleanup();
     expect(socket.closed).toBe(true);
   });
+  it("shows the dialog the page waits on and answers it, taking the tab over first when it is not held", async () => {
+    const socket = openView();
+    expect(screen.queryByRole("alert")).toBeNull();
+    say(socket, {
+      tab: {
+        ...tab(),
+        dialog: { defaultPrompt: "", kind: "confirm", message: "Leave this page?" },
+      },
+      type: "state",
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Leave this page?");
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(socket.sent).toEqual([{ type: "take" }, { accept: true, type: "dialog" }]);
+
+    say(socket, { tab: tab({ held: true }), type: "state" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stops the page's script on the user's word, taking the tab over first", async () => {
+    const socket = openView();
+    await userEvent.click(screen.getByRole("button", { name: "Stop page script" }));
+    expect(socket.sent).toEqual([{ type: "take" }, { type: "stop" }]);
+  });
 });

@@ -8,6 +8,7 @@
 import { type BrowserTab, browserLiveSocketPath } from "@overlord/api/browser/browser";
 import {
   buttonOf,
+  dialogFrame,
   type Frame,
   frameOf,
   heldButtonOf,
@@ -19,6 +20,7 @@ import {
   pagePoint,
   parseLive,
   RELEASE,
+  STOP,
   TAKE,
   textFrame,
   wheelFrame,
@@ -94,11 +96,13 @@ function LiveHeader({
   held,
   ended,
   onToggle,
+  onStop,
 }: {
   readonly tab: BrowserTab | null;
   readonly held: boolean;
   readonly ended: boolean;
   readonly onToggle: () => void;
+  readonly onStop: () => void;
 }) {
   const owner = tab?.owner ?? null;
   return (
@@ -113,6 +117,15 @@ function LiveHeader({
         </span>
       </div>
       {held ? <Badge variant="warn">Held by you</Badge> : null}
+      <Button
+        disabled={tab === null || ended}
+        onClick={onStop}
+        size="sm"
+        title="Ends the script the page is running, for a page that stopped answering"
+        variant="outline"
+      >
+        Stop page script
+      </Button>
       <Button
         disabled={tab === null || ended}
         onClick={onToggle}
@@ -155,7 +168,11 @@ function useBrowserLiveSocket(id: string) {
         page.current = next;
         setFrame(next);
       } else if (message.type === "state") {
-        setTab({ ...message.tab, owner: message.tab.owner ?? null });
+        setTab({
+          ...message.tab,
+          dialog: message.tab.dialog ?? null,
+          owner: message.tab.owner ?? null,
+        });
         syncTitle(message.tab.title);
       } else {
         setLink({ kind: "gone", reason: message.reason });
@@ -194,6 +211,14 @@ function BrowserScreen({
   const held = tab?.held === true;
   // After "Take over" the keys go to the page: the picture takes the focus once the server says it is held.
   const focusOnHold = useRef(false);
+  // Answering the page's dialog or stopping its script is the user acting on the tab: it takes the tab over first.
+  const actOnPage = (frame: string) => {
+    if (!held) {
+      focusOnHold.current = true;
+      send(TAKE);
+    }
+    send(frame);
+  };
 
   const send = (text: string) => sendOn(socket.current, text);
   const onWheel = useEffectEvent((event: WheelEvent) => {
@@ -312,12 +337,33 @@ function BrowserScreen({
       <LiveHeader
         ended={ended}
         held={held}
+        onStop={() => actOnPage(STOP)}
         onToggle={() => {
           focusOnHold.current = !held;
           send(held ? RELEASE : TAKE);
         }}
         tab={tab}
       />
+      {tab?.dialog != null && !ended ? (
+        <div
+          className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-warn/10 px-4 py-2 text-sm"
+          role="alert"
+        >
+          <span className="min-w-0 flex-1">
+            The page is waiting on{" "}
+            {tab.dialog.kind === "beforeunload" ? "a leave-page prompt" : `a ${tab.dialog.kind}`}
+            {tab.dialog.message === "" ? "" : `: ${tab.dialog.message}`}
+          </span>
+          <Button onClick={() => actOnPage(dialogFrame(true))} size="sm">
+            {tab.dialog.kind === "confirm" || tab.dialog.kind === "beforeunload" ? "OK" : "Dismiss"}
+          </Button>
+          {tab.dialog.kind === "alert" ? null : (
+            <Button onClick={() => actOnPage(dialogFrame(false))} size="sm" variant="outline">
+              Cancel
+            </Button>
+          )}
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-muted">
         <div
           aria-label={

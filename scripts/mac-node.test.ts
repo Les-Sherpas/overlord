@@ -381,3 +381,96 @@ describe("overlord-mac-node follow", () => {
     expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain("not a release version");
   });
 });
+
+describe("overlord-mac-node pull under launchd's bare PATH", () => {
+  /** A configured Mac: config, the broker key and the cosign key; docker and cosign in OrbStack's and Homebrew's place. */
+  function configured(): void {
+    const conf = join(home, ".config/overlord-mac-node");
+    mkdirSync(conf, { recursive: true });
+    writeFileSync(
+      join(conf, "config"),
+      "OVERLORD_NODE_NAME=laptop\nOVERLORD_NODE_CENTRAL=https://c.example\nSESAME_URL=https://sesame.example\n",
+    );
+    writeFileSync(join(conf, "sesame.key"), "key\n");
+    writeFileSync(join(conf, "cosign.pub"), "pub\n");
+    for (const tool of ["docker", "cosign", "curl"])
+      put(join(home, ".orbstack/bin"), tool, "exit 0");
+  }
+
+  function put(dir: string, name: string, body: string): void {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+
+  // The follow job's PATH: launchd's, without ~/.local/bin (where the play installs sesame).
+  const pull = () =>
+    spawnSync("bash", [NODE, "pull", "v1.2.3"], {
+      env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: home },
+      timeout: 20_000,
+    });
+
+  it("finds sesame in ~/.local/bin", () => {
+    configured();
+    put(join(home, ".local/bin"), "sesame", `echo "$@" >>"$HOME/sesame.log"; exit 1`);
+    const run = pull();
+    expect(readFileSync(join(home, "sesame.log"), "utf8")).toStartWith("aws ecr-pull-overlord");
+    expect(run.stderr.toString()).not.toContain("command not found");
+  });
+
+  // The script also searches /usr/local/bin and /opt/homebrew/bin: a host with sesame there cannot run this case.
+  const hostSesame = ["/usr/local/bin/sesame", "/opt/homebrew/bin/sesame"].some((p) =>
+    existsSync(p),
+  );
+  it.skipIf(hostSesame)("names a missing sesame instead of blaming the broker", () => {
+    configured();
+    const run = pull();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("not found on PATH: sesame");
+    expect(run.stderr.toString()).not.toContain("the broker refused");
+  });
+
+  it("renders the LaunchAgents with an absolute PATH holding ~/.local/bin, XML-escaped", () => {
+    // A home with & in its name: the plists must stay XML.
+    const amp = join(home, "a&b");
+    mkdirSync(amp);
+    const share = join(amp, ".local/share/overlord-mac-node");
+    mkdirSync(share, { recursive: true });
+    for (const f of [
+      "io.spare-cycles.overlord.mac-helper.plist.in",
+      "io.spare-cycles.overlord.mac-node.follow.plist.in",
+    ])
+      writeFileSync(join(share, f), readFileSync(join(DIR, f)));
+    put(share, "overlord-mac-helper", "exit 0");
+    mkdirSync(join(amp, ".config/overlord-mac-node"), { recursive: true });
+    writeFileSync(
+      join(amp, ".config/overlord-mac-node/config"),
+      "OVERLORD_NODE_CENTRAL=https://c.example\n",
+    );
+    put(join(amp, ".local/bin"), "launchctl", "exit 0");
+    const run = spawnSync("bash", [NODE, "install"], {
+      env: { HOME: amp, PATH: "/usr/bin:/bin", TMPDIR: home },
+      timeout: 20_000,
+    });
+    expect(run.stderr.toString()).toBe("");
+    expect(run.status).toBe(0);
+    const esc = amp.replace("&", "&amp;");
+    for (const label of [
+      "io.spare-cycles.overlord.mac-helper",
+      "io.spare-cycles.overlord.mac-node.follow",
+    ]) {
+      const plist = readFileSync(join(amp, `Library/LaunchAgents/${label}.plist`), "utf8");
+      const path = plist.match(/<key>PATH<\/key>\s*<string>([^<]*)<\/string>/)?.[1] ?? "";
+      expect(path.split(":")).toEqual([
+        `${esc}/.orbstack/bin`,
+        `${esc}/.local/bin`,
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+      ]);
+    }
+  });
+});
