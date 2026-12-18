@@ -5676,6 +5676,125 @@
         }
       }
     },
+    "/api/sessions/{id}/ticket-from-message": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket is dispatched: its row, whether its session was started, and that session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketFromMessageStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, or the dispatch refused it, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketFromMessageBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/todos/{id}/state": {
       "post": {
         "tags": [
@@ -14503,6 +14622,247 @@
             "schema": {
               "type": "integer",
               "minimum": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/message-pins": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace's pinned messages, newest pinned first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MessagePin"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pin; a message already pinned answers its existing pin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/message-pins/{id}/unpin": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the pin existed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unpinned"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
             }
           },
           {
@@ -25792,6 +26152,58 @@
           }
         }
       },
+      "MessagePin": {
+        "type": "object",
+        "description": "A pinned message.",
+        "required": [
+          "id",
+          "session",
+          "entry_key",
+          "author",
+          "said_ts",
+          "text",
+          "lens_id",
+          "pinned_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The transcript's key of the message, the same live and persisted."
+          },
+          "author": {
+            "type": "string",
+            "description": "`user` for the user's own message, else the session's name."
+          },
+          "said_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it was said, epoch milliseconds, as the panel read it; null when the transcript gave none."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text, cut at 4000 characters."
+          },
+          "lens_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lens the message carried, if any."
+          },
+          "pinned_ts": {
+            "type": "number",
+            "description": "When it was pinned, epoch seconds."
+          }
+        }
+      },
       "MimicAccountChange": {
         "type": "object",
         "description": "A change to one Mimic account: each field present changes, each absent one stays",
@@ -27300,6 +27712,54 @@
           }
         ],
         "description": "What a plugin may be allowed to do."
+      },
+      "PinBody": {
+        "type": "object",
+        "description": "The body of `POST /message-pins`: the message to pin, as the panel read it.",
+        "required": [
+          "session",
+          "entry_key",
+          "author",
+          "text"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The transcript's key of the message.",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "author": {
+            "type": "string",
+            "description": "`user` for the user's own message, else the session's name.",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "said_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it was said, epoch milliseconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text; the server keeps its first 4000 characters."
+          },
+          "lens_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "minLength": 1
+          }
+        }
       },
       "PinEnd": {
         "type": "string",
@@ -34696,6 +35156,76 @@
           }
         }
       },
+      "TicketFromMessageBody": {
+        "type": "object",
+        "description": "A chat message to start a ticket from: the message and the ticket's title.",
+        "required": [
+          "entry_key",
+          "author",
+          "text",
+          "title"
+        ],
+        "properties": {
+          "entry_key": {
+            "type": "string",
+            "description": "The message's `entry.key` in the source session's transcript.",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string",
+            "description": "Who said it: `user`, else the session's name.",
+            "minLength": 1
+          },
+          "said_ts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "When it was said, epoch milliseconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text, quoted into the ticket's body.",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "slug": {
+            "type": "string",
+            "description": "The ticket's slug; derived from the title when absent.",
+            "minLength": 1
+          },
+          "profile": {
+            "type": "string",
+            "description": "The profile of the session that works a ticket started from a message.",
+            "enum": [
+              "worker",
+              "documentalist"
+            ]
+          }
+        }
+      },
+      "TicketFromMessageStarted": {
+        "type": "object",
+        "description": "What dispatching a ticket answers.",
+        "required": [
+          "subject",
+          "started",
+          "session"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "started": {
+            "type": "boolean"
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that works it."
+          }
+        }
+      },
       "TicketPrV1": {
         "type": "object",
         "description": "A ticket's pull request, as overlord last recorded it.",
@@ -36150,6 +36680,18 @@
           "main",
           "queue"
         ]
+      },
+      "Unpinned": {
+        "type": "object",
+        "description": "What unpinning answers: whether the pin existed.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        }
       },
       "UnrecordedSession": {
         "allOf": [
