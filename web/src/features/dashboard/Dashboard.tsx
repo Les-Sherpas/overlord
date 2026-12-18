@@ -280,7 +280,9 @@ function LensCard({
           It could not be removed: {remove.error.message}
         </p>
       ) : null}
-      <LensFrame lens={live} project={project} />
+      <div className="px-3 py-2">
+        <LensFrame lens={live} project={project} />
+      </div>
       <AlertDialog onOpenChange={setConfirming} open={confirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
