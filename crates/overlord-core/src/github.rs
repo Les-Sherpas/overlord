@@ -154,6 +154,14 @@ impl RollupItem {
             .or(self.context.as_deref())
             .unwrap_or_default()
     }
+
+    /// Whether this check run has finished: `COMPLETED`, or carrying a `conclusion` or a `completedAt` whatever its
+    /// `status` says (GitHub was seen serving `IN_PROGRESS` with a `SUCCESS` conclusion and a completion time).
+    pub fn run_finished(&self) -> bool {
+        self.status.as_deref() == Some("COMPLETED")
+            || self.conclusion.as_deref().is_some_and(|c| !c.is_empty())
+            || epoch_seconds(self.completed_at.as_deref()).is_some()
+    }
 }
 
 /// One check of a head's CI: its name (a check run reads `rust`, not `main / rust`) and the page that shows why.
@@ -219,14 +227,14 @@ fn check_name(item: &RollupItem) -> String {
         .to_owned()
 }
 
-/// `PrChecks`'s rule per item: a check run reads its `conclusion` once `COMPLETED`, a commit status its `state`; a
-/// missing verdict is pending. A `STALE` conclusion (GitHub's, for a run a newer one supersedes) is neither failed nor
-/// passed, so it reads pending: the newer run gives the verdict, and a stale check with none holds a called slot only
-/// until its call expires (`merge_slot.expires_ts`).
+/// `PrChecks`'s rule per item: a check run reads its `conclusion` once finished ([`RollupItem::run_finished`]), a
+/// commit status its `state`; a missing verdict is pending. A `STALE` conclusion (GitHub's, for a run a newer one
+/// supersedes) is neither failed nor passed, so it reads pending: the newer run gives the verdict, and a stale check
+/// with none holds a called slot only until its call expires (`merge_slot.expires_ts`).
 fn item_verdict(c: &RollupItem) -> &str {
     let verdict = match c.status.as_deref() {
         Some(status) if !status.is_empty() => {
-            if status == "COMPLETED" {
+            if c.run_finished() {
                 c.conclusion.as_deref()
             } else {
                 Some("PENDING")

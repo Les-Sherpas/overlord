@@ -17135,7 +17135,7 @@
         "tags": [
           "plugin-v1"
         ],
-        "summary": "The queues of écluse, the merge queue, for the repositories the workspace's `merge.ecluse-repos` names (contract 1.7)",
+        "summary": "The queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7)",
         "x-overlord-permission": "ecluse.read",
         "parameters": [
           {
@@ -17150,7 +17150,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The queues; `configured` false when écluse lands no repository of the workspace, `error` why écluse could not be read",
+            "description": "The queues; `configured` false when this host holds no écluse token, `error` why écluse could not be read",
             "content": {
               "application/json": {
                 "schema": {
@@ -22513,21 +22513,21 @@
         "properties": {
           "configured": {
             "type": "boolean",
-            "description": "Whether écluse lands any repository of the workspace (`merge.ecluse-repos` names one); false: `queues` is empty\nand `error` none."
+            "description": "Whether this host holds an écluse token to read it with; false: `queues` is empty and `error` none."
           },
           "error": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Why écluse could not be read (unreachable, no token on this host, an answer that does not fit); `queues` is then\nempty."
+            "description": "Why écluse could not be read (unreachable, a token it refuses, an answer that does not fit); `queues` is then\nempty."
           },
           "queues": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EcluseQueueV1"
             },
-            "description": "The queues of the workspace's écluse repositories, in écluse's order."
+            "description": "Every queue écluse's token sees, in écluse's order."
           }
         }
       },

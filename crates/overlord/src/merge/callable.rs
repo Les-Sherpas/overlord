@@ -27,10 +27,13 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
+use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge};
+use super::sequenced::Sequenced;
 use super::slots::{
-    ReviewState, Slot, SlotState, approved, deploy_effect, event, event_logged, low_risk_head,
-    minutes, plan, review_gate, review_state, slot_of_no, tell_orchestrator,
+    ReviewState, Slot, SlotState, Verdict, approved, counted_verdict, deploy_effect, event,
+    event_logged, live_slots, low_risk_head, minutes, plan, review_gate, review_state, slot_of_no,
+    tell_orchestrator,
 };
 use crate::config::stored::{
     CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SECONDS, CALLABLE_PIN_SETTING,
@@ -81,20 +84,26 @@ const CALL_ENDED: [&str; 5] = [
     "closed-outside",
 ];
 
-/// What this round read of a slot's pull request: the head GitHub shows and the checks on it that gate a call.
+/// What this round read of a slot's pull request: the head GitHub shows, its branch, the checks on it that gate a call,
+/// and what the round's check of its sequenced paths found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadRead {
     pub head: String,
+    pub branch: String,
     pub checks: PrChecks,
+    pub sequenced: Sequenced,
 }
 
 /// Tell the workspace's orchestrator of each slot that became callable, nudge it about one left uncalled, raise the main
 /// session's pin past that, and mark done the pins of slots no longer waiting; a slot of a repository écluse lands is
-/// queued there instead ([`super::ecluse`]). `read` holds this round's read of each slot's pull request: a slot GitHub
-/// could not be read for is left for the next round. Every failure is logged.
+/// labelled or queued there instead ([`super::ecluse`]), écluse's label comes off a slot no longer callable, and a
+/// `changes` verdict on such a slot's head is posted to GitHub. `read` holds this round's read of each slot's pull
+/// request: a slot GitHub could not be read for is left for the next round; `lanes` the pass's reads of each
+/// repository's lane. Every failure is logged.
 pub async fn tell_callable(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
     read: &BTreeMap<i64, HeadRead>,
     now: f64,
@@ -115,8 +124,15 @@ pub async fn tell_callable(
         }
     };
     let mut waiting_pins = BTreeSet::new();
+    let mut keep_labels = BTreeSet::new();
     for slot_no in callable {
-        match tell_one(s, exec, key, slot_no, read.get(&slot_no), now, clocks).await {
+        let one = Callable {
+            slot_no,
+            read: read.get(&slot_no),
+            now,
+            clocks,
+        };
+        match tell_one(s, exec, lanes, key, &one, &mut keep_labels).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -130,22 +146,90 @@ pub async fn tell_callable(
     if let Err(e) = close_pins(&s.db(), key, &waiting_pins, now) {
         tracing::info!("overlordd: slots {key}: uncalled pins: {}", e.message());
     }
+    super::ecluse::withdraw_labels(s, exec, lanes, key, &keep_labels, now).await;
+    post_changes_verdicts(s, exec, lanes, key).await;
 }
 
-/// One slot the plan lists callable: told, nudged or pinned as its time says, or queued in écluse. True while its pin
-/// should stay open (it was pinned on its head and still waits uncalled on a base with no call).
+/// Post each `changes` verdict counted on the head of a live slot écluse lands to GitHub, as overlordd's App's request
+/// for changes on that head (once per head, [`super::ecluse::post_changes`]). Failures are logged.
+async fn post_changes_verdicts(s: &Swarm, exec: &Arc<dyn Exec>, lanes: &mut Lanes, key: &str) {
+    let slots = match live_slots(&s.db(), key) {
+        Ok(slots) => slots,
+        Err(e) => {
+            tracing::info!("overlordd: slots {key}: changes verdicts: {}", e.message());
+            return;
+        }
+    };
+    for t in slots {
+        let changes = match counted_verdict(&s.db(), key, &t) {
+            Ok(Some(v)) if v.verdict == Verdict::Changes => v.note,
+            Ok(_) => continue,
+            Err(e) => {
+                tracing::info!(
+                    "overlordd: slots {key}: {}: verdict: {}",
+                    t.label(),
+                    e.message()
+                );
+                continue;
+            }
+        };
+        let posted = match lanes.of(&s.db, exec, &s.github, key, &t).await {
+            Ok(lane) if lane.is_ecluse() => {
+                super::ecluse::post_changes(s, exec, &t, &changes).await
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = posted {
+            tracing::info!(
+                "overlordd: slots {key}: {}: changes verdict to GitHub: {}",
+                t.label(),
+                e.message()
+            );
+        }
+    }
+}
+
+/// One slot the plan lists callable, as the round sees it.
+struct Callable<'a> {
+    slot_no: i64,
+    read: Option<&'a HeadRead>,
+    now: f64,
+    clocks: CallableClocks,
+}
+
+/// One slot the plan lists callable: told, nudged or pinned as its time says, or labelled or queued in écluse. True
+/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call). A slot
+/// of the label lane whose label may stay joins `keep_labels`; so does one whose lane cannot be read this pass, whose
+/// label nothing touches until it can.
 async fn tell_one(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
-    slot_no: i64,
-    read: Option<&HeadRead>,
-    now: f64,
-    clocks: CallableClocks,
+    one: &Callable<'_>,
+    keep_labels: &mut BTreeSet<i64>,
 ) -> Result<bool, Error> {
+    let Callable {
+        slot_no,
+        read,
+        now,
+        clocks,
+    } = *one;
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
+    let lane = match lanes.of(&s.db, exec, &s.github, key, &t).await {
+        Ok(lane) => lane,
+        Err(e) => {
+            keep_labels.insert(slot_no);
+            return Err(e);
+        }
+    };
+    let review = review_lets_merge(&s.db(), key, &t, &lane)?;
+    if matches!(lane, Lane::Label(_)) && review.is_some() {
+        keep_labels.insert(slot_no);
+    }
     let pinned = event_logged(&s.db(), key, slot_no, PINNED, &t.head_sha)?;
     let base_busy = base_has_call(&s.db(), key, &t)?;
     let awaiting = auto_merge(&s.db(), key)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
@@ -159,16 +243,23 @@ async fn tell_one(
         PrChecks::None => "no checks",
         PrChecks::Pending | PrChecks::Fail => return Ok(false),
     };
-    let Some(review) = review_lets_merge(&s.db(), key, &t)? else {
+    let Some(review) = review else {
         return Ok(false);
     };
     let why = format!("{review}, {green} on {}", short(&t.head_sha));
     if awaiting {
-        return ask_user(s, &t, &why, now).await;
+        return ask_user(s, &t, &why, &lane, now).await;
     }
-    if super::ecluse::lane(&s.db(), key, &t.repo)? {
-        super::ecluse::enqueue(s, exec, &t, now).await?;
-        return Ok(false);
+    match &lane {
+        Lane::Label(label) => {
+            super::ecluse::label(s, exec, &t, label, &read.branch, &read.sequenced, now).await?;
+            return Ok(false);
+        }
+        Lane::Post => {
+            super::ecluse::enqueue(s, exec, &t, now).await?;
+            return Ok(false);
+        }
+        Lane::Land => {}
     }
     let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
         let body = format!(
@@ -210,17 +301,21 @@ async fn tell_one(
 
 /// `merge.auto-merge` is `ask` and the user has not approved this callable slot: raise the HIGH pin that asks them (once
 /// per head) and tell the orchestrator to wait for the approval. True while the pin should stay open.
-async fn ask_user(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<bool, Error> {
+async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
     if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
         let effect = deploy_effect(&s.db(), key, slot)?;
         let pin = ask_pin(slot, why, effect);
         Pins::new(&s.db(), key).keep_source_pin(&pin_source(slot.slot_no), now, Some(&pin))?;
         event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
+        let then = if lane.is_ecluse() {
+            "overlordd hands it to écluse once they approved it; nobody calls it"
+        } else {
+            "you are told once they approved it, then call it. Do not call it before"
+        };
         let body = format!(
             "slot {} ({}) is ready to call: {why}. merge.auto-merge is ask: overlord asked the user (a HIGH note naming \
-             its pull request, base {} and {effect}); you are told once they approved it, then call it. Do not \
-             call it before.",
+             its pull request, base {} and {effect}); {then}.",
             slot.label(),
             slot.name(),
             slot.base
@@ -254,12 +349,18 @@ fn ask_pin(slot: &Slot, why: &str, effect: &str) -> PinInput {
     }
 }
 
-/// Why the slot's review lets it merge now, for the notice; `None` while it does not.
-fn review_lets_merge(db: &Db, key: &str, slot: &Slot) -> Result<Option<&'static str>, Error> {
+/// Why the slot's review lets it merge now, for the notice; `None` while it does not. In an écluse lane only an approving
+/// verdict does: écluse admits a head GitHub counts approved, and overlordd approves only what its review approved.
+fn review_lets_merge(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    lane: &Lane,
+) -> Result<Option<&'static str>, Error> {
     let gate = review_gate(db, key, &slot.repo)?;
     Ok(match review_state(db, key, slot, gate)? {
         ReviewState::Approved => Some("approved"),
-        ReviewState::Pending if low_risk_head(db, key, slot)? => {
+        ReviewState::Pending if !lane.is_ecluse() && low_risk_head(db, key, slot)? => {
             Some("low-risk, so it merges before its review")
         }
         ReviewState::Pending | ReviewState::Changes => None,

@@ -79,6 +79,9 @@ struct FakeGh {
     compares: Mutex<BTreeMap<String, String>>,
     /// The checks `gh api repos/<repo>/rules/branches/<base>` names as required, by lowercased `owner/repo`.
     required: Mutex<BTreeMap<String, Vec<String>>>,
+    /// `gh api repos/<repo>/contents/<path>?ref=<ref>` replies, by that path lowercased: the file's text, or the error
+    /// `gh` says (none: not found, HTTP 404).
+    contents: Mutex<BTreeMap<String, Result<String, String>>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -108,6 +111,14 @@ impl FakeGh {
     /// The pull request `number` of `repo` as `gh pr view` shows it from now on.
     fn set(&self, repo: &str, number: i64, view: Value) {
         lock(&self.views).insert(format!("{}#{number}", repo.to_lowercase()), view);
+    }
+
+    /// What `gh api repos/<repo>/contents/<path>?ref=<git_ref>` answers from now on: the text, or `gh`'s error.
+    fn set_file(&self, repo: &str, path: &str, git_ref: &str, answer: Result<&str, &str>) {
+        lock(&self.contents).insert(
+            format!("repos/{repo}/contents/{path}?ref={git_ref}").to_lowercase(),
+            answer.map(str::to_owned).map_err(str::to_owned),
+        );
     }
 
     /// The tree GitHub lists for commit `sha` from now on.
@@ -164,6 +175,13 @@ impl Exec for FakeGh {
                     .cloned()
                     .unwrap_or_else(ordinary_tree);
                 Program::ok(tree.to_string())
+            }
+            ["gh", "api", path, "-H", _] if path.contains("/contents/") => {
+                match lock(&self.contents).get(&path.to_lowercase()) {
+                    Some(Ok(text)) => Program::ok(text.clone()),
+                    Some(Err(said)) => Program::code(1).with_err(said.clone()),
+                    None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
+                }
             }
             ["gh", "pr", "view", number, "--repo", repo, ..] => {
                 // GitHub resolves owner/repo whatever their case.
