@@ -262,15 +262,21 @@ async function questionsHoldWhatWaits(page: Page, touch: boolean, size: Size): P
   }
   // Approvals answer only in their reader: open the rows in turn until one shows Approve, coming back each time.
   const approve = tab.getByRole("button", { name: /^Approve/u });
-  const reader = tab.getByRole("region");
+  // The reader is the first region; an approval's reader holds its own ("Exact call") inside it.
+  const reader = tab.getByRole("region").first();
   const back = tab.getByRole("button", { name: /^(‹|Back)/u });
   let answerable = false;
-  for (let row = 0; row < waiting && !answerable; row += 1) {
-    await press(rows.nth(row).getByRole("button").first());
-    await reader.waitFor({ state: "visible", timeout: 5_000 });
-    answerable = (await approve.count()) > 0;
-    await press(back);
-    await rows.first().waitFor({ state: "visible", timeout: 5_000 });
+  try {
+    for (let row = 0; row < waiting && !answerable; row += 1) {
+      await press(rows.nth(row).getByRole("button").first());
+      await reader.waitFor({ state: "visible", timeout: 5_000 });
+      answerable = (await approve.count()) > 0;
+      await press(back);
+      await rows.first().waitFor({ state: "visible", timeout: 5_000 });
+    }
+  } catch (thrown: unknown) {
+    // Reported, and the tab is still closed below: a sheet left open would cover the next steps' message box.
+    out.push(`reading the Questions rows: ${String(thrown)}`);
   }
   if (!answerable) {
     out.push("no row of the Questions list opens to an Approve button");
