@@ -46,13 +46,13 @@ function isTheme(value: unknown): value is PluginThemeTokens {
   if (typeof value !== "object" || value === null) {
     return false;
   }
-  if (!("colours" in value && "fonts" in value && "scheme" in value && "text_scale" in value)) {
+  if (!("colours" in value && "fonts" in value && "scheme" in value)) {
     return false;
   }
-  const { colours, fonts, scheme, text_scale } = value;
+  const { colours, fonts, scheme } = value;
+  const text_scale = "text_scale" in value ? value.text_scale : undefined;
   return (
-    typeof text_scale === "number" &&
-    text_scale > 0 &&
+    (text_scale === undefined || text_scale === null || (typeof text_scale === "number" && text_scale > 0)) &&
     typeof colours === "object" &&
     colours !== null &&
     Object.values(colours).every((colour) => typeof colour === "string") &&
@@ -130,7 +130,7 @@ function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   }
   root.style.setProperty("--font-sans", theme.fonts.sans);
   root.style.setProperty("--font-mono", theme.fonts.mono);
-  root.style.setProperty("--ui-text-scale", String(theme.text_scale));
+  root.style.setProperty("--ui-text-scale", String(theme.text_scale ?? 1));
   setSchemeAttribute(doc, theme.scheme);
 }
 

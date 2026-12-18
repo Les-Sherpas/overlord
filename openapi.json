@@ -27548,8 +27548,7 @@
         "required": [
           "scheme",
           "colours",
-          "fonts",
-          "text_scale"
+          "fonts"
         ],
         "properties": {
           "scheme": {
@@ -27565,7 +27564,10 @@
             "$ref": "#/components/schemas/PluginFonts"
           },
           "text_scale": {
-            "type": "number",
+            "type": [
+              "number",
+              "null"
+            ],
             "description": "Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as\n`--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does."
           }
         },

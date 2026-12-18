@@ -599,7 +599,7 @@ export interface PluginThemeTokens {
    * Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as
    * `--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does.
    */
-  text_scale: number;
+  text_scale?: number | null;
 }
 /**
  * The two font stacks a frame draws with.

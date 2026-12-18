@@ -301,8 +301,9 @@ pub struct PluginThemeTokens {
     pub fonts: PluginFonts,
     /// Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as
     /// `--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does.
-    #[schema(value_type = f64)]
-    pub text_scale: serde_json::Number,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<f64>)]
+    pub text_scale: Option<serde_json::Number>,
 }
 
 /// Why a host refused or failed a request.
