@@ -4,7 +4,7 @@ import { messageOf } from "@overlord/api/errors";
 import type { Lens } from "@overlord/api/lenses/query";
 import { type LensRequest, lensApiPath } from "@overlord/core/lenses/bridge";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { ActionCardBody } from "@/features/chat/ActionCardBody";
 
 type Reply = (status: number, body: string) => void;
