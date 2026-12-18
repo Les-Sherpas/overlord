@@ -28,7 +28,7 @@ export function ResumeDialog({
           <AlertDialogTitle>Resume {session}'s conversation in a terminal?</AlertDialogTitle>
           <AlertDialogDescription>
             {session} is still live. Two omp processes writing one conversation can corrupt it: type
-            in the terminal only while {session} is idle, and do not prompt {session} here
+            in the terminal only while {session} runs no turn, and do not prompt {session} here
             meanwhile.
           </AlertDialogDescription>
         </AlertDialogHeader>
