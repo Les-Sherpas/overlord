@@ -21,13 +21,18 @@ import {
   type PointerEvent,
   type ReactNode,
   useCallback,
+  useEffect,
+  useRef,
   useState,
 } from "react";
 import { Sheet, SheetContent, SheetTitle } from "@/components/molecules/Sheet";
+import { useSidebarOrNull } from "@/components/organisms/Sidebar";
+import { BlockersTab } from "@/features/blockers/BlockersTab";
 import { BrowserLiveView } from "@/features/browser/BrowserLiveView";
 import { Dashboard } from "@/features/dashboard/Dashboard";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
+import { QuestionsTab } from "@/features/questions/QuestionsTab";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useDock } from "./DockProvider";
 import { DockSlot } from "./DockSlot";
@@ -102,6 +107,45 @@ function ResizeHandle({
   );
 }
 
+/** A CSS length in rem (`2rem`), in px at the root's font size. */
+function remToPx(length: string): number {
+  return (
+    Number.parseFloat(length) *
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+  );
+}
+
+/**
+ * Lets the dock fold the app sidebar to its icon rail when a reader tab opens on a narrow desk, and unfold it when the
+ * tab closes. Renders nothing; lives inside the sidebar's provider and the dock's.
+ */
+function DockSidebarLink() {
+  const { registerSidebar } = useDock();
+  const sidebar = useSidebarOrNull();
+  const live = useRef(sidebar);
+  live.current = sidebar;
+  const present = sidebar !== null;
+  useEffect(
+    () =>
+      !present
+        ? undefined
+        : registerSidebar({
+            foldGain: () => {
+              const gap = document.querySelector<HTMLElement>("[data-slot=sidebar-gap]");
+              const style = getComputedStyle(gap ?? document.documentElement);
+              const rail =
+                remToPx(style.getPropertyValue("--rail-item-h")) +
+                2 * remToPx(style.getPropertyValue("--rail-inset"));
+              return Math.max(0, (gap?.offsetWidth ?? 0) - rail);
+            },
+            isOpen: () => (live.current?.open ?? false) && !live.current?.isMobile,
+            setOpen: (next) => live.current?.setOpen(next),
+          }),
+    [present, registerSidebar],
+  );
+  return null;
+}
+
 /** An item tab's body is only the place its list page draws the item's panel into (`ItemSlot`). */
 function ItemHost({ tab }: { readonly tab: ItemTab }) {
   const { setHost } = useDock().items;
@@ -112,9 +156,11 @@ function ItemHost({ tab }: { readonly tab: ItemTab }) {
 /** The body of each built-in tab (its strip entry is `BUILTIN_TABS`): a new built-in tab fails to compile until it has one. */
 const BODIES: Readonly<Record<BuiltinTab, ComponentType>> = {
   artifacts: ArtifactsTab,
+  blockers: BlockersTab,
   dashboard: Dashboard,
   files: FilesTab,
   notifications: NotificationsTab,
+  questions: QuestionsTab,
 };
 
 function BodyOf({ tab }: { readonly tab: Tab }) {
@@ -244,6 +290,7 @@ export function DockFrame({ children }: { readonly children: ReactNode }) {
       className="relative flex min-h-0 min-w-0 flex-1 overflow-x-clip"
       ref={dock.enabled ? dock.setFrame : undefined}
     >
+      <DockSidebarLink />
       <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", full && "hidden")}>{children}</div>
       {!dock.enabled ? null : column ? (
         <AnimatePresence initial={false}>

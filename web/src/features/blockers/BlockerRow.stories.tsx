@@ -13,14 +13,14 @@ const KIND = (kind: string): BlockerJson => {
 };
 
 const meta = {
-  args: { blocker: KIND("wait-task"), main: "Leda", now: Date.now(), project: "/test/workspace" },
+  args: { blocker: KIND("wait-task"), now: Date.now() },
   component: BlockerRow,
   decorators: [
     withPanel,
     (Story) => (
-      <ul className="flex w-96 flex-col rounded-lg bg-popover text-sm ring-1 ring-foreground/10">
+      <div className="flex w-[600px] max-w-full flex-col rounded-lg bg-card px-4 py-3 text-sm ring-1 ring-foreground/10">
         <Story />
-      </ul>
+      </div>
     ),
   ],
   title: "Organisms/Blockers/BlockerRow",
@@ -29,22 +29,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** A task waiting on another: its link, no Clear. */
+/** A task waiting on another: the kind chip, the holder, the age, the sentence, the ID and what clears it, on one line. */
 export const WaitTask: Story = {};
 
-/** A wait with its probe. */
-export const Wait: Story = { args: { blocker: KIND("wait") } };
+/** A wait whose probe cannot run: the amber line down the row's edge. */
+export const WaitProbeBroken: Story = { args: { blocker: KIND("wait") } };
 
-/** A wait on the session's own sub-agents and background jobs: each sub-agent in the detail. */
+/** A wait on the session's own sub-agents and background jobs: the detail stays in the reader. */
 export const WaitOnOwnJobs: Story = { args: { blocker: LOCAL_JOBS_WAIT } };
 
-/** A refusing rule: its refused call in mono, the warn tone. */
+/** A refusing rule: the warn chip. */
 export const Rule: Story = { args: { blocker: KIND("rule") } };
 
-/** A park until a time. */
+/** A park nothing watches: a long sentence cut at two lines. */
 export const Parked: Story = { args: { blocker: KIND("parked") } };
 
-/** A broken agent: the red bar, the ladder having told the user. */
+/** A broken agent: the red line. */
 export const Broken: Story = { args: { blocker: KIND("broken-agent") } };
 
 /** The same in the dark. */

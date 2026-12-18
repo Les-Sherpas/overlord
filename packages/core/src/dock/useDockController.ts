@@ -1,6 +1,7 @@
 import type { PluginsView } from "@overlord/api/plugins/query";
 import { closeTerminal } from "@overlord/api/terminal/terminal";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -13,14 +14,17 @@ import type { Citation, CiteChannel } from "../chat/cite";
 import { type OpenParam, openOf, searchOf } from "../files/search";
 import { screenRegistry } from "../plugins/registry";
 import type { StringStore } from "../stringStore";
+import type { ReaderPlace, ReaderTab } from "./readers";
 import {
   activeOf,
+  activeReaderOf,
   type BrowserTab,
   browserTabOf,
   canFill,
   type DockItem,
   dockReducer,
   drawnWidth,
+  foldsSidebarToFit,
   type ItemKind,
   type ItemTab,
   modeOf,
@@ -35,7 +39,21 @@ import {
   tabsOf,
   terminalOf,
   terminalTabOf,
+  unfoldsSidebarOnClose,
+  wantedWidthOf,
 } from "./state";
+
+/**
+ * The app sidebar beside the dock's frame, as its view registers it: read at the moment a reader tab opens, so the
+ * fold is decided on the frame as it is then.
+ */
+export type DockSidebar = {
+  /** The sidebar is open at its full width (not the icon rail). */
+  readonly isOpen: () => boolean;
+  /** The px folding it to the icon rail gives the frame: its width less the icon rail's. */
+  readonly foldGain: () => number;
+  readonly setOpen: (open: boolean) => void;
+};
 
 /** A chat's cite function: `queueKey` makes a citation replace an unsent one queued under the same key. */
 /** Who asked for the focus: the page head's dock button, the active tab in the strip, or the Files or Artifacts tab's content. */
@@ -63,6 +81,7 @@ export function useDockController({
   url,
   view,
   pushSearch,
+  sidebar,
 }: {
   readonly enabled: boolean;
   readonly project: string;
@@ -75,6 +94,8 @@ export function useDockController({
   readonly view: PluginsView | undefined;
   /** Writes `patch` into the page's search params, replacing the history entry or pushing one. */
   readonly pushSearch: (patch: Record<string, unknown>, replace: boolean) => void;
+  /** The app sidebar a reader tab may fold to its icon rail; null inside while none is mounted. */
+  readonly sidebar: RefObject<DockSidebar | null>;
 }) {
   const [state, dispatch] = useReducer(dockReducer, project, (key) =>
     restore(store.read(storageKey(key))),
@@ -202,6 +223,59 @@ export function useDockController({
     requestFocus("tab");
   }, [mode, requestFocus]);
 
+  const openReader = useCallback(
+    (tab: ReaderTab, item: string | null = null) => {
+      const rail = sidebar.current;
+      const foldSidebar =
+        rail?.isOpen() === true && foldsSidebarToFit(phone, frameWidth, rail.foldGain());
+      if (foldSidebar) {
+        rail.setOpen(false);
+      }
+      dispatch({ foldSidebar, item, mode, tab, type: "open-reader" });
+      // At an entry the reader moves the focus to its own heading; at the list the strip's tab takes it.
+      if (item === null) {
+        requestFocus("tab");
+      }
+    },
+    [frameWidth, mode, phone, requestFocus, sidebar],
+  );
+  // Only what the reader calls read: their hook changes with the reader tabs, not with every move of the dock.
+  const { active: activeTab, readerReturn, readers: places } = state;
+  /** Closes `tab`; `refocus` (the focus was in the dock) moves it to the tab put back, or the dock button when hidden. */
+  const closeReader = useCallback(
+    (tab: ReaderTab, refocus = false) => {
+      const unfold = unfoldsSidebarOnClose({ readerReturn, readers: places }, tab);
+      const back = activeTab === tab ? readerReturn : null;
+      dispatch({ tab, type: "close-reader" });
+      if (unfold) {
+        sidebar.current?.setOpen(true);
+      }
+      if (refocus) {
+        const hidden = back !== null && (mode === "column" ? back.folded : !back.sheetOpen);
+        requestFocus(hidden ? "toggle" : "tab");
+      }
+    },
+    [activeTab, mode, places, readerReturn, requestFocus, sidebar],
+  );
+  const readers = useMemo(
+    () => ({
+      close: closeReader,
+      open: openReader,
+      placeOf: (tab: ReaderTab): ReaderPlace | null => places[tab] ?? null,
+      setPlace: (tab: ReaderTab, patch: Partial<ReaderPlace>) =>
+        dispatch({ patch, tab, type: "set-reader-place" }),
+      /** Closes `tab` when it is the one showing, else opens it at its list. */
+      toggle: (tab: ReaderTab, refocus = false) => {
+        if (visible && activeReaderOf({ active: activeTab, readers: places }) === tab) {
+          closeReader(tab, refocus);
+        } else {
+          openReader(tab);
+        }
+      },
+    }),
+    [activeTab, closeReader, openReader, places, visible],
+  );
+
   return useMemo(
     () => ({
       activate: (tab: Tab) => dispatch({ fill: canFill(tab, registry), tab, type: "activate" }),
@@ -228,6 +302,7 @@ export function useDockController({
         pushSearch({ artifact: id }, false);
         requestFocus("artifacts");
       },
+      readers,
       showArtifact: (id: string) => {
         dispatch({ id, mode, type: "open-artifact" });
         pushSearch({ artifact: id }, false);
@@ -314,7 +389,7 @@ export function useDockController({
         },
       },
       visible,
-      width: drawnWidth(state.width, frameWidth),
+      width: drawnWidth(wantedWidthOf(state), frameWidth),
     }),
     [
       active,
@@ -330,6 +405,7 @@ export function useDockController({
       openFile,
       pushSearch,
       queueCite,
+      readers,
       registerCiteChannel,
       registry,
       requestFocus,

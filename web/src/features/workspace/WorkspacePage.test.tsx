@@ -1,16 +1,13 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
 import { usePanel } from "@overlord/core/panel/context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import { setQuestionsOpen, useQuestionsMenu } from "@/features/questions/questionsMenu";
+import { getReaderRequest } from "@/features/dock/readerRequests";
 import { WorkspacePage } from "./WorkspacePage";
 
-afterEach(() => {
-  cleanup();
-  act(() => setQuestionsOpen(false));
-});
+afterEach(cleanup);
 
 const ANN: AskJson = {
   call: null,
@@ -24,19 +21,15 @@ const ANN: AskJson = {
 
 function Pointer() {
   const { openAsk } = usePanel();
-  const menu = useQuestionsMenu();
   return (
-    <>
-      <button onClick={() => openAsk(ANN)} type="button">
-        Open Ann
-      </button>
-      <output>{menu.open ? `open at ${menu.ask}` : "closed"}</output>
-    </>
+    <button onClick={() => openAsk(ANN)} type="button">
+      Open Ann
+    </button>
   );
 }
 
 describe("a workspace page's openAsk", () => {
-  it("opens the Questions list at the ask and draws no dialog of its own", async () => {
+  it("asks the dock's Questions tab to open at the ask and draws no dialog of its own", async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <WorkspacePage
@@ -51,7 +44,7 @@ describe("a workspace page's openAsk", () => {
       </QueryClientProvider>,
     );
     await userEvent.click(screen.getByRole("button", { name: "Open Ann" }));
-    expect(screen.getByRole("status").textContent).toBe("open at 7");
+    expect(getReaderRequest()).toMatchObject({ item: "ask:7", tab: "questions" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

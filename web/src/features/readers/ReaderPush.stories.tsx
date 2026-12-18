@@ -1,0 +1,228 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { type ReactNode, useEffect, useState } from "react";
+import { Button } from "@/components/atoms/Button";
+import { Kbd } from "@/components/atoms/Kbd";
+import { useDockReaders } from "@/features/dock/DockProvider";
+import { DOCK_API, withDock } from "../../../.storybook/dock";
+import { type ReaderEntry, ReaderPush } from "./ReaderPush";
+
+/** A synthetic entry: the names are the design mock's, never real ones. */
+type DemoEntry = ReaderEntry & {
+  readonly who: string;
+  readonly ticket: string;
+  readonly age: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly stale?: boolean;
+};
+
+const WHO = ["Ivo-3a91", "Bob-7c2e", "Dee-4f21", "Cy-0b17", "main session"] as const;
+const TICKETS = ["search-reindex", "billing-v2", "dashboard-v3", "backup-restore"] as const;
+const TITLES = [
+  "Which rollout plan for the search re-index?",
+  "Merge billing-v2 now, or wait for tonight's nightly run?",
+  "Keep the old dashboard route for one more release?",
+  "Triage 7 flaky tests before the re-index merges",
+  "Approve the new invoice layout?",
+] as const;
+
+function demoEntry(index: number, group: "asks" | "approvals"): DemoEntry {
+  const who = WHO[index % WHO.length] as string;
+  const ticket = TICKETS[index % TICKETS.length] as string;
+  const title =
+    group === "asks"
+      ? (TITLES[index % TITLES.length] as string)
+      : "Run a command with sudo on studio-mini";
+  return {
+    age: `${index + 2}m`,
+    detail: `Row ${index + 1} stands in for the tab's own content: forms, cards and approvals arrive from the tab.`,
+    filterText: `${who} ${ticket} ${title}`.toLowerCase(),
+    group,
+    id: `${group === "asks" ? "ask" : "user"}:${index + 1}`,
+    stale: index === 2,
+    ticket,
+    title,
+    who,
+  };
+}
+
+const SIX: readonly DemoEntry[] = [
+  ...Array.from({ length: 5 }, (_, i) => demoEntry(i, "asks")),
+  demoEntry(5, "approvals"),
+];
+const MANY: readonly DemoEntry[] = [
+  ...Array.from({ length: 52 }, (_, i) => demoEntry(i, "asks")),
+  ...Array.from({ length: 6 }, (_, i) => demoEntry(i + 52, "approvals")),
+];
+
+const GROUPS = [
+  { heading: "ASKS", key: "asks" },
+  { heading: "APPROVALS", key: "approvals" },
+] as const;
+
+/** The reader a demo entry gets: a stale one has no primary button, on purpose. */
+function Demo({
+  entries,
+  openAt,
+  gone,
+}: {
+  entries: readonly DemoEntry[];
+  openAt: string | null;
+  gone: string | null;
+}) {
+  const readers = useDockReaders();
+  const [live, setLive] = useState(entries);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, as the dock opens its tab; the story never re-opens it.
+  useEffect(() => {
+    readers.open("questions", openAt);
+    // Once: the story opens its tab as the dock would.
+  }, []);
+  useEffect(() => {
+    if (gone === null) {
+      return;
+    }
+    const timer = setTimeout(() => setLive(entries.filter((e) => e.id !== gone)), 800);
+    return () => clearTimeout(timer);
+  }, [gone, entries]);
+  const asks = live.filter((e) => e.group === "asks").length;
+  return (
+    <ReaderPush<DemoEntry>
+      entries={live}
+      goneText={(entry) => (
+        <>
+          <b>Answered elsewhere 12 s ago.</b> Nothing you entered here was sent. “{entry.title}”
+        </>
+      )}
+      groups={GROUPS}
+      headline={`${asks} asks · ${live.length - asks} approvals`}
+      noun="Question"
+      renderReader={(entry, controls) => ({
+        actions: controls.gone ? (
+          <Button data-reader-primary onClick={controls.advance}>
+            Next question <Kbd>↓</Kbd>
+          </Button>
+        ) : (
+          <>
+            {entry.stale === true ? null : (
+              <Button data-reader-primary onClick={controls.advance}>
+                Send <Kbd>⌘↵</Kbd>
+              </Button>
+            )}
+            <Button onClick={controls.back} variant="outline">
+              Decline
+            </Button>
+          </>
+        ),
+        body: (
+          <p className="max-w-[68ch] font-sans text-sm text-pretty">
+            {entry.stale === true
+              ? `Asked 1 day 3 hours ago. ${entry.who} may have moved on since. `
+              : ""}
+            {entry.detail}
+          </p>
+        ),
+        heading: entry.title,
+        hint: <>Your answer reaches the main session</>,
+        meta: (
+          <>
+            <b className="font-medium text-foreground">{entry.who}</b>
+            <span>· {entry.ticket}</span>
+            <span>· asked {entry.age} ago</span>
+          </>
+        ),
+      })}
+      renderRow={(entry) => (
+        <div className="flex flex-col gap-0.5">
+          <div className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
+            <span className="truncate">
+              {entry.who} · {entry.ticket}
+            </span>
+            <span className="tabular-nums">{entry.age}</span>
+          </div>
+          <p className="line-clamp-2 font-sans text-sm">{entry.title}</p>
+        </div>
+      )}
+      tab="questions"
+      title="Questions"
+    />
+  );
+}
+
+/** The dock's column for a story: 600px at 1440, 576px at 1024, the sheet's whole width on a phone. */
+function Column({ width, children }: { width: number | "full"; children: ReactNode }) {
+  return (
+    <div
+      className="flex h-[52rem] max-w-full flex-col border bg-sidebar"
+      style={{ width: width === "full" ? "100%" : width }}
+    >
+      {children}
+    </div>
+  );
+}
+
+type Args = {
+  readonly entries: readonly DemoEntry[];
+  readonly openAt: string | null;
+  readonly gone: string | null;
+  readonly width: number | "full";
+};
+
+const meta = {
+  args: { entries: SIX, gone: null, openAt: null, width: 600 },
+  decorators: [withDock],
+  parameters: { api: DOCK_API, layout: "fullscreen" },
+  render: ({ entries, openAt, gone, width }) => (
+    <Column width={width}>
+      <Demo entries={entries} gone={gone} openAt={openAt} />
+    </Column>
+  ),
+  title: "Organisms/Readers/ReaderPush",
+} satisfies Meta<Args>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** The list at 1440: group heads with their counts, the cursor on the first row. */
+export const List: Story = {};
+
+/** The list at 1024, where the sidebar has folded to its rail and the dock is 576px. */
+export const ListNarrow: Story = { args: { width: 576 } };
+
+/** The list on a phone: the dock's sheet carries the same push. */
+export const ListPhone: Story = {
+  args: { width: "full" },
+  globals: { viewport: { isRotated: false, value: "mobile1" } },
+};
+
+/** The list, dark. */
+export const ListDark: Story = { globals: { theme: "dark" } };
+
+/** 58 entries: the Filter field appears (`/` focuses it) and the group heads stick. */
+export const ListMany: Story = { args: { entries: MANY } };
+
+/** The reader of the second ask: head row, "2 of 6", ↑ ↓, the pinned action bar. */
+export const Reader: Story = { args: { openAt: "ask:2" } };
+
+/** The reader at 1024. */
+export const ReaderNarrow: Story = { args: { openAt: "ask:2", width: 576 } };
+
+/** The reader on a phone. */
+export const ReaderPhone: Story = {
+  args: { openAt: "ask:2", width: "full" },
+  globals: { viewport: { isRotated: false, value: "mobile1" } },
+};
+
+/** The reader, dark. */
+export const ReaderDark: Story = { args: { openAt: "ask:2" }, globals: { theme: "dark" } };
+
+/** A stale ask: no primary button in the action bar, on purpose. */
+export const ReaderStale: Story = { args: { openAt: "ask:3" } };
+
+/** The open entry is answered elsewhere after a moment: the status banner, then "Next question ↓". */
+export const ReaderResolvedElsewhere: Story = { args: { gone: "ask:2", openAt: "ask:2" } };
+
+/** Nothing waits: the empty state, with the button that leaves the tab. */
+export const Empty: Story = { args: { entries: [] } };
+
+/** Nothing waits, dark. */
+export const EmptyDark: Story = { args: { entries: [] }, globals: { theme: "dark" } };

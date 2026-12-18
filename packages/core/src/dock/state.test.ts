@@ -13,6 +13,7 @@ import {
   dockReducer,
   drawnWidth,
   FILE_HISTORY_LIMIT,
+  foldsSidebarToFit,
   INITIAL,
   isBrowserTab,
   isPromptTab,
@@ -25,6 +26,8 @@ import {
   tabsOf,
   terminalIdOf,
   terminalTabOf,
+  unfoldsSidebarOnClose,
+  wantedWidthOf,
 } from "./state";
 
 const NONE = screenRegistry(undefined, []);
@@ -668,5 +671,147 @@ describe("pruning screens that are all live", () => {
   it("returns the state itself, so the dock's prune on each registry change settles", () => {
     const state = run([{ fill: false, key: "screen:p@m/l", mode: "column", type: "open-screen" }]);
     expect(dockReducer(state, { live: ["screen:p@m/l"], type: "prune-screens" })).toBe(state);
+  });
+});
+
+describe("reader tabs (Questions and Blockers)", () => {
+  const openReader = (
+    tab: "questions" | "blockers",
+    item: string | null = null,
+    extra: { foldSidebar?: boolean; mode?: "column" | "sheet" } = {},
+  ): DockAction => ({
+    foldSidebar: extra.foldSidebar ?? false,
+    item,
+    mode: extra.mode ?? "column",
+    tab,
+    type: "open-reader",
+  });
+
+  it("opens at the list, or at an entry's reader, and shows the tab in the strip", () => {
+    const list = run([openReader("questions")]);
+    expect(list.readers.questions).toEqual({ filter: "", item: null, scroll: 0, view: "list" });
+    expect(list.active).toBe("questions");
+    expect(tabsOf(list, NONE)).toContain("questions");
+    const reader = run([openReader("blockers", "B7")]);
+    expect(reader.readers.blockers).toMatchObject({ item: "B7", view: "reader" });
+  });
+
+  it("opening again at the list keeps the cursor, and at another entry moves to its reader", () => {
+    const state = run([
+      openReader("questions", "ask:1"),
+      {
+        patch: { item: "ask:1", scroll: 40, view: "list" },
+        tab: "questions",
+        type: "set-reader-place",
+      },
+      openReader("questions"),
+    ]);
+    expect(state.readers.questions).toMatchObject({ item: "ask:1", scroll: 40, view: "list" });
+    expect(run([openReader("questions", "ask:2")], state).readers.questions).toMatchObject({
+      item: "ask:2",
+      view: "reader",
+    });
+  });
+
+  it("closing puts back the tab, the fold and the sheet the dock had", () => {
+    const before = run([open(A), { folded: true, type: "set-folded" }]);
+    const closed = run(
+      [openReader("questions"), { tab: "questions", type: "close-reader" }],
+      before,
+    );
+    expect(closed.active).toBe("files");
+    expect(closed.folded).toBe(true);
+    expect(closed.readers).toEqual({});
+    expect(closed.readerReturn).toBeNull();
+  });
+
+  it("remembers the dock it found once: a second reader tab does not overwrite it", () => {
+    const state = run([openReader("questions"), openReader("blockers")], run([open(A)]));
+    expect(state.readerReturn?.active).toBe("files");
+    const back = run([{ tab: "blockers", type: "close-reader" }], state);
+    expect(back.active).toBe("files");
+    expect(back.readers.questions).toBeDefined();
+  });
+
+  it("closing a tab that is not showing leaves the active one", () => {
+    const state = run([openReader("questions"), openReader("blockers")]);
+    const after = run([{ tab: "questions", type: "close-reader" }], state);
+    expect(after.active).toBe("blockers");
+    expect(after.readerReturn).not.toBeNull();
+  });
+
+  it("gives the sidebar back only when the last reader tab closes", () => {
+    const state = run([
+      openReader("questions", null, { foldSidebar: true }),
+      openReader("blockers"),
+    ]);
+    expect(unfoldsSidebarOnClose(state, "questions")).toBe(false);
+    const one = run([{ tab: "questions", type: "close-reader" }], state);
+    expect(unfoldsSidebarOnClose(one, "blockers")).toBe(true);
+    expect(unfoldsSidebarOnClose(INITIAL, "blockers")).toBe(false);
+  });
+
+  it("folds the sidebar only on a desk frame it brings to 960 px, never on a phone or a frame it cannot save", () => {
+    expect(foldsSidebarToFit(false, 768, 208)).toBe(true);
+    expect(foldsSidebarToFit(false, 700, 208)).toBe(false);
+    expect(foldsSidebarToFit(false, 1000, 208)).toBe(false);
+    expect(foldsSidebarToFit(true, 768, 208)).toBe(false);
+    expect(foldsSidebarToFit(false, null, 208)).toBe(false);
+  });
+
+  it("keeps a width of its own: a drag on a reader tab leaves the Dashboard's width", () => {
+    const state = run([{ type: "set-width", width: 500 }, openReader("questions")]);
+    expect(wantedWidthOf(state)).toBe(600);
+    const dragged = run([{ type: "set-width", width: 640.4 }], state);
+    expect(dragged.width).toBe(500);
+    expect(dragged.readingWidth).toBe(640);
+    expect(wantedWidthOf(dragged)).toBe(640);
+    const closed = run([{ tab: "questions", type: "close-reader" }], dragged);
+    expect(wantedWidthOf(closed)).toBe(500);
+  });
+
+  it("holds the reading width off the page like any width", () => {
+    expect(drawnWidth(wantedWidthOf(run([openReader("questions")])), 1000)).toBe(600);
+    expect(drawnWidth(900, 1000)).toBe(600);
+  });
+
+  it("persists the reading width but not the tab: a reload returns to the dock it took over", () => {
+    const state = run([
+      open(A),
+      { folded: true, type: "set-folded" },
+      openReader("questions"),
+      { type: "set-width", width: 640 },
+    ]);
+    const stored = JSON.parse(persistedOf(state));
+    expect(stored).toMatchObject({ active: "files", folded: true, readingWidth: 640 });
+    const back = restore(persistedOf(state));
+    expect(back.readers).toEqual({});
+    expect(back.readingWidth).toBe(640);
+    expect(restore(JSON.stringify({ ...stored, active: "questions" })).active).toBe("dashboard");
+  });
+
+  it("reads storage written before the reading width as none", () => {
+    const old = JSON.stringify({
+      active: "dashboard",
+      artifact: null,
+      files: null,
+      folded: false,
+      v: 2,
+      width: 420,
+    });
+    expect(restore(old)).toMatchObject({ readingWidth: null, width: 420 });
+  });
+
+  it("moves within an open tab only, and a place set to what it is leaves the state itself", () => {
+    const state = run([openReader("questions")]);
+    const same = run([{ patch: { scroll: 0 }, tab: "questions", type: "set-reader-place" }], state);
+    expect(same).toBe(state);
+    expect(
+      run([{ patch: { filter: "x" }, tab: "blockers", type: "set-reader-place" }], state),
+    ).toBe(state);
+    expect(
+      run([{ patch: { filter: "x" }, tab: "questions", type: "set-reader-place" }], state).readers
+        .questions?.filter,
+    ).toBe("x");
   });
 });

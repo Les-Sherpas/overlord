@@ -78,3 +78,89 @@ export const CARD_ASK: AskJson = {
   slug: null,
   urgent: null,
 };
+
+const HOUR = 60 * MINUTE;
+
+/** A plain two-option choice, which a list row answers in place while it is fresh. */
+export const KEEP =
+  '<form><p>Keep the old dashboard route for one more release?</p><label><input type="radio" name="keep" value="keep"> Keep</label><label><input type="radio" name="keep" value="remove"> Remove</label></form>';
+
+/** A form with a table, a three-way choice and a free note: the reader's full-width case. */
+export const ROLLOUT =
+  '<form><p>The re-index of the catalogue search is ready. Three ways to roll it out, measured on the staging copy last night:</p><table><tr><th>Plan</th><th>Downtime</th><th>Duration</th><th>Risk</th></tr><tr><td>Shadow, then switch</td><td>none</td><td>6 h 10</td><td>low: twice the disk for 6 h</td></tr><tr><td>Rolling by shard</td><td>none</td><td>9 h 40</td><td>medium: mixed rankings</td></tr><tr><td>Stop and rebuild</td><td>38 min</td><td>2 h 05</td><td>high: search is down</td></tr></table><fieldset><legend>Plan</legend><label><input type="radio" name="plan" value="shadow" checked> Shadow, then switch</label><label><input type="radio" name="plan" value="rolling"> Rolling by shard</label><label><input type="radio" name="plan" value="stop"> Stop and rebuild</label></fieldset><label>Note <input type="text" name="note"></label></form>';
+
+/** The lead\'s booldeck: seven flaky tests to keep or drop, each a yes/no card. */
+export const TRIAGE =
+  "<form><h3>Triage 7 flaky tests before the re-index merges</h3><booldeck>" +
+  [
+    "search_rank_ties",
+    "index_swap_atomic",
+    "billing_rounding",
+    "export_csv_bom",
+    "notify_digest_order",
+    "shard_rebalance",
+    "cache_warm_start",
+  ]
+    .map(
+      (name) =>
+        `<card name="${name}"><p>Quarantine ${name}?</p><p>Failed 3 of the last 40 runs.</p></card>`,
+    )
+    .join("") +
+  "</booldeck></form>";
+
+/** The Questions tab's world: every kind of ask and an approval, the ages the stories read (fresh, urgent, a day old). */
+export const TAB_ASKS: readonly AskJson[] = [
+  {
+    call: null,
+    created: ago(12),
+    html: ROLLOUT,
+    id: 21,
+    session: "Lead",
+    slug: null,
+    urgent: "The staging copy expires at 18:00; after that the measurements must be run again.",
+  },
+  {
+    call: null,
+    created: ago(8),
+    html: KEEP,
+    id: 22,
+    session: "Lead",
+    slug: "billing-v2",
+    urgent: null,
+  },
+  {
+    call: null,
+    created: ago(27 * 60),
+    html: KEEP,
+    id: 23,
+    session: "Ann",
+    slug: "dashboard-v3",
+    urgent: null,
+  },
+  {
+    call: "toolu_triage",
+    created: ago(2 * 60),
+    html: TRIAGE,
+    id: 24,
+    session: "Ivo",
+    slug: "search-reindex",
+    urgent: null,
+  },
+  { ...CARD_ASK, id: 25, session: "Bob", slug: "billing-v2" },
+];
+
+/** Many asks for the 50+ case: the filter appears above 12 entries and the group head counts them all. */
+export function manyAsks(count: number): readonly AskJson[] {
+  return Array.from(
+    { length: count },
+    (_, at): AskJson => ({
+      call: null,
+      created: ago(10 + (at * HOUR) / MINUTE / 4),
+      html: at % 3 === 0 ? ROLLOUT : KEEP,
+      id: 100 + at,
+      session: ["Ann", "Bob", "Cy", "Dee", "Ivo"][at % 5] ?? "Ann",
+      slug: `ticket-${at % 9}`,
+      urgent: null,
+    }),
+  );
+}
