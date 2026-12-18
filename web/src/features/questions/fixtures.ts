@@ -32,7 +32,7 @@ export const ASKS: readonly AskJson[] = [
 ];
 
 export const MERGE: UserApproval = {
-  argv: ["merge", "admin", "ask", "--repo", "Les-Sherpas/overlord", "--pr", "142"],
+  argv: ["merge", "admin", "ask", "--repo", "acme/overlord", "--pr", "142"],
   decided: null,
   id: 4,
   requested: ago(8),

@@ -303,7 +303,7 @@ web-build:
 
 [group('web')]
 [working-directory('web')]
-[doc('Storybook on :6006: every component of web/src/components, by atomic tier, and the features' stories')]
+[doc('Storybook on :6006: every component of web/src/components, by atomic tier, plus the feature stories')]
 web-storybook:
     bun run storybook
 

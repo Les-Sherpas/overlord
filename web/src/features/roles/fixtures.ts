@@ -4,10 +4,10 @@ const TARGET = {
   base: "main",
   default_base: "main",
   off_default: false,
-  repo: "Les-Sherpas/overlord",
+  repo: "acme/overlord",
 };
 
-/** A merge slot of Les-Sherpas/overlord's main, ready, `over` its differences. */
+/** A merge slot of acme/overlord's main, ready, `over` its differences. */
 export function slot(n: number, over: Partial<SlotRow>): SlotRow {
   return {
     ...TARGET,
