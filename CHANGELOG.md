@@ -2,6 +2,20 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.10.0](https://github.com/Les-Sherpas/overlord/compare/v13.9.0...v13.10.0) (2026-12-18)
+
+
+### Features
+
+* **chat:** pin any message and spin it off as a ticket ([#320](https://github.com/Les-Sherpas/overlord/issues/320)) ([6f6a0c8](https://github.com/Les-Sherpas/overlord/commit/6f6a0c8d9169fe631b4df25278fec0495b8dcd79))
+* **ecluse:** read batch-mode queues ([#335](https://github.com/Les-Sherpas/overlord/issues/335)) ([c585688](https://github.com/Les-Sherpas/overlord/commit/c5856888e8c754531e0988d4ede31a070cd03f22))
+
+
+### Bug Fixes
+
+* **merge:** a labelled slot keeps écluse's label while it stays ready on its head ([#338](https://github.com/Les-Sherpas/overlord/issues/338)) ([d43d14d](https://github.com/Les-Sherpas/overlord/commit/d43d14dfb9e79d92cda1abe61075c778bcdacaed))
+* **merge:** label lane judges checks on écluse's admission checks, not its own ([#337](https://github.com/Les-Sherpas/overlord/issues/337)) ([60779de](https://github.com/Les-Sherpas/overlord/commit/60779dec795cb5c5aa080714889f3a09e4cf4a37))
+
 ## [13.9.0](https://github.com/Les-Sherpas/overlord/compare/v13.8.0...v13.9.0) (2026-12-18)
 
 
