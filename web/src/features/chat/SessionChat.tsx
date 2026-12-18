@@ -229,6 +229,7 @@ export function SessionChat({
             <Queued
               deliver={deliver}
               dismiss={dismiss}
+              listed={chat.listed}
               queue={chat.state.queue}
               remove={removeQueued}
               resend={resend}

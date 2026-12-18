@@ -166,6 +166,8 @@ type SessionEvents = {
   readonly loadEarlier: () => void;
   /** What the user sent that the conversation has not echoed yet, in the order sent. */
   readonly sent: readonly Sent[];
+  /** The sends the agent's queue lists now: their pictures, which its queue does not carry. */
+  readonly listed: readonly Sent[];
   /** Draws `body` as sent, in flight; its id. */
   readonly begin: (body: PromptBody) => string;
   /** `cid`'s POST answered: taken, or refused for `error`. */
@@ -462,6 +464,7 @@ export function useSessionEvents(
     loaded,
     reload,
     resend,
+    listed: outbox.listed,
     sent: outbox.sent,
     settle,
     state,

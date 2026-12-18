@@ -1,15 +1,17 @@
 import { messageOf } from "@overlord/api/errors";
 import { parseCited, wordsOf } from "@overlord/core/chat/cite";
 import type { Queue } from "@overlord/core/chat/fold";
-import type { Sent } from "@overlord/core/chat/outbox";
+import { queuedImages, type Sent } from "@overlord/core/chat/outbox";
 import { plainTaskRefs } from "@overlord/core/chat/tasks";
 import { MOTION_DURATION_S, MOTION_EASE_MOVE, MOTION_FAST_S } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
-import { InfoIcon, ListEndIcon, Loader2Icon, SquareIcon, XIcon } from "lucide-react";
+import { ImageIcon, InfoIcon, ListEndIcon, Loader2Icon, SquareIcon, XIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import { ImageStrip, numbered } from "@/components/ImageThumb";
 import { AnimatedItem, AnimatedList } from "@/components/ui/animated-list";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useReducedMotion } from "@/lib/motion";
 import { postFailure } from "@/lib/notify";
 
@@ -23,14 +25,20 @@ function lineOf(text: string): string {
   return n === 0 ? words : `(cites ${n} excerpt${n === 1 ? "" : "s"}) ${words}`;
 }
 
-/** The message's first words: what a control that acts on it is named after, since its label cannot carry them all. */
-function headOf(text: string): string {
+/**
+ * The message's first words: what a control that acts on it is named after, since its label cannot carry them all. A
+ * message of pictures alone is named after them.
+ */
+function headOf(text: string, pictures: number): string {
   const words = wordsOf(text)
     .split(/\s+/)
     .filter((word) => word !== "");
   const head = words.slice(0, 8).join(" ");
   if (head === "") {
-    return "this message";
+    if (pictures === 0) {
+      return "this message";
+    }
+    return pictures === 1 ? "an image" : `${pictures} images`;
   }
   return words.length > 8 ? `${head}…` : head;
 }
@@ -57,6 +65,8 @@ type Row = {
   /** The row's own state: in the agent's queue (`queued`), or sent and not listed yet (`sending`) or refused (`failed`). */
   readonly state: "queued" | "sending" | "failed";
   readonly sent?: Sent;
+  /** The pictures it carries, as this page sent them; none known for a message sent elsewhere. */
+  readonly images: readonly { readonly data: string; readonly mimeType: string }[];
 };
 
 /** When a message of `kind` reaches the session, in full and as the row says it. */
@@ -76,6 +86,7 @@ const ROW_BUTTON = "shrink-0 border-transparent bg-transparent text-muted-foregr
 export function Queued({
   deliver,
   dismiss,
+  listed,
   queue,
   remove,
   resend,
@@ -84,6 +95,8 @@ export function Queued({
   /** Stop the turn and send `message` now. */
   readonly deliver: (message: string, kind: QueuedKind) => Promise<unknown>;
   readonly dismiss: (cid: string) => void;
+  /** What this page sent that `queue` lists: the pictures its plain text lacks. */
+  readonly listed: readonly Sent[];
   readonly queue: Queue;
   /** Take `message` out of its queue. */
   readonly remove: (message: string, kind: QueuedKind) => Promise<unknown>;
@@ -104,11 +117,19 @@ export function Queued({
     const texts = kind === "steering" ? queue.steering : queue.followUp;
     const sentHere = unsent.filter((one) => one.queue === kind);
     const keys = keysOf(kind, [...texts, ...sentHere.map((one) => one.body.message)]);
+    const pictures = queuedImages(listed, kind, texts);
     texts.forEach((text, index) => {
-      rows.push({ key: keys[index] ?? text, kind, state: "queued", text });
+      rows.push({
+        images: pictures[index] ?? [],
+        key: keys[index] ?? text,
+        kind,
+        state: "queued",
+        text,
+      });
     });
     sentHere.forEach((one, index) => {
       rows.push({
+        images: one.body.images ?? [],
         key: keys[texts.length + index] ?? one.cid,
         kind,
         sent: one,
@@ -206,6 +227,7 @@ function QueueRow({
 }) {
   const busy = pending === row.key;
   const line = lineOf(row.text);
+  const head = headOf(row.text, row.images.length);
   const { sent } = row;
   return (
     <div
@@ -236,14 +258,35 @@ function QueueRow({
         {WHEN[row.kind].short}
       </span>
       {/* On a phone the message takes the full width of a line of its own under its tag and buttons. */}
-      <span className="flex min-w-0 flex-1 items-baseline gap-1 max-md:order-1 max-md:basis-full max-md:pl-6">
-        {/* A phone has no tooltip: there the message wraps on up to two lines instead of cutting to a few words. */}
-        <span
-          className="truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal"
-          title={line}
-        >
-          {line}
-        </span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 max-md:order-1 max-md:basis-full max-md:pl-6">
+        {row.images.length === 0 ? null : (
+          <ImageStrip
+            className="shrink-0 flex-nowrap"
+            images={numbered(row.images)}
+            label={`Queued images: ${row.images.length}`}
+            small
+          />
+        )}
+        {line !== "" ? (
+          // A phone has no tooltip: there the message wraps on up to two lines instead of cutting to a few words.
+          <span
+            className="truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal"
+            title={line}
+          >
+            {line}
+          </span>
+        ) : (
+          // Pictures alone: the queue's text is empty, so the row says what it holds; pictures sent from elsewhere
+          // reach this page without their bytes.
+          <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
+            {row.images.length === 0 ? (
+              <ImageIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            ) : null}
+            <span className="truncate">
+              {row.images.length > 1 ? `${row.images.length} images` : "Image"}
+            </span>
+          </span>
+        )}
         {row.state === "sending" ? (
           <span className="shrink-0 text-xs text-muted-foreground">· sending…</span>
         ) : null}
@@ -277,7 +320,7 @@ function QueueRow({
           />
           <Button
             aria-busy={busy}
-            aria-label={`Remove from the queue: ${headOf(row.text)}`}
+            aria-label={`Remove from the queue: ${head}`}
             className={ROW_BUTTON}
             disabled={pending !== null}
             onClick={onRemove}
@@ -298,8 +341,9 @@ const STOP_AND_SEND_CONFIRM_MS = 2_000;
 
 /**
  * A queued message's Stop and send: it stops the running turn, so it takes two presses as the composer's Stop does, and
- * wears Stop's square, not Send's arrow. The first press arms it (its tone turns, its name says to press again), the
- * second within `STOP_AND_SEND_CONFIRM_MS` sends; one stray tap never stops a turn.
+ * wears Stop's square, not Send's arrow. The first press arms it (its tone turns, a `Press again` line shows beside it,
+ * its name and tooltip say to press again), the second within `STOP_AND_SEND_CONFIRM_MS` sends; one stray tap never
+ * stops a turn.
  */
 function StopAndSend({
   busy,
@@ -326,30 +370,44 @@ function StopAndSend({
     timer.current = setTimeout(() => setArmed(false), STOP_AND_SEND_CONFIRM_MS);
   };
   return (
-    <Button
-      aria-busy={busy}
-      aria-label={
-        armed ? `Press again to stop the turn and send: ${head}` : `Stop and send: ${head}`
-      }
-      className={cn(
-        ROW_BUTTON,
-        armed && "bg-destructive-soft text-destructive ring-1 ring-destructive-border",
-      )}
-      disabled={disabled}
-      onClick={press}
-      size="icon-compact"
-      title={
-        armed
-          ? "Press again to stop the running turn and send this now"
-          : "Stop the running turn and send this now"
-      }
-      variant="ghost"
-    >
-      {busy ? (
-        <Loader2Icon aria-hidden="true" className="animate-spin" />
-      ) : (
-        <SquareIcon aria-hidden="true" className={armed ? "fill-current" : undefined} />
-      )}
-    </Button>
+    <>
+      {armed ? (
+        <span aria-hidden="true" className="mr-1 text-(length:--text-2xs) text-destructive">
+          Press again
+        </span>
+      ) : null}
+      <Tooltip>
+        <TooltipTrigger
+          delay={0}
+          render={
+            <Button
+              aria-busy={busy}
+              aria-label={
+                armed ? `Press again to stop the turn and send: ${head}` : `Stop and send: ${head}`
+              }
+              className={cn(
+                ROW_BUTTON,
+                armed && "bg-destructive-soft text-destructive ring-1 ring-destructive-border",
+              )}
+              disabled={disabled}
+              onClick={press}
+              size="icon-compact"
+              variant="ghost"
+            />
+          }
+        >
+          {busy ? (
+            <Loader2Icon aria-hidden="true" className="animate-spin" />
+          ) : (
+            <SquareIcon aria-hidden="true" className={armed ? "fill-current" : undefined} />
+          )}
+        </TooltipTrigger>
+        <TooltipContent>
+          {armed
+            ? "Press again to stop the running turn and send this message now"
+            : "Stop the running turn and send this message now (press twice)"}
+        </TooltipContent>
+      </Tooltip>
+    </>
   );
 }

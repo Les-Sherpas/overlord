@@ -1,4 +1,5 @@
 import type { Queue } from "@overlord/core/chat/fold";
+import { type Sent, sentOf } from "@overlord/core/chat/outbox";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ const REBASE = "And then rebase #588.";
 function draw(
   over: {
     readonly deliver?: (message: string, kind: keyof Queue) => Promise<unknown>;
+    readonly listed?: readonly Sent[];
     readonly queue?: Queue;
     readonly remove?: (message: string, kind: keyof Queue) => Promise<unknown>;
   } = {},
@@ -21,6 +23,7 @@ function draw(
     <Queued
       deliver={deliver}
       dismiss={() => undefined}
+      listed={over.listed ?? []}
       queue={over.queue ?? { followUp: [], steering: [HTTPS] }}
       remove={remove}
       resend={() => undefined}
