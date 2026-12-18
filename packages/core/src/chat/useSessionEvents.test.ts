@@ -105,7 +105,9 @@ afterEach(() => {
 
 describe("useSessionEvents", () => {
   it("joins once at the transcript's cursor, reports the open stream, and closes it on unmount", async () => {
-    const { result, unmount } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result, unmount } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     const source = streams.all[0];
     expect(source?.url).toContain("after=0");
@@ -153,7 +155,9 @@ describe("useSessionEvents", () => {
         session: "/sessions/ann.jsonl",
       }),
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() => {
       result.current.begin({ message: "hello" });
@@ -188,7 +192,9 @@ describe("useSessionEvents", () => {
         session: "/sessions/ann.jsonl",
       }),
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(result.current.state.entries).toHaveLength(3));
     held = [entry(1)];
     act(() => result.current.reload());
@@ -205,7 +211,9 @@ describe("useSessionEvents", () => {
           ? { ...PAGE, entries: [said(1), said(2)], lines: 2, next: "20:2:e2" }
           : { ...PAGE, entries: [said(4)], lines: 4, next: "40:4:e4" },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     expect(streams.all[0]?.url).toContain("after=20%3A2%3Ae2");
     // The stream's catch-up read sends one more persisted entry: the next read starts after it.
@@ -237,7 +245,9 @@ describe("useSessionEvents", () => {
           ? { ...PAGE, entries: [said(1)], next: "10:1:e1" }
           : { ...PAGE, entries: [said(2), said(2)], lines: 2, next: "20:2:e2" },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() => streams.all[0]?.emit("entry", JSON.stringify(said(2)), "20:2:e2"));
     act(() => streams.all[0]?.emit("agent", JSON.stringify({ type: "agent_start" })));
@@ -257,7 +267,9 @@ describe("useSessionEvents", () => {
           ? { ...PAGE, entries: [said(1)], next: "10:1:e1" }
           : { ...PAGE, entries: [said(2)], next: "20:2:e2" },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths, true));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }, true),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     act(() => streams.all[0]?.fail(true));
@@ -283,7 +295,9 @@ describe("useSessionEvents", () => {
               reset: "entry e2 is no longer before byte 20",
             },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() =>
       streams.all[0]?.emit("overlord", JSON.stringify({ reason: "lagged", type: "reset" })),
@@ -312,7 +326,9 @@ describe("useSessionEvents", () => {
         }
       },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
     expect(result.current.history).toMatchObject({ above: 20, lines: 30, more: true });
     act(() => result.current.loadEarlier());
@@ -336,7 +352,9 @@ describe("useSessionEvents", () => {
   describe("history the user loaded earlier", () => {
     it("stays loaded while new turns arrive and the stream rejoins", async () => {
       servePages(() => 3);
-      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      const { result } = renderHook(() =>
+        useSessionEvents("Ann", "workspace", { conversations, depths }),
+      );
       await waitFor(() => expect(streams.all).toHaveLength(1));
       act(() => result.current.loadEarlier());
       await waitFor(() => expect(result.current.state.entries).toHaveLength(2));
@@ -361,10 +379,14 @@ describe("useSessionEvents", () => {
       rerender({ session: "Bob" });
       await waitFor(() => expect(calls).toHaveLength(3));
       rerender({ session: "Ann" });
-      await waitFor(() =>
-        expect(texts(result.current.state.entries)).toEqual(["message 2", "message 3"]),
-      );
-      expect(calls.map((c) => [c.path.split("/")[3], c.query["before"] ?? "latest"])).toEqual([
+      // Drawn in the very render that names Ann again: no wait, no read of the latest page.
+      expect(texts(result.current.state.entries)).toEqual(["message 2", "message 3"]);
+      expect(result.current.loaded).toBe(true);
+      expect(result.current.history).toMatchObject({ above: 10, loading: false, more: true });
+      await waitFor(() => expect(calls).toHaveLength(4));
+      expect(
+        calls.map((c) => [c.path.split("/")[3], c.query["after"] ?? c.query["before"] ?? "latest"]),
+      ).toEqual([
         ["Ann", "latest"],
         ["Ann", "200:20:e2"],
         ["Bob", "latest"],
@@ -377,7 +399,9 @@ describe("useSessionEvents", () => {
     it("is read again after a reload from the tab's store, down to the same line of a file that grew since", async () => {
       let pages = 3;
       const calls = servePages(() => pages);
-      const first = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      const first = renderHook(() =>
+        useSessionEvents("Ann", "workspace", { conversations, depths }),
+      );
       await waitFor(() => expect(first.result.current.state.entries).toHaveLength(1));
       act(() => first.result.current.loadEarlier());
       await waitFor(() => expect(first.result.current.state.entries).toHaveLength(2));
@@ -411,7 +435,9 @@ describe("useSessionEvents", () => {
       const calls = servePages(() => 3);
       depths.keep("workspace", "Ann", 0);
       depths.forget("workspace", "Ann");
-      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+      const { result } = renderHook(() =>
+        useSessionEvents("Ann", "workspace", { conversations, depths }),
+      );
       await waitFor(() => expect(texts(result.current.state.entries)).toEqual(["message 3"]));
       expect(calls).toHaveLength(1);
       expect(result.current.history.loading).toBe(false);
@@ -425,7 +451,9 @@ describe("useSessionEvents", () => {
           ? { ...PAGE, above: 5, before: "50:5:e1", entries: [said(2)], lines: 6 }
           : Response.json({ error: "overlordd is down" }, { status: 500 }),
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
     act(() => result.current.loadEarlier());
     await waitFor(() => expect(result.current.history.error).toBe("overlordd is down"));
@@ -446,7 +474,9 @@ describe("useSessionEvents", () => {
           : { ...PAGE, above: 5, before: "50:5:e1", entries: [said(2)], lines: 6 };
       },
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(result.current.state.entries).toHaveLength(1));
     act(() => result.current.loadEarlier());
     await waitFor(() => expect(texts(result.current.state.entries)).toEqual(["message 7"]));
@@ -479,7 +509,9 @@ describe("useSessionEvents", () => {
 
   it("drops a frame that does not fit without calling the conversation unread", async () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() => streams.all[0]?.emit("overlord", JSON.stringify({ type: "hello" })));
     expect(result.current.error).toBeNull();
@@ -526,7 +558,9 @@ describe("useSessionEvents", () => {
         "GET /api/sessions/:id/transcript": () => (recorded ? transcript : unrecorded()),
       });
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths, true));
+      const { result } = renderHook(() =>
+        useSessionEvents("Ann", "workspace", { conversations, depths }, true),
+      );
       await act(() => vi.advanceTimersByTimeAsync(100));
       expect(calls).toHaveLength(1);
       expect(result.current.unrecorded).toBe(true);
@@ -565,7 +599,9 @@ describe("useSessionEvents", () => {
           : { ...PAGE, entries: [] },
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths, true));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }, true),
+    );
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(result.current.error).toBe("overlordd is down");
     expect(calls).toHaveLength(1);
@@ -587,7 +623,9 @@ describe("useSessionEvents", () => {
         session: "/sessions/ann.jsonl",
       }),
     });
-    const { result } = renderHook(() => useSessionEvents("Ann", "workspace", depths, true));
+    const { result } = renderHook(() =>
+      useSessionEvents("Ann", "workspace", { conversations, depths }, true),
+    );
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() => streams.last().open());
     await waitFor(() => expect(result.current.connected).toBe(true));

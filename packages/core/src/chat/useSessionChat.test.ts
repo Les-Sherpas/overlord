@@ -77,7 +77,12 @@ function renderChat(session = "Ann") {
   const depths = createTranscriptDepths({ read: () => null, write: () => false });
   const conversations = createConversationCache(4);
   return renderHook(
-    () => useSessionChat(session, "/test/workspace", { depths, predictions: false }),
+    () =>
+      useSessionChat(session, "/test/workspace", {
+        conversations,
+        depths,
+        predictions: false,
+      }),
     { wrapper },
   );
 }

@@ -4,6 +4,7 @@ import { messageOf } from "@overlord/api/errors";
 import type { SessionEventFrame, TranscriptEntry } from "@overlord/api/events";
 import type { EventStream } from "@overlord/api/platform";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { ConversationCache, HeldConversation, Page } from "./conversationCache";
 import { type ChatState, fold, initial, liveEntries, prepend, resync } from "./fold";
 import {
   begin as addSent,
@@ -456,6 +457,17 @@ export function useSessionEvents(
       readAbove(cursor, (read) => depths.keep(project, session, read.above));
     void join();
     return () => {
+      // A rewind's read of the latest page is pending (`held` null): what the page holds no longer stands.
+      const kept = committed.current;
+      if (held === null || kept.cursor === null) {
+        conversations.forget(project, session);
+      } else {
+        conversations.keep(project, session, {
+          chat: kept.chat,
+          cursor: kept.cursor,
+          page: kept.page,
+        });
+      }
       stopped = true;
       wake.current = () => undefined;
       reloadNow.current = () => undefined;

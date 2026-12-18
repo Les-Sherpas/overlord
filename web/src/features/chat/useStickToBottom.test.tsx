@@ -211,4 +211,36 @@ describe("useStickToBottom", () => {
     moved(300);
     expect(screen.getByRole("button", { name: "Latest" })).not.toBeNull();
   });
+
+  describe("the place the reader left", () => {
+    /** Mounts a log over 2000 px whose place is kept in `held` across mounts, as a return to the chat does. */
+    function mountKept(held: { top: number | null }) {
+      return render(
+        <Log height={{ px: 2000 }} place={{ keep: (top) => (held.top = top), top: held.top }} />,
+      );
+    }
+
+    it("opens where the reader left it, off the end, with the way back showing", () => {
+      const held: { top: number | null } = { top: null };
+      const first = mountKept(held);
+      const log = screen.getByTestId("log");
+      fireEvent.wheel(log, { deltaY: -1000 });
+      log.scrollTop = 600;
+      fireEvent.scroll(log);
+      first.unmount();
+      expect(held.top).toBe(600);
+      mountKept(held);
+      expect(screen.getByTestId("log").scrollTop).toBe(600);
+      expect(screen.getByRole("button", { name: "Latest" })).not.toBeNull();
+    });
+
+    it("opens on the end when the reader left it following the end", () => {
+      const held: { top: number | null } = { top: null };
+      mountKept(held).unmount();
+      expect(held.top).toBeNull();
+      mountKept(held);
+      expect(screen.getByTestId("log").scrollTop).toBe(1600);
+      expect(screen.queryByRole("button", { name: "Latest" })).toBeNull();
+    });
+  });
 });
