@@ -2,6 +2,20 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [13.5.0](https://github.com/Les-Sherpas/overlord/compare/v13.4.0...v13.5.0) (2026-12-17)
+
+
+### Features
+
+* **questions:** answer an ask in one place, its Questions row ([#288](https://github.com/Les-Sherpas/overlord/issues/288)) ([fefe4c8](https://github.com/Les-Sherpas/overlord/commit/fefe4c8664342441aa7107e6ba05592f5f33c7c6))
+
+
+### Bug Fixes
+
+* **merge:** a migration records each call's TTL on its slot (`call_ttl_minutes`) ([#290](https://github.com/Les-Sherpas/overlord/issues/290)) ([0d54dc3](https://github.com/Les-Sherpas/overlord/commit/0d54dc31614bca1b23c91e31838a56bb3197793e))
+* **merge:** land keeps the call's ttl after updating its branch ([#290](https://github.com/Les-Sherpas/overlord/issues/290)) ([0d54dc3](https://github.com/Les-Sherpas/overlord/commit/0d54dc31614bca1b23c91e31838a56bb3197793e))
+* **plugins:** plugin check, lint and screenshot run where they are typed, with no overlordd ([#287](https://github.com/Les-Sherpas/overlord/issues/287)) ([0b16143](https://github.com/Les-Sherpas/overlord/commit/0b16143c31fce2c09b28e3860986f282d98a8a7b))
+
 ## [13.4.0](https://github.com/Les-Sherpas/overlord/compare/v13.3.0...v13.4.0) (2026-12-17)
 
 
