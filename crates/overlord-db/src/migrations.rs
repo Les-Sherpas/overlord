@@ -1487,7 +1487,6 @@ const GUARD_RULE_GRANT: &str = "
     );
     CREATE INDEX guard_rule_grant_open ON guard_rule_grant (workspace, session) WHERE ended_ts IS NULL;";
 
-
 /// Step 123's table and column.
 const LENSES: &str = "
     ALTER TABLE probes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'condition'
