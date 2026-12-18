@@ -43,6 +43,7 @@ use serde_json::{Value, json};
 mod orchestrator_keep;
 mod placement_guard;
 mod placement_nodes;
+mod reviewer_restart;
 mod reviewers_pass;
 mod schedules;
 

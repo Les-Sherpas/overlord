@@ -297,6 +297,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(super::stored::GATE_GRACE_SETTING),
     Stored(super::stored::REVIEW_CHECK_SETTING),
     Stored(super::stored::REVIEW_NUDGES_SETTING),
+    Stored(super::stored::REVIEW_STUCK_SETTING),
     Stored(super::stored::PROBE_TIMEOUT_SETTING),
     Stored(super::stored::PROBE_BROKEN_RUNS_SETTING),
     Stored(STALL_HUNG_SETTING),

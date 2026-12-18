@@ -1415,6 +1415,103 @@ fn review_verdict_enforces_flags_reviewer_and_no_self_review() {
 }
 
 #[test]
+fn a_late_verdict_from_a_reviewer_its_review_was_taken_back_from_is_dropped() {
+    use crate::reviewer::requests::{
+        Ask, MergeAsk, open_merge_request, request_merge, take_back_silent,
+    };
+    let s = Suite::new();
+    s.slot_with_reviewer();
+    {
+        let db = s.db();
+        let r = request_merge(
+            &db,
+            KEY,
+            MergeAsk {
+                slug: "fix-one",
+                repo: REPO,
+                pr: 10,
+                sha: SHA,
+                author: Some(ANN),
+                pinned: None,
+                delta_from: None,
+            },
+            &Ask {
+                subject: "review".to_owned(),
+                body: "review".to_owned(),
+            },
+            T0,
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE review_requests SET state='assigned', reviewer=?1, assigned_ts=?2 WHERE id=?3",
+                rusqlite::params![REV, T0, r.id],
+            )
+            .unwrap();
+        let held = open_merge_request(&db, KEY, REPO, 10, SHA)
+            .unwrap()
+            .unwrap();
+        take_back_silent(&db, KEY, &held, T0 + 1.0, "Rev was idle 15 min").unwrap();
+    }
+    let reviews = || -> i64 {
+        s.db()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM merge_reviews", [], |r| r.get(0))
+            .unwrap()
+    };
+    let late = |extra: &[&str]| {
+        let base = ["--repo", REPO, "--pr", "10", "--sha", SHA];
+        s.verdict(REV, &[&base[..], extra].concat())
+    };
+    let waiting = late(&["--approve", "--note", "late"]);
+    assert_eq!(waiting.code, 1, "{}", waiting.out);
+    assert!(
+        waiting.error().contains(&format!(
+            "your review of {STORED}#10 1111111 was taken back from you and it waits for another reviewer: your \
+             verdict is dropped"
+        )),
+        "{}",
+        waiting.out
+    );
+    // Handed to another reviewer: only that one's verdict counts.
+    {
+        let db = s.db();
+        db.conn()
+            .execute(
+                "UPDATE review_requests SET state='assigned', reviewer=?1 WHERE pr=10",
+                [ORCH],
+            )
+            .unwrap();
+        reassign_reviewer(&db, KEY, 1, Some(ORCH), T0 + 2.0).unwrap();
+    }
+    let handed = late(&["--changes", "--note", "late findings"]);
+    assert!(
+        handed
+            .error()
+            .contains("taken back from you and Orch holds it now"),
+        "{}",
+        handed.out
+    );
+    assert_eq!(reviews(), 0, "no late verdict is recorded");
+    let ok = s.verdict(
+        ORCH,
+        &[
+            "--repo",
+            REPO,
+            "--pr",
+            "10",
+            "--sha",
+            SHA,
+            "--approve",
+            "--note",
+            "clean",
+        ],
+    );
+    assert_eq!(ok.code, 0, "{}", ok.err);
+    assert_eq!(reviews(), 1);
+}
+
+#[test]
 fn a_verdict_by_ticket_id_with_no_live_slot_is_main_s_on_the_pull_request_the_ticket_closed() {
     let s = Suite::new();
     s.db()

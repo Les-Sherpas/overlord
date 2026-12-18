@@ -323,6 +323,10 @@ pub const REVIEW_CHECK_MINUTES: i64 = 15;
 /// Nudges a stale reviewer gets before its review becomes a broken-agent card.
 pub const REVIEW_NUDGES_SETTING: &str = "idleness.review-nudges";
 pub const REVIEW_NUDGES: i64 = 3;
+/// A held pool review no card checks (its ticket waits on `pr-merged`, or nothing) goes to another reviewer once its
+/// reviewer has been idle, or made no tool call, this long.
+pub const REVIEW_STUCK_SETTING: &str = "idleness.review-stuck-minutes";
+pub const REVIEW_STUCK_MINUTES: i64 = 15;
 /// A probe script's run is killed, and counts as broken, past this long.
 pub const PROBE_TIMEOUT_SETTING: &str = "idleness.probe-timeout-seconds";
 pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
@@ -1613,6 +1617,17 @@ pub const STORED: &[StoredSpec] = &[
             REVIEW_NUDGES_SETTING,
             Section::Supervision,
             int(REVIEW_NUDGES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Held review: minutes quiet before it goes to another reviewer".to_owned(),
+        note: |_| {
+            "A review whose ticket has no review card is taken back from a reviewer idle, or with no tool call, this long, handed to another reviewer, and the main session told. 15 min.".to_owned()
+        },
+        ..plain(
+            REVIEW_STUCK_SETTING,
+            Section::Supervision,
+            int(REVIEW_STUCK_MINUTES, 1),
         )
     },
     StoredSpec {

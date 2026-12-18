@@ -11,6 +11,11 @@
 //! The check is per review card: a ticket with several pull requests under review has one card, its requests are
 //! checked together, and the card counts the nudges while any of their reviewers is stale. The check time is the card's
 //! `next_ts`, so a restart neither skips a check nor repeats one; a nudge that reached nobody is retried the next pass.
+//!
+//! A request whose ticket has no review card (it waits on `pr-merged`, as a ready slot's ticket does, or on nothing) has
+//! no nudge count: once its reviewer has been quiet (idle, or no tool call) `idleness.review-stuck-minutes` since it
+//! began the review or since its last tool call, the review is taken back, that reviewer passed over, the review handed
+//! to another idle reviewer at once, and the main session told who held it and who has it now.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -20,15 +25,17 @@ use overlord_db::Db;
 
 use crate::config::stored::{
     REVIEW_CHECK_MINUTES, REVIEW_CHECK_SETTING, REVIEW_NUDGES, REVIEW_NUDGES_SETTING,
+    REVIEW_STUCK_MINUTES, REVIEW_STUCK_SETTING,
 };
 use crate::idleness::records::open_broken;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
+use crate::reviewer::dispatch::dispatch_reviews;
 use crate::reviewer::held::UntoldTakeBack;
 use crate::reviewer::pool::{PoolMemory, PoolOps};
 use crate::reviewer::requests::{
     RequestState, ReviewRequest, SilentTakeBack, describe_request, first_held, mark_nudged,
-    open_requests, take_back_silent,
+    open_requests, request_by_id, take_back_silent,
 };
 use crate::session_files::tools::tool_calls;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -114,10 +121,11 @@ pub async fn review_rule(
     notify: &dyn Notify,
     memory: &mut PoolMemory,
 ) -> Result<Vec<String>, Error> {
-    let (interval, max_nudges, requests) = {
+    let (interval, max_nudges, stuck_after, requests) = {
         let db = lock(db);
         let minutes = stored_int(&db, key, REVIEW_CHECK_SETTING, REVIEW_CHECK_MINUTES)?.max(1);
         let max = stored_int(&db, key, REVIEW_NUDGES_SETTING, REVIEW_NUDGES)?.max(0);
+        let stuck = stored_int(&db, key, REVIEW_STUCK_SETTING, REVIEW_STUCK_MINUTES)?.max(1);
         let mut held = Vec::new();
         for request in open_requests(&db, key)? {
             let Some(reviewer) = request.reviewer.clone() else {
@@ -127,37 +135,54 @@ pub async fn review_rule(
                 continue;
             }
             // Only the request a reviewer holds first is judged: a pinned one behind it is not begun.
-            if first_held(&db, key, &reviewer)?.is_none_or(|(first, _)| first.id != request.id) {
+            let Some(began) = first_held(&db, key, &reviewer)?
+                .filter(|(first, _)| first.id == request.id)
+                .map(|(_, since)| since)
+            else {
                 continue;
-            }
+            };
             let pane =
                 crate::store::sessions::read_session(&db, key, &reviewer)?.and_then(|s| s.pane);
             let card = card_of(&db, key, &request)?;
-            held.push((request, reviewer, pane, card));
+            held.push((
+                Held {
+                    request,
+                    reviewer,
+                    pane,
+                    began,
+                },
+                card,
+            ));
         }
         (
-            f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0,
+            minutes_to_seconds(minutes),
             max,
+            minutes_to_seconds(stuck),
             held,
         )
     };
     // One card per reviewed ticket: its requests (one per pull request) are checked together, on its cadence and its
     // count.
     let mut by_card: BTreeMap<i64, (BlockerRow, Vec<Held>)> = BTreeMap::new();
-    for (request, reviewer, pane, card) in requests {
-        // Nothing counts nudges without the card the review opened on its ticket.
-        let Some(card) = card else { continue };
+    let mut uncarded = Vec::new();
+    for (held, card) in requests {
+        // Nothing counts nudges without the card the review opened on its ticket: the stuck check covers those.
+        let Some(card) = card else {
+            uncarded.push(held);
+            continue;
+        };
         by_card
             .entry(card.id)
             .or_insert_with(|| (card, Vec::new()))
             .1
-            .push(Held {
-                request,
-                reviewer,
-                pane,
-            });
+            .push(held);
     }
     let mut out = Vec::new();
+    for h in uncarded {
+        if let Some(why) = stuck_why(ops, &h, now, stuck_after).await {
+            out.extend(release_stuck(db, key, now, notify, memory, &h, why).await?);
+        }
+    }
     for (card, held) in by_card.into_values() {
         let since_of =
             |r: &ReviewRequest| r.assigned_ts.unwrap_or(card.raised_ts).max(card.raised_ts);
@@ -253,6 +278,83 @@ struct Held {
     request: ReviewRequest,
     reviewer: String,
     pane: Option<String>,
+    /// When its reviewer could begin on it (`first_held`).
+    began: f64,
+}
+
+fn minutes_to_seconds(minutes: i64) -> f64 {
+    f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0
+}
+
+/// Why `h`'s reviewer is stuck on it: quiet (idle, or working with no tool call) `stuck_after` seconds since it began
+/// the review or since its last tool call, whichever is later. None while it is not, or its pane cannot be read.
+async fn stuck_why(ops: &dyn PoolOps, h: &Held, now: f64, stuck_after: f64) -> Option<String> {
+    if now - h.began < stuck_after {
+        return None;
+    }
+    let reading = read_pane(ops, h.pane.as_deref()?).await?;
+    if !matches!(reading.status.as_str(), "idle" | "working") {
+        return None;
+    }
+    let last = reading
+        .session_file
+        .as_deref()
+        .and_then(last_tool_call)
+        .map_or(h.began, |t| t.max(h.began));
+    let quiet = now - last;
+    (quiet >= stuck_after).then(|| {
+        format!(
+            "{} was {} {:.0} min with no tool call and no verdict",
+            h.reviewer,
+            reading.status,
+            (quiet / 60.0).floor()
+        )
+    })
+}
+
+/// Take `h`'s stuck review back (`why`): its reviewer passed over, the review handed out again at once, and the main
+/// session told who held it and who has it now. Its line, unless the request moved on (a verdict, another reviewer)
+/// since it was read.
+async fn release_stuck(
+    db: &Mutex<Db>,
+    key: &str,
+    now: f64,
+    notify: &dyn Notify,
+    memory: &mut PoolMemory,
+    h: &Held,
+    why: String,
+) -> Result<Option<String>, Error> {
+    let reviewer = &h.reviewer;
+    let what = describe_request(&h.request);
+    let taken = take_back_silent(&lock(db), key, &h.request, now, &why)?;
+    if taken == SilentTakeBack::Moved {
+        return Ok(None);
+    }
+    if let Err(e) = dispatch_reviews(db, key, notify, now).await {
+        tracing::info!(
+            "reviewers {key}: hand out {what} after its take-back: {}",
+            e.message()
+        );
+    }
+    let handed_to = request_by_id(&lock(db), h.request.id)?
+        .filter(|r| r.state == RequestState::Assigned)
+        .and_then(|r| r.reviewer);
+    let line = format!(
+        "{reviewer}: {what} taken back, stuck, {}",
+        handed_to.as_deref().map_or_else(
+            || "waiting for a reviewer".to_owned(),
+            |n| format!("handed to {n}")
+        )
+    );
+    memory.untold.push(UntoldTakeBack {
+        key: key.to_owned(),
+        what,
+        reviewer: reviewer.clone(),
+        why,
+        handed_to,
+    });
+    crate::reviewer::held::flush_untold(db, key, notify, memory).await;
+    Ok(Some(line))
 }
 
 /// Take `h`'s review back from its reviewer, stale after `nudges` nudges; only once it was taken back, a broken-agent
@@ -298,6 +400,7 @@ async fn break_review(
             what,
             reviewer: reviewer.clone(),
             why,
+            handed_to: None,
         });
         crate::reviewer::held::flush_untold(db, key, notify, memory).await;
     }

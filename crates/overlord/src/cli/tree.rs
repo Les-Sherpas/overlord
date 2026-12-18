@@ -179,14 +179,15 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
             ("retire", keyed_verb("Mark a session retired in the db only, leaving its home and brief in place.\n\nTo scale a session in (close its home, delete its brief, retire it) use `retire` instead. Refused for the main session and for a session that holds a ticket.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
             ])),
-            ("set-model", keyed_verb("Switch a live session's agent to another model in place, keeping its session file and conversation; the model is recorded for it.\n\nThe running agent switches without stopping: same process, its turn goes on. A session whose agent no longer runs is brought back on the new model. Main session or the user only. Refused for a retired session, a model the catalog lacks, and a reviewer or orchestrator in the middle of its work unless `force`.", vec![
+            ("set-model", keyed_verb("Switch a live session's agent to another model in place, keeping its session file and conversation; the model is recorded for it.\n\nThe running agent switches without stopping: same process, its turn goes on. A session whose agent no longer runs is brought back on the new model. Main session or the user only. Refused for a retired session, a model the catalog lacks, and a reviewer in the middle of a review unless `force`; forced, the reviewer's review goes back to the head of the queue for another reviewer, and a verdict it sends later on that review is refused.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
                 Opt::string("model").required().help("the model as the catalog names it, e.g. openrouter/google/gemini-4-argon"),
-                Opt::flag("force").help("switch a reviewer or orchestrator even in the middle of its work"),
+                Opt::flag("force").help("switch a reviewer even in the middle of a review, taking that review back"),
             ])),
-            ("restart", keyed_verb("Relaunch a session whose agent died, on its recorded session file and model.\n\nThis is how a session restarts: never kill a process by name or pattern. Your own agent restarts with `main_restart`. Main session or the user only. Refused while the session's agent still runs (switch its model with `session_set_model` instead), for a retired session, and for one with no session file recorded.", vec![
+            ("restart", keyed_verb("Relaunch a session whose agent died, on its recorded session file and model.\n\nThis is how a session restarts: never kill a process by name or pattern. Your own agent restarts with `main_restart`. Main session or the user only. Refused while the session's agent still runs (switch its model with `session_set_model` instead) and for a reviewer in the middle of a review, both unless `force`; for a retired session, and for one with no session file recorded. With `force` a running agent is stopped and started again on its session, and a review the reviewer held goes back to the head of the queue for the next idle reviewer; a verdict it sends later on that review is refused.", vec![
                 Opt::string("name").required().help(SESSION_NAME),
                 Opt::string("model").help("a model to relaunch it on, validated and recorded; default the model it ran on, recording nothing"),
+                Opt::flag("force").help("stop a running agent and relaunch it, and take back the review a reviewer holds"),
             ])),
         ])),
         ("subject", group("db: subjects", vec![
