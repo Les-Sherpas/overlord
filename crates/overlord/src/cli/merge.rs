@@ -26,10 +26,10 @@ use crate::merge::attach::{
     AttachCtx, attach_pr, merge_auth, not_conventional, queue_lines, read_now, read_repo_now,
     squash_subject_required,
 };
-use crate::merge::ci::{ci_gating, override_refusal, ready_refusal};
 use crate::merge::gh::ignored_checks;
 use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
+use crate::merge::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
 use crate::merge::slots::{
     Call, NewOrder, Place, Size, Slot, SlotState, Update, approve as approve_slot, ask_review,
     call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
@@ -426,10 +426,10 @@ fn checked_reviewer(db: &Db, key: &str, slug: &str, name: &str) -> Result<String
     Ok(reviewer.to_owned())
 }
 
-/// The CI gate of `--ready`: GitHub's checks on the slot's pull request now. `None` when they are green (or there are
-/// none), or the slot is not about to become ready; refused when they are red or running and no `--ci-override` names
-/// why, and when the override would cover a check still running; the override's reason, the names of the red checks it
-/// covers and the refusal it bypassed when one stands.
+/// The ready gate of `--ready` (`merge::ready_gate`): the slot's pull request on GitHub now. `None` when its head is
+/// ready, or the slot is not about to become ready; refused when it is not and no `--ci-override` stands in; the
+/// override's reason, the names of the red checks it covers and the refusal it bypassed when one does. An override
+/// covers red checks only: never a running or missing one, a head no check ran on, nor a conflict.
 async fn ci_gate(
     k: &Keyed,
     exec: &Arc<dyn Exec>,
@@ -443,7 +443,7 @@ async fn ci_gate(
     else {
         return Ok(None);
     };
-    let view = read_now(&k.db, exec, github, &k.key, &slot.repo, pr)
+    let read = read_ready(&k.db, exec, github, &k.key, &slot.repo, pr)
         .await
         .map_err(|e| {
             Error::refused(format!(
@@ -454,19 +454,34 @@ async fn ci_gate(
             ))
         })?;
     let ignored = ignored_checks(&k.db(), &k.key)?;
-    let ci = ci_gating(&view.rollup, &ignored);
-    let Some(refusal) = ready_refusal(slot, &view.head, &ci) else {
+    let head = read.view.head.as_str();
+    let verdict = |covered: &[String]| {
+        not_ready(&ReadyFacts {
+            mergeable: &read.view.mergeable,
+            rollup: &read.view.rollup,
+            ignored: &ignored,
+            required: &read.required,
+            covered,
+        })
+    };
+    let Some(problem) = verdict(&[]) else {
         return Ok(None);
     };
-    let Some(reason) = ci_override else {
+    let refusal = problem.refusal(&slot.label(), &slot.base, head);
+    let (Some(reason), NotReady::Red(red_checks)) = (ci_override, &problem) else {
         return Err(Error::refused(refusal));
     };
-    if let Some(running) = override_refusal(slot, &view.head, &ci) {
-        return Err(Error::refused(running));
+    let covered: Vec<String> = red_checks.iter().map(|c| c.name.clone()).collect();
+    if let Some(other) = verdict(&covered) {
+        return Err(Error::refused(other.refusal(
+            &slot.label(),
+            &slot.base,
+            head,
+        )));
     }
     Ok(Some(CiOverride {
         reason: reason.to_owned(),
-        covered: ci.red.iter().map(|c| c.name.clone()).collect(),
+        covered,
         refusal,
     }))
 }

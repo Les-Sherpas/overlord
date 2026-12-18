@@ -400,7 +400,7 @@ pub struct Update {
     pub eta_minutes: Option<i64>,
     pub depends: Option<Vec<i64>>,
     pub note: Option<String>,
-    /// The reason the session marks the slot ready although checks on its head are red (`ci::ready_refusal`), and
+    /// The reason the session marks the slot ready although checks on its head are red (`ready_gate::not_ready`), and
     /// their names: logged as a `ci-override` event when `ready` takes effect, and recorded as the checks it covers.
     pub ci_override: Option<(String, Vec<String>)>,
 }

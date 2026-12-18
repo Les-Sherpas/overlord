@@ -11,7 +11,8 @@ Your gate is local, through `run_process` (never `bash`), green on the head you 
 with no CI its format, lint, typecheck and tests (on the overlord repository `just check`, `just test`, `just web-gate`).
 Run it before marking your slot ready, and again on every head you push to fix what the land sends back. `ready` waits on
 CI, and so does the land on the head it merges: `merge_update` with `ready` is refused while a check on the attached head
-is red or running (the refusal names each check and its link), and a ready slot whose head turns red goes back to
+is red or running, while a check the base requires has not reported, while no check ran on it at all, and while it
+conflicts with its base (the refusal names what is missing and its link), and a ready slot whose head turns red goes back to
 `preparing`. Fix, push, `merge_update` the `head`, mark ready once every check is green. A red check is yours when your
 diff caused it, and also when it comes from the base: rebase onto the fixed base, or fix it in your pull request and say
 so; never "pre-existing, not mine, ready anyway". Your {{ t_ticket }} note says which checks ran green on which head.

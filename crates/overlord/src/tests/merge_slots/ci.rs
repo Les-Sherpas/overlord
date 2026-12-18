@@ -117,12 +117,84 @@ fn an_ignored_check_neither_refuses_ready_nor_needs_an_override() {
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }
 
+/// overlord#310, 18/12: slot #801 was marked ready on c4013d8, a head no Actions run ever built (only écluse's queued
+/// suite on it), because a head with no check passed the gate.
 #[test]
-fn a_head_with_no_check_at_all_may_be_marked_ready() {
+fn a_head_no_check_ran_on_is_refused_and_ecluses_own_suite_does_not_count_as_one() {
     let s = Suite::new();
     let slot = s.preparing();
+    s.checks(10, &[("écluse", "PENDING")]);
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let error = refused.error();
+    assert!(
+        error.starts_with("slot #1 is not ready: no check ran on 1111111"),
+        "{error}"
+    );
+    assert!(error.contains("git commit --allow-empty"), "{error}");
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+
+    s.checks(10, &[("écluse", "PENDING"), ("pr / rust", "SUCCESS")]);
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+}
+
+#[test]
+fn ready_is_refused_until_every_check_the_base_requires_reported_green() {
+    let s = Suite::new();
+    lock(&s.gh.required).insert(
+        REPO.to_lowercase(),
+        vec!["pr / rust".to_owned(), "pr / web".to_owned()],
+    );
+    let slot = s.preparing();
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let error = refused.error();
+    assert!(
+        error.starts_with(
+            "slot #1 is not ready: the checks main requires never reported on 1111111: pr / web."
+        ),
+        "{error}"
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+
+    s.checks(10, &[("pr / rust", "SUCCESS"), ("pr / web", "SUCCESS")]);
+    let ready = s.update(slot, &["--ready"]);
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+    assert_eq!(ready.json()["state"], "ready");
+}
+
+#[test]
+fn ready_is_refused_on_a_head_that_conflicts_with_its_base_with_the_rebase_to_do() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    lock(&s.gh.views)
+        .get_mut(&format!("{}#10", REPO.to_lowercase()))
+        .unwrap()["mergeable"] = json!("CONFLICTING");
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let error = refused.error();
+    assert!(
+        error.starts_with("slot #1 is not ready: 1111111 conflicts with main. Rebase onto main:"),
+        "{error}"
+    );
+    assert!(error.contains("git rebase origin/main"), "{error}");
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+}
+
+#[test]
+fn a_ci_override_never_covers_a_head_no_check_ran_on() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.checks(10, &[]);
+    let refused = s.update(slot, &["--ready", "--ci-override", "GitHub is down"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.error().contains("no check ran on 1111111"),
+        "{}",
+        refused.error()
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
 }
 
 #[test]

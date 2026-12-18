@@ -28,6 +28,7 @@ pub mod pass;
 pub mod policy;
 pub mod post_merge;
 pub mod push_grants;
+pub mod ready_gate;
 pub mod renumber;
 pub mod repo_moves;
 pub mod report_pins;
