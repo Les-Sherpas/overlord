@@ -14886,6 +14886,96 @@
         ]
       }
     },
+    "/api/plugins/{id}/settings/{key}/suggestions": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "The values Settings offers for one of a plugin's text settings as the user types (contract 1.9)",
+        "description": "GitHub is read at each call: a source it cannot read is a note, never a failure.",
+        "responses": {
+          "200": {
+            "description": "The values to offer, and what could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingSuggestionsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plugin, workspace or setting, or the setting declares no suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plugin's block is not valid, or omp cannot be run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "The setting's key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/plugins/{id}/settings/{key}": {
       "put": {
         "tags": [
@@ -32290,6 +32380,17 @@
                 "minimum": 0,
                 "description": "The most characters."
               },
+              "suggest": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SettingSuggest",
+                    "description": "The values Settings offers as the user types (contract 1.9)."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -32456,6 +32557,60 @@
           }
         ],
         "description": "A row as the API answers it: the row, whether it differs from its default, and whether its `when` shows it."
+      },
+      "SettingSuggest": {
+        "type": "string",
+        "description": "Where Settings finds the values it offers for a [`SettingDecl::Text`] setting (contract 1.9). The field still takes any\nvalue that fits the declaration; a suggestion that does not fit it is never offered.",
+        "enum": [
+          "github-projects"
+        ]
+      },
+      "SettingSuggestion": {
+        "type": "object",
+        "description": "One value Settings offers for a setting.",
+        "required": [
+          "value",
+          "label",
+          "detail"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "What picking it stores: it fits the setting's declaration."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the list shows first: a project's title."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the list shows under it: a project's `owner/number`."
+          }
+        }
+      },
+      "SettingSuggestionsView": {
+        "type": "object",
+        "description": "What Settings offers for one setting, and why some could not be read.",
+        "required": [
+          "suggestions",
+          "notes"
+        ],
+        "properties": {
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingSuggestion"
+            },
+            "description": "In the order Settings shows them before the user types."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each source that could not be read, in words; empty when every one was."
+          }
+        }
       },
       "Settings": {
         "type": "object",

@@ -162,6 +162,10 @@ export type SettingDecl =
        * The most characters.
        */
       max?: number | null;
+      /**
+       * The values Settings offers as the user types (contract 1.9).
+       */
+      suggest?: SettingSuggest | null;
     }
   | {
       type: "number";
@@ -188,6 +192,14 @@ export type SettingDecl =
        */
       options: [ChoiceOption, ...ChoiceOption[]];
     };
+/**
+ * Where Settings finds the values it offers for a [`SettingDecl::Text`] setting (contract 1.9). The field still takes any
+ * value that fits the declaration; a suggestion that does not fit it is never offered.
+ *
+ * This interface was referenced by `ManifestV1`'s JSON-Schema
+ * via the `definition` "SettingSuggest".
+ */
+export type SettingSuggest = "github-projects";
 
 /**
  * The Overlord block of a plugin's `plugin.json`, contract 1.

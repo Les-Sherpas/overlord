@@ -59,6 +59,55 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe("Settings → Plugins' settings of each plugin", () => {
+  it("offers the readable projects, narrows them as the user types and saves the picked owner/number", async () => {
+    const settings: SettingDecl[] = [
+      {
+        key: "board",
+        pattern: "^$|^[^/]+/[1-9][0-9]*$",
+        suggest: "github-projects",
+        title: "Board",
+        type: "text",
+      },
+    ];
+    const calls = serve(routes(settings, { board: null }));
+    mount();
+    const board = await screen.findByRole("combobox", { name: "Board" });
+    await waitFor(() => expect((board as HTMLInputElement).disabled).toBe(false));
+    await userEvent.click(board);
+    expect(await screen.findAllByRole("option")).toHaveLength(3);
+    await userEvent.type(board, "roadmap");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]).toMatchObject({
+      body: { value: "Les-Sherpas/14" },
+      path: "/api/plugins/reference%40overlord/settings/board",
+    });
+  });
+
+  it("still saves a typed owner/number that no suggestion lists", async () => {
+    const settings: SettingDecl[] = [
+      {
+        key: "board",
+        pattern: "^$|^[^/]+/[1-9][0-9]*$",
+        suggest: "github-projects",
+        title: "Board",
+        type: "text",
+      },
+    ];
+    const calls = serve(routes(settings, { board: null }));
+    mount();
+    const board = await screen.findByRole("combobox", { name: "Board" });
+    await waitFor(() => expect((board as HTMLInputElement).disabled).toBe(false));
+    await userEvent.type(board, "other/7");
+    await userEvent.tab();
+    await userEvent.tab();
+    expect((board as HTMLInputElement).value).toBe("other/7");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]).toMatchObject({ body: { value: "other/7" } });
+  });
+
   it("shows each declared setting with its value and writes a changed text, a switch and a choice", async () => {
     const calls = serve(routes(SETTINGS, { board: "org/1", dense: false, sort: null }));
     mount();

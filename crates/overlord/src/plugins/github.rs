@@ -225,13 +225,13 @@ fn refusal(errors: &[GraphqlError], headers: &[(String, String)]) -> V1Failure {
         .join("; ");
     let has = |kind: &str| errors.iter().any(|e| e.kind.as_deref() == Some(kind));
     if has("INSUFFICIENT_SCOPES") {
-            let granted = header(headers, "x-oauth-scopes")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|scope| !scope.is_empty())
-                .map(str::to_owned)
-                .collect();
+        let granted = header(headers, "x-oauth-scopes")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_owned)
+            .collect();
         return upstream(format!(
             "the account's token lacks a scope this query needs: {words}"
         ))

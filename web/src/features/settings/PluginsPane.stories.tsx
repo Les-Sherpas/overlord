@@ -3,6 +3,8 @@ import {
   type MarketplacesView,
   marketplacesQuery,
   type PluginsView,
+  pluginSettingSuggestionsQuery,
+  pluginSettingsQuery,
   pluginsQuery,
 } from "@overlord/api/plugins/query";
 import { settingsQuery } from "@overlord/api/settings/query";
@@ -179,4 +181,64 @@ export const Empty: Story = {
 export const Phone: Story = {
   ...Configured,
   globals: { viewport: { isRotated: false, value: "mobile1" } },
+};
+
+/** Chantiers' Board setting, `suggest: "github-projects"`: a combobox of the projects the user can read, narrowed as they type. */
+export const BoardPicker: Story = {
+  decorators: [
+    (Story) => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      const chantiers: PluginsView = {
+        ...REFERENCE_VIEW,
+        plugins:
+          reference === undefined
+            ? []
+            : [
+                {
+                  ...reference,
+                  id: "chantiers@overlord",
+                  name: "chantiers",
+                  settings: [
+                    {
+                      default: "",
+                      key: "board",
+                      max: 100,
+                      pattern: "^$|^[A-Za-z0-9_.-]+/[1-9][0-9]*$",
+                      suggest: "github-projects",
+                      title: "Board",
+                      type: "text",
+                    },
+                  ],
+                },
+              ],
+      };
+      queryClient.setQueryData(pluginsQuery(PROJECT).queryKey, chantiers);
+      queryClient.setQueryData(pluginSettingsQuery(PROJECT, "chantiers@overlord").queryKey, {
+        values: { board: "acme-co/4" },
+      });
+      queryClient.setQueryData(
+        pluginSettingSuggestionsQuery(PROJECT, "chantiers@overlord", "board").queryKey,
+        {
+          notes: [],
+          suggestions: [
+            { detail: "acme-co/4", label: "Product roadmap", value: "acme-co/4" },
+            { detail: "acme-co/12", label: "Platform reliability", value: "acme-co/12" },
+            { detail: "acme-co/7", label: "Design system", value: "acme-co/7" },
+            { detail: "jdoe/2", label: "Personal tasks", value: "jdoe/2" },
+          ],
+        },
+      );
+      return (
+        <QueryClientProvider client={queryClient}>
+          <div className="min-h-80 w-full max-w-[52rem] bg-popover p-6 max-md:p-4">
+            <PluginSettingsPane project={PROJECT} />
+            <Story />
+          </div>
+        </QueryClientProvider>
+      );
+    },
+  ],
+  render: () => <></>,
 };
