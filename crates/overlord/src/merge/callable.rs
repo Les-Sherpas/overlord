@@ -21,12 +21,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use overlord_core::github::PrChecks;
+use overlord_core::github::{PrChecks, RollupItem};
 use overlord_core::levels::Level;
 use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
+use super::ci::{admission_ci, slot_ci, verdict_over};
 use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge};
 use super::sequenced::Sequenced;
@@ -91,6 +92,10 @@ pub struct HeadRead {
     pub head: String,
     pub branch: String,
     pub checks: PrChecks,
+    /// The head's whole rollup and the workspace's `merge.ignored-checks`: an écluse lane judges them on its own
+    /// admission checks, never on écluse's check run (`ci::admission_ci`).
+    pub rollup: Vec<RollupItem>,
+    pub ignored: Vec<String>,
     pub sequenced: Sequenced,
 }
 
@@ -225,7 +230,20 @@ async fn tell_one(
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
         return Ok(keep_pin);
     };
-    let green = match read.checks {
+    // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
+    // head covers the red checks it names.
+    let checks = match lane.admission() {
+        Some(admission) => {
+            let covered = slot_ci(&s.db(), key, slot_no)?
+                .map_or_else(Vec::new, |c| c.covered_on(&t.head_sha).to_vec());
+            verdict_over(
+                &admission_ci(&read.rollup, &read.ignored, admission),
+                &covered,
+            )
+        }
+        None => read.checks,
+    };
+    let green = match checks {
         PrChecks::Pass => "green",
         PrChecks::None => "no checks",
         PrChecks::Pending | PrChecks::Fail => return Ok(false),
@@ -238,8 +256,8 @@ async fn tell_one(
         return ask_user(s, &t, &why, &lane, now).await;
     }
     match &lane {
-        Lane::Label(label) => {
-            super::ecluse::label(s, exec, &t, label, &read.branch, &read.sequenced, now).await?;
+        Lane::Label(file) => {
+            super::ecluse::label(s, exec, &t, file, &read.branch, &read.sequenced, now).await?;
             return Ok(false);
         }
         Lane::Post => {

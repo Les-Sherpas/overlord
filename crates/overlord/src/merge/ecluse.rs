@@ -3,13 +3,16 @@
 //!
 //! - **label lane**: [`LANE_FILE`] exists on the repository's default branch and the slot's base is that branch. The
 //!   round a slot is callable, overlordd approves its head as its own GitHub App and adds the file's label
-//!   ([`label`]); écluse admits the labelled, approved, green pull request and merges it;
+//!   ([`label`]); écluse admits the labelled, approved, green pull request and merges it. Whether the head is green is
+//!   judged as écluse admits it: on the file's `admission_checks` ([`LaneFile`], `ci::admission_ci`), never on
+//!   écluse's own check run, a red one left by an ejection or a queue-run outage included;
 //! - **POST lane**: else `merge.ecluse-repos` names the repository: the round a slot is callable overlordd approves its
 //!   head as its App, then puts its pull request in écluse's queue (`POST /v1/entries`, pinned to the head), once per
 //!   head ([`QUEUED`]). The mass-deletion gate and the ready gate (`super::ready_gate`) run first: a head that fails the
 //!   ready gate (no check, a required check missing, a red one, a conflict) goes back to `preparing` ([`NOT_READY`]), one
-//!   whose checks still run waits a round. The squash title and body are the Conventional Commit message the land would
-//!   have written;
+//!   whose checks still run waits a round. Its checks are judged on every check but écluse's own (écluse's queue config
+//!   is not in the repository); the squash title and body are the Conventional Commit message the land would have
+//!   written;
 //! - else Overlord's own land.
 //!
 //! In both écluse lanes only an approving verdict lets a slot through (no low-risk merge before its review),
@@ -17,7 +20,10 @@
 //! waits for its call to end): only écluse merges there. When [`LANE_FILE`] cannot be read the lane is unknown and
 //! nothing is called, landed or labelled for the repository that pass. A `changes` verdict is posted to GitHub as the
 //! App's request for changes on the head. The slot settles `merged` from GitHub as any merged pull request does, and an
-//! ejection (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check.
+//! ejection (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes
+//! a fix, or marks it ready again on the same head with a `ci_override` covering `écluse`, and it is labelled or queued
+//! again, since neither lane reads écluse's check. A `ci_override` on the head covers, there too, only the checks it
+//! names.
 //!
 //! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
 //! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
@@ -81,6 +87,16 @@ pub const LANE_FILE: &str = ".github/ecluse.toml";
 /// The label écluse admits pull requests by when [`LANE_FILE`] names none.
 pub const DEFAULT_LABEL: &str = "queue";
 
+/// What overlordd reads of a [`LANE_FILE`]: the label écluse admits pull requests by, and the checks it admits them on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneFile {
+    /// Its `label`, [`DEFAULT_LABEL`] without one.
+    pub label: String,
+    /// Its `admission_checks`: check names, `*` any run of characters; empty (none named) means every check but
+    /// écluse's own (`ci::admission_ci`).
+    pub admission_checks: Vec<String>,
+}
+
 /// Whether `merge.ecluse-repos` names `repo` in workspace `key`: the POST lane, unless [`LANE_FILE`] puts it in the
 /// label lane.
 pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
@@ -92,8 +108,9 @@ pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
 /// How a slot's pull request lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lane {
-    /// écluse admits it once it carries this label and overlordd's approval ([`label`]).
-    Label(String),
+    /// écluse admits it once it carries the file's label and overlordd's approval, on the file's admission checks
+    /// ([`label`]).
+    Label(LaneFile),
     /// overlordd posts it to écluse's API ([`enqueue`]).
     Post,
     /// Overlord's own land, after the orchestrator's call.
@@ -105,13 +122,23 @@ impl Lane {
     pub fn is_ecluse(&self) -> bool {
         !matches!(self, Lane::Land)
     }
+
+    /// The check names écluse admits a head on in this lane (`ci::admission_ci`): the label lane's file's, the POST
+    /// lane's none named (every check but écluse's own); `None` for Overlord's own land, which reads every check.
+    pub fn admission(&self) -> Option<&[String]> {
+        match self {
+            Lane::Label(file) => Some(&file.admission_checks),
+            Lane::Post => Some(&[]),
+            Lane::Land => None,
+        }
+    }
 }
 
 /// The lanes one slots pass read: [`LANE_FILE`] read once per repository and default branch, an unreadable one kept
 /// unreadable until the next pass.
 #[derive(Debug, Default)]
 pub struct Lanes {
-    files: HashMap<(String, String), Result<Option<String>, String>>,
+    files: HashMap<(String, String), Result<Option<LaneFile>, String>>,
 }
 
 impl Lanes {
@@ -133,13 +160,13 @@ impl Lanes {
         if slot.base == *default {
             let at = (slot.repo.to_ascii_lowercase(), default.clone());
             if !self.files.contains_key(&at) {
-                let read = read_lane_label(db, exec, github, key, &slot.repo, default)
+                let read = read_lane_file(db, exec, github, key, &slot.repo, default)
                     .await
                     .map_err(|e| e.message().to_owned());
                 self.files.insert(at.clone(), read);
             }
             match self.files.get(&at) {
-                Some(Ok(Some(label))) => return Ok(Lane::Label(label.clone())),
+                Some(Ok(Some(file))) => return Ok(Lane::Label(file.clone())),
                 Some(Err(why)) => {
                     return Err(Error::Unavailable(format!(
                         "{}: {LANE_FILE} on {default} could not be read, so whether écluse lands it is unknown: \
@@ -158,16 +185,16 @@ impl Lanes {
     }
 }
 
-/// The label [`LANE_FILE`] on `branch` of `repo` names ([`DEFAULT_LABEL`] when none); `None` when the file does not
-/// exist there. Read as overlordd's App where it is installed.
-async fn read_lane_label(
+/// What [`LANE_FILE`] on `branch` of `repo` says ([`lane_file`]); `None` when the file does not exist there. Read as
+/// overlordd's App where it is installed.
+async fn read_lane_file(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
     github: &DaemonGithub,
     key: &str,
     repo: &str,
     branch: &str,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<LaneFile>, Error> {
     let auth = repo_auth(db, exec, github, key, repo).await?;
     let (reader, repo, branch) = (Arc::clone(exec), repo.to_owned(), branch.to_owned());
     let text = tokio::task::spawn_blocking(move || {
@@ -175,21 +202,44 @@ async fn read_lane_label(
     })
     .await
     .map_err(Error::internal)??;
-    text.as_deref().map(lane_label).transpose()
+    text.as_deref().map(lane_file).transpose()
 }
 
-/// The label a [`LANE_FILE`]'s `text` names: its `label` key, [`DEFAULT_LABEL`] without one. écluse checks the other
-/// keys.
-pub fn lane_label(text: &str) -> Result<String, Error> {
+/// What a [`LANE_FILE`]'s `text` says: its `label` key ([`DEFAULT_LABEL`] without one) and its `admission_checks` (none
+/// without one). écluse checks the other keys.
+pub fn lane_file(text: &str) -> Result<LaneFile, Error> {
     let table: toml::Table = toml::from_str(text)
         .map_err(|e| Error::internal(format!("{LANE_FILE}: {}", e.message())))?;
-    match table.get("label") {
-        None => Ok(DEFAULT_LABEL.to_owned()),
-        Some(toml::Value::String(label)) if !label.trim().is_empty() => Ok(label.clone()),
-        Some(other) => Err(Error::internal(format!(
-            "{LANE_FILE}: `label` is {other}, expected a label name"
-        ))),
-    }
+    let label = match table.get("label") {
+        None => DEFAULT_LABEL.to_owned(),
+        Some(toml::Value::String(label)) if !label.trim().is_empty() => label.clone(),
+        Some(other) => {
+            return Err(Error::internal(format!(
+                "{LANE_FILE}: `label` is {other}, expected a label name"
+            )));
+        }
+    };
+    let admission_checks = match table.get("admission_checks") {
+        None => Vec::new(),
+        Some(toml::Value::Array(names)) => names
+            .iter()
+            .map(|name| match name {
+                toml::Value::String(name) if !name.trim().is_empty() => Ok(name.clone()),
+                other => Err(Error::internal(format!(
+                    "{LANE_FILE}: `admission_checks` holds {other}, expected check names"
+                ))),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(other) => {
+            return Err(Error::internal(format!(
+                "{LANE_FILE}: `admission_checks` is {other}, expected a list of check names"
+            )));
+        }
+    };
+    Ok(LaneFile {
+        label,
+        admission_checks,
+    })
 }
 
 /// Run `gh` with `argv` as `auth`.
@@ -427,13 +477,15 @@ const LABELLING: Doing = Doing {
 };
 
 /// What runs before écluse gets a slot's head, as the land runs it before a merge: the mass-deletion gate, then the
-/// ready gate. `Some` with the pull request as read once both pass; `None` when the slot was refused, sent back to
-/// `preparing`, or waits on GitHub a round.
+/// ready gate, its checks judged on `admission` as écluse admits the head (`Lane::admission`). `Some` with the pull
+/// request as read once both pass; `None` when the slot was refused, sent back to `preparing`, or waits on GitHub a
+/// round.
 async fn gates(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
     pr: i64,
+    admission: &[String],
     doing: Doing,
     now: f64,
 ) -> Result<Option<ReadyRead>, Error> {
@@ -459,6 +511,7 @@ async fn gates(
         ignored: &ignored,
         required: &read.required,
         covered: &covered,
+        admission: Some(admission),
     }) {
         // Still settling on GitHub: the next round reads it again.
         if !matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
@@ -483,7 +536,7 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
             return Ok(());
         }
     }
-    let Some(read) = gates(s, exec, slot, pr, QUEUING, now).await? else {
+    let Some(read) = gates(s, exec, slot, pr, &[], QUEUING, now).await? else {
         return Ok(());
     };
     let view = &read.view;
@@ -580,17 +633,19 @@ fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
 
 /// Label callable `slot`'s head for écluse, once per head: what the land runs before a merge runs first (a sequenced
 /// entry that collides is renumbered by the orchestrator, one another labelled slot claims waits for it to land, then
-/// the mass-deletion and ready gates), then overlordd's App approves the head and adds `label`. The caller checked the
-/// plan lists it callable, Overlord's verdict approves its head, its checks pass and `merge.auto-merge` lets it go.
+/// the mass-deletion and ready gates, on `lane`'s admission checks), then overlordd's App approves the head and adds
+/// `lane`'s label. The caller checked the plan lists it callable, Overlord's verdict approves its head, its admission
+/// checks pass and `merge.auto-merge` lets it go.
 pub async fn label(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
-    label: &str,
+    lane: &LaneFile,
     branch: &str,
     sequenced: &Sequenced,
     now: f64,
 ) -> Result<(), Error> {
+    let label = lane.label.as_str();
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
     let Some(pr) = slot.pr else { return Ok(()) };
@@ -623,7 +678,10 @@ pub async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, LABELLING, now).await?.is_none() {
+    if gates(s, exec, slot, pr, &lane.admission_checks, LABELLING, now)
+        .await?
+        .is_none()
+    {
         return Ok(());
     }
     if let Err(why) = ensure_approved(s, exec, slot, pr).await? {
@@ -1265,10 +1323,27 @@ mod tests {
 
     #[test]
     fn the_ecluse_file_names_its_label_or_the_default_and_a_bad_one_is_an_error() {
-        assert_eq!(lane_label("depth = 2\n").unwrap(), DEFAULT_LABEL);
-        assert_eq!(lane_label("label = \"merge\"\n").unwrap(), "merge");
-        assert!(lane_label("label = 3\n").is_err());
-        assert!(lane_label("label = \"\"\n").is_err());
-        assert!(lane_label("label = [").is_err());
+        assert_eq!(lane_file("depth = 2\n").unwrap().label, DEFAULT_LABEL);
+        assert_eq!(lane_file("label = \"merge\"\n").unwrap().label, "merge");
+        assert!(lane_file("label = 3\n").is_err());
+        assert!(lane_file("label = \"\"\n").is_err());
+        assert!(lane_file("label = [").is_err());
+    }
+
+    #[test]
+    fn the_ecluse_file_names_its_admission_checks_or_none_and_a_bad_one_is_an_error() {
+        assert_eq!(
+            lane_file("admission_checks = [\"rust\", \"pr / *\"]\n").unwrap(),
+            LaneFile {
+                label: DEFAULT_LABEL.to_owned(),
+                admission_checks: vec!["rust".to_owned(), "pr / *".to_owned()],
+            }
+        );
+        assert_eq!(
+            lane_file("label = \"q\"\n").unwrap().admission_checks,
+            Vec::<String>::new()
+        );
+        assert!(lane_file("admission_checks = \"rust\"\n").is_err());
+        assert!(lane_file("admission_checks = [3]\n").is_err());
     }
 }

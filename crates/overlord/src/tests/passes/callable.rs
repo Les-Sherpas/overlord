@@ -996,3 +996,87 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         "{reviews:?}"
     );
 }
+
+/// `#5`'s head as GitHub shows it: `checks` are (name, conclusion) check runs.
+fn open_with_rollup(fx: &Fx, head: &str, checks: &[(&str, &str)]) {
+    let rollup: Vec<_> = checks
+        .iter()
+        .map(|(name, conclusion)| {
+            json!({"name": name, "status": "COMPLETED", "conclusion": conclusion})
+        })
+        .collect();
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN",
+                "title": "fix: x",
+                "headRefOid": head,
+                "headRefName": "fix",
+                "baseRefName": "main",
+                "baseRefOid": "b".repeat(40),
+                "additions": 1,
+                "deletions": 0,
+                "changedFiles": 1,
+                "statusCheckRollup": rollup,
+            })
+            .to_string(),
+        ),
+    );
+}
+
+#[tokio::test]
+async fn a_slot_whose_only_red_check_is_ecluses_own_is_labelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
+    open_with_rollup(&fx, HEAD_A, &[("rust", "SUCCESS"), ("écluse", "FAILURE")]);
+    // The slot was marked ready again on this head over écluse's ejection (`ci_override` naming it).
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"écluse\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+}
+
+#[tokio::test]
+async fn a_slot_with_a_red_admission_check_is_not_labelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\"]\n"),
+    );
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("écluse", "SUCCESS")]);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_override_on_the_head_lets_a_red_admission_check_it_names_through() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\", \"web\"]\n"),
+    );
+    // `rust` is red but covered by the override on this head.
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("web", "SUCCESS")]);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1, "covered: labelled");
+}
+
+#[tokio::test]
+async fn an_override_does_not_cover_an_admission_check_it_does_not_name() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx, "");
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("web", "FAILURE")]);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+}
