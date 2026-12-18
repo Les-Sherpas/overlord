@@ -196,13 +196,12 @@ pub fn patch(prev: &str, next: &str) -> Patch {
 /// A watcher state as the history reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SummaryState<'a> {
-    pub status: &'a str,
     pub summary: &'a str,
     pub progress: f64,
 }
 
 /// The entry of a summary revision from `prev` (none for a first state) to `next`, or none when nothing changed. A
-/// revision that changes the status or moves progress by [`SUMMARY_MILESTONE_PROGRESS`] is a milestone.
+/// first revision, or one that moves progress by [`SUMMARY_MILESTONE_PROGRESS`], is a milestone.
 pub fn summary_entry(
     ts: f64,
     prev: Option<&SummaryState<'_>>,
@@ -215,8 +214,7 @@ pub fn summary_entry(
     }
     let before = prev.map_or(0.0, |p| p.progress);
     let moved = (next.progress - before).abs() >= SUMMARY_MILESTONE_PROGRESS;
-    let status_changed = prev.is_some_and(|p| p.status != next.status);
-    let tier = if moved || status_changed || prev.is_none() {
+    let tier = if moved || prev.is_none() {
         Tier::Milestone
     } else {
         Tier::Routine
@@ -229,7 +227,6 @@ pub fn summary_entry(
     let data = json!({
         "patch": { "add": patch.add, "del": patch.del },
         "progress": [before, next.progress],
-        "status": next.status,
     });
     Some(
         NewEntry::new(ts, Kind::Summary, tier, &text, source)

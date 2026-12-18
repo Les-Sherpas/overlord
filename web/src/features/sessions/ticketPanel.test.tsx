@@ -83,54 +83,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("the ticket panel's state line", () => {
-  it("reads before → now : what a waiting state waits on, with no Before row", () => {
-    const panel = openPanel({
-      state: {
-        current_status: "waiting",
-        previous_status: "testing",
-        waiting_on: "CI on vigie PRs",
-      },
-    });
+describe("the ticket panel's status", () => {
+  it("reads the chip overlordd's facts give, never the watcher's words", () => {
+    const panel = openPanel();
     const line = stateLine(panel);
-    expect(within(line).getByText("testing")).toBeTruthy();
-    expect(within(line).getByText("waiting")).toBeTruthy();
-    expect(within(line).getByText("CI on vigie PRs")).toBeTruthy();
-    expect(line.textContent?.indexOf("testing")).toBeLessThan(
-      line.textContent?.indexOf("waiting") ?? 0,
+    expect(line.querySelector("[data-slot=task-status]")?.getAttribute("data-status")).toBe(
+      "working",
     );
-    expect(within(panel).queryByText("Before")).toBeNull();
-  });
-
-  it("says a blocked state has no reason when none is stored, in the warn tone", () => {
-    const panel = openPanel({ state: { current_status: "blocked", waiting_on: "" } });
-    const line = stateLine(panel);
-    expect(within(line).getByText("no reason recorded")).toBeTruthy();
-    expect(within(line).getByText("blocked").parentElement?.getAttribute("data-tone")).toBe("warn");
-  });
-
-  it("draws only the current tag, with no arrow, when there is no previous state", () => {
-    const panel = openPanel({ state: { previous_status: "" } });
-    const line = stateLine(panel);
-    expect(within(line).getByText("implementing")).toBeTruthy();
-    expect(line.querySelector("svg")).toBeNull();
-    expect(line.textContent).not.toContain("researching");
-  });
-
-  it("cuts a long reason to the line, its whole text a tap or Enter away", async () => {
-    const reason =
-      "the merge call for slot #7 once the base frees and the base turns green again, then CI";
-    const panel = openPanel({ state: { current_status: "waiting", waiting_on: reason } });
-    const cut = within(stateLine(panel)).getByRole("button", { name: `Reason: ${reason}` });
-    expect(within(cut).getByText(reason).className).toContain("truncate");
-    await userEvent.click(cut);
-    const popup = await screen.findByRole("dialog", { name: "Reason" });
-    expect(popup.textContent).toBe(reason);
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reason" })).toBeNull());
-    cut.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(await screen.findByRole("dialog", { name: "Reason" })).toBeTruthy();
+    expect(line.textContent).toBe("Working");
   });
 
   it("says nothing after the state for a state that waits on nothing: the summary is the Now line's alone", () => {

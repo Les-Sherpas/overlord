@@ -13,7 +13,9 @@ use serde::Serialize;
 use crate::merge::ci::is_ignored;
 use crate::merge::gh::ignored_checks;
 use crate::merge::slots::{SlotState, review_gate, review_label, slot_of_no};
-use crate::store::task_link_checks::{LinkCheck, checks_of, checks_of_tasks, usual_seconds};
+use crate::store::task_link_checks::{
+    LinkCheck, TrunkCiKind, checks_of, checks_of_tasks, trunk_of_tasks, usual_seconds,
+};
 use crate::store::task_links::{LinkRow, LinkState, links_of_tasks};
 
 /// A failed check of a link's head.
@@ -102,6 +104,18 @@ pub struct TaskLink {
     #[schema(required = true)]
     pub review: Option<String>,
     pub checks: LinkChecks,
+    /// Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`), écluse's build of its
+    /// merge-queue candidate (`queue`); `main` first.
+    pub trunk: Vec<TrunkCi>,
+}
+
+/// One trunk CI of a link: the commit it runs on and its checks, read like the head's.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct TrunkCi {
+    pub kind: TrunkCiKind,
+    /// The merge commit (`main`) or the merge-queue candidate (`queue`).
+    pub sha: String,
+    pub checks: LinkChecks,
 }
 
 /// The checks of link `link_id`, by what they say; `ignored` the patterns `merge.ignored-checks` names. No usual
@@ -171,7 +185,13 @@ fn checks_view(
     out
 }
 
-fn view_of(db: &Db, key: &str, row: LinkRow, checks: LinkChecks) -> Result<TaskLink, Error> {
+fn view_of(
+    db: &Db,
+    key: &str,
+    row: LinkRow,
+    checks: LinkChecks,
+    trunk: Vec<TrunkCi>,
+) -> Result<TaskLink, Error> {
     let slot = match row.slot_no {
         Some(n) => slot_of_no(db, key, n)?,
         None => None,
@@ -186,6 +206,7 @@ fn view_of(db: &Db, key: &str, row: LinkRow, checks: LinkChecks) -> Result<TaskL
             .pr
             .map(|n| format!("https://github.com/{}/pull/{n}", row.repo)),
         checks,
+        trunk,
         slot: row.slot_no,
         slot_state: slot.map(|s| s.state),
         review,
@@ -214,6 +235,7 @@ pub fn task_links(
 ) -> Result<HashMap<String, TaskLinks>, Error> {
     let ignored = ignored_checks(db, key)?;
     let mut checks = checks_of_tasks(db, key, slugs)?;
+    let mut trunk = trunk_of_tasks(db, key, slugs)?;
     let usual = usual_seconds(db, key)?;
     let mut by_task: HashMap<String, (TaskLinks, bool)> = HashMap::new();
     for row in links_of_tasks(db, key, slugs)? {
@@ -221,10 +243,19 @@ pub fn task_links(
         *any_left |= row.left();
         task.all_merged |= row.state == LinkState::Merged;
         let of_repo = usual.get(&row.repo);
-        let view = checks_view(checks.remove(&row.link_id), &ignored, |name| {
-            of_repo.and_then(|checks| checks.get(name)).copied()
-        });
-        task.links.push(view_of(db, key, row, view)?);
+        let usual_of = |name: &str| of_repo.and_then(|checks| checks.get(name)).copied();
+        let view = checks_view(checks.remove(&row.link_id), &ignored, usual_of);
+        let trunk_view = trunk
+            .remove(&row.link_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| TrunkCi {
+                kind: t.kind,
+                checks: checks_view(Some((t.sha.clone(), t.checks)), &ignored, usual_of),
+                sha: t.sha,
+            })
+            .collect();
+        task.links.push(view_of(db, key, row, view, trunk_view)?);
     }
     Ok(by_task
         .into_iter()

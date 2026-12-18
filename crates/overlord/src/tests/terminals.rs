@@ -516,7 +516,7 @@ fn the_shell_is_the_users_login_shell_with_its_context_and_without_overlords_sec
         ticket: Some("fix-login".into()),
         branch: Some("feat/fix-login".into()),
     };
-    let spec = shell_spec(&env, &place, 100, 30);
+    let spec = shell_spec(&env, &place, None, 100, 30);
     assert_eq!(
         (spec.program.as_str(), spec.args.as_slice()),
         ("/opt/homebrew/bin/fish", &["-l".to_owned()][..])
@@ -542,7 +542,7 @@ fn the_shell_is_the_users_login_shell_with_its_context_and_without_overlords_sec
         branch: None,
         ..place
     };
-    let spec = shell_spec(&Env::empty(), &main, 80, 24);
+    let spec = shell_spec(&Env::empty(), &main, None, 80, 24);
     assert!(spec.program.starts_with("/bin/"), "{}", spec.program);
     assert!(
         !spec
@@ -661,4 +661,56 @@ async fn a_resize_is_bounded_as_an_open_is() {
         );
     }
     assert_eq!(*shell.resizes.lock().unwrap(), [(1000, 1000)]);
+}
+
+#[test]
+fn a_command_runs_first_in_the_login_shell_its_words_as_arguments_fish_included() {
+    use crate::terminal::{OmpCommand, ProviderId};
+    let place = Place {
+        cwd: "/w".into(),
+        title: "Lead".into(),
+        workspace: "/k".into(),
+        session: Some("Lead".into()),
+        ticket: None,
+        branch: None,
+    };
+    let login = OmpCommand::Login {
+        provider: Some(ProviderId::parse("openai-codex").unwrap()),
+    };
+    let fish = shell_spec(
+        &Env::empty().with("SHELL", "/usr/bin/fish"),
+        &place,
+        Some(&login),
+        80,
+        24,
+    );
+    assert_eq!(
+        fish.args,
+        [
+            "-l",
+            "-c",
+            "$argv; exec $SHELL -l",
+            "omp",
+            "login",
+            "openai-codex"
+        ]
+    );
+    let zsh = shell_spec(
+        &Env::empty().with("SHELL", "/bin/zsh"),
+        &place,
+        Some(&OmpCommand::Interactive),
+        80,
+        24,
+    );
+    assert_eq!(
+        zsh.args,
+        [
+            "-l",
+            "-c",
+            "\"$@\"; exec \"$SHELL\" -l",
+            "overlord-terminal",
+            "omp"
+        ]
+    );
+    assert!(ProviderId::parse("$(id)").is_err());
 }

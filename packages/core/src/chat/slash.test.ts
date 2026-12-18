@@ -28,6 +28,9 @@ describe("parseSlash", () => {
     expect(parseSlash("  /model sonnet ")).toEqual({ command: "model", args: "sonnet" });
     expect(parseSlash("/tree")).toEqual({ command: "tree", args: "" });
     expect(parseSlash("/new")).toEqual({ command: "new", args: "" });
+    expect(parseSlash("/login")).toEqual({ command: "login", args: "" });
+    expect(parseSlash("/login openai-codex")).toEqual({ command: "login", args: "openai-codex" });
+    expect(parseSlash("/logout")).toEqual({ command: "logout", args: "" });
   });
 
   it("passes any other command through as prompt text, for the agent to expand", () => {

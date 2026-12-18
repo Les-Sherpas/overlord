@@ -76,9 +76,19 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
         <span className="text-muted-foreground text-xs tabular-nums">{detail.ci}</span>
       ) : (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
-          <CiProgress checks={link.checks} />
+          <CiProgress checks={link.checks} kind="branch" />
           {link.checks.ignored > 0 ? <span>{link.checks.ignored} ignored</span> : null}
         </span>
+      )}
+      {link.trunk.map((ci) =>
+        ci.checks.runs.length === 0 ? null : (
+          <span
+            className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums"
+            key={ci.kind}
+          >
+            <CiProgress checks={ci.checks} kind={ci.kind} />
+          </span>
+        ),
       )}
       {detail.failed.length === 0 ? null : (
         <ul

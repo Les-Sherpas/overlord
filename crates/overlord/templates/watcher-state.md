@@ -16,14 +16,6 @@ Now (ISO 8601): {{ NOW }}.
 
 Answer with exactly these fields and no others:
 - updated_at: an ISO 8601 instant (overlord replaces it).
-- current_status: what the ticket is doing now, one or two lowercase words, never a sentence: "researching", "analysing",
-  "implementing", "testing", "reviewing", "in progress", "waiting", "blocked", or "not started" while nothing has begun.
-  "waiting" is a session waiting on its own work (CI, a build, a merge call, a review, a sub-agent, a timer). "blocked"
-  is only a session that cannot progress without someone else: a question to the user it waits on, another ticket it
-  waits on, a hold only another session or the user ends, or a merge refused. Waiting on CI or a merge is never "blocked".
-- waiting_on: for "waiting" or "blocked", what it waits on in at most 48 characters ("CI on vigie PRs", "merge call for
-  #7", "the user's answer", "sub-agent V6"); otherwise "".
-- previous_status: the status before this update (overlord sets it).
 - summary: one or two sentences, cumulative, on what has been done so far. Empty turns mean no work yet.
 - remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, its review and changes,
   the wait for the merge call, overlord's land, the close). Never restate what is done; never empty.

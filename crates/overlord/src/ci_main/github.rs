@@ -6,7 +6,9 @@
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
-use overlord_core::github::{RollupItem, live_items};
+use overlord_core::github::{
+    CheckRead, CheckState as LinkCheckState, CiCheck, RollupItem, live_items,
+};
 use overlord_core::json::js_trim;
 use serde::Deserialize;
 
@@ -118,6 +120,27 @@ pub struct Check {
     pub run: RunRef,
     /// The check's page (the run, or the attempt it ran in).
     pub url: String,
+}
+
+impl Check {
+    /// This check as a link's check reads it: pending, passed or failed, with no GitHub times (the history read asks
+    /// for none), so a running one counts from when overlordd first read it.
+    pub fn read(&self) -> CheckRead {
+        CheckRead {
+            check: CiCheck {
+                name: self.name.clone(),
+                url: self.url.clone(),
+            },
+            state: match self.state {
+                CheckState::Pending => LinkCheckState::Pending,
+                CheckState::Success => LinkCheckState::Pass,
+                CheckState::Failure | CheckState::Error => LinkCheckState::Fail,
+            },
+            queued: false,
+            started: None,
+            finished: None,
+        }
+    }
 }
 
 /// One commit of main, newest first in [`main_history`].

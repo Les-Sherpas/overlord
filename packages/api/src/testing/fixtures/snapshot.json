@@ -219,8 +219,6 @@
         "watcher": {
           "state": {
             "updated_at": "2027-01-15T08:00:00Z",
-            "current_status": "implementing",
-            "previous_status": "researching",
             "summary": "Read the router and reproduced the bounce; the fix is in the guard.",
             "progress": 0.42,
             "confidence": {
@@ -354,7 +352,8 @@
                   "usual": null
                 }
               ]
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": false
@@ -405,8 +404,6 @@
         "watcher": {
           "state": {
             "updated_at": "2027-01-15T08:00:00Z",
-            "current_status": "testing",
-            "previous_status": "implementing",
             "summary": "Cleared the stale keys; one test still fails.",
             "progress": 0.7,
             "confidence": {
@@ -441,7 +438,8 @@
               "fail": [],
               "ignored": 0,
               "runs": []
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": false
@@ -587,7 +585,8 @@
                   "usual": null
                 }
               ]
-            }
+            },
+            "trunk": []
           }
         ],
         "all_merged": true

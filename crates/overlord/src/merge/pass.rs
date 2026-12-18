@@ -721,6 +721,7 @@ impl Pass for SlotsPass {
                 .collect();
             for key in keys {
                 let slots = live_slots(&s.db(), &key)?;
+                let queue_builds = super::ecluse::queue_builds_watched(&s.db(), &key, &slots, now)?;
                 let round = RoundReads {
                     repos: read_slots(s, &self.exec, &key, &slots).await?,
                     ignored: ignored_checks(&s.db(), &key)?,
@@ -732,6 +733,9 @@ impl Pass for SlotsPass {
                     self.run_slot(s, &key, t, &round, &mut heads, now).await?;
                 }
                 settle_trains(s, &self.exec, &key, now).await;
+                if queue_builds {
+                    super::ecluse::record_queue_builds(s, &key, now).await;
+                }
                 if let Err(e) = super::link_notice::tell_settled(s, &key, now).await {
                     tracing::info!("overlordd: slots {key}: task links: {}", e.message());
                 }

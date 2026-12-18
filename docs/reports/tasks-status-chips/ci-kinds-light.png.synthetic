@@ -1,0 +1,1 @@
+Rendered in a browser by this branch's web app from an invented snapshot: packages/api/src/testing/fixtures/snapshot.json with three invented tasks carrying branch CI, main CI on a merge commit and a queue build (check names, PR numbers and shas written for the shot); only the Tasks table is captured, no real data.

@@ -183,10 +183,12 @@ describe("the pages the rail's last two items open", () => {
 });
 
 describe("a task's panel in the URL", () => {
-  it("opens from ?task=, draws its watcher's state, and Escape closes it", async () => {
+  it("opens from ?task=, draws its status chip, and Escape closes it", async () => {
     await openAt(`${href("/tasks")}&task=fix-login`);
     const panel = await screen.findByRole("region", { name: "Fix the login redirect" });
-    expect(within(panel).getByText("implementing")).toBeTruthy();
+    expect(panel.querySelector("[data-slot=task-status]")?.getAttribute("data-status")).toBe(
+      "working",
+    );
     expect(within(panel).getByText("42%")).toBeTruthy();
     expect(within(panel).getByRole("link", { name: "Open chat with Ann" })).toBeTruthy();
     await userEvent.keyboard("{Escape}");

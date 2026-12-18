@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { CompactDialog } from "@/features/usage/CompactDialog";
 import { ActionButton, DELIVERY_ICONS } from "./ActionButton";
 import { NewConversationDialog } from "./NewConversationDialog";
+import { ResumeDialog } from "./ResumeDialog";
 import { RouteChooser, RouteControl } from "./RouteControl";
 import { TreeDialog } from "./TreeDialog";
 
@@ -110,6 +111,7 @@ export function ComposerDialogs({
     <>
       <CompactDialog session={session} compact={builtins.compact} />
       <NewConversationDialog session={session} newConversation={builtins.newConversation} />
+      <ResumeDialog session={session} resume={builtins.resume} />
       <TreeDialog
         session={session}
         onEditorText={onEditorText}
