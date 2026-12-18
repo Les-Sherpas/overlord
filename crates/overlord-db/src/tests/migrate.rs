@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 119, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 120, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 118;
+const BEFORE_POOL_GONE: usize = 119;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -5235,11 +5235,57 @@ fn step_116_turns_open_waits_into_cards_and_drops_the_table() {
     );
 }
 
-/// Step 119: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 119: a condition token and a condition review request are storable, and a probe stored before is `pending`
+/// again with its name as its title.
+#[test]
+fn step_119_adds_condition_tokens_reviews_and_reviewed_probes() {
+    let c = two_tickets(118);
+    c.execute_batch(
+        "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
+           VALUES ('/w', 'skill-published', 'The skill is out.', '#!/bin/sh\nexit 1', 'Ada', 1);",
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO client_tokens (hash, kind, workspace, created_ts) VALUES ('h1', 'condition', '/w', 1)",
+            []
+        )
+        .is_err()
+    );
+    migrate(&c, &MIGRATIONS[..119]).unwrap();
+    assert_eq!(version(&c), 119);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT title || ' ' || params || ' ' || state || ' ' || ifnull(reasons, '-') FROM probes"
+        ),
+        ["skill-published [] pending -"]
+    );
+    c.execute(
+        "INSERT INTO client_tokens (hash, kind, workspace, created_ts) VALUES ('h1', 'condition', '/w', 1)",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO review_requests (workspace, kind, slug, seq, subject, body, created_ts, probe)
+           VALUES ('/w', 'condition', 'skill-published', 1, 's', 'b', 1, 'skill-published')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "UPDATE probes SET state = 'maybe' WHERE name = 'skill-published'",
+            []
+        )
+        .is_err()
+    );
+}
+
+/// Step 120: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(118);
+fn step_120_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(119);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5266,8 +5312,8 @@ fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..119]).unwrap();
-    assert_eq!(version(&c), 119);
+    migrate(&c, &MIGRATIONS[..120]).unwrap();
+    assert_eq!(version(&c), 120);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(
@@ -5291,6 +5337,8 @@ fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
         assert!(c.prepare(gone).is_err(), "{gone}");
     }
     assert_eq!(rows_of(&c, "SELECT patch_id FROM merge_head_facts"), ["p"]);
+    // A pending condition is told to the main session once: none was asked yet.
+    assert!(c.prepare("SELECT asked_ts FROM probes").is_ok());
     assert_eq!(rows_of(&c, "SELECT name FROM blockers"), ["pr-merged"]);
     assert_eq!(
         rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),

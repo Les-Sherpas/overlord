@@ -16,6 +16,7 @@ use crate::digest::{random_bytes, sha256_hex};
 
 const SESSION_PREFIX: &str = "ovl_a_";
 const USER_PREFIX: &str = "ovl_u_";
+const CONDITION_PREFIX: &str = "ovl_c_";
 
 /// The kind a user's token is minted with: the previous release's name for the user, which is all it reads, so a
 /// rollback keeps every client signed in. Schema step 86 admits [`USER_PRINCIPAL`] beside it; the next release mints
@@ -29,6 +30,8 @@ pub enum TokenOwner {
     Session { workspace: String, session: String },
     /// The user, through the client they enrolled under `name`.
     User { name: String },
+    /// A condition script's, GET-only on the public API of `workspace` (see [`issue_condition_token`]).
+    Condition { workspace: String },
 }
 
 fn hash(token: &str) -> String {
@@ -54,6 +57,33 @@ pub fn issue_session_token(db: &Db, key: &str, session: &str, now: f64) -> Resul
         )
     })?;
     Ok(token)
+}
+
+/// A new token for a condition script of workspace `key`: it proves nothing but the right to read
+/// the public API of `key`, GET only (the gate refuses every other request). Its holder revokes it with [`revoke_token`]
+/// once the script ran.
+pub fn issue_condition_token(db: &Db, key: &str, now: f64) -> Result<String, Error> {
+    let token = fresh(CONDITION_PREFIX)?;
+    let hashed = hash(&token);
+    db.tx(|conn| {
+        conn.execute(
+            "INSERT INTO client_tokens (hash, kind, workspace, created_ts) VALUES (?1, 'condition', ?2, ?3)",
+            rusqlite::params![hashed, key, now],
+        )
+    })?;
+    Ok(token)
+}
+
+/// `token` stops proving anyone at `now`; an unknown or already revoked one is left as it is.
+pub fn revoke_token(db: &Db, token: &str, now: f64) -> Result<(), Error> {
+    let hashed = hash(token);
+    db.tx(|conn| {
+        conn.execute(
+            "UPDATE client_tokens SET revoked_ts=?1 WHERE hash=?2 AND revoked_ts IS NULL",
+            rusqlite::params![now, hashed],
+        )
+    })?;
+    Ok(())
 }
 
 /// Every token of `session` issued no later than `kept` stops proving it, `kept` aside: the session's child started on
@@ -118,7 +148,10 @@ type TokenRow = (String, Option<String>, Option<String>, Option<String>);
 /// Who `token` proves, or `None`: unknown, revoked, or a session's whose session retired or left its workspace. A token
 /// without either prefix is never looked up.
 pub fn token_owner(db: &Db, token: &str) -> Result<Option<TokenOwner>, Error> {
-    if !(token.starts_with(SESSION_PREFIX) || token.starts_with(USER_PREFIX)) {
+    if ![SESSION_PREFIX, USER_PREFIX, CONDITION_PREFIX]
+        .iter()
+        .any(|p| token.starts_with(p))
+    {
         return Ok(None);
     }
     let row: Option<TokenRow> = db
@@ -133,6 +166,9 @@ pub fn token_owner(db: &Db, token: &str) -> Result<Option<TokenOwner>, Error> {
         Some((kind, Some(workspace), Some(session), _)) if kind == "session" => {
             is_member(db, &workspace, &session)?
                 .then_some(TokenOwner::Session { workspace, session })
+        }
+        Some((kind, Some(workspace), None, _)) if kind == "condition" => {
+            Some(TokenOwner::Condition { workspace })
         }
         Some((kind, _, _, Some(name))) if kind == USER_PRINCIPAL || kind == PREVIOUS_USER_KIND => {
             Some(TokenOwner::User { name })

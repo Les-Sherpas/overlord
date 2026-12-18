@@ -22,7 +22,7 @@ use crate::api::schema;
 use crate::store::sessions::{main_session, read_session};
 use crate::store::tickets::{self, open_of_session};
 use crate::store::workspaces::{read_workspace, workspace_label};
-use crate::terminal::{self, Inbound, Outbound, Place};
+use crate::terminal::{self, Inbound, OmpCommand, Outbound, Place, ProviderId};
 
 const USER_ONLY: &str = "only the user's web session opens a terminal";
 
@@ -43,6 +43,24 @@ pub struct TerminalOpenBody {
     pub cols: u16,
     #[schema(minimum = 1, maximum = 1000)]
     pub rows: u16,
+    /// What the shell runs first, staying open after it; none: the shell alone.
+    #[serde(default)]
+    pub command: Option<TerminalCommand>,
+}
+
+/// A program a terminal runs first, from a closed list: overlordd builds its argv (`terminal::OmpCommand`).
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum TerminalCommand {
+    /// `omp login [provider]`: omp's provider picker when no provider is named.
+    Login {
+        #[serde(default)]
+        provider: Option<String>,
+    },
+    /// `omp`, interactive: where the user types `/logout`. A struct variant: serde refuses unknown keys only there.
+    Omp {},
+    /// `omp -r <session file>`: the place's session's conversation, resumed in omp's terminal UI.
+    Resume {},
 }
 
 /// An open terminal: its id (the socket's and the close's), the tab's title, and the directory its shell started in.
@@ -67,9 +85,23 @@ fn opened_from(body: &TerminalOpenBody) -> String {
     }
 }
 
-/// The audit target of an open: what it was opened from.
+/// The audit target of an open: what it was opened from, and what it runs first.
 fn open_target(body: &[u8]) -> String {
-    serde_json::from_slice(body).map_or_else(|_| String::new(), |b| opened_from(&b))
+    serde_json::from_slice::<TerminalOpenBody>(body).map_or_else(
+        |_| String::new(),
+        |b| match &b.command {
+            None => opened_from(&b),
+            Some(TerminalCommand::Login { provider }) => format!(
+                "{}: omp login{}",
+                opened_from(&b),
+                provider
+                    .as_deref()
+                    .map_or_else(String::new, |p| format!(" {p}"))
+            ),
+            Some(TerminalCommand::Omp {}) => format!("{}: omp", opened_from(&b)),
+            Some(TerminalCommand::Resume {}) => format!("{}: omp resume", opened_from(&b)),
+        },
+    )
 }
 
 pub fn router() -> OpenApiRouter<Shared> {
@@ -155,13 +187,44 @@ async fn place_of(call: &Call, body: &TerminalOpenBody) -> Result<Place, ApiErro
     Ok(place)
 }
 
+/// The omp command `command` asks for at `place`: a resume takes the session's recorded session file, refused when it has
+/// none.
+fn omp_command(
+    call: &Call,
+    project: &str,
+    place: &Place,
+    command: &TerminalCommand,
+) -> Result<OmpCommand, ApiError> {
+    Ok(match command {
+        TerminalCommand::Login { provider } => OmpCommand::Login {
+            provider: provider.as_deref().map(ProviderId::parse).transpose()?,
+        },
+        TerminalCommand::Omp {} => OmpCommand::Interactive,
+        TerminalCommand::Resume {} => {
+            let Some(name) = &place.session else {
+                return Err(
+                    Error::refused(format!("{} has no session to resume", place.title)).into(),
+                );
+            };
+            let session_file = read_session(&call.deps.db(), project, name)?
+                .and_then(|s| s.session_file)
+                .ok_or_else(|| {
+                    Error::refused(format!(
+                        "session {name} has no conversation recorded to resume"
+                    ))
+                })?;
+            OmpCommand::Resume { session_file }
+        }
+    })
+}
+
 #[utoipa::path(
     post,
     path = "/terminals",
     tag = "terminals",
     request_body(content = TerminalOpenBody),
     responses(
-        (status = 200, description = "The user's login shell started in the place's directory; attach to it at /terminals/{id}/socket within two minutes", body = TerminalOpened),
+        (status = 200, description = "The user's login shell started in the place's directory, running the `command` first when one is given; attach to it at /terminals/{id}/socket within two minutes", body = TerminalOpened),
         (status = 400, description = "The body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
@@ -176,8 +239,22 @@ async fn terminal_open(call: Call, Json(body): Json<TerminalOpenBody>) -> Result
     terminal::check_window(body.cols, body.rows)
         .map_err(|e| ApiError::Invalid(e.message().to_owned()))?;
     let place = place_of(&call, &body).await?;
-    let spec = terminal::shell_spec(&call.deps.env, &place, body.cols, body.rows);
-    let opened = call.deps.terminals.open(&place.title, &spec)?;
+    let command = body
+        .command
+        .as_ref()
+        .map(|command| omp_command(&call, &body.project, &place, command))
+        .transpose()?;
+    let title = command
+        .as_ref()
+        .map_or_else(|| place.title.clone(), |c| c.title(&place));
+    let spec = terminal::shell_spec(
+        &call.deps.env,
+        &place,
+        command.as_ref(),
+        body.cols,
+        body.rows,
+    );
+    let opened = call.deps.terminals.open(&title, &spec)?;
     let detail = format!("{} in {}", opened.id, opened.cwd);
     Ok(ok(TerminalOpened {
         id: opened.id.clone(),

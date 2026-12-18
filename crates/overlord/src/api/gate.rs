@@ -84,6 +84,28 @@ pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Respo
         // `/api/artifacts` is open to publishing, listing its own and ending its own (the routes check ownership).
         // `/api/vault/clean` and `/api/vault/scan` are every session's extensions' cleaning and secret scan, unaudited
         // (the scan writes its own row on a hit). `/api/github/token` is a session's GitHub token, audited by its route.
+        Principal::Condition { workspace } => {
+            let api_path = path.strip_prefix("/api").unwrap_or(&path);
+            let reads = session_reads::condition_read_allowed(parts.method.as_str(), api_path)
+                && call.project.as_deref() == Some(workspace.as_str());
+            if !reads {
+                let error = format!(
+                    "a condition token reads only the public API (GET) of its workspace ({workspace}, with ?project={workspace}), and {} {path} is not one",
+                    parts.method
+                );
+                let entry = AuditEntry {
+                    subject: Some(format!("condition:{workspace}")),
+                    verb: "read".into(),
+                    target: Some(path.clone()),
+                    ip: call.ip.clone(),
+                    outcome: "refused",
+                    detail: Some(error.clone()),
+                };
+                audit(&deps.db(), &entry, deps.now());
+                return problem(StatusCode::FORBIDDEN, &error);
+            }
+            forward(parts, call, body, next).await
+        }
         Principal::Child { .. } if child_may_call(&parts.method, &path) => {
             forward(parts, call, body, next).await
         }

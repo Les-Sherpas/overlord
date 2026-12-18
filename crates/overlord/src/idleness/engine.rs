@@ -20,12 +20,13 @@ use overlord_core::state::iso;
 
 use super::readers::Ship;
 use crate::ci_main::github::RunRef;
+use crate::conditions::watch::{self, Condition, Review};
 use crate::config::stored::{
     PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING, PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING,
 };
 use crate::daemon::boot::Pass;
 use crate::idleness::cases::{Case, parse_datetime, parse_window};
-use crate::idleness::probes::{ProbeRun, run_probe};
+use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
 use crate::idleness::records::open_broken;
 use crate::merge::attach::repo_auth;
@@ -33,13 +34,15 @@ use crate::node::link::Links;
 use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
-use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, ProbeRow};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
+use crate::store::sessions::main_name;
 use crate::store::sessions::no_record;
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_link_checks::checks_of;
 use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
+use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::swarm::Swarm;
 use crate::swarm::pr_facts::PR_TTL_SECONDS;
 use crate::swarm::waiting_on::{WaitingKind, waiting_on};
@@ -206,12 +209,13 @@ pub trait EngineOps: Send + Sync + std::fmt::Debug {
     /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
     fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
     fn node_online(&self, node: &str) -> bool;
+    /// One run of `condition` for `card`, on a read-scoped token minted for it.
     fn probe<'a>(
         &'a self,
         s: &'a Swarm,
         key: &'a str,
-        slug: &'a str,
-        probe: &'a ProbeRow,
+        card: &'a BlockerRow,
+        condition: &'a Condition,
         timeout_s: u32,
     ) -> BoxFuture<'a, ProbeRun>;
 }
@@ -299,13 +303,34 @@ impl EngineOps for RealOps {
         &'a self,
         s: &'a Swarm,
         key: &'a str,
-        slug: &'a str,
-        probe: &'a ProbeRow,
+        card: &'a BlockerRow,
+        condition: &'a Condition,
         timeout_s: u32,
     ) -> BoxFuture<'a, ProbeRun> {
-        Box::pin(
-            async move { Ok(run_probe(s, self.links.as_ref(), key, slug, probe, timeout_s).await) },
-        )
+        Box::pin(async move {
+            let token = match issue_condition_token(&s.db(), key, s.now()) {
+                Ok(token) => token,
+                Err(e) => return Ok(ProbeRun::Broken(e.message().to_owned())),
+            };
+            let run = watch::run_with_token(
+                &s.env,
+                key,
+                &token,
+                condition,
+                &watch::args_of(card.target.as_deref()),
+                card.raised_ts,
+                timeout_s,
+            )
+            .await;
+            if let Err(e) = revoke_token(&s.db(), &token, s.now()) {
+                tracing::info!(
+                    "blockers: {key} B{}: revoke token: {}",
+                    card.id,
+                    e.message()
+                );
+            }
+            Ok(run)
+        })
     }
 }
 
@@ -375,6 +400,7 @@ async fn settle_workspace(
     close_cards_of_retired(s, key, &by_slug, now)?;
     raise_derived(s, key, &all, now)?;
 
+    settle_reviews(s, key, now).await?;
     let open = blockers::open_all(&s.db(), key)?;
     let ids: HashSet<i64> = open.iter().map(|c| c.id).collect();
     memory.read.retain(|id, _| ids.contains(id));
@@ -702,7 +728,83 @@ pub async fn wake(
     }
 }
 
-/// Run the probe of every open probe card that is due, together; apply each answer.
+/// A card watching a custom condition waits for the main session's verdict while its `next_ts` is null: an accepted
+/// condition makes it due now, a rejected one ends it with the main session's reasons, and every pending condition the
+/// main session was not asked about yet is told to it once (`conditions::review`).
+async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
+    ask_condition_reviews(s, key, now).await?;
+    let mut ended: Vec<(BlockerRow, String)> = Vec::new();
+    {
+        let db = s.db();
+        for card in blockers::open_all(&db, key)? {
+            let Ok(Case::Probe(name)) = Case::parse(&card.name) else {
+                continue;
+            };
+            if card.next_ts.is_some()
+                || !matches!(card.kind, BlockerKind::Wait | BlockerKind::Parked)
+            {
+                continue;
+            }
+            let Some(condition) = watch::lookup(&db, key, &name)? else {
+                continue;
+            };
+            match condition.review {
+                Review::Accepted | Review::Catalog => {
+                    blockers::set_next(&db, key, card.id, Some(now))?;
+                }
+                Review::Rejected => {
+                    let why = condition
+                        .reasons
+                        .unwrap_or_else(|| "no reasons recorded".to_owned());
+                    ended.push((card, why));
+                }
+                Review::Pending => {}
+            }
+        }
+    }
+    for (card, why) in ended {
+        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", "rejected", now)?;
+        if cleared {
+            let detail = format!(
+                "the main session rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
+                card.name.trim_start_matches("probe:")
+            );
+            wake(s, key, &card, "rejected", Some(&detail), now).await;
+        }
+    }
+    Ok(())
+}
+
+/// Tell the main session each pending proposal it was not asked about yet; one the notice could not reach is asked
+/// again on the next pass.
+async fn ask_condition_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
+    let (main, unasked) = {
+        let db = s.db();
+        (main_name(&db, key)?, blockers::unasked_probes(&db, key)?)
+    };
+    for probe in unasked {
+        let subject = crate::conditions::review::condition_notice_subject(&probe);
+        let body = crate::conditions::review::condition_notice_body(&probe);
+        let notice = Notice {
+            tag: &probe.name,
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        match tell(s.notify.as_ref(), &main, &notice).await {
+            Ok(()) => blockers::mark_probe_asked(&s.db(), key, &probe.name, now)?,
+            Err(e) => tracing::info!(
+                "conditions: {key} {}: tell {main}: {}",
+                probe.name,
+                e.message()
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Run the condition of every open card that watches one and is due, together; apply each answer. A wait card and a
+/// parked card watching a condition end the same way: held, missing, or failed.
 async fn run_probes(
     s: &Swarm,
     ops: &dyn EngineOps,
@@ -718,40 +820,43 @@ async fn run_probes(
         )
     };
     let timeout_s = u32::try_from(timeout_s.clamp(1, 600)).unwrap_or(60);
-    let mut due: Vec<(&BlockerRow, ProbeRow)> = Vec::new();
+    let mut due: Vec<(&BlockerRow, Condition)> = Vec::new();
     {
         let db = s.db();
-        for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
+        for card in open
+            .iter()
+            .filter(|c| matches!(c.kind, BlockerKind::Wait | BlockerKind::Parked))
+        {
             let Ok(Case::Probe(name)) = Case::parse(&card.name) else {
                 continue;
             };
-            if card.next_ts.is_some_and(|at| at > now) {
+            if card.next_ts.is_none_or(|at| at > now) {
                 continue;
             }
-            if let Some(probe) = blockers::probe(&db, key, &name)? {
-                due.push((card, probe));
-            } else {
-                tracing::info!("blockers: {key} B{}: probe {name} is not stored", card.id);
+            match watch::lookup(&db, key, &name)? {
+                Some(condition) if condition.runnable() => due.push((card, condition)),
+                Some(_) => {}
+                None => tracing::info!(
+                    "blockers: {key} B{}: condition {name} is not stored",
+                    card.id
+                ),
             }
         }
     }
-    let runs = futures_util::future::join_all(due.iter().map(|(card, probe)| async move {
-        match ops.probe(s, key, &card.slug, probe, timeout_s).await {
+    let runs = futures_util::future::join_all(due.iter().map(|(card, condition)| async move {
+        match ops.probe(s, key, card, condition, timeout_s).await {
             Ok(run) => run,
             Err(e) => ProbeRun::Broken(e.message().to_owned()),
         }
     }))
     .await;
-    for ((card, probe), run) in due.iter().zip(runs) {
+    for ((card, condition), run) in due.iter().zip(runs) {
         let next = now + card.every_s.unwrap_or(300.0).max(60.0);
         let checks = card.checks + 1;
-        match run {
-            ProbeRun::Held(out) => {
-                let cleared = blockers::clear(&s.db(), key, card.id, "overlord", "held", now)?;
-                if cleared {
-                    wake(s, key, card, "held", Some(&out), now).await;
-                }
-            }
+        let (outcome, out) = match run {
+            ProbeRun::Held(out) => ("held", out),
+            ProbeRun::Missing(out) => ("missing", out),
+            ProbeRun::Failed(out) => ("failed", out),
             ProbeRun::NotYet(out) => {
                 blockers::record_probe_run(
                     &s.db(),
@@ -763,6 +868,7 @@ async fn run_probes(
                     Some(&out),
                     now,
                 )?;
+                continue;
             }
             ProbeRun::Broken(why) => {
                 let broken = card.broken_runs + 1;
@@ -777,14 +883,27 @@ async fn run_probes(
                     now,
                 )?;
                 if broken == broken_at {
-                    let subject = format!("B{} wait-{} is broken", card.id, probe.name);
+                    let subject = format!("B{} wait-{} is broken", card.id, condition.name);
                     let detail = format!(
-                        "probe {} is broken: {why}; fix it with `subject_block --case probe` or clear it",
-                        probe.name
+                        "condition {} is broken: {why}; fix it with `subject_block --case probe` or clear it",
+                        condition.name
                     );
                     tell_holder(s, key, &card.slug, &subject, Some(&detail)).await;
                 }
+                continue;
             }
+        };
+        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", outcome, now)?;
+        if cleared {
+            let detail = match outcome {
+                "held" => out,
+                "missing" => format!(
+                    "{} names something that does not exist: {out}",
+                    condition.name
+                ),
+                _ => format!("{} can no longer hold: {out}", condition.name),
+            };
+            wake(s, key, card, outcome, Some(&detail), now).await;
         }
     }
     Ok(())
@@ -939,7 +1058,6 @@ pub(crate) mod fixture {
         pub told: Arc<RecordingNotify>,
         pub clock: FakeClock,
         pub swarm: Swarm,
-        pub worktree: String,
     }
 
     impl Fixture {
@@ -990,7 +1108,6 @@ pub(crate) mod fixture {
                 told,
                 clock,
                 swarm,
-                worktree,
             }
         }
 
@@ -1268,8 +1385,8 @@ mod tests {
             &'a self,
             _: &'a Swarm,
             _: &'a str,
-            _: &'a str,
-            _: &'a ProbeRow,
+            _: &'a BlockerRow,
+            _: &'a Condition,
             _: u32,
         ) -> BoxFuture<'a, ProbeRun> {
             Box::pin(async move { Ok(self.probes.lock().unwrap().pop_front().unwrap()) })
@@ -1550,11 +1667,20 @@ mod tests {
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("reached"));
     }
 
+    fn propose_probe(fx: &Fixture, name: &str) {
+        let new = blockers::NewProbe {
+            name,
+            title: "A title",
+            description: "d",
+            script: "#!/bin/bash\nexit 1",
+            params: &[],
+        };
+        blockers::put_probe(&fx.db(), KEY, &new, "Ann", T0).unwrap();
+    }
+
     fn store_probe(fx: &Fixture, name: &str) {
-        let spec =
-            crate::idleness::cases::check_probe(name, "d", "#!/bin/bash\nexit 1", None, "5m", T0)
-                .unwrap();
-        blockers::put_probe(&fx.db(), KEY, &spec, "Ann", T0).unwrap();
+        propose_probe(fx, name);
+        assert!(blockers::review_probe(&fx.db(), KEY, name, true, None, "Rex", T0).unwrap());
     }
 
     fn probe_card(fx: &Fixture, name: &str) -> i64 {
@@ -1624,12 +1750,154 @@ mod tests {
         assert!(
             sent[0]
                 .1
-                .contains("probe skill-published is broken: exit 2: boom")
+                .contains("condition skill-published is broken: exit 2: boom")
         );
         assert!(sent[0].1.contains("subject_block --case probe"));
         round(&fx, &ops, &mut memory, T0 + 800.0).await;
         assert_eq!(fx.sent().len(), 1, "told once per streak");
         assert!(row(&fx, id).cleared_ts.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_condition_that_names_nothing_or_can_no_longer_hold_ends_its_card_and_wakes_its_holder()
+     {
+        for (run, outcome, words) in [
+            (
+                ProbeRun::Missing("404 no such pull request".into()),
+                "missing",
+                "names something that does not exist: 404 no such pull request",
+            ),
+            (
+                ProbeRun::Failed("closed without merging".into()),
+                "failed",
+                "can no longer hold: closed without merging",
+            ),
+        ] {
+            let fx = Fixture::new();
+            store_probe(&fx, "skill-published");
+            let id = probe_card(&fx, "skill-published");
+            let ops = FakeOps::default();
+            ops.probes.lock().unwrap().push_back(run);
+            round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+            assert_eq!(row(&fx, id).outcome.as_deref(), Some(outcome));
+            let sent = fx.sent();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].1.contains(&format!("ended: {outcome}")), "{sent:?}");
+            assert!(sent[0].1.contains(words), "{sent:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parked_card_watching_a_condition_ends_when_it_holds() {
+        let fx = Fixture::new();
+        store_probe(&fx, "skill-published");
+        let (id, _) = blockers::raise(
+            &fx.db(),
+            KEY,
+            &NewBlocker {
+                slug: "a",
+                kind: BlockerKind::Parked,
+                name: "probe:skill-published",
+                target: None,
+                prose: "Loup publishes the skill",
+                detail: None,
+                owner: Some("user"),
+                raised_by: "Ann",
+                next_ts: Some(T0),
+                every_s: Some(300.0),
+            },
+            T0,
+        )
+        .unwrap();
+        let ops = FakeOps::default();
+        ops.probes
+            .lock()
+            .unwrap()
+            .push_back(ProbeRun::Held("1.3 is out".into()));
+        round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_card_on_a_pending_condition_waits_for_the_review_then_runs_once_accepted() {
+        let fx = Fixture::new();
+        propose_probe(&fx, "skill-published");
+        let id = probe_card(&fx, "skill-published");
+        fx.db()
+            .conn()
+            .execute("UPDATE blockers SET next_ts=NULL WHERE id=?1", params![id])
+            .unwrap();
+        let ops = FakeOps::default();
+        ops.probes
+            .lock()
+            .unwrap()
+            .push_back(ProbeRun::Held("out".into()));
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(
+            ops.probes.lock().unwrap().len(),
+            1,
+            "a pending script never runs"
+        );
+        assert_eq!(row(&fx, id).next_ts, None);
+        let asked = |fx: &Fixture| {
+            fx.sent()
+                .into_iter()
+                .filter(|(_, text)| text.contains("condition skill-published proposed by"))
+                .count()
+        };
+        assert_eq!(
+            asked(&fx),
+            1,
+            "the main session is asked once: {:?}",
+            fx.sent()
+        );
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        assert_eq!(asked(&fx), 1, "and not again on a later round");
+        assert!(
+            blockers::review_probe(
+                &fx.db(),
+                KEY,
+                "skill-published",
+                true,
+                None,
+                "Rex",
+                T0 + 3.0
+            )
+            .unwrap()
+        );
+        round(&fx, &ops, &mut memory, T0 + 4.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_condition_ends_its_cards_and_the_holder_is_told_the_reasons() {
+        let fx = Fixture::new();
+        propose_probe(&fx, "skill-published");
+        let id = probe_card(&fx, "skill-published");
+        fx.db()
+            .conn()
+            .execute("UPDATE blockers SET next_ts=NULL WHERE id=?1", params![id])
+            .unwrap();
+        assert!(
+            blockers::review_probe(
+                &fx.db(),
+                KEY,
+                "skill-published",
+                false,
+                Some("it writes a file"),
+                "Rex",
+                T0 + 3.0
+            )
+            .unwrap()
+        );
+        let ops = FakeOps::default();
+        round(&fx, &ops, &mut Memory::default(), T0 + 4.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("rejected"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("it writes a file"), "{sent:?}");
     }
 
     fn close_ticket(fx: &Fixture, slug: &str) {

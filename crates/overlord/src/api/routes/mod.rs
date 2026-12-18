@@ -9,6 +9,7 @@ pub mod blockers;
 pub mod browser;
 pub mod chantiers;
 pub mod commands;
+pub mod conditions;
 pub mod dashboard;
 pub mod events;
 pub mod files;
@@ -53,6 +54,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(artifacts::router())
         .merge(blockers::router())
         .merge(commands::router())
+        .merge(conditions::router())
         .merge(events::router())
         .merge(stream::router())
         .merge(panel::router())

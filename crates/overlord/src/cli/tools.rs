@@ -173,7 +173,7 @@ const TABLE: &[Entry] = &[
     shaped("merge order", BUILDER_MAIN, &[], &["repo"]),
     entry("merge attach", BUILDER_MAIN),
     entry("merge update", BUILDER_MAIN),
-    entry("merge review", BUILDER_MAIN),
+    entry("merge review", &[Role::Builder]),
     entry("merge cancel", BUILDER_MAIN),
     entry("merge admin ask", MAIN),
     entry("merge admin request", BUILDER_MAIN),
@@ -195,6 +195,7 @@ const TABLE: &[Entry] = &[
     entry("merge train end", TRAIN_EDITORS),
     entry("merge train add", TRAIN_EDITORS),
     entry("merge train drop", TRAIN_EDITORS),
+    entry("review condition", MAIN),
     // Todos, on Vigie.
     vigie(
         "todo list",

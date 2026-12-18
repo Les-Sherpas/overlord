@@ -9,23 +9,34 @@
 //!
 //! The holder of S declares for S; the main session, and the user, for any slug.
 
-use overlord_core::Error;
+use std::collections::BTreeMap;
+
 use overlord_core::jobs::USER_SENDER;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, LeafKind, Output, Registry};
 use crate::caller::{Caller, Gate, proven_spawned, require_session, sender_of};
-use crate::idleness::cases::{
-    Case, TargetRule, check_probe, check_target, parse_datetime, parse_window,
+use crate::conditions::catalog::CATALOG;
+use crate::conditions::watch::{
+    Condition, Review, check_params, lookup, park_refusal, parse_args, run_with_token, target_of,
 };
+use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
+use crate::idleness::cases::{
+    Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
+    parse_window,
+};
+use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, may_clear};
-use crate::store::blockers::{self, BlockerKind, NewBlocker};
+use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
 use crate::store::sessions::{find_session, main_name};
+use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links;
 use crate::store::tickets::{open_of_session, record_of};
+use crate::store::tokens::{issue_condition_token, revoke_token};
 
 /// Who is calling, and whether that caller may declare for any slug.
 struct Actor {
@@ -278,7 +289,217 @@ fn card(id: i64, fresh: bool) -> Output {
     Output::Json(json!({ "id": format!("B{id}"), "new": fresh }))
 }
 
-fn parked(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Output, Error> {
+/// A condition a card watches, resolved and checked, before its first run.
+struct Watch {
+    condition: Condition,
+    args: BTreeMap<String, String>,
+    first_ts: f64,
+    every_s: f64,
+}
+
+impl Watch {
+    /// The card's `next_ts`: a runnable condition is due at `first_ts`; one awaiting its review is not run.
+    fn next_ts(&self) -> Option<f64> {
+        self.condition.runnable().then_some(self.first_ts)
+    }
+
+    fn target(&self) -> Option<String> {
+        target_of(&self.args)
+    }
+
+    fn card_name(&self) -> String {
+        Case::Probe(self.condition.name.clone()).name()
+    }
+
+    /// `pr-merged (pr=https://…)`: what a wait card says it waits for.
+    fn words(&self) -> String {
+        let args: Vec<String> = self.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        if args.is_empty() {
+            self.condition.title.clone()
+        } else {
+            format!("{} ({})", self.condition.title, args.join(", "))
+        }
+    }
+}
+
+fn catalog_names() -> String {
+    CATALOG
+        .iter()
+        .map(|t| t.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The params of a proposed custom condition: lowercase words joined by `-`, each read by its script as
+/// `COND_<PARAM>`.
+fn check_param_names(params: &[String]) -> Result<(), Error> {
+    for param in params {
+        let shaped = param.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && param
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !shaped {
+            return Err(Error::refused(format!(
+                "--params `{param}` must be lowercase words joined by `-`, like pr or min-version"
+            )));
+        }
+    }
+    let mut sorted: Vec<&String> = params.iter().collect();
+    sorted.sort();
+    sorted.dedup();
+    if sorted.len() != params.len() {
+        return Err(Error::refused("--params names a param twice"));
+    }
+    Ok(())
+}
+
+/// The condition `name` a card watches, with its arguments and schedule. A name no condition holds is a proposal
+/// when `--script` comes with it: the script is stored `pending` and the main session is asked to read it; the card
+/// waits for the verdict without running. A rejected condition, a catalog tool given a script, another script under
+/// a stored name, and arguments that are not the condition's params are refused.
+fn resolve_watch(ctx: &Ctx, who: &Actor, name: &str, every_default: &str) -> Result<Watch, Error> {
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let script = ctx.args.str("script");
+    let every = ctx
+        .args
+        .str("every")
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .unwrap_or(every_default);
+    let mut condition = lookup(db, key, name)?;
+    if condition.is_none() {
+        let Some(script) = script else {
+            return Err(Error::refused(format!(
+                "no condition named `{name}`. The catalog has {}. To use your own, propose it with `--script` (a `#!` line: bash, sh, python3 or bun), `--title`, `--description` and `--params`: the main session reads it first",
+                catalog_names()
+            )));
+        };
+        let title = require(ctx, "title", "probe")?;
+        if title.contains('\n') {
+            return Err(Error::refused("--title is one line"));
+        }
+        let description = require(ctx, "description", "probe")?;
+        let spec = check_probe(name, description, script, None, every, ctx.now)?;
+        // Shell is discouraged, not refused: one nudge, and a proposer that keeps shell says so with `--shell`.
+        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh)
+            && !ctx.args.flag("shell")
+        {
+            return Err(Error::refused(format!(
+                "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again with `--shell`"
+            )));
+        }
+        let params = ctx.args.strs("params").unwrap_or_default();
+        check_param_names(params)?;
+        blockers::put_probe(
+            db,
+            key,
+            &NewProbe {
+                name: &spec.name,
+                title,
+                description: &spec.description,
+                script: &spec.script,
+                params,
+            },
+            &who.name,
+            ctx.now,
+        )?;
+        condition = lookup(db, key, name)?;
+    } else if script.is_some() {
+        let stored = condition
+            .as_ref()
+            .is_some_and(|c| c.script == script.unwrap_or(""));
+        if !stored {
+            return Err(Error::refused(format!(
+                "condition `{name}` exists: use it by its name without `--script`, or propose yours under another name"
+            )));
+        }
+    }
+    let condition = condition
+        .ok_or_else(|| Error::internal(format!("condition {name} vanished after it was stored")))?;
+    if condition.review == Review::Rejected {
+        return Err(Error::refused(format!(
+            "condition `{name}` was rejected by the main session: {}. Fix the script and propose it under another name",
+            condition
+                .reasons
+                .as_deref()
+                .unwrap_or("no reasons recorded")
+        )));
+    }
+    let args = parse_args(ctx.args.strs("arg").unwrap_or_default())?;
+    check_params(&condition, &args)?;
+    let first_ts = match ctx
+        .args
+        .str("first")
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
+        None => ctx.now,
+        Some(f) => parse_datetime(f)?.max(ctx.now),
+    };
+    Ok(Watch {
+        condition,
+        args,
+        first_ts,
+        every_s: parse_every(every)?,
+    })
+}
+
+/// What a first run needs, gathered while the context is at hand: the run itself is awaited without it.
+struct FirstRun {
+    env: Env,
+    key: String,
+    token: String,
+    timeout_s: u32,
+    now: f64,
+}
+
+/// A token for the first run of a runnable condition; none for one still awaiting its review.
+fn plan_first_run(ctx: &Ctx, watch: &Watch) -> Result<Option<FirstRun>, Error> {
+    if !watch.condition.runnable() {
+        return Ok(None);
+    }
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let timeout_s = stored_int(db, key, PROBE_TIMEOUT_SETTING, PROBE_TIMEOUT_SECONDS)?;
+    Ok(Some(FirstRun {
+        env: ctx.env.clone(),
+        key: key.to_owned(),
+        token: issue_condition_token(db, key, ctx.now)?,
+        timeout_s: u32::try_from(timeout_s.clamp(1, 600)).unwrap_or(60),
+        now: ctx.now,
+    }))
+}
+
+/// The first run: its answer decides whether the card is raised ([`park_refusal`]).
+async fn run_first(plan: &FirstRun, watch: &Watch) -> ProbeRun {
+    run_with_token(
+        &plan.env,
+        &plan.key,
+        &plan.token,
+        &watch.condition,
+        &watch.args,
+        plan.now,
+        plan.timeout_s,
+    )
+    .await
+}
+
+/// Revoke the first run's token.
+fn end_first_run(ctx: &Ctx, plan: &FirstRun) -> Result<(), Error> {
+    revoke_token(ctx.db()?, &plan.token, ctx.now)
+}
+
+/// Refuse a card its first run says is pointless (already true, nothing to watch, can no longer hold, broken). A proposal
+/// still pending is told to the main session by the idleness engine's next pass.
+fn admit(watch: &Watch, run: Option<&ProbeRun>) -> Result<(), Error> {
+    if let Some((_, why)) = run.and_then(park_refusal) {
+        return Err(Error::refused(format!("condition {} {why}", watch.words())));
+    }
+    Ok(())
+}
+
+/// `--case parked`, up to its condition: who owns it and what it watches. A session's hold must watch a condition;
+/// only the user's may watch none, and then shows a Done button.
+fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
     let owner = require(ctx, "owner", "parked")?;
     let condition = require(ctx, "condition", "parked")?;
@@ -300,66 +521,87 @@ fn parked(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Output, Error> {
             open.id
         )));
     }
+    match ctx
+        .args
+        .str("watch")
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
+        Some(name) => resolve_watch(ctx, who, name, "5m").map(Some),
+        None if owner == "user" => Ok(None),
+        None => Err(Error::refused(format!(
+            "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `session-turn-started` fits \"{owner} must look at this first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
+            catalog_names()
+        ))),
+    }
+}
+
+/// Raise the parked card: named for its watch, or `parked` with a Done button when nothing can watch it.
+fn parked_raise(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    watch: Option<&Watch>,
+    run: Option<&ProbeRun>,
+) -> Result<Output, Error> {
+    if let Some(w) = watch {
+        admit(w, run)?;
+    }
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let owner = require(ctx, "owner", "parked")?;
+    let condition = require(ctx, "condition", "parked")?;
+    let name = watch.map_or_else(|| "parked".to_owned(), Watch::card_name);
+    let target = watch.and_then(Watch::target);
     let (id, fresh) = blockers::raise(
         db,
         key,
         &NewBlocker {
             slug,
             kind: BlockerKind::Parked,
-            name: "parked",
-            target: None,
+            name: &name,
+            target: target.as_deref(),
             prose: condition,
             detail: None,
             owner: Some(owner),
             raised_by: &who.name,
-            next_ts: None,
-            every_s: None,
+            next_ts: watch.and_then(Watch::next_ts),
+            every_s: watch.map(|w| w.every_s),
         },
         ctx.now,
     )?;
     Ok(card(id, fresh))
 }
 
-fn probe(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Output, Error> {
-    let (db, key) = (ctx.db()?, ctx.key()?);
+/// `--case probe`, up to its condition.
+fn probe_watch(ctx: &Ctx, who: &Actor) -> Result<Watch, Error> {
     let name = require(ctx, "name", "probe")?;
-    let every = require(ctx, "every", "probe")?;
-    // A probe already stored is waited on again by its name alone.
-    let stored = blockers::probe(db, key, name)?;
-    let description = match (ctx.args.str("description"), &stored) {
-        (Some(d), _) => d,
-        (None, Some(s)) => s.description.as_str(),
-        (None, None) => return Err(Error::refused("`--case probe` needs `--description`")),
-    };
-    let script = match (ctx.args.str("script"), &stored) {
-        (Some(s), _) => s,
-        (None, Some(s)) => s.script.as_str(),
-        (None, None) => return Err(Error::refused("`--case probe` needs `--script`")),
-    };
-    let spec = check_probe(
-        name,
-        description,
-        script,
-        ctx.args.str("first"),
-        every,
-        ctx.now,
-    )?;
-    blockers::put_probe(db, key, &spec, &who.name, ctx.now)?;
-    let case = Case::Probe(spec.name.clone());
+    resolve_watch(ctx, who, name, "5m")
+}
+
+/// Raise the wait card of a condition.
+fn probe_raise(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    watch: &Watch,
+    run: Option<&ProbeRun>,
+) -> Result<Output, Error> {
+    admit(watch, run)?;
+    let (db, key) = (ctx.db()?, ctx.key()?);
     let (id, fresh) = blockers::raise(
         db,
         key,
         &NewBlocker {
             slug,
             kind: BlockerKind::Wait,
-            name: &case.name(),
-            target: None,
-            prose: &format!("Waits for {}: {}", spec.name, spec.description),
+            name: &watch.card_name(),
+            target: watch.target().as_deref(),
+            prose: &format!("Waits for {}", watch.words()),
             detail: None,
             owner: None,
             raised_by: &who.name,
-            next_ts: Some(spec.first_ts),
-            every_s: Some(spec.every_s),
+            next_ts: watch.next_ts(),
+            every_s: Some(watch.every_s),
         },
         ctx.now,
     )?;
@@ -377,7 +619,7 @@ fn named(
     let case = Case::parse(name)?;
     if matches!(case, Case::Probe(_)) {
         return Err(Error::refused(
-            "a probe wait is `--case probe` with `--name`, `--description`, `--script` and `--every`",
+            "a condition wait is `--case probe` with `--name` (a catalog condition or your own) and `--arg`",
         ));
     }
     // A pull request URL is stored lowercase, as `task_links` records its repository: one pull request, one card.
@@ -440,8 +682,41 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
             "`subject_block` needs `--case`: one of {}, `probe` or `parked` (or `--clear B<id>`)",
             crate::idleness::cases::Case::BUILT_IN.join(", ")
         ))),
-        "parked" => parked(&ctx, &who, slug),
-        "probe" => probe(&ctx, &who, slug),
+        "parked" => {
+            let watch = parked_watch(&ctx, &who, slug)?;
+            let run = match watch
+                .as_ref()
+                .map(|w| plan_first_run(&ctx, w))
+                .transpose()?
+                .flatten()
+            {
+                Some(plan) => {
+                    let run = run_first(
+                        &plan,
+                        watch
+                            .as_ref()
+                            .ok_or_else(|| Error::internal("a first run without a watch"))?,
+                    )
+                    .await;
+                    end_first_run(&ctx, &plan)?;
+                    Some(run)
+                }
+                None => None,
+            };
+            parked_raise(&ctx, &who, slug, watch.as_ref(), run.as_ref())
+        }
+        "probe" => {
+            let watch = probe_watch(&ctx, &who)?;
+            let run = match plan_first_run(&ctx, &watch)? {
+                Some(plan) => {
+                    let run = run_first(&plan, &watch).await;
+                    end_first_run(&ctx, &plan)?;
+                    Some(run)
+                }
+                None => None,
+            };
+            probe_raise(&ctx, &who, slug, &watch, run.as_ref())
+        }
         name => {
             let sha_known = |sha: &str| sha_in_overlord(ctx.exec.as_ref(), app.as_ref(), sha);
             named(&ctx, &who, slug, name, &sha_known)
@@ -581,6 +856,55 @@ mod tests {
     struct Suite {
         _host: verb_support::Hosted,
         world: World,
+        /// The public API a condition's first run reads: a stand-in on a loopback port.
+        api: String,
+    }
+
+    /// A public API stand-in: `ticket-states/{slug}` and `sessions/{name}/turn` answer for the seeded names, every
+    /// other read is a 404. It records the bearer tokens it saw, so a test can check they were the condition kind.
+    fn fake_api() -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = [0u8; 4096];
+                let n = stream.read(&mut raw).unwrap_or(0);
+                let head = String::from_utf8_lossy(&raw[..n]).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or("").to_owned();
+                if let Some(auth) = head
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                {
+                    log.lock().unwrap().push(auth.to_owned());
+                }
+                let route = path.split('?').next().unwrap_or("");
+                let (status, body) = match route {
+                    "/api/ticket-states/open-t" => (
+                        200,
+                        r#"{"slug":"open-t","open":true,"closed":null,"session":null}"#,
+                    ),
+                    "/api/ticket-states/done-t" => (
+                        200,
+                        r#"{"slug":"done-t","open":false,"closed":"2026-12-18T10:00:00Z","session":null}"#,
+                    ),
+                    "/api/sessions/Bob/turn" => (
+                        200,
+                        r#"{"name":"Bob","status":null,"turn_started":null,"turn_started_ts":null}"#,
+                    ),
+                    _ => (404, r#"{"error":"no such thing"}"#),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (url, seen)
     }
 
     struct Ran {
@@ -610,7 +934,11 @@ mod tests {
                 &world.state_dir(),
                 Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
             );
-            let s = Suite { _host: host, world };
+            let s = Suite {
+                _host: host,
+                world,
+                api: fake_api().0,
+            };
             assert_eq!(
                 s.run("", &["init", "--project", KEY, "--main", "Q"]).code,
                 0
@@ -646,6 +974,7 @@ mod tests {
                 .args(args)
                 .env("OVERLORD_SESSION", session)
                 .env("OVERLORD_KEY", KEY)
+                .env("OVERLORD_URL", &self.api)
                 .run();
             Ran {
                 code: out.code,
@@ -901,9 +1230,14 @@ mod tests {
             "Bob",
             "--condition",
             "when Bob says",
+            "--watch",
+            "session-turn-started",
+            "--arg",
+            "session=Bob",
         ];
         let a = s.verb("Ann", "block", &first);
         let b = s.verb("Ann", "block", &first);
+        assert_eq!(a.code, 0, "{}{}", a.out, a.err);
         assert_eq!(a.json()["id"], b.json()["id"]);
         let other = s.verb(
             "Ann",
@@ -967,38 +1301,64 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_stores_the_script_and_a_card_that_runs_at_its_first_time() {
+    fn a_proposed_condition_waits_for_its_review_and_a_later_card_names_it_alone() {
         let s = Suite::new();
-        let probe = [
+        let propose = [
             "--slug",
             "ann-work",
             "--case",
             "probe",
             "--name",
             "flag-is-live",
+            "--title",
+            "Flag live",
             "--description",
             "the flag is at 100%",
             "--script",
-            "#!/bin/sh\nexit 1",
+            "#!/usr/bin/env python3\nraise SystemExit(1)",
             "--every",
             "15m",
         ];
-        let r = s.verb("Ann", "block", &probe);
+        let r = s.verb("Ann", "block", &propose);
         assert_eq!(r.code, 0, "{}{}", r.out, r.err);
         let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
             .unwrap();
         let stored = crate::store::blockers::probe(&db, KEY, "flag-is-live")
             .unwrap()
             .unwrap();
-        assert_eq!(stored.script, "#!/bin/sh\nexit 1");
+        assert_eq!(stored.script, "#!/usr/bin/env python3\nraise SystemExit(1)");
+        assert_eq!(stored.state, crate::store::blockers::ProbeState::Pending);
         let cards = crate::store::blockers::open_of(&db, KEY, "ann-work").unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].name, "probe:flag-is-live");
         assert_eq!(cards[0].every_s, Some(900.0));
-        assert!(cards[0].next_ts.is_some());
-        let again = s.verb("Ann", "block", &probe);
+        assert_eq!(cards[0].next_ts, None, "a pending script is not run");
+        let again = s.verb("Ann", "block", &propose);
         assert_eq!(again.json()["id"], r.json()["id"]);
         assert_eq!(again.json()["new"], false);
+        let other_script = s.verb(
+            "Bob",
+            "block",
+            &[
+                "--slug",
+                "bob-work",
+                "--case",
+                "probe",
+                "--name",
+                "flag-is-live",
+                "--script",
+                "#!/usr/bin/env python3\nraise SystemExit(0)",
+            ],
+        );
+        assert!(
+            other_script.error().contains("exists"),
+            "{}",
+            other_script.out
+        );
+        assert!(
+            crate::store::blockers::review_probe(&db, KEY, "flag-is-live", true, None, "Rex", 1.0)
+                .unwrap()
+        );
         let named_only = s.verb(
             "Bob",
             "block",
@@ -1009,17 +1369,160 @@ mod tests {
                 "probe",
                 "--name",
                 "flag-is-live",
-                "--every",
-                "15m",
             ],
         );
         assert_eq!(named_only.code, 0, "{}{}", named_only.out, named_only.err);
+        let bob = crate::store::blockers::open_of(&db, KEY, "bob-work").unwrap();
+        assert!(
+            bob[0].next_ts.is_some(),
+            "an accepted condition is scheduled"
+        );
+        assert_eq!(bob[0].every_s, Some(300.0), "the default interval is 5m");
     }
 
     #[test]
-    fn a_probe_missing_its_fields_or_named_like_a_built_in_is_refused() {
+    fn a_shell_proposal_is_nudged_once_toward_python_and_passes_when_the_proposer_keeps_shell() {
         let s = Suite::new();
-        let r = s.verb(
+        let mut propose = vec![
+            "--slug",
+            "ann-work",
+            "--case",
+            "probe",
+            "--name",
+            "flag-is-live",
+            "--title",
+            "Flag live",
+            "--description",
+            "the flag is at 100%",
+            "--script",
+            "#!/bin/sh\nexit 1",
+        ];
+        let nudged = s.verb("Ann", "block", &propose);
+        assert!(nudged.error().contains("Python"), "{}", nudged.out);
+        assert!(nudged.error().contains("--shell"), "{}", nudged.out);
+        propose.push("--shell");
+        let kept = s.verb("Ann", "block", &propose);
+        assert_eq!(kept.code, 0, "{}{}", kept.out, kept.err);
+    }
+
+    #[test]
+    fn a_rejected_condition_is_refused_with_the_reviewers_reasons() {
+        let s = Suite::new();
+        let propose = [
+            "--slug",
+            "ann-work",
+            "--case",
+            "probe",
+            "--name",
+            "flag-is-live",
+            "--title",
+            "Flag live",
+            "--description",
+            "the flag is at 100%",
+            "--script",
+            "#!/usr/bin/env python3\nimport shutil\nshutil.rmtree('/tmp/x')\nraise SystemExit(1)",
+        ];
+        assert_eq!(s.verb("Ann", "block", &propose).code, 0);
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        crate::store::blockers::review_probe(
+            &db,
+            KEY,
+            "flag-is-live",
+            false,
+            Some("line 2 deletes files"),
+            "Rex",
+            1.0,
+        )
+        .unwrap();
+        let again = s.verb(
+            "Bob",
+            "block",
+            &[
+                "--slug",
+                "bob-work",
+                "--case",
+                "probe",
+                "--name",
+                "flag-is-live",
+            ],
+        );
+        assert!(
+            again.error().contains("line 2 deletes files"),
+            "{}",
+            again.out
+        );
+    }
+
+    #[test]
+    fn catalog_conditions_refuse_what_already_holds_what_is_missing_and_wrong_arguments() {
+        let s = Suite::new();
+        let wait = |args: &[&str]| {
+            let mut all = vec!["--slug", "ann-work", "--case", "probe"];
+            all.extend(args);
+            s.verb("Ann", "block", &all)
+        };
+        let ok = wait(&["--name", "ticket-closed", "--arg", "ticket=open-t"]);
+        assert_eq!(ok.code, 0, "{}{}", ok.out, ok.err);
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        let card = &crate::store::blockers::open_of(&db, KEY, "ann-work").unwrap()[0];
+        assert_eq!(card.name, "probe:ticket-closed");
+        assert_eq!(card.target.as_deref(), Some(r#"{"ticket":"open-t"}"#));
+        assert!(card.next_ts.is_some());
+        let holds = wait(&["--name", "ticket-closed", "--arg", "ticket=done-t"]);
+        assert!(holds.error().contains("already holds"), "{}", holds.out);
+        let missing = wait(&["--name", "ticket-closed", "--arg", "ticket=ghost"]);
+        assert!(
+            missing.error().contains("does not exist"),
+            "{}",
+            missing.out
+        );
+        let no_arg = wait(&["--name", "ticket-closed"]);
+        assert!(no_arg.error().contains("--arg ticket"), "{}", no_arg.out);
+        let extra = wait(&[
+            "--name",
+            "ticket-closed",
+            "--arg",
+            "ticket=open-t",
+            "--arg",
+            "x=1",
+        ]);
+        assert!(extra.error().contains("takes no `x`"), "{}", extra.out);
+        let unknown = wait(&["--name", "no-such-thing-done"]);
+        assert!(
+            unknown.error().contains("The catalog has"),
+            "{}",
+            unknown.out
+        );
+        let script_on_catalog = wait(&[
+            "--name",
+            "ticket-closed",
+            "--arg",
+            "ticket=open-t",
+            "--script",
+            "#!/usr/bin/env python3\nraise SystemExit(1)",
+        ]);
+        assert!(
+            script_on_catalog.error().contains("exists"),
+            "{}",
+            script_on_catalog.out
+        );
+        assert_eq!(
+            crate::store::blockers::open_of(&db, KEY, "ann-work")
+                .unwrap()
+                .len(),
+            1,
+            "every refusal raised nothing"
+        );
+    }
+
+    #[test]
+    fn the_first_run_reads_the_api_with_a_condition_token_that_is_revoked_after() {
+        let (url, seen) = fake_api();
+        let mut s = Suite::new();
+        s.api = url;
+        let ok = s.verb(
             "Ann",
             "block",
             &[
@@ -1028,16 +1531,71 @@ mod tests {
                 "--case",
                 "probe",
                 "--name",
-                "flag-is-live",
-                "--every",
-                "15m",
+                "ticket-closed",
+                "--arg",
+                "ticket=open-t",
             ],
         );
-        assert!(r.error().contains("--description"), "{}", r.out);
+        assert_eq!(ok.code, 0, "{}{}", ok.out, ok.err);
+        let tokens = seen.lock().unwrap().clone();
+        assert_eq!(tokens.len(), 1, "{tokens:?}");
+        let token = tokens[0].rsplit(' ').next().unwrap().to_owned();
+        assert!(token.starts_with("ovl_c_"), "{token}");
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        assert!(
+            crate::store::tokens::token_owner(&db, &token)
+                .unwrap()
+                .is_none(),
+            "the run's token is revoked once it ended"
+        );
     }
 
     #[test]
-    fn a_parked_card_needs_an_owner_and_a_condition() {
+    fn a_proposal_missing_its_fields_or_named_like_a_built_in_or_catalog_tool_is_refused() {
+        let s = Suite::new();
+        let propose = |name: &str, more: &[&str]| {
+            let mut all = vec![
+                "--slug",
+                "ann-work",
+                "--case",
+                "probe",
+                "--name",
+                name,
+                "--script",
+                "#!/usr/bin/env python3\nraise SystemExit(1)",
+                "--every",
+                "15m",
+            ];
+            all.extend(more);
+            s.verb("Ann", "block", &all)
+        };
+        assert!(propose("flag-is-live", &[]).error().contains("--title"));
+        assert!(
+            propose("flag-is-live", &["--title", "T"])
+                .error()
+                .contains("--description")
+        );
+        let built_in = propose("pr-checks-done", &["--title", "T", "--description", "d"]);
+        assert!(built_in.error().contains("built-in"), "{}", built_in.out);
+        let shaped = propose("flag", &["--title", "T", "--description", "d"]);
+        assert!(shaped.error().contains("probe name"), "{}", shaped.out);
+        let param = propose(
+            "flag-is-live",
+            &[
+                "--title",
+                "T",
+                "--description",
+                "d",
+                "--params",
+                "Bad Param",
+            ],
+        );
+        assert!(param.error().contains("--params"), "{}", param.out);
+    }
+
+    #[test]
+    fn a_parked_card_needs_an_owner_a_condition_and_a_watch_unless_the_user_owns_it() {
         let s = Suite::new();
         let bare = s.verb(
             "Ann",
@@ -1052,7 +1610,7 @@ mod tests {
             ],
         );
         assert!(bare.error().contains("--owner"), "{}", bare.out);
-        let ok = s.verb(
+        let free_text = s.verb(
             "Ann",
             "block",
             &[
@@ -1066,7 +1624,30 @@ mod tests {
                 "when Bob says",
             ],
         );
-        assert_eq!(ok.code, 0, "{}{}", ok.out, ok.err);
+        assert!(
+            free_text.error().contains("free-text condition is refused"),
+            "{}",
+            free_text.out
+        );
+        let watched = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug",
+                "ann-work",
+                "--case",
+                "parked",
+                "--owner",
+                "Bob",
+                "--condition",
+                "when Bob says",
+                "--watch",
+                "session-turn-started",
+                "--arg",
+                "session=Bob",
+            ],
+        );
+        assert_eq!(watched.code, 0, "{}{}", watched.out, watched.err);
         let ghost = s.verb(
             "Ann",
             "block",
@@ -1082,6 +1663,43 @@ mod tests {
             ],
         );
         assert!(ghost.error().contains("no session"), "{}", ghost.out);
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        let cards = crate::store::blockers::open_of(&db, KEY, "ann-work").unwrap();
+        assert_eq!(
+            (cards[0].name.as_str(), cards[0].owner.as_deref()),
+            ("probe:session-turn-started", Some("Bob"))
+        );
+        assert_eq!(cards[0].prose, "when Bob says");
+        let user = s.verb(
+            "Bob",
+            "block",
+            &[
+                "--slug",
+                "bob-work",
+                "--case",
+                "parked",
+                "--owner",
+                "user",
+                "--condition",
+                "Loup signs the form",
+            ],
+        );
+        assert_eq!(user.code, 0, "{}{}", user.out, user.err);
+        let listed = crate::idleness::json::blockers_json(&db, KEY, 0.0).unwrap();
+        let by_slug = |slug: &str| listed.iter().find(|b| b.slug == slug).unwrap();
+        assert!(
+            by_slug("bob-work").done_button,
+            "nothing can watch the user's step"
+        );
+        assert!(
+            !by_slug("ann-work").done_button,
+            "a watched card clears itself"
+        );
+        assert_eq!(
+            by_slug("ann-work").probe.as_ref().unwrap().review,
+            "catalog"
+        );
     }
 
     #[test]

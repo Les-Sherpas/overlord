@@ -7,7 +7,6 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::daemon::events::{DaemonEvent, publish};
-use crate::idleness::cases::ProbeSpec;
 
 /// What kind of record a card is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,35 +266,96 @@ pub fn mark_woken(db: &Db, key: &str, id: i64, now: f64) -> Result<(), Error> {
     )
 }
 
-/// A stored probe.
+/// Where a custom condition stands with its review: only an `accepted` one runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeState {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+impl ProbeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProbeState::Pending => "pending",
+            ProbeState::Accepted => "accepted",
+            ProbeState::Rejected => "rejected",
+        }
+    }
+
+    fn parse(s: &str) -> ProbeState {
+        match s {
+            "accepted" => ProbeState::Accepted,
+            "rejected" => ProbeState::Rejected,
+            _ => ProbeState::Pending,
+        }
+    }
+}
+
+/// A stored custom condition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeRow {
     pub name: String,
+    pub title: String,
     pub description: String,
     pub script: String,
+    /// The names of the arguments a card gives it; the script reads each as `COND_<NAME>`.
+    pub params: Vec<String>,
+    pub state: ProbeState,
+    /// Why the reviewer rejected it.
+    pub reasons: Option<String>,
     pub created_by: String,
 }
 
-/// Store a probe. The same name with the same script is a no-op; the same name with another script is refused, naming
-/// what the stored one is for.
-pub fn put_probe(db: &Db, key: &str, spec: &ProbeSpec, by: &str, now: f64) -> Result<(), Error> {
+/// A custom condition a session proposes.
+#[derive(Debug, Clone, Copy)]
+pub struct NewProbe<'a> {
+    pub name: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub script: &'a str,
+    pub params: &'a [String],
+}
+
+/// Store a proposed probe as `pending`. The same name with the same script is a no-op; the same name with another
+/// script is refused, naming what the stored one is for.
+pub fn put_probe(db: &Db, key: &str, new: &NewProbe<'_>, by: &str, now: f64) -> Result<(), Error> {
+    let params_json = serde_json::to_string(new.params)
+        .map_err(|e| Error::refused(format!("probe params are not storable: {e}")))?;
     // Read and insert in one write transaction: two agents storing the same name cannot both see none.
     db.tx(|conn| -> Result<(), Error> {
-        if let Some(stored) = probe(db, key, &spec.name)? {
-            if stored.script == spec.script {
+        if let Some(stored) = probe(db, key, new.name)? {
+            if stored.script == new.script {
                 return Ok(());
             }
             return Err(Error::refused(format!(
-                "a probe named {} exists (\"{}\") with another script: wait on it by that name without --script, or pick a different name",
-                spec.name, stored.description
+                "a condition named {} exists (\"{}\") with another script: use it by that name without --script, or pick a different name",
+                new.name, stored.description
             )));
         }
         conn.execute(
-            "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![key, spec.name, spec.description, spec.script, by, now],
+            "INSERT INTO probes (workspace, name, title, description, script, params, state, created_by, created_ts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
+            params![key, new.name, new.title, new.description, new.script, params_json, by, now],
         )?;
         Ok(())
+    })
+}
+
+const PROBE_COLUMNS: &str = "name, title, description, script, params, state, reasons, created_by";
+
+fn probe_of(r: &Row<'_>) -> rusqlite::Result<ProbeRow> {
+    let params: String = r.get(4)?;
+    let state: String = r.get(5)?;
+    Ok(ProbeRow {
+        name: r.get(0)?,
+        title: r.get(1)?,
+        description: r.get(2)?,
+        script: r.get(3)?,
+        params: serde_json::from_str(&params).unwrap_or_default(),
+        state: ProbeState::parse(&state),
+        reasons: r.get(6)?,
+        created_by: r.get(7)?,
     })
 }
 
@@ -304,18 +364,60 @@ pub fn probe(db: &Db, key: &str, name: &str) -> Result<Option<ProbeRow>, Error> 
     Ok(db
         .conn()
         .query_row(
-            "SELECT name, description, script, created_by FROM probes WHERE workspace=? AND name=?",
+            &format!("SELECT {PROBE_COLUMNS} FROM probes WHERE workspace=? AND name=?"),
             params![key, name],
-            |r| {
-                Ok(ProbeRow {
-                    name: r.get(0)?,
-                    description: r.get(1)?,
-                    script: r.get(2)?,
-                    created_by: r.get(3)?,
-                })
-            },
+            probe_of,
         )
         .optional()?)
+}
+
+/// Every probe still awaiting its review, oldest first.
+pub fn pending_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROBE_COLUMNS} FROM probes WHERE workspace=? AND state='pending' ORDER BY created_ts, name"
+    ))?;
+    let rows = stmt.query_map(params![key], probe_of)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The `pending` probes the main session has not been asked to review yet, oldest first.
+pub fn unasked_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROBE_COLUMNS} FROM probes WHERE workspace=? AND state='pending' AND asked_ts IS NULL
+         ORDER BY created_ts, name"
+    ))?;
+    let rows = stmt.query_map(params![key], probe_of)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Record that the main session was asked to review probe `name`, so it is asked once.
+pub fn mark_probe_asked(db: &Db, key: &str, name: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE probes SET asked_ts=?3 WHERE workspace=?1 AND name=?2",
+        params![key, name, now],
+    )?;
+    Ok(())
+}
+
+/// The main session's verdict on a `pending` probe. False when the probe is not pending (already reviewed, or none).
+pub fn review_probe(
+    db: &Db,
+    key: &str,
+    name: &str,
+    accepted: bool,
+    reasons: Option<&str>,
+    by: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    let state = if accepted { "accepted" } else { "rejected" };
+    let changed = db.conn().execute(
+        "UPDATE probes SET state=?3, reasons=?4, reviewed_by=?5, reviewed_ts=?6
+         WHERE workspace=?1 AND name=?2 AND state='pending'",
+        params![key, name, state, reasons, by, now],
+    )?;
+    Ok(changed == 1)
 }
 
 #[cfg(test)]
@@ -327,7 +429,6 @@ pub fn probe(db: &Db, key: &str, name: &str) -> Result<Option<ProbeRow>, Error> 
 )]
 mod tests {
     use super::*;
-    use crate::idleness::cases::{Interpreter, ProbeSpec};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use overlord_db::testdb;
 
@@ -361,14 +462,13 @@ mod tests {
         }
     }
 
-    fn spec(script: &str) -> ProbeSpec {
-        ProbeSpec {
-            name: "skill-published".to_owned(),
-            description: "The skill is out.".to_owned(),
-            script: script.to_owned(),
-            interpreter: Interpreter::Sh,
-            first_ts: T0,
-            every_s: 300.0,
+    fn spec(script: &str) -> NewProbe<'_> {
+        NewProbe {
+            name: "skill-published",
+            title: "Skill published",
+            description: "The skill is out.",
+            script,
+            params: &[],
         }
     }
 
@@ -434,6 +534,35 @@ mod tests {
             (Some("not yet"), Some(T0 + 5.0), None)
         );
         assert_eq!(row.woken_ts, Some(T0 + 6.0));
+    }
+
+    #[test]
+    fn a_proposed_probe_is_pending_until_one_verdict_and_a_second_verdict_changes_nothing() {
+        let db = world();
+        put_probe(&db, KEY, &spec("#!/bin/sh\nexit 1"), "Ada", T0).unwrap();
+        let stored = probe(&db, KEY, "skill-published").unwrap().unwrap();
+        assert_eq!(
+            (stored.state, stored.title.as_str()),
+            (ProbeState::Pending, "Skill published")
+        );
+        assert_eq!(pending_probes(&db, KEY).unwrap().len(), 1);
+        assert!(
+            review_probe(
+                &db,
+                KEY,
+                "skill-published",
+                false,
+                Some("writes a file"),
+                "Rev",
+                T0
+            )
+            .unwrap()
+        );
+        assert!(!review_probe(&db, KEY, "skill-published", true, None, "Rev", T0 + 1.0).unwrap());
+        let stored = probe(&db, KEY, "skill-published").unwrap().unwrap();
+        assert_eq!(stored.state, ProbeState::Rejected);
+        assert_eq!(stored.reasons.as_deref(), Some("writes a file"));
+        assert_eq!(pending_probes(&db, KEY).unwrap().len(), 0);
     }
 
     #[test]

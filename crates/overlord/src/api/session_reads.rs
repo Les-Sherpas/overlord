@@ -23,6 +23,14 @@ static ANY: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"^/mimic$",
         r"^/upgrade$",
         r"^/models$",
+        // The reads a close condition makes (`routes::conditions`).
+        r"^/ticket-states/[^/]+$",
+        r"^/merge/slots/[^/]+$",
+        r"^/pulls$",
+        r"^/tags$",
+        r"^/credentials/[^/]+/[^/]+$",
+        r"^/nodes/[^/]+$",
+        r"^/sessions/[^/]+/turn$",
     ]
     .iter()
     .filter_map(|p| Regex::new(p).ok())
@@ -36,6 +44,12 @@ static OWN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     )
     .ok()
 });
+
+/// Whether a condition token (`store::tokens`) may make this read: GET or HEAD of the public reads every session may
+/// make, never another session's conversation.
+pub fn condition_read_allowed(method: &str, api_path: &str) -> bool {
+    matches!(method, "GET" | "HEAD") && ANY.iter().any(|re| re.is_match(api_path))
+}
 
 /// Whether `session`'s token may make this read: GET only, deny by default.
 pub fn read_allowed(method: &str, api_path: &str, session: &str) -> bool {

@@ -203,20 +203,29 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
                 Opt::string("reason").help("one sentence saying why the wait holds; required unless `clear`"),
                 Opt::flag("clear").help("drop the link from `slug` to `on` instead of declaring it"),
             ])),
-            ("block", keyed_verb("Record what your ticket waits for as a Blockers card, then end your turn. `case` is a built-in event name alone (the argument goes in `target`), `probe` (your read-only, idempotent script, exit 0 once the wait is over) or `parked` (a hold only its owner ends, or a rule of Overlord's that refused you).
+            ("block", keyed_verb("Record what your ticket waits for as a Blockers card Overlord checks by itself, then end your turn; free-text-only conditions are refused.
 
-A built-in case beats a probe. Another ticket's pull request is `subject_depend`. Run by the ticket's holder, or the main session. Returns {id, new}, or {cleared}.", vec![
+`case`: a built-in event (argument in `target`), `probe` (a named condition run on a schedule) or `parked` (a hold its owner ends, or a rule that refused you).
+
+Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first.
+
+`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
                 Opt::string("target").help("the case's argument: a pull request or run URL, a session or node name, a commit sha, a time (2026-12-22T09:00+01:00) or a window (Mon-Thu 09:00-17:00 Europe/Paris)"),
-                Opt::string("name").help("probe: its name, kebab-case ending in a past tense, like flag-published"),
-                Opt::string("description").help("probe: one line saying what it checks"),
-                Opt::string("script").help("probe: the script, with a #! line (bash, sh, python3 or bun); exit 0 once the wait is over, 1 while it holds"),
+                Opt::string("name").help("probe: a catalog name, or your own in kebab-case ending in a past tense"),
+                Opt::strings("arg").help("one param=value per param, like pr=https://github.com/o/r/pull/7"),
+                Opt::string("title").help("your own condition: a few words"),
+                Opt::string("description").help("your own condition: one line saying what it checks"),
+                Opt::strings("params").help("your own condition: its param names"),
+                Opt::string("script").help("your own condition: #! python3 or bun"),
+                Opt::flag("shell").help("keep a shell script after the nudge"),
                 Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
-                Opt::string("every").help("probe: run interval, 5m to 24h, like 15m"),
+                Opt::string("every").help("probe: run interval, 5m to 24h, like 15m; default 5m"),
                 Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),
-                Opt::string("condition").help("parked: what ends the wait"),
+                Opt::string("condition").help("parked: the step the owner takes"),
+                Opt::string("watch").help("parked: the condition (with `arg`) showing the owner acted"),
                 Opt::string("clear").help("end the card with this id, like B12"),
             ])),
             ("note", keyed_verb("Add a milestone note to your ticket's record: a decision made, a pull request opened, a blocker hit, a fix verified, what you checked and what you did not.\n\nThe note is shown with the ticket (`subject_show`) and on the panel's timeline; it is sent to nobody and never parsed, so a question or a blocker goes to the main session as a message instead. Refused unless the caller holds the ticket. Returns the note.", vec![
@@ -402,6 +411,14 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
                     Opt::int("carried").required().help("the carried slot to take off"),
                     Opt::string("note").required().help("why it is off the train, for its session"),
                 ])),
+            ])),
+        ])),
+        ("review", group("review: the main session's verdict on a proposed custom condition", vec![
+            ("condition", keyed_verb("Accept or reject a custom condition a session proposed, as the main session: the proposal's notice carries its script and the six checks; accept only if all hold. Exactly one of `accept` or `reject`; `reject` needs `reasons`. Refused for a condition that does not exist or is no longer pending.", vec![
+                Opt::string("name").required().help("the condition's name, as the ask gives it"),
+                Opt::flag("accept").help("the condition is stored as is and runs for every card that names it"),
+                Opt::flag("reject").help("the condition is refused: its proposer reads `reasons` and may propose a fixed one"),
+                Opt::string("reasons").help("with `reject`: plain words the proposer can act on, naming the line and the fix"),
             ])),
         ])),
         ("table", keyed_verb("Read the workspace's board: its tickets and sessions as a Markdown table.\n\nUse it for an overview of who holds what; `subject_show` gives one ticket in full.", vec![

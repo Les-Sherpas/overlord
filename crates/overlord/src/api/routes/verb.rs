@@ -93,6 +93,10 @@ fn principal_of(principal: Option<&Principal>) -> Result<caller::Principal, ApiE
         }),
         Some(Principal::User { .. } | Principal::Session { .. }) => Ok(caller::Principal::User),
         Some(Principal::Bearer) => Ok(caller::Principal::System),
+        Some(Principal::Condition { .. }) => Err(ApiError::Http(
+            axum::http::StatusCode::FORBIDDEN,
+            "a condition token runs no verb".into(),
+        )),
         None => Err(ApiError::Http(
             axum::http::StatusCode::UNAUTHORIZED,
             "no caller: a verb runs for a client's token".into(),

@@ -1,0 +1,8 @@
+# cargo-mutants runs every mutant's tests through nextest, whose `isolated-env` wrapper (.config/nextest.toml) gives
+# each test process a throwaway HOME, XDG_* and TMPDIR and drops OVERLORD_*, NTFY_*, OMP_* and PI_*. A mutant that
+# blinds `Env::get` therefore still cannot reach the host's live state. Run it as `just mutants`, never by hand-rolling
+# a harness.
+test_tool = "nextest"
+additional_cargo_args = ["--locked"]
+additional_cargo_test_args = ["--no-fail-fast"]
+exclude_globs = ["crates/overlord-testkit/**"]

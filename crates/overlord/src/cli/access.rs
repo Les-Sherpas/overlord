@@ -101,6 +101,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "merge train end"
         | "merge train add"
         | "merge train drop"
+        | "review condition"
         | "supervisor show"
         | "supervisor tickets"
         | "table"

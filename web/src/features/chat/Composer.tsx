@@ -29,6 +29,7 @@ import { useIsMobile } from "@/components/ui/use-mobile";
 import { CatFloor } from "@/features/cats/CatStripGate";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { WorkSlot } from "@/features/notify/WorkSlot";
+import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { ContextGauge } from "@/features/usage/ContextMeter";
 import { postNotice } from "@/lib/notify";
 import { FileChips, ImageChips } from "./AttachmentChips";
@@ -139,6 +140,8 @@ export const Composer = memo(function Composer({
   const draft = useComposerDraft(project, session, setCited);
   const { kept } = draft;
   const attachments = useAttachments(session, project, setError, kept);
+  const openTerminal = useOpenTerminal(project);
+  const main = useDockOrNull()?.main ?? null;
   const { files, images } = attachments;
   const builtins = useBuiltins({
     busy,
@@ -157,6 +160,11 @@ export const Composer = memo(function Composer({
         session,
         title: `${session} started a new conversation`,
       }),
+    // Credentials are omp's, one store for every session: both open in the workspace's home.
+    login: (provider) =>
+      void openTerminal({}, { kind: "login", ...(provider === "" ? {} : { provider }) }),
+    logout: () => void openTerminal({}, { kind: "omp" }),
+    resume: () => void openTerminal(session === main ? {} : { session }, { kind: "resume" }),
     report: setError,
     startNew,
     ticket: heldTicket,
@@ -205,7 +213,6 @@ export const Composer = memo(function Composer({
     setError,
     text,
   });
-  const main = useDockOrNull()?.main ?? null;
   const { item, items, label, mention, notice, slash, ticket, trigger } = useCompletions(
     session,
     project,

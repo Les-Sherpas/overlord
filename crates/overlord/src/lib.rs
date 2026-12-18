@@ -21,6 +21,7 @@ pub mod ci_main;
 pub mod cli;
 pub mod client;
 pub mod clip;
+pub mod conditions;
 pub mod config;
 pub mod cron;
 pub mod daemon;

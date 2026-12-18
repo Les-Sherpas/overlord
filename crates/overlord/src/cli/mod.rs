@@ -31,6 +31,7 @@ pub(crate) mod omp;
 mod plugin;
 mod prompt;
 mod restore_sync;
+mod review;
 mod rule;
 mod schedule;
 pub mod secret;
@@ -955,6 +956,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     guard::register(&mut registry)?;
     ask::register(&mut registry)?;
     merge::register(&mut registry)?;
+    review::register(&mut registry)?;
     restore_sync::register(&mut registry)?;
     upgrade::register(&mut registry)?;
     plugin::register(&mut registry)?;

@@ -1,14 +1,14 @@
 /**
  * The composer's text commands: `/` at the start of the text names a command, `/skill:<name>` starting a later word
  * names a skill the agent expands there, `@` starting a word names a file, `$` starting a word names a ticket, `%` starting a word names a dashboard item to cite. The page runs
- * four built-ins itself; the agent expands every other command from the prompt text.
+ * its built-ins itself; the agent expands every other command from the prompt text.
  */
 
 import type { RefRange } from "./chips";
 
 /**
  * The commands the page handles, as its slash menu lists them, first: `/new`, `/model [query]`, `/tree`,
- * `/compact [instructions]`.
+ * `/compact [instructions]`, `/login [provider]`, `/logout`.
  */
 export const BUILTINS = [
   { description: "Start a new conversation", name: "new" },
@@ -19,6 +19,12 @@ export const BUILTINS = [
     input: { hint: "[what to keep]" },
     name: "compact",
   },
+  {
+    description: "Log in to a model provider, in a terminal running omp login",
+    input: { hint: "[provider]" },
+    name: "login",
+  },
+  { description: "Log out of a model provider, in a terminal running omp", name: "logout" },
 ] as const satisfies readonly {
   readonly description: string;
   readonly input?: { readonly hint: string };

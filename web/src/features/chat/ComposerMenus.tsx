@@ -264,6 +264,10 @@ export function MoreMenu({
               <MessageSquarePlusIcon />
               Start a new conversation
             </DropdownMenuItem>
+            <DropdownMenuItem className={ROW} onClick={() => builtins.resume.setOpen(true)}>
+              <SquareTerminalIcon />
+              Resume in a terminal…
+            </DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>
