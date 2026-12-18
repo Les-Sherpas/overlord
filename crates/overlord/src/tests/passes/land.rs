@@ -191,7 +191,8 @@ async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_
             json!({
                 "state": "OPEN", "title": "feat(merge): land", "body": "Ticket: fix\nChangelog: fix(db): step 99\n",
                 "headRefOid": HEAD_A, "headRefName": "fix", "baseRefName": "main", "baseRefOid": BASE_TIP,
-                "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [],
+                "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                "statusCheckRollup": [{ "name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS" }],
                 "additions": 1, "deletions": 0, "changedFiles": 1,
             })
             .to_string(),
@@ -354,7 +355,7 @@ async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_b
     );
     open(&fx, HEAD_B, "MERGEABLE", "BLOCKED", &[]);
     round(&fx, &mut pass, T0 + 60.0).await;
-    round(&fx, &mut pass, T0 + 60.0 + CHECKS_GRACE_SECONDS + 1.0).await;
+    round(&fx, &mut pass, T0 + 60.0 + 121.0).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(
         (slot.state, slot.head_sha.as_str()),

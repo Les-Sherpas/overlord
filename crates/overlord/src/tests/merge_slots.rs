@@ -77,6 +77,8 @@ struct FakeGh {
     /// `gh api … repos/<repo>/compare/<from>...<to> …` replies, by every argument after `gh api` joined with spaces,
     /// lowercased.
     compares: Mutex<BTreeMap<String, String>>,
+    /// The checks `gh api repos/<repo>/rules/branches/<base>` names as required, by lowercased `owner/repo`.
+    required: Mutex<BTreeMap<String, Vec<String>>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -427,7 +429,7 @@ impl Suite {
     }
 
     /// `pr` with a body: what a merge train's pull request says it carries. Its title is a Conventional Commit header,
-    /// `fix: pull request <pr>`, unless [`Suite::retitle`] changes it.
+    /// `fix: pull request <pr>`, unless [`Suite::retitle`] changes it; one check, `pr / rust`, passed on its head.
     fn pr_body(&self, repo: &str, pr: i64, state: &str, base: &str, head: &str, body: &str) {
         self.gh.set(
             repo,
@@ -445,6 +447,9 @@ impl Suite {
                 "mergeable": "MERGEABLE",
                 "mergeStateStatus": "CLEAN",
                 "body": body,
+                "statusCheckRollup": [
+                    { "name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                ],
             }),
         );
     }

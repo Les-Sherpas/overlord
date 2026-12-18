@@ -4,7 +4,9 @@
 //!
 //! - **enqueue**: the round a slot is callable (ready, approved or low-risk, green; [`super::callable`]) overlordd puts
 //!   its pull request in écluse's queue (`POST /v1/entries`, pinned to the head) instead of telling the orchestrator to
-//!   call it, once per head ([`QUEUED`]). The mass-deletion gate runs first, and the squash title and body are the
+//!   call it, once per head ([`QUEUED`]). The mass-deletion gate and the ready gate (`super::ready_gate`) run first: a
+//!   head that fails the ready gate (no check, a required check missing, a red one, a conflict) goes back to
+//!   `preparing` ([`NOT_READY`]), one whose checks still run waits a round. The squash title and body are the
 //!   Conventional Commit message the land would have written;
 //! - **no call**: `merge_call` refuses a slot of the lane, and the land does nothing for one (a call made before the
 //!   repository joined the lane waits for its call to end): only écluse merges there, so the two never both merge;
@@ -22,7 +24,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use overlord_core::conventional::{required_for, squash_message};
+use overlord_core::conventional::{MergedPr, required_for, squash_message};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
@@ -30,10 +32,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use super::attach::{not_conventional, read_now};
+use super::attach::not_conventional;
+use super::ci::slot_ci;
 use super::facts::list;
 use super::policy::conventional_owners;
-use super::slots::{Slot, event, event_logged, tell_orchestrator};
+use super::gh::ignored_checks;
+use super::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
+use super::slots::{
+    Slot, SlotState, event, event_logged, set_state, slot_of_no, tell_orchestrator, tell_worker,
+};
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
 
@@ -46,6 +53,9 @@ pub const URL_DEFAULT: &str = "http://127.0.0.1:8791";
 pub const QUEUED: &str = "ecluse-queued";
 /// écluse, or the gates before it, refused the slot's head: detail, the head. Asked again only on a new head.
 pub const REFUSED: &str = "ecluse-refused";
+/// The slot's head failed the ready gate as écluse would queue it, so the slot went back to `preparing`: detail,
+/// `<head> <why>`. Queued once its session marks it ready again, on that head too.
+pub const NOT_READY: &str = "ecluse-not-ready";
 
 /// Whether écluse lands `repo`'s pull requests in workspace `key`.
 pub fn lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
@@ -102,13 +112,35 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
     {
         return refuse(s, slot, &refusal, now).await;
     }
-    let view = read_now(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
+    let read = read_ready(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
+    let view = &read.view;
     if view.head != head {
         return Ok(());
     }
+    let ignored = ignored_checks(&s.db(), key)?;
+    let covered =
+        slot_ci(&s.db(), key, slot.slot_no)?.map_or_default(|c| c.covered_on(head).to_vec());
+    if let Some(problem) = not_ready(&ReadyFacts {
+        mergeable: &view.mergeable,
+        rollup: &view.rollup,
+        ignored: &ignored,
+        required: &read.required,
+        covered: &covered,
+    }) {
+        // Still settling on GitHub: the next round reads it again.
+        if matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
+            return Ok(());
+        }
+        return unready(s, slot, &problem, now).await;
+    }
     let owners = conventional_owners(&s.db(), key)?;
     let (title, message) = if owners.is_some_and(|o| required_for(&slot.repo, &o)) {
-        match squash_message(&view.merged_as(pr), &[]) {
+        let own = MergedPr {
+            number: pr,
+            title: &view.title,
+            body: &view.body,
+        };
+        match squash_message(&own, &[]) {
             Ok(m) => (m.subject, m.body),
             Err(e) => return refuse(s, slot, &not_conventional(&slot.repo, &e), now).await,
         }

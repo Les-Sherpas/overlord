@@ -117,10 +117,24 @@ fn an_ignored_check_neither_refuses_ready_nor_needs_an_override() {
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }
 
+/// overlord#310, 18/12: slot #801 was marked ready on c4013d8, a head no Actions run ever built (only écluse's queued
+/// suite on it), because a head with no check passed the gate.
 #[test]
-fn a_head_with_no_check_at_all_may_be_marked_ready() {
+fn a_head_no_check_ran_on_is_refused_and_ecluses_own_suite_does_not_count_as_one() {
     let s = Suite::new();
     let slot = s.preparing();
+    s.checks(10, &[("écluse", "PENDING")]);
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let error = refused.error();
+    assert!(
+        error.starts_with("slot #1 is not ready: no check ran on 1111111"),
+        "{error}"
+    );
+    assert!(error.contains("git commit --allow-empty"), "{error}");
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+
+    s.checks(10, &[("écluse", "PENDING"), ("pr / rust", "SUCCESS")]);
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }

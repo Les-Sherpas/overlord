@@ -397,6 +397,7 @@ fn in_ecluse_lane(fx: &Fx) {
             json!({"truncated": false, "tree": [{"path": "src/a.rs", "type": "blob"}]}).to_string(),
         ),
     );
+    fx.exec.on("branches/main --jq", Ran::ok(""));
 }
 
 /// écluse's API, in process at `http://ecluse.test`: answers each `POST /v1/entries` with `{"id": 41}` and keeps the
@@ -456,6 +457,8 @@ async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_n
     );
 }
 
+/// overlord#310, 18/12: slot #801 was ready on c4013d8, a head no Actions run ever built. A stale ready like that is
+/// checked again before écluse queues it, and goes back to its session.
 #[tokio::test]
 async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestrator() {
     let fx = Fx::new();
