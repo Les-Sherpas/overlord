@@ -21,7 +21,7 @@ use crate::lavish::store::{self, ArtifactState};
 use crate::lavish::waiting::{LavishSessions, state_file};
 use crate::merge::ecluse::{
     EcluseBatch, EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue,
-    EcluseQueueMode, WorkspaceQueues, workspace_queues,
+    WorkspaceQueues, workspace_queues,
 };
 use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};
@@ -880,8 +880,10 @@ pub struct EcluseQueueV1 {
     pub repo: String,
     pub base: String,
     /// How the queue spends its builds: `stack` (one build per entry), `batch` (one build per batch), `unknown` (a
-    /// mode this overlordd does not know yet). An écluse before batch mode is `stack`.
-    pub mode: EcluseQueueMode,
+    /// mode this overlordd does not know yet). An écluse before batch mode is `stack`. The set may grow within
+    /// contract major 1 (`x-extensible-enum`): a screen shows a value it does not know as is.
+    #[schema(extensions(("x-extensible-enum" = json!(["stack", "batch", "unknown"]))))]
+    pub mode: &'static str,
     /// Batch mode: the most entries one build carries now (the configured one capped by `depth`); `depth` from an
     /// écluse before batch mode.
     pub batch_size: u32,
@@ -919,7 +921,17 @@ pub struct EcluseEntryV1 {
     pub pr: u64,
     /// The squash commit's subject écluse merges it with.
     pub title: String,
-    pub state: EcluseEntryState,
+    /// Where it is, in contract 1.0's states: a batch-mode entry (`batched`, `red`) reads `building`, one in a state
+    /// this overlordd does not know `queued`. `ecluse_state` says which.
+    pub state: EcluseEntryStateV1,
+    /// Where it is, in écluse's own words: `queued`, `batched` (batch mode: made, not pushed; the build behind it
+    /// decides it), `building`, `red` (batch mode: its build went red, bisection runs), `passed`, `landed`,
+    /// `ejected`, or `unknown` for a state this overlordd does not know. The set may grow within contract major 1
+    /// (`x-extensible-enum`): a screen shows a value it does not know as is.
+    #[schema(extensions((
+        "x-extensible-enum" = json!(["queued", "batched", "building", "red", "passed", "landed", "ejected", "unknown"])
+    )))]
+    pub ecluse_state: &'static str,
     /// The pull request head it was queued at.
     pub head_sha: String,
     /// The cumulative commit its checks run on (it, on the entries ahead of it); none while queued.
@@ -928,9 +940,10 @@ pub struct EcluseEntryV1 {
     /// When that candidate was pushed, epoch seconds.
     #[schema(required = true)]
     pub build_started_ts: Option<f64>,
-    /// Why it left without landing.
+    /// Why it left without landing, or (batch mode, `red`) why its build went red; none for a reason this overlordd
+    /// does not know (`detail` still says it).
     #[schema(required = true)]
-    pub eject_reason: Option<EcluseEjectReason>,
+    pub eject_reason: Option<EcluseEjectReasonV1>,
     /// The red checks with their links, the conflicting paths, or GitHub's words.
     #[schema(required = true)]
     pub detail: Option<String>,
@@ -944,16 +957,81 @@ pub struct EcluseEntryV1 {
     pub checks: Vec<EcluseCheck>,
 }
 
+/// Where an entry is, in contract 1.0's states: `queued → building → passed → landed`, or `ejected` from any of the
+/// first three. Fixed for contract major 1; `EcluseEntryV1.ecluse_state` carries the states écluse added since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = EcluseEntryState)]
+pub enum EcluseEntryStateV1 {
+    Queued,
+    Building,
+    Passed,
+    Landed,
+    Ejected,
+}
+
+impl From<EcluseEntryState> for EcluseEntryStateV1 {
+    fn from(state: EcluseEntryState) -> Self {
+        match state {
+            EcluseEntryState::Queued | EcluseEntryState::Unknown => Self::Queued,
+            EcluseEntryState::Batched | EcluseEntryState::Building | EcluseEntryState::Red => {
+                Self::Building
+            }
+            EcluseEntryState::Passed => Self::Passed,
+            EcluseEntryState::Landed => Self::Landed,
+            EcluseEntryState::Ejected => Self::Ejected,
+        }
+    }
+}
+
+/// Why an entry left the queue without landing. Fixed for contract major 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = EcluseEjectReason)]
+pub enum EcluseEjectReasonV1 {
+    /// A queue check is red on its candidate.
+    ChecksFailed,
+    /// A queue check did not finish in time.
+    Timeout,
+    /// It does not merge onto the entries ahead of it.
+    Conflict,
+    /// Its pull request's head moved after it was queued.
+    HeadMoved,
+    /// Its pull request was closed, or merged outside the queue.
+    Closed,
+    /// Taken out (API, CLI, label removed).
+    Dequeued,
+    /// GitHub refused the merge (a ruleset, a review it requires).
+    NotMergeable,
+}
+
+impl EcluseEjectReasonV1 {
+    /// The contract-1 reason, none for one this overlordd does not know.
+    fn from_ecluse(reason: EcluseEjectReason) -> Option<Self> {
+        Some(match reason {
+            EcluseEjectReason::ChecksFailed => Self::ChecksFailed,
+            EcluseEjectReason::Timeout => Self::Timeout,
+            EcluseEjectReason::Conflict => Self::Conflict,
+            EcluseEjectReason::HeadMoved => Self::HeadMoved,
+            EcluseEjectReason::Closed => Self::Closed,
+            EcluseEjectReason::Dequeued => Self::Dequeued,
+            EcluseEjectReason::NotMergeable => Self::NotMergeable,
+            EcluseEjectReason::Unknown => return None,
+        })
+    }
+}
+
 fn ecluse_entry_v1(e: EcluseEntry) -> EcluseEntryV1 {
     EcluseEntryV1 {
         id: e.id,
         pr: e.pr,
         title: e.title,
-        state: e.state,
+        state: e.state.into(),
+        ecluse_state: e.state.as_str(),
         head_sha: e.head_sha,
         candidate: e.candidate,
         build_started_ts: e.build_started,
-        eject_reason: e.eject_reason,
+        eject_reason: e.eject_reason.and_then(EcluseEjectReasonV1::from_ecluse),
         detail: e.detail,
         requested_by: e.requested_by,
         created_ts: e.created,
@@ -968,7 +1046,7 @@ fn ecluse_queue_v1(q: EcluseQueue) -> EcluseQueueV1 {
     EcluseQueueV1 {
         repo: q.repo,
         base: q.base,
-        mode: q.mode,
+        mode: q.mode.as_str(),
         batch_size: q.batch_size.unwrap_or(q.depth),
         batch: q.batch,
         depth: q.depth,

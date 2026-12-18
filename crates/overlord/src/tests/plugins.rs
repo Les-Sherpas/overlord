@@ -1971,7 +1971,8 @@ async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_toke
     assert_eq!(
         q["entries"][0],
         json!({
-            "id": 7, "pr": 12, "title": "feat(web): change 12 (#12)", "state": "building", "head_sha": "h12",
+            "id": 7, "pr": 12, "title": "feat(web): change 12 (#12)", "state": "building", "ecluse_state": "building",
+            "head_sha": "h12",
             "candidate": "c12", "build_started_ts": 1_700_000_100, "eject_reason": null, "detail": null,
             "requested_by": "api:overlord for slot #3", "created_ts": 1_700_000_000, "updated_ts": 1_700_000_200,
             "checks": [{"name": "pr / rust", "status": "pending", "url": "https://github.com/x"}],
@@ -2007,10 +2008,18 @@ async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_toke
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| e["state"].as_str().unwrap())
+            .map(|e| (
+                e["state"].as_str().unwrap(),
+                e["ecluse_state"].as_str().unwrap()
+            ))
             .collect::<Vec<_>>(),
-        ["batched", "red", "unknown"],
-        "a state a newer écluse adds reads as unknown"
+        [
+            ("building", "batched"),
+            ("building", "red"),
+            ("queued", "unknown")
+        ],
+        "`state` keeps contract 1.0's values for a screen written against them; `ecluse_state` says écluse's own, \
+         `unknown` for one a newer écluse adds"
     );
     assert_eq!(
         (&b["entries"][1]["eject_reason"], &b["entries"][1]["detail"]),

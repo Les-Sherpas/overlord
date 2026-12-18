@@ -925,7 +925,7 @@ pub struct EcluseQueue {
 }
 
 /// How a queue spends its builds (écluse's `mode` in `.github/ecluse.toml`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseQueueMode {
     /// One build per entry, each on the candidates ahead of it, up to `depth` at once.
@@ -936,6 +936,17 @@ pub enum EcluseQueueMode {
     /// A mode this overlordd does not know yet (a newer écluse).
     #[serde(other)]
     Unknown,
+}
+
+impl EcluseQueueMode {
+    /// The wire name, as écluse writes it (`unknown` for a mode this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stack => "stack",
+            Self::Batch => "batch",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).
@@ -984,7 +995,7 @@ pub struct EcluseEntry {
 /// Where an entry is. Stack mode: `queued → building → passed → landed`. Batch mode: `queued → batched`, the batch's
 /// last entry `building`; green makes it and every `batched` ahead of it `passed`, red makes it `red` until bisection
 /// finds the culprit. `ejected` from any active state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEntryState {
     /// Waiting for a place in the window under test.
@@ -1007,8 +1018,24 @@ pub enum EcluseEntryState {
     Unknown,
 }
 
+impl EcluseEntryState {
+    /// The wire name, as écluse writes it (`unknown` for a state this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Batched => "batched",
+            Self::Building => "building",
+            Self::Red => "red",
+            Self::Passed => "passed",
+            Self::Landed => "landed",
+            Self::Ejected => "ejected",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Why an entry left the queue without landing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEjectReason {
     /// A queue check is red on its candidate.

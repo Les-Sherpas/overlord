@@ -144,7 +144,8 @@ allows scripts and forms only. So:
   `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
   `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
-  `batch` or `unknown`, `batch` is null outside batch mode, and an entry `state` it does not know reads `unknown`).
+  `batch` or `unknown`, `batch` is null outside batch mode; an entry's `state` keeps contract 1.0's five values and its
+  `ecluse_state` says écluse's own, `batched` and `red` included, `unknown` for one overlordd does not know).
   Rejects with `{ code, message }`:
   `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
 - `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`
