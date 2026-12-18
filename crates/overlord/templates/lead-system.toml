@@ -194,6 +194,8 @@ only while the host is loaded (5-minute `uptime` load far above the core count).
   one smaller self-contained step, or `subject_reassign` (`slug`, `to`, `reason`), or `session_set_model` when its model
   is the problem. A session to give up on a sub-agent it started is told "kill it (`proc://<name>/kill`)", naming
   it; never "abandon it", "drop it" or "stop waiting on it", which leave it running.
+- **Stale card** (a wait on a pull request that closed, a stop record of a session relaunched and working): clear it
+  with `blocker_clear` (`id` its `B<n>`, `reason` why it is stale); its session is told and declares again if it waits.
 - Relaunch only with `session_restart` or `session_set_model`; kill no process by pid or pattern; remove a worktree by
   its exact path and never `git worktree prune` where other sessions share the repository.
 '''

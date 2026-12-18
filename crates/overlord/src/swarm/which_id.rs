@@ -1,7 +1,7 @@
 //! `overlord id`, what an id names in a workspace, new or old. The tables first (new ids, then old ones). A new id names one
 //! row (one sequence per workspace); an old id may name several, since a subject's old id is a hash of its slug that
 //! another subject's, or a pin's, can share. A Blockers card's id is `B<n>` (`B57`): its row number, open or ended, beside
-//! any subject or pin the same text names; an open task link's is `D:<slug>:<on_slug>`. A to-do's id is Vigie's to name
+//! any subject or pin the same text names; a task link's is a `B<n>` of the same sequence. A to-do's id is Vigie's to name
 //! (`vigie::ids`).
 
 use overlord_core::Error;
@@ -88,36 +88,8 @@ fn db_hits(db: &Db, key: &str, column: &str, given: &str) -> Result<Vec<IdHit>, 
     Ok(hits)
 }
 
-/// The open task link `given` names (`D:<slug>:<on_slug>`, the panel's chip on a link's row).
-fn link_hit(db: &Db, key: &str, given: &str) -> Result<Option<IdHit>, Error> {
-    let Some((slug, on_slug)) = given
-        .strip_prefix("D:")
-        .and_then(|rest| rest.split_once(':'))
-    else {
-        return Ok(None);
-    };
-    let Some(dep) = task_deps::open_of(db, key, slug)?
-        .into_iter()
-        .find(|d| d.on_slug == on_slug)
-    else {
-        return Ok(None);
-    };
-    Ok(Some(IdHit {
-        kind: IdKind::Link,
-        id: given.to_owned(),
-        key: dep.slug.clone(),
-        old_id: None,
-        title: format!("Waits on {}: {}", dep.on_slug, dep.reason),
-        session: record_of(db, key, &dep.slug)?.session,
-        state: Some("open".to_owned()),
-    }))
-}
-
-/// The Blockers entry `given` names, as the panel's chip shows it: a card (`B57`) open or ended, or an open link.
+/// The Blockers entry `given` names, as the panel's chip shows it (`B57`): a card or a task link, open or ended.
 fn card_hit(db: &Db, key: &str, given: &str) -> Result<Option<IdHit>, Error> {
-    if given.starts_with("D:") {
-        return link_hit(db, key, given);
-    }
     let Some(n) = given
         .strip_prefix('B')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
@@ -125,22 +97,38 @@ fn card_hit(db: &Db, key: &str, given: &str) -> Result<Option<IdHit>, Error> {
     else {
         return Ok(None);
     };
-    let Some(card) = blockers::get(db, key, n)? else {
+    if let Some(card) = blockers::get(db, key, n)? {
+        let session = record_of(db, key, &card.slug)?.session;
+        let state = if card.cleared_ts.is_none() {
+            "open".to_owned()
+        } else {
+            card.outcome.unwrap_or_else(|| "ended".to_owned())
+        };
+        return Ok(Some(IdHit {
+            kind: IdKind::Card,
+            id: format!("B{}", card.id),
+            key: card.slug,
+            old_id: None,
+            title: card.prose,
+            session,
+            state: Some(state),
+        }));
+    }
+    let Some(dep) = task_deps::by_card(db, key, n)? else {
         return Ok(None);
     };
-    let session = record_of(db, key, &card.slug)?.session;
-    let state = if card.cleared_ts.is_none() {
-        "open".to_owned()
-    } else {
-        card.outcome.unwrap_or_else(|| "ended".to_owned())
+    let state = match (dep.resolved_ts, dep.outcome, dep.resolved_by) {
+        (None, _, _) => "open".to_owned(),
+        (Some(_), Some(outcome), _) => outcome,
+        (Some(_), None, by) => by.unwrap_or_else(|| "ended".to_owned()),
     };
     Ok(Some(IdHit {
-        kind: IdKind::Card,
-        id: format!("B{}", card.id),
-        key: card.slug,
+        kind: IdKind::Link,
+        id: format!("B{}", dep.card_id),
+        title: format!("Waits on {}: {}", dep.on_slug, dep.reason),
+        session: record_of(db, key, &dep.slug)?.session,
+        key: dep.slug,
         old_id: None,
-        title: card.prose,
-        session,
         state: Some(state),
     }))
 }

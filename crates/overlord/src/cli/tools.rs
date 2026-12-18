@@ -160,6 +160,7 @@ const TABLE: &[Entry] = &[
     entry("subject block", TICKET_SESSIONS),
     entry("subject list", MAIN),
     entry("subject reassign", MAIN),
+    entry("blocker clear", MAIN),
     entry("subject set-title", TICKET_SESSIONS),
     entry("memory retain", TICKET_SESSIONS),
     // Asks, read by the id their `[ask <id>]` message names.
@@ -1213,7 +1214,7 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size < 70_000, "the main session's tools are {size} bytes");
+        assert!(size < 72_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

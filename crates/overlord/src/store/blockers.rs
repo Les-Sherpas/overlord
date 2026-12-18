@@ -158,6 +158,22 @@ pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, b
     Ok((id, fresh))
 }
 
+/// The next `B<n>`, taken from the `blockers` id sequence for a row of another table (a task link): AUTOINCREMENT hands
+/// a new card max(seq, max(id)) + 1, so the number is never a card's. Call it inside the write transaction.
+pub fn next_card_id(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO sqlite_sequence (name, seq) SELECT 'blockers', 0
+         WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'blockers')",
+        [],
+    )?;
+    conn.query_row(
+        "UPDATE sqlite_sequence SET seq = max(seq, (SELECT ifnull(max(id), 0) FROM blockers)) + 1
+         WHERE name = 'blockers' RETURNING seq",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// End an open card: who ended it and how. False when it was not open.
 pub fn clear(
     db: &Db,

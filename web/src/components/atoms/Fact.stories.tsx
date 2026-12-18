@@ -21,7 +21,9 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 
 /** A dialog's summary: a small label beside body text. */
-export const Split: Story = { args: { children: "worker, orchestrator", label: "Roles", split: true } };
+export const Split: Story = {
+  args: { children: "worker, orchestrator", label: "Roles", split: true },
+};
 
 /** A long value wraps anywhere, never past the grid. */
 export const LongValue: Story = {

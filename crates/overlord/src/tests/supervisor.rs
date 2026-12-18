@@ -1127,7 +1127,7 @@ fn a_ticket_whose_stop_a_card_or_a_task_link_records_is_never_stuck_or_ci_red() 
         ticket(&fx.db.lock().unwrap(), "b", "AgentA", t0());
         exec(
             &fx,
-            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts) VALUES (?, 'a', 'b', 'r', 'AgentA', ?)",
+            "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, card_id) VALUES (?, 'a', 'b', 'r', 'AgentA', ?, 900)",
             &[&KEY, &t0()],
         );
         assert!(ticket_a(&fx, late, idle).due.is_empty(), "{kind}");

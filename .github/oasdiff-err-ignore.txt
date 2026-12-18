@@ -244,3 +244,4 @@ DELETE /api/roles/{role}/stack removed the enum value `reviewer` of the request 
 PUT /api/roles/{role}/stack removed the enum value `reviewer` from the `path` request parameter `role`
 PUT /api/roles/{role}/stack removed the enum value `reviewer` of the request property `confirm/roles/items`
 POST /api/roles/{role}/stack/preview removed the enum value `reviewer` from the `path` request parameter `role`
+POST /api/task-deps/clear API path removed without deprecation

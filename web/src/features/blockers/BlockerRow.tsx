@@ -54,10 +54,10 @@ const CLEARS_ICONS: Readonly<Record<string, LucideIcon>> = {
 /** The line under a condition: its review while it has none, else how often it ran. */
 function probeStatus(probe: NonNullable<BlockerJson["probe"]>): string {
   if (probe.review === "pending") {
-    return "waiting for the main session to read the script before it runs";
+    return "waiting for a review of the script before it runs";
   }
   if (probe.review === "rejected") {
-    return `rejected by the main session: ${probe.reasons ?? "no reasons recorded"}`;
+    return `rejected at its review: ${probe.reasons ?? "no reasons recorded"}`;
   }
   return `checked ${probe.checks}×${probe.broken ? ", the script does not run" : ""}`;
 }

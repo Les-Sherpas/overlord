@@ -1396,7 +1396,11 @@ END;",
     // trunk as, by kind: `main` the merge commit's push pipeline on its base, `queue` écluse's build of its merge-queue
     // candidate. One sha per link and kind; a newer sha replaces every row of that kind.
     &|c: &Connection| c.execute_batch(TRUNK_CHECKS),
-    // 122: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // 122: a task link is a Blockers card like the others (`overlord::store::task_deps`): `card_id` is its `B<n>`, drawn
+    // from the `blockers` id sequence so a card and a link never share a number, and `outcome` says why it ended, as a
+    // card's does. Every link stored before gets its number, oldest first; a link declared again gets a new one.
+    &task_dep_cards_step,
+    // 123: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
     // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
     // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
     // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
@@ -1410,10 +1414,42 @@ END;",
             "sessions",
             "'triager','reviewer','orchestrator'",
             "'triager','orchestrator'",
-            122,
+            123,
         )
     },
 ];
+
+/// Step 122: number every task link in the `blockers` id sequence.
+fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE task_deps ADD COLUMN card_id INTEGER;
+         ALTER TABLE task_deps ADD COLUMN outcome TEXT;
+         CREATE UNIQUE INDEX task_deps_card ON task_deps (card_id);",
+    )?;
+    let links: Vec<i64> = c
+        .prepare("SELECT rowid FROM task_deps ORDER BY declared_ts, workspace, slug, on_slug")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for rowid in links {
+        // AUTOINCREMENT hands `blockers` max(seq, max(id)) + 1 next, so a number taken here is never a card's.
+        c.execute(
+            "INSERT INTO sqlite_sequence (name, seq) SELECT 'blockers', 0
+             WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'blockers')",
+            [],
+        )?;
+        let card: i64 = c.query_row(
+            "UPDATE sqlite_sequence SET seq = max(seq, (SELECT ifnull(max(id), 0) FROM blockers)) + 1
+             WHERE name = 'blockers' RETURNING seq",
+            [],
+            |r| r.get(0),
+        )?;
+        c.execute(
+            "UPDATE task_deps SET card_id = ?1 WHERE rowid = ?2",
+            rusqlite::params![card, rowid],
+        )?;
+    }
+    Ok(())
+}
 
 /// Step 121: `task_link_trunk_checks`.
 const TRUNK_CHECKS: &str = "
@@ -1443,7 +1479,7 @@ const DROP_WATCHER_STATUS: &str = "
        AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
             OR json_type(state, '$.waiting_on') IS NOT NULL);";
 
-/// Step 122's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// Step 123's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
 /// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
 const REVIEWER_POOL_GONE: &str = "
     CREATE TABLE merge_self_reviews (
@@ -4562,7 +4598,7 @@ const PROMPT_LAYER_TABLES: &str = "
 
 /// The ruled parts step 87 reads a layer over, and the text the binary running it ships for each: the layer is a
 /// delta over that text, so it is the running binary's whatever release runs the step. The sweeper's and the
-/// reviewer's parts are gone: their overrides stay in `prompt_overrides` until steps 110 and 122 delete them.
+/// reviewer's parts are gone: their overrides stay in `prompt_overrides` until steps 110 and 123 delete them.
 const SHIPPED_RULED: [(&str, &str); 6] = [
     (
         "common",

@@ -2,7 +2,6 @@ import {
   postApiBlockersByIdAllow,
   postApiBlockersByIdClear,
   postApiGuardGrantsByIdRevoke,
-  postApiTaskDepsClear,
 } from "@overlord/api/client/sdk.gen";
 import type {
   AllowScope,
@@ -143,15 +142,10 @@ export function blockersLabel(count: number): string {
 }
 
 /**
- * Clears one entry as the user: a card by its number (`B12`), a task link (`D:<slug>:<on_slug>`) by its two slugs.
- * A refusal throws, as every call of the client does.
+ * Clears one entry as the user by its number (`B12`): a card and a task link share one sequence. A refusal throws, as
+ * every call of the client does.
  */
 export async function clearBlocker(project: string, b: Pick<BlockerJson, "id">): Promise<void> {
-  if (b.id.startsWith("D:")) {
-    const [slug = "", ...rest] = b.id.slice(2).split(":");
-    await postApiTaskDepsClear({ body: { on_slug: rest.join(":"), slug }, query: { project } });
-    return;
-  }
   await postApiBlockersByIdClear({ path: { id: Number(b.id.slice(1)) }, query: { project } });
 }
 

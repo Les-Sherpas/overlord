@@ -188,6 +188,12 @@ pub(super) fn baseline(env: &Env) -> Group<Verb> {
                 Opt::flag("force").help("stop a running agent and relaunch it"),
             ])),
         ])),
+        ("blocker", group("db: the Blockers cards and task links", vec![
+            ("clear", keyed_verb("End any open Blockers entry by its id (`B57`): a card of any kind or a task link, like a wait on a closed pull request.\n\nMain session or the user only. Records who and `cleared: <reason>`; the live session holding its ticket is told why, to declare again if it still waits. Returns {id, cleared, slug, told}.", vec![
+                Opt::string("id").required().help("the entry's id, like B57"),
+                Opt::string("reason").required().help("why it is stale, told to its session"),
+            ])),
+        ])),
         ("subject", group("db: subjects", vec![
             ("add", keyed_verb("new ticket, open, with --session given to that session, else waiting for the main session to assign it", vec![
                 Opt::string("slug").required(),

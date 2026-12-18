@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 122, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 123, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 121;
+const BEFORE_POOL_GONE: usize = 122;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -5105,6 +5105,41 @@ fn step_113_adds_task_deps_that_refuse_a_self_link_and_go_with_either_task() {
     assert_eq!(count(&c, "SELECT count(*) FROM task_deps"), 0);
 }
 
+/// Step 122: every task link stored before gets a `B<n>` after the cards' numbers, oldest first, and the next card's
+/// number comes after the links'.
+#[test]
+fn step_122_numbers_task_links_in_the_blockers_sequence() {
+    let c = two_tickets(121);
+    c.execute_batch(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+           VALUES ('/w', 'a', 'wait', 'wait-pr-merged', 'Waits', 'Ada', 1);
+         INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts)
+           VALUES ('/w', 'b', 'a', 'later', 'Ada', 3), ('/w', 'a', 'b', 'first', 'Ada', 2);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..122]).unwrap();
+    assert_eq!(version(&c), 122);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT slug || ' B' || card_id || ' ' || ifnull(outcome, '-') FROM task_deps ORDER BY card_id"
+        ),
+        ["a B2 -", "b B3 -"]
+    );
+    c.execute(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+           VALUES ('/w', 'b', 'wait', 'wait-pr-merged', 'Waits', 'Ada', 4)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(count(&c, "SELECT max(id) FROM blockers"), 4);
+    assert!(
+        c.execute("UPDATE task_deps SET card_id = 2 WHERE slug = 'b'", [])
+            .is_err(),
+        "two links never share a number"
+    );
+}
+
 /// Step 114: a card names one of five kinds and goes with its task; a probe is unique per workspace and name.
 #[test]
 fn step_114_adds_blockers_that_go_with_their_task_and_probes_unique_by_name() {
@@ -5358,11 +5393,11 @@ fn step_121_adds_the_trunk_checks_of_a_link() {
     }
 }
 
-/// Step 122: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 123: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_122_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(121);
+fn step_123_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(122);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5389,8 +5424,8 @@ fn step_122_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..122]).unwrap();
-    assert_eq!(version(&c), 122);
+    migrate(&c, &MIGRATIONS[..123]).unwrap();
+    assert_eq!(version(&c), 123);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(

@@ -296,7 +296,7 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
     // A task link, an open ask, or an open blocker card on it.
     fx.ticket("other", "Ann", T0);
     fx.sql(
-        "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts) VALUES (?, 'busy', 'other', 'r', 'Ann', ?)",
+        "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, card_id) VALUES (?, 'busy', 'other', 'r', 'Ann', ?, 900)",
         rusqlite::params![KEY, T0],
     );
     assert_eq!(fx.close(T0 + 7200.0).await, NONE);

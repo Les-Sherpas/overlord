@@ -40,11 +40,11 @@ describe("sortBlockers", () => {
   it("mixes cards and links, oldest first, an undated one last", () => {
     const sorted = sortBlockers([
       card("B2", "2027-01-03T00:00:00Z"),
-      card("D:a:b", "2027-01-01T00:00:00Z"),
+      card("B4", "2027-01-01T00:00:00Z"),
       card("B3", "not a date"),
       card("B1", "2027-01-02T00:00:00Z"),
     ]);
-    expect(sorted.map((b) => b.id)).toEqual(["D:a:b", "B1", "B2", "B3"]);
+    expect(sorted.map((b) => b.id)).toEqual(["B4", "B1", "B2", "B3"]);
   });
 });
 

@@ -171,6 +171,57 @@ pub fn may_clear(db: &Db, key: &str, row: &BlockerRow, who: Clearer<'_>) -> Resu
     allowed.map_err(|why| Error::refused(format!("{name} cannot clear B{}: {why}", row.id)))
 }
 
+/// One Blockers entry ended by hand ([`clear_entry`]): its `B<n>`, the ticket it held, and what it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearedEntry {
+    pub id: String,
+    pub slug: String,
+    pub prose: String,
+}
+
+/// End the Blockers entry numbered `id`, a card or a task link (both share the `B<n>` sequence), by hand: `by` is
+/// recorded as who ended it and `outcome` as why. Refused when there is no such entry, when `who` may not end it
+/// ([`may_clear`] for a card; a link is the user's, Overlord's and the main session's to drop), and when it already
+/// ended.
+pub fn clear_entry(
+    db: &Db,
+    key: &str,
+    id: i64,
+    who: Clearer<'_>,
+    by: &str,
+    outcome: &str,
+    now: f64,
+) -> Result<ClearedEntry, Error> {
+    if let Some(row) = blockers::get(db, key, id)? {
+        may_clear(db, key, &row, who)?;
+        if !blockers::clear(db, key, id, by, outcome, now)? {
+            return Err(Error::refused(format!("B{id} has already ended")));
+        }
+        return Ok(ClearedEntry {
+            id: format!("B{id}"),
+            slug: row.slug,
+            prose: row.prose,
+        });
+    }
+    let dep = task_deps::by_card(db, key, id)?
+        .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
+    if let Clearer::Session(name) = who
+        && main_name(db, key)? != name
+    {
+        return Err(Error::refused(format!(
+            "{name} cannot clear B{id}: a task link is ended when the task it waits on closes, or by the main session"
+        )));
+    }
+    if !task_deps::clear_card(db, key, id, by, outcome, now)? {
+        return Err(Error::refused(format!("B{id} has already ended")));
+    }
+    Ok(ClearedEntry {
+        id: format!("B{id}"),
+        prose: format!("Waits on {}: {}", dep.on_slug, dep.reason),
+        slug: dep.slug,
+    })
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
