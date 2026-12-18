@@ -479,8 +479,51 @@ The colour theme lives in the parent as 52 CSS variables on `<html>` (`web/src/f
 flag (`docs/colour-themes.md`). Plugins get the real tokens: `init` and `theme` frames carry `ThemeTokens` (the 52
 resolved values for the current scheme, the scheme, and the font stacks). The SDK writes them as the same
 `--<token>` variables in the frame, so a plugin styled with `var(--primary)` follows any imported theme and every
-scheme switch. Typography and spacing come from `plugin.css`. The Settings rules (no yellow or red text to inform)
-apply to plugin screens through review of first-party plugins, not enforcement.
+scheme switch.
+
+**The design system is strict (contract 1.8).** `_overlord/plugin.css` also carries the kit, `web/src/kit/kit.css`
+(classes `ov-*`, values from tokens only), and the tokens beyond colour: `--font-sans`, `--font-mono`, the text scale
+`--text-2xs` ... `--text-9xl` with `--text-<step>--line-height`, `--spacing` (0.25rem; a length is
+`calc(var(--spacing) * N)`), `--radius` and `--radius-sm|md|lg|xl|2xl|3xl|4xl`, `--motion-fast|duration|slow`,
+`--ease-out`, `--ease-move`. The frame's root font size is the browser's 16px and the page face is `--font-mono`, as in
+the app. The theme's `text_scale` is the user's interface text size: the kit sets it as `--ui-text-scale`, which
+`--type-scale` (and so every `--text-<step>`) reads. A plugin screen draws with the kit's classes (`ov-card-body`,
+`ov-section`, `ov-heading`, `ov-label`, `ov-stat`, `ov-bar`, `ov-legend`, `ov-list`, `ov-row`, `ov-badge`, `ov-tag`,
+`ov-link`, `overlord-cite`) and never restates a value:
+
+```html
+<main class="ov-card-body">
+  <section class="ov-section">
+    <h2 class="ov-label">Pull requests <span class="ov-label-count">12</span></h2>
+    <p class="ov-stat"><span class="ov-stat-count">7</span> open, <span class="ov-stat-value">3</span> waiting</p>
+    <div class="ov-bar">
+      <span class="ov-bar-part" data-tone="ok" style="flex-grow: 7"></span>
+      <span class="ov-bar-part" data-tone="warn" style="flex-grow: 3"></span>
+    </div>
+    <div class="ov-legend">
+      <span class="ov-legend-item"><span class="ov-swatch" data-tone="ok"></span><span class="ov-legend-count">7</span> merged</span>
+      <span class="ov-legend-item"><span class="ov-swatch" data-tone="warn"></span><span class="ov-legend-count">3</span> waiting</span>
+    </div>
+  </section>
+  <ul class="ov-list">
+    <li class="ov-row">
+      <span class="ov-badge ov-tag" data-tone="ok">running</span>
+      <span class="ov-row-title">Fix the login redirect</span>
+      <span class="ov-row-meta">2h</span>
+    </li>
+  </ul>
+  <a class="ov-link" href="#">Open the board</a>
+  <p class="ov-stat">Nothing queued.</p>
+</main>
+```
+
+`overlord plugin lint` enforces it, as errors, in `.css` files, `<style>` blocks and `style=""` attributes, naming the
+token to use: `raw-colour` (hex, `rgb()`, `hsl()`, `oklch()`, `color()`..., a CSS named colour; `transparent`,
+`currentcolor` and `color-mix(in oklab, var(--x) 50%, transparent)` are fine), `font-family` (only `var(--font-mono)`,
+`var(--font-sans)` or `inherit`), `font-size` (only `var(--text-<step>)` or `inherit`), `raw-length` (any px, rem, em...
+length: spacing is `calc(var(--spacing) * N)`, a radius `var(--radius-<step>)`; `0`, and `1px` or `2px` in a border,
+outline or column rule, are allowed) and `custom-property` (a plugin declares no `--*` property). A missing viewport
+meta or `lang` stays a warning.
 
 ### Layout constraints
 
@@ -759,7 +802,7 @@ workspace needs no owner or mode change (decisions D25).
 consent rule and how to show the result. It names the workspace by its absolute path, filled in at seeding.
 
 **The check loop.** `overlord plugin check <dir>` (section 8), `overlord plugin lint <dir>` (the page against the
-sandbox and the theme) and `overlord plugin screenshot <dir>` (each screen rendered as the dock draws it, to PNG), also
+sandbox and the design system) and `overlord plugin screenshot <dir>` (each screen rendered as the dock draws it, to PNG), also
 the tools `plugin_check`, `plugin_lint` and `plugin_screenshot`. Typed, the three verbs run where they are typed and need
 no overlordd (a plugin repository's CI has none; `screenshot` needs a Chrome there); the tools run on overlordd
 (`Access::LocalOrTool`, `cli/access.rs`).

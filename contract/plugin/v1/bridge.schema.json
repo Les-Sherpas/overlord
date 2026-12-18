@@ -715,7 +715,7 @@
       ]
     },
     "PluginThemeTokens": {
-      "description": "The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as\n`--<token>` on the frame's root), and the fonts.",
+      "description": "The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as\n`--<token>` on the frame's root), the fonts, and the interface text size (contract 1.8).",
       "type": "object",
       "properties": {
         "scheme": {
@@ -729,6 +729,13 @@
         },
         "fonts": {
           "$ref": "#/$defs/PluginFonts"
+        },
+        "text_scale": {
+          "description": "Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as\n`--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does.",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

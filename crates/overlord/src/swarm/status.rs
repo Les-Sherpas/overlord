@@ -335,7 +335,11 @@ impl StatusSections for Sections {
         let pool = pool_view(db, key, now)?;
         Ok(Some(ReviewerPool {
             reviewers: pool.reviewers,
-            waiting: pool.waiting.len(),
+            waiting: pool
+                .waiting
+                .iter()
+                .filter(|w| w.reviewer_minutes.is_some())
+                .count(),
         }))
     }
 

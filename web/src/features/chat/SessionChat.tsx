@@ -24,7 +24,7 @@ import { StateChip } from "./StateChip";
 import { Stopped } from "./Stopped";
 import { TaskLink } from "./TaskLink";
 import { Transcript } from "./Transcript";
-import { transcriptDepths } from "./transcriptDepths";
+import { conversations, transcriptDepths } from "./transcriptDepths";
 
 /**
  * A chat with any session of the workspace: its history, its live stream, and a composer to prompt, steer or abort it.
@@ -69,6 +69,7 @@ export function SessionChat({
     stopped,
     words,
   } = useSessionChat(session, project, {
+    conversations,
     depths: transcriptDepths,
     predictions: useReading().suggest === "on",
   });
@@ -212,6 +213,10 @@ export function SessionChat({
           history={chat.history}
           loadEarlier={chat.loadEarlier}
           loading={!chat.loaded}
+          place={{
+            keep: (top) => conversations.keepScroll(project, session, top),
+            top: conversations.scrollTop(project, session),
+          }}
           project={project}
           resend={resend}
           sends={sends}
@@ -229,6 +234,7 @@ export function SessionChat({
             <Queued
               deliver={deliver}
               dismiss={dismiss}
+              listed={chat.listed}
               queue={chat.state.queue}
               remove={removeQueued}
               resend={resend}

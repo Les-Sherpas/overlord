@@ -36,6 +36,7 @@ function Tasks() {
       hrefOfTicket={panel.hrefOf}
       now={now}
       project={project}
+      readAt={snapshot.dataUpdatedAt}
       show={panel.show}
       shown={panel.shown}
       snapshot={snapshot.data}

@@ -8,6 +8,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
   {
     clears: { kind: "task", ref: "db-migration" },
     detail: null,
+    done_button: false,
     id: "D:billing-v2:db-migration",
     kind: "wait-task",
     name: "wait-task",
@@ -26,17 +27,22 @@ export const BLOCKERS: readonly BlockerJson[] = [
   {
     clears: { kind: "probe", ref: "staging-green" },
     detail: null,
+    done_button: false,
     id: "B12",
     kind: "wait",
     name: "probe:staging-green",
     owner: null,
     probe: {
+      args: { url: "https://staging.example.test/healthz" },
       broken: true,
       checks: 7,
       description: "Staging answers 200 on /healthz.",
       name: "staging-green",
       next: null,
+      reasons: null,
+      review: "accepted",
       script: "#!/bin/bash\ncurl -fsS https://staging.example.test/healthz\n",
+      title: "Staging healthy",
     },
     prose: "Waiting for staging to answer.",
     raised: ago(120),
@@ -51,6 +57,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
   {
     clears: { kind: "moved-on", ref: "Cy" },
     detail: "git push --force origin main",
+    done_button: false,
     id: "B13",
     kind: "rule",
     name: "git-push-protected",
@@ -85,6 +92,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
   {
     clears: { kind: "hand", ref: "user" },
     detail: null,
+    done_button: true,
     id: "B15",
     kind: "parked",
     name: "parked",
@@ -104,6 +112,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
   {
     clears: { kind: "declared", ref: "Ann" },
     detail: null,
+    done_button: false,
     id: "B14",
     kind: "broken-agent",
     name: "undeclared-stop",

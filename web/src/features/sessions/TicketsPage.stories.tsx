@@ -29,6 +29,7 @@ function Page({
       hrefOf={() => "#"}
       hrefOfTicket={() => "#"}
       now={NOW}
+      readAt={NOW}
       onView={setView}
       open={fn()}
       project="/test/workspace"

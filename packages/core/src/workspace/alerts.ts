@@ -1,9 +1,8 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { workSessions } from "@overlord/api/snapshot";
-import type { Vocab } from "@overlord/api/vocab";
 import { stopReason } from "../sessions/status";
 import { taskOfSession } from "../sessions/taskOfSession";
-import { word } from "../vocab";
+import { clockTime, instant } from "../time";
 
 /** What the main session is asked to do about an alert: the verb and its object ("restart Gus"), and the message it gets. */
 export type Remedy = {
@@ -15,8 +14,9 @@ export type Remedy = {
  * One drawn alert: the episode keys it covers (`crates/overlord/src/swarm/alerts.rs`; dismissing it dismisses them
  * all), the sessions it names (each a link to its chat) and the title of the task each runs now (the Tasks table
  * names tasks, never sessions; a session between tasks has none), what happened and what it means for the owner in
- * plain words, the few words the folded list names it by, the system's own text (a provider's error) for the Details,
- * and what the main session can be asked to do about it, none for an alert whose raiser (a host alert) has no remedy.
+ * plain words, the few words the folded list names it by, the system's own text for the Details, what the main
+ * session can be asked to do about it (none for an alert whose raiser has no remedy), what ends it by itself, as the
+ * Blockers cards say it after "clears when", and when its condition started holding, when the fact says.
  */
 export type Alert = {
   readonly keys: readonly string[];
@@ -27,6 +27,8 @@ export type Alert = {
   readonly short: string;
   readonly detail: string | null;
   readonly remedy: Remedy | null;
+  readonly clears: string;
+  readonly since: string | null;
 };
 
 /**
@@ -42,6 +44,8 @@ function unrecordedAlerts(snapshot: Snapshot): Omit<Alert, "tasks">[] {
     detail: null,
     keys: [`unrecorded:${ghost.name}`],
     remedy: null,
+    clears: `overlordd stops ${ghost.name}'s child`,
+    since: null,
     short: `${ghost.name} has no record`,
     what: `${ghost.name} runs with no session record`,
     why: `${ghost.reason === "retired" ? "its sessions row is retired" : "its sessions row was deleted"}, so it can do nothing: every call it makes is refused`,
@@ -87,16 +91,17 @@ export function stoppedRemedy(
 }
 
 /**
- * The banner's alerts, as `crates/overlord/src/swarm/alerts.rs` reads them from the snapshot's facts, one per kind
- * rather than one per session: the sessions the session host runs with no session record of this workspace, the
- * sessions whose session stopped, the supervisor's provider incidents (each its own model and error), and the host
- * alerts a process outside overlordd raised through the API
- * (`PUT /api/host-alerts/{key}`). A ticket's own alerts (a stall) are drawn on its row. Dismissed episodes are left out.
+ * The banner's alerts, read from the snapshot's facts, one per kind rather than one per session: the sessions the
+ * session host runs with no session record of this workspace, the sessions whose session stopped, and the host alerts a
+ * process outside overlordd raised through the API (`PUT /api/host-alerts/{key}`). Each is drawn only while its
+ * condition holds at `now`: a host alert past its `expires` is gone even when the snapshot still lists it. A provider
+ * incident is no alert: it is the `provider-incident` card on the session's ticket, which clears by itself. A ticket's
+ * own alerts (a stall) are drawn on its row. Dismissed episodes are left out.
  * Most severe first, as the Tasks table orders its rows: a session with no record (it can do nothing at all and no row
- * of the workspace names it) before a stop (the session takes no work at all), before a stuck model, a host alert last;
- * a phone folds all but the first, so the first must be the one that costs most to miss.
+ * of the workspace names it) before a stop (the session takes no work at all), a host alert last; a phone folds all
+ * but the first, so the first must be the one that costs most to miss.
  */
-export function readAlerts(snapshot: Snapshot, v: Vocab): Alert[] {
+export function readAlerts(snapshot: Snapshot, now: number): Alert[] {
   const dismissed = new Set(snapshot.dismissed);
   const found: Omit<Alert, "tasks">[] = unrecordedAlerts(snapshot);
   const sessions = workSessions(snapshot.status);
@@ -108,33 +113,29 @@ export function readAlerts(snapshot: Snapshot, v: Vocab): Alert[] {
       detail: null,
       keys: gone.map((a) => `pane:${a.name}`),
       remedy: stoppedRemedy(stopped),
+      clears: `${listed(stopped)} ${stopped.length === 1 ? "runs" : "run"} again`,
+      since: null,
       short: `${listed(stopped)} stopped`,
       // The vocabulary's "pane gone" is the operator's word; the owner sees what the ticket rows say.
       what: "stopped",
       why: stoppedWhy("ended", gone.length),
     });
   }
-  for (const incident of snapshot.status?.incidents ?? []) {
-    const model = incident.model ?? "its model";
-    found.push({
-      sessions: [incident.session],
-      detail: incident.error,
-      keys: [`incident:${incident.session}:${incident.since ?? ""}`],
-      remedy: {
-        message: `${incident.session} is ${word(v, "alert.stuck")} ${model}: the provider answers "${incident.error}". Switch ${incident.session} to a model that works so it can carry on.`,
-        verb: `switch ${incident.session}'s model`,
-      },
-      short: `${incident.session} stuck`,
-      what: `${word(v, "alert.stuck")} ${model}`,
-      why: "the model's provider keeps failing its requests, so it can't work",
-    });
-  }
   for (const host of snapshot.host_alerts) {
+    const expires = instant(host.expires);
+    if (expires !== null && expires <= now) {
+      continue;
+    }
     found.push({
       sessions: [],
       detail: null,
       keys: [host.id],
       remedy: null,
+      clears:
+        expires === null
+          ? "the process that raised it clears it"
+          : `the process that raised it clears it, or at ${clockTime(expires)}`,
+      since: host.since,
       short: host.what,
       what: host.what,
       why: host.why,

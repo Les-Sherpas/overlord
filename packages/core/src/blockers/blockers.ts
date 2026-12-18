@@ -12,6 +12,7 @@ import type {
 } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
+import type { Remedy } from "@overlord/core/workspace/alerts";
 
 /** A card's tone, worst first: red (broken), amber (a refusing rule), blue (a wait or a park). */
 export type BlockerTone = "danger" | "warn" | "info";
@@ -121,6 +122,23 @@ export function byHandLabel(clears: ClearsJson): string {
     return "clears only by hand";
   }
   return `clears only by hand (${clears.ref === "user" ? "your" : `${clears.ref}'s`} call)`;
+}
+
+/**
+ * What the main session is asked about a `provider-incident` card: switch the stuck session to a model that works, told
+ * the provider's own error. Null on any other card, and on one with no session to switch.
+ */
+export function providerIncidentRemedy(
+  b: Pick<BlockerJson, "name" | "session" | "detail">,
+): Remedy | null {
+  if (b.name !== "provider-incident" || b.session === null) {
+    return null;
+  }
+  const answer = b.detail === null ? "" : `: the provider answers "${b.detail}"`;
+  return {
+    message: `${b.session} is stuck on the model provider${answer}. Switch ${b.session} to a model that works so it can carry on.`,
+    verb: `switch ${b.session}'s model`,
+  };
 }
 
 /** The Blockers button's accessible name: "1 blocker", "3 blockers". */

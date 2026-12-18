@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::bridge;
 use super::check::check_folder;
-use super::kit_theme::nearest_token;
+use super::kit_theme::{nearest_radius, nearest_text_step, nearest_token, text_steps};
 use super::loader::PluginState;
 use super::manifest::PluginManifestV1;
 use super::permission::Permission;
@@ -59,8 +59,8 @@ pub const OPERATION_PERMISSIONS: [(&str, Option<&str>); 19] = [
     ("workspace.get", None),
 ];
 
-/// What the kit's root font size is, in px: a `font-size` in rem follows it.
-const ROOT_PX: f64 = 14.0;
+/// What the kit's root font size is, in px: the browser's own, so a `px` length is a sixteenth of a rem.
+const ROOT_PX: f64 = 16.0;
 
 /// The largest file read: a bigger one is a bundle, not something an author wrote.
 const MAX_FILE: u64 = 2 * 1024 * 1024;
@@ -101,10 +101,14 @@ static OPEN_URL: LazyLock<Regex> = LazyLock::new(|| re(r"\.openUrl\s*\("));
 static OPEN_ARTIFACT: LazyLock<Regex> = LazyLock::new(|| re(r"\.openArtifact\s*\("));
 static CITE: LazyLock<Regex> = LazyLock::new(|| re(r"\.cite\s*\("));
 static HEX: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?:^|[^&\w#])(#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))\b"));
-static FUNC_COLOUR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:rgba?|hsla?)\([^)]*\)"));
-static PX_FONT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)font-size\s*:\s*([0-9.]+)px"));
-static FONT_FAMILY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)font-family\s*:\s*([^;}]*)"));
+    LazyLock::new(|| re(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b"));
+static FUNC_COLOUR: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)"));
+static IDENT: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z_-][A-Za-z0-9_-]*"));
+static LENGTH: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)(-?(?:\d+\.?\d*|\.\d+))(px|rem|em|ex|ch|pt|pc|cm|mm|in|q|lh|rlh)\b"));
+static OPAQUE: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)url\([^)]*\)|"[^"]*"|'[^']*'"#));
+static CSS_COMMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)/\*.*?\*/"));
 static STYLE_BLOCK: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<style\b[^>]*>(.*?)</style>"));
 static STYLE_ATTR: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)\sstyle\s*=\s*"([^"]*)""#));
 static VIEWPORT: LazyLock<Regex> =
@@ -394,77 +398,431 @@ impl Linter<'_> {
         }
     }
 
-    /// Style declarations: `segment` is the CSS text found at byte `start` of `text`.
+    /// Style declarations: `segment` is the CSS text found at byte `start` of `text`. Every finding is an error.
     fn style(&mut self, file: &str, text: &str, start: usize, segment: &str) {
-        let warn = |me: &mut Self, rule, at: usize, message: String, fix: String| {
-            me.add(
-                Severity::Warning,
-                rule,
-                file,
-                Some((text, start + at)),
-                message,
-                fix,
-            );
-        };
-        for m in HEX.captures_iter(segment) {
-            let colour = m.get(1).map_or("", |g| g.as_str());
-            let at = m.get(1).map_or(0, |g| g.start());
-            warn(
-                self,
-                "raw-colour",
-                at,
-                format!(
-                    "the raw colour {colour} does not follow the theme or the light and dark schemes"
-                ),
-                colour_fix(colour),
-            );
-        }
-        for m in FUNC_COLOUR.find_iter(segment) {
-            warn(
-                self,
-                "raw-colour",
-                m.start(),
-                format!(
-                    "the raw colour {} does not follow the theme or the light and dark schemes",
-                    m.as_str()
-                ),
-                colour_fix(m.as_str()),
-            );
-        }
-        for c in PX_FONT.captures_iter(segment) {
-            let at = c.get(1).map_or(0, |g| g.start());
-            let px: f64 = c[1].parse().unwrap_or(ROOT_PX);
-            warn(
-                self,
-                "px-font-size",
-                at,
-                format!("font-size {}px ignores the reader's text size", &c[1]),
-                format!(
-                    "the kit has no size variable, only a {ROOT_PX}px root: write {}rem",
-                    (px / ROOT_PX * 1000.0).round() / 1000.0
-                ),
-            );
-        }
-        for c in FONT_FAMILY.captures_iter(segment) {
-            if c[1].contains("var(--font-") {
+        for Declaration { at, prop, value } in declarations(segment) {
+            let at = (text, start + at);
+            if prop.starts_with("--") {
+                self.error(
+                    "custom-property",
+                    file,
+                    at,
+                    format!("`{prop}` declares a design token of the plugin's own: a copy drifts from the app's"),
+                    "delete it and use the kit's tokens, `var(--foreground)`, `var(--border)`, `var(--text-xs)`, `calc(var(--spacing) * 3)`, `var(--radius-sm)`",
+                );
                 continue;
             }
-            let at = c.get(0).map_or(0, |g| g.start());
-            warn(
-                self,
-                "font-family",
+            let value = value.trim();
+            let value = value
+                .strip_suffix("!important")
+                .map_or(value, str::trim_end);
+            let lower = value.to_ascii_lowercase();
+            if prop == "font-family" || prop == "font" {
+                let allowed = if prop == "font" {
+                    ["inherit"].as_slice()
+                } else {
+                    ["var(--font-mono)", "var(--font-sans)", "inherit"].as_slice()
+                };
+                if !allowed.contains(&lower.as_str()) {
+                    self.error(
+                        "font-family",
+                        file,
+                        at,
+                        format!("`{prop}: {value}` is not one of the design system's faces"),
+                        if prop == "font" {
+                            "delete the shorthand; the kit sets the face, `font-size: var(--text-xs)` the size"
+                        } else {
+                            "delete it (the kit sets the page face, mono), or write `font-family: var(--font-mono)` or `var(--font-sans)`"
+                        },
+                    );
+                }
+                continue;
+            }
+            if prop == "font-size" {
+                if let Some(message) = font_size_problem(value) {
+                    self.error("font-size", file, at, message.0, &message.1);
+                }
+                continue;
+            }
+            let plain = OPAQUE.replace_all(value, |c: &regex::Captures| " ".repeat(c[0].len()));
+            self.colours(file, at, &prop, &plain);
+            self.lengths(file, at, &prop, &plain);
+        }
+    }
+
+    fn colours(&mut self, file: &str, at: (&str, usize), prop: &str, value: &str) {
+        let skip_names = [
+            "grid",
+            "animation",
+            "counter",
+            "container-name",
+            "view-transition-name",
+            "will-change",
+            "transition",
+        ]
+        .iter()
+        .any(|p| prop.starts_with(p));
+        let mut raw: Vec<(String, Option<String>)> = Vec::new();
+        for m in HEX.find_iter(value).chain(FUNC_COLOUR.find_iter(value)) {
+            raw.push((m.as_str().to_owned(), None));
+        }
+        if !skip_names {
+            for m in IDENT.find_iter(value) {
+                let before = value[..m.start()].chars().next_back();
+                let after = value[m.end()..].chars().next();
+                let word = m.as_str().to_ascii_lowercase();
+                if before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | '.'))
+                    || after == Some('(')
+                    || !NAMED_COLOURS.contains(&word.as_str())
+                {
+                    continue;
+                }
+                raw.push((m.as_str().to_owned(), named_rgb(&word).map(str::to_owned)));
+            }
+        }
+        for (colour, rgb) in raw {
+            let fix = colour_fix(rgb.as_deref().unwrap_or(&colour));
+            self.error(
+                "raw-colour",
+                file,
                 at,
-                "a font-family declaration replaces the kit's Geist faces".to_owned(),
-                "delete it; the kit sets the sans face on <html>, and `font-family: var(--font-mono)` is the monospace one".to_owned(),
+                format!("the raw colour {colour} bypasses the design system's colour tokens and its light and dark schemes"),
+                &fix,
+            );
+        }
+    }
+
+    fn lengths(&mut self, file: &str, at: (&str, usize), prop: &str, value: &str) {
+        let radius = prop.contains("radius");
+        let hairline = !radius
+            && (prop.starts_with("border")
+                || prop.starts_with("outline")
+                || prop.starts_with("column-rule"));
+        for c in LENGTH.captures_iter(value) {
+            let whole = c.get(0).map_or(0..0, |m| m.range());
+            let before = value[..whole.start].chars().next_back();
+            if before
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '#'))
+            {
+                continue;
+            }
+            let number: f64 = c[1].parse().unwrap_or(1.0);
+            let unit = c[2].to_ascii_lowercase();
+            let near = |x: f64| (number - x).abs() < f64::EPSILON;
+            if near(0.0) || (hairline && unit == "px" && (near(1.0) || near(2.0))) {
+                continue;
+            }
+            let rem = rem_of(number, &unit);
+            let literal = &value[whole];
+            let fix = if radius {
+                format!(
+                    "use the radius token: `var({})`; for a pill use the kit's `data-shape=\"pill\"` badge",
+                    nearest_radius(rem).map_or("--radius-lg".to_owned(), |(name, _)| format!(
+                        "--radius-{name}"
+                    )),
+                )
+            } else {
+                let steps = ((rem * 4.0 * 2.0).round() / 2.0).max(0.5);
+                format!(
+                    "use the spacing token: `calc(var(--spacing) * {steps})` ({steps} x 0.25rem)"
+                )
+            };
+            self.error(
+                "raw-length",
+                file,
+                at,
+                format!("`{prop}: {}` hard-codes the length {literal}; sizes come from the design system's spacing and radius tokens", value.trim()),
+                &fix,
             );
         }
     }
 }
 
+struct Declaration {
+    at: usize,
+    prop: String,
+    value: String,
+}
+
+/// The `prop: value` declarations of `css`, with the byte offset of each: rule preludes (`.a`, `@media (...)`) and comments
+/// are not declarations.
+fn declarations(css: &str) -> Vec<Declaration> {
+    let clean = CSS_COMMENT.replace_all(css, |c: &regex::Captures| {
+        c[0].chars()
+            .map(|ch| if ch == '\n' { '\n' } else { ' ' })
+            .collect::<String>()
+    });
+    let bytes = clean.as_bytes();
+    let mut out = Vec::new();
+    let (mut from, mut depth, mut quote) = (0, 0_u32, None::<u8>);
+    let mut emit = |from: usize, to: usize| {
+        let chunk = &clean[from..to];
+        let Some(colon) = chunk.find(':') else { return };
+        let prop = chunk[..colon].trim().to_ascii_lowercase();
+        let valid = !prop.is_empty()
+            && prop.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !prop.starts_with('@');
+        if valid {
+            let lead = chunk.len() - chunk.trim_start().len();
+            out.push(Declaration {
+                at: from + lead,
+                prop,
+                value: chunk[colon + 1..].to_owned(),
+            });
+        }
+    };
+    for (i, &b) in bytes.iter().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'(') => depth += 1,
+            (None, b')') => depth = depth.saturating_sub(1),
+            (None, b'{') if depth == 0 => from = i + 1,
+            (None, b';' | b'}') if depth == 0 => {
+                emit(from, i);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    emit(from, bytes.len());
+    out
+}
+
+/// The `(message, fix)` of a `font-size` value that is not a text-scale step or `inherit`.
+fn font_size_problem(value: &str) -> Option<(String, String)> {
+    let lower = value.to_ascii_lowercase();
+    if lower == "inherit" {
+        return None;
+    }
+    let steps = text_steps();
+    if let Some(step) = lower
+        .strip_prefix("var(--text-")
+        .and_then(|v| v.strip_suffix(')'))
+        && steps.iter().any(|(name, _)| name == step)
+    {
+        return None;
+    }
+    let literal = LENGTH
+        .captures(&lower)
+        .filter(|c| c.get(0).is_some_and(|m| m.as_str() == lower));
+    let fix = match literal {
+        Some(c) => {
+            let rem = rem_of(c[1].parse().unwrap_or(1.0), &c[2]);
+            nearest_text_step(rem).map_or_else(String::new, |(name, size)| {
+                format!("use var(--text-{name}) ({size}rem design size)")
+            })
+        }
+        None => String::new(),
+    };
+    let fix = if fix.is_empty() {
+        let list = steps
+            .iter()
+            .map(|(n, s)| format!("var(--text-{n}) = {s}rem"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("use a step of the text scale: {list}")
+    } else {
+        fix
+    };
+    Some((
+        format!("font-size {value} is not a step of the design system's text scale"),
+        fix,
+    ))
+}
+
+/// `number` of `unit` in rem; the font-relative units count as the root's.
+fn rem_of(number: f64, unit: &str) -> f64 {
+    let px = match unit.to_ascii_lowercase().as_str() {
+        "px" => number,
+        "pt" => number * 96.0 / 72.0,
+        "pc" => number * 16.0,
+        "cm" => number * 96.0 / 2.54,
+        "mm" => number * 96.0 / 25.4,
+        "in" => number * 96.0,
+        "q" => number * 96.0 / 101.6,
+        "ex" | "ch" => number * ROOT_PX / 2.0,
+        "lh" | "rlh" => number * ROOT_PX * 1.5,
+        _ => number * ROOT_PX,
+    };
+    px / ROOT_PX
+}
+
+/// The CSS named colours (`transparent` and `currentcolor` are not here: they follow the surroundings).
+const NAMED_COLOURS: &[&str] = &[
+    "aliceblue",
+    "antiquewhite",
+    "aqua",
+    "aquamarine",
+    "azure",
+    "beige",
+    "bisque",
+    "black",
+    "blanchedalmond",
+    "blue",
+    "blueviolet",
+    "brown",
+    "burlywood",
+    "cadetblue",
+    "chartreuse",
+    "chocolate",
+    "coral",
+    "cornflowerblue",
+    "cornsilk",
+    "crimson",
+    "cyan",
+    "darkblue",
+    "darkcyan",
+    "darkgoldenrod",
+    "darkgray",
+    "darkgreen",
+    "darkgrey",
+    "darkkhaki",
+    "darkmagenta",
+    "darkolivegreen",
+    "darkorange",
+    "darkorchid",
+    "darkred",
+    "darksalmon",
+    "darkseagreen",
+    "darkslateblue",
+    "darkslategray",
+    "darkslategrey",
+    "darkturquoise",
+    "darkviolet",
+    "deeppink",
+    "deepskyblue",
+    "dimgray",
+    "dimgrey",
+    "dodgerblue",
+    "firebrick",
+    "floralwhite",
+    "forestgreen",
+    "fuchsia",
+    "gainsboro",
+    "ghostwhite",
+    "gold",
+    "goldenrod",
+    "gray",
+    "green",
+    "greenyellow",
+    "grey",
+    "honeydew",
+    "hotpink",
+    "indianred",
+    "indigo",
+    "ivory",
+    "khaki",
+    "lavender",
+    "lavenderblush",
+    "lawngreen",
+    "lemonchiffon",
+    "lightblue",
+    "lightcoral",
+    "lightcyan",
+    "lightgoldenrodyellow",
+    "lightgray",
+    "lightgreen",
+    "lightgrey",
+    "lightpink",
+    "lightsalmon",
+    "lightseagreen",
+    "lightskyblue",
+    "lightslategray",
+    "lightslategrey",
+    "lightsteelblue",
+    "lightyellow",
+    "lime",
+    "limegreen",
+    "linen",
+    "magenta",
+    "maroon",
+    "mediumaquamarine",
+    "mediumblue",
+    "mediumorchid",
+    "mediumpurple",
+    "mediumseagreen",
+    "mediumslateblue",
+    "mediumspringgreen",
+    "mediumturquoise",
+    "mediumvioletred",
+    "midnightblue",
+    "mintcream",
+    "mistyrose",
+    "moccasin",
+    "navajowhite",
+    "navy",
+    "oldlace",
+    "olive",
+    "olivedrab",
+    "orange",
+    "orangered",
+    "orchid",
+    "palegoldenrod",
+    "palegreen",
+    "paleturquoise",
+    "palevioletred",
+    "papayawhip",
+    "peachpuff",
+    "peru",
+    "pink",
+    "plum",
+    "powderblue",
+    "purple",
+    "rebeccapurple",
+    "red",
+    "rosybrown",
+    "royalblue",
+    "saddlebrown",
+    "salmon",
+    "sandybrown",
+    "seagreen",
+    "seashell",
+    "sienna",
+    "silver",
+    "skyblue",
+    "slateblue",
+    "slategray",
+    "slategrey",
+    "snow",
+    "springgreen",
+    "steelblue",
+    "tan",
+    "teal",
+    "thistle",
+    "tomato",
+    "turquoise",
+    "violet",
+    "wheat",
+    "white",
+    "whitesmoke",
+    "yellow",
+    "yellowgreen",
+];
+
+/// The hex of the common named colours, so the fix can name the nearest token.
+fn named_rgb(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "red" => "#ff0000",
+        "green" => "#008000",
+        "blue" => "#0000ff",
+        "white" => "#ffffff",
+        "black" => "#000000",
+        "gray" | "grey" => "#808080",
+        "orange" => "#ffa500",
+        "yellow" => "#ffff00",
+        "purple" => "#800080",
+        "lime" => "#00ff00",
+        "pink" => "#ffc0cb",
+        "silver" => "#c0c0c0",
+        _ => return None,
+    })
+}
+
 fn colour_fix(colour: &str) -> String {
     match nearest_token(colour) {
-        Some(token) => format!("use the nearest kit variable, `var({token})`; the kit sets every `--<token>` per scheme"),
-        None => "use a kit variable such as `var(--foreground)`, `var(--muted-foreground)`, `var(--border)`, `var(--primary)`; the kit sets every `--<token>` per scheme".to_owned(),
+        Some(token) => format!("use the nearest design token, `var({token})`; the kit sets every `--<token>` per scheme"),
+        None => "use a design token such as `var(--foreground)`, `var(--muted-foreground)`, `var(--border)`, `var(--primary)`; the kit sets every `--<token>` per scheme".to_owned(),
     }
 }
 

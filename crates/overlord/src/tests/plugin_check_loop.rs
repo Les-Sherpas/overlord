@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::cli::tools::{Role, catalogue};
 use crate::plugins::kit_theme::{kit_theme, nearest_token};
-use crate::plugins::lint::{OPERATION_PERMISSIONS, Severity, lint_folder};
+use crate::plugins::lint::{Finding, OPERATION_PERMISSIONS, Severity, lint_folder};
 use crate::plugins::screenshot::{Rig, Scheme, capture, chrome_args, find_chrome};
 use crate::tests::verb_support::{Cli, run_client};
 
@@ -283,46 +283,121 @@ fn an_operation_name_that_is_a_string_variable_is_not_guessed_at_and_storage_nee
     assert_eq!(findings(&json!([]), CLEAN_HTML, js), vec![]);
 }
 
-#[test]
-fn raw_colours_px_font_sizes_font_families_and_a_missing_viewport_or_lang_are_warnings_naming_the_variable()
- {
-    let html = with_head(
-        "<style>p { color: #161a21; font-size: 13px; font-family: Arial; background: rgb(249 250 251); }</style>",
-    )
-    .replace("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />", "")
-    .replace("<html lang=\"en\">", "<html>");
+/// The lint findings of `css` as a `<style>` block whose first rule starts on line 7 of the page.
+fn style_findings(css: &str) -> Vec<Finding> {
+    let html = with_head(&format!("<style>\n{css}\n</style>"));
     let tmp = tempfile::tempdir().unwrap();
     let root = plugin(
         tmp.path(),
         &json!([]),
         &[("index.html", &html), ("main.js", CLEAN_JS)],
     );
-    let report = lint_folder(&root);
-    assert!(report.ok, "{:#?}", report.findings);
-    let rules: Vec<&str> = report.findings.iter().map(|f| f.rule).collect();
-    for rule in [
-        "raw-colour",
-        "px-font-size",
-        "font-family",
-        "missing-viewport",
-        "missing-lang",
-    ] {
-        assert!(rules.contains(&rule), "{rule}: {rules:?}");
+    lint_folder(&root).findings
+}
+
+#[test]
+fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_an_error_naming_the_token() {
+    let cases: [(&str, &str, &str); 11] = [
+        ("p { color: #161a21; }", "raw-colour", "var(--"),
+        (
+            "p { background: rgb(249 250 251); }",
+            "raw-colour",
+            "var(--card)",
+        ),
+        ("p { color: red; }", "raw-colour", "var(--"),
+        (
+            "p { font-family: Arial; }",
+            "font-family",
+            "var(--font-mono)",
+        ),
+        (
+            "p { font-size: 13px; }",
+            "font-size",
+            "var(--text-sm) (0.8125rem design size)",
+        ),
+        ("p { font-size: 0.8125rem; }", "font-size", "var(--text-sm)"),
+        (
+            "p { padding: 16px; }",
+            "raw-length",
+            "calc(var(--spacing) * 4)",
+        ),
+        ("p { gap: 8px; }", "raw-length", "calc(var(--spacing) * 2)"),
+        (
+            "p { border-radius: 2px; }",
+            "raw-length",
+            "var(--radius-sm)",
+        ),
+        ("p { --mine: 1; }", "custom-property", "var(--foreground)"),
+        (
+            "p { border: 3px solid var(--border); }",
+            "raw-length",
+            "calc(var(--spacing) * 1)",
+        ),
+    ];
+    for (css, rule, token) in cases {
+        let hits: Vec<_> = style_findings(css)
+            .into_iter()
+            .filter(|f| f.severity == Severity::Error)
+            .collect();
+        assert_eq!(hits.len(), 1, "{css}: {hits:#?}");
+        let hit = &hits[0];
+        assert_eq!(hit.rule, rule, "{css}");
+        assert_eq!(hit.line, Some(7), "{css}");
+        assert_eq!(hit.file, "web/index.html");
+        assert!(hit.fix.contains(token), "{css}: {}", hit.fix);
     }
-    assert!(
-        report
-            .findings
-            .iter()
-            .all(|f| f.severity == Severity::Warning && !f.fix.is_empty())
+}
+
+#[test]
+fn css_that_only_reads_tokens_has_no_finding() {
+    let css = "@media (min-width: 600px) { p { gap: 0; } }\n\
+        /* color: red; padding: 16px; */\n\
+        p { padding: calc(var(--spacing) * 3); font-size: var(--text-xs); color: var(--muted-foreground);\n\
+          border: 1px solid var(--border); border-radius: var(--radius-sm); width: 100%; flex: 1 1 0;\n\
+          line-height: 1.5; font-family: var(--font-mono); font: inherit; transition: color 0.2s;\n\
+          background: color-mix(in oklab, var(--primary) 20%, transparent); outline: 2px solid currentcolor; }";
+    assert_eq!(style_findings(css), vec![]);
+}
+
+#[test]
+fn style_attributes_and_stylesheets_are_linted_too_and_a_missing_viewport_or_lang_is_a_warning() {
+    let html = with_body("<p style=\"margin: 4px\">x</p>")
+        .replace(
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
+            "",
+        )
+        .replace("<html lang=\"en\">", "<html>");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[
+            ("index.html", &html),
+            ("main.js", CLEAN_JS),
+            ("app.css", "a {\n  color: #fff;\n}\n"),
+        ],
     );
-    let fixes: String = report
+    let report = lint_folder(&root);
+    let got: Vec<_> = report
         .findings
         .iter()
-        .map(|f| f.fix.clone())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(fixes.contains("var(--foreground)"), "{fixes}");
-    assert!(fixes.contains("var(--card)"), "{fixes}");
+        .map(|f| (f.severity, f.rule, f.file.as_str(), f.line))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (Severity::Error, "raw-colour", "web/app.css", Some(2)),
+            (
+                Severity::Warning,
+                "missing-viewport",
+                "web/index.html",
+                None
+            ),
+            (Severity::Warning, "missing-lang", "web/index.html", None),
+            (Severity::Error, "raw-length", "web/index.html", Some(9)),
+        ]
+    );
+    assert!(!report.ok);
 }
 
 #[test]

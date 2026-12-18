@@ -7,8 +7,8 @@ use overlord_core::Error;
 use overlord_db::Db;
 
 use super::requests::{
-    ReviewRequest, assign, describe_request, drops_due, due_for_escalation, held_requests,
-    mark_dropped, mark_escalated, settle, take_back,
+    RequestKind, ReviewRequest, assign, describe_request, drops_due, due_for_escalation,
+    held_requests, mark_dropped, mark_escalated, settle, take_back,
 };
 use crate::config::stored::{QUEUE_MINUTES, QUEUE_SETTING};
 use crate::locks::lock;
@@ -75,7 +75,7 @@ async fn tell_drops(db: &Mutex<Db>, key: &str, notify: &dyn Notify) -> Result<Ve
         };
         let replaced = held_requests(&lock(db), key, &reviewer)?
             .iter()
-            .any(|h| h.repo == r.repo && h.pr == r.pr);
+            .any(|h| h.kind == RequestKind::Merge && h.repo == r.repo && h.pr == r.pr);
         if !replaced {
             let what = describe_request(&r);
             let subject = format!("review dropped: {what}");
@@ -118,11 +118,18 @@ async fn escalate_waiting(
     };
     let mut told = Vec::new();
     for (r, waited) in due {
-        let pr = r.pr.unwrap_or(0);
-        let subject = format!(
-            "#{pr} review {} has waited {waited} min: no idle reviewer",
-            r.id
-        );
+        let subject = match r.kind {
+            RequestKind::Condition => format!(
+                "{} review {} has waited {waited} min: no idle reviewer",
+                describe_request(&r),
+                r.id
+            ),
+            RequestKind::Merge => format!(
+                "#{} review {} has waited {waited} min: no idle reviewer",
+                r.pr.unwrap_or(0),
+                r.id
+            ),
+        };
         let body = escalation_body(&r, waited, queue_minutes);
         let notice = Notice {
             tag: "review-queue",
@@ -146,6 +153,16 @@ async fn escalate_waiting(
 }
 
 fn escalation_body(r: &ReviewRequest, waited: i64, queue_minutes: i64) -> String {
+    if r.kind == RequestKind::Condition {
+        return format!(
+            "The condition review `{}` (request {}) has waited {waited} min for a reviewer, past `{QUEUE_SETTING}` \
+             ({queue_minutes} min): every live pool reviewer is held or none is live. The cards waiting on it stay \
+             parked until a reviewer takes it; raise `reviewers.pool_size` for more room, or leave it: the review goes \
+             out as soon as a reviewer frees.",
+            r.probe.as_deref().unwrap_or(&r.slug),
+            r.id
+        );
+    }
     format!(
         "`{}` (request {}, slot `{}`) has waited {waited} min for a reviewer, past `{QUEUE_SETTING}` \
          ({queue_minutes} min): every live pool reviewer is held or none is live. overlordd retries a slot that \
@@ -486,6 +503,62 @@ mod tests {
         let handed = assign(&db, KEY, T0 + 30.0).unwrap();
         assert_eq!(handed.len(), 1);
         assert_eq!(handed[0].request.pr, Some(1));
+    }
+
+    #[test]
+    fn idle_reviewers_and_reviews_held_by_their_checks_show_what_each_review_waits_on() {
+        use crate::merge::ci::{record_ci, rollup_of};
+
+        // The pool at 2026-12-18 13:23Z: every reviewer idle, every waiting review on a head whose checks run or
+        // failed, one of them pinned to an idle reviewer. Nothing goes out, and the pool says why.
+        let db = base();
+        add_row(&db, 1, "Ann", None);
+        add_row(&db, 2, "Bob", Some("Sam"));
+        add_row(&db, 3, "Ann", None);
+        for (pr, red, running) in [
+            (1, &[][..], &["rust"][..]),
+            (2, &[][..], &["rust", "web"][..]),
+            (3, &["web"][..], &["rust"][..]),
+        ] {
+            let slot = crate::merge::slots::slot_of_pr(&db, KEY, REPO, pr)
+                .unwrap()
+                .unwrap()
+                .slot_no;
+            crate::store::task_links::link_slot(&db, KEY, slot);
+            record_ci(
+                &db,
+                KEY,
+                slot,
+                &format!("h{pr}"),
+                &rollup_of(red, running),
+                T0,
+            )
+            .unwrap();
+        }
+        assert_eq!(assigned_labels(&db, T0 + 600.0), Vec::<String>::new());
+
+        let view = crate::reviewer::show::pool_view(&db, KEY, T0 + 600.0).unwrap();
+        assert!(view.reviewers.iter().all(|r| r.state == "idle"));
+        let waits: Vec<(&str, &str, Option<i64>, i64)> = view
+            .waiting
+            .iter()
+            .map(|w| {
+                (
+                    w.what.as_str(),
+                    w.waits_on,
+                    w.reviewer_minutes,
+                    w.waited_minutes,
+                )
+            })
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                (format!("{STORED}#1 h1").as_str(), "checks-running", None, 9),
+                (format!("{STORED}#2 h2").as_str(), "checks-running", None, 9),
+                (format!("{STORED}#3 h3").as_str(), "checks-red", None, 9),
+            ]
+        );
     }
 
     #[test]

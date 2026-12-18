@@ -57,6 +57,7 @@ function openPanel({ alerts, state, watcher, waiting, progress, node }: Patch = 
           hrefOf={() => "#"}
           hrefOfTicket={() => "#"}
           now={NOW}
+          readAt={NOW}
           onView={vi.fn()}
           open={vi.fn()}
           project="/test/workspace"
@@ -105,7 +106,7 @@ describe("the ticket panel's state line", () => {
     const panel = openPanel({ state: { current_status: "blocked", waiting_on: "" } });
     const line = stateLine(panel);
     expect(within(line).getByText("no reason recorded")).toBeTruthy();
-    expect(within(line).getByText("blocked").parentElement?.className).toContain("text-warn");
+    expect(within(line).getByText("blocked").parentElement?.getAttribute("data-tone")).toBe("warn");
   });
 
   it("draws only the current tag, with no arrow, when there is no previous state", () => {

@@ -76,6 +76,22 @@ text = '''
      review comes once your verdict is in.
 '''
 
+[[rule]]
+id = "condition-review"
+text = '''
+- A `condition <name>` ask is a custom condition a session proposed, not a pull request: its script is in the ask, and
+  your verb is `review_condition` with `name`. Read the script itself and accept only if all six hold: (1) read-only: no
+  write verb, no POST, PUT, PATCH or DELETE, no file write outside its temp dir, no `rm`, `mv` or mutating `git`; (2)
+  idempotent: twice changes nothing; (3) bounded: it ends well inside the probe timeout, no unbounded loop, only brief
+  `sleep`; (4) no secret printed, sent or read: no credential file, no environment variable but its documented
+  `OVERLORD_*` and `COND_*`; (5) public API only: `OVERLORD_URL` and `OVERLORD_TOKEN` through the SDK (`ovl_get`, `ovlGet`), never
+  overlordd's database, state files or internals, other hosts or the open network; (6) the description matches what the
+  script does and its exit codes (0 holds, 1 not yet, 3 names something that does not exist, 4 can no longer hold).
+  `accept: true` when all hold; otherwise `reject: true` with `reasons` that name the line and the fix, in words its
+  proposer can act on. A shell script is discouraged, never rejected for that alone: note that Python or TypeScript
+  would read more surely. Run nothing the script contains.
+'''
+
 [footer]
 text = '''
 2. Then stop. A message from {{ MAIN }} is the only other thing you act on: do what it asks within these rules and answer

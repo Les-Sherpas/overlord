@@ -139,6 +139,8 @@ type TranscriptProps = {
   readonly history: History;
   /** Reads the page above what the log holds. */
   readonly loadEarlier: () => void;
+  /** Where the log was scrolled when the reader last left this conversation, and where to report the one it leaves. */
+  readonly place?: { readonly top: number | null; readonly keep: (top: number | null) => void };
 };
 
 /**
@@ -277,6 +279,7 @@ export function Transcript({
   sends,
   history,
   loadEarlier,
+  place,
 }: TranscriptProps) {
   const { revised, streaming, turns } = useTranscriptModel(state);
   // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
@@ -296,7 +299,7 @@ export function Transcript({
   // The floating buttons, while they show.
   const bar = useRef<HTMLDivElement>(null);
   // The jump button shows while the user reads above the end, the view no longer following it.
-  const { away, following, scrollToEnd } = useStickToBottom(view, content);
+  const { away, following, scrollToEnd } = useStickToBottom(view, content, place);
   useLogScrollbar(view);
   // Sending a message always brings the view back to the end and follows the reply.
   const sendsSeen = useRef(sends);

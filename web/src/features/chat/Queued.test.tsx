@@ -1,4 +1,5 @@
 import type { Queue } from "@overlord/core/chat/fold";
+import { type Sent, sentOf } from "@overlord/core/chat/outbox";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ const REBASE = "And then rebase #588.";
 function draw(
   over: {
     readonly deliver?: (message: string, kind: keyof Queue) => Promise<unknown>;
+    readonly listed?: readonly Sent[];
     readonly queue?: Queue;
     readonly remove?: (message: string, kind: keyof Queue) => Promise<unknown>;
   } = {},
@@ -21,6 +23,7 @@ function draw(
     <Queued
       deliver={deliver}
       dismiss={() => undefined}
+      listed={over.listed ?? []}
       queue={over.queue ?? { followUp: [], steering: [HTTPS] }}
       remove={remove}
       resend={() => undefined}
@@ -103,6 +106,54 @@ describe("queued messages", () => {
       title: "Couldn't stop the turn and send it",
     });
     expect(disabled(`Stop and send: ${HTTPS}`)).toBe(false);
+  });
+
+  it("shows a message of pictures alone as its thumbnails, and sends it now by Stop and send", async () => {
+    const shot = { data: "c2hvdA==", mimeType: "image/png" as const, type: "image" as const };
+    const plan = { data: "cGxhbg==", mimeType: "image/jpeg" as const, type: "image" as const };
+    const deliver = vi.fn(() => Promise.resolve());
+    draw({
+      deliver,
+      listed: [
+        sentOf("a", { images: [shot, plan], message: "", streamingBehavior: "followUp" }, 0),
+        sentOf("b", { images: [shot], message: REBASE, streamingBehavior: "followUp" }, 1),
+      ],
+      queue: { followUp: ["", REBASE], steering: [] },
+    });
+    const [alone, both] = Array.from(
+      screen.getByRole("list", { name: "Queued and steering messages" }).children,
+    ) as HTMLElement[];
+    const thumbs = (row: HTMLElement | undefined) =>
+      row === undefined
+        ? []
+        : Array.from(row.querySelectorAll("img")).map((img) => img.getAttribute("src"));
+    expect(thumbs(alone)).toEqual([
+      "data:image/png;base64,c2hvdA==",
+      "data:image/jpeg;base64,cGxhbg==",
+    ]);
+    expect(alone?.textContent).toContain("2 images");
+    expect(thumbs(both)).toEqual(["data:image/png;base64,c2hvdA=="]);
+    expect(both?.textContent).toContain(REBASE);
+    await stopAndSend("2 images");
+    expect(deliver).toHaveBeenCalledWith("", "followUp");
+  });
+
+  it("says what Stop and send does, and that a first press waits for a second", async () => {
+    draw();
+    await userEvent.hover(button(`Stop and send: ${HTTPS}`));
+    expect(
+      await screen.findByText("Stop the running turn and send this message now (press twice)"),
+    ).toBeDefined();
+    await userEvent.click(button(`Stop and send: ${HTTPS}`));
+    expect(screen.getByText("Press again")).toBeDefined();
+  });
+
+  it("shows a message of pictures sent from elsewhere as an image, its bytes unknown here", () => {
+    draw({ queue: { followUp: [""], steering: [] } });
+    expect(button("Remove from the queue: this message")).toBeDefined();
+    expect(
+      within(screen.getByRole("list", { name: "Queued and steering messages" })).getByText("Image"),
+    ).toBeDefined();
   });
 
   it("removes a follow-up from its own queue", async () => {

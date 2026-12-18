@@ -73,3 +73,29 @@ export const OpenOnAPhone: Story = {
   ...Open,
   globals: { viewport: { isRotated: false, value: "mobile1" } },
 };
+
+const PROVIDER_INCIDENT: BlockerJson = {
+  clears: { kind: "provider", ref: null },
+  detail: "429 Too Many Requests: rate_limit_error",
+  done_button: false,
+  id: "B21",
+  kind: "broken-infra",
+  name: "provider-incident",
+  owner: null,
+  probe: null,
+  prose: "Eve is stuck on the model provider: 429 Too Many Requests: rate_limit_error",
+  raised: new Date(Date.now() - 6 * 60_000).toISOString(),
+  raised_by: "overlord",
+  rule: null,
+  rung: 0,
+  session: "Eve",
+  slug: "cache-bust",
+  target: null,
+  tone: "danger",
+};
+
+/** A provider incident: its card clears by itself once the provider recovers, and asks the main session to switch the session's model. */
+export const ProviderIncident: Story = {
+  ...Open,
+  parameters: { api: api([PROVIDER_INCIDENT]) },
+};

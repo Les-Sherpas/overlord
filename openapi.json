@@ -4279,6 +4279,574 @@
         ]
       }
     },
+    "/api/ticket-states/{slug}": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket in the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/merge/slots/{number}": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "The merge slot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionSlot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such slot in the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/pulls": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pull request as GitHub has it now, read as overlordd reads its own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionPull"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit, or the url is not a GitHub pull request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "GitHub has no such pull request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "url",
+            "in": "query",
+            "description": "`https://github.com/<owner>/<name>/pull/<number>`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/tags": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the repository has the tag, and the commit it points at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionTag"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The repository is unknown or unreadable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "`<owner>/<name>`.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/credentials/{scope}/{name}": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the secret is set; its value is never answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "overlord reads no secret of that scope and name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/nodes/{name}": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "The node",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No enrolled or pending node of that name (a revoked one is missing)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/turn": {
+      "get": {
+        "tags": [
+          "conditions"
+        ],
+        "responses": {
+          "200": {
+            "description": "When the session's latest turn started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConditionSessionTurn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A condition token of another workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session in the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/transcript": {
       "get": {
         "tags": [
@@ -20081,7 +20649,8 @@
           "probe",
           "rung",
           "rule",
-          "clears"
+          "clears",
+          "done_button"
         ],
         "properties": {
           "id": {
@@ -20168,6 +20737,10 @@
           "clears": {
             "$ref": "#/components/schemas/ClearsJson",
             "description": "What ends the entry by itself. Every entry also ends when its task closes."
+          },
+          "done_button": {
+            "type": "boolean",
+            "description": "A parked card nothing can watch: the user presses Done when they did their step. False for every card a\ncondition watches, which clears itself."
           }
         }
       },
@@ -20966,6 +21539,252 @@
             "minimum": 0,
             "description": "The inserted choice, 0 for the first; required with `accepted`.",
             "maximum": 3
+          }
+        }
+      },
+      "ConditionCredential": {
+        "type": "object",
+        "description": "Whether an overlord secret is set: never its value.",
+        "required": [
+          "scope",
+          "name",
+          "exists"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "exists": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ConditionNode": {
+        "type": "object",
+        "description": "One node as the central knows it.",
+        "required": [
+          "name",
+          "enrolled",
+          "online",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "enrolled": {
+            "type": "boolean"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release its last hello named."
+          }
+        }
+      },
+      "ConditionPull": {
+        "type": "object",
+        "description": "One pull request as GitHub has it now.",
+        "required": [
+          "url",
+          "state",
+          "head",
+          "merge_commit",
+          "checks",
+          "failed"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConditionPullState"
+          },
+          "head": {
+            "type": "string"
+          },
+          "merge_commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ConditionPullChecks"
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The failing check's name while `checks` is `failed`."
+          }
+        }
+      },
+      "ConditionPullChecks": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed",
+          "pending",
+          "none"
+        ]
+      },
+      "ConditionPullState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "merged",
+          "closed"
+        ]
+      },
+      "ConditionSessionTurn": {
+        "type": "object",
+        "description": "When a session's latest turn started.",
+        "required": [
+          "name",
+          "status",
+          "turn_started",
+          "turn_started_ts"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`working`, `asking`, `idle`, `running` (its host does not say whether it works) or `stopped`; null when\noverlordd runs no child for it."
+          },
+          "turn_started": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339: the newest user message in the tail of its session file; null when the tail holds none."
+          },
+          "turn_started_ts": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "ConditionSlot": {
+        "type": "object",
+        "description": "One merge slot, by its order number.",
+        "required": [
+          "number",
+          "repo",
+          "state",
+          "branch",
+          "base",
+          "pr",
+          "head"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "The slot's stored state word: ordered, preparing, ready, called, merged, expired or cancelled."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch its ticket works on; null when the ticket records none."
+          },
+          "base": {
+            "type": "string",
+            "description": "The branch it lands on."
+          },
+          "pr": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ConditionTag": {
+        "type": "object",
+        "description": "One tag of a repository.",
+        "required": [
+          "repo",
+          "tag",
+          "exists",
+          "sha"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit the tag points at."
+          }
+        }
+      },
+      "ConditionTicket": {
+        "type": "object",
+        "description": "One ticket: whether it is open and when it closed.",
+        "required": [
+          "slug",
+          "open",
+          "closed",
+          "session"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "closed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; null while open."
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -27544,7 +28363,7 @@
       },
       "PluginThemeTokens": {
         "type": "object",
-        "description": "The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as\n`--<token>` on the frame's root), and the fonts.",
+        "description": "The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as\n`--<token>` on the frame's root), the fonts, and the interface text size (contract 1.8).",
         "required": [
           "scheme",
           "colours",
@@ -27562,6 +28381,13 @@
           },
           "fonts": {
             "$ref": "#/components/schemas/PluginFonts"
+          },
+          "text_scale": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as\n`--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does."
           }
         },
         "additionalProperties": false
@@ -27949,8 +28775,12 @@
         "description": "A probe as its card shows it: what it is for, its script, how often it ran and whether it runs at all.",
         "required": [
           "name",
+          "title",
           "description",
           "script",
+          "args",
+          "review",
+          "reasons",
           "checks",
           "broken",
           "next"
@@ -27959,11 +28789,33 @@
           "name": {
             "type": "string"
           },
+          "title": {
+            "type": "string",
+            "description": "A few words naming the condition."
+          },
           "description": {
             "type": "string"
           },
           "script": {
             "type": "string"
+          },
+          "args": {
+            "type": "object",
+            "description": "The arguments the card gave it, by param.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "review": {
+            "type": "string",
+            "description": "`catalog`, or a custom condition's review: `pending` (not run until a pool reviewer reads it), `accepted` or\n`rejected`."
+          },
+          "reasons": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the reviewer rejected it."
           },
           "checks": {
             "type": "integer"
@@ -28559,7 +29411,7 @@
         "properties": {
           "message": {
             "type": "string",
-            "minLength": 1
+            "description": "The message's queue text as the agent lists it: empty for a message that is pictures alone."
           },
           "queue": {
             "type": "string",

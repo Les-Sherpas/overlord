@@ -35,6 +35,7 @@ beforeEach(() => {
       rule_on: true,
     }),
     "POST /api/guard-grants/:id/revoke": ({ params }) => ({ id: Number(params.id), revoked: true }),
+    "POST /api/sessions/:id/prompt": () => ({ ok: true }),
   });
 });
 
@@ -161,6 +162,25 @@ describe("the Blockers list", () => {
     );
   });
 
+  it("offers Done only on a parked card nothing can watch", async () => {
+    renderButton();
+    const list = await openList();
+    expect(
+      within(list).getByRole("button", { name: /^Done: Parked until the user/u }),
+    ).toBeTruthy();
+    expect(
+      within(list).queryByRole("button", { name: /^Clear: Parked until the user/u }),
+    ).toBeNull();
+    await userEvent.click(
+      within(list).getByRole("button", { name: /^Done: Parked until the user/u }),
+    );
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/api/blockers/15/clear",
+      }),
+    );
+  });
+
   it("links each row to its task's session chat by the task name, not the agent's", async () => {
     renderButton();
     const list = await openList();
@@ -233,5 +253,46 @@ describe("the Blockers list", () => {
     const list = await openList();
     expect(within(list).queryByRole("button", { name: /^Allow once/u })).toBeNull();
     expect(list.textContent).toContain("Rule off for every session");
+  });
+
+  it("asks the main session to switch a provider-incident card's session to a model that works", async () => {
+    const [first] = BLOCKERS;
+    if (first === undefined) throw new Error("the fixture has a card");
+    blockers = [
+      {
+        ...first,
+        clears: { kind: "provider", ref: null },
+        detail: "429 rate limit exceeded",
+        id: "B21",
+        kind: "broken-infra",
+        name: "provider-incident",
+        prose: "Bob is stuck on the model provider: 429 rate limit exceeded",
+        session: "Bob",
+        slug: "cache-bust",
+        tone: "danger",
+      },
+    ];
+    renderButton();
+    const list = await openList();
+    expect(within(list).getByText("clears when the model provider recovers")).toBeTruthy();
+    const ask = within(list).getByRole("button", { name: "Ask the lead to switch Bob's model…" });
+    expect(ask.textContent).toBe("Switch Bob's model");
+    await userEvent.click(ask);
+    await userEvent.click(await screen.findByRole("button", { name: "Ask" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: {
+          message:
+            'Bob is stuck on the model provider: the provider answers "429 rate limit exceeded". Switch Bob to a model that works so it can carry on.',
+        },
+        path: "/api/sessions/Lead/prompt",
+      }),
+    );
+  });
+
+  it("offers no model switch on any other card", async () => {
+    renderButton();
+    const list = await openList();
+    expect(within(list).queryByRole("button", { name: /switch .*'s model/u })).toBeNull();
   });
 });

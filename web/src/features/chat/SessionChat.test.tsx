@@ -68,8 +68,9 @@ beforeEach(() => {
       levels: ["off", "low"],
       model: null,
     }),
-    "GET /api/sessions/:id/transcript": () => ({
-      entries: conversation,
+    // Nothing is written after the cursor a read names: the conversation is the latest page.
+    "GET /api/sessions/:id/transcript": ({ query }) => ({
+      entries: query["after"] === undefined ? conversation : [],
       above: 0,
       before: null,
       lines: 0,
@@ -132,7 +133,7 @@ function renderChat() {
     routeTree: root,
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  return render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
@@ -155,6 +156,23 @@ async function messageBox(): Promise<HTMLTextAreaElement> {
 }
 
 describe("SessionChat", () => {
+  it("draws a conversation it showed before at once on return, no skeleton, reading only what came after it", async () => {
+    const first = renderChat();
+    expect(await screen.findByText("A reply to quote.")).toBeTruthy();
+    await waitFor(() => expect(FakeEventSource.all.length).toBeGreaterThan(0));
+    first.unmount();
+    const transcriptReads = () =>
+      calls.filter((c) => c.method === "GET" && c.path.endsWith("/transcript"));
+    expect(transcriptReads().map((c) => c.query["after"] ?? "latest")).toEqual(["latest"]);
+    renderChat();
+    // The route's first render: the conversation is drawn before any read answers.
+    await screen.findByRole("log", { name: "Conversation" });
+    expect(screen.getByText("A reply to quote.")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading the conversation" })).toBeNull();
+    await waitFor(() => expect(transcriptReads()).toHaveLength(2));
+    expect(transcriptReads()[1]?.query["after"]).toBe("0");
+  });
+
   it("starts another session's chat with an empty message box", async () => {
     renderChat();
     await userEvent.type(await messageBox(), "a draft for Ann");
@@ -205,7 +223,11 @@ describe("SessionChat", () => {
       "A reply",
     );
     expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
-    await waitFor(async () => expect(document.activeElement).toBe(await messageBox()));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: /Your note on the citation of/u }),
+      ),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
     await waitFor(() =>
       expect(screen.queryByRole("list", { name: "Cited in the next message" })).toBeNull(),

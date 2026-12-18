@@ -624,8 +624,8 @@ pub enum Queue {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct QueuedMessageBody {
-    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
-    #[schema(min_length = 1)]
+    /// The message's queue text as the agent lists it: empty for a message that is pictures alone.
+    #[serde(deserialize_with = "extract::text::<_, 0, ANY>")]
     pub message: String,
     #[schema(inline)]
     pub queue: Queue,

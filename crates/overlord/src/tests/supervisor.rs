@@ -22,7 +22,9 @@ use crate::store::sessions::{NewSession, add_worker, record_standing};
 use crate::store::tickets::{NewTicket, add};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::supervisor::handlers::{seed_supervisor, supervisor_handlers};
-use crate::supervisor::incidents::{Incident, incidents};
+use crate::supervisor::incidents::{
+    INCIDENT_MIN_RETRIES, INCIDENT_MIN_SECONDS, Incident, incidents,
+};
 use crate::supervisor::pass::{
     INCIDENT_WINDOW, PassDeps, PassOutcome, StagnationSeams, pass_workspace, sessions_of,
 };
@@ -71,6 +73,13 @@ fn error_entry(ts: f64, message: &str) -> Value {
             "errorMessage": message,
         },
     })
+}
+
+/// A run of failures past the incident threshold: `INCIDENT_MIN_RETRIES` of `message`, ten seconds apart, from `from`.
+fn failing(from: f64, message: &str) -> Vec<Value> {
+    (0..INCIDENT_MIN_RETRIES)
+        .map(|i| error_entry(from + 10.0 * f64::from(u8::try_from(i).unwrap()), message))
+        .collect()
 }
 
 fn write_session(path: &Path, entries: &[Value]) {
@@ -212,6 +221,7 @@ async fn alerts_the_main_once_per_incident_with_the_error_verbatim() {
         &[
             turn(t0),
             error_entry(t0 + 30.0, DARKPINE),
+            error_entry(t0 + 45.0, DARKPINE),
             error_entry(t0 + 60.0, DARKPINE),
         ],
     );
@@ -228,8 +238,8 @@ async fn alerts_the_main_once_per_incident_with_the_error_verbatim() {
     assert_eq!(only.1.lines().nth(1), Some("from overlord"));
     let body = body(only);
     assert!(body.contains(DARKPINE), "{body}");
-    assert!(body.contains("failed retries in a row: 2"), "{body}");
-    assert_eq!(fx.live("AgentA").unwrap().retries, 2);
+    assert!(body.contains("failed retries in a row: 3"), "{body}");
+    assert_eq!(fx.live("AgentA").unwrap().retries, 3);
 
     let again = fx.pass(t0 + 150.0).await;
     assert!(again.incidents.is_empty());
@@ -249,10 +259,8 @@ fn cards_of_a(fx: &Fixture) -> Vec<(String, String)> {
 async fn an_incident_opens_a_broken_infra_card_on_the_sessions_ticket_and_its_recovery_clears_it() {
     let fx = Fixture::new();
     let t0 = t0();
-    write_session(
-        &fx.session,
-        &[turn(t0), error_entry(t0 + 30.0, "429 rate limit exceeded")],
-    );
+    let run = failing(t0 + 30.0, "429 rate limit exceeded");
+    write_session(&fx.session, &[vec![turn(t0)], run.clone()].concat());
     fx.pass(t0 + 60.0).await;
     assert_eq!(
         cards_of_a(&fx),
@@ -261,13 +269,7 @@ async fn an_incident_opens_a_broken_infra_card_on_the_sessions_ticket_and_its_re
     // Seen again: still one card.
     fx.pass(t0 + 120.0).await;
     assert_eq!(cards_of_a(&fx).len(), 1);
-    write_session(
-        &fx.session,
-        &[
-            error_entry(t0 + 30.0, "429 rate limit exceeded"),
-            turn(t0 + 150.0),
-        ],
-    );
+    write_session(&fx.session, &[run, vec![turn(t0 + 150.0)]].concat());
     fx.pass(t0 + 180.0).await;
     assert!(cards_of_a(&fx).is_empty());
 }
@@ -315,12 +317,10 @@ async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_car
 async fn records_a_recovery_once_and_never_tells_it() {
     let fx = Fixture::new();
     let t0 = t0();
-    write_session(&fx.session, &[error_entry(t0 + 30.0, DARKPINE)]);
+    let run = failing(t0 + 30.0, DARKPINE);
+    write_session(&fx.session, &run);
     fx.pass(t0 + 60.0).await;
-    write_session(
-        &fx.session,
-        &[error_entry(t0 + 30.0, DARKPINE), turn(t0 + 120.0)],
-    );
+    write_session(&fx.session, &[run, vec![turn(t0 + 120.0)]].concat());
     let recovered = fx.pass(t0 + 150.0).await;
     assert_eq!(Fixture::changes(&recovered), ["recovered"]);
     assert_eq!(fx.alerts().len(), 1);
@@ -349,12 +349,9 @@ async fn does_not_alert_on_an_error_older_than_the_window() {
 async fn alerts_again_when_the_error_changes() {
     let fx = Fixture::new();
     let t0 = t0();
-    write_session(
-        &fx.session,
-        &[error_entry(t0 + 30.0, "429 rate limit exceeded")],
-    );
+    write_session(&fx.session, &failing(t0 + 30.0, "429 rate limit exceeded"));
     fx.pass(t0 + 60.0).await;
-    write_session(&fx.session, &[error_entry(t0 + 90.0, DARKPINE)]);
+    write_session(&fx.session, &failing(t0 + 90.0, DARKPINE));
     let out = fx.pass(t0 + 120.0).await;
     assert_eq!(Fixture::changes(&out), ["changed"]);
     assert_eq!(fx.alerts().len(), 2);
@@ -364,7 +361,7 @@ async fn alerts_again_when_the_error_changes() {
 async fn names_the_stuck_session_s_own_pane() {
     let fx = Fixture::new();
     fx.run("UPDATE sessions SET pane='w3:p2' WHERE workspace=? AND name='AgentA'");
-    write_session(&fx.session, &[error_entry(t0() + 30.0, DARKPINE)]);
+    write_session(&fx.session, &failing(t0() + 30.0, DARKPINE));
     fx.pass(t0() + 60.0).await;
     let sent = fx.told.sent();
     let body = body(&sent[0]);
@@ -378,28 +375,18 @@ async fn names_the_stuck_session_s_own_pane() {
 async fn tells_each_incident_and_none_of_their_recoveries() {
     let fx = Fixture::new();
     let t0 = t0();
-    write_session(&fx.session, &[error_entry(t0 + 30.0, DARKPINE)]);
+    let first = failing(t0 + 30.0, DARKPINE);
+    write_session(&fx.session, &first);
     fx.pass(t0 + 60.0).await;
-    write_session(
-        &fx.session,
-        &[error_entry(t0 + 30.0, DARKPINE), turn(t0 + 90.0)],
-    );
+    write_session(&fx.session, &[first, vec![turn(t0 + 90.0)]].concat());
     fx.pass(t0 + 120.0).await;
+    let second = failing(t0 + 300.0, "429 rate limit exceeded");
     write_session(
         &fx.session,
-        &[
-            turn(t0 + 90.0),
-            error_entry(t0 + 300.0, "429 rate limit exceeded"),
-        ],
+        &[vec![turn(t0 + 90.0)], second.clone()].concat(),
     );
     fx.pass(t0 + 330.0).await;
-    write_session(
-        &fx.session,
-        &[
-            error_entry(t0 + 300.0, "429 rate limit exceeded"),
-            turn(t0 + 360.0),
-        ],
-    );
+    write_session(&fx.session, &[second, vec![turn(t0 + 360.0)]].concat());
     fx.pass(t0 + 390.0).await;
     assert_eq!(
         fx.alerts(),
@@ -414,21 +401,96 @@ async fn tells_each_incident_and_none_of_their_recoveries() {
 async fn finds_the_error_under_a_keepalive_written_after_it() {
     let fx = Fixture::new();
     let t0 = t0();
-    let keepalive = json!({ "type": "custom", "timestamp": stamp(t0 + 40.0) });
+    let keepalive = json!({ "type": "custom", "timestamp": stamp(t0 + 55.0) });
     write_session(
         &fx.session,
-        &[turn(t0), error_entry(t0 + 30.0, DARKPINE), keepalive],
+        &[
+            vec![turn(t0)],
+            failing(t0 + 30.0, DARKPINE),
+            vec![keepalive],
+        ]
+        .concat(),
     );
     let out = fx.pass(t0 + 60.0).await;
     assert_eq!(Fixture::changes(&out), ["new"]);
-    assert_eq!(fx.live("AgentA").unwrap().retries, 1);
+    assert_eq!(fx.live("AgentA").unwrap().retries, INCIDENT_MIN_RETRIES);
+}
+
+#[tokio::test]
+async fn one_transient_error_is_no_incident_no_card_and_no_notice() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[
+            turn(t0),
+            error_entry(t0 + 30.0, "stream closed before completion"),
+        ],
+    );
+    let out = fx.pass(t0 + 90.0).await;
+    assert!(out.incidents.is_empty());
+    assert!(fx.live("AgentA").is_none());
+    assert!(
+        !cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
+    assert!(fx.alerts().is_empty());
+}
+
+#[tokio::test]
+async fn two_failures_spanning_the_minimum_failing_time_are_an_incident() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[
+            error_entry(t0, DARKPINE),
+            error_entry(t0 + INCIDENT_MIN_SECONDS, DARKPINE),
+        ],
+    );
+    let out = fx.pass(t0 + INCIDENT_MIN_SECONDS + 30.0).await;
+    assert_eq!(Fixture::changes(&out), ["new"]);
+    assert_eq!(fx.live("AgentA").unwrap().retries, 2);
+}
+
+#[tokio::test]
+async fn a_live_incident_under_the_threshold_recovers_on_the_next_pass_and_its_card_clears() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(&fx.session, &[error_entry(t0 + 30.0, DARKPINE)]);
+    exec(
+        &fx,
+        "INSERT INTO supervisor_incidents (workspace, session, profile, model, error, retries, since_ts, notified_ts)
+         VALUES (?, 'AgentA', 'worker', 'perso/main', ?, 1, ?, ?)",
+        &[&KEY, &DARKPINE, &(t0 + 30.0), &(t0 + 40.0)],
+    );
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'a', 'broken-infra', 'provider-incident', 'AgentA is stuck', NULL, 'overlord', 0)",
+        &[&KEY],
+    );
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
+    let out = fx.pass(t0 + 60.0).await;
+    assert_eq!(Fixture::changes(&out), ["recovered"]);
+    assert!(fx.live("AgentA").is_none());
+    assert!(
+        !cards_of_a(&fx)
+            .iter()
+            .any(|(_, n)| n == "provider-incident")
+    );
 }
 
 #[tokio::test]
 async fn records_nothing_when_the_notice_is_refused_so_the_next_pass_tells_it_again() {
     let fx = Fixture::new();
     let t0 = t0();
-    write_session(&fx.session, &[error_entry(t0 + 30.0, DARKPINE)]);
+    write_session(&fx.session, &failing(t0 + 30.0, DARKPINE));
     fx.told.refuse(Some("rpc Lead is not running"));
     let down = fx.pass(t0 + 60.0).await;
     assert!(down.incidents.is_empty());
@@ -493,7 +555,7 @@ async fn leaves_a_push_that_failed_to_send_due_and_sends_it_on_the_next_pass() {
 #[tokio::test]
 async fn tells_only_once_per_change() {
     let fx = Fixture::new();
-    write_session(&fx.session, &[error_entry(t0() + 30.0, DARKPINE)]);
+    write_session(&fx.session, &failing(t0() + 30.0, DARKPINE));
     fx.pass(t0() + 60.0).await;
     fx.pass(t0() + 120.0).await;
     assert_eq!(*fx.told.tries.lock().unwrap(), 1);

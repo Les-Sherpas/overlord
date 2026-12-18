@@ -121,6 +121,13 @@ async fn opens_every_allowlisted_read_and_another_sessions_conversation_stays_cl
     paths.sort_unstable();
     let mut expected = vec![
         "/agent-counts",
+        "/credentials/{scope}/{name}",
+        "/merge/slots/{number}",
+        "/nodes/{name}",
+        "/pulls",
+        "/sessions/{id}/turn",
+        "/tags",
+        "/ticket-states/{slug}",
         "/sessions",
         "/sessions/{id}/commands",
         "/sessions/{id}/events",

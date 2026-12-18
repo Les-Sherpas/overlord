@@ -1,5 +1,7 @@
 //! The Blockers list as the API shows it: every open card and every open task link, oldest first, in one shape.
 
+use std::collections::BTreeMap;
+
 use overlord_core::Error;
 use overlord_core::state::iso;
 use overlord_db::Db;
@@ -9,6 +11,7 @@ use super::cases::Case;
 use overlord_core::guard::Rule;
 
 use super::engine::pr_label;
+use crate::conditions::watch::{args_of, lookup};
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::guard::rule_grants::{self, RuleGrant, switch_id, switched_on};
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -53,6 +56,9 @@ pub struct BlockerJson {
     pub rule: Option<RuleSwitchJson>,
     /// What ends the entry by itself. Every entry also ends when its task closes.
     pub clears: ClearsJson,
+    /// A parked card nothing can watch: the user presses Done when they did their step. False for every card a
+    /// condition watches, which clears itself.
+    pub done_button: bool,
 }
 
 /// What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it
@@ -133,6 +139,9 @@ fn card_clears(
     session: Option<&str>,
 ) -> Result<ClearsJson, Error> {
     Ok(match (row.kind, case) {
+        (BlockerKind::Parked, Some(Case::Probe(name))) => {
+            ClearsJson::new("probe", Some(name.clone()))
+        }
         (BlockerKind::Wait, Some(case)) => {
             let uses_primary = matches!(case, Case::PrMerged)
                 || (matches!(case, Case::PrChecksDone) && row.target.is_none());
@@ -167,8 +176,18 @@ pub struct RuleSwitchJson {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct ProbeJson {
     pub name: String,
+    /// A few words naming the condition.
+    pub title: String,
     pub description: String,
     pub script: String,
+    /// The arguments the card gave it, by param.
+    pub args: BTreeMap<String, String>,
+    /// `catalog`, or a custom condition's review: `pending` (not run until a pool reviewer reads it), `accepted` or
+    /// `rejected`.
+    pub review: String,
+    /// Why the reviewer rejected it.
+    #[schema(required = true)]
+    pub reasons: Option<String>,
     pub checks: i64,
     /// Its last runs failed to run: `idleness.probe-broken-runs` in a row.
     pub broken: bool,
@@ -194,25 +213,33 @@ fn card_json(
     now: f64,
 ) -> Result<BlockerJson, Error> {
     let session = record_of(db, key, &row.slug)?.session;
-    let case = (row.kind == BlockerKind::Wait)
+    let case = matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked)
         .then(|| Case::parse(&row.name).ok())
-        .flatten();
+        .flatten()
+        .filter(|c| row.kind == BlockerKind::Wait || matches!(c, Case::Probe(_)));
     let clears = card_clears(db, key, &row, case.as_ref(), session.as_deref())?;
     let (name, probe) = match (row.kind, case) {
-        (BlockerKind::Wait, Some(case)) => {
-            let probe = match &case {
-                Case::Probe(p) => blockers::probe(db, key, p)?.map(|stored| ProbeJson {
-                    name: stored.name,
-                    description: stored.description,
-                    script: stored.script,
-                    checks: row.checks,
-                    broken: row.broken_runs >= broken_after,
-                    next: iso(row.next_ts),
-                }),
-                _ => None,
+        (BlockerKind::Wait | BlockerKind::Parked, Some(Case::Probe(p))) => {
+            let probe = lookup(db, key, &p)?.map(|c| ProbeJson {
+                name: c.name,
+                title: c.title,
+                description: c.description,
+                script: c.script,
+                args: args_of(row.target.as_deref()),
+                review: c.review.as_str().to_owned(),
+                reasons: c.reasons,
+                checks: row.checks,
+                broken: row.broken_runs >= broken_after,
+                next: iso(row.next_ts),
+            });
+            let name = if row.kind == BlockerKind::Wait {
+                Case::Probe(p).slug()
+            } else {
+                row.name.clone()
             };
-            (case.slug(), probe)
+            (name, probe)
         }
+        (BlockerKind::Wait, Some(case)) => (case.slug(), None),
         _ => (row.name.clone(), None),
     };
     let broken = probe.as_ref().is_some_and(|p| p.broken);
@@ -228,6 +255,9 @@ fn card_json(
         }),
         _ => None,
     };
+    let done_button = row.kind == BlockerKind::Parked
+        && row.name == "parked"
+        && row.owner.as_deref() == Some("user");
     Ok(BlockerJson {
         id: format!("B{}", row.id),
         kind: row.kind.as_str().to_owned(),
@@ -245,6 +275,7 @@ fn card_json(
         rung: row.rung,
         rule,
         clears,
+        done_button,
     })
 }
 
@@ -276,6 +307,7 @@ pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, E
                 rung: 0,
                 rule: None,
                 clears: ClearsJson::new("task", Some(dep.on_slug.clone())),
+                done_button: false,
             },
         ));
     }

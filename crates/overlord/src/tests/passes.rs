@@ -1373,69 +1373,6 @@ fn alert_fx() -> Fx {
 }
 
 #[tokio::test]
-async fn the_live_provider_incidents_head_the_alerts_newest_first_and_a_cleared_one_is_not_one() {
-    let fx = alert_fx();
-    for (session, model, error, since, cleared) in [
-        (
-            "Ann",
-            Some("anthropic/claude-opus-5-5"),
-            "529 Overloaded",
-            T0 - 600.0,
-            None,
-        ),
-        ("Bob", None, "502 Provider returned error", T0 - 300.0, None),
-        (
-            "Cat",
-            Some("openai/gpt-6"),
-            "quota",
-            T0 - 900.0,
-            Some(T0 - 100.0),
-        ),
-    ] {
-        fx.db()
-            .conn()
-            .execute(
-                "INSERT INTO supervisor_incidents (workspace, session, profile, model, error, retries, since_ts, cleared_ts)
-                 VALUES (?,?,'worker',?,?,0,?,?)",
-                rusqlite::params![KEY, session, model, error, since, cleared],
-            )
-            .unwrap();
-    }
-    let alerts = current_alerts(&fx.swarm, KEY, T0, false).await.unwrap();
-    let seen: Vec<_> = alerts
-        .iter()
-        .map(|a| {
-            (
-                a.key.clone(),
-                a.kind,
-                a.what.clone(),
-                a.why.clone(),
-                a.session.clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        seen,
-        [
-            (
-                format!("incident:Bob:{}", iso(Some(T0 - 300.0)).unwrap()),
-                AlertKind::Incident,
-                "Bob stuck on its model".to_owned(),
-                "502 Provider returned error since 08:55".to_owned(),
-                Some("Bob".to_owned()),
-            ),
-            (
-                format!("incident:Ann:{}", iso(Some(T0 - 600.0)).unwrap()),
-                AlertKind::Incident,
-                "Ann stuck on anthropic/claude-opus-5-5".to_owned(),
-                "529 Overloaded since 08:50".to_owned(),
-                Some("Ann".to_owned()),
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn a_pane_gone_a_minute_is_told_once_and_nothing_when_it_returns() {
     let fx = alert_fx();
     alert(&fx, T0).await;

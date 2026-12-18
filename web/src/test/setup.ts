@@ -5,7 +5,7 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { notifications } from "@/lib/notify";
 import { composerDrafts } from "../features/chat/drafts";
-import { transcriptDepths } from "../features/chat/transcriptDepths";
+import { conversations, transcriptDepths } from "../features/chat/transcriptDepths";
 import { browserHtmlParser } from "../htmlParser";
 import { webPlatform } from "../platform";
 import { FakeEventSource } from "./fakeEventSource";
@@ -43,6 +43,7 @@ afterEach(() => {
     window.sessionStorage.clear();
     composerDrafts.clearVisit();
     transcriptDepths.clearVisit();
+    conversations.clear();
   }
   const missed = takeUnmatched();
   if (missed.length > 0) {

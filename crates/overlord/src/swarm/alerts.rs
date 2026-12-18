@@ -230,7 +230,6 @@ pub fn open_alert_sql() -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlertKind {
-    Incident,
     Pane,
     /// A session the host runs that this workspace has no live row for ([`unrecorded_homes`]): it can do nothing, and
     /// no list of the workspace names it.
@@ -264,15 +263,6 @@ pub struct Alert {
     /// ISO time the breakage started, when the fact carries one.
     pub since: Option<String>,
     pub notice: MainNotice,
-}
-
-/// A live provider incident of the supervisor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IncidentFact {
-    pub session: String,
-    pub model: Option<String>,
-    pub error: String,
-    pub since: Option<String>,
 }
 
 /// One session as the alerts read it.
@@ -343,7 +333,6 @@ pub struct UnrecordedFact {
 /// The facts an alert is read from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlertFacts {
-    pub incidents: Vec<IncidentFact>,
     pub sessions: Vec<SessionFact>,
     pub unrecorded: Vec<UnrecordedFact>,
     pub subjects: Vec<SubjectFact>,
@@ -360,51 +349,17 @@ fn clock_of(iso: Option<&str>) -> Option<String> {
     parse_ts(iso?).ok().map(hhmm)
 }
 
-/// Every alert, by detector, in the order the panel draws them: the supervisor's provider incidents, a session whose
-/// pane is gone or that no mail reaches, the sessions with no record at all, the ticket alerts, then the mail path, the
-/// checkout, the backup, then the host's own.
+/// Every alert, by detector, in the order the panel draws them: a session whose pane is gone or that no mail reaches,
+/// the sessions with no record at all, the ticket alerts, then the mail path, the checkout, the backup, then the host's
+/// own. A provider incident is no alert: it is the `provider-incident` card on the session's ticket, and the supervisor
+/// pass tells the main session.
 pub fn alerts(facts: &AlertFacts, v: &Vocabulary) -> Vec<Alert> {
-    let mut found = incident_alerts(facts, v);
-    found.extend(session_alerts(facts, v));
+    let mut found = session_alerts(facts, v);
     found.extend(unrecorded_alerts(facts));
     found.extend(subject_alerts(facts, v));
     found.extend(singleton_alerts(facts));
     found.extend(host_alerts(facts));
     found
-}
-
-fn incident_alerts(facts: &AlertFacts, v: &Vocabulary) -> Vec<Alert> {
-    facts
-        .incidents
-        .iter()
-        .map(|incident| {
-            let since = clock_of(incident.since.as_deref());
-            Alert {
-                key: format!(
-                    "incident:{}:{}",
-                    incident.session,
-                    incident.since.as_deref().unwrap_or("")
-                ),
-                kind: AlertKind::Incident,
-                // The supervisor pass tells the incident.
-                notice: MainNotice::None,
-                since: incident.since.clone(),
-                subject: None,
-                what: format!(
-                    "{} {} {}",
-                    incident.session,
-                    word(v, TermId::AlertStuck, Say::ONE),
-                    incident.model.as_deref().unwrap_or("its model")
-                ),
-                why: format!(
-                    "{}{}",
-                    incident.error,
-                    since.map_or_else(String::new, |s| format!(" since {s}"))
-                ),
-                session: Some(incident.session.clone()),
-            }
-        })
-        .collect()
 }
 
 /// The sessions the host runs that this workspace has no live row for: nothing of the workspace lists one, so the
@@ -590,25 +545,6 @@ pub fn alert_line(alert: &Alert) -> String {
     }
 }
 
-/// The workspace's live supervisor incidents, newest first.
-fn live_incidents(db: &Db, key: &str) -> Result<Vec<IncidentFact>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT session, model, error, since_ts FROM supervisor_incidents
-          WHERE workspace=? AND cleared_ts IS NULL ORDER BY since_ts DESC",
-    )?;
-    let rows = stmt
-        .query_map([key], |r| {
-            Ok(IncidentFact {
-                session: r.get(0)?,
-                model: r.get(1)?,
-                error: r.get(2)?,
-                since: iso(Some(r.get(3)?)),
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
 /// What reading the workspace's alerts does with each session's pane read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneRead {
@@ -727,7 +663,6 @@ pub async fn alerts_now(
         .collect();
     drop(stmt);
     let facts = AlertFacts {
-        incidents: live_incidents(&db, key)?,
         sessions,
         unrecorded: unrecorded
             .into_iter()

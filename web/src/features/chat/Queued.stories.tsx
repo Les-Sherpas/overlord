@@ -1,4 +1,5 @@
 import { formatCited } from "@overlord/core/chat/cite";
+import { sentOf } from "@overlord/core/chat/outbox";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 import { NOW } from "../../../.storybook/app";
@@ -9,6 +10,7 @@ const meta = {
   args: {
     deliver: fn(),
     dismiss: fn(),
+    listed: [],
     queue: { followUp: [], steering: ["Use the https remote instead."] },
     remove: fn(),
     resend: fn(),
@@ -60,5 +62,38 @@ export const CitingFollowUp: Story = {
       ],
       steering: [],
     },
+  },
+};
+
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/** A message of pictures alone, then one of words and a picture: the thumbnails show, with the count when several. */
+export const WithImages: Story = {
+  args: {
+    listed: [
+      sentOf(
+        "a",
+        {
+          images: [
+            { data: PIXEL, mimeType: "image/png", type: "image" },
+            { data: PIXEL, mimeType: "image/png", type: "image" },
+          ],
+          message: "",
+          streamingBehavior: "followUp",
+        },
+        0,
+      ),
+      sentOf(
+        "b",
+        {
+          images: [{ data: PIXEL, mimeType: "image/png", type: "image" }],
+          message: "And then rebase #588.",
+          streamingBehavior: "followUp",
+        },
+        1,
+      ),
+    ],
+    queue: { followUp: ["", "And then rebase #588."], steering: [] },
   },
 };

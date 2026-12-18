@@ -7,6 +7,7 @@
 @import "@fontsource-variable/jetbrains-mono/wght-italic.css";
 
 @import "./tokens.css";
+@import "./kit/kit.css";
 
 /* Nerd Font glyphs (powerline, Seti, devicons, codicons, octicons) from Symbols Nerd Font Mono, MIT, subset to those
    private-use ranges. Fetched only when such a glyph is drawn.

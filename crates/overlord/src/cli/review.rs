@@ -1,5 +1,6 @@
 //! `overlord review verdict`, a reviewer's verdict on one head of a pull request, which a merge slot's call needs.
-//! A verdict on a requested ticket's head is told to the orchestrator.
+//! A verdict on a requested ticket's head is told to the orchestrator. `overlord review condition` is the verdict on a
+//! proposed custom condition: it accepts or rejects the stored probe, and the idleness engine reacts to its state.
 
 use overlord_core::Error;
 use overlord_core::json::{js_trim, repr};
@@ -12,7 +13,10 @@ use crate::merge::slots::{
     tell_orchestrator, tell_worker,
 };
 use crate::notice::RpcNotify;
-use crate::reviewer::requests::{describe_request, fall_back_to_full, open_merge_request};
+use crate::reviewer::requests::{
+    RequestKind, describe_request, fall_back_to_full, held_requests, open_merge_request, settle,
+};
+use crate::store::blockers::{ProbeState, probe, review_probe};
 use crate::store::sessions::main_name;
 use crate::store::tickets::{ticket_held_by, ticket_pr_of, ticket_slug_of};
 
@@ -301,14 +305,147 @@ fn fall_back(
     })))
 }
 
+/// `review condition`: accept or reject the pending custom condition `name`. The caller is the pool reviewer holding its
+/// review, or the main session; the probe's new state closes the review and frees the reviewer.
+async fn condition(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let notify = RpcNotify::new(ctx.rpc()?);
+    let name = ctx.required("name")?.to_owned();
+    let accept = ctx.args.flag("accept");
+    let reject = ctx.args.flag("reject");
+    let reasons = ctx.args.str("reasons").unwrap_or("").to_owned();
+    let main_session = main_name(&k.db(), &k.key)?;
+    if k.caller.claimed_session().is_none() {
+        return Err(Error::refused(format!(
+            "no session identity here: only the reviewer holding the review, or {main_session}, records it"
+        )));
+    }
+    let gate = Gate {
+        does: "records a verdict on a condition",
+        instead: "only the reviewer holding its review or the main session records it",
+    };
+    let mut caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    if caller == main_session {
+        caller = require_main(&k.db, &k.key, &gate, &k.caller)?;
+    }
+    let out = record_condition(
+        &k.db(),
+        &k.key,
+        &ConditionVerdict {
+            caller: &caller,
+            main_session: &main_session,
+            name: &name,
+            accept,
+            reject,
+            reasons: &reasons,
+        },
+        ctx.now,
+    )?;
+    // Best effort: overlordd's tick dispatches anyway.
+    if let Err(e) =
+        crate::reviewer::dispatch::dispatch_reviews(&k.db, &k.key, &notify, ctx.now).await
+    {
+        tracing::info!("review condition: dispatch: {}", e.message());
+    }
+    Ok(Output::Json(out))
+}
+
+/// What `review condition` was asked, with who asks.
+struct ConditionVerdict<'a> {
+    caller: &'a str,
+    main_session: &'a str,
+    name: &'a str,
+    accept: bool,
+    reject: bool,
+    reasons: &'a str,
+}
+
+/// Record the verdict on a pending custom condition and settle its review request. Refused unless exactly one of
+/// accept and reject is given, reasons come with a reject, the caller holds the review (or is the main session), and the
+/// condition exists and is still pending.
+fn record_condition(
+    db: &Db,
+    key: &str,
+    v: &ConditionVerdict<'_>,
+    now: f64,
+) -> Result<serde_json::Value, Error> {
+    if v.accept == v.reject {
+        return Err(Error::refused("one of --accept or --reject"));
+    }
+    let reasons = js_trim(v.reasons);
+    if v.reject && reasons.is_empty() {
+        return Err(Error::refused(
+            "--reject needs --reasons: say in plain words what to change, naming the line and the fix",
+        ));
+    }
+    let Some(row) = probe(db, key, v.name)? else {
+        return Err(Error::refused(format!(
+            "no custom condition named {}",
+            repr(v.name)
+        )));
+    };
+    if row.state != ProbeState::Pending {
+        let by = db
+            .conn()
+            .query_row(
+                "SELECT reviewed_by FROM probes WHERE workspace=?1 AND name=?2",
+                rusqlite::params![key, v.name],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "someone".to_owned());
+        return Err(Error::refused(format!(
+            "{} is already {} by {by}",
+            v.name,
+            row.state.as_str()
+        )));
+    }
+    if v.caller != v.main_session {
+        let holds = held_requests(db, key, v.caller)?
+            .iter()
+            .any(|r| r.kind == RequestKind::Condition && r.probe.as_deref() == Some(v.name));
+        if !holds {
+            return Err(Error::refused(format!(
+                "{} does not hold the review of condition {}: only its reviewer, or {}, records the verdict",
+                v.caller, v.name, v.main_session
+            )));
+        }
+    }
+    let by = v.caller;
+    let recorded = db.atomically(|| -> Result<bool, Error> {
+        review_probe(
+            db,
+            key,
+            v.name,
+            v.accept,
+            v.reject.then_some(reasons),
+            by,
+            now,
+        )
+    })?;
+    if !recorded {
+        return Err(Error::refused(format!("{} is no longer pending", v.name)));
+    }
+    settle(db, key, now)?;
+    let state = if v.accept { "accepted" } else { "rejected" };
+    Ok(serde_json::json!({ "name": v.name, "state": state }))
+}
+
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("review verdict", Handler::async_fn(verdict))?;
+    registry.set("review condition", Handler::async_fn(condition))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
 
     use super::*;
 
@@ -386,5 +523,257 @@ mod tests {
         };
         assert!(refusal(short).starts_with("--sha takes the full 40-hex head"));
         assert!(refusal(flags(false, true, false, "  ")).starts_with("--changes needs --note"));
+    }
+
+    mod condition {
+        use super::super::{ConditionVerdict, record_condition};
+        use crate::reviewer::requests::{
+            RequestState, assign, held_by, idle_reviewers, open_requests, request_by_id,
+            request_condition,
+        };
+        use crate::store::blockers::{NewProbe, ProbeRow, probe, put_probe};
+        use crate::store::workspaces::{WorkspaceFields, init_workspace};
+        use overlord_db::{Db, testdb};
+        use rusqlite::params;
+
+        const KEY: &str = "/test/review-condition";
+        const T0: f64 = 1_800_000_000.0;
+
+        fn reviewer(db: &Db, name: &str, slot: &str) {
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (profile, workspace, instance, name, pane, created_ts, idle_ts)
+                     VALUES ('reviewer', ?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![KEY, slot, name, format!("pane-{slot}"), T0 - 60.0],
+                )
+                .unwrap();
+        }
+
+        fn pool() -> Db {
+            let db = testdb();
+            init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+            reviewer(&db, "Rex", "1");
+            db
+        }
+
+        fn proposed(db: &Db, name: &str) -> ProbeRow {
+            put_probe(
+                db,
+                KEY,
+                &NewProbe {
+                    name,
+                    title: "A file exists",
+                    description: "Holds when the file exists",
+                    script: "#!/bin/sh\novl_get tickets/x\n",
+                    params: &["file".to_owned()],
+                },
+                "Ann",
+                T0,
+            )
+            .unwrap();
+            probe(db, KEY, name).unwrap().unwrap()
+        }
+
+        fn verdict<'a>(
+            caller: &'a str,
+            name: &'a str,
+            accept: bool,
+            reject: bool,
+            reasons: &'a str,
+        ) -> ConditionVerdict<'a> {
+            ConditionVerdict {
+                caller,
+                main_session: "Lead",
+                name,
+                accept,
+                reject,
+                reasons,
+            }
+        }
+
+        fn refusal(db: &Db, v: &ConditionVerdict<'_>) -> String {
+            record_condition(db, KEY, v, T0 + 10.0)
+                .unwrap_err()
+                .message()
+                .to_owned()
+        }
+
+        #[test]
+        fn a_condition_request_is_idempotent_and_goes_to_an_idle_reviewer_that_is_not_its_proposer()
+        {
+            let db = pool();
+            reviewer(&db, "Zed", "2");
+            let p = proposed(&db, "file-exists");
+            let a = request_condition(&db, KEY, &p, "Rex", T0).unwrap();
+            let b = request_condition(&db, KEY, &p, "Rex", T0 + 5.0).unwrap();
+            assert_eq!(a.id, b.id);
+            assert_eq!(open_requests(&db, KEY).unwrap().len(), 1);
+            assert_eq!(a.subject, "Condition file-exists: A file exists");
+            for needle in [
+                "```",
+                "Read-only",
+                "Idempotent",
+                "Bounded",
+                "No secrets",
+                "Public API only",
+                "review_condition",
+                "COND_FILE",
+                "Holds when the file exists",
+            ] {
+                assert!(a.body.contains(needle), "{needle} in {}", a.body);
+            }
+            let made = assign(&db, KEY, T0 + 1.0).unwrap();
+            assert_eq!(made.len(), 1);
+            assert_eq!(
+                made[0].reviewer, "Zed",
+                "the proposer Rex never reviews its own"
+            );
+            assert_eq!(held_by(&db, KEY, "Zed").unwrap().unwrap().id, a.id);
+        }
+
+        #[test]
+        fn accepting_closes_the_request_and_frees_the_reviewer() {
+            let db = pool();
+            let p = proposed(&db, "file-exists");
+            let r = request_condition(&db, KEY, &p, "Ann", T0).unwrap();
+            assign(&db, KEY, T0 + 1.0).unwrap();
+            assert_eq!(idle_reviewers(&db, KEY).unwrap().len(), 0);
+            let out = record_condition(
+                &db,
+                KEY,
+                &verdict("Rex", "file-exists", true, false, ""),
+                T0 + 2.0,
+            )
+            .unwrap();
+            assert_eq!(
+                out,
+                serde_json::json!({"name": "file-exists", "state": "accepted"})
+            );
+            let closed = request_by_id(&db, r.id).unwrap().unwrap();
+            assert_eq!(closed.state, RequestState::Closed);
+            assert_eq!(closed.note, "accepted by Rex");
+            assert!(!closed.drop_due);
+            assert_eq!(idle_reviewers(&db, KEY).unwrap().len(), 1);
+        }
+
+        #[test]
+        fn rejecting_stores_its_reasons_and_closes_the_request() {
+            let db = pool();
+            let p = proposed(&db, "file-exists");
+            let r = request_condition(&db, KEY, &p, "Ann", T0).unwrap();
+            assign(&db, KEY, T0 + 1.0).unwrap();
+            let out = record_condition(
+                &db,
+                KEY,
+                &verdict(
+                    "Rex",
+                    "file-exists",
+                    false,
+                    true,
+                    " line 2 writes /tmp/x: drop it ",
+                ),
+                T0 + 2.0,
+            )
+            .unwrap();
+            assert_eq!(out["state"], "rejected");
+            let stored = probe(&db, KEY, "file-exists").unwrap().unwrap();
+            assert_eq!(
+                stored.reasons.as_deref(),
+                Some("line 2 writes /tmp/x: drop it")
+            );
+            assert_eq!(
+                request_by_id(&db, r.id).unwrap().unwrap().note,
+                "rejected by Rex"
+            );
+        }
+
+        #[test]
+        fn a_request_whose_condition_was_removed_closes_silently() {
+            let db = pool();
+            let p = proposed(&db, "file-exists");
+            let r = request_condition(&db, KEY, &p, "Ann", T0).unwrap();
+            assign(&db, KEY, T0 + 1.0).unwrap();
+            db.conn()
+                .execute("DELETE FROM probes WHERE workspace=?1", [KEY])
+                .unwrap();
+            crate::reviewer::requests::settle(&db, KEY, T0 + 2.0).unwrap();
+            let closed = request_by_id(&db, r.id).unwrap().unwrap();
+            assert_eq!(closed.note, "the condition was removed");
+            assert!(!closed.drop_due);
+        }
+
+        #[test]
+        fn the_verb_refuses_what_asks_for_nothing_or_for_what_cannot_be_recorded() {
+            let db = pool();
+            let p = proposed(&db, "file-exists");
+            request_condition(&db, KEY, &p, "Ann", T0).unwrap();
+            assign(&db, KEY, T0 + 1.0).unwrap();
+            assert_eq!(
+                refusal(&db, &verdict("Rex", "file-exists", true, true, "x")),
+                "one of --accept or --reject"
+            );
+            assert_eq!(
+                refusal(&db, &verdict("Rex", "file-exists", false, false, "")),
+                "one of --accept or --reject"
+            );
+            assert!(
+                refusal(&db, &verdict("Rex", "file-exists", false, true, "  "))
+                    .starts_with("--reject needs --reasons")
+            );
+            assert!(
+                refusal(&db, &verdict("Rex", "nope", true, false, ""))
+                    .starts_with("no custom condition named")
+            );
+            // Nothing above recorded anything.
+            assert_eq!(
+                probe(&db, KEY, "file-exists")
+                    .unwrap()
+                    .unwrap()
+                    .state
+                    .as_str(),
+                "pending"
+            );
+            record_condition(
+                &db,
+                KEY,
+                &verdict("Rex", "file-exists", true, false, ""),
+                T0 + 2.0,
+            )
+            .unwrap();
+            assert_eq!(
+                refusal(&db, &verdict("Rex", "file-exists", true, false, "")),
+                "file-exists is already accepted by Rex"
+            );
+        }
+
+        #[test]
+        fn only_the_reviewer_holding_the_review_or_the_main_session_records_it() {
+            let db = pool();
+            reviewer(&db, "Zed", "2");
+            let p = proposed(&db, "file-exists");
+            request_condition(&db, KEY, &p, "Ann", T0).unwrap();
+            let made = assign(&db, KEY, T0 + 1.0).unwrap();
+            let other = if made[0].reviewer == "Rex" {
+                "Zed"
+            } else {
+                "Rex"
+            };
+            assert!(
+                refusal(&db, &verdict(other, "file-exists", true, false, ""))
+                    .contains("does not hold the review")
+            );
+            assert!(
+                refusal(&db, &verdict("Ann", "file-exists", true, false, ""))
+                    .contains("does not hold the review")
+            );
+            let out = record_condition(
+                &db,
+                KEY,
+                &verdict("Lead", "file-exists", true, false, ""),
+                T0 + 2.0,
+            )
+            .unwrap();
+            assert_eq!(out["state"], "accepted");
+        }
     }
 }

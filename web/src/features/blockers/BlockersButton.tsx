@@ -98,7 +98,12 @@ function BlockersMenu({ project }: { readonly project: string }) {
                   Blockers
                 </Popover.Title>
               ) : null}
-              <BlockersList blockers={blockers} now={now} project={project} />
+              <BlockersList
+                blockers={blockers}
+                main={panel.table.workspace.main ?? null}
+                now={now}
+                project={project}
+              />
             </Popover.Popup>
           </Popover.Positioner>
         </Popover.Portal>

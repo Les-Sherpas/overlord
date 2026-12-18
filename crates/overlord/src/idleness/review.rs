@@ -34,8 +34,8 @@ use crate::reviewer::dispatch::dispatch_reviews;
 use crate::reviewer::held::UntoldTakeBack;
 use crate::reviewer::pool::{PoolMemory, PoolOps};
 use crate::reviewer::requests::{
-    RequestState, ReviewRequest, SilentTakeBack, describe_request, first_held, mark_nudged,
-    open_requests, request_by_id, take_back_silent,
+    RequestKind, RequestState, ReviewRequest, SilentTakeBack, describe_request, first_held,
+    mark_nudged, open_requests, request_by_id, take_back_silent,
 };
 use crate::session_files::tools::tool_calls;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -92,6 +92,17 @@ async fn read_pane(ops: &dyn PoolOps, pane: &str) -> Option<Reading> {
 }
 
 fn nudge_body(request: &ReviewRequest) -> String {
+    if request.kind == RequestKind::Condition {
+        return format!(
+            "Review {} is waiting on you. Record your verdict now with your tool `review_condition`: `name` `{}`, and \
+             `accept: true`, or `reject: true` with `reasons` the proposer can act on. Post from what you have read: a \
+             run or sub-agent of yours still in flight, wait on it (`wait`) or kill it (`proc://<name>/kill`), rather \
+             than end your turn without a verdict. A review still unanswered after a few more reminders goes to \
+             another reviewer.",
+            describe_request(request),
+            request.probe.as_deref().unwrap_or(&request.slug),
+        );
+    }
     format!(
         "Review {} is waiting on you. Record your verdict now with your tool `review_verdict`: `repo` `{}`, `pr` {}, \
          `sha` `{}`, and `approve: true` with `note` what you checked, or `changes: true` with `note` the findings. \
