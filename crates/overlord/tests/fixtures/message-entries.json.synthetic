@@ -1,0 +1,1 @@
+Hand-written session messages and the transcript entries they map to (invented words, tool calls and ids such as deploy-plan), shared by session_files/transcript.rs and packages/core/src/chat/fold.ts tests; no real session data.
