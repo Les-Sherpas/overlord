@@ -15,6 +15,7 @@ pub mod events;
 pub mod files;
 pub mod github;
 pub mod host_alerts;
+pub mod lenses;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;

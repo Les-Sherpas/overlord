@@ -469,7 +469,11 @@ pub fn request_condition(
     db.atomically(|| -> Result<_, Error> {
         let ask = condition_ask(probe);
         if let Some(existing) = open_condition_request(db, key, &probe.name)? {
-            return Ok(existing);
+            if existing.body == ask.body {
+                return Ok(existing);
+            }
+            // A lens's script replaced while its review was open: the reviewer stops reading the old one.
+            close_request(db, key, &existing, "the script changed", Drop::Tell, now)?;
         }
         let max_seq: Option<f64> = db.conn().query_row(
             "SELECT MAX(seq) FROM review_requests WHERE workspace=?1",

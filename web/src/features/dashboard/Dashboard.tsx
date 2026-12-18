@@ -350,7 +350,9 @@ function Invite({
       <p className="font-semibold text-foreground">Your dashboard</p>
       <p className="text-muted-foreground">
         Numbers about your {tasks} and merges show here as they happen. To watch anything else, ask
-        the {mainWord} to build a card: it writes a small plugin and the card lands here.
+        the {mainWord} for a card: a simple one (a number, a table, kept fresh by a small script) it
+        sets with <code className="font-mono text-xs">lens_set</code>; a bigger one, with screens,
+        settings or actions, it builds as a plugin.
       </p>
       <p className="border-border border-l-2 pl-3 text-muted-foreground text-xs">
         Try: “Put a card on my dashboard that shows this week's deploys.”

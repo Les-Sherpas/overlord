@@ -22,6 +22,7 @@ pub mod github;
 pub(crate) mod guard;
 mod jobs;
 pub mod lavish;
+mod lens;
 mod lifecycle;
 mod mcp_auth;
 mod memory;

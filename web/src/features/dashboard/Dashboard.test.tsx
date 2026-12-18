@@ -136,3 +136,61 @@ describe("the dashboard grid", () => {
     expect(order.indexOf("Tasks")).toBeLessThan(order.indexOf("This week"));
   });
 });
+
+describe("an agent's lens", () => {
+  const DEPLOYS = {
+    html: "<p><b>12</b> deploys</p>",
+    id: "deploys",
+    placement: "dashboard",
+    session: null,
+    template: null,
+    script: {
+      error: "exit 2: curl: (6) Could not resolve host",
+      every_s: 300,
+      reasons: null,
+      refreshed_ts: 1_800_000_000,
+      review: "accepted",
+    },
+    set_by: "builder-3",
+    set_ts: 1_800_000_000,
+    title: "Deploys this week",
+  };
+
+  it("draws its HTML in the lens frame under its title, with what its script is up to", async () => {
+    await renderDashboard([], { "GET /api/lenses": () => ({ lenses: [DEPLOYS] }) });
+    const card = await screen.findByRole("region", { name: "Deploys this week" });
+    const frame = card.querySelector("iframe");
+    expect(frame?.getAttribute("title")).toBe("Deploys this week");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(card.textContent).toContain("%lens:deploys");
+    expect(card.textContent).toContain(
+      "Its last refresh failed: exit 2: curl: (6) Could not resolve host",
+    );
+  });
+
+  it("is removed through the DELETE route once the user confirms", async () => {
+    // jsdom has no pointer capture; the head's pointer-up asks for it when the click lands in the head.
+    Object.assign(HTMLElement.prototype, { hasPointerCapture: () => false });
+    let items = [DEPLOYS];
+    const calls = await renderDashboard([], {
+      "DELETE /api/lenses/:id": ({ params }) => {
+        items = items.filter((i) => i.id !== params.id);
+        return { removed: params.id };
+      },
+      "GET /api/lenses": () => ({ lenses: items }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Deploys this week" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Deploys this week" })).toBeNull(),
+    );
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([
+      {
+        body: undefined,
+        method: "DELETE",
+        path: "/api/lenses/deploys",
+        query: { project: "/w" },
+      },
+    ]);
+  });
+});

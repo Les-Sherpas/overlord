@@ -4737,6 +4737,318 @@
         ]
       }
     },
+    "/api/lenses": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lenses the query keeps, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lenses"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or no such placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "placement",
+            "in": "query",
+            "description": "Only this placement's: `dashboard` or `chat`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "Only those shown in this session's chat.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/lenses/{id}": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lens"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lens and its refresh script removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensRemoved"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/lenses/{id}/read": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The public API's answer to the frame's GET, its status inside",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensApiAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The API path the frame reads, `/api/...` with its own query; `project` is the lens's workspace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/transcript": {
       "get": {
         "tags": [
@@ -24175,6 +24487,167 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Lens": {
+        "type": "object",
+        "description": "A lens as its hosts draw it and `lens list` shows it.",
+        "required": [
+          "id",
+          "placement",
+          "session",
+          "title",
+          "template",
+          "html",
+          "script",
+          "set_by",
+          "set_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/LensPlacement"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chat a `chat` lens shows in; none on the dashboard."
+          },
+          "title": {
+            "type": "string"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The template that renders it, when one does."
+          },
+          "html": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to draw now, in the sandboxed lens frame: the script's last good output, else the body; none before\neither exists."
+          },
+          "script": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LensScript"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "set_by": {
+            "type": "string",
+            "description": "Who set it: a session's name, or the user."
+          },
+          "set_ts": {
+            "type": "number"
+          }
+        }
+      },
+      "LensApiAnswer": {
+        "type": "object",
+        "description": "What the read answered, for the frame.",
+        "required": [
+          "status",
+          "body"
+        ],
+        "properties": {
+          "status": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The HTTP status the public API answered: 403 for a path a condition token may not read."
+          },
+          "body": {
+            "type": "string",
+            "description": "Its body as text."
+          }
+        }
+      },
+      "LensPlacement": {
+        "type": "string",
+        "description": "Where a lens is drawn.",
+        "enum": [
+          "dashboard",
+          "chat"
+        ]
+      },
+      "LensRemoved": {
+        "type": "object",
+        "description": "The lens a removal took away.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "string"
+          }
+        }
+      },
+      "LensScript": {
+        "type": "object",
+        "description": "Where a lens's refresh script stands.",
+        "required": [
+          "every_s",
+          "review",
+          "reasons",
+          "refreshed_ts",
+          "error"
+        ],
+        "properties": {
+          "every_s": {
+            "type": "integer",
+            "description": "Seconds between runs."
+          },
+          "review": {
+            "type": "string",
+            "description": "`pending` until a pool reviewer reads it; only an `accepted` script runs.",
+            "example": "accepted"
+          },
+          "reasons": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's reasons, when rejected."
+          },
+          "refreshed_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it last ran well."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last run's failure (exit code or timeout, and its output's tail); none after a good run."
+          }
+        }
+      },
+      "Lenses": {
+        "type": "object",
+        "description": "Lenses of a workspace.",
+        "required": [
+          "lenses"
+        ],
+        "properties": {
+          "lenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lens"
+            }
           }
         }
       },

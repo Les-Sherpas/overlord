@@ -822,6 +822,16 @@ pub const STORED: &[StoredSpec] = &[
         ..browser_spec(Profile::Documentalist)
     },
     StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Worker)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::WORKER_SETTING)
+    },
+    StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Documentalist)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::DOCUMENTALIST_SETTING)
+    },
+    StoredSpec {
         label: |_| "Watch open tickets".to_owned(),
         note: |_| {
             "On (the default): each ticket a session is on gets a watcher that reads its conversation at the interval below and keeps its progress state. Off: watchers stop; the panel keeps the last state, stale.".to_owned()
