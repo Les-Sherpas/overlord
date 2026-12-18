@@ -8,6 +8,7 @@ import {
   deleteApiPluginsById,
   getApiPlugins,
   getApiPluginsByIdSettings,
+  getApiPluginsByIdSettingsByKeySuggestions,
   getApiPluginsMarketplaces,
   postApiPluginsByIdAllow,
   postApiPluginsByIdEnabled,
@@ -32,6 +33,8 @@ import type {
   PluginView,
   ScreenView,
   SettingDecl,
+  SettingSuggestion,
+  SettingSuggestionsView,
   TokenSecret,
   TokenView,
 } from "../client/types.gen";
@@ -49,6 +52,8 @@ export type {
   PluginView,
   ScreenView,
   SettingDecl,
+  SettingSuggestion,
+  SettingSuggestionsView,
   TokenSecret,
   TokenView,
 };
@@ -217,6 +222,25 @@ export function pluginSettingsQuery(project: string, id: string) {
       return data;
     },
     queryKey: pluginSettingsKey(project, id),
+  });
+}
+
+/** How long a setting's suggestions stay fresh: overlordd reads GitHub for each read, and projects rarely change. */
+const SUGGESTIONS_FRESH_MS = 5 * 60_000;
+
+/** The values Settings offers for setting `key` of plugin `id` in `project` (a text setting that declares `suggest`). */
+export function pluginSettingSuggestionsQuery(project: string, id: string, key: string) {
+  return queryOptions({
+    queryFn: async () => {
+      const { data } = await getApiPluginsByIdSettingsByKeySuggestions({
+        path: { id, key },
+        query: { project },
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: ["plugin-setting-suggestions", project, id, key] as const,
+    staleTime: SUGGESTIONS_FRESH_MS,
   });
 }
 

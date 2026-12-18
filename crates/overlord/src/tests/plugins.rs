@@ -1069,18 +1069,20 @@ fn consent_rig_with(
     plugins: &[(&str, Value)],
     script: impl FnOnce(FakeExec) -> FakeExec,
 ) -> Consent {
+    let blocks: Vec<(&str, Value)> = plugins
+        .iter()
+        .map(|(name, permissions)| (*name, with(|b| b["permissions"] = permissions.clone())))
+        .collect();
+    block_rig(&blocks, script)
+}
+
+/// [`consent_rig_with`] for plugins given their whole Overlord block.
+fn block_rig(plugins: &[(&str, Value)], script: impl FnOnce(FakeExec) -> FakeExec) -> Consent {
     let fixture = Fixture::new();
     let tmp = tempfile::tempdir().unwrap();
     let mut listed = Vec::new();
-    for (name, permissions) in plugins {
-        let dir = plugin_dir(
-            tmp.path(),
-            name,
-            Some(&manifest_json(
-                name,
-                &with(|b| b["permissions"] = permissions.clone()),
-            )),
-        );
+    for (name, block) in plugins {
+        let dir = plugin_dir(tmp.path(), name, Some(&manifest_json(name, block)));
         listed.push(marketplace(
             &format!("{name}@m"),
             &[("user", &dir, "1.0.0")],
@@ -2510,6 +2512,171 @@ async fn the_streams_artifacts_topic_moves_when_overlords_lavish_state_does() {
         .await
         .expect("an answer in lavish");
     assert!(topics.contains(&"artifacts".to_owned()), "{topics:?}");
+}
+
+#[test]
+fn a_setting_that_suggests_github_projects_needs_a_github_read() {
+    let suggesting = |b: &mut Value| {
+        b["contract"]["minor"] = json!(9);
+        b["settings"][0]["suggest"] = json!("github-projects");
+    };
+    let issues = invalid(&with(suggesting));
+    assert_eq!(
+        issues.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        [format!("{BLOCK}/settings/0/suggest").as_str()],
+        "{issues:?}"
+    );
+    let Checked::Ok(m) = manifest::check(&with(|b| {
+        suggesting(b);
+        b["permissions"] = json!([{ "kind": "github.read", "owners": "any" }]);
+    })) else {
+        panic!("valid block");
+    };
+    assert!(matches!(
+        m.settings[0],
+        manifest::SettingDecl::Text {
+            suggest: Some(manifest::SettingSuggest::GithubProjects),
+            ..
+        }
+    ));
+    let unknown = invalid(&with(|b| {
+        b["settings"][0]["suggest"] = json!("jira-boards");
+    }));
+    assert!(
+        unknown
+            .iter()
+            .any(|(p, _)| p.starts_with(&format!("{BLOCK}/settings/0"))),
+        "{unknown:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_board_setting_suggests_the_open_projects_each_account_reads_once_each_and_a_refusal_is_a_note()
+ {
+    let suggesting = with(|b| {
+        b["contract"]["minor"] = json!(9);
+        b["permissions"] = json!([{ "kind": "github.read", "owners": ["loup", "Les-Sherpas"] }]);
+        b["settings"][0]["suggest"] = json!("github-projects");
+    });
+    let c = block_rig(&[("gh", suggesting)], |exec| {
+        exec.on("gh auth token -u octo-bot", Ran::ok("tok-bot\n"))
+            .on(
+                "gh auth token -u gone",
+                Ran::code(1).with_err("no account gone"),
+            )
+            .on("gh auth token", Ran::ok("tok-active\n"))
+    });
+    store_value(
+        &c.fixture.open_db(),
+        KEY,
+        "github.accounts",
+        "Les-Sherpas=octo-bot,acme=octo-bot,other=gone",
+        T0,
+    )
+    .unwrap();
+    let owner = |login: &str, projects: Value| json!({ "login": login, "projectsV2": { "nodes": projects } });
+    let seen: Seen = Arc::default();
+    let log = Arc::clone(&seen);
+    c.fixture.env.http_routes().serve(
+        "https://api.github.com",
+        overlord_core::http::HttpRoute::from_fn(move |request| {
+            let authorization = request
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let sent = serde_json::from_slice(request.body()).unwrap_or(Value::Null);
+            log.lock().unwrap().push((authorization.clone(), sent));
+            let sherpas = owner(
+                "Les-Sherpas",
+                json!([{ "number": 4, "title": "Product board", "closed": false },
+                       { "number": 1, "title": "Archived", "closed": true }]),
+            );
+            let body = if authorization == "bearer tok-active" {
+                let mut viewer = owner(
+                    "loup",
+                    json!([{ "number": 2, "title": "Home", "closed": false }]),
+                );
+                viewer["organizations"] = json!({ "nodes": [sherpas] });
+                json!({ "data": { "viewer": viewer } })
+            } else {
+                let mut viewer = owner("octo-bot", json!([]));
+                viewer["organizations"] = json!({ "nodes": [sherpas,
+                    owner("acme", json!([{ "number": 9, "title": "Not granted", "closed": false }])),
+                    { "login": "saml", "projectsV2": null }] });
+                json!({ "data": { "viewer": viewer },
+                    "errors": [{ "type": "FORBIDDEN", "message": "protected by SAML" }] })
+            };
+            overlord_testkit::json_reply(200, &[], body.to_string().into_bytes())
+        }),
+    );
+    let answer = send(
+        &c.app,
+        Method::GET,
+        &format!("/api/plugins/gh@m/settings/board/suggestions?{P}"),
+        &c.web,
+        None,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+    assert_eq!(
+        answer.json()["suggestions"],
+        json!([
+            { "value": "loup/2", "label": "Home", "detail": "loup/2" },
+            { "value": "Les-Sherpas/4", "label": "Product board", "detail": "Les-Sherpas/4" }
+        ]),
+        "open projects only, each once, of owners github.read covers"
+    );
+    let notes = answer.json()["notes"].clone();
+    let notes: Vec<&str> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes[0].starts_with("gh account octo-bot: ") && notes[0].contains("SAML"),
+        "{notes:?}"
+    );
+    assert!(notes[1].starts_with("gh account gone: "), "{notes:?}");
+    let asked: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(a, _)| a.clone())
+        .collect();
+    assert_eq!(
+        asked,
+        ["bearer tok-active", "bearer tok-bot"],
+        "each account once"
+    );
+    assert!(
+        seen.lock().unwrap()[0].1["query"]
+            .as_str()
+            .unwrap()
+            .contains("projectsV2"),
+    );
+
+    let plain = send(
+        &c.app,
+        Method::GET,
+        &format!("/api/plugins/gh@m/settings/sort/suggestions?{P}"),
+        &c.web,
+        None,
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::NOT_FOUND, "{}", plain.text);
+    let none = send(
+        &c.app,
+        Method::GET,
+        &format!("/api/plugins/gh@m/settings/nope/suggestions?{P}"),
+        &c.web,
+        None,
+    )
+    .await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND, "{}", none.text);
 }
 
 #[test]

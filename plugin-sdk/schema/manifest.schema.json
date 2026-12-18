@@ -520,6 +520,17 @@
               "format": "uint32",
               "minimum": 0,
               "default": null
+            },
+            "suggest": {
+              "description": "The values Settings offers as the user types (contract 1.9).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SettingSuggest"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false,
@@ -642,6 +653,16 @@
             "title",
             "options"
           ]
+        }
+      ]
+    },
+    "SettingSuggest": {
+      "description": "Where Settings finds the values it offers for a [`SettingDecl::Text`] setting (contract 1.9). The field still takes any\nvalue that fits the declaration; a suggestion that does not fit it is never offered.",
+      "oneOf": [
+        {
+          "description": "The GitHub projects (V2) the user's tokens read, as `owner/number`, among the owners the plugin's `github.read`\ncovers; needs a `github.read` permission.",
+          "type": "string",
+          "const": "github-projects"
         }
       ]
     },

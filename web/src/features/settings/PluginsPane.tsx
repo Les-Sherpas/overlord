@@ -8,12 +8,20 @@
 import { messageOf } from "@overlord/api/errors";
 import type { PluginView } from "@overlord/api/plugins/query";
 import {
+  pluginSettingSuggestionsQuery,
   pluginSettingsQuery,
   pluginsQuery,
   type SettingDecl,
+  type SettingSuggestion,
   useSetPluginSetting,
 } from "@overlord/api/plugins/query";
-import { draftOf, parseDraft, type SettingValue } from "@overlord/core/plugins/settings";
+import {
+  draftOf,
+  parseDraft,
+  rankSuggestions,
+  type SettingValue,
+  suggestionOf,
+} from "@overlord/core/plugins/settings";
 import {
   ALL_PLUGIN_SOURCES,
   type PluginEntry,
@@ -46,6 +54,14 @@ import {
 } from "@/components/atoms/Select";
 import { Switch } from "@/components/atoms/Switch";
 import { Callout } from "@/components/molecules/Callout";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/organisms/Combobox";
 import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { ManageMarketplaces } from "./MarketplacesPane";
@@ -408,16 +424,136 @@ function TextField({
   );
 }
 
-function SettingRow({
+/**
+ * A text setting that offers suggestions: a combobox that narrows them to the closest matches as the user types and
+ * writes the one picked at once. What is typed still saves with Save when it fits the declaration, so a value no
+ * suggestion lists works too, and the field stays usable while the suggestions are read or cannot be.
+ */
+function SuggestField({
   decl,
   value,
   busy,
   onChange,
+  project,
+  pluginId,
 }: {
   readonly decl: SettingDecl;
   readonly value: unknown;
   readonly busy: boolean;
   readonly onChange: Change;
+  readonly project: string;
+  readonly pluginId: string;
+}) {
+  const stored = draftOf(decl, value);
+  const [typed, setTyped] = useState<string | null>(null);
+  const draft = typed ?? stored;
+  const parsed = parseDraft(decl, draft);
+  const errorId = useId();
+  const read = useQuery(pluginSettingSuggestionsQuery(project, pluginId, decl.key));
+  const offered = read.data?.suggestions ?? [];
+  const ranked = rankSuggestions(offered, draft === stored ? "" : draft);
+  const dirty = draft !== stored;
+  const named = suggestionOf(offered, draft);
+  // A draft that still matches suggestions is a search, not a value yet: its pattern error waits until none match.
+  const invalid = !parsed.ok && ranked.length === 0;
+  const noMatch = read.isPending
+    ? "Reading the projects…"
+    : read.isError
+      ? `Projects not read: ${messageOf(read.error)}`
+      : "No project matches.";
+  return (
+    <form
+      className="flex flex-col gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (parsed.ok && dirty) {
+          onChange(decl.key, parsed.value);
+          setTyped(null);
+        }
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <Combobox
+          filter={null}
+          inputValue={draft}
+          items={ranked}
+          itemToStringLabel={(s) => s.value}
+          onInputValueChange={(next, details) => {
+            // Closing the list resets the input to the picked item (here none): only typing edits the draft.
+            if (details.reason === "input-change") {
+              setTyped(next);
+            }
+          }}
+          onValueChange={(picked) => {
+            if (picked !== null) {
+              setTyped(null);
+              onChange(decl.key, picked.value);
+            }
+          }}
+          value={suggestionOf(offered, stored) ?? null}
+        >
+          <ComboboxInput
+            aria-describedby={invalid ? errorId : undefined}
+            aria-invalid={invalid}
+            aria-label={decl.title}
+            autoCapitalize="none"
+            autoCorrect="off"
+            className="w-56 max-w-full"
+            disabled={busy}
+            placeholder="Search the projects"
+            spellCheck={false}
+          />
+          <ComboboxContent className="min-w-72">
+            <ComboboxEmpty>{noMatch}</ComboboxEmpty>
+            <ComboboxList aria-label={`${decl.title} suggestions`}>
+              {(s: SettingSuggestion) => (
+                <ComboboxItem key={s.value} value={s}>
+                  <span className="flex min-w-0 flex-col">
+                    <span>{s.label}</span>
+                    <span className="font-mono text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                      {s.detail}
+                    </span>
+                  </span>
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </ComboboxContent>
+        </Combobox>
+        <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+          Save
+        </Button>
+      </div>
+      {invalid && !parsed.ok ? (
+        <p className="text-muted-foreground text-xs" id={errorId}>
+          {parsed.message}
+        </p>
+      ) : null}
+      {parsed.ok && named !== undefined ? (
+        <p className="text-muted-foreground text-xs">{named.label}</p>
+      ) : null}
+      {read.data?.notes.map((note) => (
+        <p className="text-muted-foreground text-xs" key={note}>
+          {note}
+        </p>
+      ))}
+    </form>
+  );
+}
+
+function SettingRow({
+  decl,
+  value,
+  busy,
+  onChange,
+  project,
+  pluginId,
+}: {
+  readonly decl: SettingDecl;
+  readonly value: unknown;
+  readonly busy: boolean;
+  readonly onChange: Change;
+  readonly project: string;
+  readonly pluginId: string;
 }) {
   return (
     <li className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
@@ -446,6 +582,15 @@ function SettingRow({
             ))}
           </SelectContent>
         </Select>
+      ) : decl.type === "text" && decl.suggest != null ? (
+        <SuggestField
+          busy={busy}
+          decl={decl}
+          onChange={onChange}
+          pluginId={pluginId}
+          project={project}
+          value={value}
+        />
       ) : (
         <TextField busy={busy} decl={decl} onChange={onChange} value={value} />
       )}
@@ -476,6 +621,8 @@ function PluginSettings({
               decl={decl}
               key={decl.key}
               onChange={(key, value) => write.mutate({ key, value })}
+              pluginId={plugin.id}
+              project={project}
               value={values[decl.key]}
             />
           ))}

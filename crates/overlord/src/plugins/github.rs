@@ -12,13 +12,13 @@
 //!   reason [`PluginBridgeErrorReason::MissingScope`], so a screen can show its scope note without reading prose.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use graphql_parser::query::{Definition, OperationDefinition, parse_query};
 use overlord_core::exec::{Call as Run, Exec};
-use overlord_core::http::{HttpClient, HttpFailure};
+use overlord_core::http::{BytesReply, HttpClient, HttpFailure};
 use overlord_core::json::js_trim;
 use overlord_core::{Env, Error};
 use serde::Deserialize;
@@ -28,6 +28,7 @@ use super::api::{Caller, V1Failure};
 use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason};
 use super::permission::{GithubOwners, Permission};
 use crate::api::http::Call;
+use crate::github_app::daemon::{GhAuth, account_auth};
 use crate::merge::policy::account_for_owner;
 
 /// GitHub's GraphQL endpoint.
@@ -185,12 +186,9 @@ fn rate_limited(message: String) -> V1Failure {
     )
 }
 
-/// GitHub's reply as the call's value (GraphQL's `data`) or its typed failure.
-pub fn read_reply(
-    status: u16,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> Result<Value, V1Failure> {
+/// GitHub's reply read up to its GraphQL envelope: a reply over the cap, an HTTP failure or a body that is not GraphQL's
+/// JSON is the typed failure.
+fn envelope(status: u16, headers: &[(String, String)], body: &[u8]) -> Result<Envelope, V1Failure> {
     if body.len() > REPLY_CAP_BYTES {
         return Err(upstream(format!(
             "GitHub's reply is {} bytes, over the {REPLY_CAP_BYTES} a plugin call brings back: ask for fewer nodes per page",
@@ -214,50 +212,77 @@ pub fn read_reply(
     if !(200..300).contains(&status) {
         return Err(upstream(format!("GitHub answered HTTP {status}")));
     }
-    let envelope: Envelope = serde_json::from_slice(body)
-        .map_err(|e| upstream(format!("GitHub's reply is not GraphQL's JSON: {e}")))?;
+    serde_json::from_slice(body)
+        .map_err(|e| upstream(format!("GitHub's reply is not GraphQL's JSON: {e}")))
+}
+
+/// The typed failure GraphQL's `errors` (not empty) mean.
+fn refusal(errors: &[GraphqlError], headers: &[(String, String)]) -> V1Failure {
+    let words = errors
+        .iter()
+        .map(|e| e.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let has = |kind: &str| errors.iter().any(|e| e.kind.as_deref() == Some(kind));
+    if has("INSUFFICIENT_SCOPES") {
+        let granted = header(headers, "x-oauth-scopes")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_owned)
+            .collect();
+        return upstream(format!(
+            "the account's token lacks a scope this query needs: {words}"
+        ))
+        .with_reason(PluginBridgeErrorReason::MissingScope { granted });
+    }
+    if has("RATE_LIMITED") {
+        return rate_limited(format!("GitHub limited the query: {words}"));
+    }
+    if has("NOT_FOUND") {
+        return V1Failure::new(
+            StatusCode::NOT_FOUND,
+            PluginBridgeErrorCode::NotFound,
+            format!("GitHub found nothing: {words}"),
+        );
+    }
+    upstream(format!("GitHub refused the query: {words}"))
+}
+
+fn no_data() -> V1Failure {
+    upstream("GitHub's reply holds no data".to_owned())
+}
+
+/// GitHub's reply as the call's value (GraphQL's `data`) or its typed failure.
+pub fn read_reply(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Value, V1Failure> {
+    let envelope = envelope(status, headers, body)?;
     if !envelope.errors.is_empty() {
-        let words = envelope
-            .errors
-            .iter()
-            .map(|e| e.message.as_str())
-            .collect::<Vec<_>>()
-            .join("; ");
-        let has = |kind: &str| {
-            envelope
-                .errors
-                .iter()
-                .any(|e| e.kind.as_deref() == Some(kind))
-        };
-        if has("INSUFFICIENT_SCOPES") {
-            let granted = header(headers, "x-oauth-scopes")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|scope| !scope.is_empty())
-                .map(str::to_owned)
-                .collect();
-            return Err(upstream(format!(
-                "the account's token lacks a scope this query needs: {words}"
-            ))
-            .with_reason(PluginBridgeErrorReason::MissingScope { granted }));
-        }
-        if has("RATE_LIMITED") {
-            return Err(rate_limited(format!("GitHub limited the query: {words}")));
-        }
-        if has("NOT_FOUND") {
-            return Err(V1Failure::new(
-                StatusCode::NOT_FOUND,
-                PluginBridgeErrorCode::NotFound,
-                format!("GitHub found nothing: {words}"),
-            ));
-        }
-        return Err(upstream(format!("GitHub refused the query: {words}")));
+        return Err(refusal(&envelope.errors, headers));
     }
     if envelope.data.is_null() {
-        return Err(upstream("GitHub's reply holds no data".to_owned()));
+        return Err(no_data());
     }
     Ok(envelope.data)
+}
+
+/// GitHub's reply as the `data` it could read and the failure of what it could not (an organisation that refuses the
+/// token, a field the token's scopes do not reach), for a read that shows what it got; only a reply without data fails.
+pub fn read_partial_reply(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<(Value, Option<V1Failure>), V1Failure> {
+    let envelope = envelope(status, headers, body)?;
+    let failed = (!envelope.errors.is_empty()).then(|| refusal(&envelope.errors, headers));
+    if envelope.data.is_null() {
+        return Err(failed.unwrap_or_else(no_data));
+    }
+    Ok((envelope.data, failed))
 }
 
 fn unreachable(failure: &HttpFailure) -> V1Failure {
@@ -299,6 +324,20 @@ pub async fn read(
                 wait.ceil()
             ))
         })?;
+    let token = owner_token(call, workspace, owner).await?;
+    let reply = post(call, &token, query, variables).await?;
+    let value = read_reply(reply.status, &reply.headers, &reply.body);
+    tracing::info!(
+        "plugin-v1: {id} github.graphql as {owner}: {}",
+        value
+            .as_ref()
+            .map_or_else(|e| e.body.error.as_str(), |_| "ok")
+    );
+    value
+}
+
+/// The token overlordd reads `owner` as in `workspace` (the module's "Which token"); it never leaves overlordd.
+pub async fn owner_token(call: &Call, workspace: &str, owner: &str) -> Result<String, V1Failure> {
     let account = account_for_owner(&call.deps.db(), workspace, owner)?;
     let exec = call.deps.seams.plugins.exec(&call.deps.env);
     let auth = call
@@ -307,24 +346,54 @@ pub async fn read(
         .github
         .owner_read_auth(&exec, owner, account)
         .await
-        .map_err(|e| {
-            V1Failure::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                PluginBridgeErrorCode::Unavailable,
-                format!("no GitHub token for owner {owner}: {}", e.message()),
-            )
-        })?;
-    let token = match auth.token() {
-        Some(token) => token.to_owned(),
+        .map_err(|e| no_token(&format!("owner {owner}"), &e))?;
+    token_of(exec, &auth).await
+}
+
+/// The token of `gh` account `account`, or of the active one for `None`.
+pub async fn account_token(call: &Call, account: Option<&str>) -> Result<String, V1Failure> {
+    let exec = call.deps.seams.plugins.exec(&call.deps.env);
+    let auth = match account {
+        None => GhAuth::active(),
+        Some(account) => {
+            let (exec, account) = (Arc::clone(&exec), account.to_owned());
+            tokio::task::spawn_blocking(move || account_auth(exec.as_ref(), &account))
+                .await
+                .map_err(Error::internal)?
+                .map_err(|e| no_token("the account", &e))?
+        }
+    };
+    token_of(exec, &auth).await
+}
+
+fn no_token(whom: &str, e: &Error) -> V1Failure {
+    V1Failure::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        PluginBridgeErrorCode::Unavailable,
+        format!("no GitHub token for {whom}: {}", e.message()),
+    )
+}
+
+async fn token_of(exec: Arc<dyn Exec>, auth: &GhAuth) -> Result<String, V1Failure> {
+    match auth.token() {
+        Some(token) => Ok(token.to_owned()),
         None => tokio::task::spawn_blocking(move || active_token(exec.as_ref()))
             .await
-            .map_err(Error::internal)??,
-    };
+            .map_err(Error::internal)?,
+    }
+}
+
+/// Sends one GraphQL document to GitHub with `token`, under the module's timeout: GitHub's reply as it came.
+pub async fn post(
+    call: &Call,
+    token: &str,
+    query: &str,
+    variables: Option<&Value>,
+) -> Result<BytesReply, V1Failure> {
     let body =
         json!({ "query": query, "variables": variables.cloned().unwrap_or_else(|| json!({})) });
     let authorization = format!("bearer {token}");
-    let reply = call
-        .deps
+    call.deps
         .plugins
         .github
         .client(&call.deps.env)?
@@ -339,15 +408,7 @@ pub async fn read(
             Some(TIMEOUT),
         )
         .await
-        .map_err(|e| unreachable(&e))?;
-    let value = read_reply(reply.status, &reply.headers, &reply.body);
-    tracing::info!(
-        "plugin-v1: {id} github.graphql as {owner}: {}",
-        value
-            .as_ref()
-            .map_or_else(|e| e.body.error.as_str(), |_| "ok")
-    );
-    value
+        .map_err(|e| unreachable(&e))
 }
 
 #[cfg(test)]
