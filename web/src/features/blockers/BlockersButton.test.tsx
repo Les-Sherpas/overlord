@@ -62,8 +62,8 @@ async function openList() {
 describe("the Blockers button", () => {
   it("counts every open entry in the worst tone", async () => {
     renderButton();
-    const button = await screen.findByRole("button", { name: "4 blockers" });
-    expect(button.textContent).toBe("4");
+    const button = await screen.findByRole("button", { name: "5 blockers" });
+    expect(button.textContent).toBe("5");
     expect(button.getAttribute("data-tone")).toBe("danger");
   });
 
@@ -101,6 +101,7 @@ describe("the Blockers list", () => {
       "billing-v2 waits on db-migration",
       "Waiting for staging to answer.",
       "The guard refused a force push to main.",
+      BLOCKERS[3]?.prose,
       "Ann stopped with no question, link or card.",
     ]);
     expect(rows[0]?.textContent).toContain("waits on task");
@@ -108,8 +109,8 @@ describe("the Blockers list", () => {
     expect(rows[1]?.textContent).toContain("checked 7×");
     expect(rows[1]?.textContent).toContain("curl -fsS");
     expect(rows[2]?.textContent).toContain("git push --force origin main");
-    expect(rows[3]?.getAttribute("data-bar")).toBe("danger");
-    expect(rows[3]?.textContent).toContain("Told the user");
+    expect(rows[4]?.getAttribute("data-bar")).toBe("danger");
+    expect(rows[4]?.textContent).toContain("Told the user");
     expect(rows[0]?.textContent).not.toContain("Told the user");
   });
 
@@ -123,6 +124,14 @@ describe("the Blockers list", () => {
         query: { project: PROJECT },
       }),
     );
+  });
+
+  it("links each row to its task's session chat by the task name, not the agent's", async () => {
+    renderButton();
+    const list = await openList();
+    const link = within(list).getByRole("link", { name: "hotfix-login" });
+    expect(link.getAttribute("href")).toContain("/sessions/Cy");
+    expect(within(list).queryByText(/Cy ·/u)).toBeNull();
   });
 
   it("clears a task link through the task-deps route with its two slugs", async () => {

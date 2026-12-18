@@ -4,13 +4,15 @@ import type { QuickChoice } from "@overlord/core/home/needs";
 import { useQuickAnswer } from "@overlord/core/home/useQuickAnswer";
 import { askIsStale, excerpt } from "@overlord/core/notes/lists";
 import { agoPast } from "@overlord/core/time";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { cn } from "cn";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorLine } from "@/components/ErrorLine";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { AskForm, DeclineAsk } from "@/features/asks/AskForm";
 import { ActionCard } from "@/features/chat/ActionCard";
 import { CiteItem } from "@/features/dashboard/CiteItem";
+import { followInApp, type InAppLink } from "@/lib/links";
 
 /** Past a day an age turns warn and semibold: the question has waited long. */
 export function Age({
@@ -27,7 +29,9 @@ export function Age({
 }) {
   const age = agoPast(at, now);
   return age === "" ? null : (
-    <span className={stale ? "font-semibold text-warn tabular-nums" : "tabular-nums"}>
+    <span
+      className={cn("shrink-0 whitespace-nowrap tabular-nums", stale && "font-semibold text-warn")}
+    >
       <span className="sr-only">{verb} </span>
       {age}
     </span>
@@ -42,9 +46,57 @@ const BAR: Readonly<Record<RowBar, string>> = {
   warn: "bg-warn-core",
 };
 
-/** One row: who asks and since when, the question in prose, then the row's answers and Cite. */
+/**
+ * The question in prose, cut at three lines; Show all, under a cut one, unfolds it. `relative` keeps the toggle over a
+ * linked row's stretched band.
+ */
+function RowSummary({ text }: { readonly text: string }) {
+  const para = useRef<HTMLParagraphElement>(null);
+  const [full, setFull] = useState(false);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const p = para.current;
+    if (p === null || full) {
+      return;
+    }
+    const measure = () => setCut(p.scrollHeight > p.clientHeight);
+    measure();
+    const seen = new ResizeObserver(measure);
+    seen.observe(p);
+    return () => seen.disconnect();
+  }, [full]);
+  return (
+    <div className="flex flex-col items-start">
+      <p
+        className={cn("text-pretty text-sm break-words", !full && "line-clamp-3")}
+        ref={para}
+        title={full ? undefined : text}
+      >
+        {text}
+      </p>
+      {cut ? (
+        <Button
+          aria-expanded={full}
+          className="relative px-0"
+          onClick={() => setFull(!full)}
+          size="xs"
+          variant="link"
+        >
+          {full ? "Show less" : "Show all"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * One row: who asks and since when, the question in prose, then the row's answers and Cite. With `link`, the asker is
+ * a link whose `::before` spans the row, so a click anywhere on it follows the link; the row's controls are
+ * `relative`, drawn over that band.
+ */
 export function QuestionRowShell({
   asker,
+  link,
   age,
   summary,
   detail,
@@ -57,6 +109,8 @@ export function QuestionRowShell({
   children,
 }: {
   readonly asker: string;
+  /** Where the whole row leads; `title` describes it. None: the row is not a link. */
+  readonly link?: (InAppLink & { readonly title: string }) | undefined;
   readonly age: ReactNode;
   /** The question in prose; none when `body` is a card, which carries its own title. */
   readonly summary?: string | undefined;
@@ -85,7 +139,11 @@ export function QuestionRowShell({
     <li
       data-pointed={pointed ? "" : undefined}
       ref={row}
-      className="relative flex shrink-0 flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3"
+      className={cn(
+        "relative flex shrink-0 flex-col gap-1.5 border-b border-border-faint px-3 py-2.5 last:border-b-0 pointer-coarse:py-3",
+        link !== undefined &&
+          "cursor-pointer hover:bg-muted/70 has-[[data-row-link]:focus-visible]:bg-muted/70",
+      )}
       data-bar={bar}
     >
       {bar === undefined ? null : (
@@ -94,26 +152,34 @@ export function QuestionRowShell({
       <div className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
         <span className="flex min-w-0 items-center gap-1.5">
           {chip}
-          <span className="min-w-0 truncate font-medium text-foreground">{asker}</span>
+          {link === undefined ? (
+            <span className="min-w-0 truncate font-medium text-foreground">{asker}</span>
+          ) : (
+            <a
+              className="min-w-0 truncate font-medium text-foreground outline-none before:absolute before:inset-0 before:content-[''] focus-visible:underline"
+              data-row-link=""
+              href={link.href}
+              onClick={(event) => followInApp(event, link.follow)}
+              title={link.title}
+            >
+              {asker}
+            </a>
+          )}
         </span>
         {age}
       </div>
-      {summary === undefined ? null : (
-        <p className="line-clamp-3 text-pretty text-sm break-words" title={summary}>
-          {summary}
-        </p>
-      )}
+      {summary === undefined ? null : <RowSummary text={summary} />}
       {note === undefined ? null : (
-        <div className="text-pretty text-xs text-muted-foreground">{note}</div>
+        <div className="relative text-pretty text-xs text-muted-foreground">{note}</div>
       )}
       {detail === undefined ? null : (
-        <code className="block max-h-24 overflow-y-auto rounded-sm bg-muted px-2 py-1 font-mono text-muted-foreground text-xs break-all whitespace-pre-wrap">
+        <code className="relative block max-h-24 overflow-y-auto rounded-sm bg-muted px-2 py-1 font-mono text-muted-foreground text-xs break-all whitespace-pre-wrap">
           {detail}
         </code>
       )}
       {body}
       {children === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-1.5">{children}</div>
+        <div className="relative flex flex-wrap items-center gap-1.5">{children}</div>
       )}
       {failure == null ? null : (
         <ErrorLine className="text-pretty" size="xs">

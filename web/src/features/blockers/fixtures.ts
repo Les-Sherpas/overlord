@@ -62,6 +62,23 @@ export const BLOCKERS: readonly BlockerJson[] = [
   },
   {
     detail: null,
+    id: "B15",
+    kind: "parked",
+    name: "parked",
+    owner: "user",
+    probe: null,
+    prose:
+      "Parked until the user says whether the invoice backfill may run against the staging copy: the copy is three days old, the backfill rewrites every invoice line of the quarter, and a second run would double the credit notes it issues, so it holds until someone confirms the copy is fresh enough.",
+    raised: ago(30),
+    raised_by: "Dee",
+    rung: 0,
+    session: "Dee-4f21",
+    slug: "invoice-backfill-quarterly",
+    target: null,
+    tone: "info",
+  },
+  {
+    detail: null,
     id: "B14",
     kind: "broken-agent",
     name: "undeclared-stop",
