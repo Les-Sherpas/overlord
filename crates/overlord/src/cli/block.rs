@@ -392,6 +392,14 @@ fn resolve_watch(ctx: &Ctx, who: &Actor, name: &str, every_default: &str) -> Res
         }
         let description = require(ctx, "description", "probe")?;
         let spec = check_probe(name, description, script, None, every, ctx.now)?;
+        // Shell is discouraged, not refused: one nudge, and a proposer that keeps shell says so with `--shell`.
+        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh)
+            && !ctx.args.flag("shell")
+        {
+            return Err(Error::refused(format!(
+                "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again with `--shell`"
+            )));
+        }
         let params = ctx.args.strs("params").unwrap_or_default();
         check_param_names(params)?;
         blockers::put_probe(
