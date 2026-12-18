@@ -88,12 +88,12 @@ chmod 755 ~/.local/share/overlord-mac-node/overlord-mac-node
 ~/.local/share/overlord-mac-node/overlord-mac-node install         # the two LaunchAgents; links ~/.local/bin/overlord-mac-node
 ```
 
-Check: `launchctl print gui/$(id -u)/io.spare-cycles.overlord.mac-helper | grep -E 'state|sockets'`, `ls -l
-~/.local/state/overlord-mac-helper/helper.sock` (`srw-------`), and the wire by hand (the first request compiles the
-Swift, a few seconds; `check` answers 0 with Touch ID, 4 without):
+Check: `launchctl print gui/$(id -u)/io.spare-cycles.overlord.mac-helper | grep -E 'state|sockets'`, `nc -z 127.0.0.1
+47821`, and the wire by hand (the first request compiles the Swift, a few seconds; `check` answers 0 with Touch ID, 4
+without; a wrong token answers 64):
 
 ```bash
-printf 'overlord-mac-helper/1\n1\n%s\n' "$(printf check | base64)" | nc -U ~/.local/state/overlord-mac-helper/helper.sock | head -1
+printf 'overlord-mac-helper/2\n%s\n1\n%s\n' "$(cat ~/.config/overlord-mac-node/helper.token)" "$(printf check | base64)" | nc 127.0.0.1 47821 | head -1
 ```
 
 **UNPROVEN**: `docker cp "$id:/usr/local/share/overlord-mac-node" -` (a directory out of the image, extracted into

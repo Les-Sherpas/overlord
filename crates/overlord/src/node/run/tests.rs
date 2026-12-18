@@ -149,3 +149,15 @@ async fn a_stop_during_a_spawn_that_never_starts_ends_the_node_at_once_and_the_p
         .expect("SIGTERM during a spawn that never ends: the node stops at once")
         .unwrap();
 }
+
+#[test]
+fn a_node_whose_hub_is_not_up_yet_asks_again_within_seconds_not_after_five_minutes() {
+    use crate::mimic::sync::{Outcome, SYNC_EVERY};
+    let kept = Outcome::Kept("Mimic unreachable".into());
+    let waits: Vec<u64> = (1..=10)
+        .map(|n| super::models_wait(&kept, n).as_secs())
+        .collect();
+    assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    assert_eq!(super::models_wait(&Outcome::Written(3), 0), SYNC_EVERY);
+    assert_eq!(super::models_wait(&Outcome::Unchanged(3), 0), SYNC_EVERY);
+}

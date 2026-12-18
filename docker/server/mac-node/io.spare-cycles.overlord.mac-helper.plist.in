@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The container node's helper (docs/specs/2026-12-15-mac-node-compose.md §2): launchd owns the socket and starts the
+<!-- The container node's helper (docs/specs/2026-12-15-mac-node-compose.md §2): launchd owns the loopback TCP port (a container reaches the Mac's 127.0.0.1, never a Mac Unix socket) and starts the
      wrapper once per connection, the connection as its stdin and stdout. Written by `overlord-mac-node install`. -->
 <plist version="1.0">
 <dict>
@@ -14,10 +14,10 @@
 	<dict>
 		<key>Listeners</key>
 		<dict>
-			<key>SockPathName</key>
-			<string>@SOCKET@</string>
-			<key>SockPathMode</key>
-			<integer>384</integer>
+			<key>SockNodeName</key>
+			<string>127.0.0.1</string>
+			<key>SockServiceName</key>
+			<string>@PORT@</string>
 		</dict>
 	</dict>
 	<key>inetdCompatibility</key>
@@ -29,6 +29,8 @@
 	<dict>
 		<key>PATH</key>
 		<string>@PATH@</string>
+		<key>OVERLORD_MAC_HELPER_TOKEN_FILE</key>
+		<string>@TOKEN@</string>
 	</dict>
 	<key>ProcessType</key>
 	<string>Interactive</string>

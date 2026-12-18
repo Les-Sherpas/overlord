@@ -25,6 +25,8 @@ regexes = [
   '''^ann:s3cr3t$''',
   '''^(glpat-)?abcdef123456$''',
   '''^abcdefgh12345$''',
+  # The helper token of scripts/mac-node.test.ts as commit 3ba3a6b3 first wrote it (`"0123456789abcdef".repeat(4)`).
+  '''^0123456789abcdef$''',
   # A session name in the ask-tools eval's cases: a name, no key.
   '''^SpongyCurie-4401$''',
   # The GitHub App key's doc comment and its not-an-RSA-key test vector, as commit 57bd352ed added them: prose and a
