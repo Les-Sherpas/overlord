@@ -1,19 +1,23 @@
-//! The écluse lane: a repository named in `merge.ecluse-repos` lands through écluse, the merge queue
-//! (`crates/ecluse`), never through a call. Everything up to `ready` is unchanged (order, attach, review, checks).
-//! Then:
+//! The écluse lanes: a repository écluse, the merge queue, lands is never landed by a call. Its lane is decided per
+//! slot, each slots pass reading it once per repository ([`Lanes`]):
 //!
-//! - **enqueue**: the round a slot is callable (ready, approved or low-risk, green; [`super::callable`]) overlordd puts
-//!   its pull request in écluse's queue (`POST /v1/entries`, pinned to the head) instead of telling the orchestrator to
-//!   call it, once per head ([`QUEUED`]). The mass-deletion gate and the ready gate (`super::ready_gate`) run first: a
-//!   head that fails the ready gate (no check, a required check missing, a red one, a conflict) goes back to
-//!   `preparing` ([`NOT_READY`]), one whose checks still run waits a round. The squash title and body are the
-//!   Conventional Commit message the land would have written;
-//! - **no call**: `merge_call` refuses a slot of the lane, and the land does nothing for one (a call made before the
-//!   repository joined the lane waits for its call to end): only écluse merges there, so the two never both merge;
-//! - **landed**: écluse squash-merges it; the slot settles `merged` from GitHub as any merged pull request does;
-//! - **ejected**: écluse's check run `écluse` on the head turns red (`checks_failed`, `conflict`, `timeout`,
-//!   `not_mergeable`), so the slot settles `ci-red` and its session is told the check and its summary, as for any red
-//!   check; it fixes, pushes, readies again, and the new head is queued again.
+//! - **label lane**: [`LANE_FILE`] exists on the repository's default branch and the slot's base is that branch. The
+//!   round a slot is callable, overlordd approves its head as its own GitHub App and adds the file's label
+//!   ([`label`]); écluse admits the labelled, approved, green pull request and merges it;
+//! - **POST lane**: else `merge.ecluse-repos` names the repository: the round a slot is callable overlordd approves its
+//!   head as its App, then puts its pull request in écluse's queue (`POST /v1/entries`, pinned to the head), once per
+//!   head ([`QUEUED`]). The mass-deletion gate and the ready gate (`super::ready_gate`) run first: a head that fails the
+//!   ready gate (no check, a required check missing, a red one, a conflict) goes back to `preparing` ([`NOT_READY`]), one
+//!   whose checks still run waits a round. The squash title and body are the Conventional Commit message the land would
+//!   have written;
+//! - else Overlord's own land.
+//!
+//! In both écluse lanes only an approving verdict lets a slot through (no low-risk merge before its review),
+//! `merge_call` refuses the slot, and the land does nothing for one (a call made before the repository joined the lane
+//! waits for its call to end): only écluse merges there. When [`LANE_FILE`] cannot be read the lane is unknown and
+//! nothing is called, landed or labelled for the repository that pass. A `changes` verdict is posted to GitHub as the
+//! App's request for changes on the head. The slot settles `merged` from GitHub as any merged pull request does, and an
+//! ejection (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check.
 //!
 //! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
 //! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
@@ -21,10 +25,12 @@
 //! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
 //! browser never talks to écluse, which sits behind an IP allowlist and this token.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use overlord_core::conventional::{MergedPr, required_for, squash_message};
+use overlord_core::exec::Ran;
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
@@ -32,15 +38,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use super::attach::not_conventional;
+use super::attach::{not_conventional, repo_auth};
 use super::ci::slot_ci;
 use super::facts::list;
-use super::gh::ignored_checks;
+use super::gh::{call_with, file_at, ignored_checks};
 use super::policy::conventional_owners;
-use super::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
+use super::ready_gate::{NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
+use super::renumber::{ask_renumber, renumber_asked_on};
+use super::sequenced::{Claim, Sequenced, logged_claims};
 use super::slots::{
     Slot, SlotState, event, event_logged, set_state, slot_of_no, tell_orchestrator, tell_worker,
 };
+use crate::github_app::daemon::{DaemonGithub, GhAuth};
+use crate::locks::lock;
+use crate::sha::short;
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
 
@@ -57,11 +68,321 @@ pub const REFUSED: &str = "ecluse-refused";
 /// `<head> <why>`. Queued once its session marks it ready again, on that head too.
 pub const NOT_READY: &str = "ecluse-not-ready";
 
-/// Whether écluse lands `repo`'s pull requests in workspace `key`.
-pub fn lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
+/// overlordd's App posted its approving review on the slot's head: detail, the head.
+pub const APPROVED: &str = "ecluse-approved";
+/// overlordd's App posted its request for changes on the slot's head, after a `changes` verdict: detail, the head.
+pub const CHANGES_REQUESTED: &str = "ecluse-changes-requested";
+
+/// The file whose presence on a repository's default branch puts the repository in the label lane: écluse reads its
+/// queue's settings there.
+pub const LANE_FILE: &str = ".github/ecluse.toml";
+/// The label écluse admits pull requests by when [`LANE_FILE`] names none.
+pub const DEFAULT_LABEL: &str = "queue";
+
+/// Whether `merge.ecluse-repos` names `repo` in workspace `key`: the POST lane, unless [`LANE_FILE`] puts it in the
+/// label lane.
+pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
     Ok(list(&stored_text(db, key, REPOS, "")?)
         .iter()
         .any(|r| r.eq_ignore_ascii_case(repo)))
+}
+
+/// How a slot's pull request lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lane {
+    /// écluse admits it once it carries this label and overlordd's approval ([`label`]).
+    Label(String),
+    /// overlordd posts it to écluse's API ([`enqueue`]).
+    Post,
+    /// Overlord's own land, after the orchestrator's call.
+    Land,
+}
+
+impl Lane {
+    /// Whether écluse merges it: no call, no land, no merge before its review.
+    pub fn is_ecluse(&self) -> bool {
+        !matches!(self, Lane::Land)
+    }
+}
+
+/// The lanes one slots pass read: [`LANE_FILE`] read once per repository and default branch, an unreadable one kept
+/// unreadable until the next pass.
+#[derive(Debug, Default)]
+pub struct Lanes {
+    files: HashMap<(String, String), Result<Option<String>, String>>,
+}
+
+impl Lanes {
+    /// The lane of `slot`. An unreadable [`LANE_FILE`] is [`Error::Unavailable`]: the caller calls, lands and labels
+    /// nothing for the slot.
+    pub async fn of(
+        &mut self,
+        db: &Arc<Mutex<Db>>,
+        exec: &Arc<dyn Exec>,
+        github: &DaemonGithub,
+        key: &str,
+        slot: &Slot,
+    ) -> Result<Lane, Error> {
+        let default = if slot.default_base.is_empty() {
+            &slot.base
+        } else {
+            &slot.default_base
+        };
+        if slot.base == *default {
+            let at = (slot.repo.to_ascii_lowercase(), default.clone());
+            if !self.files.contains_key(&at) {
+                let read = read_lane_label(db, exec, github, key, &slot.repo, default)
+                    .await
+                    .map_err(|e| e.message().to_owned());
+                self.files.insert(at.clone(), read);
+            }
+            match self.files.get(&at) {
+                Some(Ok(Some(label))) => return Ok(Lane::Label(label.clone())),
+                Some(Err(why)) => {
+                    return Err(Error::Unavailable(format!(
+                        "{}: {LANE_FILE} on {default} could not be read, so whether écluse lands it is unknown: \
+                         nothing is called, landed or labelled for it until it is read: {why}",
+                        slot.repo
+                    )));
+                }
+                Some(Ok(None)) | None => {}
+            }
+        }
+        Ok(if in_post_lane(&lock(db), key, &slot.repo)? {
+            Lane::Post
+        } else {
+            Lane::Land
+        })
+    }
+}
+
+/// The label [`LANE_FILE`] on `branch` of `repo` names ([`DEFAULT_LABEL`] when none); `None` when the file does not
+/// exist there. Read as overlordd's App where it is installed.
+async fn read_lane_label(
+    db: &Arc<Mutex<Db>>,
+    exec: &Arc<dyn Exec>,
+    github: &DaemonGithub,
+    key: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<Option<String>, Error> {
+    let auth = repo_auth(db, exec, github, key, repo).await?;
+    let (reader, repo, branch) = (Arc::clone(exec), repo.to_owned(), branch.to_owned());
+    let text = tokio::task::spawn_blocking(move || {
+        file_at(reader.as_ref(), &auth, &repo, LANE_FILE, &branch)
+    })
+    .await
+    .map_err(Error::internal)??;
+    text.as_deref().map(lane_label).transpose()
+}
+
+/// The label a [`LANE_FILE`]'s `text` names: its `label` key, [`DEFAULT_LABEL`] without one. écluse checks the other
+/// keys.
+pub fn lane_label(text: &str) -> Result<String, Error> {
+    let table: toml::Table = toml::from_str(text)
+        .map_err(|e| Error::internal(format!("{LANE_FILE}: {}", e.message())))?;
+    match table.get("label") {
+        None => Ok(DEFAULT_LABEL.to_owned()),
+        Some(toml::Value::String(label)) if !label.trim().is_empty() => Ok(label.clone()),
+        Some(other) => Err(Error::internal(format!(
+            "{LANE_FILE}: `label` is {other}, expected a label name"
+        ))),
+    }
+}
+
+/// Run `gh` with `argv` as `auth`.
+async fn gh(exec: &Arc<dyn Exec>, auth: &GhAuth, argv: &[&str]) -> Ran {
+    exec.run_async(&call_with(argv, auth.env())).await
+}
+
+fn gh_error(what: &str, ran: &Ran) -> Error {
+    Error::internal(format!("{what}: {}", ran.err.trim()))
+}
+
+/// overlordd's App on `repo`, or why it cannot act there.
+async fn app_of(
+    github: &DaemonGithub,
+    repo: &str,
+    does: &str,
+) -> Result<Result<GhAuth, String>, Error> {
+    Ok(github.app_auth(repo).await?.ok_or_else(|| {
+        format!("overlordd's GitHub App is not installed on {repo}, so it cannot {does}: install it there")
+    }))
+}
+
+/// GitHub's `reviewDecision` of `repo#pr`: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
+async fn review_decision(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    repo: &str,
+    pr: i64,
+) -> Result<String, Error> {
+    let number = pr.to_string();
+    let ran = gh(
+        exec,
+        auth,
+        &[
+            "gh",
+            "pr",
+            "view",
+            &number,
+            "--repo",
+            repo,
+            "--json",
+            "reviewDecision",
+        ],
+    )
+    .await;
+    if ran.code != 0 {
+        return Err(gh_error(
+            &format!("gh pr view {repo}#{pr} reviewDecision"),
+            &ran,
+        ));
+    }
+    let read: Value = serde_json::from_str(&ran.out)
+        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))?;
+    Ok(read
+        .get("reviewDecision")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned())
+}
+
+/// Post a review `event` (`APPROVE`, `REQUEST_CHANGES`) on `head` of `repo#pr`, as `auth`.
+async fn post_review(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    repo: &str,
+    pr: i64,
+    head: &str,
+    event: &str,
+    body: &str,
+) -> Result<(), Error> {
+    let path = format!("repos/{repo}/pulls/{pr}/reviews");
+    let (event, commit, body) = (
+        format!("event={event}"),
+        format!("commit_id={head}"),
+        format!("body={body}"),
+    );
+    let ran = gh(
+        exec,
+        auth,
+        &[
+            "gh", "api", "-X", "POST", &path, "-f", &event, "-f", &commit, "-f", &body,
+        ],
+    )
+    .await;
+    if ran.code != 0 {
+        return Err(gh_error(&format!("gh api {path} ({event})"), &ran));
+    }
+    Ok(())
+}
+
+/// Make sure `slot`'s head carries an approving review by overlordd's App, once per head ([`APPROVED`]): posted unless
+/// GitHub already counts the pull request approved. The caller checked that Overlord's verdict approves this head.
+/// `Ok(Err(why))` when the App cannot approve there.
+pub(super) async fn ensure_approved(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    pr: i64,
+) -> Result<Result<(), String>, Error> {
+    let (key, head) = (slot.workspace.as_str(), slot.head_sha.as_str());
+    if event_logged(&s.db(), key, slot.slot_no, APPROVED, head)? {
+        return Ok(Ok(()));
+    }
+    let auth = match app_of(&s.github, &slot.repo, "approve its head").await? {
+        Ok(auth) => auth,
+        Err(why) => return Ok(Err(why)),
+    };
+    if review_decision(exec, &auth, &slot.repo, pr).await? == "APPROVED" {
+        return Ok(Ok(()));
+    }
+    let body = format!(
+        "Overlord's review approved {} (merge slot {}).",
+        short(head),
+        slot.label()
+    );
+    post_review(exec, &auth, &slot.repo, pr, head, "APPROVE", &body).await?;
+    event(&s.db(), key, slot.slot_no, s.now(), APPROVED, head)?;
+    Ok(Ok(()))
+}
+
+/// Post `note`, a `changes` verdict on `slot`'s head, as the App's request for changes on that head, once per head
+/// ([`CHANGES_REQUESTED`]). `Ok(Err(why))` when the App cannot review there.
+pub(super) async fn request_changes(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    pr: i64,
+    note: &str,
+) -> Result<Result<(), String>, Error> {
+    let (key, head) = (slot.workspace.as_str(), slot.head_sha.as_str());
+    if event_logged(&s.db(), key, slot.slot_no, CHANGES_REQUESTED, head)? {
+        return Ok(Ok(()));
+    }
+    let auth = match app_of(&s.github, &slot.repo, "request changes on its head").await? {
+        Ok(auth) => auth,
+        Err(why) => return Ok(Err(why)),
+    };
+    let body = if note.trim().is_empty() {
+        format!("Overlord's review asked for changes on {}.", short(head))
+    } else {
+        format!(
+            "Overlord's review asked for changes on {}: {note}",
+            short(head)
+        )
+    };
+    post_review(exec, &auth, &slot.repo, pr, head, "REQUEST_CHANGES", &body).await?;
+    event(&s.db(), key, slot.slot_no, s.now(), CHANGES_REQUESTED, head)?;
+    Ok(Ok(()))
+}
+
+/// Add `label` to `repo#pr`, as overlordd's App.
+pub(super) async fn add_label(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    repo: &str,
+    pr: i64,
+    label: &str,
+) -> Result<(), Error> {
+    let path = format!("repos/{repo}/issues/{pr}/labels");
+    let field = format!("labels[]={label}");
+    let ran = gh(
+        exec,
+        auth,
+        &["gh", "api", "-X", "POST", &path, "-f", &field],
+    )
+    .await;
+    if ran.code != 0 {
+        return Err(gh_error(&format!("gh api {path} (add `{label}`)"), &ran));
+    }
+    Ok(())
+}
+
+/// Remove `label` from `repo#pr`; a label the pull request no longer carries is removed already.
+pub(super) async fn remove_label(
+    exec: &Arc<dyn Exec>,
+    auth: &GhAuth,
+    repo: &str,
+    pr: i64,
+    label: &str,
+) -> Result<(), Error> {
+    let name = percent_encoding::utf8_percent_encode(label, percent_encoding::NON_ALPHANUMERIC);
+    let path = format!("repos/{repo}/issues/{pr}/labels/{name}");
+    let ran = gh(exec, auth, &["gh", "api", "-X", "DELETE", &path]).await;
+    if ran.code != 0 && !ran.err.contains("HTTP 404") {
+        return Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran));
+    }
+    Ok(())
+}
+
+/// Who writes labels on `repo`: overlordd's App, which also approved the head.
+pub(super) async fn label_auth(
+    github: &DaemonGithub,
+    repo: &str,
+) -> Result<Result<GhAuth, String>, Error> {
+    app_of(github, repo, "label its pull requests").await
 }
 
 /// What an enqueue asks écluse.
@@ -85,8 +406,69 @@ pub enum Answer {
     Refused(String),
 }
 
-/// Put `slot`'s head in écluse's queue, once per head. Every refusal is told to the orchestrator once per head; a
-/// failure to reach écluse is returned, and the next round tries again.
+/// How a lane names what it does with a slot's head, in its notes and notices.
+#[derive(Debug, Clone, Copy)]
+struct Doing {
+    /// `queued in écluse`, `labelled for écluse`.
+    done: &'static str,
+    /// The mass-deletion gate's words: `cannot be queued`.
+    refused: &'static str,
+}
+
+const QUEUING: Doing = Doing {
+    done: "queued in écluse",
+    refused: "cannot be queued",
+};
+const LABELLING: Doing = Doing {
+    done: "labelled for écluse",
+    refused: "cannot be labelled",
+};
+
+/// What runs before écluse gets a slot's head, as the land runs it before a merge: the mass-deletion gate, then the
+/// ready gate. `Some` with the pull request as read once both pass; `None` when the slot was refused, sent back to
+/// `preparing`, or waits on GitHub a round.
+async fn gates(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    pr: i64,
+    doing: Doing,
+    now: f64,
+) -> Result<Option<ReadyRead>, Error> {
+    let key = slot.workspace.as_str();
+    let head = slot.head_sha.as_str();
+    if let Some(refusal) =
+        super::mass_deletion::gate(&s.db, exec, &s.github, key, slot, Some(head), doing.refused)
+            .await?
+    {
+        refuse(s, slot, &refusal, doing, now).await?;
+        return Ok(None);
+    }
+    let read = read_ready(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
+    if read.view.head != head {
+        return Ok(None);
+    }
+    let ignored = ignored_checks(&s.db(), key)?;
+    let covered =
+        slot_ci(&s.db(), key, slot.slot_no)?.map_or_default(|c| c.covered_on(head).to_vec());
+    if let Some(problem) = not_ready(&ReadyFacts {
+        mergeable: &read.view.mergeable,
+        rollup: &read.view.rollup,
+        ignored: &ignored,
+        required: &read.required,
+        covered: &covered,
+    }) {
+        // Still settling on GitHub: the next round reads it again.
+        if !matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
+            unready(s, slot, &problem, doing, now).await?;
+        }
+        return Ok(None);
+    }
+    Ok(Some(read))
+}
+
+/// Put `slot`'s head in écluse's queue, once per head, approved first by overlordd's App. Every refusal is told to the
+/// orchestrator once per head; a failure to reach GitHub or écluse is returned, and the next round tries again.
 pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> Result<(), Error> {
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
@@ -99,40 +481,10 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
             return Ok(());
         }
     }
-    if let Some(refusal) = super::mass_deletion::gate(
-        &s.db,
-        exec,
-        &s.github,
-        key,
-        slot,
-        Some(head),
-        "cannot be queued",
-    )
-    .await?
-    {
-        return refuse(s, slot, &refusal, now).await;
-    }
-    let read = read_ready(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
-    let view = &read.view;
-    if view.head != head {
+    let Some(read) = gates(s, exec, slot, pr, QUEUING, now).await? else {
         return Ok(());
-    }
-    let ignored = ignored_checks(&s.db(), key)?;
-    let covered =
-        slot_ci(&s.db(), key, slot.slot_no)?.map_or_default(|c| c.covered_on(head).to_vec());
-    if let Some(problem) = not_ready(&ReadyFacts {
-        mergeable: &view.mergeable,
-        rollup: &view.rollup,
-        ignored: &ignored,
-        required: &read.required,
-        covered: &covered,
-    }) {
-        // Still settling on GitHub: the next round reads it again.
-        if matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
-            return Ok(());
-        }
-        return unready(s, slot, &problem, now).await;
-    }
+    };
+    let view = &read.view;
     let owners = conventional_owners(&s.db(), key)?;
     let (title, message) = if owners.is_some_and(|o| required_for(&slot.repo, &o)) {
         let own = MergedPr {
@@ -142,7 +494,9 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
         };
         match squash_message(&own, &[]) {
             Ok(m) => (m.subject, m.body),
-            Err(e) => return refuse(s, slot, &not_conventional(&slot.repo, &e), now).await,
+            Err(e) => {
+                return refuse(s, slot, &not_conventional(&slot.repo, &e), QUEUING, now).await;
+            }
         }
     } else {
         (format!("{} (#{pr})", view.title), String::new())
@@ -157,10 +511,14 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
                 "{} is missing: write écluse's API token there (0600), the value of Secret Manager's gke-apps-ecluse-api-token",
                 token_file.display()
             ),
+            QUEUING,
             now,
         )
         .await;
     };
+    if let Err(why) = ensure_approved(s, exec, slot, pr).await? {
+        return refuse(s, slot, &why, QUEUING, now).await;
+    }
     let request = Request {
         repo: slot.repo.clone(),
         base: slot.base.clone(),
@@ -179,14 +537,229 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
             );
             Ok(())
         }
-        Answer::Refused(why) => refuse(s, slot, &why, now).await,
+        Answer::Refused(why) => refuse(s, slot, &why, QUEUING, now).await,
     }
 }
 
-/// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would queue it: the slot goes back to `preparing`
+/// The slot's head carries écluse's label: detail, `<head> <label>`. Its label is on while it was logged more often than
+/// [`UNLABELLED`] with the same detail.
+pub const LABELLED: &str = "ecluse-labelled";
+/// overlordd took the label off the slot's pull request again (or found it gone with the merge): detail, as
+/// [`LABELLED`]'s.
+pub const UNLABELLED: &str = "ecluse-unlabelled";
+
+/// Whether `slot_no` carries the label `detail` (`<head> <label>`) overlordd added.
+fn label_on(db: &Db, key: &str, slot_no: i64, detail: &str) -> Result<bool, Error> {
+    let count = |kind: &str| -> Result<i64, Error> {
+        Ok(db.conn().query_row(
+            "SELECT COUNT(*) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
+            rusqlite::params![key, slot_no, kind, detail],
+            |r| r.get(0),
+        )?)
+    };
+    Ok(count(LABELLED)? > count(UNLABELLED)?)
+}
+
+/// The labels overlordd added in workspace `key` and has not taken off: each slot and its `<head> <label>` detail.
+fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT e.slot_no, e.detail FROM merge_event e WHERE e.workspace=?1 AND e.kind=?2
+          GROUP BY e.slot_no, e.detail
+         HAVING COUNT(*) > (SELECT COUNT(*) FROM merge_event u
+                             WHERE u.workspace=?1 AND u.slot_no=e.slot_no AND u.kind=?3 AND u.detail=e.detail)",
+    )?;
+    let rows = stmt
+        .query_map(rusqlite::params![key, LABELLED, UNLABELLED], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Label callable `slot`'s head for écluse, once per head: what the land runs before a merge runs first (a sequenced
+/// entry that collides is renumbered by the orchestrator, one another labelled slot claims waits for it to land, then
+/// the mass-deletion and ready gates), then overlordd's App approves the head and adds `label`. The caller checked the
+/// plan lists it callable, Overlord's verdict approves its head, its checks pass and `merge.auto-merge` lets it go.
+pub async fn label(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    label: &str,
+    branch: &str,
+    sequenced: &Sequenced,
+    now: f64,
+) -> Result<(), Error> {
+    let key = slot.workspace.as_str();
+    let head = slot.head_sha.as_str();
+    let Some(pr) = slot.pr else { return Ok(()) };
+    let detail = format!("{head} {label}");
+    {
+        let db = s.db();
+        if label_on(&db, key, slot.slot_no, &detail)?
+            || event_logged(&db, key, slot.slot_no, REFUSED, head)?
+        {
+            return Ok(());
+        }
+    }
+    match sequenced {
+        Sequenced::Clear => {}
+        // Its head's files or its repository's declaration are not read yet: the next round knows.
+        Sequenced::Unread => return Ok(()),
+        Sequenced::Collides(c) => {
+            if renumber_asked_on(&s.db(), slot, head)?.is_none() {
+                ask_renumber(s, slot, branch, c, now).await?;
+            }
+            return Ok(());
+        }
+    }
+    if let Some(claim) = labelled_claim(&s.db(), slot)? {
+        tracing::info!(
+            "overlordd: slots {key}: {}: not labelled while #{} carries écluse's label and also changes `{}`",
+            slot.label(),
+            claim.slot_no,
+            claim.entry
+        );
+        return Ok(());
+    }
+    if gates(s, exec, slot, pr, LABELLING, now).await?.is_none() {
+        return Ok(());
+    }
+    if let Err(why) = ensure_approved(s, exec, slot, pr).await? {
+        return refuse(s, slot, &why, LABELLING, now).await;
+    }
+    let auth = match label_auth(&s.github, &slot.repo).await? {
+        Ok(auth) => auth,
+        Err(why) => return refuse(s, slot, &why, LABELLING, now).await,
+    };
+    add_label(exec, &auth, &slot.repo, pr, label).await?;
+    event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
+    tracing::info!(
+        "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
+        slot.label(),
+        short(head)
+    );
+    Ok(())
+}
+
+/// A claim on a sequenced entry `slot`'s head changes by another live slot that carries écluse's label on its head:
+/// `slot` waits for it to land, then renumbers.
+fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
+    for claim in logged_claims(db, slot)? {
+        let Some(other) = slot_of_no(db, &slot.workspace, claim.slot_no)? else {
+            continue;
+        };
+        let prefix = format!("{} ", other.head_sha);
+        if labels_on(db, &slot.workspace)?
+            .iter()
+            .any(|(no, detail)| *no == other.slot_no && detail.starts_with(&prefix))
+        {
+            return Ok(Some(claim));
+        }
+    }
+    Ok(None)
+}
+
+/// Take écluse's label off every pull request overlordd labelled whose slot no longer holds it: cancelled or settled,
+/// its head moved, or no longer callable (`keep` names the callable slots whose label stays). A merged slot's label went
+/// with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
+/// failure is logged and the next round tries again.
+pub async fn withdraw_labels(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
+    key: &str,
+    keep: &std::collections::BTreeSet<i64>,
+    now: f64,
+) {
+    let labels = match labels_on(&s.db(), key) {
+        Ok(labels) => labels,
+        Err(e) => {
+            tracing::info!("overlordd: slots {key}: écluse labels: {}", e.message());
+            return;
+        }
+    };
+    for (slot_no, detail) in labels {
+        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, keep, now).await {
+            tracing::info!(
+                "overlordd: slots {key}: #{slot_no}: écluse label: {}",
+                e.message()
+            );
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one label of the pass's loop, with the pass's state"
+)]
+async fn withdraw(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
+    key: &str,
+    slot_no: i64,
+    detail: &str,
+    keep: &std::collections::BTreeSet<i64>,
+    now: f64,
+) -> Result<(), Error> {
+    let Some((head, label)) = detail.split_once(' ') else {
+        return Ok(());
+    };
+    let Some(slot) = slot_of_no(&s.db(), key, slot_no)? else {
+        return Ok(());
+    };
+    if slot.state == SlotState::Merged {
+        return event(&s.db(), key, slot_no, now, UNLABELLED, detail);
+    }
+    if slot.state == SlotState::Ready && slot.head_sha == head && keep.contains(&slot_no) {
+        return Ok(());
+    }
+    let Some(pr) = slot.pr else { return Ok(()) };
+    lanes.of(&s.db, exec, &s.github, key, &slot).await?;
+    let auth = label_auth(&s.github, &slot.repo)
+        .await?
+        .map_err(Error::Unavailable)?;
+    remove_label(exec, &auth, &slot.repo, pr, label).await?;
+    event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
+    tracing::info!(
+        "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",
+        slot.label(),
+        slot.state.as_str(),
+        short(&slot.head_sha)
+    );
+    Ok(())
+}
+
+/// Post a `changes` verdict counted on `slot`'s head to GitHub as overlordd's App's request for changes, once per head,
+/// when écluse lands its repository: GitHub then shows the pull request blocked, and écluse admits none of its heads
+/// until a new one is approved. The caller read its lane.
+pub async fn post_changes(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    note: &str,
+) -> Result<(), Error> {
+    let Some(pr) = slot.pr else { return Ok(()) };
+    if let Err(why) = request_changes(s, exec, slot, pr, note).await? {
+        tracing::info!(
+            "overlordd: slots {}: {}: changes not posted to GitHub: {why}",
+            slot.workspace,
+            slot.label()
+        );
+    }
+    Ok(())
+}
+
+/// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would get it: the slot goes back to `preparing`
 /// with `problem` as its note, its session told what to fix and the orchestrator that it came back. Nothing when the
 /// row changed since it was read.
-async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result<(), Error> {
+async fn unready(
+    s: &Swarm,
+    slot: &Slot,
+    problem: &NotReady,
+    doing: Doing,
+    now: f64,
+) -> Result<(), Error> {
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
     let reason = problem.reason(head, &slot.base);
@@ -198,7 +771,7 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
             else {
                 return Ok(false);
             };
-            let note = format!("not queued in écluse: {reason}");
+            let note = format!("not {}: {reason}", doing.done);
             set_state(&db, &current, SlotState::Preparing, Some(&note), now)?;
             event(
                 &db,
@@ -216,7 +789,8 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
     }
     let label = slot.label();
     let body = format!(
-        "écluse did not queue slot {label}, which is preparing again: {}",
+        "slot {label} was not {} and is preparing again: {}",
+        doing.done,
         problem.refusal(&label, &slot.base, head)
     );
     if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &body).await {
@@ -226,9 +800,10 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
         );
     }
     let body = format!(
-        "slot {label} (`{}`) was ready but not queued in écluse: {reason}. It is preparing until its session fixes it \
-         and marks it ready again.",
-        slot.name()
+        "slot {label} (`{}`) was ready but not {}: {reason}. It is preparing until its session fixes it and marks it \
+         ready again.",
+        slot.name(),
+        doing.done
     );
     if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
@@ -239,7 +814,7 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
     Ok(())
 }
 
-async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {
+async fn refuse(s: &Swarm, slot: &Slot, why: &str, doing: Doing, now: f64) -> Result<(), Error> {
     event(
         &s.db(),
         &slot.workspace,
@@ -249,10 +824,11 @@ async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error
         &slot.head_sha,
     )?;
     let body = format!(
-        "slot {} ({}) is callable but écluse lands {} and did not queue it: {why}. Nothing is retried on this head.",
+        "slot {} ({}) is callable but écluse lands {} and it was not {}: {why}. Nothing is retried on this head.",
         slot.label(),
         slot.name(),
-        slot.repo
+        slot.repo,
+        doing.done
     );
     if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
@@ -445,8 +1021,8 @@ pub async fn queues(env: &Env, url: &str, token: &str) -> Result<Vec<EcluseQueue
         .map_err(|e| Error::Unavailable(format!("écluse's queues do not fit: {e}")))
 }
 
-/// What workspace `key` sees of écluse: nothing when `merge.ecluse-repos` names no repository, else the queues of
-/// those repositories, or why écluse could not be read.
+/// What workspace `key` sees of écluse: nothing when this host holds no écluse token, else every queue that token
+/// sees, or why écluse could not be read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkspaceQueues {
     NotConfigured,
@@ -454,36 +1030,23 @@ pub enum WorkspaceQueues {
     Read(Vec<EcluseQueue>),
 }
 
-/// Workspace `key`'s écluse queues: read with the host's token at the workspace's `merge.ecluse-url`, kept to the
-/// repositories its `merge.ecluse-repos` names.
+/// Workspace `key`'s écluse queues: every queue écluse's token sees, read at the workspace's `merge.ecluse-url`; not
+/// configured when this host holds no écluse token.
 pub async fn workspace_queues(
     db: &std::sync::Mutex<Db>,
     env: &Env,
     key: &str,
 ) -> Result<WorkspaceQueues, Error> {
-    let (repos, url) = {
+    let url = {
         let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (
-            list(&stored_text(&db, key, REPOS, "")?),
-            stored_text(&db, key, URL, URL_DEFAULT)?,
-        )
+        stored_text(&db, key, URL, URL_DEFAULT)?
     };
-    if repos.is_empty() {
-        return Ok(WorkspaceQueues::NotConfigured);
-    }
     let token_file = overlord_core::state::StateDir::resolve(env)?.ecluse_token_file();
     let Ok(token) = std::fs::read_to_string(&token_file) else {
-        return Ok(WorkspaceQueues::Unreadable(format!(
-            "no écluse token on this host ({})",
-            token_file.display()
-        )));
+        return Ok(WorkspaceQueues::NotConfigured);
     };
     Ok(match queues(env, &url, token.trim()).await {
-        Ok(all) => WorkspaceQueues::Read(
-            all.into_iter()
-                .filter(|q| repos.iter().any(|r| r.eq_ignore_ascii_case(&q.repo)))
-                .collect(),
-        ),
+        Ok(all) => WorkspaceQueues::Read(all),
         Err(e) => WorkspaceQueues::Unreadable(e.message().to_owned()),
     })
 }
@@ -581,13 +1144,22 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_is_in_the_lane_once_named_in_any_case() {
+    fn a_repository_is_in_the_post_lane_once_named_in_any_case() {
         use crate::store::workspaces::{WorkspaceFields, init_workspace};
         let db = overlord_db::testdb();
         init_workspace(&db, "/k", "K", 0.0, &WorkspaceFields::default()).unwrap();
-        assert!(!lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
+        assert!(!in_post_lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
         crate::store::stored::store_value(&db, "/k", REPOS, "les-sherpas/MIMIC, o/r", 0.0).unwrap();
-        assert!(lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
-        assert!(!lane(&db, "/k", "Les-Sherpas/overlord").unwrap());
+        assert!(in_post_lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
+        assert!(!in_post_lane(&db, "/k", "Les-Sherpas/overlord").unwrap());
+    }
+
+    #[test]
+    fn the_ecluse_file_names_its_label_or_the_default_and_a_bad_one_is_an_error() {
+        assert_eq!(lane_label("depth = 2\n").unwrap(), DEFAULT_LABEL);
+        assert_eq!(lane_label("label = \"merge\"\n").unwrap(), "merge");
+        assert!(lane_label("label = 3\n").is_err());
+        assert!(lane_label("label = \"\"\n").is_err());
+        assert!(lane_label("label = [").is_err());
     }
 }

@@ -863,14 +863,13 @@ async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) 
 /// What the workspace sees of écluse, the merge queue (contract 1.7).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EcluseQueuesV1 {
-    /// Whether écluse lands any repository of the workspace (`merge.ecluse-repos` names one); false: `queues` is empty
-    /// and `error` none.
+    /// Whether this host holds an écluse token to read it with; false: `queues` is empty and `error` none.
     pub configured: bool,
-    /// Why écluse could not be read (unreachable, no token on this host, an answer that does not fit); `queues` is then
+    /// Why écluse could not be read (unreachable, a token it refuses, an answer that does not fit); `queues` is then
     /// empty.
     #[schema(required = true)]
     pub error: Option<String>,
-    /// The queues of the workspace's écluse repositories, in écluse's order.
+    /// Every queue écluse's token sees, in écluse's order.
     pub queues: Vec<EcluseQueueV1>,
 }
 
@@ -973,7 +972,7 @@ fn ecluse_queue_v1(q: EcluseQueue) -> EcluseQueueV1 {
     }
 }
 
-/// The queues of écluse, the merge queue, for the repositories the workspace's `merge.ecluse-repos` names (contract 1.7)
+/// The queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7)
 #[utoipa::path(
     get,
     path = "/plugin/v1/ecluse/queues",
@@ -981,7 +980,7 @@ fn ecluse_queue_v1(q: EcluseQueue) -> EcluseQueueV1 {
     params(Project),
     extensions(("x-overlord-permission" = json!(PermissionKind::EcluseRead.as_str()))),
     responses(
-        (status = 200, description = "The queues; `configured` false when écluse lands no repository of the workspace, `error` why écluse could not be read", body = EcluseQueuesV1),
+        (status = 200, description = "The queues; `configured` false when this host holds no écluse token, `error` why écluse could not be read", body = EcluseQueuesV1),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
         (status = 403, description = "The plugin lacks `ecluse.read`, is not loaded, or needs the user's review", body = PluginV1Error),
         (status = 404, description = "No such workspace", body = PluginV1Error)

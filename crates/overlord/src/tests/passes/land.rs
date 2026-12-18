@@ -29,6 +29,7 @@ fn called(fx: &Fx) {
             .to_string(),
         ),
     );
+    fx.no_ecluse_file();
     fx.exec.on(
         "git/trees/",
         Ran::ok(
@@ -176,6 +177,59 @@ async fn a_called_slot_of_a_repository_that_joined_the_ecluse_lane_is_never_merg
         merge_slot_now(&fx).note.as_deref(),
         Some("landing: écluse lands this repository: this call ends unmerged")
     );
+}
+
+#[tokio::test]
+async fn a_called_slot_of_a_repository_with_an_ecluse_file_on_its_default_branch_is_never_merged_by_overlord()
+ {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\n"),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: écluse lands this repository: this call ends unmerged")
+    );
+}
+
+#[tokio::test]
+async fn a_called_slot_whose_ecluse_file_cannot_be_read_is_not_merged_until_it_is() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::code(1).with_err("gh: Server Error (HTTP 502)"),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(merges(&fx), Vec::<String>::new(), "fail closed");
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: waiting to read whether écluse lands this repository")
+    );
+
+    fx.no_ecluse_file();
+    round(&fx, &mut pass, T0 + 2.0).await;
+    assert_eq!(merges(&fx).len(), 1, "landed once the file reads as absent");
 }
 
 #[tokio::test]

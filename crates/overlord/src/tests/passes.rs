@@ -464,7 +464,7 @@ impl Fx {
             hooks: Arc::new(NoHooks),
             github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
         };
-        Fx {
+        let fx = Fx {
             world,
             clock,
             host,
@@ -472,7 +472,19 @@ impl Fx {
             exec: Arc::new(Script::default()),
             ladder: Ladder::default(),
             swarm,
-        }
+        };
+        fx.no_ecluse_file();
+        fx
+    }
+
+    /// No repository has écluse's file on its default branch, so Overlord lands it: what a fixture says unless a test
+    /// puts a repository in écluse's label lane. A rule a test adds later that `gh api repos/<repo>` calls match
+    /// would answer that read too, so such a test says it again.
+    fn no_ecluse_file(&self) {
+        self.exec.on(
+            "contents/.github/ecluse.toml",
+            Ran::code(1).with_err("gh: Not Found (HTTP 404)"),
+        );
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Db> {

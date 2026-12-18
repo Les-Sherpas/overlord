@@ -225,6 +225,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
                 .to_string(),
         ),
     );
+    fx.no_ecluse_file();
     fx.exec.on(
         "git/trees/",
         Ran::ok(

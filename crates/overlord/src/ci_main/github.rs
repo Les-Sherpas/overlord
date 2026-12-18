@@ -52,12 +52,12 @@ impl CheckState {
         }
     }
 
-    /// A check run's `status` and `conclusion`.
-    fn parse_run(status: &str, conclusion: Option<&str>) -> Option<CheckState> {
-        if status != "COMPLETED" {
+    /// A check run's `conclusion` once it finished ([`RollupItem::run_finished`]).
+    fn parse_run(item: &RollupItem) -> Option<CheckState> {
+        if !item.run_finished() {
             return Some(CheckState::Pending);
         }
-        match conclusion? {
+        match item.conclusion.as_deref()? {
             "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some(CheckState::Success),
             "CANCELLED" | "STALE" => Some(CheckState::Pending),
             "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
@@ -292,9 +292,7 @@ fn check(item: &RollupItem) -> Option<(&'static str, Check)> {
         .unwrap_or_default()
         .to_owned();
     let state = match item.status.as_deref() {
-        Some(status) if !status.is_empty() => {
-            CheckState::parse_run(status, item.conclusion.as_deref())?
-        }
+        Some(status) if !status.is_empty() => CheckState::parse_run(item)?,
         _ => CheckState::parse_status(item.state.as_deref()?)?,
     };
     let run = RunRef::parse(&url).unwrap_or(RunRef {

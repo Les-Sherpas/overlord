@@ -1893,7 +1893,7 @@ fn ecluse_entry(id: i64, pr: u64, state: &str) -> Value {
 }
 
 #[tokio::test]
-async fn ecluse_queues_reads_ecluse_with_the_hosts_token_for_the_workspaces_repositories_only() {
+async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_token() {
     let mut building = ecluse_entry(7, 12, "building");
     building["checks"] =
         json!([{"name": "pr / rust", "status": "pending", "url": "https://github.com/x"}]);
@@ -1912,28 +1912,16 @@ async fn ecluse_queues_reads_ecluse_with_the_hosts_token_for_the_workspaces_repo
     )
     .await;
 
+    let db = c.fixture.open_db();
+    store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test/", T0).unwrap();
     let off = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
     assert_eq!(off.status, StatusCode::OK, "{}", off.text);
     assert_eq!(
         off.json(),
         json!({"configured": false, "error": null, "queues": []}),
-        "no merge.ecluse-repos: écluse lands nothing here"
+        "no écluse token on this host: nothing to read écluse with"
     );
     assert!(seen.lock().unwrap().is_empty(), "nor is it asked");
-
-    let db = c.fixture.open_db();
-    store_value(&db, KEY, "merge.ecluse-repos", "les-sherpas/OVERLORD", T0).unwrap();
-    store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test/", T0).unwrap();
-    let no_token = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
-    assert_eq!(no_token.json()["configured"], true);
-    assert!(
-        no_token.json()["error"]
-            .as_str()
-            .unwrap()
-            .contains("ecluse-token"),
-        "{}",
-        no_token.text
-    );
 
     std::fs::write(c.fixture.world.state_dir().join("ecluse-token"), "tok-e\n").unwrap();
     let read = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
@@ -1942,7 +1930,14 @@ async fn ecluse_queues_reads_ecluse_with_the_hosts_token_for_the_workspaces_repo
     let body = read.json();
     assert_eq!(body["error"], Value::Null);
     let queues = body["queues"].as_array().unwrap();
-    assert_eq!(queues.len(), 1, "only the workspace's repositories: {body}");
+    assert_eq!(
+        queues
+            .iter()
+            .map(|q| q["repo"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Les-Sherpas/overlord", "Les-Sherpas/mimic"],
+        "every queue écluse's token sees, no merge.ecluse-repos needed: {body}"
+    );
     let q = &queues[0];
     assert_eq!(
         (
@@ -1985,7 +1980,6 @@ async fn ecluse_queues_reads_ecluse_with_the_hosts_token_for_the_workspaces_repo
 async fn ecluse_queues_says_why_ecluse_cannot_be_read_and_refuses_a_plugin_without_ecluse_read() {
     let (c, _) = allowed_ecluse_rig(401, &json!({"error": "unknown token"})).await;
     let db = c.fixture.open_db();
-    store_value(&db, KEY, "merge.ecluse-repos", "Les-Sherpas/overlord", T0).unwrap();
     store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test", T0).unwrap();
     std::fs::write(c.fixture.world.state_dir().join("ecluse-token"), "stale").unwrap();
     let refused = plugin_call(&c, "q@m", Method::GET, "ecluse/queues", None).await;
