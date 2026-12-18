@@ -424,7 +424,7 @@ A built-in case beats a probe. Another ticket's pull request is `subject_depend`
             Opt::flag("seed").help("append a seed for each row with no fact yet"),
         ])),
         ("panel-read", keyed_verb("the panel's whole read in one process: table --json --all, status, todo list --json --all, cron list, panel.usage-reset", vec![])),
-        ("id", keyed_verb("what an id names in this workspace, new or old: kind, key and title of each hit", vec![
+        ("id", keyed_verb("what an id names in this workspace, new or old, a Blockers card's B<n> too: kind, key and title of each hit (a card's also its session and state)", vec![
             Opt::string("id").required(),
         ])),
         ("create", keyed_verb("bootstrap a workspace: the main session as an rpc child in its directory, and SIZE worker sessions (0: the main session alone)", vec![

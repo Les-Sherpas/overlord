@@ -99,7 +99,7 @@ fn ended_with(outcome: &str, detail: String) -> Settled {
 }
 
 /// `https://github.com/o/r/pull/7` as `o/r#7`.
-fn pr_label(url: &str) -> String {
+pub(crate) fn pr_label(url: &str) -> String {
     url.strip_prefix("https://github.com/")
         .and_then(|rest| {
             let (repo, n) = rest.split_once("/pull/")?;

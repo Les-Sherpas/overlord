@@ -1,6 +1,6 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { kindLabel, sortBlockers, toneOf, worstTone } from "./blockers";
+import { byHandLabel, clearsLabel, kindLabel, sortBlockers, toneOf, worstTone } from "./blockers";
 
 const card = (id: string, raised: string, tone = "info"): BlockerJson => ({
   detail: null,
@@ -12,6 +12,7 @@ const card = (id: string, raised: string, tone = "info"): BlockerJson => ({
   prose: "p",
   raised,
   raised_by: "Ann",
+  clears: { kind: "checks", ref: null },
   rung: 0,
   session: "Ann",
   slug: "t",
@@ -43,6 +44,51 @@ describe("sortBlockers", () => {
       card("B1", "2027-01-02T00:00:00Z"),
     ]);
     expect(sorted.map((b) => b.id)).toEqual(["D:a:b", "B1", "B2", "B3"]);
+  });
+});
+
+describe("clearsLabel", () => {
+  const VOCAB = { ticket: { many: "jobs", one: "job" } };
+  const label = (kind: string, ref: string | null) => clearsLabel({ kind, ref }, VOCAB);
+
+  it("names the pull request, run, review or moment a wait card ends on", () => {
+    expect(label("checks", "acme/app#304")).toBe("checks on #304 finish");
+    expect(label("checks", null)).toBe("the PR's checks finish");
+    expect(label("trunk-checks", "acme/app#304")).toBe("checks on #304's merge commit finish");
+    expect(label("run", "https://github.com/acme/app/actions/runs/991")).toBe("run 991 finishes");
+    expect(label("review", "Rex")).toBe("Rex finishes the review");
+    expect(label("pool-review", null)).toBe("the review comes back");
+    expect(label("merged", "acme/app#795")).toBe("#795 merges");
+    expect(label("merged", null)).toBe("the PRs merge");
+    expect(label("outside-pr", "other/lib#12")).toBe("other/lib#12 merges or closes");
+    expect(label("node", "mini")).toBe("node mini is online");
+    expect(label("live", "abcdef0123456")).toBe("abcdef0 is live");
+    expect(label("time", "2026-12-22T09:00+01:00")).toBe("2026-12-22T09:00+01:00 passes");
+    expect(label("window", "Mon-Thu 09:00-17:00 Europe/Paris")).toBe(
+      "the window Mon-Thu 09:00-17:00 Europe/Paris opens",
+    );
+    expect(label("probe", "staging-green")).toBe("probe staging-green passes");
+  });
+
+  it("names the task a link waits on in the workspace's word for a ticket", () => {
+    expect(label("task", "db-migration")).toBe("job db-migration closes");
+  });
+
+  it("names the session a rule or broken card waits on", () => {
+    expect(label("moved-on", "Cy")).toBe("Cy's next call passes or its turn ends");
+    expect(label("declared", "Ann")).toBe("Ann records what it waits on");
+    expect(label("declared", null)).toBe("the session records what it waits on");
+    expect(label("moves", "Ann")).toBe("Ann takes a turn again");
+    expect(label("recovers", "Ann")).toBe("Ann's agent runs again");
+    expect(label("provider", "Ann")).toBe("the model provider recovers");
+  });
+
+  it("is null for a card only a hand ends, and a kind the server newly invents reads as one", () => {
+    expect(label("hand", "user")).toBeNull();
+    expect(label("teleport", null)).toBeNull();
+    expect(byHandLabel({ kind: "hand", ref: "user" })).toBe("clears only by hand (your call)");
+    expect(byHandLabel({ kind: "hand", ref: "Dee" })).toBe("clears only by hand (Dee's call)");
+    expect(byHandLabel({ kind: "hand", ref: null })).toBe("clears only by hand");
   });
 });
 

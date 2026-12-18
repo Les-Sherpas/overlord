@@ -6,6 +6,7 @@ const ago = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOSt
 /** One of each kind a workspace shows in its Blockers list, for stories: oldest first. */
 export const BLOCKERS: readonly BlockerJson[] = [
   {
+    clears: { kind: "task", ref: "db-migration" },
     detail: null,
     id: "D:billing-v2:db-migration",
     kind: "wait-task",
@@ -23,6 +24,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "info",
   },
   {
+    clears: { kind: "probe", ref: "staging-green" },
     detail: null,
     id: "B12",
     kind: "wait",
@@ -47,6 +49,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "info",
   },
   {
+    clears: { kind: "moved-on", ref: "Cy" },
     detail: "git push --force origin main",
     id: "B13",
     kind: "rule",
@@ -80,6 +83,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "warn",
   },
   {
+    clears: { kind: "hand", ref: "user" },
     detail: null,
     id: "B15",
     kind: "parked",
@@ -98,6 +102,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "info",
   },
   {
+    clears: { kind: "declared", ref: "Ann" },
     detail: null,
     id: "B14",
     kind: "broken-agent",

@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { BlockersButton } from "./BlockersButton";
 import { BLOCKERS } from "./fixtures";
@@ -118,6 +118,35 @@ describe("the Blockers list", () => {
     expect(rows[4]?.getAttribute("data-bar")).toBe("danger");
     expect(rows[4]?.textContent).toContain("Told the user");
     expect(rows[0]?.textContent).not.toContain("Told the user");
+  });
+
+  it("shows each entry's ID chip and what clears it, and copies the ID the main session resolves", async () => {
+    const write = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: write },
+    });
+    renderButton();
+    const list = await openList();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector('[data-slot="note-id"]')?.textContent)).toEqual([
+      "D:billing-v2:db-migration",
+      "B12",
+      "B13",
+      "B15",
+      "B14",
+    ]);
+    expect(rows.map((r) => r.querySelector('[data-slot="clears-when"]')?.textContent)).toEqual([
+      "clears when task db-migration closes",
+      "clears when probe staging-green passes",
+      "clears when Cy's next call passes or its turn ends",
+      "clears only by hand (your call)",
+      "clears when Ann records what it waits on",
+    ]);
+    await userEvent.click(within(list).getByRole("button", { name: "Copy card ID B13" }));
+    expect(write).toHaveBeenCalledWith("B13");
+    expect(await within(list).findByRole("button", { name: "Copied B13" })).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("clears a card through its route", async () => {

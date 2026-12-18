@@ -8,11 +8,13 @@ use serde::Serialize;
 use super::cases::Case;
 use overlord_core::guard::Rule;
 
+use super::engine::pr_label;
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::guard::rule_grants::{self, RuleGrant, switch_id, switched_on};
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
+use crate::store::task_links::primary_pr;
 use crate::store::tickets::record_of;
 
 /// One entry of the Blockers list: a `blockers` card, or an open `task_deps` link drawn as a blue card.
@@ -49,6 +51,104 @@ pub struct BlockerJson {
     /// A `rule` card's rule as Settings switches it: null on any other card.
     #[schema(required = true)]
     pub rule: Option<RuleSwitchJson>,
+    /// What ends the entry by itself. Every entry also ends when its task closes.
+    pub clears: ClearsJson,
+}
+
+/// What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it
+/// (`clearsLabel`). Kinds and their `ref`:
+/// - `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.
+/// - `trunk-checks` (`o/r#n`): the checks on its merge commit finish.
+/// - `run` (the run's URL): that Actions run finishes.
+/// - `review` (the reviewer session): it moves off the task.
+/// - `pool-review` (null): no review request of the task is left waiting.
+/// - `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or
+///   its merge slot expired.
+/// - `outside-pr` (`o/r#n`): that pull request merges or closes.
+/// - `node` (the node): it is online. `live` (the sha): the commit runs where it ships.
+/// - `time` (ISO 8601): the moment passes. `window` (the window): it opens.
+/// - `probe` (the probe's name): its script exits 0.
+/// - `task` (the slug waited on): that task closes.
+/// - `moved-on` (the session that was refused): its next call passes or its turn ends.
+/// - `declared` (the session): it records what it waits on.
+/// - `moves` (the session): it takes a turn on the task again.
+/// - `recovers` (the session): its agent runs again.
+/// - `provider` (the session): its model provider's incident ends.
+/// - `hand` (the owner, or null): nothing machine-checked; its owner, the main session or the user clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ClearsJson {
+    pub kind: String,
+    #[serde(rename = "ref")]
+    #[schema(required = true)]
+    pub reference: Option<String>,
+}
+
+impl ClearsJson {
+    fn new(kind: &str, reference: Option<String>) -> Self {
+        ClearsJson {
+            kind: kind.to_owned(),
+            reference,
+        }
+    }
+}
+
+/// What ends a wait card of `case`: `primary` is the task's own pull request, read only for the cases that use it.
+fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> ClearsJson {
+    let target_owned = target.map(str::to_owned);
+    let pr = target.map(pr_label);
+    match case {
+        Case::PrChecksDone => ClearsJson::new("checks", pr.or(primary)),
+        Case::TrunkChecksDone => ClearsJson::new("trunk-checks", pr),
+        Case::RunDone => ClearsJson::new("run", target_owned),
+        Case::AgentReviewDone => ClearsJson::new("review", target_owned),
+        Case::PoolReviewDone => ClearsJson::new("pool-review", None),
+        Case::PrMerged => ClearsJson::new("merged", primary),
+        Case::OutsidePrMerged => ClearsJson::new("outside-pr", pr),
+        Case::NodeOnline => ClearsJson::new("node", target_owned),
+        Case::OverlordLive => ClearsJson::new("live", target_owned),
+        Case::DatetimeReached => ClearsJson::new("time", target_owned),
+        Case::WindowOpened => ClearsJson::new("window", target_owned),
+        Case::Probe(name) => ClearsJson::new("probe", Some(name.clone())),
+    }
+}
+
+/// What ends a broken card of `cause`, opened on the task `session` holds: the pass that opened it clears it once its
+/// fact no longer stands. A cause no pass clears is the main session's or the user's to end.
+fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
+    let kind = match cause {
+        super::gate::UNDECLARED_STOP | "provider-refusal" => "declared",
+        "stalled" | "lost-wake" | "no-turn" => "moves",
+        "hung" | "pane-gone" | "host-failed" => "recovers",
+        "provider-incident" => "provider",
+        _ => return ClearsJson::new("hand", None),
+    };
+    ClearsJson::new(kind, session.map(str::to_owned))
+}
+
+fn card_clears(
+    db: &Db,
+    key: &str,
+    row: &BlockerRow,
+    case: Option<&Case>,
+    session: Option<&str>,
+) -> Result<ClearsJson, Error> {
+    Ok(match (row.kind, case) {
+        (BlockerKind::Wait, Some(case)) => {
+            let uses_primary = matches!(case, Case::PrMerged)
+                || (matches!(case, Case::PrChecksDone) && row.target.is_none());
+            let primary = if uses_primary {
+                primary_pr(db, key, &row.slug)?.map(|(repo, n)| format!("{repo}#{n}"))
+            } else {
+                None
+            };
+            wait_clears(case, row.target.as_deref(), primary)
+        }
+        (BlockerKind::Rule, _) => ClearsJson::new("moved-on", Some(row.raised_by.clone())),
+        (BlockerKind::BrokenInfra | BlockerKind::BrokenAgent, _) => {
+            broken_clears(&row.name, session)
+        }
+        (BlockerKind::Wait | BlockerKind::Parked, _) => ClearsJson::new("hand", row.owner.clone()),
+    })
 }
 
 /// A refusing rule as its card shows it: its Settings switch, and the passes the user gave the refused session.
@@ -94,8 +194,12 @@ fn card_json(
     now: f64,
 ) -> Result<BlockerJson, Error> {
     let session = record_of(db, key, &row.slug)?.session;
-    let (name, probe) = match (row.kind, Case::parse(&row.name)) {
-        (BlockerKind::Wait, Ok(case)) => {
+    let case = (row.kind == BlockerKind::Wait)
+        .then(|| Case::parse(&row.name).ok())
+        .flatten();
+    let clears = card_clears(db, key, &row, case.as_ref(), session.as_deref())?;
+    let (name, probe) = match (row.kind, case) {
+        (BlockerKind::Wait, Some(case)) => {
             let probe = match &case {
                 Case::Probe(p) => blockers::probe(db, key, p)?.map(|stored| ProbeJson {
                     name: stored.name,
@@ -140,6 +244,7 @@ fn card_json(
         probe,
         rung: row.rung,
         rule,
+        clears,
     })
 }
 
@@ -170,9 +275,70 @@ pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, E
                 probe: None,
                 rung: 0,
                 rule: None,
+                clears: ClearsJson::new("task", Some(dep.on_slug.clone())),
             },
         ));
     }
     all.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
     Ok(all.into_iter().map(|(_, j)| j).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clears(kind: &str, reference: Option<&str>) -> ClearsJson {
+        ClearsJson::new(kind, reference.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_wait_names_its_pull_request_as_o_r_number_and_falls_back_to_the_tasks_own() {
+        let url = Some("https://github.com/o/r/pull/7");
+        let own = || Some("o/r#3".to_owned());
+        assert_eq!(
+            wait_clears(&Case::PrChecksDone, url, own()),
+            clears("checks", Some("o/r#7"))
+        );
+        assert_eq!(
+            wait_clears(&Case::PrChecksDone, None, own()),
+            clears("checks", Some("o/r#3"))
+        );
+        assert_eq!(
+            wait_clears(&Case::PrMerged, None, own()),
+            clears("merged", Some("o/r#3"))
+        );
+        assert_eq!(
+            wait_clears(&Case::PrMerged, None, None),
+            clears("merged", None)
+        );
+        assert_eq!(
+            wait_clears(&Case::OutsidePrMerged, url, None),
+            clears("outside-pr", Some("o/r#7"))
+        );
+        assert_eq!(
+            wait_clears(&Case::Probe("deploy-finished".to_owned()), None, None),
+            clears("probe", Some("deploy-finished"))
+        );
+    }
+
+    #[test]
+    fn a_broken_card_clears_by_its_cause_and_an_unknown_cause_only_by_hand() {
+        let ann = Some("Ann");
+        assert_eq!(
+            broken_clears("undeclared-stop", ann),
+            clears("declared", ann)
+        );
+        assert_eq!(
+            broken_clears("provider-refusal", ann),
+            clears("declared", ann)
+        );
+        assert_eq!(broken_clears("stalled", ann), clears("moves", ann));
+        assert_eq!(broken_clears("hung", ann), clears("recovers", ann));
+        assert_eq!(
+            broken_clears("provider-incident", ann),
+            clears("provider", ann)
+        );
+        assert_eq!(broken_clears("review-stale", ann), clears("hand", None));
+        assert_eq!(broken_clears("dep-unmerged", ann), clears("hand", None));
+    }
 }

@@ -103,12 +103,23 @@ function Gauge({ level }: { readonly level: LevelView }) {
   );
 }
 
-/** A note's ID, the handle the owner cites in chat: one press copies it, and the chip says "Copied" for a moment. */
-function NoteId({ id, tone }: { readonly id: string; readonly tone: LevelView["tone"] }) {
+/**
+ * An ID chip, the handle the owner cites in chat (a note's `S3`, a Blockers card's `B57`): one press copies it, and the
+ * chip says "Copied" for a moment. `noun` names what it is the ID of, for its accessible name.
+ */
+export function NoteId({
+  id,
+  tone,
+  noun = "note",
+}: {
+  readonly id: string;
+  readonly tone: LevelView["tone"];
+  readonly noun?: string;
+}) {
   const { copied, copy } = useCopy("The ID couldn't be copied");
   return (
     <button
-      aria-label={copied ? `Copied ${id}` : `Copy note ID ${id}`}
+      aria-label={copied ? `Copied ${id}` : `Copy ${noun} ID ${id}`}
       className={`inline-flex h-6 shrink-0 items-center rounded-md border bg-card px-1.5 ${ID_TONES[tone]} font-mono text-xs font-medium text-foreground hover:bg-muted pointer-coarse:h-11 ${NOTE_FOCUS}`}
       data-slot="note-id"
       onClick={() => copy(id)}
@@ -127,21 +138,37 @@ function NoteId({ id, tone }: { readonly id: string; readonly tone: LevelView["t
   );
 }
 
+/**
+ * What ends a note or a Blockers card by itself, in words beside its icon: `clears when #687 lands`. A null `label` is
+ * a card nothing machine-checked ends, and `byHand` says so instead.
+ */
+export function ClearsWhen({
+  icon: Icon,
+  label,
+  byHand = "clears only by hand",
+}: {
+  readonly icon: LucideIcon;
+  readonly label: string | null;
+  readonly byHand?: string;
+}) {
+  const text = label === null ? byHand : `clears when ${label}`;
+  return (
+    <span
+      className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+      data-slot="clears-when"
+      title={`${text.charAt(0).toUpperCase()}${text.slice(1)}`}
+    >
+      <Icon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="truncate">{text}</span>
+    </span>
+  );
+}
+
 /** How a note ends, in words: what clears it, else when it expires, quiet until close; nothing for a note that never ends. */
 function Ends({ pin, now }: { readonly pin: PinView; readonly now: number }) {
   const { vocab } = usePanel();
   if (pin.until !== null) {
-    const Icon = UNTIL_ICONS[pin.until.kind];
-    const label = untilLabel(pin.until, vocab);
-    return (
-      <span
-        className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
-        title={`Clears when ${label}`}
-      >
-        <Icon aria-hidden="true" className="size-3 shrink-0" />
-        <span className="truncate">clears when {label}</span>
-      </span>
-    );
+    return <ClearsWhen icon={UNTIL_ICONS[pin.until.kind]} label={untilLabel(pin.until, vocab)} />;
   }
   const expiry = noteExpiry(pin.expires, now);
   if (expiry === null) {
