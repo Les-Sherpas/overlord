@@ -4,14 +4,11 @@ import { excerpt } from "@overlord/core/notes/lists";
 import { markPinDone } from "@overlord/core/notes/markDone";
 import { usePanel } from "@overlord/core/panel/context";
 import { CheckIcon } from "lucide-react";
-import { useAnimatedList } from "@/components/ui/animated-list";
-import { Button } from "@/components/ui/button";
+import { useAnimatedList } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
 
 /** A list of notes: one card under the other; each `li` carries its own 4px of gap. */
 export const LIST = "flex flex-col";
-
-/** What the page says when it can't read what it would list. */
-export const EMPTY = "py-2 text-sm text-muted-foreground";
 
 /** A note's own controls' focus: the house solid 2px outline in the ring colour, offset by 2px. */
 export const NOTE_FOCUS =

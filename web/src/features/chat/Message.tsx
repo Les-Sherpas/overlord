@@ -2,17 +2,17 @@ import type { TranscriptEntry } from "@overlord/api/events";
 import { answerWords } from "@overlord/core/chat/answers";
 import { type CiteSource, parseCited, USER, useComposer } from "@overlord/core/chat/cite";
 import { pathCandidates } from "@overlord/core/files/paths";
-import { useNowEvery } from "@overlord/core/now";
-import { clockTime, LOCALE } from "@overlord/core/time";
+import { LOCALE } from "@overlord/core/time";
 import { useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 import { InfoIcon, TextQuoteIcon } from "lucide-react";
 import { memo } from "react";
-import { FileLinksProvider, useResolved } from "@/components/fileLinks";
-import { ImageStrip, ImageThumb, numbered } from "@/components/ImageThumb";
-import { Markdown } from "@/components/Markdown";
-import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Button } from "@/components/ui/button";
+import { Bubble, BubbleContent } from "@/components/atoms/Bubble";
+import { Button } from "@/components/atoms/Button";
+import { FileLinksProvider, useResolved } from "@/components/atoms/FileLink";
+import { When } from "@/components/atoms/When";
+import { ImageStrip, ImageThumb, numbered } from "@/components/organisms/ImageThumb";
+import { Markdown } from "@/components/organisms/Markdown";
 import { ChipText } from "./Chip";
 import { Cited } from "./Cited";
 import { EventLine } from "./EventLine";
@@ -44,43 +44,6 @@ function SessionText({
 
 /** The longest notice that stays a plain line: past it, the line may cut the words and opens to them in full. */
 const NOTICE_SHORT = 40;
-
-/** How often a drawn time checks whether its day is still today. */
-const DAY_CHECK_MS = 60_000;
-
-/** When a message was said, read at `now`: the time, the day before it when that is not today, and both in full. */
-function said(
-  at: number,
-  now: number,
-): { readonly day: string | null; readonly time: string; readonly full: string } {
-  const when = new Date(at);
-  const today = when.toDateString() === new Date(now).toDateString();
-  return {
-    day: today ? null : when.toLocaleDateString(LOCALE, { day: "numeric", month: "short" }),
-    full: when.toLocaleString(LOCALE),
-    time: clockTime(at),
-  };
-}
-
-/**
- * When it was said, as a `<time>`: the time today, the date and time before today; the full date and time on hover.
- * The date is its own `data-day` part, which a narrow event line keeps for its opened row (`EventLine`).
- */
-export function When({ at, className }: { readonly at: number; readonly className?: string }) {
-  // The step's start, not its rounded-up end: a step ahead, in a day's last minute today's messages would read as dated.
-  const now = useNowEvery(DAY_CHECK_MS) - DAY_CHECK_MS;
-  const time = said(at, now);
-  return (
-    <time
-      className={cn("shrink-0 text-(length:--chat-micro) tabular-nums", className)}
-      dateTime={new Date(at).toISOString()}
-      title={time.full}
-    >
-      {time.day === null ? null : <span data-day="">{time.day} </span>}
-      {time.time}
-    </time>
-  );
-}
 
 /**
  * Who said it and when; screen readers always hear both, so every message says who wrote it. `time` draws the time,

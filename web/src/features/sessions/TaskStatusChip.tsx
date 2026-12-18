@@ -24,8 +24,9 @@ import {
   PauseIcon,
   ShieldAlertIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge } from "@/components/atoms/Badge";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { followInApp, type InAppLink } from "@/lib/links";
 
 const ICONS: Readonly<Record<TaskStatusKey, LucideIcon>> = {
@@ -69,7 +70,7 @@ export function TaskStatusChip({
       {status.key === "working" ? (
         <span aria-hidden="true" className="relative inline-flex size-1.5">
           <span className="absolute inset-0 animate-ping rounded-full bg-ok-core opacity-70 motion-reduce:hidden" />
-          <span className="relative size-1.5 rounded-full bg-ok-core" />
+          <StatusDot className="relative" size="sm" tone="ok" />
         </span>
       ) : (
         <Icon aria-hidden="true" />

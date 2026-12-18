@@ -9,7 +9,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { PROCESSES_VIEW, ProcessesPage } from "./ProcessesPage";
 

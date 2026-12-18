@@ -17,11 +17,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
-import { CitedList } from "@/features/chat/ComposerButtons";
+import { CitedList } from "@/features/chat/CitedList";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { lastNotice } from "@/test/notices";
-import { NoteRow } from "./Note";
+import { NoteRow } from "./NoteRow";
 import { NotesPage } from "./NotesPage";
 
 const PROJECT = "/test/workspace";
@@ -574,11 +574,11 @@ describe("the Notes page", () => {
     renderNotes();
     const bare = await rowOf("No level here");
     expect(bare.getAttribute("aria-label")).toBe("Note NL");
-    expect(bare.querySelector('[data-slot="note-gauge"]')).toBeNull();
+    expect(bare.querySelector('[data-slot="level-bars"]')).toBeNull();
     expect(within(bare).queryByText("no level")).toBeNull();
     const low = await rowOf("A low one");
     expect(low.getAttribute("aria-label")).toBe("Note LO, low");
-    expect(low.querySelector('[data-slot="note-gauge"]')).not.toBeNull();
+    expect(low.querySelector('[data-slot="level-bars"]')).not.toBeNull();
     expect(within(low).getByText("low")).toBeTruthy();
   });
 

@@ -133,7 +133,7 @@ function seeded(plugins: PluginsView, marketplaces: MarketplacesView) {
 }
 
 const meta = {
-  title: "Settings/PluginsPane",
+  title: "Organisms/Settings/PluginsPane",
   component: PluginsPane,
   args: { onSection: fn(), project: PROJECT },
   parameters: { layout: "fullscreen" },

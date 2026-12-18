@@ -24,23 +24,26 @@ import {
   useRef,
   useState,
 } from "react";
-import { Spinner } from "@/components/ui/spinner";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { Spinner } from "@/components/atoms/Spinner";
 import { CatFloor } from "@/features/cats/CatStripGate";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { WorkSlot } from "@/features/notify/WorkSlot";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
-import { ContextGauge } from "@/features/usage/ContextMeter";
+import { ContextGauge } from "@/features/usage/ContextGauge";
 import { postNotice } from "@/lib/notify";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { FileChips, ImageChips } from "./AttachmentChips";
-import { CitedList } from "./ComposerButtons";
-import { Keys } from "./ComposerHint";
+import { ChipTip } from "./ChipTip";
+import { CitedList } from "./CitedList";
+import { ComposerDialogs } from "./ComposerDialogs";
 import { type AttachKind, AttachMenu, MoreMenu } from "./ComposerMenus";
-import { ChipTip, ComposerDialogs, PromptSigil, SendControls } from "./ComposerParts";
 import { onComposerKey } from "./composerKeys";
 import { GhostText } from "./GhostText";
-import { ModelPicker } from "./ModelPicker";
+import { KeyHints } from "./KeyHints";
+import { ModelChip } from "./ModelChip";
+import { PromptSigil } from "./PromptSigil";
 import { RefCards } from "./RefCards";
+import { SendControls } from "./SendControls";
 import { Suggestions, SuggestionsNotice } from "./Suggestions";
 import { TargetLine } from "./TargetLine";
 import { COMPOSER_TEXT } from "./text";
@@ -449,7 +452,7 @@ export const Composer = memo(function Composer({
           />
           <MoreMenu builtins={builtins} live={live} stopped={stopped} view={view} />
           {stopped || !live ? null : (
-            <ModelPicker
+            <ModelChip
               composer={input}
               disabled={!live}
               live={tools.modelName}
@@ -495,7 +498,7 @@ export const Composer = memo(function Composer({
         error={error}
         holding={empty ? null : holding}
         id={hint}
-        idleKeys={<Keys tickets={tickets} />}
+        idleKeys={<KeyHints tickets={tickets} />}
         onDismiss={() => setError(null)}
         route={route}
       />

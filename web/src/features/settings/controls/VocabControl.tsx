@@ -1,8 +1,8 @@
 import type { ControlProps } from "@overlord/core/settings/control";
 import { useVocabField } from "@overlord/core/settings/vocabField";
 import { useId } from "react";
-import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Button } from "@/components/atoms/Button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 
 /**
  * A term as its two words, one and several, rather than the stored `one|many`. A plural not stored (the word and an

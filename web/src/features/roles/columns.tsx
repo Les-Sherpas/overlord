@@ -11,7 +11,7 @@ import {
 } from "@overlord/core/roles/rows";
 import { ago } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
+import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
 

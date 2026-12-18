@@ -16,12 +16,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { SUMMARY } from "@/components/panel/Section";
-import { SessionLink } from "@/components/panel/SessionLink";
-import { Button } from "@/components/ui/button";
-import { useIsMobile } from "@/components/ui/use-mobile";
-import { NeedsBand } from "@/features/asks/NeedsBand";
-import { ClearsWhen } from "@/features/notes/Note";
+import { Button } from "@/components/atoms/Button";
+import { SessionLink } from "@/components/atoms/SessionLink";
+import { NeedsBand } from "@/components/molecules/NeedsBand";
+import { ClearsWhen } from "@/features/notes/NoteRow";
+import { SUMMARY } from "@/lib/rowFocus";
+import { useIsMobile } from "@/lib/useIsMobile";
 
 /** What goes before the `i`th of `count` names: nothing, ", " or " and " before the last. */
 function joiner(i: number, count: number): string {

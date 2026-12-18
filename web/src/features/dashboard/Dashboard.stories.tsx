@@ -130,7 +130,7 @@ const meta = {
     },
     layout: "fullscreen",
   },
-  title: "Features/Dashboard/Dashboard",
+  title: "Organisms/Dashboard/Dashboard",
 } satisfies Meta<typeof DockHost>;
 
 export default meta;

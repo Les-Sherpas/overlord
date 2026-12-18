@@ -3,9 +3,9 @@ import { askSummary } from "@overlord/core/asks/parseForm";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
-import { Section } from "@/components/panel/Section";
-import { SessionLink } from "@/components/panel/SessionLink";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { SessionLink } from "@/components/atoms/SessionLink";
+import { Section } from "@/components/molecules/Section";
 import { usePageKeys, useSingleKeys } from "@/lib/keys";
 
 /** The key that opens the oldest ask from anywhere on the page. */

@@ -2,36 +2,36 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { fn } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
+import { carriage, SELF_REVIEW, slot } from "./fixtures";
 import { ROLES_VIEW, RolesPage } from "./RolesPage";
 
 const NOW = 1_800_000_020_000;
 
 /** The page with its view held in state, as the route holds it in the URL. */
-function Page({ snapshot }: { readonly snapshot: Snapshot }) {
-  const [view, setView] = useState(ROLES_VIEW);
-  return (
-    <RolesPage
-      hrefOf={() => "#"}
-      now={NOW}
-      onView={setView}
-      open={fn()}
-      project="/test/workspace"
-      snapshot={snapshot}
-      view={view}
-    />
-  );
+function Held(props: ComponentProps<typeof RolesPage>) {
+  const [view, setView] = useState(props.view);
+  return <RolesPage {...props} onView={setView} view={view} />;
 }
 
 const meta = {
-  args: { snapshot: snapshotOf(fixture) },
-  component: Page,
+  args: {
+    hrefOf: () => "#",
+    now: NOW,
+    onView: fn(),
+    open: fn(),
+    project: "/test/workspace",
+    snapshot: snapshotOf(fixture),
+    view: ROLES_VIEW,
+  },
+  component: RolesPage,
   decorators: [withPage],
   parameters: { layout: "fullscreen" },
-  title: "Features/Roles/RolesPage",
-} satisfies Meta<typeof Page>;
+  render: (args) => <Held {...args} />,
+  title: "Pages/Roles/RolesPage",
+} satisfies Meta<typeof RolesPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -71,51 +71,6 @@ export const WatchersHealthy: Story = {
     }),
   },
 };
-
-const TARGET = {
-  base: "main",
-  default_base: "main",
-  off_default: false,
-  repo: "Les-Sherpas/overlord",
-};
-
-/** The self-review a slot's holder recorded on its head. */
-const SELF_REVIEW = {
-  findings: 0,
-  session: "Ann",
-  sha: "6df827ff3a1c9d0b2e4f5a6b7c8d9e0f1a2b3c4d",
-  summary: "Nothing found.",
-  tool: "omp-review",
-  ts: 1_768_464_000,
-} as const;
-
-function slot(n: number, over: object) {
-  return {
-    ...TARGET,
-    age_seconds: 0,
-    areas: ["crates/overlord/src/merge"],
-    carried_by: null,
-    carries: [],
-    checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] },
-    depends: [],
-    eta_minutes: null,
-    expires: null,
-    head: "6df827ff",
-    landed: null,
-    position: null,
-    pr: null,
-    self_review: null,
-    session: "Ann",
-    size: "small",
-    slot: n,
-    slug: `item-${n}`,
-    state: "ready",
-    train: null,
-    train_state: null,
-    waiting: "",
-    ...over,
-  };
-}
 
 /** The merge queue as a board: one slot called, one ready behind it, one preparing, one ordered with no pull request yet, and two riding a declared train. */
 export const MergeBoard: Story = {
@@ -207,18 +162,6 @@ const ORCHESTRATOR = {
   status: "working",
 };
 
-function carriage(pr: number, over: object) {
-  return slot(pr - 300, {
-    base: "main",
-    pr,
-    repo: "acme/acme-flock",
-    self_review: SELF_REVIEW,
-    train: 3,
-    train_state: "assembling",
-    ...over,
-  });
-}
-
 /** A train declared by its driver before its own pull request exists: `assembling`, its carried pull requests under it. */
 export const DeclaredTrainWithoutPullRequest: Story = {
   args: {
@@ -300,7 +243,7 @@ export const StaleAndLiveTrains: Story = {
             slot: 22,
             stale: false,
             state: "live",
-            waiting: "its own merge slot: review, then the orchestrator's call",
+            waiting: "its own merge slot: self-review, then the orchestrator's call",
           },
         ],
         sessions: [...fixture.status.sessions, ORCHESTRATOR],

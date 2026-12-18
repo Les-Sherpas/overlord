@@ -320,7 +320,7 @@ const meta = {
   component: NotesPage,
   decorators: [withPage, withDock],
   parameters: { layout: "fullscreen" },
-  title: "Features/Notes/NotesPage",
+  title: "Pages/Notes/NotesPage",
 } satisfies Meta<typeof NotesPage>;
 
 export default meta;

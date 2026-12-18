@@ -69,7 +69,7 @@ describe("choosing and changing", () => {
 describe("drawing a theme", () => {
   it("is one custom property per token and scheme, and nothing for blue", () => {
     const props = themeProperties(mono, "dark");
-    expect(props).toHaveLength(52);
+    expect(props).toHaveLength(53);
     expect(props).toContainEqual(["--background", mono.dark.background]);
     expect(appliedThemeCache(blue)).toBeNull();
     expect(JSON.parse(appliedThemeCache(mono) ?? "null")).toEqual({

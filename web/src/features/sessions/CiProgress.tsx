@@ -2,8 +2,9 @@ import type { LinkChecks, RunState } from "@overlord/api/client/types.gen";
 import { useNow } from "@overlord/core/now";
 import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
-import { Badge } from "@/components/ui/badge";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Badge } from "@/components/atoms/Badge";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useReducedMotion } from "@/lib/motion";
 
 /**
@@ -18,11 +19,13 @@ const SEGMENT: Readonly<Record<Exclude<RunState, "running">, string>> = {
 };
 
 /** The list's dot by state, on the tooltip's inverted ground. */
-const DOT: Readonly<Record<RunState, string>> = {
-  failed: "bg-destructive-core",
-  passed: "bg-ok-core",
-  queued: "border border-background/40",
-  running: "border-[1.5px] border-background",
+const DOT: Readonly<
+  Record<RunState, { readonly tone: "destructive" | "ok" | "hollow"; readonly className?: string }>
+> = {
+  failed: { tone: "destructive" },
+  passed: { tone: "ok" },
+  queued: { className: "border-background/40", tone: "hollow" },
+  running: { className: "border-[1.5px] border-background", tone: "hollow" },
 };
 
 /**
@@ -196,10 +199,7 @@ export function CiProgress({
         <ul className="flex flex-col gap-0.5 tabular-nums">
           {view.lines.map((line) => (
             <li className="flex items-center gap-1.5" key={line.name}>
-              <span
-                aria-hidden="true"
-                className={cn("size-1.5 shrink-0 rounded-full", DOT[line.state])}
-              />
+              <StatusDot size="sm" {...DOT[line.state]} />
               <span className="min-w-0 truncate font-mono">{line.name}</span>
               <span className="ml-auto shrink-0 pl-2 opacity-80">
                 {[line.words, line.duration, line.usual].filter((p) => p !== null).join(" · ")}

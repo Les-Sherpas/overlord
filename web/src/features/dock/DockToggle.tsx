@@ -1,6 +1,6 @@
 import { PanelRightOpenIcon } from "lucide-react";
 import { useRef } from "react";
-import { Button } from "@/components/ui/button";
+import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
 import { useDock, useDockOrNull, useFocusRequest } from "./DockProvider";
 import { DOCK_SHORTCUT } from "./shortcut";
 
@@ -22,16 +22,13 @@ function DockToggleButton() {
   const ref = useRef<HTMLButtonElement>(null);
   useFocusRequest("toggle", () => ref.current?.focus());
   return (
-    <Button
-      aria-label="Show panel"
-      className="shrink-0 animate-in text-muted-foreground duration-(--motion-duration) ease-out fade-in-0"
+    <HeaderIconButton
+      className="animate-in duration-(--motion-duration) ease-out fade-in-0"
+      icon={<PanelRightOpenIcon aria-hidden="true" />}
+      label="Show panel"
       onClick={dock.show}
       ref={ref}
-      size="icon-header"
-      title={`Show panel (${DOCK_SHORTCUT})`}
-      variant="outline"
-    >
-      <PanelRightOpenIcon aria-hidden="true" />
-    </Button>
+      tooltip={`Show panel (${DOCK_SHORTCUT})`}
+    />
   );
 }

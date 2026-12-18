@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { HintKey } from "./ComposerHint";
+import { Kbd } from "@/components/atoms/Kbd";
 import { COMPOSER_TEXT } from "./text";
 
 /**
@@ -25,7 +25,9 @@ export function GhostText({
     >
       <div aria-hidden="true" className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 truncate text-subtle-foreground">{text}</span>
-        <HintKey className="shrink-0 pointer-coarse:hidden">Tab</HintKey>
+        <Kbd variant="hint" className="shrink-0 pointer-coarse:hidden">
+          Tab
+        </Kbd>
       </div>
       <button
         aria-label={`Use suggested message: ${text}`}

@@ -6,7 +6,7 @@ import { viewSearch } from "@overlord/core/table/view";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { SCHEDULES_VIEW, SchedulesPage } from "@/features/schedules/SchedulesPage";
 import { usePanelSearch } from "@/features/table/panelRoute";
 import { useTableRoute } from "@/features/table/route";

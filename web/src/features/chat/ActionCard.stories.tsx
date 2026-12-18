@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { withReading } from "../../../.storybook/frame";
 import { ActionCard } from "./ActionCard";
 
 /** A body with no style of its own: every element the base sheet styles, as an agent writes a report card. */
@@ -24,14 +25,8 @@ const meta = {
     revised: false,
   },
   component: ActionCard,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(48rem,90vw)] bg-reading p-4">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/ActionCard",
+  decorators: [withReading("wide", "bg-reading p-4")],
+  title: "Organisms/Chat/ActionCard",
 } satisfies Meta<typeof ActionCard>;
 
 export default meta;

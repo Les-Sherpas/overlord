@@ -1,6 +1,7 @@
 import type { SlotRow } from "@overlord/api/client/types.gen";
 import { autoMergeLine, type SlotEntry, slotEntry, slotQueues } from "@overlord/core/roles/board";
-import { Badge, BRACKET_TAG } from "@/components/ui/badge";
+import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
 
 const STATE_TONE: Readonly<Record<SlotEntry["state"], "ok" | "secondary" | "outline">> = {
   called: "ok",
@@ -103,12 +104,9 @@ export function SlotBoard({
   }
   return (
     <section aria-label="Merge queue" className="rounded-lg border bg-card px-4 py-3">
-      <h2 className="text-xs font-semibold tracking-wide text-foreground uppercase">
-        <span aria-hidden="true" className="mr-1.5 text-primary">
-          #
-        </span>
+      <SectionHeading as="h2" marker tone="foreground">
         Merge queue
-      </h2>
+      </SectionHeading>
       <p className="mt-1 text-xs text-pretty text-muted-foreground">{autoMergeLine(autoMerge)}</p>
       {change === null ? null : <p className="mt-1 text-xs text-muted-foreground">{change}</p>}
       {slots.length === 0 ? null : <ColumnTitles />}

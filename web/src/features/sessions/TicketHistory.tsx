@@ -53,9 +53,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { Markdown, NoImage } from "@/components/Markdown";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { plural } from "@/lib/plural";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { SplitHandle, SummaryPane, useSummarySplit } from "./SummarySplit";
 import { useClamped } from "./useClamped";
 
@@ -93,14 +94,14 @@ const TONE_CLASS: Readonly<Record<string, string>> = {
 /** An entry's marker: the kind's icon on its tone for a milestone, a bare dot for a routine one. */
 function Marker({ entry }: { readonly entry: HistoryEntry }) {
   if (entry.tier === "routine") {
-    return <span aria-hidden="true" className="mt-1.5 size-2 rounded-[1px] bg-border-strong" />;
+    return <StatusDot className="mt-1.5" shape="square" tone="neutral" />;
   }
   const Icon = KIND_ICON[entry.kind] ?? CircleDotIcon;
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "grid size-[22px] place-items-center rounded-sm",
+        "grid size-history-glyph place-items-center rounded-sm",
         TONE_CLASS[markerTone(entry)],
       )}
     >
@@ -156,7 +157,7 @@ function PrChip({ entry }: { readonly entry: HistoryEntry }) {
     return null;
   }
   return (
-    <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-border px-1.5 py-px text-(length:--text-2xs) text-muted-foreground">
+    <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-border px-1.5 py-px text-2xs text-muted-foreground">
       <GitPullRequestIcon aria-hidden="true" className="size-3 shrink-0" />
       <span className="min-w-0 truncate">
         {pr.repo} #{pr.pr}
@@ -185,19 +186,19 @@ function Meta({
   const delta = progressDelta(entry);
   const span = blockSpan(entry, entries, now);
   return (
-    <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-(length:--text-2xs) text-subtle-foreground">
-      <span className="@min-[380px]:hidden">{clockOf(entry.at)}</span>
+    <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-subtle-foreground">
+      <span className="@min-history-narrow:hidden">{clockOf(entry.at)}</span>
       <span className="min-w-0 [overflow-wrap:anywhere]">
         {kindLabel(entry.kind)}
         {entry.by ? ` · ${entry.by}` : ""}
       </span>
       {delta === "" ? null : (
-        <span className="rounded-sm bg-muted px-1.5 font-semibold text-(length:--text-2xs) text-muted-foreground tabular-nums">
+        <span className="rounded-sm bg-muted px-1.5 font-semibold text-2xs text-muted-foreground tabular-nums">
           {delta}
         </span>
       )}
       {span === "" ? null : (
-        <span className="inline-flex items-center gap-1 rounded-sm border border-warn-border bg-warn-soft px-1.5 font-medium text-(length:--text-2xs) text-warn">
+        <span className="inline-flex items-center gap-1 rounded-sm border border-warn-border bg-warn-soft px-1.5 font-medium text-2xs text-warn">
           <PauseIcon aria-hidden="true" className="size-2.5" />
           blocked {span}
         </span>
@@ -245,10 +246,10 @@ function Entry({
   const clamped = useClamped(headline, entry.text, open);
   return (
     <li className="flex min-w-0 gap-3 py-2">
-      <span className="w-9 shrink-0 pt-0.5 text-right text-(length:--text-2xs) text-subtle-foreground tabular-nums @max-[380px]:hidden">
+      <span className="w-9 shrink-0 pt-0.5 text-right text-2xs text-subtle-foreground tabular-nums @max-history-narrow:hidden">
         {clockOf(entry.at)}
       </span>
-      <span className="flex w-[22px] shrink-0 justify-center">
+      <span className="flex w-history-glyph shrink-0 justify-center">
         <Marker entry={entry} />
       </span>
       <div className="min-w-0 flex-1">
@@ -299,13 +300,13 @@ function Run({
 }) {
   return (
     <li className="flex min-w-0 gap-3 py-1">
-      <span className="w-9 shrink-0 @max-[380px]:hidden" />
-      <span className="flex w-[22px] shrink-0 justify-center">
-        <span aria-hidden="true" className="mt-1.5 size-2 rounded-[1px] bg-border-strong" />
+      <span className="w-9 shrink-0 @max-history-narrow:hidden" />
+      <span className="flex w-history-glyph shrink-0 justify-center">
+        <StatusDot className="mt-1.5" shape="square" tone="neutral" />
       </span>
       <button
         aria-expanded={open}
-        className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-(length:--text-2xs) text-subtle-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-2xs text-subtle-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         onClick={onToggle}
         type="button"
       >
@@ -391,7 +392,7 @@ function Day({
 }) {
   return (
     <li>
-      <h4 className="sticky top-0 z-1 border-b border-border-faint bg-sidebar py-1.5 font-semibold text-(length:--text-2xs) text-muted-foreground max-md:top-(--history-band)">
+      <h4 className="sticky top-0 z-1 border-b border-border-faint bg-sidebar py-1.5 font-semibold text-2xs text-muted-foreground max-md:top-(--history-band)">
         {dayLabel(day.day, now)}
       </h4>
       <ol>
@@ -466,7 +467,7 @@ function HistoryHead({
         </span>
       </h3>
       <button
-        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-(length:--text-2xs) text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-2xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
         onClick={onStart}
         type="button"
       >
@@ -525,14 +526,12 @@ function Foot({
         </p>
       ) : null}
       {atStart && first !== undefined ? (
-        <p className="py-3 pl-[3.25rem] text-(length:--text-2xs) text-subtle-foreground @max-[380px]:pl-[2.125rem]">
+        <p className="py-3 pl-[3.25rem] text-2xs text-subtle-foreground @max-history-narrow:pl-[2.125rem]">
           Start of the story, {dayLabel(dayOf(first.at), now)}, {clockOf(first.at)}
         </p>
       ) : null}
       {loadingOlder ? (
-        <p className="py-2 text-(length:--text-2xs) text-subtle-foreground">
-          Reading the older entries…
-        </p>
+        <p className="py-2 text-2xs text-subtle-foreground">Reading the older entries…</p>
       ) : null}
     </>
   );

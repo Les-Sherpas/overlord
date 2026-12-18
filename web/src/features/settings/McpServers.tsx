@@ -21,17 +21,20 @@ import {
 import { cn } from "cn";
 import { EllipsisIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
+import { Button } from "@/components/atoms/Button";
 import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/atoms/DropdownMenu";
+import { Input } from "@/components/atoms/Input";
+import { Label } from "@/components/atoms/Label";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Switch } from "@/components/atoms/Switch";
+import { Textarea } from "@/components/atoms/Textarea";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogContent,
@@ -39,44 +42,36 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
+} from "@/components/molecules/Dialog";
+import { Field } from "@/components/molecules/Field";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { openLoginTab } from "@/lib/loginTab";
-import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
+import { LIST_ITEM, ROW_LIST } from "./Row";
 
 /**
  * Each status dot's look, told apart by shape as well as colour as the tasks' activity dot is: green mounted, red not
  * mounted for a fault, grey switched off, a hollow ring while omp has not answered.
  */
-const STATUS_DOT: Readonly<Record<ServerStatusTone, string>> = {
-  down: "bg-destructive-core",
-  off: "bg-subtle-foreground",
-  pending: "border border-subtle-foreground",
-  up: "bg-ok-core",
+const STATUS_DOT: Readonly<Record<ServerStatusTone, "destructive" | "hollow" | "muted" | "ok">> = {
+  down: "destructive",
+  off: "muted",
+  pending: "hollow",
+  up: "ok",
 };
 
 /**
  * Where a server stands, as a dot after its name, in words to a screen reader and on hover; where nothing hovers (a
  * phone, a touch screen) its state is written beside it in neutral text.
  */
-function StatusDot({ server }: { readonly server: McpServer }) {
+function ServerStatus({ server }: { readonly server: McpServer }) {
   const status = serverStatus(server);
   return (
     <>
-      <span
+      <StatusDot
         aria-label={status.label}
-        className={cn("inline-flex size-2 shrink-0 rounded-full", STATUS_DOT[status.tone])}
         role="img"
         title={status.label}
+        tone={STATUS_DOT[status.tone]}
       />
       <span
         aria-hidden="true"
@@ -95,7 +90,7 @@ function ServerFacts({ server }: { readonly server: McpServer }) {
       <span className="flex flex-wrap items-center gap-x-2 font-medium">
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 wrap-anywhere">{server.name}</span>
-          <StatusDot server={server} />
+          <ServerStatus server={server} />
         </span>
         <span className="font-normal text-muted-foreground text-xs">{server.transport}</span>
       </span>
@@ -288,25 +283,6 @@ function ServerRow({
   );
 }
 
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  readonly label: string;
-  readonly hint?: string;
-  readonly children: (id: string) => React.ReactNode;
-}) {
-  const id = `mcp-add-${label.replaceAll(/\W+/gu, "-").toLowerCase()}`;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children(id)}
-      {hint === undefined ? null : <span className="text-muted-foreground text-xs">{hint}</span>}
-    </div>
-  );
-}
-
 type FormFieldsProps = {
   readonly form: McpServerForm;
   readonly set: (patch: Partial<McpServerForm>) => void;
@@ -317,35 +293,35 @@ function StdioFields({ form, set }: FormFieldsProps) {
   return (
     <>
       <Field label="Command">
-        {(id) => (
+        {(attrs) => (
           <Input
             autoComplete="off"
             className="font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ command: e.target.value })}
             placeholder="npx"
             value={form.command}
           />
         )}
       </Field>
-      <Field hint="Separated by spaces; quote one that holds a space." label="Arguments">
-        {(id) => (
+      <Field hint="Separated by spaces; quote one that holds a space." label="Arguments" optional>
+        {(attrs) => (
           <Input
             autoComplete="off"
             className="font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ args: e.target.value })}
             placeholder="-y @scope/server"
             value={form.args}
           />
         )}
       </Field>
-      <Field label="Working directory">
-        {(id) => (
+      <Field label="Working directory" optional>
+        {(attrs) => (
           <Input
             autoComplete="off"
             className="font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ cwd: e.target.value })}
             placeholder="Optional"
             value={form.cwd}
@@ -355,12 +331,13 @@ function StdioFields({ form, set }: FormFieldsProps) {
       <Field
         hint="One KEY=value per line. Stored in mcp.json; only the names are shown back."
         label="Environment"
+        optional
       >
-        {(id) => (
+        {(attrs) => (
           <Textarea
             autoComplete="off"
             className="min-h-16 font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ env: e.target.value })}
             value={form.env}
           />
@@ -375,23 +352,23 @@ function HttpFields({ form, set }: FormFieldsProps) {
   return (
     <>
       <Field label="URL">
-        {(id) => (
+        {(attrs) => (
           <Input
             autoComplete="off"
             className="font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ url: e.target.value })}
             placeholder="https://example.com/mcp"
             value={form.url}
           />
         )}
       </Field>
-      <Field hint="One Name: value per line." label="Headers">
-        {(id) => (
+      <Field hint="One Name: value per line." label="Headers" optional>
+        {(attrs) => (
           <Textarea
             autoComplete="off"
             className="min-h-16 font-mono"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ headers: e.target.value })}
             value={form.headers}
           />
@@ -400,11 +377,12 @@ function HttpFields({ form, set }: FormFieldsProps) {
       <Field
         hint="Sent as Authorization: Bearer. Leave empty to log in with OAuth after adding."
         label="Token"
+        optional
       >
-        {(id) => (
+        {(attrs) => (
           <Input
             autoComplete="off"
-            id={id}
+            {...attrs}
             onChange={(e) => set({ token: e.target.value })}
             type="password"
             value={form.token}
@@ -460,10 +438,10 @@ function AddServerDialog({
           }}
         >
           <Field label="Name">
-            {(id) => (
+            {(attrs) => (
               <Input
                 autoComplete="off"
-                id={id}
+                {...attrs}
                 onChange={(e) => set({ name: e.target.value })}
                 placeholder="docs"
                 value={form.name}
@@ -521,7 +499,7 @@ export function McpServers() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+        <p className="max-w-measure text-pretty text-muted-foreground text-sm">
           The servers of the agents' mcp.json. A change reaches sessions started from now on; a
           running session keeps what it mounted. A login is omp's and serves every agent.
         </p>
@@ -551,9 +529,9 @@ export function McpServers() {
         <>
           {managed.length === 0 ? null : (
             <section aria-labelledby="mcp-overlord" className="flex flex-col gap-2">
-              <h3 className={PART_HEADING} id="mcp-overlord">
+              <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="mcp-overlord">
                 Overlord
-              </h3>
+              </SectionHeading>
               <ul aria-label="Overlord's MCP server" className={ROW_LIST}>
                 {managed.map((server) => (
                   <ManagedRow key={server.name} server={server} />
@@ -562,9 +540,9 @@ export function McpServers() {
             </section>
           )}
           <section aria-labelledby="mcp-others" className="flex flex-col gap-2">
-            <h3 className={PART_HEADING} id="mcp-others">
+            <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="mcp-others">
               Other servers
-            </h3>
+            </SectionHeading>
             {others.length === 0 ? (
               <p className="px-1 text-muted-foreground text-sm">
                 No other server yet: Add server puts one in mcp.json.
@@ -603,32 +581,20 @@ export function McpServers() {
         onOpenChange={setAdding}
         open={adding}
       />
-      <AlertDialog onOpenChange={(open) => !open && setRemoving(null)} open={removing !== null}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              It leaves mcp.json. Sessions started from now on no longer mount it; a running session
-              keeps it until it restarts. A role that lists it keeps the name until you change that
-              list.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button
-              onClick={() => {
-                if (removing !== null) {
-                  page.remove(removing.name);
-                }
-                setRemoving(null);
-              }}
-              variant="destructive"
-            >
-              Remove
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        confirmLabel="Remove"
+        description="It leaves mcp.json. Sessions started from now on no longer mount it; a running session keeps it until it restarts. A role that lists it keeps the name until you change that list."
+        destructive
+        onConfirm={() => {
+          if (removing !== null) {
+            page.remove(removing.name);
+          }
+          setRemoving(null);
+        }}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        open={removing !== null}
+        title={`Remove ${removing?.name}?`}
+      />
     </div>
   );
 }

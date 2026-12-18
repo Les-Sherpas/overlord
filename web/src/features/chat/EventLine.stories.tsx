@@ -1,8 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import {
-  ArrowDownLeftIcon,
   ArrowUpIcon,
-  ArrowUpRightIcon,
   BrainIcon,
   CircleXIcon,
   InfoIcon,
@@ -10,26 +8,21 @@ import {
   ListTreeIcon,
   WrenchIcon,
 } from "lucide-react";
-import { expect, userEvent, waitFor } from "storybook/test";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+import { expect, userEvent } from "storybook/test";
+import { Button } from "@/components/atoms/Button";
+import { Spinner } from "@/components/atoms/Spinner";
+import { When } from "@/components/atoms/When";
 import { NOW } from "../../../.storybook/app";
+import { withReading } from "../../../.storybook/frame";
 import { EVENT_PROSE, EventLine } from "./EventLine";
-import { When } from "./Message";
 
 const LONG =
   "QUESTION: [privileged-access] the vault tool needs a second approver before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?";
 
 const meta = {
   component: EventLine,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(36rem,90vw)]">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/EventLine",
+  decorators: [withReading("narrow")],
+  title: "Molecules/Chat/EventLine",
 } satisfies Meta<typeof EventLine>;
 
 export default meta;
@@ -54,35 +47,6 @@ export const WorkSummary: Story = {
 /** The turn is running: a spinner, no motion in the words. */
 export const Working: Story = {
   args: { detail: "Thought · 2 tool calls (bash ×2)", icon: <Spinner />, lead: "Working for 12s" },
-};
-
-export const IrcIn: Story = {
-  args: {
-    body: <p className={EVENT_PROSE}>{LONG}</p>,
-    detail: LONG,
-    detailInBody: true,
-    findable: true,
-    icon: <ArrowDownLeftIcon />,
-    lead: "FlimsyCarson → me:",
-    time: <When at={NOW} />,
-  },
-  play: async ({ canvas }) => {
-    const line = canvas.getByRole("button");
-    await expect(line).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(line);
-    await expect(line).toHaveAttribute("aria-expanded", "true");
-    await waitFor(() => expect(canvas.getByText(LONG)).toBeVisible());
-  },
-};
-
-export const IrcOut: Story = {
-  args: {
-    body: <p className={EVENT_PROSE}>Gate is red on one test; rebasing again before I push.</p>,
-    detail: "Gate is red on one test; rebasing again before I push.",
-    detailInBody: true,
-    icon: <ArrowUpRightIcon />,
-    lead: "me → agent 4731:",
-  },
 };
 
 export const Thinking: Story = {

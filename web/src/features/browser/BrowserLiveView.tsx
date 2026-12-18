@@ -37,8 +37,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import { useDockBrowsersOrNull } from "@/features/dock/DockProvider";
 import { webPlatform } from "@/platform";
 

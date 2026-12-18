@@ -7,6 +7,7 @@
  * to a shared part's page keeps it. A part's override the parser refuses belongs to no one role: it is drawn above the
  * roles until it is fixed or reverted.
  */
+
 import type { GeneratedV1, PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useParts, useRoles } from "@overlord/api/prompts/roles";
@@ -22,13 +23,13 @@ import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import type { Group } from "@overlord/core/settings/rows";
 import { cn } from "cn";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/atoms/Button";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/atoms/Tabs";
+import { Callout } from "@/components/molecules/Callout";
 import { type ReadRequest, RoleFinalPrompt } from "@/features/prompts/RoleFinalPrompt";
 import { isOneOf } from "@/lib/oneOf";
 import { PartList } from "../PartList";
-import { PART_HEADING } from "../Row";
 import { NewSharedPart } from "./PartForms";
 import { RoleAccess } from "./RoleAccess";
 import { RoleModel } from "./RoleModel";
@@ -52,7 +53,7 @@ type Picked =
 const NAV_ITEM =
   "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11";
 const NAV_CURRENT =
-  "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[inset_2px_0_0_var(--primary)] hover:bg-sidebar-accent";
+  "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-active-bar hover:bg-sidebar-accent";
 
 /** One entry of the list: its name, a fact under it, current when it is what the pane shows. */
 function NavItem({
@@ -155,8 +156,10 @@ export function RolesPane({
     <DraftsContext value={drafts}>
       {overrides.length === 0 ? null : (
         <section aria-label="Overrides to fix" className="mb-6 flex flex-col gap-2">
-          <h3 className={PART_HEADING}>Overrides to fix</h3>
-          <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+          <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide">
+            Overrides to fix
+          </SectionHeading>
+          <p className="max-w-measure text-pretty text-muted-foreground text-sm">
             Each was written before prompts had parts and does not read as one: the shipped part
             runs in its place until you fix it or revert it.
           </p>
@@ -169,7 +172,9 @@ export function RolesPane({
           className="flex flex-col gap-3 md:w-48 md:shrink-0"
         >
           <div>
-            <h3 className={cn(PART_HEADING, "mb-1.5")}>Roles</h3>
+            <SectionHeading as="h3" className="px-1 mb-1.5" size="2xs" tracking="wide">
+              Roles
+            </SectionHeading>
             <ul aria-label="Roles" className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col">
               {all.map((r) => (
                 <NavItem
@@ -183,7 +188,9 @@ export function RolesPane({
             </ul>
           </div>
           <div>
-            <h3 className={cn(PART_HEADING, "mb-1.5")}>Shared</h3>
+            <SectionHeading as="h3" className="px-1 mb-1.5" size="2xs" tracking="wide">
+              Shared
+            </SectionHeading>
             <ul
               aria-label="Shared parts"
               className="flex gap-1 overflow-x-auto max-md:pb-1 md:flex-col"

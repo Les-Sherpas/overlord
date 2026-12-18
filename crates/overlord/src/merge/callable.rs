@@ -27,7 +27,9 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
+use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge};
+use super::sequenced::Sequenced;
 use super::slots::{
     Slot, SlotState, approved, deploy_effect, event, event_logged, minutes, plan, slot_of_no,
     tell_orchestrator,
@@ -81,20 +83,25 @@ const CALL_ENDED: [&str; 5] = [
     "closed-outside",
 ];
 
-/// What this round read of a slot's pull request: the head GitHub shows and the checks on it that gate a call.
+/// What this round read of a slot's pull request: the head GitHub shows, its branch, the checks on it that gate a call,
+/// and what the round's check of its sequenced paths found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadRead {
     pub head: String,
+    pub branch: String,
     pub checks: PrChecks,
+    pub sequenced: Sequenced,
 }
 
 /// Tell the workspace's orchestrator of each slot that became callable, nudge it about one left uncalled, raise the main
 /// session's pin past that, and mark done the pins of slots no longer waiting; a slot of a repository écluse lands is
-/// queued there instead ([`super::ecluse`]). `read` holds this round's read of each slot's pull request: a slot GitHub
-/// could not be read for is left for the next round. Every failure is logged.
+/// labelled or queued there instead ([`super::ecluse`]), and écluse's label comes off a slot no longer callable. `read`
+/// holds this round's read of each slot's pull request: a slot GitHub could not be read for is left for the next round;
+/// `lanes` the pass's reads of each repository's lane. Every failure is logged.
 pub async fn tell_callable(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
     read: &BTreeMap<i64, HeadRead>,
     now: f64,
@@ -115,8 +122,15 @@ pub async fn tell_callable(
         }
     };
     let mut waiting_pins = BTreeSet::new();
+    let mut keep_labels = BTreeSet::new();
     for slot_no in callable {
-        match tell_one(s, exec, key, slot_no, read.get(&slot_no), now, clocks).await {
+        let one = Callable {
+            slot_no,
+            read: read.get(&slot_no),
+            now,
+            clocks,
+        };
+        match tell_one(s, exec, lanes, key, &one, &mut keep_labels).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -130,22 +144,48 @@ pub async fn tell_callable(
     if let Err(e) = close_pins(&s.db(), key, &waiting_pins, now) {
         tracing::info!("overlordd: slots {key}: uncalled pins: {}", e.message());
     }
+    super::ecluse::withdraw_labels(s, exec, lanes, key, &keep_labels, now).await;
 }
 
-/// One slot the plan lists callable: told, nudged or pinned as its time says, or queued in écluse. True while its pin
-/// should stay open (it was pinned on its head and still waits uncalled on a base with no call).
+/// One slot the plan lists callable, as the round sees it.
+struct Callable<'a> {
+    slot_no: i64,
+    read: Option<&'a HeadRead>,
+    now: f64,
+    clocks: CallableClocks,
+}
+
+/// One slot the plan lists callable: told, nudged or pinned as its time says, or labelled or queued in écluse. True
+/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call). A slot
+/// of the label lane whose label may stay joins `keep_labels`; so does one whose lane cannot be read this pass, whose
+/// label nothing touches until it can.
 async fn tell_one(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
-    slot_no: i64,
-    read: Option<&HeadRead>,
-    now: f64,
-    clocks: CallableClocks,
+    one: &Callable<'_>,
+    keep_labels: &mut BTreeSet<i64>,
 ) -> Result<bool, Error> {
+    let Callable {
+        slot_no,
+        read,
+        now,
+        clocks,
+    } = *one;
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
+    let lane = match lanes.of(&s.db, exec, &s.github, key, &t).await {
+        Ok(lane) => lane,
+        Err(e) => {
+            keep_labels.insert(slot_no);
+            return Err(e);
+        }
+    };
+    if matches!(lane, Lane::Label(_)) {
+        keep_labels.insert(slot_no);
+    }
     let pinned = event_logged(&s.db(), key, slot_no, PINNED, &t.head_sha)?;
     let base_busy = base_has_call(&s.db(), key, &t)?;
     let awaiting = auto_merge(&s.db(), key)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
@@ -161,11 +201,18 @@ async fn tell_one(
     };
     let why = format!("{green} on {}", short(&t.head_sha));
     if awaiting {
-        return ask_user(s, &t, &why, now).await;
+        return ask_user(s, &t, &why, &lane, now).await;
     }
-    if super::ecluse::lane(&s.db(), key, &t.repo)? {
-        super::ecluse::enqueue(s, exec, &t, now).await?;
-        return Ok(false);
+    match &lane {
+        Lane::Label(label) => {
+            super::ecluse::label(s, exec, &t, label, &read.branch, &read.sequenced, now).await?;
+            return Ok(false);
+        }
+        Lane::Post => {
+            super::ecluse::enqueue(s, exec, &t, now).await?;
+            return Ok(false);
+        }
+        Lane::Land => {}
     }
     let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
         let body = format!(
@@ -207,17 +254,21 @@ async fn tell_one(
 
 /// `merge.auto-merge` is `ask` and the user has not approved this callable slot: raise the HIGH pin that asks them (once
 /// per head) and tell the orchestrator to wait for the approval. True while the pin should stay open.
-async fn ask_user(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<bool, Error> {
+async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
     if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
         let effect = deploy_effect(&s.db(), key, slot)?;
         let pin = ask_pin(slot, why, effect);
         Pins::new(&s.db(), key).keep_source_pin(&pin_source(slot.slot_no), now, Some(&pin))?;
         event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
+        let then = if lane.is_ecluse() {
+            "overlordd hands it to écluse once they approved it; nobody calls it"
+        } else {
+            "you are told once they approved it, then call it. Do not call it before"
+        };
         let body = format!(
             "slot {} ({}) is ready to call: {why}. merge.auto-merge is ask: overlord asked the user (a HIGH note naming \
-             its pull request, base {} and {effect}); you are told once they approved it, then call it. Do not \
-             call it before.",
+             its pull request, base {} and {effect}); {then}.",
             slot.label(),
             slot.name(),
             slot.base

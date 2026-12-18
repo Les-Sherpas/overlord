@@ -7,9 +7,10 @@
 import { homeName, type MainState } from "@overlord/core/shell/mainState";
 import { Link } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
-import { SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
+import { SidebarMenuButton, useSidebar } from "@/components/organisms/Sidebar";
 import { asksWord } from "./asksWord";
-import { RailDot, RailLinkCounts } from "./railIndicators";
+import { RailDot } from "./RailDot";
+import { RailLinkCounts } from "./RailLinkCounts";
 
 /**
  * The home item: the main session's word linking `/`, current on `/` and on the main session's own chat (`active`),

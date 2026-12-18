@@ -1,9 +1,9 @@
 import type { BlockNameV1, BlockV1, PartV1 } from "@overlord/api/client/types.gen";
 import { useDraft } from "@overlord/core/prompts/drafts";
 import type { BlockDraft } from "@overlord/core/prompts/roles";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/atoms/Button";
+import { Textarea } from "@/components/atoms/Textarea";
+import { Callout } from "@/components/molecules/Callout";
 import { DraftMoved, FIELD, type Readers, SharedPanel, useField } from "./partFields";
 
 const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {

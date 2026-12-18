@@ -1,24 +1,8 @@
 import { cn } from "cn";
+import { ChevronDownIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
-import { Button } from "@/components/ui/button";
-
-/** The chip's chevron, 11px. */
-function Chevron() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="size-2.75 shrink-0"
-      fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="2"
-      viewBox="0 0 24 24"
-    >
-      <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
+import { Button } from "@/components/atoms/Button";
+import { CHIP_INK, chipTone } from "./chipTone";
 
 /**
  * The chip's fill: `plain` the neutral one; `auto` while Mimic's auto router picks the model (`mimic/auto*`); `fallback`
@@ -30,9 +14,20 @@ export type ChipTone = "plain" | "auto" | "fallback";
 const TINTED = "[&_.text-muted-foreground]:text-current [&_.text-muted-foreground]:opacity-70";
 
 const TONES: Readonly<Record<ChipTone, string>> = {
-  auto: `bg-accent text-accent-foreground ring-accent-border hover:bg-accent/70 aria-expanded:bg-accent/70 ${TINTED}`,
-  fallback: `bg-info-soft text-info ring-info-border hover:bg-info-soft/70 aria-expanded:bg-info-soft/70 ${TINTED}`,
-  plain: "bg-muted text-foreground ring-border-faint hover:bg-surface-3 aria-expanded:bg-surface-3",
+  auto: cn(
+    chipTone({ tone: "accent" }),
+    CHIP_INK.accent,
+    `hover:bg-accent/70 aria-expanded:bg-accent/70 ${TINTED}`,
+  ),
+  fallback: cn(
+    chipTone({ tone: "info" }),
+    CHIP_INK.info,
+    `hover:bg-info-soft/70 aria-expanded:bg-info-soft/70 ${TINTED}`,
+  ),
+  plain: cn(
+    chipTone({ tone: "neutral" }),
+    "text-foreground ring-border-faint hover:bg-surface-3 aria-expanded:bg-surface-3",
+  ),
 };
 
 /**
@@ -56,7 +51,7 @@ export function MetaChip({
       {...props}
       aria-label={label}
       className={cn(
-        "max-w-[60%] min-w-0 shrink gap-1.25 @max-[495px]:gap-1 @max-[495px]:px-1 pointer-coarse:min-w-11 font-medium shadow-none ring-1 ring-inset",
+        "max-w-[60%] min-w-0 shrink gap-1.25 @max-composer-tight:gap-1 @max-composer-tight:px-1 pointer-coarse:min-w-11 font-medium shadow-none",
         TONES[tone],
       )}
       data-tone={tone}
@@ -86,8 +81,8 @@ export function ChipValue({
 /** The chip's chevron in its muted voice. */
 export function ChipChevron() {
   return (
-    <span className="text-muted-foreground @max-[495px]:hidden">
-      <Chevron />
+    <span className="text-muted-foreground @max-composer-tight:hidden">
+      <ChevronDownIcon aria-hidden="true" className="size-2.75 shrink-0" />
     </span>
   );
 }

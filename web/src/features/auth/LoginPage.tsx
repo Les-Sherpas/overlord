@@ -7,11 +7,11 @@ import { word } from "@overlord/core/vocab";
 import { useMutation } from "@tanstack/react-query";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
-import { Gate } from "@/components/page/Gate";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Spinner } from "@/components/ui/spinner";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { Label } from "@/components/atoms/Label";
+import { Spinner } from "@/components/atoms/Spinner";
+import { Gate } from "@/components/templates/Gate";
 import {
   ACTION,
   ACTION_LINK,

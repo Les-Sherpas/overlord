@@ -3,6 +3,7 @@ import type { SettingRow } from "@overlord/api/client/types.gen";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, waitFor, within } from "storybook/test";
+import { settingRow } from "../../../.storybook/settings";
 import { Row } from "./Row";
 
 const PROJECT = "/perso/workspace";
@@ -51,7 +52,7 @@ const ADD: SettingRow = {
 };
 
 const meta = {
-  title: "Features/Settings/Scout list",
+  title: "Organisms/Settings/Row",
   component: Row,
   args: { project: PROJECT, row: scout("slack", "Slack", true) },
   parameters: { layout: "padded" },
@@ -188,3 +189,162 @@ export const UploadsAnSvgAsAPng: Story = {
     await expect(atob(body.data)).not.toContain("script");
   },
 };
+
+const MODELS = {
+  models: ["mimic/claude-opus-5-5", "mimic/claude-sonnet-5-5", "mimic/claude-haiku-5-5"],
+  no_tool_choice: [],
+};
+
+const ROLE_ACCESS = {
+  servers: ["exa", "hindsight", "slack"],
+  serversOff: [],
+  sessions: [],
+  skills: ["feature", "research", "lint-fix"],
+  skillsOff: [],
+  verbs: [],
+  verbsError: null,
+};
+
+const SEALED: NonNullable<SettingRow["sealed"]> = {
+  hint: "ghp_…4f2a",
+  lastReadTs: 1795435200,
+  refs: true,
+  rotatedBy: null,
+  rotatedTs: null,
+  scope: "perso",
+  scopeWide: [],
+  setTs: 1795435200,
+  stored: true,
+  usedBy: [{ active: true, applies: "live", consumer: "scout", note: "", via: "env" }],
+};
+
+/** Every kind of control a row draws, one row each, as the settings list stacks them. */
+export const EveryControl: Story = {
+  parameters: {
+    api: {
+      "GET /api/models": MODELS,
+      "GET /api/role-access": ROLE_ACCESS,
+      "GET /api/settings/allowlists/whatsapp": {
+        available: [{ id: "c2", label: "Family" }],
+        error: null,
+        selected: [{ id: "c1", label: "Work group" }],
+      },
+    },
+  },
+  render: (args) => (
+    <>
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "switch" },
+          id: "merge.auto",
+          label: "Auto-merge",
+          note: "Merges a ready pull request once its checks pass.",
+          value: "on",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "text" },
+          id: "vigie.url",
+          label: "Vigie address",
+          section: "Integrations",
+          value: "http://127.0.0.1:7700",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "number", min: 1 },
+          id: "merge.parallel",
+          label: "Merges at once",
+          value: "2",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "enum", values: ["squash", "merge", "rebase"] },
+          id: "merge.method",
+          label: "Merge method",
+          value: "squash",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "model" },
+          id: "model.worker",
+          label: "Worker model",
+          section: "Models",
+          value: "mimic/claude-sonnet-5-5",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "text" },
+          id: "vocab.ticket",
+          label: "Ticket",
+          section: "Vocabulary",
+          value: "story|stories",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "secret" },
+          id: "secret.perso.GITHUB_TOKEN",
+          label: "GITHUB_TOKEN",
+          sealed: SEALED,
+          section: "Security",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "allowlist", source: "whatsapp" },
+          id: "scout.whatsapp",
+          label: "WhatsApp allowlist",
+          note: "The chats its scout reads.",
+          section: "Integrations",
+          value: "1 chats",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "access", kind: "mcp" },
+          id: "sessions.mcp.worker",
+          label: "MCP servers of the sessions",
+          section: "Roles",
+          value: "exa",
+        })}
+      />
+      <Row
+        {...args}
+        row={settingRow({
+          control: { k: "prompt" },
+          default: "You are {{ W }}.",
+          id: "prompt.worker",
+          label: "Agent brief",
+          prompt: {
+            defaultChanged: false,
+            kind: "template",
+            overridden: false,
+            placeholders: [{ name: "W", what: "the agent's name" }],
+            required: [],
+            setTs: null,
+            words: [],
+          },
+          section: "Roles",
+          value: "You are {{ W }}.",
+        })}
+      />
+    </>
+  ),
+};
+
+/** The same in the dark. */
+export const EveryControlDark: Story = { ...EveryControl, globals: { theme: "dark" } };

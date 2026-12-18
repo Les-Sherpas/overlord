@@ -3,6 +3,7 @@ import { sentOf } from "@overlord/core/chat/outbox";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { fn } from "storybook/test";
 import { NOW } from "../../../.storybook/app";
+import { withReading } from "../../../.storybook/frame";
 import { Queued } from "./Queued";
 
 /** What the agent holds for the running turn: steering it at its next step, and messages for after it. */
@@ -17,14 +18,8 @@ const meta = {
     unsent: [],
   },
   component: Queued,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(48rem,90vw)]">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/Queued",
+  decorators: [withReading("wide")],
+  title: "Molecules/Chat/Queued",
 } satisfies Meta<typeof Queued>;
 
 export default meta;

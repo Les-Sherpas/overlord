@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { KIND_STYLE, KindIcon } from "./kinds";
 
 /** One line's height, in pixels: every line is one line of text, so the list can draw only what shows. */

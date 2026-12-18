@@ -9,52 +9,41 @@ import {
   SidebarMenu,
   SidebarMenuItem,
   SidebarProvider,
-} from "@/components/ui/sidebar";
+} from "@/components/organisms/Sidebar";
 import { BrandZone, RAIL_HEAD } from "./BrandZone";
 import { MainHome } from "./MainHome";
 
 const IDLE: MainState = { asks: 0, name: "SquishyLeavitt", state: "Idle", tone: "idle" };
 
-/** The home as the shell draws it: the rail's first item under its head, open or folded to its icons. */
-function InRail({
-  active,
-  main,
-  open,
-  workspace,
-}: {
-  readonly active: boolean;
-  readonly main: MainState;
-  readonly open: boolean;
-  readonly workspace: string;
-}) {
-  return (
-    <SidebarProvider className="min-h-64" defaultOpen={open}>
-      <Sidebar collapsible="icon">
-        <SidebarHeader className={RAIL_HEAD}>
-          <BrandZone project="/test/workspace" workspace={workspace} />
-        </SidebarHeader>
-        <SidebarContent>
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <MainHome active={active} main={main} mainWord="Lead" project="/test/workspace" />
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        </SidebarContent>
-      </Sidebar>
-    </SidebarProvider>
-  );
-}
-
+/** The home as the shell draws it: the rail's first item under its head, open or folded (`parameters.open: false`). */
 const meta = {
-  args: { active: false, main: IDLE, open: true, workspace: "Brisk Harbor" },
-  component: InRail,
+  args: { active: false, main: IDLE, mainWord: "Lead", project: "/test/workspace" },
+  component: MainHome,
+  decorators: [
+    (Story, { parameters }) => (
+      <SidebarProvider className="min-h-64" defaultOpen={parameters.open !== false}>
+        <Sidebar collapsible="icon">
+          <SidebarHeader className={RAIL_HEAD}>
+            <BrandZone project="/test/workspace" workspace="Brisk Harbor" />
+          </SidebarHeader>
+          <SidebarContent>
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <Story />
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </SidebarContent>
+        </Sidebar>
+      </SidebarProvider>
+    ),
+  ],
   parameters: { docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Shell/MainHome",
-} satisfies Meta<typeof InRail>;
+  title: "Molecules/Shell/MainHome",
+} satisfies Meta<typeof MainHome>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -78,12 +67,17 @@ export const NoMainSession: Story = {
 export const OnTheChat: Story = { args: { active: true, main: { ...IDLE, asks: 2 } } };
 
 /** Folded to the icon rail: the dot on the icon, the asks in its corner. */
-export const Collapsed: Story = { args: { main: { ...IDLE, asks: 2 }, open: false } };
+export const Collapsed: Story = {
+  args: { main: { ...IDLE, asks: 2 } },
+  parameters: { open: false },
+};
 
 export const CollapsedWorking: Story = {
-  args: { main: { ...IDLE, state: "Working", tone: "working" }, open: false },
+  args: { main: { ...IDLE, state: "Working", tone: "working" } },
+  parameters: { open: false },
 };
 
 export const CollapsedNotRunning: Story = {
-  args: { main: { ...IDLE, state: "Not running", tone: "down" }, open: false },
+  args: { main: { ...IDLE, state: "Not running", tone: "down" } },
+  parameters: { open: false },
 };

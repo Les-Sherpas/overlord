@@ -19,7 +19,7 @@ function statusOf(name: string): Status | null {
 const meta = {
   args: { now: AT, status: statusOf("over pace") },
   component: UsageLine,
-  title: "Features/Usage/UsageLine",
+  title: "Molecules/Usage/UsageLine",
 } satisfies Meta<typeof UsageLine>;
 
 export default meta;

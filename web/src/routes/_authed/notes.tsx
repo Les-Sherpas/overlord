@@ -2,7 +2,7 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { NotesPage } from "@/features/notes/NotesPage";
 
 /** `/notes`: the workspace's open notes and documents and what ended lately, read from the snapshot. */

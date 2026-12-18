@@ -46,6 +46,7 @@ use super::attach::{
     squash_subject_required,
 };
 use super::ci::{ci_gating, missing_required, slot_ci, uncovered};
+use super::ecluse::Lanes;
 use super::facts::head_facts;
 use super::gh::LandView;
 use super::gh::{
@@ -405,12 +406,13 @@ fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
 pub async fn land_slot(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
     slot_no: i64,
     sequenced: &Sequenced,
     now: f64,
 ) {
-    if let Err(e) = land(s, exec, key, slot_no, sequenced, now).await {
+    if let Err(e) = land(s, exec, lanes, key, slot_no, sequenced, now).await {
         tracing::info!("overlordd: slots {key}: #{slot_no}: land: {}", e.message());
     }
 }
@@ -534,6 +536,7 @@ fn read_recorded(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<R
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
+    lanes: &mut Lanes,
     key: &str,
     slot_no: i64,
     sequenced: &Sequenced,
@@ -550,14 +553,27 @@ async fn land(
     else {
         return Ok(());
     };
-    // Only écluse merges in its repositories: a call made before the repository joined the lane waits for its end.
-    if super::ecluse::lane(&s.db(), key, &t.repo)? {
-        return note_step(
-            &s.db(),
-            &t,
-            "écluse lands this repository: this call ends unmerged",
-            now,
-        );
+    // Only écluse merges in its repositories: a call made before the repository joined a lane waits for its end, and
+    // one whose lane cannot be read is not landed this round.
+    match lanes.of(&s.db, exec, &s.github, key, &t).await {
+        Ok(lane) if lane.is_ecluse() => {
+            return note_step(
+                &s.db(),
+                &t,
+                "écluse lands this repository: this call ends unmerged",
+                now,
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            note_step(
+                &s.db(),
+                &t,
+                "waiting to read whether écluse lands this repository",
+                now,
+            )?;
+            return Err(e);
+        }
     }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;

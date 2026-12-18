@@ -31,7 +31,7 @@ const meta = {
   component: BrowserPage,
   decorators: [withPage],
   parameters: { layout: "fullscreen" },
-  title: "Features/Browser/BrowserPage",
+  title: "Pages/Browser/BrowserPage",
 } satisfies Meta<typeof BrowserPage>;
 
 export default meta;

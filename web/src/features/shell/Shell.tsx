@@ -1,22 +1,16 @@
 import { StreamStateContext, useChangeStream } from "@overlord/api/shell/useChangeStream";
 import { chatSessionOf } from "@overlord/core/links";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
-import type { MainState } from "@overlord/core/shell/mainState";
-import { useNotAnswering } from "@overlord/core/shell/notAnswering";
-import { type RailLink, useShell } from "@overlord/core/shell/useShell";
-import { Link, useRouterState } from "@tanstack/react-router";
-import { cn } from "cn";
-import { MenuIcon, MessageSquareIcon } from "lucide-react";
+import { useShell } from "@overlord/core/shell/useShell";
+import { useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { HeaderEdgeContext, PAGE_MARGIN } from "@/components/page/PageHeader";
-import { RoutePending } from "@/components/RouteError";
-import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { ErrorBoundary } from "@/components/organisms/ErrorBoundary";
+import { HeaderEdgeContext } from "@/components/organisms/PageHeader";
+import { RoutePending } from "@/components/organisms/RouteError";
+import { useSidebar } from "@/components/organisms/Sidebar";
 import { AgentCounts } from "@/features/agentCounts/AgentCounts";
 import { BlockersButton } from "@/features/blockers/BlockersButton";
 import { CatFloorClaim, CatStripGate } from "@/features/cats/CatStripGate";
-import { DockFrame } from "@/features/dock/Dock";
 import { DockToggle } from "@/features/dock/DockToggle";
 import { ShellDock } from "@/features/dock/ShellDock";
 import { NotifyBell } from "@/features/notify/Bell";
@@ -24,17 +18,17 @@ import { NotifyShell } from "@/features/notify/NotifyShell";
 import { ProcessCount } from "@/features/processes/ProcessCount";
 import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { Usage } from "@/features/usage/Usage";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { checkForNewBuild } from "@/pwa";
-import { asksWord } from "./asksWord";
 import { Footer } from "./Footer";
 import { MainOffline } from "./MainOffline";
 import { NotAnswering } from "./NotAnswering";
 import { NoWorkspace } from "./NoWorkspace";
-import { DOT } from "./railIndicators";
-import { RailIcon, SidebarRailPanel } from "./SidebarRailPanel";
+import { ShellLayout } from "./ShellLayout";
+import { SidebarRailPanel } from "./SidebarRailPanel";
 import { StatusStrip } from "./StatusStrip";
 import { useOpenSettings } from "./settingsUrl";
-import { installSteadyTaps } from "./steadyTaps";
+import { TabBar } from "./TabBar";
 
 /** The rail's mobile sheet is modal: a page change would leave it covering what came. */
 function CloseRailOnNavigate() {
@@ -47,174 +41,13 @@ function CloseRailOnNavigate() {
   return null;
 }
 
-/** The pages a phone's tab bar carries after the home; the rest are in the rail's sheet, which every page heads with. */
 /** What every page header draws at its outer edge: the notifications' bell on a phone, the Questions and Blockers buttons and the dock's button. */
-const HEADER_EDGE = {
+export const HEADER_EDGE = {
   bell: <NotifyBell variant="header" />,
   blockers: <BlockersButton />,
   dockToggle: <DockToggle />,
   questions: <QuestionsButton />,
 };
-
-const TABBED: readonly string[] = ["/tasks", "/messages"];
-
-/**
- * The shell's frame: fixed to what the screen shows (`lib/visualViewport`), so with an iOS keyboard up the page ends
- * right above it, composer and Send included, instead of running on under it.
- */
-export const SHELL_FRAME =
-  "fixed inset-x-0 top-(--viewport-top) h-(--viewport-height) min-h-0 flex-col bg-card";
-
-const TAB =
-  "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-2xs font-medium text-muted-foreground data-active:shadow-[inset_0_2px_0_var(--primary)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset";
-
-/** A tab's icon, on the accent fill while its page is current. */
-function tabIcon(current: boolean): string {
-  return cn(
-    "relative flex h-7 w-12 items-center justify-center rounded-sm [&_svg]:size-4",
-    current && "bg-accent text-accent-foreground",
-  );
-}
-
-/**
- * A phone's tabs along the bottom, in the thumb's reach: the main session's chat under the vocabulary's word for it
- * (its state on the icon's dot), the sessions and the inbox with the counts the rail gives them (the count turns danger
- * while a session needs attention, the item's name says so), then More, which opens
- * the rail's sheet with the other pages. A tab is current on its page and on the pages under it (`section`: Sessions
- * on another session's chat). Whether overlordd answers is no page: More carries a warn dot while it does not, the
- * sheet it opens says it in words, and so does the not-answering banner. From `md` up the rail is always there and the
- * bar is gone.
- */
-export function TabBar({
-  project,
-  links,
-  main,
-  mainWord,
-  home,
-  pathname,
-  section,
-  todosOn,
-}: {
-  readonly project: string;
-  readonly links: readonly RailLink[];
-  readonly main: MainState;
-  readonly mainWord: string;
-  readonly home: boolean;
-  readonly pathname: string;
-  readonly section: string;
-  /** Whether the todos are on: their tab goes while they are not. */
-  readonly todosOn: boolean;
-}) {
-  const { openMobile, setOpenMobile } = useSidebar();
-  const silent = useNotAnswering() !== null;
-  // This bar stands down while the composer's box has the focus: a tap on a control keeps it there (`steadyTaps`), so
-  // the bar does not come back and slide the control out from under the finger.
-  useEffect(() => installSteadyTaps(), []);
-  // The Messages tab goes while the todos are off, since the page it opens has nothing to list: the rail keeps its item,
-  // whose page says how to turn them on.
-  const tabs = links.filter(
-    (link) => TABBED.includes(link.to) && (link.to !== "/messages" || todosOn),
-  );
-  return (
-    <nav
-      aria-label="Sections"
-      // One equal column per tab, the Messages' only while the todos are on. Implicit columns, not a template: WebKit
-      // kept a column's old width when the template's count changed in place. Gone on touch while the cursor is in the
-      // chat's composer box (a button or chip taking focus raises no keyboard), and whenever a keyboard is up
-      // (`data-keyboard`, `lib/visualViewport`): the box, its Send and the thread need the room the tabs would take.
-      className="grid shrink-0 auto-cols-[minmax(0,1fr)] grid-flow-col border-t bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden pointer-coarse:[body:has([data-composer]_textarea:focus)_&]:hidden [:root[data-keyboard]_&]:hidden [&>*+*]:border-l [&>*+*]:border-border-faint"
-    >
-      <Link
-        aria-current={home ? "page" : undefined}
-        className={cn(TAB, home && "text-accent-foreground")}
-        data-active={home || undefined}
-        search={{ project }}
-        to="/"
-      >
-        <span aria-hidden="true" className={tabIcon(home)}>
-          <MessageSquareIcon />
-          {/* Working or down only: an idle dot repeats the header's state and reads as an unexplained mark. */}
-          {main.tone === "idle" ? null : (
-            <span
-              className={cn(
-                "absolute right-3.5 bottom-1 size-2 rounded-full ring-2",
-                home ? "ring-accent" : "ring-sidebar",
-                DOT[main.tone],
-              )}
-            />
-          )}
-          {main.asks === 0 ? null : (
-            <span className="absolute -top-1 left-[calc(50%+0.25rem)] h-4 min-w-4 rounded-sm border border-warn-border bg-warn-soft px-1 text-center leading-[0.875rem] font-medium text-warn tabular-nums">
-              {main.asks}
-            </span>
-          )}
-        </span>
-        <span className="max-w-full truncate">{mainWord}</span>
-        <span className="sr-only">
-          {main.asks === 0 ? null : `, ${asksWord(main.asks)}`}, {main.state}
-        </span>
-      </Link>
-      {tabs.map((link) => {
-        const current = section === link.to;
-        const count = link.count ?? 0;
-        const said = link.words ?? (count === 0 ? null : String(count));
-        return (
-          <Link
-            // The page itself is `page`; a page under it (another session's chat under Sessions) is `true`, so the
-            // lit tab says it holds where the user is.
-            aria-current={pathname === link.to ? "page" : current ? "true" : undefined}
-            className={cn(TAB, current && "text-accent-foreground")}
-            // Lit on its page and the pages under it, as the rail marks its item.
-            data-active={current || undefined}
-            key={link.to}
-            search={{ project }}
-            to={link.to}
-          >
-            <span aria-hidden="true" className={tabIcon(current)}>
-              <RailIcon to={link.to} />
-              {count === 0 ? null : (
-                <span
-                  className={cn(
-                    "absolute -top-1 left-[calc(50%+0.25rem)] h-4 min-w-4 rounded-sm border px-1 text-center leading-[0.875rem] tabular-nums",
-                    link.alarm === 0
-                      ? "border-border bg-card text-foreground"
-                      : "border-destructive-border bg-destructive-soft font-medium text-destructive",
-                  )}
-                >
-                  {count}
-                </span>
-              )}
-            </span>
-            <span className="max-w-full truncate">{link.label}</span>
-            {said === null ? null : <span className="sr-only">, {said}</span>}
-          </Link>
-        );
-      })}
-      <button
-        aria-expanded={openMobile}
-        aria-haspopup="dialog"
-        className={cn(TAB, openMobile && "text-accent-foreground")}
-        data-active={openMobile || undefined}
-        onClick={() => setOpenMobile(true)}
-        type="button"
-      >
-        <span aria-hidden="true" className={tabIcon(openMobile)}>
-          <MenuIcon />
-          {silent ? (
-            <span
-              className={cn(
-                "absolute right-3.5 bottom-1 size-2 rounded-full bg-warn-core ring-2",
-                openMobile ? "ring-accent" : "ring-sidebar",
-              )}
-            />
-          ) : null}
-        </span>
-        <span className="max-w-full truncate">More</span>
-        {silent ? <span className="sr-only">, overlord isn't answering</span> : null}
-      </button>
-    </nav>
-  );
-}
 
 /**
  * Every signed-in page: a rail headed on the header line by the brand zone (the brand mark, the workspace's name with
@@ -286,29 +119,25 @@ export function Shell({
         workspace={workspace?.name ?? null}
       >
         <HeaderEdgeContext value={HEADER_EDGE}>
-          <SidebarProvider
-            className={`${SHELL_FRAME} pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:pb-[env(safe-area-inset-bottom)]`}
-          >
-            <a
-              className="sr-only z-chrome rounded-lg bg-card px-3 py-2 text-sm font-medium shadow-md focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
-              href="#page"
-            >
-              Skip to the page
-            </a>
-            <CloseRailOnNavigate />
-            <NotifyShell project={project} />
-            <NotAnswering />
-            {view?.mainBound === false && view.main !== null ? (
-              <MainOffline
-                home={onHome}
-                main={view.main}
-                mainWord={mainWord}
-                now={now}
-                project={project}
-              />
-            ) : null}
-            {/* The rail's container is placed against this row, so it runs between the banners and the strip. */}
-            <div className="relative flex min-h-0 w-full flex-1">
+          <ShellLayout
+            banners={
+              <>
+                <CloseRailOnNavigate />
+                <NotifyShell project={project} />
+                <NotAnswering />
+                {view?.mainBound === false && view.main !== null ? (
+                  <MainOffline
+                    home={onHome}
+                    main={view.main}
+                    mainWord={mainWord}
+                    now={now}
+                    project={project}
+                  />
+                ) : null}
+              </>
+            }
+            pageFoot={catFloor ? null : <CatStripGate />}
+            rail={
               <SidebarRailPanel
                 child={otherSession}
                 footer={
@@ -335,44 +164,34 @@ export function Shell({
                 vocab={vocab}
                 workspace={workspace?.name ?? null}
               />
-              {/* `overflow-clip`, not `hidden`: the shell's main area is never a scroller, not even for a focus or a
-                scrollIntoView; only the page area under it and the pages' own panes scroll. */}
-              <SidebarInset className="min-w-0 overflow-clip">
-                {/* The page column (its scroller, then the cats' strip) and the right dock beside it, header line to strip. */}
-                <DockFrame>
-                  <div
-                    className="min-h-0 flex-1 overflow-y-auto outline-none"
-                    id="page"
-                    style={{ padding: PAGE_MARGIN }}
-                    tabIndex={-1}
-                  >
-                    {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
-                    <ErrorBoundary key={pathname} label="page">
-                      <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
-                    </ErrorBoundary>
-                  </div>
-                  {catFloor ? null : <CatStripGate />}
-                </DockFrame>
-                <TabBar
-                  home={onHome}
-                  main={main}
-                  mainWord={mainWord}
-                  links={links}
-                  pathname={pathname}
-                  project={project}
-                  section={section}
-                  todosOn={view?.todosOn === true}
+            }
+            strip={
+              phone ? null : (
+                <StatusStrip
+                  onSettings={openSettings}
+                  project={workspace === undefined ? null : project}
+                  session={meterSession}
                 />
-              </SidebarInset>
-            </div>
-            {phone ? null : (
-              <StatusStrip
-                onSettings={openSettings}
-                project={workspace === undefined ? null : project}
-                session={meterSession}
+              )
+            }
+            tabBar={
+              <TabBar
+                home={onHome}
+                links={links}
+                main={main}
+                mainWord={mainWord}
+                pathname={pathname}
+                project={project}
+                section={section}
+                todosOn={view?.todosOn === true}
               />
-            )}
-          </SidebarProvider>
+            }
+          >
+            {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
+            <ErrorBoundary key={pathname} label="page">
+              <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
+            </ErrorBoundary>
+          </ShellLayout>
         </HeaderEdgeContext>
       </ShellDock>
     </StreamStateContext.Provider>

@@ -42,11 +42,11 @@ const ENTRIES: TranscriptEntry[] = [
       "Behind it, **#742** and **#745** are queued on their heads. Once #741 merges the queue rebases both, and the next merge should land within the hour.",
     ].join("\n"),
   }),
-  entry({ at: START + 300_000, role: "user", text: "And the review on #742?" }),
+  entry({ at: START + 300_000, role: "user", text: "And #742?" }),
   entry({
     at: START + 310_000,
     role: "assistant",
-    text: "Approved at `b62e750`; it merges once #741 lands.",
+    text: "Self-reviewed at `b62e750`; it merges once #741 lands.",
   }),
 ];
 
@@ -100,7 +100,7 @@ const meta = {
     ),
   ],
   parameters: { layout: "fullscreen" },
-  title: "Features/Chat/Transcript",
+  title: "Organisms/Chat/Transcript",
 } satisfies Meta<typeof Transcript>;
 
 export default meta;

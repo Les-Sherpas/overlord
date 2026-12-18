@@ -2,8 +2,8 @@ import { useNeeds } from "@overlord/core/home/useNeeds";
 import { bellOf } from "@overlord/core/notify/centre";
 import { cn } from "cn";
 import { BellIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
+import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
+import { SidebarMenuButton } from "@/components/organisms/Sidebar";
 import { type DockApi, useDockOrNull } from "@/features/dock/DockProvider";
 import { useNotifications } from "@/lib/notify";
 
@@ -94,16 +94,13 @@ function Bell({ dock, variant }: { readonly dock: DockApi; readonly variant: "ra
       <span>Notifications</span>
     </SidebarMenuButton>
   ) : (
-    <Button
+    <HeaderIconButton
       aria-keyshortcuts={CENTRE_SHORTCUT}
-      aria-label={bell.label}
       aria-pressed={open}
-      className="shrink-0 text-muted-foreground"
+      icon={icon}
+      label={bell.label}
       onClick={() => toggleCentre(dock)}
-      size="icon-header"
-      variant="ghost"
-    >
-      {icon}
-    </Button>
+      tooltip={`${bell.label} (${CENTRE_SHORTCUT})`}
+    />
   );
 }

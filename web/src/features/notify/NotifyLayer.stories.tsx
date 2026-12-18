@@ -28,7 +28,7 @@ function Scenario({ run, children }: { readonly run: () => void; readonly childr
 const meta = {
   component: NotifyLayer,
   parameters: { layout: "fullscreen" },
-  title: "Notify/Layer",
+  title: "Organisms/Notify/NotifyLayer",
 } satisfies Meta<typeof NotifyLayer>;
 
 export default meta;

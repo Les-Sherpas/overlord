@@ -6,10 +6,10 @@ import { useArtifactFrame } from "@overlord/core/artifacts/useArtifactFrame";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCwIcon } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { useScheme } from "@/components/useScheme";
-import { DockRow } from "@/features/dock/DockRow";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { DockRow } from "@/components/atoms/DockRow";
+import { useScheme } from "@/lib/useScheme";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { closedWords, type Failure, failureOf, STATE_BADGE } from "./states";
 

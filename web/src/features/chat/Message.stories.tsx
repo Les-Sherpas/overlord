@@ -2,6 +2,7 @@ import { formatCited } from "@overlord/core/chat/cite";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor, within } from "storybook/test";
 import { NOW } from "../../../.storybook/app";
+import { withReading } from "../../../.storybook/frame";
 import { Message } from "./Message";
 
 const SESSION = "SquishyLeavitt";
@@ -22,14 +23,8 @@ const meta = {
     },
   },
   component: Message,
-  decorators: [
-    (Story) => (
-      <div className="reading flex w-[min(48rem,90vw)] flex-col">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/Message",
+  decorators: [withReading("wide", "flex flex-col")],
+  title: "Organisms/Chat/Message",
 } satisfies Meta<typeof Message>;
 
 export default meta;

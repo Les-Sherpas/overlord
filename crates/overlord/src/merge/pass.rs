@@ -18,11 +18,12 @@ use overlord_core::state::StateDir;
 use super::attach::repo_auth;
 use super::callable::{HeadRead, tell_callable};
 use super::ci::{ci_gating, record_ci, slot_ci, uncovered};
+use super::ecluse::Lanes;
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
 use super::report_pins::{ReportDeps, pin_reports};
-use super::sequenced::{SequencedReads, check_slot};
+use super::sequenced::{Sequenced, SequencedReads, check_slot};
 use super::slots::{
     PrNow, Settled, Slot, SlotState, live_slots, message_orchestrator, settle, settlement,
     slot_of_no, slot_of_pr, tell_orchestrator, tell_worker,
@@ -43,6 +44,8 @@ use overlord_core::github::{Ci, PrState};
 pub struct SlotsPass {
     exec: Arc<dyn Exec>,
     sequenced: SequencedReads,
+    /// This round's lanes ([`super::ecluse::Lanes`]): `.github/ecluse.toml` read once per repository.
+    lanes: Lanes,
 }
 
 impl SlotsPass {
@@ -50,6 +53,7 @@ impl SlotsPass {
         SlotsPass {
             exec,
             sequenced: SequencedReads::default(),
+            lanes: Lanes::default(),
         }
     }
 }
@@ -424,7 +428,9 @@ impl SlotsPass {
                 t.slot_no,
                 HeadRead {
                     head: view.head.clone(),
+                    branch: view.branch.clone(),
                     checks: call_checks(&view.rollup, &round.ignored),
+                    sequenced: Sequenced::Unread,
                 },
             );
             if let Err(e) = record_ci(&s.db(), key, t.slot_no, &view.head, &view.rollup, now) {
@@ -451,16 +457,29 @@ impl SlotsPass {
                 e.message()
             );
         }
-        self.check_and_land(s, key, &t, now).await;
+        let sequenced = self.check_and_land(s, key, &t, now).await;
+        if let Some(read) = heads.get_mut(&t.slot_no) {
+            read.sequenced = sequenced;
+        }
         Ok(())
     }
 
     /// A settled-and-still-live slot's step after its settle: read what its head changes, check its sequenced paths,
-    /// and take its land one step.
-    async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) {
+    /// and take its land one step. What the sequenced check found, for the round's callable check.
+    async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) -> Sequenced {
         read_facts(s, &self.exec, key, t.slot_no, now).await;
         let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
-        super::land::land_slot(s, &self.exec, key, t.slot_no, &sequenced, now).await;
+        super::land::land_slot(
+            s,
+            &self.exec,
+            &mut self.lanes,
+            key,
+            t.slot_no,
+            &sequenced,
+            now,
+        )
+        .await;
+        sequenced
     }
 }
 
@@ -544,7 +563,8 @@ async fn attach_ordered(
 }
 
 /// Slot `t` as the settle reads it: a called slot whose read head is the merge commit its land's own update made (or
-/// the orchestrator's renumber) has that head adopted first, since it is the landing head, never a push. `None` when
+/// the orchestrator's renumber), or a ready one whose read head is the orchestrator's renumber before écluse's label,
+/// has that head adopted first, since it is the landing head, never a push. `None` when
 /// the adopted slot is gone or the adoption failed (logged): the round leaves the slot.
 async fn adopt_landing_head(
     s: &Swarm,
@@ -554,8 +574,9 @@ async fn adopt_landing_head(
     view: Option<&PrView>,
     now: f64,
 ) -> Result<Option<Slot>, Error> {
-    let Some(view) = view.filter(|view| t.state == SlotState::Called && view.head != t.head_sha)
-    else {
+    let Some(view) = view.filter(|view| {
+        matches!(t.state, SlotState::Called | SlotState::Ready) && view.head != t.head_sha
+    }) else {
         return Ok(Some(t));
     };
     let adopted = match super::land::adopt_update(s, exec, &t, &view.head, now).await {
@@ -634,6 +655,8 @@ impl Pass for SlotsPass {
                     ignored: ignored_checks(&s.db(), &key)?,
                 };
                 let mut heads: BTreeMap<i64, HeadRead> = BTreeMap::new();
+                // Each repository's lane is read once per round: a file added or removed takes effect the next one.
+                self.lanes = Lanes::default();
                 for t in slots {
                     self.run_slot(s, &key, t, &round, &mut heads, now).await?;
                 }
@@ -648,7 +671,7 @@ impl Pass for SlotsPass {
                 {
                     tracing::info!("overlordd: slots {key}: post-merge CI: {}", e.message());
                 }
-                tell_callable(s, &self.exec, &key, &heads, now).await;
+                tell_callable(s, &self.exec, &mut self.lanes, &key, &heads, now).await;
             }
             Ok(())
         })

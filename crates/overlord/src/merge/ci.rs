@@ -6,10 +6,13 @@
 //! The checks are GitHub's `statusCheckRollup` of the pull request's head (`gh::PrView::ci`): check runs and commit
 //! statuses alike, GitHub Actions' `pr / <job>` among them. A head with no check at all is neither red nor
 //! pending here; the ready gate and the land refuse it. Every check is stored; `merge.ignored-checks` applies as they are
-//! read (`gating_checks`).
+//! read (`gating_checks`). écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's
+//! CI: it gates only once red ([`is_red_ecluse`]); neutral, queued or running it is no check at all.
 
 use overlord_core::Error;
-use overlord_core::github::{CheckState, Ci, CiCheck, PrChecks, RollupItem, check_reads, ci_of};
+use overlord_core::github::{
+    CheckRead, CheckState, Ci, CiCheck, PrChecks, RollupItem, check_reads, live_items,
+};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
@@ -17,6 +20,43 @@ use super::facts::glob_match;
 use super::gh::ignored_checks;
 use crate::store::task_link_checks::{LinkCheck, checks_of, record};
 use crate::store::task_links::link_of_slot;
+
+/// The check run écluse posts on a head (`ecluse::config::CHECK_NAME`).
+pub const ECLUSE_CHECK: &str = "écluse";
+
+/// The conclusions of écluse's check run that eject the pull request from its queue.
+const ECLUSE_RED: [&str; 4] = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"];
+
+/// Whether `item` is écluse's check run, finished on a conclusion that ejects the pull request ([`ECLUSE_RED`]).
+pub fn is_red_ecluse(item: &RollupItem) -> bool {
+    item.label() == ECLUSE_CHECK
+        && item.run_finished()
+        && item
+            .conclusion
+            .as_deref()
+            .is_some_and(|c| ECLUSE_RED.iter().any(|red| red.eq_ignore_ascii_case(c)))
+}
+
+/// Whether a check named `name` that says `state` gates the head as far as écluse goes: any check but écluse's, and
+/// écluse's only once red.
+fn gates(name: &str, state: CheckState) -> bool {
+    name != ECLUSE_CHECK || state == CheckState::Fail
+}
+
+/// The checks of `rollup` that speak for the head ([`check_reads`]), each beside its item; écluse's reads failed
+/// whenever it is red ([`is_red_ecluse`]), a cancelled one included.
+fn reads_of(rollup: &[RollupItem]) -> Vec<(&RollupItem, CheckRead)> {
+    live_items(rollup)
+        .into_iter()
+        .zip(check_reads(rollup))
+        .map(|(item, mut read)| {
+            if is_red_ecluse(item) {
+                read.state = CheckState::Fail;
+            }
+            (item, read)
+        })
+        .collect()
+}
 
 /// The checks the slot pass last read on the slot's pull request.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +116,7 @@ pub fn is_ignored(ignored: &[String], name: &str) -> bool {
 }
 
 /// The checks of link `link_id`'s head that gate it, as last read: every one whose name matches none of
-/// `merge.ignored-checks`. `None` when none was read.
+/// `merge.ignored-checks`, écluse's only once red. `None` when none was read.
 pub fn gating_checks(
     db: &Db,
     key: &str,
@@ -86,7 +126,7 @@ pub fn gating_checks(
     Ok(checks_of(db, key, link_id)?.map(|(head, checks)| {
         let gating = checks
             .into_iter()
-            .filter(|c| !is_ignored(&ignored, &c.check.name))
+            .filter(|c| !is_ignored(&ignored, &c.check.name) && gates(&c.check.name, c.state))
             .collect();
         (head, gating)
     }))
@@ -158,7 +198,10 @@ pub fn record_ci(
     now: f64,
 ) -> Result<(), Error> {
     match link_of_slot(db, key, slot_no)? {
-        Some(link) => record(db, key, link, head, &check_reads(rollup), now),
+        Some(link) => {
+            let reads: Vec<CheckRead> = reads_of(rollup).into_iter().map(|(_, r)| r).collect();
+            record(db, key, link, head, &reads, now)
+        }
         None => Ok(()),
     }
 }
@@ -178,17 +221,21 @@ pub fn missing_required(
 }
 
 /// The checks of a head's rollup that gate it: every one whose name matches none of `ignored` (`merge.ignored-checks`,
-/// lowercased, `gh::ignored_checks`).
+/// lowercased, `gh::ignored_checks`), écluse's only once red.
 pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
-    let gating: Vec<RollupItem> = rollup
-        .iter()
-        .filter(|c| {
-            let name = c.label().to_ascii_lowercase();
-            !ignored.iter().any(|p| glob_match(p, &name))
-        })
-        .cloned()
-        .collect();
-    ci_of(&gating)
+    let mut ci = Ci::default();
+    for (item, read) in reads_of(rollup) {
+        if is_ignored(ignored, item.label()) || !gates(item.label(), read.state) {
+            continue;
+        }
+        ci.total += 1;
+        match read.state {
+            CheckState::Fail => ci.red.push(read.check),
+            CheckState::Pending => ci.pending.push(read.check),
+            CheckState::Pass => {}
+        }
+    }
+    ci
 }
 
 /// The names of `checks`, `rust, web`.
@@ -290,6 +337,68 @@ mod tests {
         );
         assert_eq!(names(&ci.pending), "linux-web");
         assert!(ci.is_red() && !ci.is_running());
+    }
+
+    #[test]
+    fn a_check_run_with_a_conclusion_and_a_completion_time_is_finished_whatever_its_status_says() {
+        let items = rollup(&json!([
+            {"name": "pr / rust", "status": "IN_PROGRESS", "conclusion": "SUCCESS",
+             "startedAt": "2026-12-18T10:00:00Z", "completedAt": "2026-12-18T10:12:00Z"},
+        ]));
+        let ci = ci_gating(&items, &[]);
+        assert_eq!(ci.total, 1);
+        assert!(!ci.is_red() && !ci.is_running(), "{ci:?}");
+
+        let failed = rollup(&json!([
+            {"name": "pr / rust", "status": "IN_PROGRESS", "completedAt": "2026-12-18T10:12:00Z",
+             "conclusion": "FAILURE"},
+        ]));
+        assert!(ci_gating(&failed, &[]).is_red());
+
+        let running = rollup(&json!([
+            {"name": "pr / rust", "status": "IN_PROGRESS", "completedAt": "0001-01-01T00:00:00Z"},
+        ]));
+        assert!(
+            ci_gating(&running, &[]).is_running(),
+            "gh's zero time is no completion"
+        );
+    }
+
+    #[test]
+    fn ecluses_check_gates_only_once_red() {
+        let quiet = rollup(&json!([
+            {"name": "écluse", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+            {"name": "écluse", "status": "IN_PROGRESS"},
+            {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        ]));
+        let ci = ci_gating(&quiet, &[]);
+        assert_eq!(ci.total, 1, "écluse short of red is no check: {ci:?}");
+        assert!(!ci.is_red() && !ci.is_running(), "{ci:?}");
+        assert_eq!(
+            ci_gating(
+                &rollup(
+                    &json!([{"name": "écluse", "status": "COMPLETED", "conclusion": "NEUTRAL"}])
+                ),
+                &[]
+            ),
+            Ci::default(),
+            "a head with only écluse's check has none"
+        );
+
+        let ejected = rollup(&json!([
+            {"name": "écluse", "status": "COMPLETED", "conclusion": "CANCELLED",
+             "detailsUrl": "https://ecluse.example/entries/3"},
+            {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        ]));
+        let ci = ci_gating(&ejected, &[]);
+        assert_eq!(
+            ci.red,
+            [CiCheck {
+                name: "écluse".to_owned(),
+                url: "https://ecluse.example/entries/3".to_owned(),
+            }]
+        );
+        assert_eq!(ci.total, 2);
     }
 
     #[test]

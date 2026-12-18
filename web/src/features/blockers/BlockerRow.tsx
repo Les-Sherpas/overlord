@@ -22,16 +22,17 @@ import {
   TicketIcon,
   TimerIcon,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Age } from "@/components/atoms/Age";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { ClearsWhen, NoteId } from "@/features/notes/Note";
-import { Age, QuestionRowShell, type RowBar } from "@/features/questions/QuestionRows";
+} from "@/components/atoms/DropdownMenu";
+import { QuestionRowShell, type RowBar } from "@/components/molecules/QuestionRowShell";
+import { ClearsWhen, NoteId } from "@/features/notes/NoteRow";
 import { AskMain } from "@/features/workspace/Alerts";
 
 const CHIP = { danger: "destructive", info: "info", warn: "warn" } as const;
@@ -53,10 +54,10 @@ const CLEARS_ICONS: Readonly<Record<string, LucideIcon>> = {
 /** The line under a condition: its review while it has none, else how often it ran. */
 function probeStatus(probe: NonNullable<BlockerJson["probe"]>): string {
   if (probe.review === "pending") {
-    return "waiting for a reviewer to read the script before it runs";
+    return "waiting for the main session to read the script before it runs";
   }
   if (probe.review === "rejected") {
-    return `rejected by its reviewer: ${probe.reasons ?? "no reasons recorded"}`;
+    return `rejected by the main session: ${probe.reasons ?? "no reasons recorded"}`;
   }
   return `checked ${probe.checks}×${probe.broken ? ", the script does not run" : ""}`;
 }
@@ -282,7 +283,7 @@ export function BlockerRow({
         };
   return (
     <QuestionRowShell
-      age={<Age at={blocker.raised} now={now} stale={false} verb="since" />}
+      age={<Age at={blocker.raised} now={now} verb="since" />}
       asker={blocker.slug}
       link={{
         follow: () => open(target.link),

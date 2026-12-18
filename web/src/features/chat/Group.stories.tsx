@@ -4,6 +4,7 @@ import { OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor } from "storybook/test";
 import { NOW } from "../../../.storybook/app";
+import { withReading } from "../../../.storybook/frame";
 import { Group } from "./Group";
 
 const KEY = `assistant:${NOW}`;
@@ -56,14 +57,8 @@ const RUN: readonly TranscriptEntry[] = [
 const meta = {
   args: { group: groupOf(RUN, false) },
   component: Group,
-  decorators: [
-    (Story) => (
-      <div className="reading w-[min(40rem,90vw)]">
-        <Story />
-      </div>
-    ),
-  ],
-  title: "Features/Chat/Group",
+  decorators: [withReading("text")],
+  title: "Organisms/Chat/Group",
 } satisfies Meta<typeof Group>;
 
 export default meta;

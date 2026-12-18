@@ -1,8 +1,9 @@
 import { useSessionTree } from "@overlord/core/chat/useSessionTree";
 import { cn } from "cn";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Spinner } from "@/components/atoms/Spinner";
 import {
   Dialog,
   DialogClose,
@@ -11,8 +12,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
+} from "@/components/molecules/Dialog";
 
 /**
  * The session tree (`GET /tree`) to move the session to another point, as `/tree` does: one click on a line calls

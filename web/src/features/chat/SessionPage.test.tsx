@@ -13,7 +13,7 @@ import {
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { SessionChat } from "./SessionChat";
 

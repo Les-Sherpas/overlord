@@ -1,7 +1,7 @@
 import { type BulkTarget, useBulkTodoActions } from "@overlord/core/inbox/bulk";
-import { useIsMobile } from "@/components/ui/use-mobile";
-import { ActionGroups, PhoneMore, PrimaryPair } from "./actionGroups";
-import { BulkPickers, BulkSubmenus } from "./pickers";
+import { useIsMobile } from "@/lib/useIsMobile";
+import { ActionGroups, PhoneMore, PrimaryPair } from "./ActionGroups";
+import { BulkPickers, BulkSubmenus } from "./BulkPickers";
 
 /**
  * The selection bar's actions on the chosen todos: the shared groups (Hand off, Postpone; Done, Cancelled, Stale,

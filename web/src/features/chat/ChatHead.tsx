@@ -2,8 +2,8 @@ import type { TableTicket } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { word } from "@overlord/core/vocab";
 import { SquareTerminalIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { type PopoverHandle, PopoverTrigger } from "@/components/ui/popover";
+import { type PopoverHandle, PopoverTrigger } from "@/components/atoms/Popover";
+import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useOpenTerminal } from "@/features/terminal/useOpenTerminal";
 import { NotLive } from "./NotLive";
@@ -92,15 +92,11 @@ export function TerminalButton({
   const dock = useDockOrNull();
   const openTerminal = useOpenTerminal(project);
   return (
-    <Button
-      aria-label="Open a terminal"
-      className="text-muted-foreground"
+    <HeaderIconButton
+      icon={<SquareTerminalIcon aria-hidden="true" />}
+      label="Open a terminal"
       onClick={() => void openTerminal(session === dock?.main ? {} : { session })}
-      size="icon-header"
-      title="Terminal"
-      variant="outline"
-    >
-      <SquareTerminalIcon aria-hidden="true" />
-    </Button>
+      tooltip="Terminal"
+    />
   );
 }

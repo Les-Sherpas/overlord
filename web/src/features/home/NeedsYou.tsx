@@ -6,12 +6,12 @@ import { type SessionState, stopReason } from "@overlord/core/sessions/status";
 import { capitalise } from "@overlord/core/text";
 import { stoppedRemedy } from "@overlord/core/workspace/alerts";
 import { useRouter } from "@tanstack/react-router";
-import { SessionLink } from "@/components/panel/SessionLink";
-import { AskRow } from "@/features/asks/AskRow";
-import { BAND_ROW, NeedsBand } from "@/features/asks/NeedsBand";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
-import { StatusBadge } from "@/features/sessions/StatusBadge";
+import { SessionLink } from "@/components/atoms/SessionLink";
+import { BAND_ROW, NeedsBand } from "@/components/molecules/NeedsBand";
+import { StatusBadge } from "@/components/molecules/StatusBadge";
+import { AskPointerRow } from "@/features/asks/AskPointerRow";
 import { AskMain, sessionNames } from "@/features/workspace/Alerts";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 
 /** One row of the strip: 32px at the desk, wrapping under a finger so its buttons keep their 44px. */
 
@@ -78,7 +78,7 @@ function Strip({
   const stopped = needs.sessions.filter((a) => a.status === "stopped");
   const rows = [
     stopped.length === 0 ? null : <StoppedRow sessions={stopped} key="stopped" main={main} />,
-    ...needs.asks.map((ask, i) => <AskRow ask={ask} first={i === 0} key={ask.id} />),
+    ...needs.asks.map((ask, i) => <AskPointerRow ask={ask} first={i === 0} key={ask.id} />),
     ...needs.sessions
       .filter((a) => a.status !== "stopped")
       .map((session) => <SessionRow session={session} key={session.name} />),

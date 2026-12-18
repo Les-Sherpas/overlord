@@ -1,7 +1,9 @@
 import type { MimicAccounts } from "@overlord/core/usage/accounts";
 import { useState } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Input } from "@/components/atoms/Input";
+import { Label } from "@/components/atoms/Label";
 import {
   Dialog,
   DialogContent,
@@ -9,9 +11,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+} from "@/components/molecules/Dialog";
 
 /**
  * Adding a Mimic account: the sign-in page opens in a new tab; it ends on a code, pasted here with an optional name, and

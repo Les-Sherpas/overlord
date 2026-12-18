@@ -31,20 +31,13 @@ import { isScoutSource } from "@overlord/core/settings/scoutSource";
 import { cn } from "cn";
 import { LockIcon, RefreshCwIcon, RotateCcw, Trash2 } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useRef } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { TAP_BAND_MIN_W } from "@/components/tapTarget";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { StatusDot } from "@/components/atoms/StatusDot";
+import { Callout } from "@/components/molecules/Callout";
+import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
+import { TAP_BAND_MIN_W } from "@/lib/tapTarget";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { AccessControl } from "./controls/AccessControl";
 import { AllowlistControl } from "./controls/AllowlistControl";
 import { ChoiceControl } from "./controls/ChoiceControl";
@@ -63,9 +56,8 @@ export const ROW_LIST = "flex flex-col divide-y rounded-md border bg-card";
 /** One item of a pane's own list in a `ROW_LIST` card (a marketplace, an MCP server, a node, a grant): one wrapping line. */
 export const LIST_ITEM = "flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 text-sm";
 
-/** A titled part's small heading above its list. */
-export const PART_HEADING =
-  "px-1 font-semibold text-muted-foreground text-2xs uppercase tracking-[0.08em]";
+/** A row's two columns once its card is wide: its name and words, then its control in a fixed column. */
+export const ROW_COLUMNS = "@2xl:grid @2xl:grid-cols-[minmax(0,1fr)_20rem] @2xl:gap-x-6";
 
 /**
  * What a control's first focusable element matches inside its row's control box (`[data-control]`): where focus goes
@@ -164,7 +156,8 @@ export const Row = memo(function Row({
       {/* Wide enough, a grid: the text in the flexible column, every row's control in one fixed column beside it. */}
       <div
         className={cn(
-          "flex gap-x-4 gap-y-2 @2xl:grid @2xl:grid-cols-[minmax(0,1fr)_20rem] @2xl:items-start @2xl:gap-x-6",
+          "flex gap-x-4 gap-y-2 @2xl:items-start",
+          ROW_COLUMNS,
           inline ? "items-start justify-between" : "flex-col",
         )}
       >
@@ -178,9 +171,7 @@ export const Row = memo(function Row({
           ) : null}
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {row.changed ? (
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[1px] bg-primary" />
-              ) : null}
+              {row.changed ? <StatusDot shape="square" size="sm" tone="primary" /> : null}
               <span className="font-semibold [overflow-wrap:break-word]">
                 <Ticks text={label ?? row.label} />
               </span>
@@ -205,7 +196,7 @@ export const Row = memo(function Row({
             ) : null}
             {text === "" ? null : (
               <p
-                className="max-w-[40rem] font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
+                className="max-w-measure-note font-sans text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
                 id={`${id}-desc`}
               >
                 <Ticks text={head} />
@@ -215,7 +206,7 @@ export const Row = memo(function Row({
               <details className="group/details text-muted-foreground text-xs">
                 <summary className={SUMMARY}>More</summary>
                 <p
-                  className="max-w-[40rem] pb-1 font-sans text-pretty text-(length:--text-sm) leading-snug [overflow-wrap:break-word]"
+                  className="max-w-measure-note pb-1 font-sans text-pretty text-(length:--text-sm) leading-snug [overflow-wrap:break-word]"
                   id={`${id}-rest`}
                 >
                   <Ticks text={rest} />
@@ -229,7 +220,7 @@ export const Row = memo(function Row({
             ) : null}
             {warning === "" || warningIsCallout(row) ? null : (
               <p
-                className="max-w-[32rem] text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
+                className="max-w-measure-hint text-pretty text-(length:--text-sm) text-muted-foreground leading-snug [overflow-wrap:break-word]"
                 id={ids.warn}
               >
                 <Ticks text={warning} />
@@ -320,7 +311,7 @@ export const Row = memo(function Row({
           row={row}
         />
       ) : null}
-      <ConfirmDialog
+      <RowConfirmDialog
         asking={state.asking}
         finalFocus={() => box.current?.querySelector<HTMLElement>(FOCUSABLE) ?? true}
         onCancel={state.cancelAsking}
@@ -337,7 +328,7 @@ export const Row = memo(function Row({
 });
 
 /** The confirmation a row's write asks for first: the setting, the question, what it changes, and the verb that writes. */
-function ConfirmDialog({
+function RowConfirmDialog({
   asking,
   finalFocus,
   onCancel,
@@ -353,34 +344,28 @@ function ConfirmDialog({
   readonly warning: string;
 }) {
   return (
-    <AlertDialog onOpenChange={(open) => (open ? null : onCancel())} open={asking !== null}>
-      {/* Back on the row's control once answered: a choice asked from its list has no opener left to go back to. */}
-      <AlertDialogContent finalFocus={finalFocus}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            <Ticks text={row.label} />
-          </AlertDialogTitle>
-          <AlertDialogDescription>{asking?.question ?? ""}</AlertDialogDescription>
-          {/* A switch's note says what each side does: the consequence the owner confirms. */}
-          {row.control.k === "switch" && row.note !== "" ? (
-            <p className="text-muted-foreground text-sm">
-              <Ticks text={row.note} />
-            </p>
-          ) : null}
-          {warning === "" ? null : (
-            <p className="text-foreground text-sm">
-              <Ticks text={warning} />
-            </p>
-          )}
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={onConfirm} variant={warning === "" ? "default" : "destructive"}>
-            {asking?.verb ?? ""}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      confirmLabel={asking?.verb ?? ""}
+      description={asking?.question ?? ""}
+      destructive={warning !== ""}
+      finalFocus={finalFocus}
+      onConfirm={onConfirm}
+      onOpenChange={(open) => (open ? null : onCancel())}
+      open={asking !== null}
+      title={<Ticks text={row.label} />}
+    >
+      {/* A switch's note says what each side does: the consequence the owner confirms. */}
+      {row.control.k === "switch" && row.note !== "" ? (
+        <p className="text-muted-foreground text-sm">
+          <Ticks text={row.note} />
+        </p>
+      ) : null}
+      {warning === "" ? null : (
+        <p className="text-foreground text-sm">
+          <Ticks text={warning} />
+        </p>
+      )}
+    </ConfirmDialog>
   );
 }
 
@@ -398,25 +383,22 @@ function RemoveDialog({
 }) {
   const running = row.toggle?.enabled === true;
   return (
-    <AlertDialog onOpenChange={onOpenChange} open={open}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Remove {row.label}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {running
-              ? "It is on: Remove turns it off first, as its switch would, then takes it off the list."
-              : "It comes off the list."}{" "}
-            Add puts it back.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button onClick={onRemove} variant={running ? "destructive" : "default"}>
-            {running ? "Turn off and remove" : "Remove"}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      confirmLabel={running ? "Turn off and remove" : "Remove"}
+      description={
+        <>
+          {running
+            ? "It is on: Remove turns it off first, as its switch would, then takes it off the list."
+            : "It comes off the list."}{" "}
+          Add puts it back.
+        </>
+      }
+      destructive={running}
+      onConfirm={onRemove}
+      onOpenChange={onOpenChange}
+      open={open}
+      title={`Remove ${row.label}?`}
+    />
   );
 }
 

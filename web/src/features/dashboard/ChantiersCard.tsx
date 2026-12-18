@@ -6,17 +6,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { CheckIcon, CircleIcon } from "lucide-react";
 import { useState } from "react";
-import { usePanelActions } from "@/components/panel/actions";
-import { ROW_FOCUS } from "@/components/panel/Section";
 import {
   AnimatedItem,
   AnimatedList,
   type ListMotion,
   useListMotion,
-} from "@/components/ui/animated-list";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { NATIVE_SELECT } from "@/components/ui/native-select";
+} from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { NATIVE_SELECT } from "@/lib/nativeSelect";
+import { usePanelActions } from "@/lib/panelActions";
+import { ROW_FOCUS } from "@/lib/rowFocus";
 import { Card } from "./Card";
 
 /** One open step: its check, its words (cut at three lines, a click opens them) and where it stands. */

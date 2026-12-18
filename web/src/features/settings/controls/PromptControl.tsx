@@ -3,8 +3,10 @@ import type { ControlProps } from "@overlord/core/settings/control";
 import { type Prompt, usePromptEditor } from "@overlord/core/settings/prompt";
 import { description, warningText } from "@overlord/core/settings/rows";
 import { useId } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/atoms/Tabs";
+import { Textarea } from "@/components/atoms/Textarea";
+import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
   DialogContent,
@@ -12,9 +14,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
+} from "@/components/molecules/Dialog";
 import { plural } from "@/lib/plural";
 
 /**
@@ -84,7 +84,7 @@ export function PromptControl({
         >
           <DialogHeader>
             <DialogTitle id={titleId}>{row.label}</DialogTitle>
-            <DialogDescription className="max-w-[72ch] text-pretty">
+            <DialogDescription className="max-w-measure text-pretty">
               {description(row)}
             </DialogDescription>
             {warning === "" ? null : <p className="text-foreground text-sm">{warning}</p>}

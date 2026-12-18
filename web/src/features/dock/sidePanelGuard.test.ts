@@ -24,8 +24,8 @@ const PATTERNS: Record<string, RegExp> = {
 
 /** The files that may draw them, each with what it is. */
 const ALLOWED: Record<string, string> = {
-  "components/ui/sheet.tsx": "the Sheet primitive",
-  "components/ui/sidebar.tsx": "the left navigation and its mobile sheet",
+  "components/molecules/Sheet.tsx": "the Sheet primitive",
+  "components/organisms/Sidebar.tsx": "the left navigation and its mobile sheet",
   "features/chat/navigator/Navigator.tsx": "the chat's contents list, a bottom sheet on a phone",
   "features/dock/Dock.tsx": "the right dock: its column and its sheet, the host of every tab",
   "features/dock/DockSlot.tsx": "the slot the dock column slides in",

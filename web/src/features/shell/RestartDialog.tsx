@@ -6,7 +6,9 @@
 
 import { type RestartTiming, useRestartDialog } from "@overlord/core/restart/restart";
 import { useRef } from "react";
-import { ErrorLine } from "@/components/ErrorLine";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Spinner } from "@/components/atoms/Spinner";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,9 +18,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
+} from "@/components/molecules/AlertDialog";
 
 export function RestartDialog({
   open,

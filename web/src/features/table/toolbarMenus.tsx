@@ -18,7 +18,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -33,7 +33,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+} from "@/components/atoms/DropdownMenu";
 import { BESIDE_SEARCH, COMPACT_ICON, type SecondaryTool } from "./compact";
 import { type Facets, FilterItems } from "./filters";
 import type { ListColumn } from "./listTypes";
@@ -117,7 +117,7 @@ export function FilterMenu<T extends RowData>({
               active > 0 && "@max-3xl/toolbar:bg-accent @max-3xl/toolbar:text-accent-foreground",
             )}
             size="header"
-            variant="ghost"
+            variant="outline"
           >
             <PlusIcon className="@max-3xl/toolbar:hidden" />
             <ListFilterIcon className="@3xl/toolbar:hidden" />

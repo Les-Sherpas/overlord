@@ -11,22 +11,22 @@ import { functionalUpdate, type RowData, useTable } from "@tanstack/react-table"
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
-import { AnimatedList, type ListMotion, NO_MOTION } from "@/components/ui/animated-list";
-import { Checkbox } from "@/components/ui/checkbox";
-import { useIsMobile } from "@/components/ui/use-mobile";
+import { AnimatedList, type ListMotion, NO_MOTION } from "@/components/atoms/AnimatedList";
+import { Checkbox } from "@/components/atoms/Checkbox";
 import { pageOwns } from "@/lib/keys";
 import { useStoredList } from "@/lib/storage";
+import { useIsMobile } from "@/lib/useIsMobile";
+import type { EmptyStateContent } from "../../components/molecules/EmptyState";
+import { BodyRow, GroupRow, type RowOptions } from "./BodyRow";
 import { columnWidths, useStoredWidths } from "./columnWidths";
 import type { SecondaryTool } from "./compact";
 import { type Col, features } from "./features";
 import { type Facets, FilteredLine, heldFilters } from "./filters";
-import { HeaderCell, measureHead, STUCK_HEAD } from "./header";
+import { HeaderCell, measureHead, STUCK_HEAD } from "./HeaderCell";
 import { NoRows } from "./NoRows";
 import { heightRef } from "./ResizeHandle";
-import { BodyRow, GroupRow, type RowOptions } from "./rows";
 import { SelectionBar } from "./SelectionBar";
 import { useColumnVisibility } from "./state";
-import type { TableEmptyContent } from "./TableEmpty";
 import { Toolbar } from "./Toolbar";
 
 /**
@@ -86,7 +86,7 @@ export type RemoteRows = {
   /** The workspace holds no row at all (the counts say so), whatever this request's filters leave. */
   readonly empty?: boolean;
   /** What the page says when its own view (a tab) holds no row, with no search or filter of the reader's. */
-  readonly none?: TableEmptyContent;
+  readonly none?: EmptyStateContent;
   readonly facets?: Facets | undefined;
   readonly total: number;
   /** The toolbar's count in the page's words ("312 todos · 121 closed hidden"), in place of "312 todos". */
@@ -127,7 +127,7 @@ export type DataTableOptions<T extends RowData> = {
    * What the page says in place of the table when no row exists at all. Rows that exist but the search and filters
    * hide all get the table's own empty state: how many are hidden, and Clear filters.
    */
-  readonly empty: TableEmptyContent;
+  readonly empty: EmptyStateContent;
   readonly toolbarOptions: TableToolbarOptions<T>;
   /**
    * The rows this page moves when they go and come back (`useListMotion`): a row it marks fades out and the rows after

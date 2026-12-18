@@ -63,39 +63,31 @@ const ROWS: Record<string, ScheduleTableRow> = {
 
 const MODELS = { models: ["mimic/claude-haiku-5-5", "mimic/claude-opus-5-5"], no_tool_choice: [] };
 
-type Args = { readonly row: ScheduleTableRow | null; readonly editing: boolean };
-
-/** The panel as the dock's tab body draws it: a 24rem column on the sidebar surface. */
-function Panel({ row, editing }: Args) {
-  return (
-    <div className="flex h-[46rem] w-96 flex-col border border-border bg-sidebar">
-      <SchedulePanel
-        editing={editing}
-        now={NOW}
-        onClose={fn()}
-        onEdit={fn()}
-        onLeaveEdit={fn()}
-        onSaved={fn()}
-        ref={null}
-        roles={[...SCHEDULE_ROLES]}
-        row={row}
-        settings={{
-          search: { project: "/test/workspace", section: "automation" },
-          to: "/settings",
-        }}
-        ticketLink={(slug) => ({ follow: fn(), href: `/tasks?task=${slug}` })}
-      />
-    </div>
-  );
-}
-
 const meta = {
-  args: { editing: false, row: ROWS.user ?? null },
-  component: Panel,
+  args: {
+    editing: false,
+    now: NOW,
+    onClose: fn(),
+    onEdit: fn(),
+    onLeaveEdit: fn(),
+    onSaved: fn(),
+    ref: null,
+    roles: [...SCHEDULE_ROLES],
+    row: ROWS.user ?? null,
+    settings: { search: { project: "/test/workspace", section: "automation" }, to: "/settings" },
+    ticketLink: (slug) => ({ follow: fn(), href: `/tasks?task=${slug}` }),
+  },
+  component: SchedulePanel,
   decorators: [withPanel],
   parameters: { api: { "GET /api/models": MODELS }, layout: "centered" },
-  title: "Features/Schedules/SchedulePanel",
-} satisfies Meta<typeof Panel>;
+  // The panel as the dock's tab body draws it: a 24rem column on the sidebar surface.
+  render: (args) => (
+    <div className="flex h-[46rem] w-96 flex-col border border-border bg-sidebar">
+      <SchedulePanel {...args} />
+    </div>
+  ),
+  title: "Organisms/Schedules/SchedulePanel",
+} satisfies Meta<typeof SchedulePanel>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

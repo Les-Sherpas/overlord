@@ -27,7 +27,41 @@
   },
   "overrides": [
     {
-      "includes": ["src/components/ui/**"],
+      "includes": [
+        "src/components/atoms/Alert.tsx",
+        "src/components/molecules/AlertDialog.tsx",
+        "src/components/atoms/AnimatedList.tsx",
+        "src/components/atoms/Badge.tsx",
+        "src/components/atoms/Bubble.tsx",
+        "src/components/atoms/Button.tsx",
+        "src/components/atoms/Card.tsx",
+        "src/components/atoms/Checkbox.tsx",
+        "src/components/atoms/Collapsible.tsx",
+        "src/components/organisms/Combobox.tsx",
+        "src/components/atoms/Count.tsx",
+        "src/components/molecules/Dialog.tsx",
+        "src/components/atoms/DropdownMenu.tsx",
+        "src/components/atoms/Empty.tsx",
+        "src/components/atoms/Input.tsx",
+        "src/components/molecules/InputGroup.tsx",
+        "src/components/atoms/Kbd.tsx",
+        "src/components/atoms/Label.tsx",
+        "src/components/atoms/Popover.tsx",
+        "src/components/atoms/ProgressTrack.tsx",
+        "src/components/atoms/Select.tsx",
+        "src/components/atoms/Separator.tsx",
+        "src/components/molecules/Sheet.tsx",
+        "src/components/organisms/Sidebar.tsx",
+        "src/components/organisms/Sidebar.test.tsx",
+        "src/components/atoms/Skeleton.tsx",
+        "src/components/atoms/Spinner.tsx",
+        "src/components/atoms/Switch.tsx",
+        "src/components/atoms/Tabs.tsx",
+        "src/components/atoms/Textarea.tsx",
+        "src/components/atoms/Toggle.tsx",
+        "src/components/atoms/ToggleGroup.tsx",
+        "src/components/atoms/Tooltip.tsx"
+      ],
       "linter": {
         "rules": {
           "a11y": {
@@ -36,7 +70,7 @@
             "useKeyWithClickEvents": "off",
             "useSemanticElements": "off"
           },
-          // Vendored shadcn primitives keep upstream's shape; the size rules measure our own code.
+          // The shadcn primitives (the files listed above) keep upstream's shape; the size rules measure our own code.
           "complexity": { "noExcessiveLinesPerFunction": "off" },
           "correctness": { "useExhaustiveDependencies": "off" },
           "style": {

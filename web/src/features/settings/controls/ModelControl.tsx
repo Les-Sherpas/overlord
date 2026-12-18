@@ -6,13 +6,13 @@ import { useModelField } from "@overlord/core/settings/modelField";
 import { capitalise } from "@overlord/core/text";
 import { ChevronDownIcon } from "lucide-react";
 import { useId } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   InputGroup,
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@/components/ui/input-group";
+} from "@/components/molecules/InputGroup";
 
 /**
  * A model id: picked from the catalog's models (`GET /api/models`), the row's explicit Off where it has one, or

@@ -22,8 +22,8 @@ const DESKS: readonly Size[] = [
 const PHONE: Size = { height: 844, name: "390×844", width: 390 };
 
 const STORIES = [
-  "features-artifacts-artifactpanel--long-in-dock",
-  "features-artifacts-artifactpanel--long-ended-in-dock",
+  "organisms-artifacts-artifactpanel--long-in-dock",
+  "organisms-artifacts-artifactpanel--long-ended-in-dock",
 ] as const;
 
 const FRAME = "iframe[title^='Artifact']";

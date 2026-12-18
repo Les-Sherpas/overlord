@@ -24,7 +24,7 @@ const meta = {
       </div>
     ),
   ],
-  title: "Features/Usage/UsageForecast",
+  title: "Molecules/Usage/UsageForecast",
 } satisfies Meta<typeof UsageForecast>;
 export default meta;
 type Story = StoryObj<typeof meta>;

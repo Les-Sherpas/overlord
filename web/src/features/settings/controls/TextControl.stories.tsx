@@ -18,7 +18,7 @@ const meta = {
     write: fn(),
   },
   component: TextControl,
-  title: "Features/Settings/TextControl",
+  title: "Molecules/Settings/TextControl",
 } satisfies Meta<typeof TextControl>;
 
 export default meta;
@@ -39,15 +39,15 @@ export const NumberField: Story = {
   },
 };
 
-/** A secret: its value never shows. */
+/** A secret typed into a masked field, as the Mimic key row is (a sealed secret has `SecretControl`): never shown. */
 export const Secret: Story = {
   args: {
     row: settingRow({
-      control: { k: "text", secret: true },
-      id: "secrets.slack",
-      label: "Slack token",
+      control: { k: "text", mono: true, secret: true },
+      id: "mimic.key",
+      label: "Mimic key",
       secret: true,
-      section: "Security",
+      section: "Models",
       value: null,
     }),
   },

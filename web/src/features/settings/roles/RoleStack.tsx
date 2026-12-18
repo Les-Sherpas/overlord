@@ -35,10 +35,10 @@ import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { ChevronRightIcon, Trash2Icon } from "lucide-react";
 import { useContext, useId, useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { NATIVE_SELECT } from "@/components/ui/native-select";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { Callout } from "@/components/molecules/Callout";
+import { NATIVE_SELECT } from "@/lib/nativeSelect";
 import { ROW_LIST } from "../Row";
 import { useChangeFlow } from "./ChangeFlow";
 import { ConfirmChange } from "./ConfirmChange";
@@ -430,7 +430,7 @@ export function RoleStack({
   });
   return (
     <div className="flex flex-col gap-2">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+      <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         What a {role.word} reads of Overlord's texts, top to bottom: what Overlord writes,
         read-only, then the parts. A shared part is the same text in every role that reads it:
         saving one asks you to confirm the roles and sessions it reaches.

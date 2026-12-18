@@ -6,7 +6,7 @@
 import type { PartSummaryV1, Profile, RoleV1 } from "@overlord/api/client/types.gen";
 import { roleName } from "@overlord/core/prompts/roles";
 import { type UsedByRow, usedByMatrix } from "@overlord/core/prompts/sharedParts";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 
 const HEAD = "px-3 py-2 font-medium text-muted-foreground text-xs";
 
@@ -25,7 +25,7 @@ function Rows({
     <tbody>
       <tr className="border-b bg-muted/40">
         <th
-          className={`${HEAD} text-left uppercase tracking-[0.08em]`}
+          className={`${HEAD} text-left uppercase tracking-caps`}
           colSpan={columns}
           scope="rowgroup"
         >
@@ -88,7 +88,7 @@ export function UsedByMatrix({
     <section aria-label="Used by" className="flex min-w-0 flex-1 flex-col gap-3">
       <div className="flex flex-col gap-1">
         <h3 className="font-semibold text-base">Used by</h3>
-        <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+        <p className="max-w-measure text-pretty text-muted-foreground text-sm">
           Which role reads which part, and where: a number is the part's place in the role's stack.
           To change it, open a shared part's page or a role's stack.
         </p>

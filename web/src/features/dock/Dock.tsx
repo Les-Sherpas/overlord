@@ -23,7 +23,7 @@ import {
   useCallback,
   useState,
 } from "react";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle } from "@/components/molecules/Sheet";
 import { BrowserLiveView } from "@/features/browser/BrowserLiveView";
 import { Dashboard } from "@/features/dashboard/Dashboard";
 import { PluginFrame } from "@/features/plugins/PluginFrame";

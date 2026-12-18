@@ -3,7 +3,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect } from "react";
 import { expect, screen, userEvent } from "storybook/test";
 import { useDock } from "@/features/dock/DockProvider";
-import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
+import { BrowserLiveView } from "./BrowserLiveView";
 
 const PAGE = { height: 540, width: 960 };
 
@@ -15,7 +16,7 @@ function picture(): string {
   const ctx = canvas.getContext("2d");
   if (ctx !== null) {
     const color = (token: string) =>
-      getComputedStyle(document.documentElement).getPropertyValue(token).trim() || "#888";
+      getComputedStyle(document.documentElement).getPropertyValue(token).trim() || "gray";
     ctx.fillStyle = color("--muted");
     ctx.fillRect(0, 0, PAGE.width, PAGE.height);
     ctx.fillStyle = color("--foreground");
@@ -77,26 +78,27 @@ function scripted(script: Script) {
   };
 }
 
-/** A page with the dock beside it, the tab opened as the Browser page opens it. */
-function LiveDock() {
+/** A page with the dock beside it, the tab opened in it as the Browser page opens it. */
+function OpenedFromThePage() {
   const open = useDock().browsers.open;
   useEffect(() => open(TAB.id, TAB.title), [open]);
   return <p className="text-sm text-muted-foreground">The Browser page.</p>;
 }
 
 const meta = {
-  component: LiveDock,
+  args: { id: TAB.id },
+  component: BrowserLiveView,
   decorators: [
     (Story, { parameters }) => {
       window.WebSocket = scripted(parameters.script as Script) as unknown as typeof WebSocket;
       return <Story />;
     },
-    withDockFrame,
+    withDockTab,
     withDock,
   ],
   parameters: { layout: "fullscreen", script: { gone: null, held: false } satisfies Script },
-  title: "Features/Browser/BrowserLiveView",
-} satisfies Meta<typeof LiveDock>;
+  title: "Organisms/Browser/BrowserLiveView",
+} satisfies Meta<typeof BrowserLiveView>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -131,4 +133,11 @@ export const Gone: Story = {
   play: async () => {
     await expect(await screen.findByText("This tab is gone: the tab was closed")).toBeVisible();
   },
+};
+
+/** The whole window: the Browser page opens the tab in the dock beside it. */
+export const OpenedInTheDock: Story = {
+  decorators: [withDockFrame],
+  parameters: { host: "page" },
+  render: () => <OpenedFromThePage />,
 };

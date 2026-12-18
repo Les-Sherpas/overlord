@@ -2,7 +2,8 @@
 //! écluse queues it ([`super::ecluse::enqueue`]). Every check on the head finished green (`merge.ignored-checks` and a
 //! `ci_override`'s red checks left out), every check the base requires (`gh::required_checks`) reported on it, at
 //! least one check ran at all, and GitHub says it merges: a head no CI built is never ready, however quiet its rollup.
-//! écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, never the pull request's CI, and never counts.
+//! écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's CI: it counts only once
+//! red (`ci::is_red_ecluse`), an ejection; neutral, queued or running it is no check at all.
 //! The land re-checks the same on a called slot's head (`land::decide`).
 
 use std::sync::{Arc, Mutex};
@@ -13,13 +14,10 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 
 use super::attach::repo_auth;
-use super::ci::{ci_gating, described, missing_required, uncovered};
+use super::ci::{ECLUSE_CHECK, ci_gating, described, missing_required, uncovered};
 use super::gh::{LandView, read_land_view, required_checks};
 use crate::github_app::daemon::DaemonGithub;
 use crate::sha::short;
-
-/// The check run écluse posts on a head it queued (`ecluse::config::CHECK_NAME`).
-pub const ECLUSE_CHECK: &str = "écluse";
 
 /// How long a read whose `mergeable` GitHub is still computing waits before it reads once more.
 pub const MERGEABLE_RETRY: Duration = Duration::from_secs(3);
@@ -54,7 +52,7 @@ pub enum NotReady {
     MergeableUnknown,
 }
 
-/// The checks of `rollup` that are the pull request's own CI: all but écluse's.
+/// The checks of `rollup` that are the pull request's own CI: all but écluse's, red or not.
 pub fn own_checks(rollup: &[RollupItem]) -> Vec<RollupItem> {
     rollup
         .iter()
@@ -65,8 +63,7 @@ pub fn own_checks(rollup: &[RollupItem]) -> Vec<RollupItem> {
 
 /// The gate's verdict on `f`: the first thing that keeps its head from ready, none when it is ready.
 pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
-    let own = own_checks(f.rollup);
-    let ci: Ci = ci_gating(&own, f.ignored);
+    let ci: Ci = ci_gating(f.rollup, f.ignored);
     let red = uncovered(&ci.red, f.covered);
     if f.mergeable == "CONFLICTING" {
         return Some(NotReady::Conflicting);
@@ -77,7 +74,7 @@ pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
     if !ci.pending.is_empty() {
         return Some(NotReady::Running(ci.pending));
     }
-    let missing = missing_required(f.required, &own, f.ignored);
+    let missing = missing_required(f.required, &own_checks(f.rollup), f.ignored);
     if !missing.is_empty() {
         return Some(NotReady::MissingRequired(missing));
     }
@@ -266,18 +263,40 @@ mod tests {
     }
 
     #[test]
-    fn ecluses_own_check_neither_counts_as_a_check_nor_holds_the_head() {
-        let queued = json!({"name": ECLUSE_CHECK, "status": "QUEUED"});
-        assert_eq!(
-            verdict("MERGEABLE", &json!([queued]), &[]),
-            Some(NotReady::NoChecks),
-            "écluse's suite alone is no CI"
-        );
-        assert_eq!(
-            verdict("MERGEABLE", &json!([queued, green("pr / rust")]), &[]),
-            None,
-            "écluse's queued suite does not hold a green head"
-        );
+    fn ecluses_own_check_short_of_red_neither_counts_as_a_check_nor_holds_the_head() {
+        let quiet = [
+            json!({"name": ECLUSE_CHECK, "status": "QUEUED"}),
+            json!({"name": ECLUSE_CHECK, "status": "IN_PROGRESS"}),
+            json!({"name": ECLUSE_CHECK, "status": "COMPLETED", "conclusion": "NEUTRAL"}),
+        ];
+        for ecluse in quiet {
+            assert_eq!(
+                verdict("MERGEABLE", &json!([ecluse]), &[]),
+                Some(NotReady::NoChecks),
+                "écluse's check alone is no CI: {ecluse}"
+            );
+            assert_eq!(
+                verdict("MERGEABLE", &json!([ecluse, green("pr / rust")]), &[]),
+                None,
+                "écluse's check does not hold a green head: {ecluse}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_red_ecluse_check_holds_the_head_as_red() {
+        for conclusion in ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"] {
+            let red =
+                json!({"name": ECLUSE_CHECK, "status": "COMPLETED", "conclusion": conclusion});
+            assert_eq!(
+                verdict("MERGEABLE", &json!([red, green("pr / rust")]), &[]),
+                Some(NotReady::Red(vec![CiCheck {
+                    name: ECLUSE_CHECK.to_owned(),
+                    url: String::new(),
+                }])),
+                "écluse {conclusion} reads red"
+            );
+        }
     }
 
     #[test]

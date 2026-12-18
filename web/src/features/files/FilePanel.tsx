@@ -1,12 +1,12 @@
 import { fileUrl, type OpenFile, useFile } from "@overlord/api/files/useFile";
 import { cn } from "cn";
-import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, CopyIcon, DownloadIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, DownloadIcon } from "lucide-react";
 import { useRef } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/atoms/Button";
+import { DockRow } from "@/components/atoms/DockRow";
+import { CopyButton } from "@/components/molecules/CopyButton";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useDock, useFocusRequest } from "@/features/dock/DockProvider";
-import { DockRow } from "@/features/dock/DockRow";
-import { useCopy } from "@/lib/copy";
 import { FileBody, fileFacts } from "./FileBody";
 
 /** The row's facts after the name: the file's facts once read, "reading…" until then, nothing when the read failed. */
@@ -30,7 +30,6 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
   const parts = path.split("/");
   const name = parts.pop() ?? path;
   const history = dock.state.files;
-  const { copied, copy } = useCopy("Couldn't copy the path");
   return (
     <section
       aria-label={`File ${name}`}
@@ -41,15 +40,7 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
       <DockRow
         actions={
           <>
-            <Button
-              aria-label="Copy path"
-              onClick={() => copy(path)}
-              size="icon-sm"
-              title="Copy path"
-              variant="outline"
-            >
-              {copied ? <CheckIcon /> : <CopyIcon />}
-            </Button>
+            <CopyButton label="path" text={path} />
             <DockFullScreen />
             {read.isError ? null : (
               <a

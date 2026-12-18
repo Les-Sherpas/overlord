@@ -5,13 +5,13 @@ import { promptRoleOf, sessionPromptView } from "@overlord/core/prompts/finalPro
 import { useQuery } from "@tanstack/react-query";
 import { InfoIcon, RotateCwIcon } from "lucide-react";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Button } from "@/components/atoms/Button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
+import { CopyButton } from "@/components/molecules/CopyButton";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useDock } from "@/features/dock/DockProvider";
 import { isOneOf } from "@/lib/oneOf";
 import {
-  CopyButton,
   META,
   PromptPieceList,
   piecesWithTools,
@@ -68,7 +68,9 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
           <SizeLine text={view.text} />
           <span className="ml-auto flex items-center gap-1">
             {again}
-            <CopyButton text={view.text} what={`${session}'s prompt`} />
+            <CopyButton label={`${session}'s prompt`} size="sm" text={view.text}>
+              Copy
+            </CopyButton>
           </span>
         </div>
         {view.problems.length === 0 ? null : (

@@ -16,7 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import slackLogo from "@/assets/source-icons/slack.svg";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { lastNotice, lastOfKind } from "@/test/notices";
 import { InboxPage } from "./InboxPage";

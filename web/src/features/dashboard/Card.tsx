@@ -2,7 +2,7 @@ import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { cn } from "cn";
 import { GripVerticalIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { ROW_FOCUS } from "@/components/panel/Section";
+import { ROW_FOCUS } from "@/lib/rowFocus";
 import { CiteItem } from "./CiteItem";
 import { useChrome } from "./gridChrome";
 

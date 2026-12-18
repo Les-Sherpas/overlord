@@ -6,11 +6,6 @@ export function noteQueueKey(pin: Pick<PinView, "id">): string {
   return `note:${pin.id}`;
 }
 
-/** Whether a citation of `pin` waits in the composer, among `queued` (the queue keys of the unsent citations). */
-export function isNoteQueued(queued: ReadonlySet<string>, pin: Pick<PinView, "id">): boolean {
-  return queued.has(noteQueueKey(pin));
-}
-
 /** The queue keys of the citations waiting in the composer. */
 export function queuedKeys(cited: readonly PendingCitation[]): readonly string[] {
   return cited.flatMap((c) => (c.queueKey === undefined ? [] : [c.queueKey]));

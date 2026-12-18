@@ -7,8 +7,8 @@ import {
   CornerDownRightIcon,
   SquareIcon,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { HintKey } from "./ComposerHint";
+import { Button } from "@/components/atoms/Button";
+import { Kbd } from "@/components/atoms/Kbd";
 
 /** Each destination's glyph, wherever the composer draws it: the action, the sigil, the line under the bar. */
 export const DELIVERY_ICONS = {
@@ -78,9 +78,12 @@ export function ActionButton({
       <span className={cn("@max-[460px]:hidden", route !== null && "pointer-coarse:hidden")}>
         {word}
       </span>
-      <HintKey className={cn("@max-[600px]:hidden", route === null && "bg-primary-foreground/16")}>
+      <Kbd
+        variant="hint"
+        className={cn("@max-[600px]:hidden", route === null && "bg-primary-foreground/16")}
+      >
         <CornerDownLeftIcon aria-hidden="true" className="size-3" />
-      </HintKey>
+      </Kbd>
     </Button>
   );
 }

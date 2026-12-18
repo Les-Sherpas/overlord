@@ -1,6 +1,6 @@
 import { useMimicCard } from "@overlord/core/settings/mimic";
-import { Callout } from "@/components/panel/Callout";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@/components/atoms/Badge";
+import { Callout } from "@/components/molecules/Callout";
 import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
 
 /**
@@ -33,13 +33,13 @@ export function MimicCard({ project }: { readonly project: string }) {
         <span className="ml-auto text-muted-foreground text-xs tabular-nums">{checked}</span>
       </div>
       {look.tone === "ok" ? (
-        <p className="max-w-[65ch] text-pretty text-muted-foreground" role="status">
+        <p className="max-w-measure text-pretty text-muted-foreground" role="status">
           {look.says}
         </p>
       ) : state.status === "no-account" ? (
         <ConnectClaudeAccount project={project} />
       ) : (
-        <Callout className="max-w-[65ch]" title={look.badge} tone="fault">
+        <Callout className="max-w-measure" title={look.badge} tone="fault">
           <p>{look.says}</p>
           <p>{look.fix}</p>
         </Callout>

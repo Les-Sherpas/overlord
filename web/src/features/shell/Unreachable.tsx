@@ -2,9 +2,9 @@ import { messageOf } from "@overlord/api/errors";
 import { isUnreachable } from "@overlord/core/shell/unreachable";
 import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { Gate } from "@/components/page/Gate";
-import { RouteError } from "@/components/RouteError";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { RouteError } from "@/components/organisms/RouteError";
+import { Gate } from "@/components/templates/Gate";
 
 /** How often the page asks again on its own while the Mac stays out of reach. */
 export const RETRY_MS = 15_000;

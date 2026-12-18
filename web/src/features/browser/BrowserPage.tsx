@@ -1,10 +1,11 @@
 import type { BrowserState, BrowserTab } from "@overlord/api/browser/browser";
 import { groupByOwner } from "@overlord/core/browser/live";
 import { GlobeIcon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Code, TableEmpty } from "@/features/table/TableEmpty";
+import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
+import { InlineCode } from "@/components/atoms/InlineCode";
+import { EmptyState } from "@/components/molecules/EmptyState";
+import { PageHeader } from "@/components/organisms/PageHeader";
 
 function TabRow({
   tab,
@@ -48,11 +49,11 @@ function TabRow({
 function emptyOf(state: BrowserState, session: string | null, onShowAll: () => void) {
   if (!state.enabled) {
     return (
-      <TableEmpty
+      <EmptyState
         description={
           <>
             Agents have no browser of their own on this host. Set the host setting{" "}
-            <Code>browser.socket</Code> to the socket of a Chrome to turn it on.
+            <InlineCode>browser.socket</InlineCode> to the socket of a Chrome to turn it on.
           </>
         }
         icon={<GlobeIcon />}
@@ -62,7 +63,7 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
   }
   if (!state.up) {
     return (
-      <TableEmpty
+      <EmptyState
         description="The browser's host does not answer on its socket. Its tabs show here again once it does."
         icon={<TriangleAlertIcon />}
         title="The browser is not answering"
@@ -71,7 +72,7 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
   }
   if (state.tabs.length === 0) {
     return (
-      <TableEmpty
+      <EmptyState
         description="Pages sessions open through the server browser show here, with a way to take them over."
         icon={<GlobeIcon />}
         title="No tabs open"
@@ -80,7 +81,7 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
   }
   if (session !== null && !state.tabs.some((tab) => tab.owner === session)) {
     return (
-      <TableEmpty
+      <EmptyState
         action={
           <Button onClick={onShowAll} size="sm" variant="outline">
             Show every tab

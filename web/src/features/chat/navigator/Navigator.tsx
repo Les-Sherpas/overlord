@@ -12,15 +12,15 @@ import {
 import { TableOfContentsIcon } from "lucide-react";
 import { m } from "motion/react";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
-} from "@/components/ui/sheet";
+} from "@/components/molecules/Sheet";
+import { PAGE_MARGIN } from "@/components/organisms/PageHeader";
 import { Contents, lineTitle } from "./Contents";
 import { Legend } from "./kinds";
 import { MINIMAP_MAX, MINIMAP_MIN, Minimap } from "./Minimap";

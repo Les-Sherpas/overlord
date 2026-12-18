@@ -140,6 +140,58 @@ fn a_head_no_check_ran_on_is_refused_and_ecluses_own_suite_does_not_count_as_one
 }
 
 #[test]
+fn a_waiting_ecluse_check_is_no_check_but_a_red_one_refuses_ready() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.checks(10, &[("écluse", "NEUTRAL")]);
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused
+            .error()
+            .starts_with("slot #1 is not ready: no check ran on 1111111"),
+        "{}",
+        refused.error()
+    );
+
+    s.checks(10, &[("écluse", "FAILURE"), ("pr / rust", "SUCCESS")]);
+    let refused = s.update(slot, &["--ready"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused
+            .error()
+            .starts_with("slot #1 is not ready: CI is red on 1111111: écluse ("),
+        "{}",
+        refused.error()
+    );
+    assert_eq!(s.slot(slot).state.as_str(), "preparing");
+
+    s.checks(10, &[("écluse", "NEUTRAL"), ("pr / rust", "SUCCESS")]);
+    let ready = s.update(slot, &["--ready"]);
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+}
+
+#[test]
+fn a_check_run_github_reports_in_progress_but_concluded_green_lets_the_head_ready() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    let mut views = lock(&s.gh.views);
+    views
+        .get_mut(&format!("{}#10", REPO.to_lowercase()))
+        .expect("`pr` first")["statusCheckRollup"] = json!([{
+        "name": "pr / rust",
+        "status": "IN_PROGRESS",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-18T10:00:00Z",
+        "completedAt": "2026-12-18T10:12:00Z",
+    }]);
+    drop(views);
+    let ready = s.update(slot, &["--ready"]);
+    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
+    assert_eq!(ready.json()["state"], "ready");
+}
+
+#[test]
 fn ready_is_refused_until_every_check_the_base_requires_reported_green() {
     let s = Suite::new();
     lock(&s.gh.required).insert(

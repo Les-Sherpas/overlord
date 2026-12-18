@@ -9,7 +9,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import type { ReactNode, RefObject } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PAGE_MARGIN } from "@/components/page/PageHeader";
+import { PAGE_MARGIN } from "@/components/organisms/PageHeader";
 import { MINIMAP_MAX } from "./Minimap";
 import type * as MeasureLog from "./measureLog";
 import { useLogLayout, useScrollTop } from "./measureLog";

@@ -4,25 +4,9 @@
  */
 
 import { stepTarget } from "@overlord/core/table/panelSteps";
-import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import type { DockSheet } from "@/features/dock/dockSheet";
 import { usePageKeys } from "@/lib/keys";
-
-/** One fact of a panel's `dl` grid: its label, then what it says. */
-export function Fact({
-  label,
-  children,
-}: {
-  readonly label: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 text-pretty [overflow-wrap:anywhere]">{children}</dd>
-    </>
-  );
-}
 
 /**
  * Focus follows the panel (the row `shown` while `drawn`): it takes focus as a row opens, and hands it back to that row's

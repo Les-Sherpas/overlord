@@ -2,7 +2,7 @@ import type { BlockerJson } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, within } from "storybook/test";
-import { HeaderEdgeContext, PageHeader } from "@/components/page/PageHeader";
+import { HeaderEdgeContext, PageHeader } from "@/components/organisms/PageHeader";
 import { withDock } from "../../../.storybook/dock";
 import { BlockersButton } from "./BlockersButton";
 import { BLOCKERS } from "./fixtures";
@@ -29,11 +29,12 @@ function Head() {
 }
 
 const meta = {
-  component: Head,
+  component: BlockersButton,
   decorators: [withDock],
+  render: () => <Head />,
   parameters: { dock: { folded: true }, layout: "fullscreen" },
-  title: "Features/Blockers/BlockersButton",
-} satisfies Meta<typeof Head>;
+  title: "Organisms/Blockers/BlockersButton",
+} satisfies Meta<typeof BlockersButton>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

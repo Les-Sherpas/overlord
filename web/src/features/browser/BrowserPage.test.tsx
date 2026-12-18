@@ -2,7 +2,7 @@ import type { BrowserState, BrowserTab } from "@overlord/api/browser/browser";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { BrowserPage } from "./BrowserPage";
 
 const tab = (id: string, owner: string | null, title: string, held = false): BrowserTab => ({

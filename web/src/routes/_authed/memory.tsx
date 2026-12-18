@@ -7,7 +7,7 @@ import {
 } from "@overlord/core/memory/routeSearch";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { QueryWait } from "@/components/RouteError";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { MemoryPage } from "@/features/memory/MemoryPage";
 
 /** `/memory`: what the workspace `_authed`'s `project` names holds in its memory; the search and filters are in the URL. */

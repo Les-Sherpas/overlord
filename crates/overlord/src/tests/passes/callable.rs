@@ -411,6 +411,28 @@ fn fake_ecluse(
     ("http://ecluse.test".to_owned(), got)
 }
 
+/// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that labels for écluse. Keep the rig while the
+/// test runs.
+fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
+    let mut app =
+        crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
+    fx.swarm.github = Arc::new(std::mem::replace(
+        &mut app.github,
+        crate::github_app::daemon::DaemonGithub::none(),
+    ));
+    app
+}
+
+/// GitHub's answer to a label overlordd adds to or takes off `#5` for écluse.
+fn github_takes_labels(fx: &Fx) {
+    fx.exec.on("/issues/5/labels", Ran::ok("[]"));
+}
+
+/// The reviews posted on `#5`: none ever, since Overlord posts no GitHub review.
+fn posted_reviews(fx: &Fx) -> Vec<String> {
+    fx.exec.calls("/pulls/5/reviews")
+}
+
 /// One écluse queue on `MERGE_REPO`'s main holding `entries`.
 fn queue_of(entries: &serde_json::Value) -> serde_json::Value {
     json!([{
@@ -478,7 +500,8 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
 #[tokio::test]
 async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_never_offered_for_a_call()
  {
-    let fx = Fx::new();
+    let mut fx = Fx::new();
+    let _app = app_installed(&mut fx);
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
@@ -490,6 +513,7 @@ async fn a_callable_slot_of_a_repository_ecluse_lands_is_queued_there_once_and_n
     round(&fx, T0 + 2.0).await;
     let sent = got.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "queued once per head: {sent:?}");
+    assert_eq!(posted_reviews(&fx), Vec::<String>::new());
     assert_eq!(
         (
             sent[0]["repo"].as_str(),
@@ -560,4 +584,240 @@ async fn without_its_token_a_slot_ecluse_lands_is_reported_once_to_the_orchestra
     let told = told_orch(&fx);
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("ecluse-token is missing"), "{}", told[0]);
+}
+
+/// `#5`'s repository is in écluse's label lane: `.github/ecluse.toml` on `main` names the label `queue`. Its head keeps
+/// the repository's tree, its diff changes `src/a.rs`, and `main` declares no sequenced path.
+fn in_label_lane(fx: &Fx) {
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\ndepth = 2\n"),
+    );
+    fx.exec.on(
+        "git/trees/",
+        Ran::ok(
+            json!({"truncated": false, "tree": [{"path": "src/a.rs", "type": "blob"}]}).to_string(),
+        ),
+    );
+    fx.exec.on("branches/main --jq", Ran::ok(""));
+    fx.exec.on(
+        "contents/.overlord/merge.toml",
+        Ran::code(1).with_err("gh: Not Found (HTTP 404)"),
+    );
+    for head in [HEAD_A, HEAD_B] {
+        diff_changes(fx, head, "src/a.rs");
+    }
+}
+
+/// `head`'s diff against `main` changes `file`; `main` has nothing `head` lacks.
+fn diff_changes(fx: &Fx, head: &str, file: &str) {
+    fx.exec.on(
+        &format!("compare/main...{head}"),
+        Ran::ok(format!(
+            "diff --git a/{file} b/{file}\nindex 1..2 100644\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n ctx\n+{head}\n"
+        )),
+    );
+    fx.exec.on("--jq .behind_by", Ran::ok("0"));
+}
+
+/// A ready slot of the label lane, green on `HEAD_A`.
+fn labelled_lane_slot(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
+    let app = app_installed(fx);
+    merge_slot(fx, "ready");
+    orchestrator(fx);
+    open_with_checks(fx, HEAD_A, "SUCCESS");
+    in_label_lane(fx);
+    github_takes_labels(fx);
+    app
+}
+
+fn added_labels(fx: &Fx) -> Vec<String> {
+    fx.exec
+        .calls("/issues/5/labels")
+        .into_iter()
+        .filter(|c| c.contains("-X POST"))
+        .collect()
+}
+
+fn removed_labels(fx: &Fx) -> Vec<String> {
+    fx.exec.calls("-X DELETE")
+}
+
+#[tokio::test]
+async fn a_callable_slot_of_the_label_lane_is_labelled_by_overlordds_app_once_per_head_with_no_review()
+ {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
+
+    assert_eq!(posted_reviews(&fx), Vec::<String>::new());
+    let added = added_labels(&fx);
+    assert_eq!(added.len(), 1, "labelled once: {added:?}");
+    assert!(added[0].contains("labels[]=queue"), "{added:?}");
+    assert_eq!(
+        fx.exec.tokens("/issues/5/labels"),
+        [Some("ghs_app".to_owned())],
+        "as overlordd's App"
+    );
+    assert_eq!(
+        told_orch(&fx),
+        Vec::<String>::new(),
+        "never offered for a call"
+    );
+    assert_eq!(removed_labels(&fx), Vec::<String>::new());
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+}
+
+#[tokio::test]
+async fn the_label_comes_off_once_its_slot_is_cancelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    fx.sql("UPDATE merge_slot SET state='cancelled' WHERE slot_no=1");
+    round(&fx, T0 + 2.0).await;
+    round(&fx, T0 + 3.0).await;
+    let removed = removed_labels(&fx);
+    assert_eq!(removed.len(), 1, "taken off once: {removed:?}");
+    assert!(
+        removed[0].contains("repos/alice-dev/minutier/issues/5/labels/queue"),
+        "{removed:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_label_comes_off_when_its_head_moves_before_it_lands() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    open_with_checks(&fx, HEAD_B, "SUCCESS");
+    round(&fx, T0 + 2.0).await;
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(removed_labels(&fx).len(), 1);
+    assert_eq!(
+        added_labels(&fx).len(),
+        1,
+        "the new head waits for its session to ready it again"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_ecluse_file_labels_and_calls_nothing_until_it_reads() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::code(1).with_err("gh: Server Error (HTTP 502)"),
+    );
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+    assert_eq!(
+        told_orch(&fx),
+        Vec::<String>::new(),
+        "not offered for a call either"
+    );
+
+    in_label_lane(&fx);
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(added_labels(&fx).len(), 1, "labelled once the file reads");
+}
+
+#[tokio::test]
+async fn a_head_that_deletes_the_repository_is_never_labelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.exec.on(
+        &format!("git/trees/{HEAD_A}"),
+        Ran::ok(json!({"truncated": false, "tree": []}).to_string()),
+    );
+    round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+    let told = told_orch(&fx);
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert!(told[0].contains("cannot be labelled"), "{}", told[0]);
+}
+
+const MIGRATIONS: &str = "crates/db/src/migrations.rs";
+/// The newest commit of `main` that changes `MIGRATIONS`.
+const BASE_STEP: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// `main` declares `MIGRATIONS` sequenced and changed it last in `BASE_STEP`, which `head` holds (`ahead`) or not
+/// (`diverged`); `head` changes it too.
+fn migration_on(fx: &Fx, head: &str, status: &str) {
+    fx.exec.on(
+        "contents/.overlord/merge.toml?ref=main",
+        Ran::ok(format!("sequenced = [\"{MIGRATIONS}\"]")),
+    );
+    diff_changes(fx, head, MIGRATIONS);
+    fx.exec.on(
+        &format!("commits?sha=main&path={MIGRATIONS}"),
+        Ran::ok(BASE_STEP),
+    );
+    fx.exec.on(
+        &format!("compare/{BASE_STEP}...{head} --jq .status"),
+        Ran::ok(status),
+    );
+}
+
+#[tokio::test]
+async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_label_then_labelled_on_the_new_head()
+ {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    migration_on(&fx, HEAD_A, "diverged");
+    round(&fx, T0 + 1.0).await;
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(
+        added_labels(&fx),
+        Vec::<String>::new(),
+        "not labelled while it collides"
+    );
+    let told = told_orch(&fx);
+    assert_eq!(told.len(), 1, "asked once: {told:?}");
+    assert!(
+        told[0].contains("is ready for écluse, but its head aaaaaaa changes")
+            && told[0].contains("labels it for écluse"),
+        "{}",
+        told[0]
+    );
+    assert!(
+        crate::merge::renumber::renumber_push_allowed(
+            &fx.db(),
+            KEY,
+            MERGE_REPO,
+            "fix",
+            Some("Orch")
+        )
+        .unwrap(),
+        "the guard lets the orchestrator push its fix-up"
+    );
+
+    // The orchestrator pushes the renumbered head: adopted, still ready, and labelled once green there.
+    open_with_checks(&fx, HEAD_B, "SUCCESS");
+    migration_on(&fx, HEAD_B, "ahead");
+    github_takes_labels(&fx);
+    round(&fx, T0 + 3.0).await;
+    round(&fx, T0 + 4.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Ready, HEAD_B)
+    );
+    let added = added_labels(&fx);
+    assert_eq!(added.len(), 1, "labelled once, on the new head: {added:?}");
+    assert!(
+        crate::merge::slots::event_logged(
+            &fx.db(),
+            KEY,
+            1,
+            crate::merge::ecluse::LABELLED,
+            &format!("{HEAD_B} queue")
+        )
+        .unwrap()
+    );
+    assert_eq!(posted_reviews(&fx), Vec::<String>::new());
 }

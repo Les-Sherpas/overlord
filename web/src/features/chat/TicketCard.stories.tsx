@@ -112,7 +112,7 @@ const meta = {
   args: { vocab: NO_VOCAB },
   component: TicketCardView,
   decorators: [withRouter],
-  title: "Features/Chat/TicketCard",
+  title: "Organisms/Chat/TicketCard",
 } satisfies Meta<typeof TicketCardView>;
 
 export default meta;

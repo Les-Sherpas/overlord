@@ -9,7 +9,7 @@ import {
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
 import { useCopy } from "@/lib/copy";
 import { Card } from "./Card";
 

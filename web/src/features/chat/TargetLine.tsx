@@ -1,7 +1,7 @@
 import { span } from "@overlord/core/chat/fold";
 import { useNow } from "@overlord/core/now";
-import { cn } from "cn";
 import { MessageSquareIcon } from "lucide-react";
+import { StatusDot } from "@/components/atoms/StatusDot";
 import type { TurnFacts } from "./turn";
 
 /**
@@ -23,7 +23,7 @@ export function TargetLine({
   if (phone) {
     return turn.busy ? (
       <p className="flex min-w-0 items-center gap-1.5 px-0.5 pb-1.5 font-mono text-xs text-muted-foreground">
-        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-[1px] bg-ok-core" />
+        <StatusDot shape="square" size="sm" tone="ok" />
         <span className="min-w-0 truncate">{turn.activity ?? "thinking"}</span>
         <span className="shrink-0 text-subtle-foreground tabular-nums">
           <Elapsed since={turn.startedAt} />
@@ -39,13 +39,7 @@ export function TargetLine({
         <span className="truncate font-semibold text-foreground">{session}</span>
       </span>
       <span className="inline-flex min-w-0 items-center gap-1.5">
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-1.5 shrink-0 rounded-[1px]",
-            turn.busy ? "bg-ok-core" : "bg-subtle-foreground",
-          )}
-        />
+        <StatusDot shape="square" size="sm" tone={turn.busy ? "ok" : "muted"} />
         <span className="truncate">
           {turn.busy ? "working" : turn.stopped ? "stopped" : "between turns"}
         </span>
@@ -54,8 +48,10 @@ export function TargetLine({
             <span aria-hidden="true" className="text-subtle-foreground">
               ·
             </span>
-            <span className="truncate @max-[540px]:hidden">{turn.activity ?? "thinking"}</span>
-            <span className="shrink-0 text-subtle-foreground tabular-nums @max-[540px]:hidden">
+            <span className="truncate @max-composer-narrow:hidden">
+              {turn.activity ?? "thinking"}
+            </span>
+            <span className="shrink-0 text-subtle-foreground tabular-nums @max-composer-narrow:hidden">
               <Elapsed since={turn.startedAt} />
             </span>
           </>

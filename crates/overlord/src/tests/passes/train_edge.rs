@@ -263,6 +263,7 @@ async fn a_carried_slot_whose_pull_request_opens_after_the_train_is_declared_att
             .to_string(),
         ),
     );
+    fx.no_ecluse_file();
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     let pass = || async { SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap() };
     pass().await;

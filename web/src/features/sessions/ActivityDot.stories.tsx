@@ -2,14 +2,14 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ActivityDot, ActivityLabel } from "./activity";
+import { ActivityDot, ActivityLabel } from "./ActivityDot";
 
 const VOCAB = snapshotOf(fixture).vocab;
 
 const meta = {
   args: { activity: "working", vocab: VOCAB },
   component: ActivityDot,
-  title: "Features/Sessions/ActivityDot",
+  title: "Molecules/Sessions/ActivityDot",
 } satisfies Meta<typeof ActivityDot>;
 
 export default meta;

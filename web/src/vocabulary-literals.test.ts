@@ -3,7 +3,7 @@
  * spells a term itself. Display text is JSX text, a string a JSX expression shows (a ternary's or a `&&`'s branch),
  * or any string or template chunk with a space in it, or an all-caps heading; a bare key elsewhere (`"todo"`,
  * `"subjects"`) is code, not text. The generated client, the tests and the stories are not read: a story's rows are
- * fixtures of what overlordd answers, already worded by the vocabulary. `lib/vocab.ts` is not read either: its defaults
+ * fixtures of what overlordd answers, already worded by the vocabulary, and so are the story fixture modules (`fixtures.ts`, `storyTable.tsx`). `lib/vocab.ts` is not read either: its defaults
  * are `vocab.rs`'s own words, the vocabulary itself.
  */
 import { parseSync } from "@babel/core";
@@ -15,6 +15,8 @@ const SOURCES: Record<string, string> = import.meta.glob(
     "!./client/**",
     "!./**/*.test.{ts,tsx}",
     "!./**/*.stories.{ts,tsx}",
+    "!./**/fixtures.ts",
+    "!./features/table/storyTable.tsx",
     "!./routeTree.gen.ts",
     "!./lib/vocab.ts",
   ],

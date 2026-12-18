@@ -1,115 +1,36 @@
-import type {
-  ModelOverrideView,
-  ProcessEntry,
-  ProcessesView,
-} from "@overlord/api/client/types.gen";
+import type { ProcessesView } from "@overlord/api/client/types.gen";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { fn } from "storybook/test";
 import { NOW, withPage } from "../../../.storybook/app";
+import { axis, BUSY, entry, PROJECT } from "./fixtures";
 import { PROCESSES_VIEW, ProcessesPage } from "./ProcessesPage";
 
-const PROJECT = "/test/workspace";
-
-function entry(over: Partial<ProcessEntry> & Pick<ProcessEntry, "id">): ProcessEntry {
-  return {
-    session: "Ann",
-    command: "bun test ./test",
-    cwd: "/repo",
-    footprint: { error: "", status: "ready" },
-    load: "heavy",
-    loadBy: null,
-    position: 0,
-    running: true,
-    service: false,
-    since: NOW - 60_000,
-    ticket: { id: "BF", slug: "port-the-queue", title: "Port the queue" },
-    untrackedBy: null,
-    workspace: PROJECT,
-    ...over,
-  };
-}
-
-const axis = {
-  sessions: 2250,
-  builds: 4000,
-  left: 2200,
-  measured: 7800,
-  other: 1750,
-  reserve: 1800,
-  total: 12000,
-};
-
-const BUSY: ProcessesView = {
-  sessions: 9,
-  cpu: axis,
-  enabled: true,
-  entries: [
-    entry({ session: "Cleo", command: "cargo nextest run", id: "cleo", ticket: null }),
-    entry({ command: "bun run build-storybook", id: "c", since: NOW - 240_000 }),
-    entry({
-      command: "biome check",
-      footprint: { error: "", status: "pending" },
-      id: "b",
-      load: "light",
-      position: 2,
-      running: false,
-    }),
-    entry({
-      session: "Bob",
-      id: "a",
-      position: 1,
-      running: false,
-      ticket: { id: "Q", slug: "storybook-refresh", title: "Storybook refresh" },
-    }),
-  ],
-  // Bob's heavy build heads the queue: 4 cores against the 2.2 left.
-  held: { axis: "cpu", id: "a", kind: "room", left: 2200, needs: 4000 },
-  ram: {
-    sessions: 6912,
-    builds: 8192,
-    left: 10036,
-    measured: 18432,
-    other: 4352,
-    reserve: 7372,
-    total: 36864,
-  },
-  source: "measured",
-};
-
 /** The page with its view held in state, as the route holds it in the URL. */
-function Page({
-  data,
-  fallbacks,
-}: {
-  readonly data: ProcessesView;
-  readonly fallbacks?: ReadonlyMap<string, ModelOverrideView>;
-}) {
-  const [view, setView] = useState(PROCESSES_VIEW);
-  return (
-    <ProcessesPage
-      cancel={fn()}
-      data={data}
-      {...(fallbacks === undefined ? {} : { fallbacks })}
-      force={fn()}
-      hrefOf={() => "#"}
-      now={NOW}
-      onView={setView}
-      open={fn()}
-      project={PROJECT}
-      untrack={fn()}
-      view={view}
-    />
-  );
+function Held(props: ComponentProps<typeof ProcessesPage>) {
+  const [view, setView] = useState(props.view);
+  return <ProcessesPage {...props} onView={setView} view={view} />;
 }
 
 const meta = {
-  args: { data: BUSY },
-  component: Page,
+  args: {
+    cancel: fn(),
+    data: BUSY,
+    force: fn(),
+    hrefOf: () => "#",
+    now: NOW,
+    onView: fn(),
+    open: fn(),
+    project: PROJECT,
+    untrack: fn(),
+    view: PROCESSES_VIEW,
+  },
+  component: ProcessesPage,
   decorators: [withPage],
   parameters: { layout: "fullscreen" },
-  title: "Features/Processes/ProcessesPage",
-} satisfies Meta<typeof Page>;
+  render: (args) => <Held {...args} />,
+  title: "Pages/Processes/ProcessesPage",
+} satisfies Meta<typeof ProcessesPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

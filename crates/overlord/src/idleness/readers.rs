@@ -60,6 +60,14 @@ struct CheckRun {
     name: String,
     status: String,
     conclusion: Option<String>,
+    completed_at: Option<String>,
+}
+
+impl CheckRun {
+    /// `completed`, or carrying a conclusion or a completion time whatever its status says.
+    fn finished(&self) -> bool {
+        self.status == "completed" || self.conclusion.is_some() || self.completed_at.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,9 +94,7 @@ fn verdict_of(runs: &CheckRuns, statuses: &CombinedStatus) -> ChecksVerdict {
     let failed = runs
         .check_runs
         .iter()
-        .find(|r| {
-            r.status == "completed" && r.conclusion.as_deref().is_some_and(failing_conclusion)
-        })
+        .find(|r| r.finished() && r.conclusion.as_deref().is_some_and(failing_conclusion))
         .map(|r| r.name.clone())
         .or_else(|| {
             statuses
@@ -100,7 +106,7 @@ fn verdict_of(runs: &CheckRuns, statuses: &CombinedStatus) -> ChecksVerdict {
     if let Some(name) = failed {
         return ChecksVerdict::Failed(name);
     }
-    let unfinished = runs.check_runs.iter().any(|r| r.status != "completed")
+    let unfinished = runs.check_runs.iter().any(|r| !r.finished())
         || statuses.statuses.iter().any(|s| s.state == "pending");
     if unfinished {
         ChecksVerdict::Pending

@@ -6,8 +6,8 @@ import { vocabQuery, word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { z } from "zod";
-import { PageHeader } from "@/components/page/PageHeader";
-import { QueryWait } from "@/components/RouteError";
+import { PageHeader } from "@/components/organisms/PageHeader";
+import { QueryWait } from "@/components/organisms/RouteError";
 import { SessionChat } from "@/features/chat/SessionChat";
 import { NeedsYou } from "@/features/home/NeedsYou";
 

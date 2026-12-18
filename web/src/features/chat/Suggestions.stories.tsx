@@ -42,7 +42,7 @@ const meta = {
       </div>
     ),
   ],
-  title: "Features/Chat/Suggestions",
+  title: "Molecules/Chat/Suggestions",
 } satisfies Meta<typeof Suggestions>;
 
 export default meta;

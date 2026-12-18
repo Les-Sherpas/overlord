@@ -12,12 +12,13 @@ import {
   useMarketplacesPage,
 } from "@overlord/core/settings/marketplaces";
 import { useState } from "react";
-import { Callout } from "@/components/panel/Callout";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button } from "@/components/atoms/Button";
+import { Input } from "@/components/atoms/Input";
+import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { Callout } from "@/components/molecules/Callout";
 import { MarketplaceRow } from "./MarketplaceRow";
 import { MarketplaceTokenControls, TokenSelect } from "./MarketplaceToken";
-import { LIST_ITEM, PART_HEADING, ROW_LIST } from "./Row";
+import { LIST_ITEM, ROW_LIST } from "./Row";
 
 /** Overlord's marketplace while omp has none from its source: a row of the marketplaces with its token and its Add. */
 function OfferedRow({
@@ -136,7 +137,7 @@ export function MarketplacesPane({ project }: { readonly project: string }) {
   const offered = marketplaces?.offered ?? null;
   return (
     <div className="flex flex-col gap-4">
-      <p className="max-w-[65ch] text-pretty text-muted-foreground text-sm">
+      <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         A marketplace is a repository omp reads plugins from; a plugin can bring skills and MCP
         servers. Marketplaces are shared with every omp you run.
       </p>
@@ -188,9 +189,9 @@ export function MarketplacesPane({ project }: { readonly project: string }) {
         </p>
       )}
       <section aria-labelledby="marketplaces-add" className="flex flex-col gap-2">
-        <h3 className={PART_HEADING} id="marketplaces-add">
+        <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="marketplaces-add">
           Add a marketplace
-        </h3>
+        </SectionHeading>
         <AddMarketplace busy={busy} onAdd={page.add} project={project} />
       </section>
     </div>

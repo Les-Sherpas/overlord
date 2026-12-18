@@ -8,8 +8,9 @@
 import type { UpgradeStatus } from "@overlord/api/client/types.gen";
 import { useUpgradeDialog } from "@overlord/core/upgrade/dialog";
 import { canUpgrade, checkedLine, summary } from "@overlord/core/upgrade/upgrade";
-import { ErrorLine } from "@/components/ErrorLine";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { Spinner } from "@/components/atoms/Spinner";
 import {
   Dialog,
   DialogContent,
@@ -17,8 +18,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
+} from "@/components/molecules/Dialog";
 
 export function UpgradeDialog({
   status,

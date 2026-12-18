@@ -2,7 +2,7 @@
 
 import type { MarketplaceView } from "@overlord/api/plugins/query";
 import type { ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
+import { Badge } from "@/components/atoms/Badge";
 
 /** `provides` is the marketplace's plugins, skills and MCP servers in words; `children` draws its controls under it. */
 export function MarketplaceRow({

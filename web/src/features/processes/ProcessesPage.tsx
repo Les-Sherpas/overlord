@@ -12,15 +12,16 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
-import { PageHeader } from "@/components/page/PageHeader";
-import { TAP_BAND } from "@/components/tapTarget";
-import { buttonVariants } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { WorkspacePage } from "@/features/asks/WorkspacePage";
-import { TableEmpty } from "@/features/table/TableEmpty";
+import { buttonVariants } from "@/components/atoms/Button";
+import { MeterBar } from "@/components/atoms/MeterBar";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/atoms/Popover";
+import { EmptyState } from "@/components/molecules/EmptyState";
+import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDataTable } from "@/features/table/useDataTable";
+import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { followInApp, type InAppLink } from "@/lib/links";
 import { plural } from "@/lib/plural";
+import { TAP_BAND } from "@/lib/tapTarget";
 import { processColumns } from "./columns";
 
 /** The Processes page's view with nothing in its URL: running first, then the queue in its order. */
@@ -119,12 +120,11 @@ function Meter({
         min={0}
         value={Math.min(meter.value, meter.max)}
       />
-      <div aria-hidden="true" className="block h-1.5 overflow-hidden rounded-[1px] bg-muted">
-        <div
-          className={cn("block h-full rounded-[1px]", meter.over ? "bg-warn" : "bg-primary")}
-          style={{ width: `${meter.share * 100}%` }}
-        />
-      </div>
+      <MeterBar
+        className="h-1.5"
+        fillClassName={cn("rounded-xs", meter.over && "bg-warn")}
+        share={meter.share}
+      />
       {/* A phone's meter is too narrow for the whole phrase on one line: what the budget is for stays for a screen reader. */}
       <span className="text-2xs text-muted-foreground tabular-nums">
         {meter.left}
@@ -228,7 +228,7 @@ export function ProcessesPage({
         <div className="flex min-h-full flex-col gap-4">
           <PageHeader title="Processes" toolbar={any ? list.toolbar : undefined} />
           {/* Services keep running while the queue is off: the card says so, and so does the list below it. */}
-          <TableEmpty
+          <EmptyState
             action={
               <a
                 className={buttonVariants()}

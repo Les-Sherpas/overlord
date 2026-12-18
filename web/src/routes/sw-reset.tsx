@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { Gate } from "@/components/page/Gate";
+import { Gate } from "@/components/templates/Gate";
 import { resetServiceWorker } from "@/pwa";
 
 export const Route = createFileRoute("/sw-reset")({ component: SwReset });

@@ -5,17 +5,18 @@ import { useMimicForm } from "@overlord/core/setup/form";
 import { MIMIC_DEFAULT_URL } from "@overlord/core/setup/model";
 import { word } from "@overlord/core/vocab";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { CircleCheck, Loader2 } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import { useId, useState } from "react";
-import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Alert } from "@/components/atoms/Alert";
+import { Badge } from "@/components/atoms/Badge";
+import { Button, buttonVariants } from "@/components/atoms/Button";
+import { Card } from "@/components/atoms/Card";
+import { Input } from "@/components/atoms/Input";
+import { Spinner } from "@/components/atoms/Spinner";
+import { Field } from "@/components/molecules/Field";
+import { ModelPicker } from "@/components/organisms/ModelPicker";
 import { ConnectClaudeAccount } from "../usage/ConnectClaudeAccount";
-import { TechnicalDetail } from "./Detail";
-import { Field } from "./Field";
-import { ModelPicker } from "./ModelPicker";
+import { TechnicalDetail } from "./TechnicalDetail";
 
 type Check = Preflight["checks"][number];
 
@@ -60,12 +61,7 @@ function MimicForm({ data }: { readonly data: Preflight }) {
         </div>
       )}
       <Field
-        error={null}
-        hint={
-          <span className="text-xs">
-            Mimic on this Mac answers at {MIMIC_DEFAULT_URL}; a shared Mimic at its https address.
-          </span>
-        }
+        hint={`Mimic on this Mac answers at ${MIMIC_DEFAULT_URL}; a shared Mimic at its https address.`}
         label="Mimic address"
       >
         {(attrs) => (
@@ -83,11 +79,7 @@ function MimicForm({ data }: { readonly data: Preflight }) {
       </Field>
       <Field
         error={form.refusal}
-        hint={
-          <span className="text-xs">
-            Checked with Mimic, then kept on this Mac, readable by you only.
-          </span>
-        }
+        hint="Checked with Mimic, then kept on this Mac, readable by you only."
         label="Mimic key"
       >
         {(attrs) => (
@@ -144,18 +136,14 @@ function ModelField({
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Field
-        error={null}
-        hint="What the sessions run on. You can change it later in Settings."
-        label="Model"
-      >
+      <Field hint="What the sessions run on. You can change it later in Settings." label="Model">
         {(attrs) => (
           <ModelPicker
             attrs={attrs}
             listed={models.data?.models}
             onPick={onModel}
             pending={models.isPending}
-            value={model ?? ""}
+            value={model}
           />
         )}
       </Field>
@@ -256,7 +244,7 @@ export function ModelPart({
       </div>
     ) : (
       <p className="flex items-center gap-2 text-muted-foreground" role="status">
-        <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+        <Spinner aria-hidden="true" />
         Checking this Mac…
       </p>
     );

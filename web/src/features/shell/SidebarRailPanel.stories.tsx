@@ -2,7 +2,7 @@ import type { MainState } from "@overlord/core/shell/mainState";
 import type { RailLink } from "@overlord/core/shell/useShell";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { SidebarRailPanel } from "./SidebarRailPanel";
 
 const IDLE: MainState = { asks: 0, name: "SquishyLeavitt", state: "Idle", tone: "idle" };
@@ -48,40 +48,18 @@ function links(counts: {
 
 const NONE = links({ alarm: 0, inbox: null, processes: null, roles: null, tasks: 0 });
 
-/**
- * The rail as the shell draws it, open or folded to its icons. The rail's rhythm is one 32px item (44px on a touch
- * screen) and one 4px gap between every two items, a group's label a 24px band that is gone when folded.
- */
-function InRail({
-  child,
-  current,
-  links: pages,
-  main,
-  open,
-}: {
-  readonly child: string | null;
-  readonly current: string;
-  readonly links: readonly RailLink[];
-  readonly main: MainState;
-  readonly open: boolean;
-}) {
-  return (
-    <SidebarProvider className="min-h-[34rem]" defaultOpen={open}>
-      <SidebarRailPanel
-        child={child}
-        links={pages}
-        main={main}
-        mainWord="Lead"
-        onHome={current === "/"}
-        pathname={current}
-        project="/test/workspace"
-        section={child === null ? current : "/tasks"}
-        vocab={{}}
-        workspace="Brisk Harbor"
-      />
-    </SidebarProvider>
-  );
+/** Where the user is, as `Shell` tells the rail: the path, and the session named under Tasks while its chat is open. */
+function at(pathname: string, child: string | null = null) {
+  return {
+    child,
+    onHome: pathname === "/",
+    pathname,
+    section: child === null ? pathname : "/tasks",
+  };
 }
+
+/** Folded to the icon rail (`parameters.open: false`). */
+const FOLDED = { open: false };
 
 /** Every row the rail lays out, top to bottom: an item, a child row or the group's label. */
 function railRows(root: HTMLElement): DOMRect[] {
@@ -122,12 +100,31 @@ async function expectOneRhythm(canvasElement: HTMLElement, open: boolean): Promi
   }
 }
 
+/**
+ * The rail as the shell draws it, open or folded to its icons. The rail's rhythm is one 32px item (44px on a touch
+ * screen) and one 4px gap between every two items, a group's label a 24px band that is gone when folded.
+ */
 const meta = {
-  args: { child: null, current: "/tasks", links: NONE, main: IDLE, open: true },
-  component: InRail,
+  args: {
+    ...at("/tasks"),
+    links: NONE,
+    main: IDLE,
+    mainWord: "Lead",
+    project: "/test/workspace",
+    vocab: {},
+    workspace: "Brisk Harbor",
+  },
+  component: SidebarRailPanel,
+  decorators: [
+    (Story, { parameters }) => (
+      <SidebarProvider className="min-h-[34rem]" defaultOpen={parameters.open !== false}>
+        <Story />
+      </SidebarProvider>
+    ),
+  ],
   parameters: { docs: { story: { inline: false } }, layout: "fullscreen" },
-  title: "Features/Shell/Rail",
-} satisfies Meta<typeof InRail>;
+  title: "Organisms/Shell/SidebarRailPanel",
+} satisfies Meta<typeof SidebarRailPanel>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -149,7 +146,7 @@ export const AllCounts: Story = {
 /** The home current, with the main session working. */
 export const HomeCurrent: Story = {
   args: {
-    current: "/",
+    ...at("/"),
     links: links({ alarm: 0, inbox: 2, processes: 0, roles: 1, tasks: 1 }),
     main: { ...IDLE, state: "Working", tone: "working" },
   },
@@ -158,14 +155,13 @@ export const HomeCurrent: Story = {
 /** Another session's chat open: it sits under Tasks, which keeps its words and leaves the fill to the child. */
 export const ChildCurrent: Story = {
   args: {
-    child: "SquishyLeavitt",
-    current: "/sessions/SquishyLeavitt",
+    ...at("/sessions/SquishyLeavitt", "SquishyLeavitt"),
     links: links({ alarm: 0, inbox: 1, processes: 0, roles: null, tasks: 2 }),
   },
 };
 
 export const CollapsedNoCounts: Story = {
-  args: { open: false },
+  parameters: FOLDED,
   play: async ({ canvasElement }) => expectOneRhythm(canvasElement, false),
 };
 
@@ -174,25 +170,24 @@ export const CollapsedAllCounts: Story = {
   args: {
     links: links({ alarm: 2, inbox: 1, processes: 3, roles: 2, tasks: 3 }),
     main: { ...IDLE, asks: 2 },
-    open: false,
   },
+  parameters: FOLDED,
   play: async ({ canvasElement }) => expectOneRhythm(canvasElement, false),
 };
 
 /** Folded with another session's chat open: the item takes back the fill the child cannot show. */
 export const CollapsedChildCurrent: Story = {
   args: {
-    child: "SquishyLeavitt",
-    current: "/sessions/SquishyLeavitt",
+    ...at("/sessions/SquishyLeavitt", "SquishyLeavitt"),
     links: links({ alarm: 0, inbox: 1, processes: 0, roles: null, tasks: 2 }),
-    open: false,
   },
+  parameters: FOLDED,
 };
 
 export const CollapsedHomeNotRunning: Story = {
   args: {
-    current: "/",
+    ...at("/"),
     main: { ...IDLE, state: "Not running", tone: "down" },
-    open: false,
   },
+  parameters: FOLDED,
 };

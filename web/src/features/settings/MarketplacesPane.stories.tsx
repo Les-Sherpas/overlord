@@ -103,7 +103,7 @@ function seeded(marketplaces: MarketplacesView) {
 }
 
 const meta = {
-  title: "Settings/MarketplacesPane",
+  title: "Organisms/Settings/MarketplacesPane",
   component: MarketplacesPane,
   args: { project: PROJECT },
   parameters: { layout: "fullscreen" },

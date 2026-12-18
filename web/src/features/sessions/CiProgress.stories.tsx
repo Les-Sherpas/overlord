@@ -29,7 +29,7 @@ function checksOf(runs: CheckRun[]): LinkChecks {
 }
 
 const meta = {
-  title: "Features/Sessions/CiProgress",
+  title: "Molecules/Sessions/CiProgress",
   component: CiProgress,
   args: { checks: checksOf([]), kind: "branch" },
 } satisfies Meta<typeof CiProgress>;

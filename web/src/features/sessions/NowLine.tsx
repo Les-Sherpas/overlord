@@ -7,7 +7,7 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { Markdown, NoImage } from "@/components/Markdown";
+import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { useClamped } from "./useClamped";
 
 export function NowLine({
@@ -23,7 +23,7 @@ export function NowLine({
   const clamped = useClamped(text, summary, open);
   return (
     <div className="flex min-w-0 gap-2 text-sm leading-relaxed" data-slot="now-line">
-      <span className="shrink-0 pt-px font-semibold text-(length:--text-2xs) text-subtle-foreground uppercase tracking-wider">
+      <span className="shrink-0 pt-px font-semibold text-2xs text-subtle-foreground uppercase tracking-wider">
         Now
       </span>
       <div className="min-w-0 flex-1" data-slot="ticket-summary">

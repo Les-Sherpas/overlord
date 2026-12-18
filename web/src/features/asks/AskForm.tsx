@@ -3,10 +3,11 @@ import { useAskForm } from "@overlord/core/asks/useAskForm";
 import { usePanel } from "@overlord/core/panel/context";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
+import { Button } from "@/components/atoms/Button";
+import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { isSendChord, SEND_SHORTCUT } from "@/lib/keys";
-import { AskPartView } from "./AskControl";
+import { AskPartView } from "./AskPartView";
 
 /** Busy controls keep focus (so it never falls to the page) and look disabled. */
 const BUSY = "data-disabled:opacity-50 data-disabled:cursor-not-allowed";
@@ -110,9 +111,9 @@ function Progress({
   if (problems > 0) {
     // Each problem is drawn under its control, and Send moves focus to the first; the alert says how many.
     return (
-      <span className="text-xs text-destructive" role="alert">
+      <ErrorLine as="span" size="xs">
         {problems === 1 ? "One answer needs fixing." : `${problems} answers need fixing.`}
-      </span>
+      </ErrorLine>
     );
   }
   return questions < 2 ? null : (
