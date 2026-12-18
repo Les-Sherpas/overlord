@@ -1,5 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
-import { getApiMessagePins, postApiMessagePins, postApiMessagePinsByIdUnpin } from "../client/sdk.gen";
+import {
+  getApiMessagePins,
+  postApiMessagePins,
+  postApiMessagePinsByIdUnpin,
+} from "../client/sdk.gen";
 import type { PinBody } from "../client/types.gen";
 
 /** The root of the workspace's message pins query: the change stream's `message-pins` topic invalidates it. */
@@ -10,8 +14,7 @@ export function messagePinsKey(project: string) {
 /** `GET /api/message-pins`: the workspace's pinned messages, newest pinned first. */
 export function messagePinsQuery(project: string) {
   return queryOptions({
-    queryFn: async () =>
-      (await getApiMessagePins({ query: { project }, throwOnError: true })).data,
+    queryFn: async () => (await getApiMessagePins({ query: { project }, throwOnError: true })).data,
     queryKey: messagePinsKey(project),
   });
 }

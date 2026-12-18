@@ -48,7 +48,10 @@ export function usePinMessage(project: string) {
     onMutate: async (id) => {
       await queryClient.cancelQueries({ queryKey: key });
       const before = queryClient.getQueryData<readonly MessagePin[]>(key);
-      queryClient.setQueryData<readonly MessagePin[]>(key, (before ?? []).filter((p) => p.id !== id));
+      queryClient.setQueryData<readonly MessagePin[]>(
+        key,
+        (before ?? []).filter((p) => p.id !== id),
+      );
       return before;
     },
     onSettled: settle,
@@ -61,6 +64,10 @@ export function usePinMessage(project: string) {
   };
 }
 
-function pinOf(pins: readonly MessagePin[], session: string, entryKey: string): MessagePin | undefined {
+function pinOf(
+  pins: readonly MessagePin[],
+  session: string,
+  entryKey: string,
+): MessagePin | undefined {
   return pins.find((p) => p.session === session && p.entry_key === entryKey);
 }

@@ -1,0 +1,1 @@
+Fixture MESSAGE_PINS: three invented pinned messages (a user question, an assistant reply, one with a pinned lens id), authored by hand for the MessagePinsButton story and tests; no real data.
