@@ -7,6 +7,7 @@ const THEME = {
   colours: { background: "#101010", primary: "#00aaaa" },
   fonts: { mono: "Mono", sans: "Sans" },
   scheme: "dark",
+  text_scale: 1.25,
 } as const;
 const HOST = { contract: { major: 1, minor: 0 }, overlord_version: "10.1.0" };
 const INIT = {
@@ -48,11 +49,12 @@ describe("the plugin kit", () => {
     );
   });
 
-  it("sets every colour as a custom property, the fonts and the scheme on init, and resolves ready with it", async () => {
+  it("sets every colour as a custom property, the fonts, the text size and the scheme on init, and resolves ready with it", async () => {
     fromHost(INIT);
     const root = document.documentElement;
     expect(root.style.getPropertyValue("--primary")).toBe("#00aaaa");
     expect(root.style.getPropertyValue("--font-sans")).toBe("Sans");
+    expect(root.style.getPropertyValue("--ui-text-scale")).toBe("1.25");
     expect(root.getAttribute("data-overlord-scheme")).toBe("dark");
     await expect(plugin().ready).resolves.toMatchObject({
       plugin: { workspace: { name: "overlord" } },

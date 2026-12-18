@@ -1,5 +1,8 @@
 import type { TokenGroup } from "./declaration";
 
+/** The spacing unit every padding, margin, gap and size is a multiple of (`p-3` is `calc(var(--spacing) * 3)`). */
+export const spacingUnit = "0.25rem";
+
 /** The base corner radius; `radiusScale` derives the rest from it. */
 export const baseRadius = "0.25rem";
 

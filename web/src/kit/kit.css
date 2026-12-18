@@ -1,0 +1,398 @@
+/* The kit: the components the dashboard's cards and every plugin screen draw with, in one stylesheet. The web app
+   imports it (`index.css`) and its React atoms render these classes; overlordd serves it to each plugin frame inside
+   `_overlord/plugin.css` (`scripts/plugin-kit.ts`). Values are tokens only: `--<colour>`, `--text-<step>`,
+   `--spacing`, `--radius-<step>`, `--font-mono`. `data-tone` picks a status colour: `default`, `secondary`, `outline`,
+   `ghost`, `link`, `accent`, `ok`, `warn`, `info`, `destructive`, `purple` on a badge; `ok`, `warn`, `info`,
+   `destructive`, `primary`, `subtle` on a bar part or a swatch. Utilities (the app's Tailwind layer) override it. */
+
+@layer components {
+  /* A card: its head (title, then the head's own controls) and its body, which scrolls inside the card. */
+  .ov-card {
+    container-type: inline-size;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background-color: var(--card);
+  }
+
+  .ov-card-head {
+    display: flex;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(var(--spacing) * 1) calc(var(--spacing) * 2);
+    min-width: 0;
+    padding: calc(var(--spacing) * 3) calc(var(--spacing) * 3) 0;
+  }
+
+  .ov-card-title {
+    flex: 1;
+    min-width: calc(var(--spacing) * 24);
+    overflow: hidden;
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .ov-card-body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 3);
+    min-height: 0;
+    padding: calc(var(--spacing) * 3);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* A group of a card's body: its heading over its rows. */
+  .ov-section {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 1);
+    min-width: 0;
+  }
+
+  /* A block's heading, in the body's ink. */
+  .ov-heading {
+    color: var(--foreground);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    font-weight: 600;
+  }
+
+  /* A small-caps label over a group: a chantier, a queue. A count after it reads `.ov-label-count`. */
+  .ov-label {
+    display: flex;
+    align-items: baseline;
+    gap: calc(var(--spacing) * 1.5);
+    min-width: 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-2xs);
+    line-height: var(--text-2xs--line-height);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .ov-label-count {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The status line: a count in the ink, then its words; with no count, the empty state. */
+  .ov-stat {
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+
+  .ov-stat-count {
+    color: var(--foreground);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ov-stat-value {
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A bar split into its parts' widths: each part's `flex-grow` is its count, its `data-tone` its colour. */
+  .ov-bar {
+    display: flex;
+    gap: 1px;
+    width: 100%;
+    height: calc(var(--spacing) * 2);
+    overflow: hidden;
+    border-radius: var(--radius-sm);
+    background-color: var(--muted);
+  }
+
+  .ov-bar-part {
+    flex-basis: 0;
+  }
+
+  /* The legend under a bar: a swatch, the count, the words. */
+  .ov-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--spacing) * 1) calc(var(--spacing) * 4);
+    color: var(--muted-foreground);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+
+  .ov-legend-item {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--spacing) * 1.5);
+  }
+
+  .ov-legend-count {
+    color: var(--foreground);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ov-swatch {
+    flex-shrink: 0;
+    width: calc(var(--spacing) * 2);
+    height: calc(var(--spacing) * 2);
+    border-radius: 1px;
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="ok"] {
+    background-color: var(--ok-core);
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="warn"] {
+    background-color: var(--warn-core);
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="info"] {
+    background-color: var(--info-core);
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="destructive"] {
+    background-color: var(--danger-core);
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="primary"] {
+    background-color: var(--primary);
+  }
+
+  :is(.ov-bar-part, .ov-swatch)[data-tone="subtle"] {
+    background-color: var(--subtle-foreground);
+  }
+
+  /* A list of rows, set off from what is above it by a faint rule. */
+  .ov-list {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 1);
+    padding-top: calc(var(--spacing) * 2);
+    border-top: 1px solid var(--border-faint);
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+  }
+
+  /* A row: a badge or tag, the title (cut to one line), facts at the end. */
+  .ov-row {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--spacing) * 2);
+    min-width: 0;
+  }
+
+  .ov-row-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--foreground);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .ov-row-meta {
+    flex-shrink: 0;
+    color: var(--muted-foreground);
+    font-size: var(--text-2xs);
+    line-height: var(--text-2xs--line-height);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A link or a button drawn as one: the ink, underlined on hover, the row focus ring. */
+  .ov-link {
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--foreground);
+    font: inherit;
+    text-align: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .ov-link:hover {
+    text-decoration: underline;
+  }
+
+  .ov-link:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* A badge: a state or a fact in a word, in its tone. */
+  .ov-badge {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: calc(var(--spacing) * 1);
+    width: fit-content;
+    height: calc(var(--spacing) * 5);
+    padding: 0 calc(var(--spacing) * 1.5);
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+    font: inherit;
+    font-size: var(--text-2xs);
+    line-height: 1;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    transition-property: all;
+    transition-duration: var(--motion-duration);
+    transition-timing-function: var(--ease-move);
+  }
+
+  .ov-badge:focus-visible {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  }
+
+  .ov-badge[aria-invalid="true"] {
+    border-color: var(--destructive);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--destructive) 20%, transparent);
+  }
+
+  .ov-badge > svg {
+    width: 0.6875rem;
+    height: 0.6875rem;
+    pointer-events: none;
+    stroke-width: 2;
+  }
+
+  .ov-badge[data-shape="pill"] {
+    border-radius: 9999px;
+  }
+
+  .ov-badge[data-font="mono"] {
+    font-family: var(--font-mono);
+    letter-spacing: -0.01em;
+  }
+
+  a.ov-badge:is([data-tone="default"], :not([data-tone])):hover {
+    background-color: color-mix(in oklab, var(--primary) 80%, transparent);
+  }
+
+  .ov-badge[data-tone="secondary"] {
+    background-color: var(--secondary);
+    color: var(--muted-foreground);
+  }
+
+  a.ov-badge[data-tone="secondary"]:hover {
+    background-color: color-mix(in oklab, var(--secondary) 80%, transparent);
+  }
+
+  .ov-badge[data-tone="destructive"] {
+    border-color: var(--danger-border);
+    background-color: var(--danger-soft);
+    color: var(--destructive);
+  }
+
+  .ov-badge[data-tone="destructive"]:focus-visible {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--destructive) 20%, transparent);
+  }
+
+  a.ov-badge[data-tone="destructive"]:hover {
+    background-color: var(--danger-border);
+  }
+
+  .ov-badge[data-tone="outline"] {
+    border-color: var(--border);
+    background-color: transparent;
+    color: var(--muted-foreground);
+  }
+
+  a.ov-badge[data-tone="outline"]:hover {
+    background-color: var(--muted);
+  }
+
+  .ov-badge[data-tone="ghost"] {
+    background-color: transparent;
+    color: var(--subtle-foreground);
+  }
+
+  .ov-badge[data-tone="ghost"]:hover {
+    background-color: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .ov-badge[data-tone="link"] {
+    background-color: transparent;
+    color: var(--primary);
+    text-underline-offset: 4px;
+  }
+
+  .ov-badge[data-tone="link"]:hover {
+    text-decoration: underline;
+  }
+
+  .ov-badge[data-tone="accent"] {
+    border-color: var(--accent-border);
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .ov-badge[data-tone="ok"] {
+    border-color: var(--ok-border);
+    background-color: var(--ok-soft);
+    color: var(--ok);
+  }
+
+  .ov-badge[data-tone="warn"] {
+    border-color: var(--warn-border);
+    background-color: var(--warn-soft);
+    color: var(--warn);
+  }
+
+  .ov-badge[data-tone="info"] {
+    border-color: var(--info-border);
+    background-color: var(--info-soft);
+    color: var(--info);
+  }
+
+  .ov-badge[data-tone="purple"] {
+    border-color: var(--purple-border);
+    background-color: var(--purple-soft);
+    color: var(--purple);
+  }
+
+  /* A badge drawn as a bracketed word, `[running]`, in its tone's text colour: a state in a row, as a terminal prints it. */
+  .ov-badge.ov-tag {
+    gap: 0;
+    height: auto;
+    padding: 0;
+    border-color: transparent;
+    background-color: transparent;
+  }
+
+  .ov-badge.ov-tag::before {
+    content: "[" / "";
+  }
+
+  .ov-badge.ov-tag::after {
+    content: "]" / "";
+  }
+
+  button.ov-badge {
+    cursor: pointer;
+  }
+}

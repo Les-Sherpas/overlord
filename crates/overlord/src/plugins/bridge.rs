@@ -13,6 +13,8 @@
 //! (`http://localhost:<port>`, `http://127.0.0.1:<port>`).
 //! Contract 1.6: the `cite` action (a row of the screen cited in the main session's composer, under `chat.cite`).
 //! Contract 1.7: `ecluse.queues`, the merge queue écluse's queues, under `ecluse.read`.
+//! Contract 1.8: the theme's `text_scale`, and the design kit in `_overlord/plugin.css` (the tokens beyond colour, the
+//! `ov-*` components the dashboard's own cards draw with).
 
 use std::collections::BTreeMap;
 
@@ -290,13 +292,17 @@ pub struct PluginFonts {
 }
 
 /// The app's theme as a frame draws it: the scheme, every colour token's resolved value for it (the kit sets each as
-/// `--<token>` on the frame's root), and the fonts.
+/// `--<token>` on the frame's root), the fonts, and the interface text size (contract 1.8).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginThemeTokens {
     pub scheme: PluginScheme,
     pub colours: BTreeMap<String, String>,
     pub fonts: PluginFonts,
+    /// Settings → Reading's interface text size, a multiplier (1 is the default): the kit sets it as
+    /// `--ui-text-scale`, which every `--text-<step>` reads through `--type-scale`, as the app's own text does.
+    #[schema(value_type = f64)]
+    pub text_scale: serde_json::Number,
 }
 
 /// Why a host refused or failed a request.

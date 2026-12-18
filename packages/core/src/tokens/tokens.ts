@@ -20,6 +20,7 @@ import {
   railInset,
   railItemHeight,
   railLabelHeight,
+  spacingUnit,
 } from "./spacing";
 import {
   fontMono,
@@ -122,6 +123,7 @@ own stacking context. Utilities: \`z-float\`, \`z-pane-popover\`, \`z-chrome\`, 
             [`text-${step}--line-height`, lineHeight],
           ]),
         ),
+        spacing: spacingUnit,
         "spacing-header-control": "var(--header-control-h)",
         "spacing-rail": "var(--rail-gap)",
         "spacing-rail-inset": "var(--rail-inset)",

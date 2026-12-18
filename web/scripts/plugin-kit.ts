@@ -4,6 +4,8 @@
  * are not here: the kit sets each `--<token>` from the host's `init` and `theme` frames, so one stylesheet serves
  * every theme and scheme.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { faceCss } from "./artifact-kit.ts";
 
 const BASE = `*,
@@ -13,8 +15,11 @@ const BASE = `*,
 }
 
 html {
-  font-family: var(--font-sans, "Geist Variable", ui-sans-serif, system-ui, sans-serif);
-  font-size: 14px;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "calt" 0;
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
 }
@@ -29,7 +34,7 @@ code,
 kbd,
 pre,
 samp {
-  font-family: var(--font-mono, "Geist Mono Variable", ui-monospace, monospace);
+  font-family: var(--font-mono);
 }
 
 :focus-visible {
@@ -82,7 +87,7 @@ samp {
 }
 `;
 
-/** `plugin.css`: the base reset, then the faces. */
+/** `plugin.css`: the tokens, the base reset, the kit's components, then the faces. */
 export function pluginCss(): string {
-  return `${BASE}\n${faceCss()}\n`;
+  return `${kitTokensCss(readFileSync(TOKENS_CSS, "utf8"))}\n${BASE}\n${readFileSync(KIT_CSS, "utf8")}\n${faceCss()}\n`;
 }

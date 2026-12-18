@@ -43,8 +43,8 @@ export function Card({
     >
       <div
         className={cn(
-          "flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 p-3",
-          flush ? "pb-2" : "pb-0",
+          "ov-card-head",
+          flush && "pb-2",
           chrome !== null && "cursor-grab touch-none select-none active:cursor-grabbing",
         )}
         onPointerCancel={chrome?.onPointerEnd}
@@ -66,7 +66,7 @@ export function Card({
             <GripVerticalIcon aria-hidden="true" className="size-4" />
           </button>
         )}
-        <h2 className="min-w-24 flex-1 truncate font-semibold text-foreground text-sm">{title}</h2>
+        <h2 className="ov-card-title">{title}</h2>
         <Handle value={card.item.ref} />
         {actions}
         <CiteItem item={card.item} />

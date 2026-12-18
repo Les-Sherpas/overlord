@@ -492,7 +492,8 @@ fn the_frames_the_web_posts_fit_the_bridge_schema() {
     let theme = json!({
         "scheme": "dark",
         "colours": { "primary": "rgb(1 2 3)" },
-        "fonts": { "sans": "Geist", "mono": "Geist Mono" }
+        "fonts": { "sans": "Geist", "mono": "Geist Mono" },
+        "text_scale": 1.125
     });
     let samples = json!({
         "to_host": { "v": 1, "kind": "action", "token": "t", "id": 7,
@@ -2536,7 +2537,7 @@ fn a_setting_whose_pattern_or_default_cannot_hold_is_invalid_at_its_pointer() {
 
 #[test]
 fn the_bridge_names_the_topics_a_screen_may_subscribe_to_and_nothing_else() {
-    let theme = json!({ "scheme": "dark", "colours": {}, "fonts": { "sans": "a", "mono": "b" } });
+    let theme = json!({ "scheme": "dark", "colours": {}, "fonts": { "sans": "a", "mono": "b" }, "text_scale": 1 });
     let frame = |to_host: Value| json!({ "to_host": to_host, "to_frame": { "v": 1, "kind": "theme", "theme": theme } });
     let validator = jsonschema::validator_for(&bridge::schema()).unwrap();
     assert!(validator.is_valid(&frame(json!({ "v": 1, "kind": "subscribe", "token": "t", "id": 1,

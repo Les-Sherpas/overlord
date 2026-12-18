@@ -14,6 +14,10 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { Legend } from "@/components/atoms/Legend";
+import { type BarPart, SplitBar } from "@/components/atoms/SplitBar";
+import { StatLine, StatValue } from "@/components/atoms/StatLine";
+import { ListRow } from "@/components/molecules/ListRow";
 import { ROW_FOCUS } from "@/components/panel/Section";
 import { Button } from "@/components/ui/button";
 import { useDock } from "@/features/dock/DockProvider";
@@ -23,40 +27,6 @@ import { Card } from "./Card";
 import { ChantiersCard } from "./ChantiersCard";
 import { ChromeContext, GAP_REM, ROW_UNIT_REM, useGridGestures } from "./gridChrome";
 import { WeeklyCard } from "./WeeklyCard";
-
-/** One part of a bar or legend: its count, its words and the `-core` tone its square takes. */
-type Part = { readonly count: number; readonly label: string; readonly tone: string };
-
-/** A bar split into its parts' widths, each in its tone; drawn for the eye, the legend says the numbers. */
-function SplitBar({ parts }: { readonly parts: readonly Part[] }) {
-  const total = parts.reduce((n, p) => n + p.count, 0);
-  return (
-    <div aria-hidden="true" className="flex h-2 w-full gap-px overflow-hidden rounded-sm bg-muted">
-      {parts
-        .filter((p) => p.count > 0)
-        .map((p) => (
-          <span className={p.tone} key={p.label} style={{ flexGrow: p.count, flexBasis: 0 }} />
-        ))}
-      {total === 0 ? <span className="flex-1" /> : null}
-    </div>
-  );
-}
-
-function Legend({ parts }: { readonly parts: readonly Part[] }) {
-  return (
-    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground text-xs">
-      {parts
-        .filter((p) => p.count > 0)
-        .map((p) => (
-          <li className="flex items-center gap-1.5" key={p.label}>
-            <span aria-hidden="true" className={cn("size-2 rounded-[1px]", p.tone)} />
-            <span className="font-medium text-foreground tabular-nums">{p.count}</span>
-            {p.label}
-          </li>
-        ))}
-    </ul>
-  );
-}
 
 function TasksCard({
   card,
@@ -69,12 +39,12 @@ function TasksCard({
   readonly project: string;
   readonly vocab: Vocab;
 }) {
-  const parts: Part[] = [
-    { count: mix.down, label: "down", tone: "bg-destructive-core" },
-    { count: mix.stuck, label: "stuck", tone: "bg-warn-core" },
-    { count: mix.asking, label: "asking you", tone: "bg-info-core" },
-    { count: mix.working, label: "working", tone: "bg-ok-core" },
-    { count: mix.waiting, label: "waiting", tone: "bg-subtle-foreground" },
+  const parts: BarPart[] = [
+    { count: mix.down, label: "down", tone: "destructive" },
+    { count: mix.stuck, label: "stuck", tone: "warn" },
+    { count: mix.asking, label: "asking you", tone: "info" },
+    { count: mix.working, label: "working", tone: "ok" },
+    { count: mix.waiting, label: "waiting", tone: "subtle" },
   ];
   const open = openCount(mix);
   return (
@@ -93,18 +63,20 @@ function TasksCard({
         </Link>
       }
     >
-      <p className="text-muted-foreground text-xs">
-        <span className="font-semibold text-foreground text-sm tabular-nums">{open}</span> open
-      </p>
+      <StatLine count={open}>open</StatLine>
       <SplitBar parts={parts} />
       <Legend parts={parts} />
       {mix.trouble.length === 0 ? null : (
-        <ul className="flex flex-col gap-1 border-border-faint border-t pt-2 text-xs">
+        <ul className="ov-list">
           {mix.trouble.map((t) => (
-            <li className="flex min-w-0 items-center gap-2" key={t.slug}>
-              <span className={cn("shrink-0", t.down ? "text-destructive" : "text-warn")}>
-                [{t.down ? "down" : "stuck"}]
-              </span>
+            <ListRow
+              key={t.slug}
+              lead={
+                <span className={cn("shrink-0", t.down ? "text-destructive" : "text-warn")}>
+                  [{t.down ? "down" : "stuck"}]
+                </span>
+              }
+            >
               <Link
                 className={cn(
                   ROW_FOCUS,
@@ -115,7 +87,7 @@ function TasksCard({
               >
                 {t.title}
               </Link>
-            </li>
+            </ListRow>
           ))}
         </ul>
       )}
@@ -132,10 +104,9 @@ function WeekCard({ card, days }: { readonly card: DashboardCard; readonly days:
   const opened = days.reduce((n, d) => n + d.opened, 0);
   return (
     <Card card={card} title="This week">
-      <p className="text-muted-foreground text-xs">
-        <span className="font-semibold text-foreground text-sm tabular-nums">{closed}</span> done ·{" "}
-        <span className="text-foreground tabular-nums">{opened}</span> opened
-      </p>
+      <StatLine count={closed}>
+        done · <StatValue>{opened}</StatValue> opened
+      </StatLine>
       <ol className="grid h-20 grid-cols-7 items-end gap-1.5">
         {days.map((d, i) => (
           <li className="flex h-full flex-col items-center justify-end gap-1" key={d.start}>
@@ -171,10 +142,10 @@ function WeekCard({ card, days }: { readonly card: DashboardCard; readonly days:
 }
 
 function MergeCard({ card, mix }: { readonly card: DashboardCard; readonly mix: MergeMix }) {
-  const parts: Part[] = [
-    { count: mix.merging, label: "merging", tone: "bg-primary" },
-    { count: mix.ready, label: "ready", tone: "bg-ok-core" },
-    { count: mix.preparing, label: "preparing", tone: "bg-subtle-foreground" },
+  const parts: BarPart[] = [
+    { count: mix.merging, label: "merging", tone: "primary" },
+    { count: mix.ready, label: "ready", tone: "ok" },
+    { count: mix.preparing, label: "preparing", tone: "subtle" },
   ];
   const queued = mix.merging + mix.ready + mix.preparing;
   const reviews = mix.reviews ?? 0;
@@ -182,29 +153,24 @@ function MergeCard({ card, mix }: { readonly card: DashboardCard; readonly mix: 
   return (
     <Card card={card} title="Merge queue">
       {queued + mix.merged === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          <span className="font-semibold text-foreground text-sm tabular-nums">{reviews}</span>{" "}
-          {reviewWords} for a reviewer
-        </p>
+        <StatLine count={reviews}>{reviewWords} for a reviewer</StatLine>
       ) : (
         <>
-          <p className="text-muted-foreground text-xs">
-            <span className="font-semibold text-foreground text-sm tabular-nums">{queued}</span> in
-            the queue
+          <StatLine count={queued}>
+            in the queue
             {mix.merged === 0 ? null : (
               <>
                 {" · "}
-                <span className="text-foreground tabular-nums">{mix.merged}</span> merged
+                <StatValue>{mix.merged}</StatValue> merged
               </>
             )}
-          </p>
+          </StatLine>
           <SplitBar parts={parts} />
           <Legend parts={parts} />
           {reviews === 0 ? null : (
-            <p className="text-muted-foreground text-xs">
-              <span className="text-foreground tabular-nums">{reviews}</span> {reviewWords} for a
-              reviewer
-            </p>
+            <StatLine>
+              <StatValue>{reviews}</StatValue> {reviewWords} for a reviewer
+            </StatLine>
           )}
         </>
       )}

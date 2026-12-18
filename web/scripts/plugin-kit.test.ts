@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { fontFiles } from "./artifact-kit.ts";
 import { pluginCss } from "./plugin-kit.ts";

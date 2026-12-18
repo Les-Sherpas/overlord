@@ -66,6 +66,7 @@ function themeNow(): PluginThemeTokens {
       mono: style.getPropertyValue("--font-mono").trim(),
       sans: style.getPropertyValue("--font-sans").trim(),
     },
+    Number.parseFloat(style.getPropertyValue("--ui-text-scale")) || 1,
   );
 }
 

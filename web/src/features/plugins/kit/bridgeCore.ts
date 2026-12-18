@@ -41,16 +41,18 @@ function readHost(event: MessageEvent, parent: Window): Record<string, unknown> 
   return frame?.["v"] === 1 ? frame : null;
 }
 
-/** The host's theme: a colour per token, the scheme, the two font stacks. */
+/** The host's theme: a colour per token, the scheme, the two font stacks, the interface text size. */
 function isTheme(value: unknown): value is PluginThemeTokens {
   if (typeof value !== "object" || value === null) {
     return false;
   }
-  if (!("colours" in value && "fonts" in value && "scheme" in value)) {
+  if (!("colours" in value && "fonts" in value && "scheme" in value && "text_scale" in value)) {
     return false;
   }
-  const { colours, fonts, scheme } = value;
+  const { colours, fonts, scheme, text_scale } = value;
   return (
+    typeof text_scale === "number" &&
+    text_scale > 0 &&
     typeof colours === "object" &&
     colours !== null &&
     Object.values(colours).every((colour) => typeof colour === "string") &&
@@ -128,6 +130,7 @@ function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   }
   root.style.setProperty("--font-sans", theme.fonts.sans);
   root.style.setProperty("--font-mono", theme.fonts.mono);
+  root.style.setProperty("--ui-text-scale", String(theme.text_scale));
   setSchemeAttribute(doc, theme.scheme);
 }
 
