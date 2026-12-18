@@ -17,6 +17,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { focusingCite } from "@/components/cite/composerFocus";
 import { Composer } from "./Composer";
 import { composerDrafts } from "./drafts";
 
@@ -176,13 +177,19 @@ function Harness(
   return <Composer {...rest} cited={cited} setCited={setCited} />;
 }
 
-/** The composer under a button that cites a fixed answer under one queue key, as an artifact's form does. */
+/**
+ * The composer under a button that cites a fixed answer under one queue key, as an artifact's form does, through
+ * `focusingCite` as every cite path of the app is.
+ */
 function CitingPage() {
   const [cited, setCited] = useState<readonly PendingCitation[]>([]);
   const answer: Citation = { excerpt: "a", source: { at: null, author: "Lead", key: null } };
+  const cite = focusingCite((citation, queueKey) =>
+    setCited((now) => withCited(now, citation, queueKey)),
+  );
   return (
     <>
-      <button onClick={() => setCited((now) => withCited(now, answer, "k"))} type="button">
+      <button onClick={() => cite(answer, "k")} type="button">
         Cite
       </button>
       <Composer
@@ -325,19 +332,26 @@ describe("Composer", () => {
         <CitingPage />
       </QueryClientProvider>,
     );
-    const user = userEvent.setup();
-    const box = screen.getByRole("combobox", { name: "Message" });
-    await user.click(screen.getByRole("button", { name: "Cite" }));
-    const note = screen.getByRole("textbox", { name: /Your note on the citation of Lead/u });
-    expect(document.activeElement).toBe(note);
-    (screen.getByRole("button", { name: "Cite" }) as HTMLElement).focus();
-    await user.click(screen.getByRole("button", { name: "Cite" }));
-    expect(document.activeElement).toBe(
-      screen.getByRole("textbox", { name: /Your note on the citation of Lead/u }),
-    );
-    expect(document.activeElement).not.toBe(box);
-    await user.click(screen.getByRole("button", { name: "Remove the citation of Lead" }));
-    expect(document.activeElement).not.toBe(box);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const box = screen.getByRole("combobox", { name: "Message" });
+      fireEvent.click(screen.getByRole("button", { name: "Cite" }));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      const note = screen.getByRole("textbox", { name: /Your note on the citation of Lead/u });
+      expect(document.activeElement).toBe(note);
+      (screen.getByRole("button", { name: "Cite" }) as HTMLElement).focus();
+      fireEvent.click(screen.getByRole("button", { name: "Cite" }));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: /Your note on the citation of Lead/u }),
+      );
+      expect(document.activeElement).not.toBe(box);
+      fireEvent.click(screen.getByRole("button", { name: "Remove the citation of Lead" }));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(document.activeElement).not.toBe(box);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends each citation with its own note, one without, and the box's words after them", async () => {
