@@ -318,7 +318,9 @@ impl Mux {
                 str_of(info, "browserContextId").and_then(|ctx| self.contexts.get(ctx).cloned())
             })
             .or_else(|| {
-                (kind == "page")
+                // Chrome announces a creation's `tab` target before its page, and auto-attach reports the tab: both
+                // belong to the creator, or its `Target.attachedToTarget` would be taken for a foreign tab's.
+                (kind == "page" || kind == "tab")
                     .then(|| self.creating.as_ref().map(|c| c.session.clone()))
                     .flatten()
             });
