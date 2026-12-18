@@ -381,3 +381,48 @@ describe("overlord-mac-node follow", () => {
     expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain("not a release version");
   });
 });
+
+describe("overlord-mac-node pull under launchd's bare PATH", () => {
+  /** A configured Mac: config, the broker key and the cosign key; docker and cosign in OrbStack's and Homebrew's place. */
+  function configured(): void {
+    const conf = join(home, ".config/overlord-mac-node");
+    mkdirSync(conf, { recursive: true });
+    writeFileSync(
+      join(conf, "config"),
+      "OVERLORD_NODE_NAME=laptop\nOVERLORD_NODE_CENTRAL=https://c.example\nSESAME_URL=https://sesame.example\n",
+    );
+    writeFileSync(join(conf, "sesame.key"), "key\n");
+    writeFileSync(join(conf, "cosign.pub"), "pub\n");
+    for (const tool of ["docker", "cosign", "curl"])
+      put(join(home, ".orbstack/bin"), tool, "exit 0");
+  }
+
+  function put(dir: string, name: string, body: string): void {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+
+  // The follow job's PATH: launchd's, without ~/.local/bin (where the play installs sesame).
+  const pull = () =>
+    spawnSync("bash", [NODE, "pull", "v1.2.3"], {
+      env: { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: home },
+      timeout: 20_000,
+    });
+
+  it("finds sesame in ~/.local/bin", () => {
+    configured();
+    put(join(home, ".local/bin"), "sesame", `echo "$@" >>"$HOME/sesame.log"; exit 1`);
+    const run = pull();
+    expect(readFileSync(join(home, "sesame.log"), "utf8")).toStartWith("aws ecr-pull-overlord");
+    expect(run.stderr.toString()).not.toContain("command not found");
+  });
+
+  it("names a missing sesame instead of blaming the broker", () => {
+    configured();
+    const run = pull();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("not found on PATH: sesame");
+    expect(run.stderr.toString()).not.toContain("the broker refused");
+  });
+});

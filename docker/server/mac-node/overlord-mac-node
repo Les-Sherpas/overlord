@@ -39,7 +39,9 @@
 # Bash 3.2 (macOS's /bin/bash).
 set -euo pipefail
 
-export PATH="$HOME/.orbstack/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+# The LaunchAgents' PATH is launchd's bare one: every place a tool of the node is installed is named here (OrbStack's
+# docker, Homebrew's cosign, sesame in ~/.local/bin, where the play puts it).
+export PATH="$HOME/.orbstack/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 
 share=$HOME/.local/share/overlord-mac-node
 conf=$HOME/.config/overlord-mac-node
@@ -53,7 +55,7 @@ volume=overlord-node-home
 identity=/var/lib/overlord/.local/state/overlord/node-identity.json
 helper_label=io.spare-cycles.overlord.mac-helper
 follow_label=io.spare-cycles.overlord.mac-node.follow
-agent_path=.orbstack/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+agent_path=$HOME/.orbstack/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 die() { echo "overlord-mac-node: $*" >&2; exit 1; }
 say() { echo "overlord-mac-node: $*"; }
@@ -95,6 +97,13 @@ compose() {
 
 registry=
 
+# need <tool...>: each on PATH, else stop naming the missing ones and the PATH searched.
+need() {
+  local t missing=
+  for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+  [ -z "$missing" ] || die "not found on PATH:$missing (PATH=$PATH)"
+}
+
 # broker <args...>: the credential broker as this Mac's workload, overlord-node-<name>, through SESAME_PROXY if set.
 broker() {
   local name proxy
@@ -114,6 +123,7 @@ login() {
   local role creds
   role=$(setting SESAME_ECR_ROLE)
   role=${role:-ecr-pull-overlord}
+  need sesame curl docker
   creds=$(broker aws "$role" --duration 900 --export) || die "the broker refused $role"
   registry=$(
     eval "$creds"
@@ -161,6 +171,7 @@ install_files() {
 pull() {
   local tag=${1:?pull <vX.Y.Z|latest>} server
   [[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$tag is neither latest nor vX.Y.Z"
+  need cosign docker
   [ -f "$key" ] || die "no $key: the release's cosign key (overlord-ansible roles/stack/files/cosign.pub)"
   mkdir -p "$share"
   login
@@ -369,15 +380,16 @@ follow() {
 
 # render <template> <out>: the LaunchAgent with this Mac's paths (XML-escaped).
 render() {
-  local xml_home
+  local xml_home xml_path
   xml_home=$(printf '%s' "$HOME" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+  xml_path=$(printf '%s' "$agent_path" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
   [[ $HOME != *"|"* ]] || die "a home path with | is not supported"
   sed -e "s|@SHARE@|${xml_home}${share#$HOME}|g" \
     -e "s|@PORT@|$(helper_port)|g" \
     -e "s|@TOKEN@|${xml_home}${token_file#$HOME}|g" \
     -e "s|@QUEUE@|${xml_home}${upgrade#$HOME}/queue|g" \
     -e "s|@LOG@|${xml_home}${state#$HOME}/follow.log|g" \
-    -e "s|@PATH@|${xml_home}/${agent_path}|g" "$1" >"$2.new"
+    -e "s|@PATH@|${xml_path}|g" "$1" >"$2.new"
   mv -f "$2.new" "$2"
 }
 
