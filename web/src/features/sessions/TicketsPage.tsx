@@ -2,8 +2,8 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import { shown as flagOn } from "@overlord/api/snapshot";
 import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
 import { attentionOf, pulseOf } from "@overlord/core/sessions/attention";
-import { type PanelRow, stateShape } from "@overlord/core/sessions/rows";
-import { shapeTone } from "@overlord/core/sessions/tag";
+import type { PanelRow } from "@overlord/core/sessions/rows";
+import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
@@ -69,8 +69,11 @@ export function TicketsPage({
   /** Opens the ticket `slug`'s panel; null closes it. */
   readonly show: (slug: string | null) => void;
 }) {
-  const { alerts, announcement, asks, changes, main, mainAsks, openRow, rows, vocab } =
-    useTicketsPage(snapshot, shown, now);
+  const { alerts, announcement, asks, main, mainAsks, openRow, rows, vocab } = useTicketsPage(
+    snapshot,
+    shown,
+    now,
+  );
   // A phone has no use for a key hint.
   const coarse = useMediaQuery("(pointer: coarse)");
   const chatLink = (name: string) => {
@@ -127,7 +130,7 @@ export function TicketsPage({
     rowOptions: {
       current: shown,
       attention: attentionOf,
-      flash: (r) => (r.from === undefined ? undefined : shapeTone(stateShape(r))),
+      flash: (r) => (r.from === undefined ? undefined : statusFlash(taskStatusKeyOf(r))),
       hint: () => "Show its panel",
       link: (r) => ticketLink(r.subject.slug),
     },
@@ -157,7 +160,6 @@ export function TicketsPage({
               now={now}
               onClose={() => show(null)}
               ref={peek}
-              from={changes.get(openRow.subject.slug)}
               progress={progress}
               row={openRow}
               ticketLink={ticketLink}

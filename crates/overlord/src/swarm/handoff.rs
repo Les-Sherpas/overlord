@@ -24,8 +24,8 @@ pub fn handoff(db: &Db, key: &str, follows: &str, now: f64) -> Result<String, Er
     match state {
         Some(state) => {
             lines.push(format!(
-                "Last watcher summary ({}, {}): {}",
-                state.updated_at, state.current_status, state.summary
+                "Last watcher summary ({}): {}",
+                state.updated_at, state.summary
             ));
         }
         None => lines.push("Last watcher summary: none recorded.".to_owned()),

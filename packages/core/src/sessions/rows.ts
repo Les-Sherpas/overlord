@@ -20,7 +20,7 @@ import {
   type TicketFacts,
   ticketFacts,
 } from "./status";
-import type { StateShape } from "./tag";
+import type { TaskStatusKey } from "./taskStatus";
 
 /** A ticket, its status, its session's activity and its watcher's state as every page draws them. */
 export type SubjectRow = {
@@ -90,16 +90,11 @@ export function heldMark(s: TableTicket, now: number): string {
   return `as of ${agoPast(at, now)}, before ${by}`;
 }
 
-/** A row's state as its chip draws it: what a live change compares, and what it keeps of the chip it replaced. */
-export function stateShape(r: SubjectRow): StateShape {
-  return { held: r.held, reason: r.state?.waiting_on, tag: r.state?.current_status };
-}
-
 /**
- * One row of the Tasks table: a ticket, and its place in the table's default order. `from` is the state a live update
+ * One row of the Tasks table: a ticket, and its place in the table's default order. `from` is the status a live update
  * just replaced, for the moments the row marks it; absent on a first draw and once the mark is gone.
  */
-export type PanelRow = SubjectRow & { readonly order: number; readonly from?: StateShape };
+export type PanelRow = SubjectRow & { readonly order: number; readonly from?: TaskStatusKey };
 
 /**
  * The Tasks table's rows: every ticket, one flat list with no session in it. The sessions that run them are machinery

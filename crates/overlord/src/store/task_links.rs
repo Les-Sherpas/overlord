@@ -315,11 +315,15 @@ pub fn move_links_in(db: &Db, key: &str, repo: &str, moved: &Moved) -> Result<()
         "UPDATE OR IGNORE task_links SET repo=lower(?4) WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
         params![key, repo, moved.repo_id, moved.to],
     )?;
-    c.execute(
-        "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id IN (
-           SELECT link_id FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3)",
-        params![key, repo, moved.repo_id],
-    )?;
+    for table in ["task_link_checks", "task_link_trunk_checks"] {
+        c.execute(
+            &format!(
+                "DELETE FROM {table} WHERE workspace=?1 AND link_id IN (
+                   SELECT link_id FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3)"
+            ),
+            params![key, repo, moved.repo_id],
+        )?;
+    }
     c.execute(
         "DELETE FROM task_links WHERE workspace=?1 AND repo=lower(?2) AND repo_id=?3",
         params![key, repo, moved.repo_id],
@@ -603,6 +607,7 @@ pub struct MergedLink {
     pub merge_sha: String,
     /// Whether its ticket is still open.
     pub task_open: bool,
+    pub link_id: i64,
 }
 
 /// The links of workspace `key` a merge slot merged since `since` whose merge commit is known, oldest first. When it
@@ -611,8 +616,9 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
     let mut stmt = db.conn().prepare(concat!(
         "SELECT p.slug, p.repo, ",
         link_base_sql!(),
-        ", p.pr, p.slot_no, p.merge_sha,
-                EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=p.workspace AND s.slug=p.slug AND s.closed_ts IS NULL)
+                ", p.pr, p.slot_no, p.merge_sha,
+                EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=p.workspace AND s.slug=p.slug AND s.closed_ts IS NULL),
+                p.link_id
            FROM task_links p
           WHERE p.workspace=?1 AND p.state=?3 AND p.merge_sha IS NOT NULL AND p.slot_no IS NOT NULL
             AND p.pr IS NOT NULL
@@ -632,6 +638,7 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
                 slot_no: r.get(4)?,
                 merge_sha: r.get(5)?,
                 task_open: r.get(6)?,
+                link_id: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

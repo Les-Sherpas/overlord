@@ -1821,8 +1821,8 @@ fn step_37_stamps_each_closed_tickets_final_watcher_state() {
         mid("researching", 0.95),
     ))
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
-    assert_eq!(version(&c), SCHEMA_VERSION);
+    migrate(&c, &MIGRATIONS[..37]).unwrap();
+    assert_eq!(version(&c), 37);
     let state = |slug: &str| -> serde_json::Value {
         let text: String = c
             .query_row(
@@ -1901,8 +1901,8 @@ fn step_39_cuts_leaked_call_markup_from_stored_states() {
         [],
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
-    assert_eq!(version(&c), SCHEMA_VERSION);
+    migrate(&c, &MIGRATIONS[..39]).unwrap();
+    assert_eq!(version(&c), 39);
 
     let stored = |sql: &str, slug: &str| -> Vec<String> {
         c.prepare(sql)
@@ -5274,4 +5274,81 @@ fn step_119_adds_condition_tokens_reviews_and_reviewed_probes() {
         )
         .is_err()
     );
+}
+
+/// Step 120: every stored watcher state and history point loses `current_status`, `previous_status` and `waiting_on`
+/// and keeps the rest; a row without them, a null state and a text that is not a JSON object stay as they were.
+#[test]
+fn step_120_drops_the_status_keys_from_stored_watcher_states() {
+    let c = two_tickets(119);
+    let old = r#"{"updated_at":"t","current_status":"waiting","waiting_on":"CI on #7","previous_status":"x","summary":"s","progress":0.9,"remaining":"r","confidence":{"value":0.8,"reason":"why"}}"#;
+    let new = r#"{"updated_at":"t","summary":"s","progress":0.5,"confidence":{"value":0.8,"reason":"why"}}"#;
+    c.execute(
+        "INSERT INTO watchers (workspace, slug, state) VALUES ('/w', 'a', ?1), ('/w', 'b', ?2)",
+        (old, new),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO watcher_history (workspace, slug, ts, state) VALUES
+           ('/w', 'a', 10, ?1), ('/w', 'a', 20, '{}'), ('/w', 'b', 30, 'not json')",
+        [old],
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..120]).unwrap();
+    assert_eq!(version(&c), 120);
+    let expected = serde_json::json!({
+        "updated_at": "t", "summary": "s", "progress": 0.9, "remaining": "r",
+        "confidence": {"value": 0.8, "reason": "why"},
+    });
+    for sql in [
+        "SELECT state FROM watchers WHERE slug = 'a'",
+        "SELECT state FROM watcher_history WHERE ts = 10",
+    ] {
+        let text: String = c.query_row(sql, [], |r| r.get(0)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value, expected, "{sql}");
+    }
+    assert_eq!(
+        rows_of(&c, "SELECT state FROM watchers WHERE slug = 'b'"),
+        [new]
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT state FROM watcher_history WHERE ts > 10 ORDER BY ts"
+        ),
+        ["{}", "not json"]
+    );
+}
+
+/// Step 121: `task_link_trunk_checks` holds one row per link, kind and check name, and refuses a kind or state it does
+/// not know.
+#[test]
+fn step_121_adds_the_trunk_checks_of_a_link() {
+    let c = two_tickets(120);
+    migrate(&c, &MIGRATIONS[..121]).unwrap();
+    assert_eq!(version(&c), 121);
+    c.execute_batch(
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 'm1', 'main / rust', 'pending', 10),
+                  ('/w', 1, 'queue', 'q1', 'main / rust', 'fail', 10);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT kind || ' ' || sha || ' ' || state || ' ' || queued FROM task_link_trunk_checks ORDER BY kind"
+        ),
+        ["main m1 pending 0", "queue q1 fail 0"]
+    );
+    for bad in [
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'branch', 's', 'n', 'pass', 0)",
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 's', 'n', 'red', 0)",
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+           VALUES ('/w', 1, 'main', 'm2', 'main / rust', 'pass', 0)",
+    ] {
+        assert!(c.execute(bad, []).is_err(), "{bad}");
+    }
 }

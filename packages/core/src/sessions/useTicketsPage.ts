@@ -2,9 +2,9 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import { useEffect, useRef, useState } from "react";
 import { useLiveChanges } from "../table/liveChanges";
 import { readAlerts } from "../workspace/alerts";
-import { type PanelRow, panelRows, stateShape, subjectRow } from "./rows";
+import { type PanelRow, panelRows, subjectRow } from "./rows";
 import { ticketFacts } from "./status";
-import { sameShape } from "./tag";
+import { taskStatusKeyOf } from "./taskStatus";
 
 /**
  * What the Tasks page reads from the snapshot: the panel, the main session's asks, the table's rows with the state
@@ -16,7 +16,12 @@ export function useTicketsPage(snapshot: Snapshot, shown: string | null, now: nu
   const main = snapshot.table.workspace.main ?? null;
   const mainAsks = snapshot.asks.filter((a) => a.session === main);
   const fresh = panelRows(snapshot);
-  const changes = useLiveChanges(fresh, (r) => r.subject.slug, stateShape, sameShape);
+  const changes = useLiveChanges(
+    fresh,
+    (r) => r.subject.slug,
+    taskStatusKeyOf,
+    (a, b) => a === b,
+  );
   const rows: PanelRow[] =
     changes.size === 0
       ? fresh
@@ -36,7 +41,6 @@ export function useTicketsPage(snapshot: Snapshot, shown: string | null, now: nu
     alerts: readAlerts(snapshot, now),
     announcement,
     asks: snapshot.asks,
-    changes,
     main,
     mainAsks,
     openRow:

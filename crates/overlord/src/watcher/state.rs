@@ -1,11 +1,9 @@
 //! The user's ticket state (`TicketState`): the JSON a watcher writes after reading the turns since its last run. The text
 //! in `state.schema.json` is the user's: a test pins its digest, so an edit lands only with its re-pinned digest, and every
 //! model output is validated against its rules here (the `allOf`/`$data` branch the user dropped in mail 899 is gone from
-//! the text). Both statuses are status tags (`is_tag`): one or two lowercase words, never a sentence; a state stored
-//! before the tags may still hold a sentence, carried as it is. `waiting` and `blocked` carry `waiting_on`, what they wait
-//! on, and overlord's own facts settle them (`settle`): `blocked` is reserved for a session that cannot progress without
-//! someone else. The wire copy strips the keywords a provider's forced-tool schema may reject (`$schema`, `format`,
-//! `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`).
+//! the text). The state carries no status: a ticket's status is derived from overlord's own facts, never from the model.
+//! The wire copy strips the keywords a provider's forced-tool schema may reject (`$schema`, `format`, `minLength`,
+//! `maxLength`, `pattern`, `minimum`, `maximum`).
 
 use overlord_core::Error;
 use overlord_core::call_markup;
@@ -16,42 +14,12 @@ use serde_json::Value;
 /// The user's schema, byte for byte (`state.schema.json` next to this file); never edited in code.
 pub const STATE_SCHEMA: &str = include_str!("state.schema.json");
 
-/// The status a ticket's first state carries as its previous one (no state came before it).
-pub const INITIAL_STATUS: &str = "not started";
-
-/// A status tag's longest text: the schema's `maxLength` on both statuses.
-const TAG_MAX: usize = 24;
-
-/// The longest `waiting_on` kept (the schema's `maxLength`, in chars); a longer one is cut, never refused.
-const WAITING_ON_MAX: usize = 48;
-
-/// The two statuses that must name what they wait on.
-pub const WAITING: &str = "waiting";
-pub const BLOCKED: &str = "blocked";
-
-/// A status tag, as the schema's `pattern` says it: one or two lowercase ASCII words joined by a space, a word letters
-/// with inner hyphens (`follow-up`), at most `TAG_MAX` bytes.
-fn is_tag(text: &str) -> bool {
-    let word = |w: &str| {
-        w.split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase()))
-    };
-    text.len() <= TAG_MAX && text.split(' ').count() <= 2 && text.split(' ').all(word)
-}
-
 /// One ticket's JSON state, as stored and as `subject show` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TicketState {
     /// Stamped by overlordd (`now`), never taken from the model.
     pub updated_at: String,
-    pub current_status: String,
-    /// What a `waiting` or `blocked` ticket waits on (`CI on #7`, `the user's answer`); empty for any other status, and in a
-    /// state stored before the field.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub waiting_on: String,
-    /// The stored state's `current_status`, stamped by overlordd; `not started` for a first state.
-    pub previous_status: String,
     pub summary: String,
     /// The share of the whole delivery done, the review, rebase and merge included; cut to the band overlord's
     /// milestones allow (`super::progress`).
@@ -121,59 +89,16 @@ fn strip(value: &Value) -> Value {
     }
 }
 
-/// Validate one model output against the user's rules and stamp what overlordd owns: `updated_at` is `now`, and
-/// `previous_status` is `previous.current_status` (equal is valid; `not started` when there is no previous state; a
-/// sentence a state stored before the tags holds is carried as it is). The model's values for those two fields are
-/// discarded. Call markup a model leaked into `waiting_on`, `summary`, `remaining` or `confidence.reason` is cut off at
-/// its first marker for ticket `slug`; a text that was only markup is empty, so refused like an empty one. Its
-/// `current_status` is lowercased with its spaces collapsed, then must be a status tag. Its `waiting_on` is collapsed
-/// and cut to `WAITING_ON_MAX`: `waiting` and `blocked` must carry one, any other status drops it. Every skip and
-/// rejection returns `Err`; nothing is written.
-pub fn parse(
-    slug: &str,
-    value: Value,
-    previous: Option<&TicketState>,
-    now: f64,
-) -> Result<TicketState, Error> {
+/// Validate one model output against the user's rules and stamp what overlordd owns: `updated_at` is `now`, the model's
+/// value discarded. Call markup a model leaked into `summary`, `remaining` or `confidence.reason` is cut off at its first
+/// marker for ticket `slug`; a text that was only markup is empty, so refused like an empty one. Every skip and rejection
+/// returns `Err`; nothing is written.
+pub fn parse(slug: &str, value: Value, now: f64) -> Result<TicketState, Error> {
     let mut state: TicketState = serde_json::from_value(value)
         .map_err(|err| Error::refused(format!("watcher output: {err}")))?;
-    state.waiting_on = scrub(slug, "waiting_on", state.waiting_on);
     state.remaining = scrub(slug, "remaining", state.remaining);
     state.summary = scrub(slug, "summary", state.summary);
     state.confidence.reason = scrub(slug, "confidence.reason", state.confidence.reason);
-    state.current_status = state
-        .current_status
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    if !is_tag(&state.current_status) {
-        return Err(Error::refused(format!(
-            "watcher output: current_status {:?} is not a status tag of one or two lowercase words",
-            state.current_status
-        )));
-    }
-    state.waiting_on = state
-        .waiting_on
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(WAITING_ON_MAX)
-        .collect();
-    if matches!(state.current_status.as_str(), WAITING | BLOCKED) {
-        if state.waiting_on.is_empty() {
-            return Err(Error::refused(format!(
-                "watcher output: current_status {:?} needs waiting_on, what it waits on",
-                state.current_status
-            )));
-        }
-    } else {
-        state.waiting_on.clear();
-    }
-    if state.previous_status.is_empty() {
-        return Err(Error::refused("watcher output: empty previous_status"));
-    }
     if state.summary.is_empty() {
         return Err(Error::refused("watcher output: empty summary"));
     }
@@ -199,10 +124,6 @@ pub fn parse(
     if state.confidence.reason.is_empty() {
         return Err(Error::refused("watcher output: empty confidence reason"));
     }
-    state.previous_status = previous.map_or_else(
-        || INITIAL_STATUS.to_owned(),
-        |prev| prev.current_status.clone(),
-    );
     state.updated_at = iso(Some(now))
         .ok_or_else(|| Error::refused(format!("watcher: no ISO instant for {now}")))?;
     Ok(state)
@@ -217,40 +138,6 @@ fn scrub(slug: &str, field: &str, text: String) -> String {
             head.to_owned()
         }
         None => text,
-    }
-}
-
-/// What overlord's own stores say a ticket waits on (`swarm::waiting_on`), as a state status and its object.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fact {
-    /// `waiting` or `blocked`.
-    pub status: &'static str,
-    pub object: String,
-    /// A strong fact means the session stopped for it (a declared wait, a requested merge, an ask): it beats whatever
-    /// the model read. A weak one (checks running, a pin) only names the object of a wait the model already saw.
-    pub strong: bool,
-}
-
-/// Settle a parsed state against overlord's facts, which beat the model's guess. A strong fact sets the status and its
-/// object; a weak one does so only when the model said `waiting` or `blocked`. Otherwise `blocked` is reserved: the
-/// model's stands only when the records or the turns show it (`blocked_marked`: an open ask, task link or parked card, a
-/// `BLOCKED:` or `QUESTION:` line, a merge refused for want of a call) or
-/// the previous state was already blocked; else it is reworded `waiting`, its object kept.
-pub fn settle(
-    state: &mut TicketState,
-    fact: Option<&Fact>,
-    blocked_marked: bool,
-    previous: Option<&TicketState>,
-) {
-    let said_wait = matches!(state.current_status.as_str(), WAITING | BLOCKED);
-    if let Some(fact) = fact.filter(|f| f.strong || said_wait) {
-        fact.status.clone_into(&mut state.current_status);
-        state.waiting_on.clone_from(&fact.object);
-        return;
-    }
-    let was_blocked = previous.is_some_and(|p| p.current_status == BLOCKED);
-    if state.current_status == BLOCKED && !blocked_marked && !was_blocked {
-        WAITING.clone_into(&mut state.current_status);
     }
 }
 
@@ -270,38 +157,18 @@ mod tests {
 
     /// The digest `state.schema.json` must keep: the test refuses a text edit nobody re-pinned.
     const STATE_SCHEMA_DIGEST: &str =
-        "c9988d6efc302c59cc29c5451d5b47be2f3aec440d2aafabbfa915f382f641d0";
+        "da277e7122ef2c04627f4937ec1f42f7cabfe2c8677aa8b4f439df3d8e540e63";
 
     /// A valid model output; tests override the fields they exercise.
-    fn output(status: &str, previous: &str) -> Value {
+    fn output() -> Value {
         json!({
             "updated_at": "1999-01-01T00:00:00Z",
-            "current_status": status,
-            "waiting_on": "",
-            "previous_status": previous,
             "summary": "Built the watchers.",
             "progress": 0.5,
             "remaining": "the review and the merge",
             "remaining_minutes": 25,
             "confidence": {"value": 0.8, "reason": "The turn read cleanly."},
         })
-    }
-
-    fn state(status: &str) -> TicketState {
-        TicketState {
-            updated_at: "2026-12-01T00:00:00Z".to_owned(),
-            current_status: status.to_owned(),
-            waiting_on: String::new(),
-            previous_status: "not started".to_owned(),
-            summary: "Built the watchers.".to_owned(),
-            progress: 0.5,
-            remaining: "the review and the merge".to_owned(),
-            remaining_minutes: Some(25.0),
-            confidence: Confidence {
-                value: 0.8,
-                reason: "The turn read cleanly.".to_owned(),
-            },
-        }
     }
 
     #[test]
@@ -327,10 +194,7 @@ mod tests {
             assert!(!text.contains(&format!("\"{keyword}\"")), "{keyword} stays");
         }
         assert_eq!(wire["additionalProperties"], json!(false));
-        assert_eq!(
-            wire["properties"]["current_status"]["type"],
-            json!("string")
-        );
+        assert_eq!(wire["properties"]["summary"]["type"], json!("string"));
         assert_eq!(
             wire["properties"]["confidence"]["additionalProperties"],
             json!(false)
@@ -343,299 +207,68 @@ mod tests {
 
     #[test]
     fn valid_output_is_accepted_and_stamped() {
-        let parsed = parse("t", output("in progress", "opened"), None, 1_764_601_442.0).unwrap();
+        let parsed = parse("t", output(), 1_764_601_442.0).unwrap();
         assert_eq!(parsed.updated_at, "2025-12-01T15:04:02Z");
-        assert_eq!(parsed.current_status, "in progress");
         assert_eq!(parsed.progress, 0.5);
         assert_eq!(parsed.confidence.value, 0.8);
     }
 
     #[test]
-    fn previous_status_is_the_previous_states_status_not_the_models() {
-        let previous = state("opened");
-        let parsed = parse("t", output("in progress", "anything"), Some(&previous), 0.0).unwrap();
-        assert_eq!(parsed.previous_status, "opened");
-        let same = parse("t", output("opened", "not started"), Some(&previous), 0.0).unwrap();
-        assert_eq!(same.previous_status, "opened");
-        assert_eq!(same.current_status, "opened");
-    }
-
-    #[test]
-    fn the_first_state_starts_from_not_started() {
-        let parsed = parse("t", output("opened", "opened"), None, 0.0).unwrap();
-        assert_eq!(parsed.previous_status, INITIAL_STATUS);
-    }
-
-    #[test]
-    fn the_models_updated_at_is_discarded() {
-        let parsed = parse("t", output("opened", "not started"), None, 1_764_601_442.0).unwrap();
-        assert_ne!(parsed.updated_at, "1999-01-01T00:00:00Z");
-    }
-
-    #[test]
     fn unknown_fields_extra_confidence_keys_and_bad_ranges_are_refused() {
-        let mut extra = output("opened", "not started");
+        let mut extra = output();
         extra["extra"] = json!(1);
-        assert!(parse("t", extra, None, 0.0).is_err());
+        assert!(parse("t", extra, 0.0).is_err());
 
-        let mut nested = output("opened", "not started");
+        // A status is no field of the state: refused like any unknown key.
+        let mut status = output();
+        status["current_status"] = json!("implementing");
+        assert!(parse("t", status, 0.0).is_err());
+
+        let mut nested = output();
         nested["confidence"]["extra"] = json!(1);
-        assert!(parse("t", nested, None, 0.0).is_err());
+        assert!(parse("t", nested, 0.0).is_err());
 
-        let mut high = output("opened", "not started");
+        let mut high = output();
         high["progress"] = json!(1.5);
-        assert!(parse("t", high, None, 0.0).is_err());
+        assert!(parse("t", high, 0.0).is_err());
 
-        let mut low = output("opened", "not started");
+        let mut low = output();
         low["confidence"]["value"] = json!(-0.1);
-        assert!(parse("t", low, None, 0.0).is_err());
+        assert!(parse("t", low, 0.0).is_err());
 
-        let mut empty = output("opened", "not started");
+        let mut empty = output();
         empty["summary"] = json!("");
-        assert!(parse("t", empty, None, 0.0).is_err());
+        assert!(parse("t", empty, 0.0).is_err());
 
-        let mut missing = output("opened", "not started");
+        let mut missing = output();
         missing.as_object_mut().unwrap().remove("progress");
-        assert!(parse("t", missing, None, 0.0).is_err());
-    }
-
-    #[test]
-    fn the_status_is_a_tag_of_one_or_two_words_never_a_sentence() {
-        for tag in ["implementing", "in progress", "not started", "follow-up"] {
-            assert!(parse("t", output(tag, "x"), None, 0.0).is_ok(), "{tag}");
-        }
-        for tag in ["waiting", "blocked"] {
-            let mut out = output(tag, "x");
-            out["waiting_on"] = json!("CI on #7");
-            assert!(parse("t", out, None, 0.0).is_ok(), "{tag}");
-        }
-        // Case and stray spaces are the model's slips, not a sentence: normalised, not refused.
-        let slip = parse("t", output("  In   Progress ", "x"), None, 0.0).unwrap();
-        assert_eq!(slip.current_status, "in progress");
-        for not_a_tag in [
-            "",
-            "Working on the redirect",
-            "waiting on review now",
-            "in progress.",
-            "step 2",
-            "-blocked",
-            "réécriture",
-            "aaaaaaaaaaaa bbbbbbbbbbbbb",
-        ] {
-            assert!(
-                parse("t", output(not_a_tag, "x"), None, 0.0).is_err(),
-                "{not_a_tag:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_stored_sentence_is_carried_as_the_previous_status() {
-        let old = state("Working on the redirect");
-        let parsed = parse("t", output("testing", "x"), Some(&old), 0.0).unwrap();
-        assert_eq!(parsed.previous_status, "Working on the redirect");
-        assert_eq!(parsed.current_status, "testing");
-    }
-
-    #[test]
-    fn the_schema_pattern_and_length_match_is_tag() {
-        let schema = schema().unwrap();
-        for field in ["current_status", "previous_status"] {
-            let property = &schema["properties"][field];
-            assert_eq!(property["maxLength"], json!(TAG_MAX), "{field}");
-            let pattern = regex::Regex::new(property["pattern"].as_str().unwrap()).unwrap();
-            for text in [
-                "in progress",
-                "follow-up",
-                "not started",
-                "Working on it",
-                "a b c",
-                "-x",
-                "x-",
-                "",
-            ] {
-                assert_eq!(pattern.is_match(text), is_tag(text), "{field}: {text:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_schema_requires_waiting_on_and_caps_it() {
-        let schema = schema().unwrap();
-        assert!(
-            schema["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("waiting_on"))
-        );
-        assert_eq!(
-            schema["properties"]["waiting_on"]["maxLength"],
-            json!(WAITING_ON_MAX)
-        );
-    }
-
-    /// A model output with `status` and what it waits on.
-    fn waiting(status: &str, on: &str) -> Value {
-        let mut out = output(status, "x");
-        out["waiting_on"] = json!(on);
-        out
-    }
-
-    #[test]
-    fn waiting_and_blocked_carry_what_they_wait_on_collapsed_and_cut() {
-        let parsed = parse("t", waiting("waiting", "  CI on   vigie#2 "), None, 0.0).unwrap();
-        assert_eq!(
-            (parsed.current_status.as_str(), parsed.waiting_on.as_str()),
-            ("waiting", "CI on vigie#2")
-        );
-        let long = parse("t", waiting("waiting", &"é".repeat(60)), None, 0.0).unwrap();
-        assert_eq!(long.waiting_on.chars().count(), WAITING_ON_MAX);
-    }
-
-    #[test]
-    fn waiting_or_blocked_without_what_they_wait_on_is_refused() {
-        for status in ["waiting", "blocked"] {
-            for on in ["", "   "] {
-                let err = parse("t", waiting(status, on), None, 0.0).unwrap_err();
-                assert!(err.to_string().contains("needs waiting_on"), "{err}");
-            }
-        }
-        // A state from before the field: no waiting_on at all.
-        let mut bare = output("blocked", "x");
-        bare.as_object_mut().unwrap().remove("waiting_on");
-        assert!(parse("t", bare, None, 0.0).is_err());
-    }
-
-    #[test]
-    fn any_other_status_drops_waiting_on_and_stores_none() {
-        let parsed = parse("t", waiting("implementing", "CI on #7"), None, 0.0).unwrap();
-        assert_eq!(parsed.waiting_on, "");
-        let stored = serde_json::to_value(&parsed).unwrap();
-        assert!(stored.get("waiting_on").is_none(), "{stored}");
-        let old: TicketState = serde_json::from_value(json!({
-            "updated_at": "2026-12-01T00:00:00Z", "current_status": "blocked",
-            "previous_status": "x", "summary": "s", "progress": 0.1,
-            "confidence": {"value": 0.5, "reason": "r"},
-        }))
-        .unwrap();
-        assert_eq!(
-            old.waiting_on, "",
-            "a state stored before the field still reads"
-        );
-    }
-
-    fn fact(status: &'static str, object: &str, strong: bool) -> Fact {
-        Fact {
-            status,
-            object: object.to_owned(),
-            strong,
-        }
-    }
-
-    fn settled(
-        out: Value,
-        fact: Option<&Fact>,
-        marked: bool,
-        previous: Option<&TicketState>,
-    ) -> (String, String) {
-        let mut s = parse("t", out, previous, 0.0).unwrap();
-        settle(&mut s, fact, marked, previous);
-        (s.current_status, s.waiting_on)
-    }
-
-    fn pair(status: &str, on: &str) -> (String, String) {
-        (status.to_owned(), on.to_owned())
-    }
-
-    #[test]
-    fn the_vigie_case_waiting_on_its_own_ci_reads_waiting_not_blocked() {
-        // The model read "waiting on queued CI runs and merges" and said blocked; nothing in the turns says BLOCKED:.
-        let out = waiting("blocked", "CI on vigie PRs");
-        assert_eq!(
-            settled(out.clone(), None, false, None),
-            pair("waiting", "CI on vigie PRs")
-        );
-        // Checks running on its pull request name the object exactly.
-        let ci = fact(WAITING, "CI on #7", false);
-        assert_eq!(
-            settled(out, Some(&ci), false, None),
-            pair("waiting", "CI on #7")
-        );
-    }
-
-    #[test]
-    fn a_strong_fact_beats_the_models_status() {
-        let wait = fact(WAITING, "o/r#7 to merge", true);
-        assert_eq!(
-            settled(output("implementing", "x"), Some(&wait), false, None),
-            pair("waiting", "o/r#7 to merge")
-        );
-        let ask = fact(BLOCKED, "the user's answer", true);
-        assert_eq!(
-            settled(waiting("waiting", "an answer"), Some(&ask), false, None),
-            pair("blocked", "the user's answer")
-        );
-    }
-
-    #[test]
-    fn a_weak_fact_only_names_a_wait_the_model_saw() {
-        let ci = fact(WAITING, "CI on #7", false);
-        assert_eq!(
-            settled(output("implementing", "x"), Some(&ci), false, None),
-            pair("implementing", "")
-        );
-        assert_eq!(
-            settled(waiting("waiting", "the tests"), Some(&ci), false, None),
-            pair("waiting", "CI on #7")
-        );
-    }
-
-    #[test]
-    fn blocked_stands_when_the_turns_show_it_or_it_already_was() {
-        let out = waiting("blocked", "the user's answer");
-        assert_eq!(
-            settled(out.clone(), None, true, None),
-            pair("blocked", "the user's answer")
-        );
-        let before = state("blocked");
-        assert_eq!(
-            settled(out, None, false, Some(&before)),
-            pair("blocked", "the user's answer")
-        );
+        assert!(parse("t", missing, 0.0).is_err());
     }
 
     const LEAK: &str = "</parameter> <parameter name=\"progress\">0.93";
 
     #[test]
     fn leaked_call_markup_is_cut_from_the_summary() {
-        let mut out = output("in progress", "opened");
+        let mut out = output();
         out["summary"] = json!(format!("Final stack merge still remains.{LEAK}"));
-        let parsed = parse("t", out, None, 0.0).unwrap();
+        let parsed = parse("t", out, 0.0).unwrap();
         assert_eq!(parsed.summary, "Final stack merge still remains.");
         assert_eq!(parsed.progress, 0.5);
     }
 
     #[test]
     fn leaked_call_markup_is_cut_from_the_confidence_reason() {
-        let mut out = output("in progress", "opened");
+        let mut out = output();
         out["confidence"]["reason"] = json!(format!("The turn read cleanly.{LEAK}"));
-        let parsed = parse("t", out, None, 0.0).unwrap();
+        let parsed = parse("t", out, 0.0).unwrap();
         assert_eq!(parsed.confidence.reason, "The turn read cleanly.");
     }
 
     #[test]
-    fn leaked_call_markup_is_cut_from_waiting_on() {
-        let mut out = waiting("waiting", &format!("CI on #7{LEAK}"));
-        out["summary"] = json!("Waiting.");
-        let parsed = parse("t", out, None, 0.0).unwrap();
-        assert_eq!(parsed.waiting_on, "CI on #7");
-    }
-
-    #[test]
     fn angle_brackets_in_prose_are_untouched() {
-        let mut out = output("in progress", "opened");
+        let mut out = output();
         out["summary"] = json!("Changed Vec<T> to Option<Vec<T>> when a < b.");
-        let parsed = parse("t", out, None, 0.0).unwrap();
+        let parsed = parse("t", out, 0.0).unwrap();
         assert_eq!(
             parsed.summary,
             "Changed Vec<T> to Option<Vec<T>> when a < b."
@@ -644,12 +277,11 @@ mod tests {
 
     #[test]
     fn a_field_that_is_only_call_markup_is_refused() {
-        let mut summary = output("in progress", "opened");
+        let mut summary = output();
         summary["summary"] = json!(format!("  {LEAK}"));
-        assert!(parse("t", summary, None, 0.0).is_err());
-        let mut reason = output("in progress", "opened");
+        assert!(parse("t", summary, 0.0).is_err());
+        let mut reason = output();
         reason["confidence"]["reason"] = json!(LEAK);
-        assert!(parse("t", reason, None, 0.0).is_err());
-        assert!(parse("t", waiting("waiting", LEAK), None, 0.0).is_err());
+        assert!(parse("t", reason, 0.0).is_err());
     }
 }

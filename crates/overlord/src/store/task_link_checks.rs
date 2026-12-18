@@ -246,30 +246,35 @@ fn fold_checks(
 ) -> Result<HashMap<i64, (String, Vec<LinkCheck>)>, Error> {
     let mut out: HashMap<i64, (String, Vec<LinkCheck>)> = HashMap::new();
     for row in rows {
-        let row = row?;
-        let state = CheckState::parse(&row.state).ok_or_else(|| {
-            Error::internal(format!(
-                "task_link_checks.state {:?} of link {}: expected pass, fail or pending",
-                row.state, row.link_id
-            ))
-        })?;
+        let mut row = row?;
         let entry = out.entry(row.link_id).or_default();
-        entry.0 = row.head;
-        entry.1.push(LinkCheck {
-            check: CiCheck {
-                name: row.name,
-                url: row.url,
-            },
-            state,
-            since: row.since,
-            step: row.step,
-            log: row.log,
-            queued: row.queued,
-            started: row.started,
-            finished: row.finished,
-        });
+        entry.0 = std::mem::take(&mut row.head);
+        entry.1.push(link_check(row)?);
     }
     Ok(out)
+}
+
+/// The stored check `row` is.
+fn link_check(row: CheckRow) -> Result<LinkCheck, Error> {
+    let state = CheckState::parse(&row.state).ok_or_else(|| {
+        Error::internal(format!(
+            "check state {:?} of link {}: expected pass, fail or pending",
+            row.state, row.link_id
+        ))
+    })?;
+    Ok(LinkCheck {
+        check: CiCheck {
+            name: row.name,
+            url: row.url,
+        },
+        state,
+        since: row.since,
+        step: row.step,
+        log: row.log,
+        queued: row.queued,
+        started: row.started,
+        finished: row.finished,
+    })
 }
 
 /// The head link `link_id`'s checks were last read on, with when that head was first read: a head read with no check at
@@ -313,6 +318,159 @@ pub fn checks_of_tasks(
     ))?;
     let rows = stmt.query_map(params![key, slugs_json], check_row)?;
     fold_checks(rows)
+}
+
+/// Which trunk CI a link's trunk checks are: `main` the push pipeline of its merge commit on its base, `queue` écluse's
+/// build of its merge-queue candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrunkCiKind {
+    Main,
+    Queue,
+}
+
+impl TrunkCiKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrunkCiKind::Main => "main",
+            TrunkCiKind::Queue => "queue",
+        }
+    }
+
+    fn parse(text: &str) -> Option<TrunkCiKind> {
+        match text {
+            "main" => Some(TrunkCiKind::Main),
+            "queue" => Some(TrunkCiKind::Queue),
+            _ => None,
+        }
+    }
+}
+
+/// Record `reads`, the checks of `kind` read now on commit `sha` for link `link_id`, as [`record`] does for a head: a
+/// check keeps its `since` while it says the same, a check gone is dropped, and every row of `kind` read on another sha
+/// goes. A name read twice keeps its worst state. No duration is kept: trunk checks are not the head's.
+pub fn record_trunk(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    kind: TrunkCiKind,
+    sha: &str,
+    reads: &[CheckRead],
+    now: f64,
+) -> Result<(), Error> {
+    let reads = worst_by_name(reads);
+    let names: Vec<&str> = reads.iter().map(|r| r.check.name.as_str()).collect();
+    let names_json = serde_json::to_string(&names).map_err(Error::internal)?;
+    db.atomically(|| -> Result<(), Error> {
+        db.conn().execute(
+            "DELETE FROM task_link_trunk_checks WHERE workspace=?1 AND link_id=?2 AND kind=?3
+               AND (sha<>?4 OR name NOT IN (SELECT value FROM json_each(?5)))",
+            params![key, link_id, kind.as_str(), sha, names_json],
+        )?;
+        for r in reads {
+            db.conn().execute(
+                "INSERT INTO task_link_trunk_checks
+                   (workspace, link_id, kind, sha, name, state, url, since, queued, started, finished)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 ON CONFLICT (workspace, link_id, kind, name) DO UPDATE SET
+                   url=excluded.url,
+                   since=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.since
+                              ELSE excluded.since END,
+                   state=excluded.state,
+                   queued=excluded.queued,
+                   started=excluded.started,
+                   finished=excluded.finished",
+                params![
+                    key,
+                    link_id,
+                    kind.as_str(),
+                    sha,
+                    r.check.name,
+                    r.state.as_str(),
+                    r.check.url,
+                    now,
+                    r.queued,
+                    r.started,
+                    r.finished
+                ],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// Whether a check of `kind` of some link of workspace `key`, recorded since `since`, still runs.
+pub fn trunk_running(db: &Db, key: &str, kind: TrunkCiKind, since: f64) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_link_trunk_checks
+           WHERE workspace=?1 AND kind=?2 AND state='pending' AND since>=?3)",
+        params![key, kind.as_str(), since],
+        |r| r.get(0),
+    )?)
+}
+
+/// One link's trunk CI of one kind: the commit read and its checks by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrunkChecks {
+    pub kind: TrunkCiKind,
+    pub sha: String,
+    pub checks: Vec<LinkCheck>,
+}
+
+/// The trunk checks of every link of the tasks `slugs` of workspace `key` that has any, by link, `main` before `queue`.
+pub fn trunk_of_tasks(
+    db: &Db,
+    key: &str,
+    slugs: &[String],
+) -> Result<HashMap<i64, Vec<TrunkChecks>>, Error> {
+    let slugs_json = serde_json::to_string(slugs).map_err(Error::internal)?;
+    let mut stmt = db.conn().prepare(
+        "SELECT link_id, kind, sha, name, url, state, since, queued, started, finished
+           FROM task_link_trunk_checks
+          WHERE workspace=?1 AND link_id IN (SELECT p.link_id FROM task_links p WHERE p.workspace=?1
+            AND p.slug IN (SELECT value FROM json_each(?2)))
+          ORDER BY link_id, kind, name",
+    )?;
+    let rows = stmt.query_map(params![key, slugs_json], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            CheckRow {
+                link_id: r.get(0)?,
+                head: String::new(),
+                name: r.get(3)?,
+                url: r.get(4)?,
+                state: r.get(5)?,
+                since: r.get(6)?,
+                step: None,
+                log: None,
+                queued: r.get(7)?,
+                started: r.get(8)?,
+                finished: r.get(9)?,
+            },
+        ))
+    })?;
+    let mut out: HashMap<i64, Vec<TrunkChecks>> = HashMap::new();
+    for row in rows {
+        let (link_id, kind_text, sha, row) = row?;
+        let kind = TrunkCiKind::parse(&kind_text).ok_or_else(|| {
+            Error::internal(format!(
+                "task_link_trunk_checks.kind {kind_text:?} of link {link_id}: expected main or queue"
+            ))
+        })?;
+        let check = link_check(row)?;
+        let of_link = out.entry(link_id).or_default();
+        match of_link.last_mut() {
+            Some(last) if last.kind == kind => last.checks.push(check),
+            _ => of_link.push(TrunkChecks {
+                kind,
+                sha,
+                checks: vec![check],
+            }),
+        }
+    }
+    Ok(out)
 }
 
 /// Record the failed step of check `name` on link `link_id`'s head `head` and its log around the cause. Nothing when
@@ -509,6 +667,128 @@ mod tests {
         assert_eq!(checks[0].check.name, "web");
         assert_eq!(checks_of(&db, "w", 2).unwrap().unwrap().1.len(), 1);
         assert_eq!(checks_of(&db, "w", 3).unwrap(), None);
+    }
+
+    /// A trunk CI as `(kind, sha, [(name, state, since)])`.
+    type TrunkState = (TrunkCiKind, String, Vec<(String, CheckState, f64)>);
+
+    fn trunk_states(db: &Db, link_id: i64) -> Vec<TrunkState> {
+        trunk_of_tasks(db, "w", &["t".to_owned()])
+            .unwrap()
+            .remove(&link_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| {
+                let checks = t
+                    .checks
+                    .into_iter()
+                    .map(|c| (c.check.name, c.state, c.since))
+                    .collect();
+                (t.kind, t.sha, checks)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn trunk_checks_are_kept_per_kind_and_a_new_sha_replaces_only_its_kinds_rows() {
+        let db = db();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);",
+            )
+            .unwrap();
+        with_link(&db, 1, "o/r");
+        let main = TrunkCiKind::Main;
+        let queue = TrunkCiKind::Queue;
+        record_trunk(
+            &db,
+            "w",
+            1,
+            main,
+            "m1",
+            &[read("main / rust", CheckState::Pending)],
+            10.0,
+        )
+        .unwrap();
+        record_trunk(
+            &db,
+            "w",
+            1,
+            queue,
+            "q1",
+            &[
+                read("main / rust", CheckState::Pending),
+                read("main / web", CheckState::Pass),
+            ],
+            10.0,
+        )
+        .unwrap();
+        record_trunk(
+            &db,
+            "w",
+            1,
+            main,
+            "m1",
+            &[read("main / rust", CheckState::Pending)],
+            20.0,
+        )
+        .unwrap();
+        assert_eq!(
+            trunk_states(&db, 1),
+            [
+                (
+                    main,
+                    "m1".to_owned(),
+                    vec![("main / rust".to_owned(), CheckState::Pending, 10.0)]
+                ),
+                (
+                    queue,
+                    "q1".to_owned(),
+                    vec![
+                        ("main / rust".to_owned(), CheckState::Pending, 10.0),
+                        ("main / web".to_owned(), CheckState::Pass, 10.0),
+                    ]
+                ),
+            ],
+            "a check keeps its since while it says the same; main before queue"
+        );
+        record_trunk(
+            &db,
+            "w",
+            1,
+            queue,
+            "q2",
+            &[read("main / rust", CheckState::Fail)],
+            30.0,
+        )
+        .unwrap();
+        assert_eq!(
+            trunk_states(&db, 1),
+            [
+                (
+                    main,
+                    "m1".to_owned(),
+                    vec![("main / rust".to_owned(), CheckState::Pending, 10.0)]
+                ),
+                (
+                    queue,
+                    "q2".to_owned(),
+                    vec![("main / rust".to_owned(), CheckState::Fail, 30.0)]
+                ),
+            ],
+            "a new candidate replaces every queue row and leaves main's alone"
+        );
+        assert_eq!(
+            checks_of(&db, "w", 1).unwrap(),
+            None,
+            "the head's checks stay apart"
+        );
+        let durations: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM check_durations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(durations, 0, "a trunk check adds no head duration");
     }
 
     #[test]

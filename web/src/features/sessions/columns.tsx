@@ -9,11 +9,15 @@ import { progressText } from "@overlord/core/sessions/progress";
 import { heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
-import { waitReason } from "@overlord/core/sessions/tag";
-import { waitingOf } from "@overlord/core/sessions/waiting";
+import {
+  TASK_STATUSES,
+  taskStatusKey,
+  taskStatusKeyOf,
+  taskStatusOf,
+  taskStatusWord,
+} from "@overlord/core/sessions/taskStatus";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
-import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
 import { CopyText } from "@/components/CopyText";
 import { Badge } from "@/components/ui/badge";
@@ -28,8 +32,7 @@ import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./progress";
 import { TaskMenu } from "./TaskMenu";
-import { StateTag } from "./tag";
-import { WaitingLine } from "./waiting";
+import { TaskConditionLine, TaskStatusChip } from "./TaskStatusChip";
 
 /** The bands the table groups its tickets in, in its order: the open ones, then the closed ones. */
 const BANDS = ["open", "closed"] as const;
@@ -121,8 +124,8 @@ function TitleCell({
 }
 
 /** A watcher's progress: the bar and its percentage on one line, a warning when it is behind or failing, and when it
- * last wrote, the model's confidence and the state tags (now and before) in the tooltip. Dimmed while held, the tooltip
- * opening with its mark. A dash for a row with no state yet. */
+ * last wrote and the model's confidence in the tooltip. Dimmed while held, the tooltip opening with its mark. A dash for
+ * a row with no state yet. */
 function ProgressCell({
   watcher,
   row,
@@ -162,11 +165,6 @@ function ProgressCell({
           ) : watcher.last_ok === null ? null : (
             <span>Updated {agoPast(watcher.last_ok, now)}</span>
           )}
-          <span>
-            Status {state.current_status}
-            {state.waiting_on ? ` · ${plainLine(state.waiting_on)}` : ""}, before{" "}
-            {state.previous_status}
-          </span>
           <span>{progressText(state.progress, state.confidence.value)}</span>
           {state.confidence.reason === "" ? null : <span>{state.confidence.reason}</span>}
           {watcher.error === null ? null : <span>Last error: {watcher.error}</span>}
@@ -177,184 +175,65 @@ function ProgressCell({
 }
 
 /**
- * What the Status column holds for an open ticket whose watcher wrote no state yet. Three words, so it never collides
- * with a watcher tag (`watcher/state.rs` `is_tag`: one or two words).
+ * The CI bars of an open ticket whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on
+ * its merge commit, the queue build of its candidate): their progress goes under the chip.
  */
-const NO_STATE = "no state yet";
-
-/** `StatusReason` as one plain line, for a surface that cannot draw its link; null while the ticket progresses. */
-function reasonWords(row: PanelRow): string | null {
-  const tag = row.state?.current_status;
-  const waiting = waitingOf(row);
-  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
-  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
-    return waiting.text;
+function ciBars(row: PanelRow) {
+  if (!isOpen(row.subject)) {
+    return [];
   }
-  return told === "" ? null : told;
-}
-
-/** The links of an open ticket whose checks run or failed: what the Status column's first line says. */
-function ciLinks(row: PanelRow) {
-  return isOpen(row.subject)
-    ? row.subject.links.filter((link) => ciRunning(link.checks) || ciFailed(link.checks))
-    : [];
+  return row.subject.links.flatMap((link) => {
+    const title = linkDetail(link).title;
+    const branch =
+      ciRunning(link.checks) || ciFailed(link.checks)
+        ? [{ checks: link.checks, key: `${link.link}`, kind: "branch" as const, title }]
+        : [];
+    const trunk = link.trunk
+      .filter((ci) => ciRunning(ci.checks) || ciFailed(ci.checks))
+      .map((ci) => ({ checks: ci.checks, key: `${link.link}-${ci.kind}`, kind: ci.kind, title }));
+    return [...branch, ...trunk];
+  });
 }
 
 /**
- * The CI progress of each of the row's pull requests whose checks run or failed, as the cell's first line: the reason
- * line moves into the element's list of checks, after the pull request it is about.
- */
-function CiLines({ row }: { readonly row: PanelRow }) {
-  const reason = reasonWords(row);
-  return ciLinks(row).map((link) => (
-    <CiProgress
-      checks={link.checks}
-      compact
-      key={link.link}
-      reason={[linkDetail(link).title, reason].filter((p) => p !== null).join(" · ")}
-    />
-  ));
-}
-
-/**
- * Why a ticket does not progress, the cell's first line when there is one: what it waits on while nobody works it
- * (`waitingOf`, overlordd's fact, its ticket linked), else the reason a `waiting` or `blocked` state gives
- * (`waitReason`). An unknown fact gives way to the state's own reason when it has one. Null while it progresses.
- */
-function StatusReason({
-  row,
-  ticketLink,
-}: {
-  readonly row: PanelRow;
-  readonly ticketLink: (slug: string) => InAppLink;
-}) {
-  const reason = statusReason(row);
-  if (reason === null) {
-    return null;
-  }
-  if (reason.waiting !== null) {
-    return <WaitingLine lead ticketLink={ticketLink} waiting={reason.waiting} />;
-  }
-  const told = reason.told;
-  return (
-    <span className="max-w-full min-w-0 truncate text-xs font-medium" title={told}>
-      {told}
-    </span>
-  );
-}
-
-/** The reason a row does not progress: overlordd's fact when it gives one, else the state's own words; null if none. */
-function statusReason(row: PanelRow) {
-  const tag = row.state?.current_status;
-  const waiting = waitingOf(row);
-  const told = plainLine(tag === undefined ? "" : waitReason(tag, row.state?.waiting_on));
-  if (waiting !== null && (waiting.kind !== "unknown" || told === "")) {
-    return { told, waiting };
-  }
-  return told === "" ? null : { told, waiting: null };
-}
-
-/** The row's asks, and the watcher's behind-or-failing mark when the Progress column that carries it is hidden. */
-function StatusFlags({ row, stale }: { readonly row: PanelRow; readonly stale: boolean }) {
-  return (
-    <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-      <AskChip row={row} />
-      {stale ? (
-        <TriangleAlertIcon aria-label="Watcher behind or failing" className="size-3.5 text-warn" />
-      ) : null}
-    </span>
-  );
-}
-
-/**
- * The status cell's last line: the state tag when the first line did not lead with it (`tag`, undefined otherwise),
- * then why its CI does not pass (`ciReason`), apart by a dot.
- */
-function StatusAside({
-  ciReason,
-  row,
-  tag,
-}: {
-  readonly ciReason: string | null;
-  readonly row: PanelRow;
-  readonly tag: string | undefined;
-}) {
-  return (
-    <span className="inline-flex max-w-full min-w-0 items-baseline gap-1">
-      {tag === undefined ? null : (
-        <span className={cn("min-w-0", ciReason !== null && "max-w-[60%] shrink-0")}>
-          <StateTag from={row.from} held={row.held} line="aside" tag={tag} />
-        </span>
-      )}
-      {ciReason === null ? null : (
-        <>
-          {tag === undefined ? null : (
-            <span aria-hidden="true" className="text-xs text-subtle-foreground">
-              ·
-            </span>
-          )}
-          <span className="min-w-0 truncate text-xs text-muted-foreground" title={ciReason}>
-            {ciReason}
-          </span>
-        </>
-      )}
-    </span>
-  );
-}
-
-/**
- * The Status cell, two lines, the first the fact that matters now and no chip: a pending ask first, a chip that opens
- * it (`AskChip`); then, in order, the CI progress of a pull request whose checks run or failed (`CiLines`, the reason
- * moved into its list), why the ticket does not progress (`StatusReason`), else the watcher's state tag in its own tone
- * (what the work is doing: `implementing`, `testing`). The second line is that state tag again, muted, whenever the
- * first line said something else. A state stored before the tags may hold a sentence, cut to the column with the whole
- * of it in its title. An open ticket with no state and nothing it waits on says so, muted; one whose watcher never
- * wrote a state because its calls fail says that instead, with the last failure, so a broken model route reads on the
- * row rather than as "no state yet" forever.
- * `staleMark` (the Progress column hidden by its flag) puts the watcher's behind-or-failing mark beside the first line,
- * so it stays in the table when the progress cell that otherwise carries it is gone.
+ * The Status cell: a pending ask first (`AskChip`, a chip that opens it) and the watcher's behind-or-failing mark when
+ * the Progress column that carries it is hidden (`staleMark`); then the status chip (`taskStatusOf`, overlordd's facts
+ * only), under it what ends its wait, then the CI progress of each pull request's branch, main CI or queue build that
+ * runs or failed.
  */
 function StatusCell({
   row,
   ticketLink,
   staleMark,
+  vocab,
 }: {
   readonly row: PanelRow;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly staleMark: boolean;
+  readonly vocab: Vocab;
 }) {
-  const tag = row.state?.current_status;
+  const status = taskStatusOf(row, vocab);
   const stale = staleMark && row.subject.watcher?.stale === true;
-  const failure =
-    tag === undefined && isOpen(row.subject) ? (row.subject.watcher?.error ?? null) : null;
-  const ci = ciLinks(row).length > 0;
-  const reason = ci ? null : statusReason(row);
-  const leadIsTag = !ci && reason === null && tag !== undefined;
-  const ciReason = ci ? reasonWords(row) : null;
   return (
-    <span className="flex min-w-0 flex-col items-start gap-0.5">
-      {row.asks.length === 0 && !stale ? null : <StatusFlags row={row} stale={stale} />}
-      {failure === null ? null : (
-        <span
-          className="line-clamp-3 max-w-full min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-          data-slot="watcher-failure"
-          title={failure}
-        >
-          Watcher failing: {failure}
+    <span className="flex min-w-0 flex-col items-start gap-1">
+      {row.asks.length === 0 && !stale ? null : (
+        <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <AskChip row={row} />
+          {stale ? (
+            <TriangleAlertIcon
+              aria-label="Watcher behind or failing"
+              className="size-3.5 text-warn"
+            />
+          ) : null}
         </span>
       )}
-      {ci ? (
-        <CiLines row={row} />
-      ) : reason !== null ? (
-        <StatusReason row={row} ticketLink={ticketLink} />
-      ) : leadIsTag ? (
-        <StateTag from={row.from} held={row.held} line="lead" tag={tag} />
-      ) : tag === undefined && isOpen(row.subject) && failure === null ? (
-        <span className="text-xs text-subtle-foreground">{NO_STATE}</span>
-      ) : null}
-      {(tag === undefined || leadIsTag) && ciReason === null ? null : (
-        <StatusAside ciReason={ciReason} row={row} tag={leadIsTag ? undefined : tag} />
+      <TaskStatusChip status={status} vocab={vocab} />
+      {status.condition === null ? null : (
+        <TaskConditionLine condition={status.condition} ticketLink={ticketLink} />
       )}
+      {ciBars(row).map((bar) => (
+        <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
+      ))}
     </span>
   );
 }
@@ -389,6 +268,10 @@ export function panelColumns({
   progress,
 }: PanelColumnsOpts): Col<PanelRow>[] {
   const bandRank = (v: unknown) => BANDS.findIndex((b) => b === v);
+  const statusRank = (v: unknown) => {
+    const key = taskStatusKey(v);
+    return key === null ? TASK_STATUSES.length : TASK_STATUSES.indexOf(key);
+  };
   const activityRank = (v: unknown) => {
     const i = ACTIVITIES.findIndex((a) => a === v);
     return i === -1 ? ACTIVITIES.length : i;
@@ -456,27 +339,33 @@ export function panelColumns({
       sortUndefined: "last",
     },
     {
-      // The watcher's tag, the filter's values; an open ticket with none yet holds `NO_STATE`, so the column never reads
-      // empty and a phone's second line keeps what its cell draws.
-      accessorFn: (r) => r.state?.current_status ?? (isOpen(r.subject) ? NO_STATE : undefined),
+      // The status key (`taskStatusKeyOf`), the filter's values; sorted in `TASK_STATUSES`' order, what needs the eye
+      // first.
+      accessorFn: (r) => taskStatusKeyOf(r),
       cell: ({ row }) => (
-        <StatusCell row={row.original} staleMark={!progress} ticketLink={ticketLink} />
+        <StatusCell
+          row={row.original}
+          staleMark={!progress}
+          ticketLink={ticketLink}
+          vocab={vocab}
+        />
       ),
       filterFn: oneOf,
       id: "status",
-      // Its tags sort in the alphabet, which says nothing to a reader: the header sorts it, the View menu does not.
       meta: {
         aside: true,
         className: "align-top pt-2.5",
         filter: true,
         headerSortOnly: true,
         label: "Status",
-        valueLabel: (v) => (v === "" ? "no state" : v),
+        valueLabel: (v) => {
+          const key = taskStatusKey(v);
+          return key === null ? String(v) : taskStatusWord(key, vocab);
+        },
       },
       minSize: COL.WORD,
       size: COL.STATUS,
-      sortFn: "text",
-      sortUndefined: "last",
+      sortFn: (a, b, id) => statusRank(a.getValue(id)) - statusRank(b.getValue(id)),
     },
     ...(progress
       ? [
@@ -510,10 +399,16 @@ export function panelColumns({
       meta: { groupOnly: true, label: "Summary", search: true },
     },
     {
-      // Drawn under the Status chip; searched, never a column.
+      // Drawn as the Status chip and its condition; searched, never a column.
       accessorFn: (r) => {
-        const waiting = waitingOf(r);
-        return `${waiting === null ? "" : waiting.text} ${r.state?.waiting_on ?? ""}`.trim();
+        const status = taskStatusOf(r, vocab);
+        return [
+          taskStatusWord(status.key, vocab),
+          status.condition?.text ?? "",
+          status.detail ?? "",
+        ]
+          .join(" ")
+          .trim();
       },
       id: "waiting",
       meta: { groupOnly: true, label: "Waiting on", search: true },

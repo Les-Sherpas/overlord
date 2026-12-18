@@ -14,7 +14,7 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 
-use super::state::{Confidence, INITIAL_STATUS, TicketState};
+use super::state::{Confidence, TicketState};
 use crate::config::stored::stored_value;
 use crate::config::stored::{
     WATCHER_HISTORY_DAYS, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED, WATCHERS_INTERVAL,
@@ -372,7 +372,6 @@ fn append_summary_history(
 ) -> Result<(), Error> {
     fn summary(s: &TicketState) -> overlord_core::ticket_history::SummaryState<'_> {
         overlord_core::ticket_history::SummaryState {
-            status: &s.current_status,
             summary: &s.summary,
             progress: s.progress,
         }
@@ -389,13 +388,10 @@ fn append_summary_history(
     Ok(())
 }
 
-/// Whether `state` is worth a `watcher_history` point after the newest one, `last`: the first point, a new status, or a
-/// progress move of at least [`HISTORY_STEP`].
+/// Whether `state` is worth a `watcher_history` point after the newest one, `last`: the first point, or a progress move
+/// of at least [`HISTORY_STEP`].
 fn moved_enough(last: Option<&TicketState>, state: &TicketState) -> bool {
-    last.is_none_or(|last| {
-        last.current_status != state.current_status
-            || (last.progress - state.progress).abs() >= HISTORY_STEP
-    })
+    last.is_none_or(|last| (last.progress - state.progress).abs() >= HISTORY_STEP)
 }
 
 /// A run that found no new turns: nothing to summarise, the state stays, the cursor advances and the next run is
@@ -459,14 +455,14 @@ pub fn pause(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// A closing ticket's final state, from how it closed: a pull request of it merged reads `merged` and names the one its
-/// newest merge landed (the merged slot whose merge event is the newest, as `store::tickets::MERGED_TS_SQL` reads it), any other
-/// close `closed`; both at full progress, summed up by the closer's note written with the close, else by what the
-/// close was. Its history keeps its points. No row (watchers off): nothing to stamp.
+/// A closing ticket's final state, at full progress, summed up by the closer's note written with the close, else by how
+/// it closed: a pull request of it merged names the one its newest merge landed (the merged slot whose merge event is
+/// the newest, as `store::tickets::MERGED_TS_SQL` reads it), any other close its closer. Its history keeps its points.
+/// No row (watchers off): nothing to stamp.
 pub fn finalize(db: &Db, key: &str, slug: &str, by: &str, now: f64) -> Result<(), Error> {
-    let Some(row) = row(db, key, slug)? else {
+    if row(db, key, slug)?.is_none() {
         return Ok(());
-    };
+    }
     let merged = crate::merge::slots::newest_merged_slot(db, key, slug)?;
     let note: Option<String> = db
         .conn()
@@ -494,25 +490,14 @@ pub fn finalize(db: &Db, key: &str, slug: &str, by: &str, now: f64) -> Result<()
         None => None,
     }
     .and_then(|detail: String| merged_in_train_number(&detail).map(str::to_owned));
-    let (status, said) = match (merged.map(|(_, pr)| pr), train) {
-        (Some(pr), Some(train)) => (
-            "merged",
-            format!("PR #{pr} merged in #{train}; closed by {by}."),
-        ),
-        (Some(pr), None) => ("merged", format!("PR #{pr} merged; closed by {by}.")),
-        (None, _) => ("closed", format!("Closed by {by}.")),
+    let said = match (merged.map(|(_, pr)| pr), train) {
+        (Some(pr), Some(train)) => format!("PR #{pr} merged in #{train}; closed by {by}."),
+        (Some(pr), None) => format!("PR #{pr} merged; closed by {by}."),
+        (None, _) => format!("Closed by {by}."),
     };
-    let previous_status = row
-        .state
-        .as_deref()
-        .and_then(|text| serde_json::from_str::<TicketState>(text).ok())
-        .map_or_else(|| INITIAL_STATUS.to_owned(), |last| last.current_status);
     let state = TicketState {
         updated_at: iso(Some(now))
             .ok_or_else(|| Error::internal(format!("watcher: no ISO instant for {now}")))?,
-        current_status: status.to_owned(),
-        waiting_on: String::new(),
-        previous_status,
         summary: note.unwrap_or(said),
         progress: 1.0,
         remaining: String::new(),
@@ -681,7 +666,7 @@ mod tests {
     )]
     use super::*;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
-    use crate::watcher::state::{Confidence, INITIAL_STATUS};
+    use crate::watcher::state::Confidence;
     use overlord_db::testdb;
 
     const KEY: &str = "/test/workspace";
@@ -763,7 +748,7 @@ mod tests {
             KEY,
             slug,
             &Success {
-                state: &state("implementing", progress),
+                state: &state(progress),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -790,12 +775,9 @@ mod tests {
         one.map(|state| state.progress)
     }
 
-    fn state(status: &str, progress: f64) -> TicketState {
+    fn state(progress: f64) -> TicketState {
         TicketState {
             updated_at: "2026-12-01T00:00:00Z".to_owned(),
-            current_status: status.to_owned(),
-            waiting_on: String::new(),
-            previous_status: INITIAL_STATUS.to_owned(),
             summary: "Built the watchers.".to_owned(),
             progress,
             remaining: String::new(),
@@ -857,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_closed_without_a_pr_reads_closed_in_full_with_its_close_note() {
+    fn a_ticket_closed_without_a_pr_reads_in_full_with_its_close_note() {
         let db = workspace();
         ticket(&db, "t", Some("Agent A"));
         ensure_open(&db, T0).unwrap();
@@ -870,8 +852,6 @@ mod tests {
         assert_eq!(row(&db, KEY, "t").unwrap().unwrap().next_run_ts, None);
         let out = view(&db, KEY, "t", T0 + 5.0).unwrap().unwrap();
         let state = out.state.unwrap();
-        assert_eq!(state.current_status, "closed");
-        assert_eq!(state.previous_status, "implementing");
         assert_eq!(state.progress, 1.0);
         assert_eq!(state.summary, "Research published.");
         assert!(!out.stale);
@@ -934,14 +914,11 @@ mod tests {
             .unwrap()
             .state
             .unwrap();
-        assert_eq!(
-            (closed.current_status.as_str(), closed.summary.as_str()),
-            ("merged", "PR #9 merged; closed by Agent A.")
-        );
+        assert_eq!(closed.summary, "PR #9 merged; closed by Agent A.");
     }
 
     #[test]
-    fn a_ticket_closing_on_its_merge_after_a_mid_turn_state_reads_merged_in_full() {
+    fn a_ticket_closing_on_its_merge_after_a_mid_turn_state_reads_its_merge_in_full() {
         let db = workspace();
         ticket(&db, "t", Some("Agent A"));
         ensure_open(&db, T0).unwrap();
@@ -952,7 +929,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("researching", 0.95),
+                state: &state(0.95),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -970,8 +947,6 @@ mod tests {
             .unwrap()
             .state
             .unwrap();
-        assert_eq!(closed.current_status, "merged");
-        assert_eq!(closed.previous_status, "researching");
         assert_eq!(closed.progress, 1.0);
         assert_eq!(closed.summary, "PR #9 merged; closed by Agent A.");
         assert_eq!(history_count(&db, "t"), 1, "the history stays as it was");
@@ -981,7 +956,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("researching", 0.9),
+                state: &state(0.9),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -997,7 +972,7 @@ mod tests {
             .unwrap()
             .state
             .unwrap();
-        assert_eq!(after.current_status, "merged");
+        assert_eq!(after, closed);
         assert_eq!(history_count(&db, "t"), 1);
     }
 
@@ -1027,7 +1002,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("in progress", 0.5),
+                state: &state(0.5),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -1217,7 +1192,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("implementing", 0.5),
+                state: &state(0.5),
                 read: ReadTo {
                     session: Some("/state/agents/agent-a.jsonl"),
                     cursor: None,
@@ -1270,11 +1245,11 @@ mod tests {
                 )
                 .unwrap()
         };
-        record(state("opened", 0.1), T0);
-        record(state("opened", 0.11), T0 + 10.0); // under the step, no status change
-        record(state("opened", 0.2), T0 + 20.0);
-        record(state("review", 0.2), T0 + 30.0);
-        assert_eq!(count(), 3);
+        record(state(0.1), T0);
+        record(state(0.11), T0 + 10.0); // under the step
+        record(state(0.2), T0 + 20.0);
+        record(state(0.2), T0 + 30.0);
+        assert_eq!(count(), 2);
     }
 
     #[test]
@@ -1298,7 +1273,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("opened", 0.1),
+                state: &state(0.1),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -1324,7 +1299,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("opened", 0.1),
+                state: &state(0.1),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -1379,7 +1354,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("opened", 0.1),
+                state: &state(0.1),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -1472,7 +1447,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("opened", 0.1),
+                state: &state(0.1),
                 read: ReadTo {
                     session: None,
                     cursor: None,
@@ -1504,7 +1479,7 @@ mod tests {
             KEY,
             "t",
             &Success {
-                state: &state("opened", 0.1),
+                state: &state(0.1),
                 read: ReadTo {
                     session: None,
                     cursor: None,
