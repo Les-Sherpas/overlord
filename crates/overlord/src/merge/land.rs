@@ -56,8 +56,7 @@ use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
     CalledChange, Settled, Slot, SlotState, change_called, event, event_since, restarted_deadline,
-    settle, slot_of_no, tell_orchestrator,
-    tell_worker,
+    settle, slot_of_no, tell_orchestrator, tell_worker,
 };
 use super::train::carried_prs;
 use crate::github_app::daemon::GhAuth;

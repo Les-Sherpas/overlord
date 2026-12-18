@@ -2661,7 +2661,16 @@ async fn a_cancelled_run_beside_its_passing_replacement_on_the_head_tells_nothin
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
-    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    let sent = fx.told.sent();
+    assert_eq!(
+        sent.len(),
+        1,
+        "only the green notice, no check-red: {sent:?}"
+    );
+    assert!(
+        body(&sent[0]).contains("is ready to call: green on aaaaaaa"),
+        "{sent:?}"
+    );
 }
 
 #[tokio::test]

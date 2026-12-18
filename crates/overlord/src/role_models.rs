@@ -234,9 +234,7 @@ mod tests {
             Some(ThinkingLevel::High),
         );
         assert_eq!(
-            launch_model(&db, KEY, Profile::Worker)
-                .unwrap()
-                .as_deref(),
+            launch_model(&db, KEY, Profile::Worker).unwrap().as_deref(),
             Some("mimic/claude-sonnet-5-5:high")
         );
     }

@@ -38,9 +38,7 @@ describe("the agent counts cell", () => {
     });
     await user.hover(cell);
     expect(
-      await screen.findByText(
-        "3 sessions in every workspace: main, workers, orchestrators",
-      ),
+      await screen.findByText("3 sessions in every workspace: main, workers, orchestrators"),
     ).toBeTruthy();
     expect(screen.getByText("2 agents running: one omp per live session")).toBeTruthy();
     expect(screen.getByText("4 subagents running: the task children of those agents")).toBeTruthy();

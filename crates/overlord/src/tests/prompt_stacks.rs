@@ -178,12 +178,7 @@ fn old_worker_doc(before: &Before) -> PromptDoc {
 }
 
 /// What `role`'s session named `name` read before parts: its prompt file, and its brief.
-fn old_prompt(
-    db: &Db,
-    before: &Before,
-    role: Profile,
-    name: &str,
-) -> (String, String) {
+fn old_prompt(db: &Db, before: &Before, role: Profile, name: &str) -> (String, String) {
     let vocab = vocabulary(db, KEY).unwrap();
     let label = workspace_label(KEY, None);
     let values = prompt_values(&PromptFields {

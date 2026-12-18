@@ -1068,10 +1068,7 @@ mod tests {
     /// worker's and the orchestrator's, never the main session's or the documentalist's.
     #[test]
     fn a_shared_part_s_readers_are_the_roles_whose_stack_holds_it() {
-        assert_eq!(
-            readers("merge"),
-            [Role::Builder, Role::Orchestrator]
-        );
+        assert_eq!(readers("merge"), [Role::Builder, Role::Orchestrator]);
         assert_eq!(readers("delegate-to-omp"), [Role::Main, Role::Builder]);
         assert_eq!(readers("lead-personality"), [Role::Main]);
         assert_eq!(readers("voice"), Role::ALL);

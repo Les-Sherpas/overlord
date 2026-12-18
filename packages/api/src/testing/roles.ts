@@ -79,12 +79,7 @@ const SESSIONS: Readonly<Record<Profile, readonly string[]>> = {
   worker: ["Ann", "Bob", "Cy"],
 };
 
-const PROFILES: readonly Profile[] = [
-  "lead",
-  "worker",
-  "documentalist",
-  "orchestrator",
-];
+const PROFILES: readonly Profile[] = ["lead", "worker", "documentalist", "orchestrator"];
 
 const rule = (o: Partial<RuleV1> & Pick<RuleV1, "id" | "part" | "template">): RuleV1 => ({
   active: true,

@@ -33,10 +33,10 @@ use crate::merge::mass_deletion;
 use crate::merge::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
 use crate::merge::slots::{
     Call, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, SlotState, Update,
-    approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
-    message_orchestrator, minutes, plan, require_orchestrator, revoke as revoke_slot, slot_json,
-    record_self_review, slot_line, slot_of_no, slot_of_pr, tell_orchestrator, tell_worker,
-    ttl_minutes, waive as waive_dependency,
+    approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
+    live_slots, message_orchestrator, minutes, plan, record_self_review, require_orchestrator,
+    revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
+    tell_worker, ttl_minutes, waive as waive_dependency,
 };
 use crate::merge::train::{
     NewTrain, Train, carried_prs, declare_train, drop_carried, end_train, register_carried,

@@ -223,12 +223,7 @@ export function includeWords(part: string, role: string, include: boolean): Conf
 /** A role's tabs beside its prompt: its access (settings rows) and its model (`roleModel`, no row). */
 export type RoleView = "access" | "model";
 
-const PROFILES: readonly Profile[] = [
-  "lead",
-  "worker",
-  "documentalist",
-  "orchestrator",
-];
+const PROFILES: readonly Profile[] = ["lead", "worker", "documentalist", "orchestrator"];
 
 /** The role and the tab a Roles row belongs to: `sessions.mcp.worker` is the worker's access. Null for another row. */
 export function roleOfSetting(

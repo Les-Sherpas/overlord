@@ -195,10 +195,7 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         .unwrap();
     assert_eq!(merge["owner"], json!("repo"));
     assert_eq!(merge["scope"], json!("shared"));
-    assert_eq!(
-        ids(&merge["usedBy"], "role"),
-        ["worker", "orchestrator"]
-    );
+    assert_eq!(ids(&merge["usedBy"], "role"), ["worker", "orchestrator"]);
     assert_eq!(merge["edited"], json!(false));
 }
 
@@ -332,10 +329,7 @@ async fn a_preview_names_the_roles_and_sessions_a_shared_part_edit_reaches_and_s
         blast["confirm"],
         json!({ "revision": 0, "roles": ["worker", "orchestrator"] })
     );
-    assert_eq!(
-        ids(&blast["roles"], "role"),
-        ["worker", "orchestrator"]
-    );
+    assert_eq!(ids(&blast["roles"], "role"), ["worker", "orchestrator"]);
     let worker = &blast["roles"][0];
     assert_eq!(worker["ruleDiff"]["added"], json!(["house-style"]));
     assert!(
@@ -489,7 +483,10 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
     let part = a.get("/parts/house-rules").await;
     assert_eq!(ids(&part["rules"], "id"), ["agent-native-code"]);
     assert_eq!(part["rules"][0]["origin"], json!("workspace"));
-    assert_eq!(ids(&part["part"]["usedBy"], "role"), ["worker", "orchestrator"]);
+    assert_eq!(
+        ids(&part["part"]["usedBy"], "role"),
+        ["worker", "orchestrator"]
+    );
     let source = a.rule("worker", "agent-native-code").await;
     assert_eq!(source["active"], json!(false));
     assert_eq!(source["origin"], json!("repo"));
@@ -531,7 +528,10 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
         .await;
     assert_eq!(gone["part"], json!("house"));
     assert_eq!(
-        ids(&a.get("/roles").await["roles"][4]["stack"], "part"),
+        ids(
+            &role_named(&a.get("/roles").await, "orchestrator")["stack"],
+            "part"
+        ),
         [
             "common",
             "merge",

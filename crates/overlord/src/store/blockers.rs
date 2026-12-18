@@ -428,10 +428,7 @@ mod tests {
         clear(&db, KEY, id, "overlord", "passed", T0 + 6.0).unwrap();
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         let row = get(&db, KEY, id).unwrap().unwrap();
-        assert_eq!(
-            (row.checks, row.broken_runs, row.rung),
-            (3, 1, 2)
-        );
+        assert_eq!((row.checks, row.broken_runs, row.rung), (3, 1, 2));
         assert_eq!(
             (row.detail.as_deref(), row.last_ts, row.next_ts),
             (Some("not yet"), Some(T0 + 5.0), None)

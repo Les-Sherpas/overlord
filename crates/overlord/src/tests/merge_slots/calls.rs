@@ -210,7 +210,17 @@ fn a_slot_goes_from_ordered_to_merged_through_attach_ready_and_a_call() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(kinds, ["ordered", "attached", "ready", "called", "merged"]);
+    assert_eq!(
+        kinds,
+        [
+            "ordered",
+            "attached",
+            "self-review",
+            "ready",
+            "called",
+            "merged"
+        ]
+    );
 }
 
 #[test]

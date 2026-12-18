@@ -150,11 +150,7 @@ pub fn self_review_on(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfRevi
 
 /// The newest self-review recorded on any head of `slot`'s pull request: the one a refusal names when the head moved
 /// since.
-fn latest_self_review(
-    db: &Db,
-    key: &str,
-    slot: &Slot,
-) -> Result<Option<SelfReview>, Error> {
+fn latest_self_review(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfReview>, Error> {
     let Some(pr) = slot.pr else {
         return Ok(None);
     };
@@ -165,11 +161,7 @@ fn latest_self_review(
     )
 }
 
-fn newest(
-    db: &Db,
-    filter: &str,
-    args: impl rusqlite::Params,
-) -> Result<Option<SelfReview>, Error> {
+fn newest(db: &Db, filter: &str, args: impl rusqlite::Params) -> Result<Option<SelfReview>, Error> {
     let row = db
         .conn()
         .query_row(

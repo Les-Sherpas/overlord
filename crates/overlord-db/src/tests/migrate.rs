@@ -5285,7 +5285,10 @@ fn step_119_drops_the_reviewer_pool_and_adds_self_reviews() {
     assert_eq!(rows_of(&c, "SELECT name FROM blockers"), ["pr-merged"]);
     assert_eq!(
         rows_of(&c, "SELECT id || '=' || value FROM settings ORDER BY id"),
-        ["orchestrator.spawn-backoff-seconds=300", "sessions.mcp.worker=exa"]
+        [
+            "orchestrator.spawn-backoff-seconds=300",
+            "sessions.mcp.worker=exa"
+        ]
     );
     // One live orchestrator per workspace still: a second one is refused, a retired one is not.
     assert!(

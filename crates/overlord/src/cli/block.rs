@@ -1108,11 +1108,7 @@ mod tests {
             &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert!(r.error().contains("held by Ann"), "{}", r.out);
-        let main = s.verb(
-            "Q",
-            "block",
-            &["--slug", "ann-work", "--case", "pr-merged"],
-        );
+        let main = s.verb("Q", "block", &["--slug", "ann-work", "--case", "pr-merged"]);
         assert_eq!(main.code, 0, "{}{}", main.out, main.err);
     }
 

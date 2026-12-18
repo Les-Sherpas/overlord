@@ -877,7 +877,13 @@ mod tests {
         );
         assert_eq!(
             ids(&shipped_stack(Profile::Orchestrator)),
-            ["common", "merge", "peers", "delivery-basics", "orchestrator"]
+            [
+                "common",
+                "merge",
+                "peers",
+                "delivery-basics",
+                "orchestrator"
+            ]
         );
         assert_eq!(
             readers_of(&db, KEY, "merge").unwrap(),

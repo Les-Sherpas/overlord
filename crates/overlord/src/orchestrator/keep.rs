@@ -153,15 +153,7 @@ pub async fn spawn_standing(
     profile: Profile,
     model: Option<&str>,
 ) -> Result<String, Error> {
-    let spawned = spawn_special(
-        s,
-        key,
-        &SpecialSpawn {
-            profile,
-            model,
-        },
-    )
-    .await?;
+    let spawned = spawn_special(s, key, &SpecialSpawn { profile, model }).await?;
     Ok(spawned.name)
 }
 

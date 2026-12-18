@@ -8,7 +8,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::merge::slots::{NewSelfReview, ReviewTool, Slot, record_self_review, self_review_on, slot_of_no};
+use crate::merge::slots::{
+    NewSelfReview, ReviewTool, Slot, record_self_review, self_review_on, slot_of_no,
+};
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::tickets::{NewTicket, add};

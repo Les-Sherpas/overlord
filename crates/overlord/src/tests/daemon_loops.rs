@@ -6,7 +6,6 @@
 //! TS had no test of `restoreLoop` or the loops' waits beyond its seed test; these are new. Not covered here: the log
 //! lines (stderr; `tests/it/daemon.rs` reads the daemon's), `Parts.loops` (no layer adds one yet).
 
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -795,11 +794,7 @@ async fn a_published_event_runs_the_passes_it_made_due_without_the_clock_moving(
     let ran = |names: &[PassName]| *seen.lock().unwrap() == names;
 
     events.publish(DaemonEvent::SlotMoved);
-    let slot_passes = [
-        PassName::Prs,
-        PassName::Orchestrator,
-        PassName::Tickets,
-    ];
+    let slot_passes = [PassName::Prs, PassName::Orchestrator, PassName::Tickets];
     until(|| ran(&slot_passes)).await;
     // Nothing advanced the clock: the loop woke on the bus, not on its interval.
     assert_eq!(clock.monotonic(), Duration::ZERO);

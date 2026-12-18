@@ -636,9 +636,7 @@ mod tests {
 
     use super::*;
     use crate::merge::policy::AUTO_MERGE;
-    use crate::merge::slots::{
-        Call, NewOrder, Size, Slot, call, order, slot_of_pr,
-    };
+    use crate::merge::slots::{Call, NewOrder, Size, Slot, call, order, slot_of_pr};
     use crate::store::blockers::NewBlocker;
     use crate::store::stored::store_value;
     use crate::store::task_links::link_of_task_pr;

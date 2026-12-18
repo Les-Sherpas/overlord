@@ -181,10 +181,7 @@ impl Settled {
             Settled::HeadMoved { to, .. } => Decision {
                 kind: event_kind::HEAD_MOVED,
                 detail: to,
-                set: format!(
-                    "head_sha=?1, state='{}'",
-                    SlotState::Preparing.as_str()
-                ),
+                set: format!("head_sha=?1, state='{}'", SlotState::Preparing.as_str()),
                 value: Some(Cow::Borrowed(to)),
                 link: None,
             },

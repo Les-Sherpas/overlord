@@ -610,10 +610,7 @@ fn every_session_records_its_session_file_on_its_own_row() {
     let tia = live_standing(&db, KEY, Profile::Orchestrator)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        tia.session_file.as_deref(),
-        Some("/s/Tia.jsonl")
-    );
+    assert_eq!(tia.session_file.as_deref(), Some("/s/Tia.jsonl"));
 }
 
 /// One store for every session: the main one, a worker and an orchestrator, each listed, found and retired by its profile.

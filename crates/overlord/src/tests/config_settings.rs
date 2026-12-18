@@ -1001,10 +1001,7 @@ fn roles_hold_each_role_s_access_and_the_names_models_the_one_shot_models_and_se
     ] {
         assert_eq!((id, ws.row(id).section), (id, Section::Models));
     }
-    for id in [
-        "watchers.enabled",
-        "watchers.interval",
-    ] {
+    for id in ["watchers.enabled", "watchers.interval"] {
         assert_eq!((id, ws.row(id).section), (id, Section::Sessions));
     }
 }

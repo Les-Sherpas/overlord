@@ -913,7 +913,10 @@ fn a_spinoff_s_guard_refuses_read_grep_and_glob_of_the_state_dir_s_secrets_and_l
     let env = env_with(&borrowed);
     let id = identity(&env).expect("a documentalist profile names a guarded session");
     assert_eq!(id.session, None);
-    assert_eq!(id.standing, Some(Standing::new(Some("documentalist"), false)));
+    assert_eq!(
+        id.standing,
+        Some(Standing::new(Some("documentalist"), false))
+    );
 
     let defs = RefCell::new(Defs::empty());
     let memo = RefCell::new(None);

@@ -103,11 +103,7 @@ impl DaemonEvent {
             DaemonEvent::BlockerMoved => {
                 &[PassName::Blockers, PassName::Reconcile, PassName::Tickets]
             }
-            DaemonEvent::SlotMoved => &[
-                PassName::Prs,
-                PassName::Orchestrator,
-                PassName::Tickets,
-            ],
+            DaemonEvent::SlotMoved => &[PassName::Prs, PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Blockers],
             DaemonEvent::CallSpent => &[PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::UpgradeMoved => &[],

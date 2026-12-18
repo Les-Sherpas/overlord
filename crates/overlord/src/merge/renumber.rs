@@ -11,8 +11,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::sequenced::Collision;
 use super::slots::{
-    CalledChange, Slot, SlotState, change_called, event, restarted_deadline,
-    tell_orchestrator,
+    CalledChange, Slot, SlotState, change_called, event, restarted_deadline, tell_orchestrator,
 };
 use crate::sha::short;
 use crate::swarm::Swarm;

@@ -477,12 +477,7 @@ async fn every_role_starts_with_its_default_servers_and_skills_and_a_narrowed_li
 {
     let a = api(Setup::default());
     let list = a.list().await;
-    for role in [
-        "lead",
-        "orchestrator",
-        "worker",
-        "documentalist",
-    ] {
+    for role in ["lead", "orchestrator", "worker", "documentalist"] {
         for kind in ["mcp", "skills"] {
             let id = format!("sessions.{kind}.{role}");
             let row = row_of(&list, &id);

@@ -122,11 +122,7 @@ async fn a_ready_slot_tells_the_orchestrator_once_its_checks_turn_green() {
     open_with_checks(&fx, HEAD_A, "PENDING");
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + 3.0).await;
-    assert_eq!(
-        told_orch(&fx),
-        Vec::<String>::new(),
-        "its checks still run"
-    );
+    assert_eq!(told_orch(&fx), Vec::<String>::new(), "its checks still run");
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 4.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);

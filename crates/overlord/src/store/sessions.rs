@@ -844,10 +844,7 @@ pub fn record_standing(
         .prepare(
             "SELECT name FROM sessions WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         )?
-        .query_map(
-            rusqlite::params![key, profile.name()],
-            |r| r.get(0),
-        )?
+        .query_map(rusqlite::params![key, profile.name()], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for name in held.iter().filter(|held| held.as_str() != s.name) {
         rename_session(conn, key, name, s.name, now)?;

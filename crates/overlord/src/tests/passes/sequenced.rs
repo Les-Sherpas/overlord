@@ -200,7 +200,7 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
 /// fix-up head it pushes is adopted, and a green fix-up merges with no review.
 #[tokio::test]
 async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchestrator_then_landed()
- {
+{
     let fx = Fx::new();
     merge_slot(&fx, "called");
     orchestrator(&fx);

@@ -4,8 +4,8 @@
 use super::*;
 
 use crate::merge::slots::{
-    Call, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState, Update, attach, call,
-    cancel, order, plan, record_self_review, refresh, settle, slot_of_no,
+    Call, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState, Update, attach,
+    call, cancel, order, plan, record_self_review, refresh, settle, slot_of_no,
 };
 
 /// What a test says of a slot it orders: the rest is a medium slot of Ann's on `REPO`'s `main`.
@@ -284,10 +284,7 @@ fn a_ready_slot_whose_areas_meet_a_called_one_waits_behind_it() {
         3.0,
     );
     // `big` goes after `small` while both are ready, as their areas meet: only `small` and `other` are called first.
-    assert_eq!(
-        plan(&db, KEY).unwrap().callable,
-        [small, other]
-    );
+    assert_eq!(plan(&db, KEY).unwrap().callable, [small, other]);
     called(&db, small, 11, 6.0);
 
     let plan = plan(&db, KEY).unwrap();
@@ -767,10 +764,7 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
         "ready; merge.auto-merge is ask: the orchestrator asks the user first (a merge there deploys)"
     );
     crate::merge::slots::approve(&db, KEY, first, T0 + 5.0).unwrap();
-    assert_eq!(
-        waiting(&plan(&db, KEY).unwrap(), first),
-        "ready to call"
-    );
+    assert_eq!(waiting(&plan(&db, KEY).unwrap(), first), "ready to call");
 }
 
 #[test]

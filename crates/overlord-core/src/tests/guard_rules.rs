@@ -2154,9 +2154,13 @@ Also confirm review verdict refuses a coordinator reviewing a PR whose ticket it
 fn a_quoted_command_is_data_in_single_quotes_or_as_plain_words_in_double_quotes() {
     let world = World::default();
     let text = "So overlord subject reassign --slug <own ticket> --to <itself> passes both layers.";
-    let single = format!("overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary '{text}'");
+    let single = format!(
+        "overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary '{text}'"
+    );
     assert_eq!(check(&single, &world, &ann()), None, "{single}");
-    let double = format!("overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary \"{text}\"");
+    let double = format!(
+        "overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary \"{text}\""
+    );
     assert_eq!(check(&double, &world, &ann()), None, "{double}");
     assert_eq!(
         check(
