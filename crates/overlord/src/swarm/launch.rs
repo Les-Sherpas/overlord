@@ -93,13 +93,19 @@ pub fn render_session_prompt(
     let main = main_name(db, key)?;
     let vocab = vocabulary(db, key)?;
     let role = role_of(main_session, profile);
-    let parts = render_stack(
+    let mut parts = render_stack(
         db,
         key,
         role,
         &session_fields(key, name, &main, &label, &vocab, role),
         false,
     )?;
+    // A custom role's prompt stands in for its built-in's own parts: the fixed section names it.
+    if let Some(custom) = crate::roles::session_role(db, key, name)? {
+        for p in parts.iter_mut().filter(|p| p.own) {
+            p.title = format!("Role {}", custom.name);
+        }
+    }
     let fixed = fixed_for(db, key, main_session, &parts)?;
     Ok(session_text(&fixed, &parts, brief_text))
 }
@@ -154,13 +160,17 @@ pub fn write_prompt(
     Ok(path)
 }
 
-/// `role`'s brief for these fields, no file touched: its own parts in workspace `key`, filled, joined.
+/// `role`'s brief for these fields, no file touched: its own parts in workspace `key`, filled, joined. A session that
+/// runs a custom role (`crate::roles`) reads that role's prompt in their place.
 pub fn render_brief(
     db: &Db,
     key: &str,
     role: Profile,
     f: &PromptFields<'_>,
 ) -> Result<String, Error> {
+    if let Some(custom) = crate::roles::session_role(db, key, f.name)? {
+        return crate::roles::render_prompt(&custom, f);
+    }
     Ok(brief_text(&render_stack(db, key, role, f, true)?).unwrap_or_default())
 }
 

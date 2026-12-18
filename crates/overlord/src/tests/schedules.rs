@@ -135,7 +135,7 @@ fn draft(name: &str) -> ScheduleDraft {
         title: "Summarise yesterday's merged PRs".to_owned(),
         name: Some(name.to_owned()),
         schedule: "0 9 * * 1-5".to_owned(),
-        profile: ScheduleProfile::Documentalist,
+        profile: "documentalist".to_owned(),
         model: None,
         prompt: "Read yesterday's merged pull requests and write a one-page summary.".to_owned(),
         enabled: true,

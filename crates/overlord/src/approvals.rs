@@ -53,6 +53,9 @@ pub fn needs_approval(path: &str, setting: Option<&str>) -> Option<&'static str>
             "landing a pull request that deletes most of a repository is the user's yes"
         }
         "rule set" | "rule clear" => "a rule reaches every session's prompt",
+        "role set" | "role remove" => {
+            "a role decides what its sessions may do: their directory, their tools, the vault, their prompt"
+        }
         "prompt set" | "prompt unset" => "a prompt reaches every session",
         "config set" | "config unset" if setting.is_some_and(crate::config::user_decides) => {
             "this setting decides the guard, the merge ladder, what sessions run with, or where data and code come from"
@@ -576,6 +579,8 @@ mod tests {
             "merge allow-mass-deletion",
             "rule set",
             "rule clear",
+            "role set",
+            "role remove",
             "prompt set",
             "secret set",
             "secret authorize",

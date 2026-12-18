@@ -1,9 +1,4 @@
-import type {
-  CronExplain,
-  ScheduleProfile,
-  UserSchedule,
-  UserScheduleInput,
-} from "@overlord/api/client/types.gen";
+import type { CronExplain, UserSchedule, UserScheduleInput } from "@overlord/api/client/types.gen";
 
 /** Most characters a schedule's title takes. */
 export const TITLE_MAX = 80;
@@ -11,7 +6,8 @@ export const TITLE_MAX = 80;
 /** What the Add / Edit form holds: the text of each field, as the user typed it. */
 export type ScheduleDraft = {
   readonly title: string;
-  readonly profile: ScheduleProfile;
+  /** The ticket role: `worker`, `documentalist` or a custom role, as `GET /api/schedules` lists them. */
+  readonly profile: string;
   /** The model a run starts on; null for the role's default at run time. */
   readonly model: string | null;
   /** The When field: plain words (English or French) or a crontab expression. */

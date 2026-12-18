@@ -693,7 +693,7 @@ impl Cli {
 
     fn run_with(&self, session: &str, verb: &str, args: &[&str], approved: bool) -> Ran {
         let mut cli = verb_support::Cli::new(&self.world);
-        cli.args(["rule", verb, "--project", KEY])
+        cli.args([group, verb, "--project", KEY])
             .args(args)
             .env("OVERLORD_SESSION", session);
         if approved {

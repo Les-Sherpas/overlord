@@ -63,6 +63,7 @@ pub mod resolve;
 pub mod retention;
 pub mod reviewer;
 pub mod role_models;
+pub mod roles;
 pub mod rpc;
 pub mod secret_file;
 pub mod secrets;

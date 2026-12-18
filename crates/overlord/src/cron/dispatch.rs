@@ -111,6 +111,7 @@ async fn run(
     let attempt = async {
         let slug = free_slug(s, key, &run_slug(name, now))?;
         let title = ticket_title(&args.title);
+        let role = crate::roles::ticket_role(&s.db(), key, &args.profile)?;
         let body = format!(
             "{}\n\n---\nScheduled run of `{name}` (`{schedule}`), fired {}.",
             args.prompt.trim_end(),
@@ -129,7 +130,8 @@ async fn run(
                 todos: &[],
                 opened_by: None,
                 follows: None,
-                profile: args.profile.profile(),
+                profile: role.profile,
+                custom: role.custom.as_ref(),
                 model: args.model.as_deref(),
                 placement: &NO_PLACEMENT_INPUTS,
             },
