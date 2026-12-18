@@ -158,6 +158,83 @@ describe("overlord-merge-guard", () => {
     ]);
   });
 
+  describe("the refusal card ends once the session moves on", () => {
+    const refusing = { block: true, call: "bash x.sh", reason: "refused", rule: "opaque-script" };
+    const setup = (replies: Record<string, unknown>[]) => {
+      const argvs: string[] = [];
+      const verb: Verb = (argv) => {
+        argvs.push(argv.join(" "));
+        return Promise.resolve({});
+      };
+      const gate = handlerOf(WORKER, () => Promise.resolve(replies.shift() ?? {}), verb);
+      const on = (name: string): Handler => {
+        const h = registered.get(name);
+        if (!h) throw new Error(`no ${name} handler registered`);
+        return h;
+      };
+      const call = (id: string): Event => ({ ...bash(id), toolCallId: id });
+      const result = (id: string, isError: boolean) => ({
+        content: [],
+        input: {},
+        isError,
+        toolCallId: id,
+        toolName: "bash",
+      });
+      return { argvs, call, gate, on, result };
+    };
+
+    it("a later call the gate passed that succeeds clears it; a failing one or the refused one does not", async () => {
+      const { argvs, call, gate, on, result } = setup([
+        refusing,
+        { block: false },
+        { block: false },
+      ]);
+      const { ctx } = notices();
+      await gate(call("refused"), ctx);
+      await on("tool_result")(result("refused", true) as never, ctx);
+      await gate(call("fails"), ctx);
+      await gate(call("passes"), ctx);
+      await on("tool_result")(result("fails", true) as never, ctx);
+      expect(argvs).toEqual(["subject block-rule"]);
+      await on("tool_result")(result("passes", false) as never, ctx);
+      expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
+      await on("tool_result")(result("passes", false) as never, ctx);
+      expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
+    });
+
+    it("a call already running when the refusal came does not clear it, and the turn's end does", async () => {
+      const { argvs, call, gate, on, result } = setup([{ block: false }, refusing]);
+      const { ctx } = notices();
+      await gate(call("before"), ctx);
+      await gate(call("refused"), ctx);
+      await on("tool_result")(result("before", false) as never, ctx);
+      expect(argvs).toEqual(["subject block-rule"]);
+      await on("agent_end")({} as never, ctx);
+      expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
+    });
+
+    it("a failed clear is said and retried at the next turn end", async () => {
+      let failing = true;
+      const argvs: string[] = [];
+      const verb: Verb = (argv) => {
+        argvs.push(argv.join(" "));
+        return argv[1] === "clear-rule" && failing
+          ? Promise.reject(new Error("overlordd down"))
+          : Promise.resolve({});
+      };
+      handlerOf(WORKER, () => Promise.resolve(refusing), verb);
+      const gate = registered.get("tool_call") as Handler;
+      const end = registered.get("agent_end") as Handler;
+      const { ctx, said } = notices();
+      await gate(bash("x"), ctx);
+      await end({} as never, ctx);
+      expect(said.map((s) => s.text).join("\n")).toContain("not cleared (overlordd down)");
+      failing = false;
+      await end({} as never, ctx);
+      expect(argvs.filter((a) => a === "subject clear-rule")).toHaveLength(2);
+    });
+  });
+
   it("still refuses the call when recording the refusal fails, and says so", async () => {
     const verb: Verb = () => Promise.reject(new Error("overlordd down"));
     const handler = handlerOf(

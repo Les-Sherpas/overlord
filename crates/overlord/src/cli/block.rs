@@ -1197,4 +1197,53 @@ mod tests {
         assert_eq!(none.code, 0, "{}{}", none.stdout, none.stderr);
         assert!(none.stdout.contains("null"), "{}", none.stdout);
     }
+
+    fn block_rule_as(s: &Suite, session: &str, rule: &str) {
+        let body = format!(r#"{{"rule":"{rule}","call":"x","reason":"refused"}}"#);
+        let out = verb_support::Cli::new(&s.world)
+            .args(["subject", "block-rule", "--project", KEY])
+            .env("OVERLORD_SESSION", session)
+            .env("OVERLORD_KEY", KEY)
+            .stdin(&body)
+            .run();
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    }
+
+    #[test]
+    fn clear_rule_ends_the_callers_rule_cards_and_leaves_its_waits_and_other_sessions_cards() {
+        let s = Suite::new();
+        block_rule_as(&s, "Ann", "opaque-script");
+        block_rule_as(&s, "Ann", "gh-pr-merge");
+        block_rule_as(&s, "Bob", "opaque-script");
+        let wait = s.verb(
+            "Ann",
+            "block",
+            &["--slug", "ann-work", "--case", "pool-review-done"],
+        );
+        assert_eq!(wait.code, 0, "{}{}", wait.out, wait.err);
+
+        let r = s.verb("Ann", "clear-rule", &[]);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(
+            r.json()["cleared"].as_array().map(Vec::len),
+            Some(2),
+            "{}",
+            r.out
+        );
+
+        let ann = stored_cards(&s, "ann-work");
+        assert_eq!(ann.len(), 1, "{ann:?}");
+        assert_eq!(ann[0].kind, crate::store::blockers::BlockerKind::Wait);
+        let bob = stored_cards(&s, "bob-work");
+        assert_eq!(bob.len(), 1, "{bob:?}");
+        assert_eq!(bob[0].kind, crate::store::blockers::BlockerKind::Rule);
+
+        let again = s.verb("Ann", "clear-rule", &[]);
+        assert_eq!(
+            again.json()["cleared"],
+            serde_json::json!([]),
+            "{}",
+            again.out
+        );
+    }
 }
