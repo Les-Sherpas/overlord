@@ -2707,6 +2707,80 @@ fn scratch_refuses_a_temp_path_git_rewrites_to_another_url() {
 }
 
 #[test]
+fn reads_valid_shell_the_checker_must_not_refuse_as_parse_limit() {
+    let long_pipeline = format!("echo \"${{status:-<no output>}}\"{}", " | cat".repeat(60));
+    for command in [
+        "echo \"${status:-<no output>}\"",
+        "echo \"${X:-<(gh pr merge 5) <}\"",
+        "echo \"x ${s:-<}\" ${t:-<a b>}",
+        "x=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"; echo \"$x\"",
+        "ls | while read -r f; do echo \"$f\"; done",
+        "cat <<EOF\nhello $(echo x)\nEOF",
+        "if ((failed)); then exit 1; fi",
+        long_pipeline.as_str(),
+    ] {
+        assert_eq!(check(command, &World::default(), &ann()), None, "{command}");
+    }
+    // What is inside a default word is still checked.
+    assert_eq!(
+        check("echo \"${s:-$(gh pr merge 5)}\"", &World::default(), &ann()),
+        Some("gh-pr-merge")
+    );
+    // An unquoted default word that is no command line is still split into fields when it runs.
+    assert_eq!(
+        check("${c:-gh pr merge 5 <}", &World::default(), &ann()),
+        Some("gh-pr-merge")
+    );
+    // A default word that is no command line and expands something, or reads neither way, stays refused.
+    for command in [
+        "echo \"${s:-<$(gh pr merge 5)>}\"",
+        "echo \"${s:-<$x>}\"",
+        "echo \"${s:-<`gh pr merge 5`>}\"",
+        "echo \"${s:-<",
+        "echo \"${s:-$(echo <)}\"",
+        "echo ${s:-\"abc}",
+        "cat ${X:-<(gh pr merge 5) <}",
+        "cat ${X:->(gh pr merge 5) <}",
+        "cat ${X:-<\\\n(gh pr merge 5) <}",
+        "echo \"${s:-<$'$(gh pr merge 5)'>}\"",
+        "cat <<EOF\n${s:-<$'$(gh pr merge 5)'>}\nEOF",
+        "echo ${s:-<$'text'>}",
+        "echo \"${s:-${1foo}}\"",
+        "echo \"${s:-${ gh pr merge 5; }}\"",
+        "cat ${s:-${ gh pr merge 5; }}",
+        "echo \"${s:-<${arr[${1foo}]}>}\"",
+    ] {
+        assert_eq!(
+            check(command, &World::default(), &ann()),
+            Some("parse-limit"),
+            "{command}"
+        );
+    }
+
+    let hit = verdict("echo \"${f:-f(g(h(i(j(k(l(m(n(x)))))))))}\"").expect("refused");
+    assert_eq!(hit.rule, Rule::ParseLimit);
+    assert!(
+        hit.matched
+            .starts_with("the parse passed its depth bound (8): "),
+        "{}",
+        hit.matched
+    );
+}
+
+#[test]
+fn runs_a_repository_script_whose_default_word_is_no_command_line() {
+    let script = "#!/usr/bin/env bash\nstatus=\"$(git status --porcelain)\"\necho \"${status:-<no output>}\"\n";
+    let world = World::with(&[("files", "/w/scripts/check.sh", script)]);
+    assert_eq!(check("./scripts/check.sh", &world, &ann()), None);
+    let merging = format!("{script}gh pr merge 5\n");
+    let world = World::with(&[("files", "/w/scripts/check.sh", merging.as_str())]);
+    assert_eq!(
+        check("./scripts/check.sh", &world, &ann()),
+        Some("gh-pr-merge")
+    );
+}
+
+#[test]
 fn refuses_a_command_nested_past_the_checker_s_depth_rather_than_letting_it_through() {
     let evals = format!("{}gh pr merge 5", "eval ".repeat(10));
     assert_eq!(

@@ -3,8 +3,9 @@
 //! parameters, command substitutions, heredocs, pipes, function definitions — and drops what does not (reserved
 //! words, comments, the redirections that neither read nor write a file).
 //!
-//! Text brush-parser cannot read is refused (`ParseError::Syntax`), never read as literal words. A compound command's
-//! header is kept as a command of its own (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
+//! Unreadable text is refused (`ParseError::Syntax`), except for the literal parameter-default fallback in
+//! [`Reader::default_script`]. A compound command's header is kept as a command of its own
+//! (`for x in a b`, `case $x in pat`, `[[ … ]]`, `(( … ))`), so the
 //! substitutions bash runs in it are checked. Not evaluated: globbing, brace and arithmetic expansion.
 //!
 //! brush-parser has no step or time budget, so the one here counts tokens and tree nodes as steps, reads the clock
@@ -1254,7 +1255,9 @@ impl Reader<'_> {
             None => (None, None),
             Some((op, value)) => (
                 Some(op),
-                Some(Box::new(parse_nested(value.unwrap_or_default())?)),
+                Some(Box::new(
+                    self.default_script(value.unwrap_or_default(), quoted)?,
+                )),
             ),
         };
         Ok(Segment::Param {
@@ -1288,18 +1291,40 @@ impl Reader<'_> {
     /// The parameters and substitutions bash expands in `texts`, words that are no command line (an arithmetic
     /// body, a pattern, a replacement, an index), as one command's one word; the text around them is dropped.
     fn embedded(&mut self, texts: &[&str], quoted: bool) -> Result<Script, ParseError> {
-        Ok(Script {
-            commands: vec![Command {
-                words: vec![self.embedded_word(texts, quoted)?],
-                stdin: None,
-                herestring: None,
-                piped_from: None,
-                in_function: None,
-                writes: Vec::new(),
-                reads: Vec::new(),
-            }],
-            functions: Vec::new(),
-        })
+        Ok(one_word_script(self.embedded_word(texts, quoted)?))
+    }
+
+    /// Read `${X:-word}` defaults as command lines first, so their words are fields. Only syntax errors (not
+    /// parse limits) can fall back to one word, for literals such as `<no output>` or a lone `<`.
+    /// The fallback rejects any `$` or backquote because brush-parser's word reader can miss Bash expansions
+    /// (`$'…'` in a heredoc, Bash 5.3's `${ cmd; }`). In unquoted defaults it also rejects `<(` and `>(`
+    /// markers after joining line continuations, without distinguishing literal markers from process substitutions.
+    fn default_script(&mut self, text: &str, quoted: bool) -> Result<Script, ParseError> {
+        let one_word = || {
+            !text.contains(['$', '`'])
+                && (quoted || {
+                    let joined = text.replace("\\\n", "");
+                    !(joined.contains("<(") || joined.contains(">("))
+                })
+        };
+        match parse_nested(text) {
+            Err(ParseError::Syntax(_)) if one_word() => {
+                let pieces = if quoted {
+                    word::parse_double_quoted_text(
+                        text,
+                        DoubleQuotedTextKind::WordInDoubleQuotes,
+                        self.options,
+                    )
+                } else {
+                    word::parse(text, self.options)
+                }
+                .map_err(syntax)?;
+                let mut words = Vec::new();
+                self.pieces(&pieces, quoted, &mut words)?;
+                Ok(one_word_script(words))
+            }
+            read => read,
+        }
     }
 
     fn embedded_word(&mut self, texts: &[&str], quoted: bool) -> Result<Word, ParseError> {
@@ -1479,6 +1504,22 @@ fn param_form(expr: &ParameterExpr) -> ParamForm<'_> {
             variable_name: name,
             ..
         } => ParamForm::Names(name),
+    }
+}
+
+/// A script of one command that is `word` alone.
+fn one_word_script(word: Word) -> Script {
+    Script {
+        commands: vec![Command {
+            words: vec![word],
+            stdin: None,
+            herestring: None,
+            piped_from: None,
+            in_function: None,
+            writes: Vec::new(),
+            reads: Vec::new(),
+        }],
+        functions: Vec::new(),
     }
 }
 
