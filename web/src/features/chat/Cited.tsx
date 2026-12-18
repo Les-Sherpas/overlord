@@ -114,11 +114,13 @@ export function Cited({
   jump,
   remove,
   onComment,
+  focusNote,
 }: {
   readonly citation: Citation;
   readonly jump?: boolean;
   readonly remove?: () => void;
   readonly onComment?: (comment: string) => void;
+  readonly focusNote?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const comment = commentOf(citation);
@@ -141,6 +143,7 @@ export function Cited({
   if (onComment !== undefined) {
     remark = (
       <Textarea
+        autoFocus={focusNote}
         aria-label={`Your note on the citation of ${source}`}
         className="mt-1 min-h-0 px-2 py-1 text-sm"
         onChange={(event) => onComment(event.target.value)}

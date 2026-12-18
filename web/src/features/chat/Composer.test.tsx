@@ -318,7 +318,7 @@ describe("Composer", () => {
     expect(prompt).toHaveBeenCalledWith({ message: "plain" });
   });
 
-  it("takes the focus for a citation added, or one that replaced its unsent answer, and not for a removal", async () => {
+  it("puts the focus in the note of a citation added, or of one that replaced its unsent answer, and not for a removal", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
@@ -328,12 +328,30 @@ describe("Composer", () => {
     const user = userEvent.setup();
     const box = screen.getByRole("combobox", { name: "Message" });
     await user.click(screen.getByRole("button", { name: "Cite" }));
-    expect(document.activeElement).toBe(box);
+    const note = screen.getByRole("textbox", { name: /Your note on the citation of Lead/u });
+    expect(document.activeElement).toBe(note);
     (screen.getByRole("button", { name: "Cite" }) as HTMLElement).focus();
     await user.click(screen.getByRole("button", { name: "Cite" }));
-    expect(document.activeElement).toBe(box);
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: /Your note on the citation of Lead/u }),
+    );
+    expect(document.activeElement).not.toBe(box);
     await user.click(screen.getByRole("button", { name: "Remove the citation of Lead" }));
     expect(document.activeElement).not.toBe(box);
+  });
+
+  it("sends each citation with its own note, one without, and the box's words after them", async () => {
+    const a = { excerpt: "first", source: { at: null, author: "Lead", key: null } };
+    const b = { excerpt: "second", source: { at: null, author: "w1", key: null } };
+    const { input, prompt, user } = setup({ busy: false, cited: [a, b] });
+    await user.type(
+      screen.getByRole("textbox", { name: /Your note on the citation of Lead/u }),
+      "about first",
+    );
+    await user.type(input, "free{Enter}");
+    expect(prompt).toHaveBeenCalledWith({
+      message: formatCited([{ ...a, comment: "about first" }, b], "free"),
+    });
   });
 
   it("keeps each remaining citation's own expanded state when an earlier one is taken out", async () => {
