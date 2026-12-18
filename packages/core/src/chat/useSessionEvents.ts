@@ -4,6 +4,7 @@ import { messageOf } from "@overlord/api/errors";
 import type { SessionEventFrame, TranscriptEntry } from "@overlord/api/events";
 import type { EventStream } from "@overlord/api/platform";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { ConversationCache, HeldConversation, Page } from "./conversationCache";
 import { type ChatState, fold, initial, liveEntries, prepend, resync } from "./fold";
 import {
   begin as addSent,
@@ -19,20 +20,18 @@ import {
 } from "./outbox";
 import type { TranscriptDepths } from "./transcriptDepth";
 
-/** Where the conversation the page holds sits in the session file, and the way to the part above it. */
-type Page = {
-  /** The `before` that reads the page above; null once the page holds the file's first line. */
-  readonly before: string | null;
-  /** Lines of the session file above the first line held. */
-  readonly above: number;
-  /** Lines of the session file as last read. */
-  readonly lines: number;
-  /** Why the last join dropped what the page held (the session file was rewritten under it); null when it did not. */
-  readonly dropped: string | null;
+/**
+ * The conversation, what the user sent that it has not echoed yet, and where the conversation sits in its file. `shows`
+ * names the session it is (`showsKey`): a render for another one opens that one before anything draws.
+ */
+type Session = {
+  readonly shows: string;
+  /** The transcript cursor after the last entry `chat` holds; null before the first read. */
+  readonly cursor: string | null;
+  readonly chat: ChatState;
+  readonly outbox: Outbox;
+  readonly page: Page;
 };
-
-/** The conversation, what the user sent that it has not echoed yet, and where the conversation sits in its file. */
-type Session = { readonly chat: ChatState; readonly outbox: Outbox; readonly page: Page };
 
 type Action =
   /**
@@ -48,8 +47,8 @@ type Action =
     }
   /** The page above what the page holds, drawn first. */
   | { readonly type: "earlier"; readonly read: Transcript }
-  /** Another session: nothing of the last one stays. */
-  | { readonly type: "leave" }
+  /** Another session: nothing of the last one stays; it starts from what the page held of it when it left, if anything. */
+  | { readonly type: "open"; readonly shows: string; readonly held: HeldConversation | null }
   /** A frame, stamped as it arrived: the reducer reads no clock. */
   | { readonly type: "frame"; readonly frame: SessionEventFrame; readonly at: number }
   | { readonly type: "begin"; readonly sent: Sent }
@@ -58,8 +57,18 @@ type Action =
 
 const NO_PAGE: Page = { above: 0, before: null, dropped: null, lines: 0 };
 
-function start(): Session {
-  return { chat: initial([]), outbox: EMPTY, page: NO_PAGE };
+function start({ shows, held }: { shows: string; held: HeldConversation | null }): Session {
+  return {
+    chat: held?.chat ?? initial([]),
+    cursor: held?.cursor ?? null,
+    outbox: EMPTY,
+    page: held?.page ?? NO_PAGE,
+    shows,
+  };
+}
+
+function showsKey(project: string, session: string): string {
+  return JSON.stringify([project, session]);
 }
 
 /** The entries of a read the page had not drawn: neither in its transcript nor streaming. */
@@ -70,20 +79,24 @@ function unseen(chat: ChatState, entries: readonly TranscriptEntry[]): Transcrip
 
 function reduce(state: Session, action: Action): Session {
   switch (action.type) {
-    case "leave":
-      return start();
+    case "open":
+      return start(action);
     case "join": {
       const { read } = action;
       const outbox = carry(state.outbox, unseen(state.chat, read.entries));
       if (action.append) {
         return {
+          ...state,
           chat: resync(state.chat, read.entries),
+          cursor: read.next,
           outbox,
           page: { ...state.page, lines: read.lines },
         };
       }
       return {
+        ...state,
         chat: initial(read.entries),
+        cursor: read.next,
         outbox,
         page: {
           above: read.above,
@@ -108,6 +121,7 @@ function reduce(state: Session, action: Action): Session {
       return {
         ...state,
         chat: fold(state.chat, action.frame, action.at),
+        cursor: action.frame.event === "entry" ? action.frame.id : state.cursor,
         outbox: claim(state.outbox, action.frame),
       };
     case "begin":
@@ -198,16 +212,38 @@ type SessionEvents = {
  * after a rewind, reads the latest page again in place of what was held. `loadEarlier` reads the page above and keeps
  * how far back it reached in `depths`; every read of the latest page (a mount, another session and back, a reload)
  * reads pages above again until it holds that depth, unless the file was rewritten under what the page held.
+ * Leaving a conversation (unmount, another session) keeps it in `conversations` with its cursor; coming back draws it
+ * at once, loaded, and reads only what came after that cursor.
  * `running` is the session's process as its status reads (undefined until read): while it is known not to run, a failed
  * read or a lost stream waits for it to run again instead of retrying every few seconds.
  */
 export function useSessionEvents(
   session: string,
   project: string,
-  depths: TranscriptDepths,
+  {
+    conversations,
+    depths,
+  }: { readonly conversations: ConversationCache; readonly depths: TranscriptDepths },
   running?: boolean,
 ): SessionEvents {
-  const [{ chat: state, outbox, page }, dispatch] = useReducer(reduce, undefined, start);
+  const shows = showsKey(project, session);
+  const [{ chat: state, cursor, outbox, page, shows: shown }, dispatch] = useReducer(
+    reduce,
+    { held: conversations.conversation(project, session), shows },
+    start,
+  );
+  const [loaded, setLoaded] = useState(() => conversations.conversation(project, session) !== null);
+  // Another session: open it in this render, so no frame draws the last one's conversation under the new name.
+  if (shown !== shows) {
+    const held = conversations.conversation(project, session);
+    dispatch({ held, shows, type: "open" });
+    setLoaded(held !== null);
+  }
+  /** The conversation as last committed, with the cursor after its last entry: what leaving it keeps. */
+  const committed = useRef({ chat: state, cursor, page });
+  useEffect(() => {
+    committed.current = { chat: state, cursor, page };
+  });
   const sends = useRef(0);
   const begin = useCallback((body: PromptBody): string => {
     sends.current += 1;
@@ -224,7 +260,6 @@ export function useSessionEvents(
   const [error, setError] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [unrecorded, setUnrecorded] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   const runs = useRef(running);
   /** Joins again if the last attempt parked while the session did not run; set by the joining effect. */
   const wake = useRef<() => void>(() => undefined);
@@ -244,20 +279,18 @@ export function useSessionEvents(
   }, []);
 
   useEffect(() => {
-    // Another session starts blank: nothing of the last one shows while this one is read.
-    dispatch({ type: "leave" });
     setConnected(false);
     setError(null);
     setUnrecorded(false);
-    setLoaded(false);
     setEarlierBusy(false);
     setEarlierError(null);
     let source: EventStream | null = null;
     /**
      * The cursor after the last entry the page holds: the last `entry` frame's id, else the last read's `next`; null
-     * until a read, and after a rewind, when the next read is the latest page again.
+     * until a read, and after a rewind, when the next read is the latest page again. A conversation the page held when it
+     * left starts at its cursor: the first read is only what came after it.
      */
-    let held: string | null = null;
+    let held: string | null = conversations.conversation(project, session)?.cursor ?? null;
     /** Reads that replaced what the page held: a page above read before the latest one no longer fits it. */
     let replaced = 0;
     /** The `replaced` count of the page above being read; null when none is. */
@@ -426,6 +459,17 @@ export function useSessionEvents(
       readAbove(cursor, (read) => depths.keep(project, session, read.above));
     void join();
     return () => {
+      // A rewind's read of the latest page is pending (`held` null): what the page holds no longer stands.
+      const kept = committed.current;
+      if (held === null || kept.cursor === null) {
+        conversations.forget(project, session);
+      } else {
+        conversations.keep(project, session, {
+          chat: kept.chat,
+          cursor: kept.cursor,
+          page: kept.page,
+        });
+      }
       stopped = true;
       wake.current = () => undefined;
       reloadNow.current = () => undefined;
@@ -433,7 +477,7 @@ export function useSessionEvents(
       clearTimeout(timer);
       source?.close();
     };
-  }, [session, project, depths]);
+  }, [session, project, depths, conversations]);
 
   useEffect(() => {
     runs.current = running;
