@@ -47,18 +47,20 @@ answer() {
 
 # refuse <why>: exit 64 after draining what the client still sends, so it reads the answer instead of a reset.
 refuse() {
-  head -c 1048576 >/dev/null 2>&1
+  # At most 2 s: a client that never closes its side must not hold this process.
+  IFS= read -r -t 2 -n 1048576 _ 2>/dev/null
   printf 'overlord-mac-helper: %s\n' "$1" >"$tmp/err"
   answer 64 "" "$tmp/err"
 }
 
 sha256() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi; }
 
-IFS= read -r magic || refuse "no request"
+# Before the token is checked, a silent or endless client gets 10 s and 256 bytes a line.
+IFS= read -r -t 10 -n 256 magic || refuse "no request"
 [ "$magic" = "overlord-mac-helper/2" ] || refuse "not an overlord-mac-helper/2 request"
-IFS= read -r given || refuse "no token"
+IFS= read -r -t 10 -n 256 given || refuse "no token"
 token_file=${OVERLORD_MAC_HELPER_TOKEN_FILE:-$HOME/.config/overlord-mac-node/helper.token}
-want=$(tr -d '\n' <"$token_file" 2>/dev/null) || want=
+want=$(tr -d ' \r\n' <"$token_file" 2>/dev/null) || want=
 [ ${#want} -ge 32 ] || refuse "no token at $token_file: \`overlord-mac-node install\` writes it"
 [ "$(printf '%s' "$given" | sha256)" = "$(printf '%s' "$want" | sha256)" ] || refuse "the request's token is not this Mac's"
 unset given want

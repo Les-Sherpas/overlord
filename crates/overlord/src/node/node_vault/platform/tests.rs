@@ -25,7 +25,7 @@ fn token_file(dir: &Path) -> PathBuf {
     path
 }
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
 
 /// A directory whose socket path fits `sun_path` (108 bytes): the session's TMPDIR can be longer.
 fn short_dir() -> tempfile::TempDir {
@@ -288,7 +288,11 @@ async fn a_request_without_the_nodes_token_is_refused_before_the_helper_runs() {
     let dir = short_dir();
     let (path, home) = real_wrapper(dir.path(), token_file(dir.path()));
     let wrong = dir.path().join("other.token");
-    std::fs::write(&wrong, "fedcba9876543210fedcba9876543210\n").unwrap();
+    std::fs::write(
+        &wrong,
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n",
+    )
+    .unwrap();
     let intruder = MacHelper::at_socket(path, wrong);
 
     let run = intruder

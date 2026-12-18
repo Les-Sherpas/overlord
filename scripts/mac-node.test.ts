@@ -60,7 +60,7 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
 }
 
 /** The Mac's helper token, as `overlord-mac-node install` writes it. */
-const TOKEN = "0123456789abcdef".repeat(4);
+const TOKEN = "ab".repeat(32);
 function writeToken(): void {
   const conf = join(home, ".config/overlord-mac-node");
   mkdirSync(conf, { recursive: true });
@@ -119,7 +119,11 @@ describe("overlord-mac-helper", () => {
 
   it.each([
     ["an unknown subcommand", request(["rm", "-rf"]), "unknown subcommand"],
-    ["a version 1 request (no token)", "overlord-mac-helper/1\n1\nY2hlY2s=\n", "not an overlord-mac-helper/2"],
+    [
+      "a version 1 request (no token)",
+      "overlord-mac-helper/1\n1\nY2hlY2s=\n",
+      "not an overlord-mac-helper/2",
+    ],
     ["no token", "overlord-mac-helper/2\n", "no token"],
     ["a wrong token", request(["check"], "", "f".repeat(64)), "token is not this Mac's"],
     ["an empty token", request(["check"], "", ""), "token is not this Mac's"],
@@ -127,7 +131,11 @@ describe("overlord-mac-helper", () => {
     ["no arguments", `overlord-mac-helper/2\n${TOKEN}\n0\n`, "not 1 to 16"],
     ["17 arguments", request(["check", ...Array(16).fill("x")]), "not 1 to 16"],
     ["a non-numeric count", `overlord-mac-helper/2\n${TOKEN}\n1x\nY2hlY2s=\n`, "not 1 to 16"],
-    ["an argument that is not base64", `overlord-mac-helper/2\n${TOKEN}\n1\nch eck\n`, "not base64"],
+    [
+      "an argument that is not base64",
+      `overlord-mac-helper/2\n${TOKEN}\n1\nch eck\n`,
+      "not base64",
+    ],
     ["a missing argument", `overlord-mac-helper/2\n${TOKEN}\n2\nY2hlY2s=\n`, "missing"],
   ])("refuses %s with 64, running nothing", (_, req, why) => {
     const r = call(req);
@@ -144,6 +152,20 @@ describe("overlord-mac-helper", () => {
     const r = call(request(["check"], "", ""));
     expect(r.code).toBe(64);
     expect(r.stderr).toContain("no token");
+    expect(compiles()).toBe(0);
+  });
+
+  it("gives up on a client that connects and sends nothing, within seconds", () => {
+    writeToken();
+    const started = Date.now();
+    const run = spawnSync("bash", [WRAPPER], {
+      env: env(),
+      input: "overlord-mac-helper/2\nwrong",
+      timeout: 30_000,
+    });
+    // No newline after the token and no EOF from a real socket: here stdin ends, and the refusal still comes.
+    expect(run.status).toBe(0);
+    expect(Date.now() - started).toBeLessThan(15_000);
     expect(compiles()).toBe(0);
   });
 
@@ -228,8 +250,13 @@ describe("overlord-mac-node up", () => {
     const token = readFileSync(tokenPath, "utf8");
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(statSync(join(home, ".config/overlord-mac-node")).mode & 0o777).toBe(0o700);
-    expect(nodeEnv()).toContain(`OVERLORD_MAC_HELPER_PORT=47821\nOVERLORD_MAC_HELPER_TOKEN_FILE=${tokenPath}\n`);
-    const plist = readFileSync(join(home, "Library/LaunchAgents/io.spare-cycles.overlord.mac-helper.plist"), "utf8");
+    expect(nodeEnv()).toContain(
+      `OVERLORD_MAC_HELPER_PORT=47821\nOVERLORD_MAC_HELPER_TOKEN_FILE=${tokenPath}\n`,
+    );
+    const plist = readFileSync(
+      join(home, "Library/LaunchAgents/io.spare-cycles.overlord.mac-helper.plist"),
+      "utf8",
+    );
     expect(plist).toContain("<string>127.0.0.1</string>");
     expect(plist).toContain("<string>47821</string>");
     expect(plist).toContain(`<string>${tokenPath}</string>`);
