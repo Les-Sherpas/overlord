@@ -1907,11 +1907,23 @@ async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_toke
             "recent": [ecluse_entry(5, 10, "landed"), ecluse_entry(6, 11, "ejected")],
         })
     };
-    let (c, seen) = allowed_ecluse_rig(
-        200,
-        &json!([queue("Les-Sherpas/overlord"), queue("Les-Sherpas/mimic")]),
-    )
-    .await;
+    // A batch-mode queue of a newer écluse: a carried entry, the probe that went red, and a state this overlordd does
+    // not know yet, which reads as `unknown` instead of failing the whole read.
+    let mut batch_queue = queue("Les-Sherpas/mimic");
+    let mut probe = ecluse_entry(9, 14, "red");
+    probe["eject_reason"] = json!("checks_failed");
+    probe["detail"] = json!("pr / rust, on a batch of #15, #14");
+    batch_queue["mode"] = json!("batch");
+    batch_queue["batch_size"] = json!(2);
+    batch_queue["configured_batch_size"] = json!(4);
+    batch_queue["batch"] = json!({"passed": [], "building": null, "carries": [15, 14], "suspects": [14], "queued": [16]});
+    batch_queue["entries"] = json!([
+        ecluse_entry(10, 15, "batched"),
+        probe,
+        ecluse_entry(11, 16, "teleporting")
+    ]);
+    let (c, seen) =
+        allowed_ecluse_rig(200, &json!([queue("Les-Sherpas/overlord"), batch_queue])).await;
 
     let db = c.fixture.open_db();
     store_value(&db, KEY, "merge.ecluse-url", "http://ecluse.test/", T0).unwrap();
@@ -1974,6 +1986,39 @@ async fn ecluse_queues_reads_every_queue_ecluse_s_token_sees_with_the_hosts_toke
         (&q["recent"][0]["pr"], &q["recent"][0]["eject_reason"]),
         (&json!(11), &json!("conflict")),
         "recent is newest first"
+    );
+    assert_eq!(
+        (&q["mode"], &q["batch_size"], &q["batch"]),
+        (&json!("stack"), &json!(1), &Value::Null),
+        "an écluse before batch mode reads as a stack queue whose batch size is its depth"
+    );
+
+    let b = &queues[1];
+    assert_eq!(
+        (&b["mode"], &b["batch_size"], &b["batch"]),
+        (
+            &json!("batch"),
+            &json!(2),
+            &json!({"passed": [], "building": null, "carries": [15, 14], "suspects": [14], "queued": [16]})
+        )
+    );
+    assert_eq!(
+        b["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["state"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["batched", "red", "unknown"],
+        "a state a newer écluse adds reads as unknown"
+    );
+    assert_eq!(
+        (&b["entries"][1]["eject_reason"], &b["entries"][1]["detail"]),
+        (
+            &json!("checks_failed"),
+            &json!("pr / rust, on a batch of #15, #14")
+        ),
+        "a red probe still in the queue carries its reason"
     );
 }
 

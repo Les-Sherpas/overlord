@@ -20,8 +20,8 @@ use crate::api::schema::{self, Project};
 use crate::lavish::store::{self, ArtifactState};
 use crate::lavish::waiting::{LavishSessions, state_file};
 use crate::merge::ecluse::{
-    EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue, WorkspaceQueues,
-    workspace_queues,
+    EcluseBatch, EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue,
+    EcluseQueueMode, WorkspaceQueues, workspace_queues,
 };
 use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};

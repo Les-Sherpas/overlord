@@ -1179,11 +1179,8 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
             .and_then(|link| {
                 let Some(link_id) = link else { return Ok(()) };
-                let reads: Vec<CheckRead> = entry
-                    .checks
-                    .iter()
-                    .map(|c| c.read(entry.build_started))
-                    .collect();
+                let reads: Vec<CheckRead> =
+                    build.checks.iter().map(|c| c.read(build.started)).collect();
                 crate::store::task_link_checks::record_trunk(
                     &db,
                     key,
@@ -1387,6 +1384,103 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         q
+    }
+
+    #[test]
+    fn an_ecluse_before_batch_mode_reads_as_a_stack_queue_with_no_batch() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({}),
+            vec![entry(1, "building", "pending")],
+            vec![],
+        ))
+        .unwrap();
+        assert_eq!(
+            (q.mode, q.batch_size, q.batch),
+            (EcluseQueueMode::Stack, None, None)
+        );
+    }
+
+    #[test]
+    fn a_state_mode_or_reason_a_newer_ecluse_adds_reads_as_unknown_instead_of_failing_the_read() {
+        let mut ejected = entry(2, "ejected", "none");
+        ejected["eject_reason"] = json!("cosmic_ray");
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "train"}),
+            vec![entry(1, "teleporting", "none")],
+            vec![ejected],
+        ))
+        .unwrap();
+        assert_eq!(q.mode, EcluseQueueMode::Unknown);
+        assert_eq!(q.entries[0].state, EcluseEntryState::Unknown);
+        assert_eq!(q.recent[0].eject_reason, Some(EcluseEjectReason::Unknown));
+        assert!(
+            queue_builds(std::slice::from_ref(&q)).is_empty(),
+            "an unknown state records no build"
+        );
+    }
+
+    #[test]
+    fn a_batched_entry_takes_the_build_carrying_it_and_a_red_one_keeps_its_own() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch_size": 2,
+                   "batch": {"passed": [], "building": 2, "carries": [1, 2], "suspects": [], "queued": [3, 4]}}),
+            vec![
+                entry(1, "batched", "none"),
+                entry(2, "building", "pending"),
+                entry(3, "batched", "none"),
+                entry(4, "queued", "none"),
+            ],
+            vec![entry(5, "red", "failure")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        let build = |pr: u64| {
+            builds
+                .get(&("les-sherpas/overlord".to_owned(), pr))
+                .copied()
+        };
+        assert_eq!(
+            build(1),
+            build(2),
+            "a carried entry is tested by the building one's candidate"
+        );
+        assert_eq!(build(2).unwrap().candidate, "c2");
+        assert_eq!(
+            build(3),
+            None,
+            "made for the next batch, not yet in a build"
+        );
+        assert_eq!(build(4), None);
+        let red = build(5).unwrap();
+        assert_eq!(
+            (red.candidate, red.checks[0].status),
+            ("c5", EcluseCheckStatus::Failure)
+        );
+    }
+
+    #[test]
+    fn a_batch_entry_that_passed_on_the_build_behind_it_keeps_that_build() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch": {"passed": [1, 2], "building": null, "carries": [], "suspects": [], "queued": []}}),
+            vec![entry(1, "passed", "none"), entry(2, "passed", "success")],
+            vec![entry(9, "landed", "none")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        assert_eq!(
+            builds.keys().map(|(_, pr)| *pr).collect::<Vec<_>>(),
+            [2],
+            "entries whose own candidate was never pushed record nothing: {builds:?}"
+        );
+        let stack = EcluseQueue {
+            mode: EcluseQueueMode::Stack,
+            ..q
+        };
+        assert_eq!(
+            queue_builds(std::slice::from_ref(&stack)).len(),
+            3,
+            "in stack mode every built entry records its own candidate"
+        );
     }
 
     #[test]

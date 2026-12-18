@@ -22141,6 +22141,60 @@
           }
         }
       },
+      "EcluseBatch": {
+        "type": "object",
+        "description": "A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).",
+        "required": [
+          "building"
+        ],
+        "properties": {
+          "passed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Tested green, landing in order.",
+            "default": []
+          },
+          "building": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The pull request whose candidate builds now; none between builds.",
+            "default": null
+          },
+          "carries": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "What that build tests that no green build tested yet, in order, `building` last.",
+            "default": []
+          },
+          "suspects": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "While a batch is red: the pull requests one of which breaks it, in order; each bisection build halves them.",
+            "default": []
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Waiting for the next batch.",
+            "default": []
+          }
+        }
+      },
       "EcluseCheck": {
         "type": "object",
         "description": "One queue check on a candidate.",
@@ -22183,18 +22237,22 @@
           "head_moved",
           "closed",
           "dequeued",
-          "not_mergeable"
+          "not_mergeable",
+          "unknown"
         ]
       },
       "EcluseEntryState": {
         "type": "string",
-        "description": "Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.",
+        "description": "Where an entry is. Stack mode: `queued → building → passed → landed`. Batch mode: `queued → batched`, the batch's\nlast entry `building`; green makes it and every `batched` ahead of it `passed`, red makes it `red` until bisection\nfinds the culprit. `ejected` from any active state.",
         "enum": [
           "queued",
+          "batched",
           "building",
+          "red",
           "passed",
           "landed",
-          "ejected"
+          "ejected",
+          "unknown"
         ]
       },
       "EcluseEntryV1": {
@@ -22287,12 +22345,24 @@
           }
         }
       },
+      "EcluseQueueMode": {
+        "type": "string",
+        "description": "How a queue spends its builds (écluse's `mode` in `.github/ecluse.toml`).",
+        "enum": [
+          "stack",
+          "batch",
+          "unknown"
+        ]
+      },
       "EcluseQueueV1": {
         "type": "object",
         "description": "One écluse queue: a repository's base branch.",
         "required": [
           "repo",
           "base",
+          "mode",
+          "batch_size",
+          "batch",
           "depth",
           "configured_depth",
           "paused",
@@ -22311,6 +22381,26 @@
           },
           "base": {
             "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/EcluseQueueMode",
+            "description": "How the queue spends its builds: `stack` (one build per entry), `batch` (one build per batch), `unknown` (a\nmode this overlordd does not know yet). An écluse before batch mode is `stack`."
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Batch mode: the most entries one build carries now (the configured one capped by `depth`); `depth` from an\nécluse before batch mode."
+          },
+          "batch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EcluseBatch",
+                "description": "Batch mode: the build in flight and what it carries, the bisection's suspects, what waits; none in stack mode."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "depth": {
             "type": "integer",
