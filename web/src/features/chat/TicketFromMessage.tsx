@@ -34,28 +34,25 @@ export function titleOf(text: string): string {
  * message and where it came from. Drawn only in the dock's workspace; hidden until the message is hovered, as the cite
  * button is.
  */
-export function TicketFromMessageButton({
-  session,
-  entryKey,
-  author,
-  at,
-  text,
-  className,
-}: {
+export function TicketFromMessageButton(props: Omit<ButtonProps, "project">) {
+  const dock = useDockOrNull();
+  return dock === null ? null : <SpinOffButton {...props} project={dock.project} />;
+}
+
+type ButtonProps = {
   readonly session: string;
   readonly entryKey: string;
   readonly author: string;
   readonly at: number | null;
   readonly text: string;
   readonly className?: string | undefined;
-}) {
-  const dock = useDockOrNull();
+  readonly project: string;
+};
+
+function SpinOffButton({ session, entryKey, author, at, text, className, project }: ButtonProps) {
   const [open, setOpen] = useState(false);
-  const vocab = useQuery({ ...vocabQuery(dock?.project ?? ""), enabled: false }).data;
+  const vocab = useQuery({ ...vocabQuery(project), enabled: false }).data;
   const ticket = word(vocab ?? {}, "ticket");
-  if (dock === null) {
-    return null;
-  }
   const spinOff = `Spin off as ${ticket}`;
   return (
     <>
@@ -78,7 +75,7 @@ export function TicketFromMessageButton({
           author={author}
           entryKey={entryKey}
           onClose={() => setOpen(false)}
-          project={dock.project}
+          project={project}
           session={session}
           text={text}
           ticket={ticket}
