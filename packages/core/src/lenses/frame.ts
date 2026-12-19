@@ -288,6 +288,27 @@ export function isLensReady(data: unknown): boolean {
   return typeof data === "object" && data !== null && "kind" in data && data.kind === LENS_READY;
 }
 
+/** A wheel turn's unit, as `WheelEvent.deltaMode` names it. */
+export type LensWheelMode = "pixel" | "line" | "page";
+const WHEEL_MODES: readonly LensWheelMode[] = ["pixel", "line", "page"];
+
+/** The wheel turn a frame's message hands to the host, or null for any other or malformed message. */
+export function lensWheelOf(
+  data: unknown,
+): { readonly dx: number; readonly dy: number; readonly mode: LensWheelMode } | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const { kind, deltaX, deltaY, deltaMode } = data as Record<string, unknown>;
+  const mode = typeof deltaMode === "number" ? WHEEL_MODES[deltaMode] : undefined;
+  return kind === LENS_WHEEL &&
+    isFiniteNumber(deltaX) &&
+    isFiniteNumber(deltaY) &&
+    mode !== undefined
+    ? { dx: deltaX, dy: deltaY, mode }
+    : null;
+}
+
 /** The height a frame's message reports, or null for any other message. */
 export function lensHeightOf(data: unknown): number | null {
   if (typeof data !== "object" || data === null) {

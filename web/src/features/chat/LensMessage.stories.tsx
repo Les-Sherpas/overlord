@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type React from "react";
 import { NOW } from "../../../.storybook/app";
 import { STORY_PROJECT, withDock } from "../../../.storybook/dock";
 import { withReading } from "../../../.storybook/frame";
