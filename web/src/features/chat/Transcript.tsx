@@ -431,30 +431,51 @@ export function Transcript({
                 title="No messages yet"
               />
             ) : (
-              turns.map((turn, i) =>
-                turn.kind === "one" ? (
-                  <Anchored className={pullUp(turns, i)} key={turn.row.key} navKey={turn.row.key}>
-                    <Message session={session} entry={turn.row.entry} />
-                  </Anchored>
-                ) : (
-                  <section
-                    className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}
-                    key={turn.key}
-                  >
-                    {turn.rows.map((row, j) => (
-                      <SessionRow
-                        key={row.key}
-                        opens={j === 0}
-                        project={project}
-                        revised={revised}
-                        row={row}
-                        session={session}
-                        streaming={streaming}
-                      />
-                    ))}
-                  </section>
-                ),
-              )
+              // The turns near the view (`useTranscriptWindow`), each run after a spacer as tall as the turns left out
+              // before it. Each turn's box holds the log's gap above it, so its measured height is the room it takes.
+              <div className="flex min-w-0 flex-col" ref={list} role="none">
+                {spans.flatMap((span) => [
+                  span.skip > 0 ? (
+                    <div
+                      aria-hidden="true"
+                      key={`skip:${span.from}`}
+                      style={{ height: span.skip }}
+                    />
+                  ) : null,
+                  ...turns.slice(span.from, span.to).map((turn, offset) => {
+                    const i = span.from + offset;
+                    return (
+                      <div
+                        className={cn("flex min-w-0 flex-col", i > 0 && "pt-8")}
+                        key={turn.kind === "one" ? turn.row.key : turn.key}
+                        ref={measure}
+                        {...{ [WINDOW_ROW_ATTR]: turn.kind === "one" ? turn.row.key : turn.key }}
+                      >
+                        {turn.kind === "one" ? (
+                          <Anchored className={pullUp(turns, i)} navKey={turn.row.key}>
+                            <Message session={session} entry={turn.row.entry} />
+                          </Anchored>
+                        ) : (
+                          <section className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}>
+                            {turn.rows.map((row, j) => (
+                              <SessionRow
+                                key={row.key}
+                                opens={j === 0}
+                                project={project}
+                                revised={revised}
+                                row={row}
+                                session={session}
+                                streaming={streaming}
+                              />
+                            ))}
+                          </section>
+                        )}
+                      </div>
+                    );
+                  }),
+                ])}
+                {tail > 0 ? <div aria-hidden="true" style={{ height: tail }} /> : null}
+              </div>
             )}
             {sent.map((one) => (
               <Unsent

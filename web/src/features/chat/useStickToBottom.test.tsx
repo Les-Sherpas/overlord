@@ -216,7 +216,10 @@ describe("useStickToBottom", () => {
     /** Mounts a log over 2000 px whose place is kept in `held` across mounts, as a return to the chat does. */
     function mountKept(held: { top: number | null }) {
       return render(
-        <Log height={{ px: 2000 }} place={{ keep: (top) => (held.top = top), top: held.top }} />,
+        <Log
+          height={{ px: 2000 }}
+          place={{ keep: (top) => (held.top = top), top: () => held.top }}
+        />,
       );
     }
 

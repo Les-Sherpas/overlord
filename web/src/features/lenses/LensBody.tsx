@@ -264,21 +264,30 @@ export function LensBody({
         ref={box}
         style={folded ? { maxHeight: foldPx } : undefined}
       >
-        <iframe
-          className={cn(
-            "block w-full bg-transparent",
-            height !== null &&
-              !still &&
-              "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
-          )}
-          key={drawn.generation}
-          ref={frame}
-          referrerPolicy="no-referrer"
-          sandbox="allow-scripts"
-          src={LENS_FRAME_URL}
-          style={{ height: height ?? FIRST_HEIGHT }}
-          title={title}
-        />
+        {near ? (
+          <iframe
+            className={cn(
+              "block w-full bg-transparent",
+              height !== null &&
+                !still &&
+                "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
+            )}
+            key={drawn.generation}
+            ref={frame}
+            referrerPolicy="no-referrer"
+            sandbox="allow-scripts"
+            src={LENS_FRAME_URL}
+            style={{ height: height ?? FIRST_HEIGHT }}
+            title={title}
+          />
+        ) : (
+          // The frame away from the view: its room, at the height it last reported.
+          <div
+            className="block w-full"
+            data-lens-asleep=""
+            style={{ height: height ?? FIRST_HEIGHT }}
+          />
+        )}
       </div>
       {folds ? (
         <Button
