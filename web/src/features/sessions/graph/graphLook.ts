@@ -3,7 +3,7 @@ import type { TaskGraphEdgeKind } from "@overlord/core/sessions/taskGraph";
 import type { TaskStatusKey } from "@overlord/core/sessions/taskStatus";
 
 /** A dot's colour class: one per status tone the chip uses, hollow for a task nobody has started. */
-export type DotLook = "danger" | "warn" | "ok" | "info" | "purple" | "muted" | "hollow";
+export type DotLook = "danger" | "warn" | "ok" | "info" | "muted" | "hollow";
 
 export function lookOf(status: TaskStatusKey): DotLook {
   switch (status) {
@@ -20,9 +20,6 @@ export function lookOf(status: TaskStatusKey): DotLook {
     case "merge":
     case "condition":
       return "info";
-    case "review":
-    case "changes":
-      return "purple";
     case "not-started":
       return "hollow";
     case "task":
@@ -34,14 +31,13 @@ export function lookOf(status: TaskStatusKey): DotLook {
   }
 }
 
-/** The status tone's `-core` swatch; purple has no core token, its text tone stands in. */
+/** The status tone's `-core` swatch. */
 export const LOOK_FILL: Readonly<Record<DotLook, string>> = {
   danger: "var(--danger-core)",
   hollow: "none",
   info: "var(--info-core)",
   muted: "var(--subtle-foreground)",
   ok: "var(--ok-core)",
-  purple: "var(--purple)",
   warn: "var(--warn-core)",
 };
 
@@ -52,7 +48,6 @@ export const LOOK_STROKE: Readonly<Record<DotLook, string>> = {
   info: "var(--info)",
   muted: "var(--muted-foreground)",
   ok: "var(--ok)",
-  purple: "var(--purple)",
   warn: "var(--warn)",
 };
 

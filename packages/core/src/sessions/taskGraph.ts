@@ -8,7 +8,7 @@
  * - `merges`: merge order on one repository's base: `SlotRow.after` once served, `SlotRow.depends`, overlordd's
  *   `waiting` prose "after slot #N: …", and consecutive queue positions whose areas overlap;
  * - `continues`: `Ticket.follows` once served; the followed ticket, closed, is a ghost node;
- * - `blocked`: a card that waits on something that is not a task (you, the review pool, a run, a time) points at a hub.
+ * - `blocked`: a card that waits on something that is not a task (you, checks, a run, a time) points at a hub.
  */
 
 import type { BlockerJson, ClearsJson, SlotRow, Snapshot } from "@overlord/api/client/types.gen";
@@ -54,7 +54,7 @@ export type TaskGraphGhost = {
   readonly title: string;
 };
 
-/** What tasks wait on that is not a task: you, the review pool, a CI run, a time. */
+/** What tasks wait on that is not a task: you, checks, a CI run, a time. */
 export type TaskGraphHub = {
   readonly kind: "hub";
   /** `hub:<clears.kind>:<clears.ref>`. */
@@ -102,10 +102,6 @@ export function hubTitle(clears: ClearsJson): string {
   switch (clears.kind) {
     case "hand":
       return ref === null || ref === "user" ? "You" : `${ref}'s call`;
-    case "pool-review":
-      return "Review pool";
-    case "review":
-      return ref === null ? "Review" : `${ref}'s review`;
     case "run":
       return ref === null ? "CI run" : `CI run ${ref.split("/").at(-1)}`;
     case "checks":

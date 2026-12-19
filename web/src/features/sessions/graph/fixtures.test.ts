@@ -29,7 +29,6 @@ describe("graphSnapshot", () => {
       "checks-red",
       "working",
       "checks",
-      "review",
       "merge",
       "task",
       "condition",
@@ -54,7 +53,7 @@ describe("graphSnapshot", () => {
   it("carries wait-task blockers and one gate of each kind", () => {
     const kinds = graphSnapshot(30).blockers.map((b) => b.clears.kind);
     expect(graphSnapshot(30).blockers.some((b) => b.kind === "wait-task")).toBe(true);
-    for (const k of ["hand", "pool-review", "run", "time"]) {
+    for (const k of ["hand", "checks", "run", "time"]) {
       expect(kinds).toContain(k);
     }
   });

@@ -30,15 +30,15 @@ const OWNER = "les-sherpas";
 const repoPath = (repo: string): string => `/home/loup/code/${repo}`;
 
 /** What a card waits on when it is not another ticket (`BlockerJson.clears`). */
-type GateId = "you" | "pool" | "t0300" | "t0315" | "run504";
+type GateId = "you" | "checks" | "t0300" | "t0315" | "run504";
 
 const GATES: Readonly<
   Record<GateId, { readonly name: string; readonly clears: ClearsJson; readonly prose: string }>
 > = {
-  pool: {
-    clears: { kind: "pool-review", ref: null },
-    name: "wait-pool-review-done",
-    prose: "Waits for the review pool to review the pull request.",
+  checks: {
+    clears: { kind: "checks", ref: null },
+    name: "wait-pr-checks-done",
+    prose: "Waits for the checks on its pull request to finish.",
   },
   run504: {
     clears: { kind: "run", ref: "https://ci.les-sherpas.dev/repos/12/pipeline/504" },
@@ -159,10 +159,10 @@ const CORE: readonly MockTask[] = [
   },
   {
     after: { file: "migrations.rs", renumbered: false, slug: "task-deps-resolved" },
-    cond: "until the pool reviews #340",
+    cond: "until checks pass on #340",
     eta: 95,
     files: [MIG, "crates/overlord/src/merge/train.rs"],
-    gates: ["pool"],
+    gates: ["checks"],
     pr: 340,
     progress: 0.75,
     project: null,
@@ -170,7 +170,7 @@ const CORE: readonly MockTask[] = [
     slot: { no: 217, pos: 5 },
     slug: "merge-train-ttl",
     started: -350,
-    status: "review",
+    status: "checks",
     title: "Expire idle merge trains",
   },
   // Parole go-live: parole + iac-platform
@@ -268,18 +268,18 @@ const CORE: readonly MockTask[] = [
     title: "Batch mode for écluse calls",
   },
   {
-    cond: "until the pool reviews #88",
+    cond: "until checks pass on #88",
     eta: 60,
     files: [".woodpecker/build.yml"],
     follows: "ecluse-ci-cache",
-    gates: ["pool"],
+    gates: ["checks"],
     pr: 88,
     progress: 0.8,
     project: "ecluse",
     repo: "sherpas-gitops",
     slug: "ecluse-skip-redundant-build",
     started: -240,
-    status: "review",
+    status: "checks",
     title: "Skip the redundant image build",
   },
   {
@@ -465,17 +465,17 @@ const FILL_STATUS: readonly TaskStatusKey[] = [
   "working",
   "working",
   "checks",
-  "review",
+  "merge",
   "merge",
   "you",
   "working",
   "condition",
   "idle",
-  "review",
+  "checks",
   "checks",
   "not-started",
   "working",
-  "changes",
+  "checks-red",
   "merge",
   "task",
 ];
@@ -499,14 +499,12 @@ function filler(i: number): MockTask {
   switch (status) {
     case "checks":
       return { ...t, cond: `until checks pass on #${pr}`, pr };
-    case "review":
-      return { ...t, cond: `until the pool reviews #${pr}`, gates: ["pool"], pr };
     case "merge": {
       const pos = 2 + (i % 3);
       return { ...t, cond: `${pos}th in line`, pr, slot: { no: 300 + i, pos } };
     }
-    case "changes":
-      return { ...t, cond: `changes asked on #${pr}`, pr };
+    case "checks-red":
+      return { ...t, cond: "clippy fails", pr };
     case "you":
       return { ...t, cond: "until you answer", gates: ["you"] };
     case "condition":
@@ -659,7 +657,6 @@ export function graphSnapshot(
       bound: false,
       home: null,
       idle: false,
-      instance: null,
       joined: null,
       name,
       pane: `p${sessions.length + 1}`,
@@ -724,10 +721,7 @@ export function graphSnapshot(
         rung: 0,
         session,
         slug: t.slug,
-        target:
-          gate.clears.kind === "pool-review" || gate.clears.kind === "hand"
-            ? null
-            : gate.clears.ref,
+        target: gate.clears.kind === "hand" ? null : gate.clears.ref,
         tone: "info",
       });
     }
@@ -800,7 +794,17 @@ export function graphSnapshot(
       position: position.get(no) ?? null,
       pr,
       repo,
-      review: task.status === "merge" ? "approved" : "",
+      self_review:
+        task.status === "merge"
+          ? {
+              findings: 0,
+              session: sessionOf.get(task.slug) ?? "",
+              sha: sha(pr ?? no),
+              summary: "No finding left open.",
+              tool: "omp-review",
+              ts: (BASE + task.started * 60_000) / 1000,
+            }
+          : null,
       session: sessionOf.get(task.slug) ?? "",
       size: (task.files?.length ?? 0) > 1 ? "medium" : "small",
       slot: no,
@@ -842,12 +846,7 @@ export function graphSnapshot(
               merge_sha: null,
               pr: t.pr,
               repo: `${OWNER}/${t.repo}`,
-              review:
-                t.status === "merge"
-                  ? "approved"
-                  : t.status === "changes"
-                    ? "changes requested"
-                    : null,
+              self_review: merge_slots.find((s) => s.slot === t.slot?.no)?.self_review ?? null,
               slot: t.slot?.no ?? null,
               slot_state: merge_slots.find((s) => s.slot === t.slot?.no)?.state ?? null,
               state: "open",
@@ -986,14 +985,10 @@ function waitingOf(
       return byCard("moved-on") ?? of("blocker", cond);
     case "checks-red":
       return of("ci_failing", `Checks fail on ${pr}: ${cond}.`);
-    case "changes":
-      return of("review_changes", `The review asked for changes on ${pr}.`);
     case "idle":
       return of("unknown", "Overlord can see no reason it waits. Ask its session where it stands.");
     case "checks":
       return byCard("run") ?? of("ci_running", `Checks run on ${pr}.`);
-    case "review":
-      return byCard("pool-review") ?? of("review_waiting", `${pr} waits for a reviewer.`);
     case "merge":
       return t.slot?.pos === 1
         ? of("merge_call", `Slot #${t.slot.no} is next in line.`)

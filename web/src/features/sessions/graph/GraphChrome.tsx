@@ -13,7 +13,7 @@ import { TaskStatusChip } from "../TaskStatusChip";
 import { reasonOf } from "./GraphCard";
 import { type DotLook, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
 
-const LOOKS: readonly DotLook[] = ["danger", "warn", "ok", "info", "purple", "muted", "hollow"];
+const LOOKS: readonly DotLook[] = ["danger", "warn", "ok", "info", "muted", "hollow"];
 
 /** Each dot colour with the chip words it stands for ("stuck · failing"), so the key and the chips agree. */
 function dotKey(vocab: Vocab): { readonly look: DotLook; readonly label: string }[] {

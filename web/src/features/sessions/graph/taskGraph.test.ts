@@ -50,7 +50,7 @@ describe("taskGraphOf", () => {
   it("points a task waiting on something that is not a task at a hub", () => {
     const g = graphOf(30);
     const hubs = g.nodes.filter((n) => n.kind === "hub").map((n) => n.title);
-    expect(hubs).toEqual(expect.arrayContaining(["You", "Review pool"]));
+    expect(hubs).toEqual(expect.arrayContaining(["You", "Checks"]));
     const you = g.nodes.find((n) => n.kind === "hub" && n.title === "You");
     expect(edgesOfKind(g, "blocked").filter((e) => e.from === you?.id).length).toBeGreaterThan(1);
   });
