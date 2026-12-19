@@ -6,6 +6,7 @@ import {
   LENS_IMAGE,
   type LensTheme,
   lensBaseSheet,
+  lensDocument,
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,

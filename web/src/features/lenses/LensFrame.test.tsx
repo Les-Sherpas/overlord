@@ -1,6 +1,7 @@
 import { configureApi } from "@overlord/api/client";
 import type { Lens } from "@overlord/api/lenses/query";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
+import { LENS_DOCUMENT, LENS_FRAME_URL, LENS_READY } from "@overlord/core/lenses/frame";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

@@ -243,6 +243,15 @@ fn inline(raw: &str) -> Result<String, String> {
         {
             let _ = write!(out, "<strong>{}</strong>", inline(&after[..end])?);
             rest = &after[end + 2..];
+        } else if c == '*'
+            && let Some(after) = rest.strip_prefix('*')
+            && !after.starts_with(|n: char| n.is_whitespace() || n == '*')
+            && let Some(end) = after
+                .find('*')
+                .filter(|end| *end > 0 && !after[..*end].ends_with(char::is_whitespace))
+        {
+            let _ = write!(out, "<em>{}</em>", inline(&after[..end])?);
+            rest = &after[end + 1..];
         } else if c == '['
             && let Some(mid) = rest.find("](")
             && let Some(end) = rest[mid + 2..].find(')')
@@ -470,6 +479,28 @@ mod tests {
         )
         .unwrap();
         assert!(!raw.contains("<script>"), "{raw}");
+    }
+
+    #[test]
+    fn card_items_and_text_render_bold_italic_and_code_in_wrapping_rows() {
+        let html = render(
+            "card",
+            &fields(json!({
+                "text": "A *slow* and **sure** `run`, 2 * 3 * 4",
+                "items": ["B2 · **chosen**, *built*: `force` sim, a very long sentence that must wrap"]
+            })),
+        )
+        .unwrap();
+        assert!(
+            html.contains(
+                "<p>A <em>slow</em> and <strong>sure</strong> <code>run</code>, 2 * 3 * 4</p>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"ov-row-title ov-row-prose\">B2 · <strong>chosen</strong>, <em>built</em>: <code>force</code> sim,"),
+            "{html}"
+        );
     }
 
     #[test]
