@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type React from "react";
 import { NOW } from "../../../.storybook/app";
 import { STORY_PROJECT, withDock } from "../../../.storybook/dock";
 import { withReading } from "../../../.storybook/frame";
@@ -109,3 +110,56 @@ export const AnsweredDark: Story = { ...Answered, globals: { theme: "dark" } };
 
 /** An earlier entry of the same lens id: its title and a Replaced tag, the newer entry holds the lens. */
 export const Replaced: Story = { args: { revised: true } };
+
+/** A diagram as an agent draws one: an SVG scaled to the chat's width, nothing in it scrolls. */
+const DIAGRAM_HTML =
+  '<section class="ov-section"><svg viewBox="0 0 1420 600" width="100%" role="img" aria-label="Pipeline"><g><rect x="10" y="20" width="230" height="46" rx="8" fill="var(--card)" stroke="var(--border)"/><text x="20" y="40" fill="var(--foreground)">Recorder</text></g><g><rect x="500" y="260" width="230" height="46" rx="8" fill="var(--card)" stroke="var(--border)"/><text x="510" y="280" fill="var(--foreground)">Transcriber</text></g><g><rect x="1100" y="520" width="230" height="46" rx="8" fill="var(--card)" stroke="var(--border)"/><text x="1110" y="540" fill="var(--foreground)">Store</text></g></svg></section>';
+
+/** A table wider than the chat: the frame scrolls it sideways, as a normal nested scroller. */
+const WIDE_TABLE_HTML = `<table><tr>${Array.from({ length: 14 }, (_, i) => `<th>Column ${i + 1} header</th>`).join("")}</tr><tr>${Array.from({ length: 14 }, (_, i) => `<td>Row value ${i + 1}</td>`).join("")}</tr></table>`;
+
+/** The chat's transcript, short enough to scroll: filler rows around the lens (`scripts/lens-scroll.ts` wheels over it). */
+function InLog(args: React.ComponentProps<typeof LensMessage>) {
+  const filler = (key: string) =>
+    ["a", "b", "c", "d", "e", "f"].map((row) => (
+      <p className="py-6" key={`${key}-${row}`}>
+        Earlier in the conversation, row {row}.
+      </p>
+    ));
+  return (
+    <div
+      className="flex h-[420px] flex-col overflow-y-auto overscroll-none"
+      role="log"
+      style={{ width: "100%" }}
+    >
+      {filler("before")}
+      <LensMessage {...args} />
+      {filler("after")}
+    </div>
+  );
+}
+
+/** A diagram lens inside a scrolling log: the wheel and a swipe over the frame scroll the log. */
+export const DiagramInLog: Story = {
+  parameters: { api: read("release", "Pipeline", DIAGRAM_HTML, null) },
+  render: (args) => <InLog {...args} />,
+};
+
+/** A wide table lens inside a scrolling log: sideways it scrolls the table, up and down it scrolls the log. */
+export const WideTableInLog: Story = {
+  parameters: { api: read("release", "Wide table", WIDE_TABLE_HTML, null) },
+  render: (args) => <InLog {...args} />,
+};
+
+/** A diagram in a kit card body, which sets `overscroll-behavior: contain`: the gesture would end in the frame. */
+export const ContainedDiagramInLog: Story = {
+  parameters: {
+    api: read(
+      "release",
+      "Contained diagram",
+      `<div class="ov-card-body" style="padding:0;overflow-y:auto">${DIAGRAM_HTML}</div>`,
+      null,
+    ),
+  },
+  render: (args) => <InLog {...args} />,
+};

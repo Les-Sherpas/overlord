@@ -4,6 +4,7 @@ import {
   LENS_HEIGHT,
   LENS_IMAGE,
   LENS_READY,
+  LENS_WHEEL,
 } from "@overlord/core/lenses/frame";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -275,5 +276,85 @@ describe("a lens frame's annotation", () => {
       elementPath: "p",
       url: "overlord://lens/deploys",
     });
+  });
+});
+
+describe("a wheel turn over a lens frame", () => {
+  /** A scrolling log of `extent` px in a 400px view, scrolled to `top`, around a lens frame. */
+  function mountInLog(top: number, extent = 2000) {
+    const view = render(
+      <div role="log" style={{ overflowY: "auto" }}>
+        <LensBody host="chat" html="<p>hi</p>" title="Report" />
+      </div>,
+    );
+    const log = view.getByRole("log");
+    Object.defineProperty(log, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(log, "scrollHeight", { configurable: true, value: extent });
+    log.scrollTop = top;
+    const scrollBy = vi.fn();
+    log.scrollBy = scrollBy;
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    // jsdom has no pointer: the frame is hovered unless a test says otherwise.
+    vi.spyOn(frame, "matches").mockImplementation((selector: string) => selector === ":hover");
+    return { frame, log, scrollBy };
+  }
+
+  function turn(frame: HTMLIFrameElement, deltaX: number, deltaY: number, deltaMode = 0) {
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { deltaMode, deltaX, deltaY, kind: LENS_WHEEL },
+          source: frame.contentWindow,
+        }),
+      );
+    });
+  }
+
+  it("scrolls the log the frame sits in, and lets the log see the user's wheel first", () => {
+    const { frame, log, scrollBy } = mountInLog(300);
+    const seen = vi.fn();
+    log.addEventListener("wheel", seen);
+    turn(frame, 0, -120);
+    expect(seen).toHaveBeenCalledOnce();
+    expect(scrollBy).toHaveBeenCalledWith({ behavior: "instant", left: 0, top: -120 });
+  });
+
+  it("leaves a log that is at its edge in that direction alone, and ends in the window", () => {
+    const window_ = vi.spyOn(window, "scrollBy").mockImplementation(() => undefined);
+    const { frame, scrollBy } = mountInLog(0);
+    turn(frame, 0, -120);
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(window_).toHaveBeenCalledWith({ behavior: "instant", left: 0, top: -120 });
+    window_.mockRestore();
+  });
+
+  it("ignores a turn while the pointer is elsewhere: the lens's script cannot scroll the chat by itself", () => {
+    const { frame, scrollBy } = mountInLog(300);
+    vi.spyOn(frame, "matches").mockReturnValue(false);
+    turn(frame, 0, -120);
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("moves at most one view of the log per turn, and a page-mode turn is one view of the log", () => {
+    const { frame, scrollBy } = mountInLog(300);
+    turn(frame, 0, 1e7);
+    expect(scrollBy).toHaveBeenLastCalledWith({ behavior: "instant", left: 0, top: 400 });
+    turn(frame, 0, 1, 2);
+    expect(scrollBy).toHaveBeenLastCalledWith({ behavior: "instant", left: 0, top: 400 });
+    turn(frame, 0, 3, 1);
+    expect(scrollBy).toHaveBeenLastCalledWith({ behavior: "instant", left: 0, top: 48 });
+  });
+
+  it("ignores a turn from another window", () => {
+    const { scrollBy } = mountInLog(300);
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { deltaMode: 0, deltaX: 0, deltaY: 120, kind: LENS_WHEEL },
+          source: window,
+        }),
+      );
+    });
+    expect(scrollBy).not.toHaveBeenCalled();
   });
 });

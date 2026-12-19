@@ -6,6 +6,7 @@ import {
   LENS_FRAME_CSP,
   LENS_HEIGHT,
   LENS_IMAGE,
+  LENS_WHEEL,
   type LensTheme,
   lensBaseSheet,
   lensDocument,
@@ -13,6 +14,7 @@ import {
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
+  lensWheelOf,
 } from "./frame";
 
 const TEXT = { family: "Geist, sans-serif", leading: "1.6", mono: "monospace", size: "13px" };
@@ -177,5 +179,24 @@ describe("a lens document's element picker", () => {
     ).toBeNull();
     expect(lensElementOf({ kind: "other", rect, selector: "#a", tag: "p", text: "" })).toBeNull();
     expect(lensElementOf(null)).toBeNull();
+  });
+});
+
+describe("the wheel turn a frame hands to its host", () => {
+  it("reads only its own message with finite deltas", () => {
+    expect(lensWheelOf({ deltaMode: 0, deltaX: 4, deltaY: -120, kind: LENS_WHEEL })).toEqual({
+      dx: 4,
+      dy: -120,
+      mode: "pixel",
+    });
+    expect(lensWheelOf({ deltaMode: 2, deltaX: 0, deltaY: 1, kind: LENS_WHEEL })?.mode).toBe(
+      "page",
+    );
+    expect(lensWheelOf({ deltaMode: 0, deltaX: 0, deltaY: 1, kind: "other" })).toBeNull();
+    expect(
+      lensWheelOf({ deltaMode: 0, deltaX: 0, deltaY: Number.NaN, kind: LENS_WHEEL }),
+    ).toBeNull();
+    expect(lensWheelOf({ deltaMode: 0, deltaX: "0", deltaY: 1, kind: LENS_WHEEL })).toBeNull();
+    expect(lensWheelOf({ deltaMode: 7, deltaX: 0, deltaY: 1, kind: LENS_WHEEL })).toBeNull();
   });
 });

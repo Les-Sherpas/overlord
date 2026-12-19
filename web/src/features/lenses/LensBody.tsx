@@ -17,6 +17,7 @@ import {
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
+  lensWheelOf,
 } from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
@@ -113,6 +114,68 @@ export const LENS_HOSTS = {
 } as const satisfies Record<string, { foldAtRem: number | null; near: boolean; still: boolean }>;
 
 export type LensHost = keyof typeof LENS_HOSTS;
+
+/** Whether `el` scrolls on an axis and has room left in the direction of `delta`. */
+function scrollsToward(el: Element, axis: "x" | "y", delta: number): boolean {
+  if (delta === 0) {
+    return false;
+  }
+  const style = getComputedStyle(el);
+  if (!/auto|scroll/u.test(axis === "x" ? style.overflowX : style.overflowY)) {
+    return false;
+  }
+  const [at, size, extent] =
+    axis === "x"
+      ? [el.scrollLeft, el.clientWidth, el.scrollWidth]
+      : [el.scrollTop, el.clientHeight, el.scrollHeight];
+  return delta < 0 ? at > 0 : at + size < extent - 1;
+}
+
+/** A line of a line-mode wheel turn, in pixels: what Chromium and Firefox scroll per line. */
+const WHEEL_LINE_PX = 16;
+
+/**
+ * A wheel turn the frame had no use for (`LENS_WHEEL`), taken by the page as if the pointer were beside the frame: the
+ * nearest ancestor that scrolls and has room (the chat's log, a dashboard card's body), else the window. The frame's
+ * script is the lens's, so the message is no proof of a gesture: it counts only while the pointer is over the frame, and
+ * one turn moves at most one view of the scroller (a page-mode turn is exactly one). A `wheel` event is dispatched on the
+ * frame first, so what listens to the user's wheel on the way up (the log's follow-the-end check) sees a user's turn; a
+ * listener that cancels it keeps the page where it is.
+ */
+function scrollPageBy(frame: HTMLElement, turn: NonNullable<ReturnType<typeof lensWheelOf>>): void {
+  if (!frame.matches(":hover")) {
+    return;
+  }
+  let target: Element | null = frame.parentElement;
+  while (
+    target !== null &&
+    !scrollsToward(target, "x", turn.dx) &&
+    !scrollsToward(target, "y", turn.dy)
+  ) {
+    target = target.parentElement;
+  }
+  const [width, height] =
+    target === null
+      ? [window.innerWidth, window.innerHeight]
+      : [target.clientWidth, target.clientHeight];
+  const scale = (delta: number, view: number) => {
+    const px =
+      turn.mode === "page" ? delta * view : turn.mode === "line" ? delta * WHEEL_LINE_PX : delta;
+    return Math.max(-view, Math.min(view, px));
+  };
+  const left = scale(turn.dx, width);
+  const top = scale(turn.dy, height);
+  const wheel = new WheelEvent("wheel", {
+    bubbles: true,
+    cancelable: true,
+    deltaX: left,
+    deltaY: top,
+  });
+  if (!frame.dispatchEvent(wheel)) {
+    return;
+  }
+  (target ?? window).scrollBy({ behavior: "instant", left, top });
+}
 
 /** A fold shows its lens whole only past this ratio of the fold's height: folding off a few lines helps nobody. */
 const FOLD_SLACK = 1.25;
@@ -265,6 +328,10 @@ export function LensBody({
           frameRect: { height: box.height, width: box.width, x: box.x, y: box.y },
           picked,
         });
+      }
+      const wheel = lensWheelOf(event.data);
+      if (wheel !== null && frame.current !== null) {
+        scrollPageBy(frame.current, wheel);
       }
       const opened = lensImageOf(event.data);
       if (opened !== null) {
