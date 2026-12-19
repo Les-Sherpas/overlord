@@ -1,3 +1,4 @@
+import type { BlockerJson } from "@overlord/api/client/types.gen";
 import { pulseOf } from "@overlord/core/sessions/attention";
 import { panelRows } from "@overlord/core/sessions/rows";
 import {
@@ -47,12 +48,30 @@ describe("taskGraphOf", () => {
     );
   });
 
-  it("points a task waiting on something that is not a task at a hub", () => {
-    const g = graphOf(30);
-    const hubs = g.nodes.filter((n) => n.kind === "hub").map((n) => n.title);
-    expect(hubs).toEqual(expect.arrayContaining(["You", "Checks"]));
-    const you = g.nodes.find((n) => n.kind === "hub" && n.title === "You");
-    expect(edgesOfKind(g, "blocked").filter((e) => e.from === you?.id).length).toBeGreaterThan(1);
+  it("draws no node or edge for a card that waits on something that is not a task", () => {
+    const snapshot = graphSnapshot(30);
+    const waits = snapshot.blockers.filter((b) => b.clears.kind !== "task");
+    // The board carries gates of every kind (you, checks, a run, a time) besides the task links.
+    expect(new Set(waits.map((b) => b.clears.kind))).toEqual(
+      new Set(["hand", "checks", "run", "time"]),
+    );
+    const g = taskGraphOf(snapshot, panelRows(snapshot));
+    expect(g.nodes.every((n) => n.kind === "task" || n.kind === "ghost")).toBe(true);
+    expect(g.nodes.filter((n) => n.kind === "task")).toHaveLength(30);
+    expect(g.edges.every((e) => ["depends", "merges", "continues"].includes(e.kind))).toBe(true);
+    const ends = new Set(g.edges.flatMap((e) => [e.from, e.to]));
+    expect([...ends].every((id) => g.byId.has(id))).toBe(true);
+    // Probe and local-jobs waits, the ones that drew squares, behave the same.
+    const probe = {
+      ...waits[0],
+      clears: { kind: "probe", ref: "ci-green-on-head" },
+      kind: "wait",
+      name: "probe:ci-green-on-head",
+    } as BlockerJson;
+    const local = { ...probe, clears: { kind: "local-jobs", ref: "SleepyVolta-4b9d" } };
+    const more = { ...snapshot, blockers: [...snapshot.blockers, probe, local] };
+    expect(taskGraphOf(more, panelRows(more)).nodes).toEqual(g.nodes);
+    expect(taskGraphOf(more, panelRows(more)).edges).toEqual(g.edges);
   });
 
   it("draws no continues edge until the API serves follows, and a ghost for a closed predecessor once it does", () => {
@@ -124,7 +143,7 @@ describe("what a hover and a pin light", () => {
     );
   });
 
-  it("lights a pinned task's whole chain, up and down, and the hubs it waits on", () => {
+  it("lights a pinned task's whole chain, up and down", () => {
     const g = graphOf(30);
     const chain = chainOf(g, "blocker-history");
     for (const id of [
@@ -137,7 +156,6 @@ describe("what a hover and a pin light", () => {
       expect(chain.has(id)).toBe(true);
     }
     expect(chain.has("parole-transcription")).toBe(false);
-    expect([...chain].some((id) => g.byId.get(id)?.kind === "hub")).toBe(true);
   });
 });
 

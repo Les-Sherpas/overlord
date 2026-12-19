@@ -1,14 +1,19 @@
 import type { Vocab } from "@overlord/api/vocab";
-import type {
-  TaskGraph,
-  TaskGraphEdgeKind,
-  TaskGraphTask,
+import {
+  GRAPH_GROUPS,
+  type GraphGroup,
+  graphGroupOf,
+  type TaskGraph,
+  type TaskGraphEdgeKind,
+  type TaskGraphTask,
 } from "@overlord/core/sessions/taskGraph";
 import { TASK_STATUSES, taskStatusOf, taskStatusShort } from "@overlord/core/sessions/taskStatus";
 import { word } from "@overlord/core/vocab";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, CircleHelpIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/atoms/Popover";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { TaskStatusChip } from "../TaskStatusChip";
 import { reasonOf } from "./GraphCard";
 import { type DotLook, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
@@ -29,84 +34,120 @@ const EDGE_KEY: readonly { readonly kind: TaskGraphEdgeKind; readonly label: str
   { kind: "depends", label: "waits on" },
   { kind: "merges", label: "merges after" },
   { kind: "continues", label: "continues" },
-  { kind: "blocked", label: "blocked by" },
 ];
 
-/** The colour, ring, edge and size key. Open on a desk; a phone folds it behind a button. */
-export function GraphLegend({ phone, vocab }: { readonly phone: boolean; readonly vocab: Vocab }) {
-  const [open, setOpen] = useState(!phone);
-  const key = (
-    <div className="flex flex-col gap-1.5 text-xs text-muted-foreground" id="graph-legend">
-      <ul className="flex flex-wrap gap-x-4 gap-y-1">
-        {dotKey(vocab).map((d) => (
-          <li className="flex items-center gap-1.5" key={d.label}>
-            <svg aria-hidden="true" className="size-3" viewBox="-6 -6 12 12">
-              <circle r="4.5" style={dotStyle(d.look)} />
-            </svg>
-            {d.label}
-          </li>
+const GROUP_WORDS: Readonly<Record<GraphGroup, string>> = {
+  files: "Shared files",
+  project: "Project",
+  repo: "Repository",
+};
+
+/** The Group by control: what the graph clusters its tasks by. `Project` is offered once the API serves projects. */
+export function GraphGroupBy({
+  group,
+  onGroup,
+  hasProjects,
+}: {
+  readonly group: GraphGroup;
+  readonly onGroup: (group: GraphGroup) => void;
+  readonly hasProjects: boolean;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-muted-foreground" id="graph-group-label">
+        Group by
+      </span>
+      <ToggleGroup
+        aria-labelledby="graph-group-label"
+        onValueChange={(next) => {
+          const g = graphGroupOf(next[0]);
+          if (g !== null) {
+            onGroup(g);
+          }
+        }}
+        size="sm"
+        spacing={1}
+        value={[group]}
+        variant="button"
+      >
+        {GRAPH_GROUPS.filter((g) => g !== "project" || hasProjects).map((g) => (
+          <ToggleGroupItem
+            className="pointer-coarse:h-11 pointer-coarse:min-w-11"
+            key={g}
+            value={g}
+          >
+            {GROUP_WORDS[g]}
+          </ToggleGroupItem>
         ))}
-        <li className="flex items-center gap-1.5">
-          <svg aria-hidden="true" className="size-3.5" viewBox="-8 -8 16 16">
-            <circle r="5" style={dotStyle("hollow")} />
-            <circle fill="none" r="7" stroke="var(--destructive)" strokeWidth="1.5" />
-          </svg>
-          down · stuck
-        </li>
-        <li className="flex items-center gap-1.5">
-          <svg aria-hidden="true" className="size-3.5" viewBox="-8 -8 16 16">
-            <circle r="5" style={dotStyle("hollow")} />
-            <circle
-              fill="none"
-              r="7"
-              stroke="var(--warn)"
-              strokeDasharray="2 2"
-              strokeWidth="1.5"
-            />
-          </svg>
-          asking you
-        </li>
-        <li className="flex items-center gap-1.5">
-          size = {word(vocab, "ticket", { many: true })} it holds up
-        </li>
-      </ul>
-      <ul className="flex flex-wrap gap-x-4 gap-y-1">
-        {EDGE_KEY.map((e) => (
-          <li className="flex items-center gap-1.5" key={e.kind}>
-            <svg aria-hidden="true" className="h-2 w-7" viewBox="0 0 28 8">
-              <path
-                d="M1 4 H23"
-                stroke="var(--muted-foreground)"
-                strokeDasharray={EDGE_DASH[e.kind]}
-                strokeLinecap={e.kind === "continues" ? "round" : "butt"}
-                strokeWidth="1.5"
-              />
-              <path d="M22 1 L27 4 L22 7 Z" fill="var(--muted-foreground)" />
-            </svg>
-            {e.label}
-          </li>
-        ))}
-      </ul>
+      </ToggleGroup>
     </div>
   );
-  if (!phone) {
-    return key;
-  }
+}
+
+/** The graph's key behind a `?` button: state dots, rings, dot size and edge kinds. Only tasks are drawn; waits live in the task cards. */
+export function GraphLegend({ vocab }: { readonly vocab: Vocab }) {
   return (
-    <div className="flex flex-col gap-2">
-      <Button
-        aria-controls="graph-legend"
-        aria-expanded={open}
-        className="w-fit"
-        onClick={() => setOpen(!open)}
-        size="xs"
-        variant="ghost"
-      >
-        Legend
-        <ChevronDownIcon className={open ? "rotate-180" : ""} />
-      </Button>
-      {open ? key : null}
-    </div>
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button aria-label="Legend" size="icon-sm" title="Legend" variant="outline">
+            <CircleHelpIcon />
+          </Button>
+        }
+      />
+      <PopoverContent align="end" className="w-80" id="graph-legend">
+        <div className="flex flex-col gap-2 text-xs text-muted-foreground">
+          <ul className="flex flex-col gap-1">
+            {dotKey(vocab).map((d) => (
+              <li className="flex items-center gap-1.5" key={d.label}>
+                <svg aria-hidden="true" className="size-3 shrink-0" viewBox="-6 -6 12 12">
+                  <circle r="4.5" style={dotStyle(d.look)} />
+                </svg>
+                {d.label}
+              </li>
+            ))}
+            <li className="flex items-center gap-1.5">
+              <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="-8 -8 16 16">
+                <circle r="5" style={dotStyle("hollow")} />
+                <circle fill="none" r="7" stroke="var(--destructive)" strokeWidth="1.5" />
+              </svg>
+              down · stuck
+            </li>
+            <li className="flex items-center gap-1.5">
+              <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="-8 -8 16 16">
+                <circle r="5" style={dotStyle("hollow")} />
+                <circle
+                  fill="none"
+                  r="7"
+                  stroke="var(--warn)"
+                  strokeDasharray="2 2"
+                  strokeWidth="1.5"
+                />
+              </svg>
+              asking you
+            </li>
+            <li>size = {word(vocab, "ticket", { many: true })} it holds up</li>
+          </ul>
+          <ul className="flex flex-col gap-1 border-t pt-2">
+            {EDGE_KEY.map((e) => (
+              <li className="flex items-center gap-1.5" key={e.kind}>
+                <svg aria-hidden="true" className="h-2 w-7 shrink-0" viewBox="0 0 28 8">
+                  <path
+                    d="M1 4 H23"
+                    stroke="var(--muted-foreground)"
+                    strokeDasharray={EDGE_DASH[e.kind]}
+                    strokeLinecap={e.kind === "continues" ? "round" : "butt"}
+                    strokeWidth="1.5"
+                  />
+                  <path d="M22 1 L27 4 L22 7 Z" fill="var(--muted-foreground)" />
+                </svg>
+                {e.label}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -138,7 +179,7 @@ export function NeedsLook({
 }) {
   const [open, setOpen] = useState(!phone);
   if (tasks.length === 0) {
-    return <p className="text-xs text-muted-foreground">Nothing needs a look.</p>;
+    return null;
   }
   const list = (
     <ul className="grid gap-x-4 gap-y-1 md:grid-cols-2" id="graph-needs-look">

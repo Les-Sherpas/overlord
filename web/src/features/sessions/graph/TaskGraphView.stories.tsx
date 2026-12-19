@@ -6,6 +6,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useMemo, useState } from "react";
 import { expect, userEvent, within } from "storybook/test";
 import { type GraphFixtureSize, graphSnapshot } from "./fixtures";
+import { GraphGroupBy, GraphLegend } from "./GraphChrome";
 import { TaskGraphView } from "./TaskGraphView";
 
 /** The view over the mock board at `size` tasks, with its group, pin and lit class held in state as the page holds them. */
@@ -34,12 +35,15 @@ function Graph({
   const [pinned, setPinned] = useState(firstPin);
   const [lit, setLit] = useState(firstLit);
   return (
-    <div className="p-4">
+    <div className="flex flex-col gap-3 p-4">
+      <div className="flex items-center justify-between">
+        <GraphGroupBy group={group} hasProjects={projects} onGroup={setGroup} />
+        <GraphLegend vocab={{}} />
+      </div>
       <TaskGraphView
         graph={graph}
         group={group}
         lit={lit}
-        onGroup={setGroup}
         onLit={setLit}
         onPin={setPinned}
         phone={phone}
@@ -69,7 +73,7 @@ export const TenDark: Story = { args: { size: 10 }, globals: { theme: "dark" } }
 export const Thirty: Story = { args: { size: 30 } };
 export const ThirtyDark: Story = { args: { size: 30 }, globals: { theme: "dark" } };
 
-/** 60 tasks: past 30, blocked-by edges draw only when lit and quiet labels are left to hover. */
+/** 60 tasks: past 30, quiet labels are left to hover. */
 export const Sixty: Story = { args: { size: 60 } };
 export const SixtyDark: Story = { args: { size: 60 }, globals: { theme: "dark" } };
 
@@ -92,7 +96,7 @@ export const LitDown: Story = { args: { lit: "down", size: 30 } };
 /** Reduced motion: the simulation runs to rest unseen and the settled graph fades in. */
 export const ReducedMotion: Story = { args: { reduced: true, size: 30 } };
 
-/** A phone: one scrolling column, no hubs, the legend and the needs-a-look list folded. */
+/** A phone: one scrolling column, the needs-a-look list folded. */
 export const OnAPhone: Story = {
   args: { phone: true, size: 30 },
   globals: { viewport: { isRotated: false, value: "mobile1" } },

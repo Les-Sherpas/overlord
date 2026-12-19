@@ -60,7 +60,6 @@ export const RING_STROKE: Readonly<Record<Attention, string>> = {
 
 /** Dash pattern per edge kind: a second cue besides the arrowhead. */
 export const EDGE_DASH: Readonly<Record<TaskGraphEdgeKind, string | undefined>> = {
-  blocked: "1 3",
   continues: "1 4",
   depends: undefined,
   merges: "6 3",
