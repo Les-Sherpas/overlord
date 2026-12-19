@@ -2,6 +2,24 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.0.0](https://github.com/Les-Sherpas/overlord/compare/v14.1.0...v15.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **merge:** `reviewer_show`, `review verdict`, `merge attach --reviewer` and the `reviewers.*` and `merge.async_review.*` settings are gone. Before `merge_update ready`, record a self-review of the head with `merge_review`.
+
+### Features
+
+* **blockers:** only the main session and the user park; ticket sessions wait with a timeout ([#359](https://github.com/Les-Sherpas/overlord/issues/359)) ([55e2f33](https://github.com/Les-Sherpas/overlord/commit/55e2f334d6659e4a1a2e5cec2847d42df2242be8))
+* **db:** migration 119 drops the reviewer pool's tables and adds merge_self_reviews ([#328](https://github.com/Les-Sherpas/overlord/issues/328)) ([ab73ccc](https://github.com/Les-Sherpas/overlord/commit/ab73ccc37696b56deb7df38bdbdcb03135cdeac0))
+* **dock:** smooth Motion transitions in the right dock ([#354](https://github.com/Les-Sherpas/overlord/issues/354)) ([4afea84](https://github.com/Les-Sherpas/overlord/commit/4afea841a4b73662775f7d34486e2eb3ef287e27))
+* **lenses:** lenses and plugins call external APIs with secrets by ref ([#362](https://github.com/Les-Sherpas/overlord/issues/362)) ([161d092](https://github.com/Les-Sherpas/overlord/commit/161d09218961b112adf20f0450e3924cc39ac51e))
+* **lenses:** size a lens frame to its content in every host ([#355](https://github.com/Les-Sherpas/overlord/issues/355)) ([ee4fecb](https://github.com/Les-Sherpas/overlord/commit/ee4fecb3905b915f1ebe7e9211fe82618514de91))
+* **merge:** a recorded self-review replaces the reviewer pool ([#328](https://github.com/Les-Sherpas/overlord/issues/328)) ([ab73ccc](https://github.com/Les-Sherpas/overlord/commit/ab73ccc37696b56deb7df38bdbdcb03135cdeac0))
+* **merge:** wake a slot's session when its PR conflicts; end wait cards when their condition holds ([#357](https://github.com/Les-Sherpas/overlord/issues/357)) ([9893313](https://github.com/Les-Sherpas/overlord/commit/989331304db5c5232216bf30e4989d9969d7c117))
+* **tasks:** Graph view of the Tasks page, Obsidian-style force graph ([#361](https://github.com/Les-Sherpas/overlord/issues/361)) ([4aa1a88](https://github.com/Les-Sherpas/overlord/commit/4aa1a885a4ea55ad87543844cea37d391dad1b67))
+
 ## [14.1.0](https://github.com/Les-Sherpas/overlord/compare/v14.0.0...v14.1.0) (2026-12-19)
 
 
