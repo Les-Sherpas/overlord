@@ -2,8 +2,11 @@
 //! change): the JSON state, the session cursor, the model, the last error and the schedule. A row's `next_run_ts` is
 //! the whole schedule — NULL means paused — so a restart resumes every row and no orphan exists. Only the ticket its
 //! session is on (`ON_SQL`) is scheduled: a session's file is one conversation, the ticket's it runs, so a run for any
-//! other ticket it holds would sum up that one's turns. A ticket no session is on (queued, parked on a wait, handed
-//! back) keeps its last state and reads it flagged `held` until one is on it again; a closed ticket reads the final
+//! other ticket it holds would sum up that one's turns. A Blockers card or a task link does not pause it: a card is
+//! what the session declared it waits for, not what it does, and it keeps working under one (rebasing, pushing while
+//! CI runs); a run with no new turns is a skip, so an idle session costs no model call. A ticket no session is on
+//! (queued, handed back) keeps its last state and reads it flagged `held` until one is on it again, and so does one
+//! waiting on a card or link whose session wrote nothing new for [`STALE_INTERVALS`]; a closed ticket reads the final
 //! state its close stamped ([`finalize`]), which no run overwrites; a removed ticket takes its row and history.
 
 use std::collections::{HashMap, HashSet};
@@ -56,8 +59,9 @@ pub struct WatcherRow {
     pub updated_ts: Option<f64>,
 }
 
-/// What the panel and `subject show` read from a row: the last state, whether it is held (the ticket open and no
-/// session on it, so the state is from before it was queued or parked and nothing updates it), when it last succeeded,
+/// What the panel and `subject show` read from a row: the last state, whether it is held (the ticket open and either no
+/// session on it, or a card or task link it waits on and nothing new from its session for [`STALE_INTERVALS`], so the
+/// state is from before and nothing updates it until the session works again), when it last succeeded,
 /// the last failure, and whether it reads stale (a session on the ticket, watchers on, a state, and either a failure or
 /// no success in three intervals).
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
@@ -98,8 +102,9 @@ const COLUMNS_W: &str = "w.slug, w.state, w.session_file, w.cursor, w.model, w.e
      w.last_ok_ts, w.next_run_ts, w.updated_ts";
 
 /// Whether a session is on the ticket `s` (a `subjects` row under that alias), as 0 or 1: open, held, started (no
-/// start prompt still waiting in `pending_brief`), the oldest open ticket of its session (the one it runs, the rest
-/// wait behind it: `store::capacity`), and not stopped on an open task link or `wait`/`parked` Blockers card.
+/// start prompt still waiting in `pending_brief`) and the oldest open ticket of its session (the one it runs, the rest
+/// wait behind it: `store::capacity`). An open card or task link leaves it on: its session's turns are still this
+/// ticket's, and [`WAITING_SQL`] with the row's last read decides whether it reads held.
 const ON_SQL: &str = concat!(
     "CASE WHEN ",
     held_open_ticket_sql!(),
@@ -107,13 +112,15 @@ const ON_SQL: &str = concat!(
        ",
     head_ticket_sql!(),
     "
-       AND NOT EXISTS (SELECT 1 FROM blockers p
-                        WHERE p.workspace = s.workspace AND p.slug = s.slug AND p.kind IN ('wait', 'parked')
-                          AND p.cleared_ts IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM task_deps d
-                        WHERE d.workspace = s.workspace AND d.slug = s.slug AND d.resolved_ts IS NULL)
      ELSE 0 END"
 );
+
+/// Whether the ticket `s` waits on an open `wait`/`parked` Blockers card or an unresolved task link, as 0 or 1.
+const WAITING_SQL: &str = "(EXISTS (SELECT 1 FROM blockers p
+                    WHERE p.workspace = s.workspace AND p.slug = s.slug AND p.kind IN ('wait', 'parked')
+                      AND p.cleared_ts IS NULL)
+     OR EXISTS (SELECT 1 FROM task_deps d
+                 WHERE d.workspace = s.workspace AND d.slug = s.slug AND d.resolved_ts IS NULL))";
 
 /// One ticket's row, or none.
 pub fn row(db: &Db, key: &str, slug: &str) -> Result<Option<WatcherRow>, Error> {
@@ -170,8 +177,7 @@ pub fn watchers_view(db: &Db, key: &str) -> Result<WatchersView, Error> {
 
 /// Give every open ticket in an enabled workspace a row, and keep each row's schedule to whether a session is on its
 /// ticket (`ON_SQL`): a paused row is re-armed once one is (a dispatch's start, a re-assign, the ticket before it
-/// closed, its wait released, the daemon's start), an armed one is paused once none is (queued behind another, parked
-/// on a wait). Idempotent.
+/// closed, the daemon's start), an armed one is paused once none is (queued behind another, unassigned). Idempotent.
 pub fn ensure_open(db: &Db, now: f64) -> Result<usize, Error> {
     let mut changed = 0;
     for listing in list_workspaces(db)? {
@@ -563,23 +569,23 @@ fn cutoff(db: &Db, key: &str) -> Result<f64, Error> {
 /// One ticket's reading for the panel and `subject show`: its state, when it last succeeded, its last error, and
 /// whether it reads stale. `None` when no row exists.
 pub fn view(db: &Db, key: &str, slug: &str, now: f64) -> Result<Option<WatcherOut>, Error> {
-    let Some((row, closed, on)) = db
+    let Some((row, facts)) = db
         .conn()
         .query_row(
             &format!(
-                "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL} FROM watchers w
+                "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL}, coalesce({WAITING_SQL}, 0) FROM watchers w
                    LEFT JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
                   WHERE w.workspace=?1 AND w.slug=?2"
             ),
             [key, slug],
-            |r| Ok((WatcherRow::of(r)?, r.get(11)?, r.get(12)?)),
+            row_facts,
         )
         .optional()?
     else {
         return Ok(None);
     };
     let (enabled, interval) = settings(db, key)?;
-    Ok(Some(out(row, closed, on, enabled, interval, now)))
+    Ok(Some(out(row, facts, enabled, interval, now)))
 }
 
 /// The reading for a list of tickets (the panel's table), one query per workspace rather than one per row.
@@ -594,32 +600,51 @@ pub fn for_subjects(
         return Ok(HashMap::new());
     }
     let (enabled, interval) = settings(db, key)?;
-    let rows: Vec<(WatcherRow, bool, bool)> = db
+    let rows: Vec<(WatcherRow, TicketFacts)> = db
         .conn()
         .prepare(&format!(
-            "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL} FROM watchers w
+            "SELECT {COLUMNS_W}, NOT ({OPEN_TICKET_SQL}), {ON_SQL}, coalesce({WAITING_SQL}, 0) FROM watchers w
                LEFT JOIN subjects s ON s.workspace = w.workspace AND s.slug = w.slug
               WHERE w.workspace=?1"
         ))?
-        .query_map([key], |r| Ok((WatcherRow::of(r)?, r.get(11)?, r.get(12)?)))?
+        .query_map([key], row_facts)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows
         .into_iter()
-        .filter(|(row, _, _)| wanted.contains(row.slug.as_str()))
-        .map(|(row, closed, on)| {
-            (
-                row.slug.clone(),
-                out(row, closed, on, enabled, interval, now),
-            )
-        })
+        .filter(|(row, _)| wanted.contains(row.slug.as_str()))
+        .map(|(row, facts)| (row.slug.clone(), out(row, facts, enabled, interval, now)))
         .collect())
 }
 
-/// [`view`]'s shape from one row: `closed`, its ticket is; `on`, a session is on it ([`ON_SQL`]).
-fn out(
-    row: WatcherRow,
+/// What [`out`] reads of a row's ticket beside the row: `closed`, it is; `on`, a session is on it ([`ON_SQL`]);
+/// `waiting`, it waits on an open card or task link ([`WAITING_SQL`]).
+#[derive(Debug, Clone, Copy)]
+struct TicketFacts {
     closed: bool,
     on: bool,
+    waiting: bool,
+}
+
+/// A row of [`view`]'s and [`for_subjects`]' query: the watcher's columns, then [`TicketFacts`].
+fn row_facts(r: &rusqlite::Row<'_>) -> rusqlite::Result<(WatcherRow, TicketFacts)> {
+    Ok((
+        WatcherRow::of(r)?,
+        TicketFacts {
+            closed: r.get(11)?,
+            on: r.get(12)?,
+            waiting: r.get(13)?,
+        },
+    ))
+}
+
+/// [`view`]'s shape from one row and its ticket's [`TicketFacts`].
+fn out(
+    row: WatcherRow,
+    TicketFacts {
+        closed,
+        on,
+        waiting,
+    }: TicketFacts,
     enabled: bool,
     interval: i64,
     now: f64,
@@ -628,11 +653,19 @@ fn out(
         .state
         .as_deref()
         .and_then(|text| serde_json::from_str::<TicketState>(text).ok());
-    // An open ticket no session is on (queued behind another, parked on a wait, handed back) has no watcher running:
-    // its state is the last one from before, which the reader must not take for current progress.
-    let held = !closed && !on && state.is_some();
+    // The session wrote nothing the watcher could read for three intervals: the last run that read new turns
+    // (`updated_ts`) is that old and none failed since (a failure means turns it could not sum up: stale, not idle).
+    let quiet = row.error.is_none()
+        && row
+            .updated_ts
+            .is_none_or(|ts| now - ts > STALE_INTERVALS * seconds(interval));
+    // An open ticket no session is on (queued behind another, handed back) has no watcher running, and one waiting on a
+    // card or link whose session went quiet has nothing new to read: its state is the last one from before, which the
+    // reader must not take for current progress. A session working under its card keeps it live.
+    let held = !closed && state.is_some() && (!on || (waiting && quiet));
     // A paused row (no next run: the switch off) is not late; only a scheduled one a session is on is.
-    let behind = on
+    let behind = !held
+        && on
         && enabled
         && row.next_run_ts.is_some()
         && state.is_some()
@@ -1081,22 +1114,32 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_parked_on_a_wait_is_not_watched_until_the_wait_is_released() {
+    fn a_ticket_parked_on_a_wait_is_still_watched_and_reads_live_while_its_session_writes() {
         let db = workspace();
         ticket(&db, "t", Some("Agent A"));
         ensure_open(&db, T0).unwrap();
         park(&db, "t", "Agent A");
         ensure_open(&db, T0 + 1.0).unwrap();
-        assert_eq!(claim_due(&db, T0 + 3_600.0, 5).unwrap(), Vec::new());
-        assert_eq!(row(&db, KEY, "t").unwrap().unwrap().next_run_ts, None);
-        release(&db, "t");
-        ensure_open(&db, T0 + 10.0).unwrap();
         assert_eq!(
             claim_due(&db, T0 + 3_600.0, 5).unwrap(),
             vec![Claimed {
                 workspace: KEY.to_owned(),
                 slug: "t".to_owned()
-            }]
+            }],
+            "the card is a declaration, not the session's state: its turns are still read"
+        );
+        wrote(&db, "t", 0.4);
+        assert!(
+            !view(&db, KEY, "t", T0 + 1.0).unwrap().unwrap().held,
+            "a fresh read under the card is live"
+        );
+        let quiet = view(&db, KEY, "t", T0 + 3_600.0).unwrap().unwrap();
+        assert!(quiet.held, "nothing new for an hour under the card: held");
+        assert!(!quiet.stale);
+        release(&db, "t");
+        assert!(
+            !view(&db, KEY, "t", T0 + 3_600.0).unwrap().unwrap().held,
+            "no card: an idle session's watcher reads its last state as current"
         );
     }
 

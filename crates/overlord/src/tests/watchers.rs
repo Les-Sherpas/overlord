@@ -419,6 +419,9 @@ async fn no_new_turns_calls_no_model_and_keeps_the_state() {
     assert_eq!(world.row().last_run_ts, Some(T0 + 45.0));
 }
 
+/// A wait card is what the session said it waits for, not what it does: while it keeps working under the card (rebasing,
+/// pushing while CI runs) its watcher reads the new turns; once it goes quiet, a run calls no model and the row reads
+/// held, its last state from before.
 #[tokio::test]
 async fn an_invalid_answer_keeps_the_previous_state_and_backs_off() {
     let world = World::new();

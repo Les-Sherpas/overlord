@@ -6,7 +6,13 @@ import { attentionOf } from "@overlord/core/sessions/attention";
 import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
 import { linkDetail, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
-import { heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
+import {
+  heldAt,
+  heldMark,
+  heldOn,
+  type PanelRow,
+  type SubjectRow,
+} from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
 import {
@@ -66,7 +72,8 @@ type PanelColumnsOpts = {
  * The title cell: its session's activity as a dot (`ActivityDot`) before the title, the title in full (it wraps, never
  * cuts), then muted what the watcher last summed up, led by when it did, wrapped to two lines at most: the summary is the
  * line that yields, the age leads it so it always shows. Both lines start past the dot. A held summary
- * (`SubjectRow.held`) reads dimmed, its time "as of …", with what stopped it on hover. A ticket's open alerts stay off
+ * (`SubjectRow.held`) reads dimmed, led by what it waits on ("waiting on B12") or else its time "as of …", with when and
+ * what stopped it on hover. A ticket's open alerts stay off
  * the table (the ticket's side panel and the logs keep them), but for a stalled one: a small chip after the title, its
  * reason on hover.
  */
@@ -83,7 +90,11 @@ function TitleCell({
   const at = summary === "" ? null : (row.subject.watcher?.last_ok ?? null);
   const stalled = stalledReason(row.subject);
   const ageWord =
-    at === null ? "" : row.held ? `as of ${agoPast(at, now)}` : `updated ${agoPast(at, now)}`;
+    at === null
+      ? ""
+      : row.held
+        ? (heldOn(row.subject) ?? `as of ${agoPast(heldAt(row.subject), now)}`)
+        : `updated ${agoPast(at, now)}`;
   return (
     <span className="flex min-w-0 items-start gap-2">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">

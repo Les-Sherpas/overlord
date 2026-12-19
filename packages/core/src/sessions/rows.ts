@@ -34,8 +34,8 @@ export type SubjectRow = {
   readonly state: TicketState | null;
   /**
    * Whether that state is held (`WatcherOut.held`): the ticket is open and no session is on it (queued behind its
-   * session's current one, parked on a wait, handed back), so the state is from before and nothing updates it. A row
-   * draws a held state dimmed, with `heldMark`.
+   * session's current one, handed back), or it waits on a card or task link and its session wrote nothing new for a
+   * while, so the state is from before. A row draws a held state dimmed, with `heldMark`.
    */
   readonly held: boolean;
   /**
@@ -83,9 +83,36 @@ const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
   unassigned: "its session let it go",
 };
 
-/** A held state's mark: when it was last read true, and what stopped it ("as of 2 hours ago, before it parked"). */
+/**
+ * What a held state waits on, said in place of its age: "waiting on B12" for the Blockers card that holds it, "waiting
+ * on <ticket>" for a task link; null for any other hold (queued, handed back), whose age is the fact worth reading.
+ */
+export function heldOn(s: TableTicket): string | null {
+  if (s.waiting?.kind === "blocker" && s.waiting.card !== undefined) {
+    return `waiting on ${s.waiting.card.id}`;
+  }
+  if (s.waiting?.kind === "dep" && s.waiting.ticket !== undefined) {
+    return `waiting on ${s.waiting.ticket}`;
+  }
+  return null;
+}
+
+/**
+ * When a held state was last read from new turns: the state's own stamp (overlordd writes it on every read that found
+ * some), not `last_ok`, which a run with nothing new moves too.
+ */
+export function heldAt(s: TableTicket): string | undefined {
+  return s.watcher?.state?.updated_at ?? s.watcher?.last_ok ?? undefined;
+}
+
+/** A held state's mark: when it was last read true, and what stopped it ("as of 2 hours ago, before it parked", "as of
+ * 2 hours ago, waiting on B12"). */
 export function heldMark(s: TableTicket, now: number): string {
-  const at = s.watcher?.last_ok ?? s.watcher?.state?.updated_at;
+  const at = heldAt(s);
+  const on = heldOn(s);
+  if (on !== null) {
+    return `as of ${agoPast(at, now)}, ${on}`;
+  }
   const by = (s.waiting === undefined ? undefined : HELD_BY[s.waiting.kind]) ?? "it paused";
   return `as of ${agoPast(at, now)}, before ${by}`;
 }

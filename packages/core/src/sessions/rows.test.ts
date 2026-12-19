@@ -2,7 +2,7 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
 import { attentionOf } from "./attention";
-import { panelRows } from "./rows";
+import { heldMark, heldOn, panelRows } from "./rows";
 
 const PANEL = snapshotOf(fixture);
 
