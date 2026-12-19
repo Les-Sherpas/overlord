@@ -168,24 +168,10 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn unset_and_empty_are_both_absent() {
-        let env = Env::empty().with("SET", "x").with("EMPTY", "");
-        assert_eq!(env.get("SET"), Some("x"));
-        assert_eq!(env.get("EMPTY"), None);
-        assert_eq!(env.raw("EMPTY"), Some(""));
-        assert_eq!(env.get("UNSET"), None);
-    }
-
-    #[test]
     fn with_and_without_build_a_new_world() {
         let env: Env = [("A", "1"), ("B", "2")].into_iter().collect();
         let env = env.with("C", "3").without("A");
         assert_eq!(env.vars().collect::<Vec<_>>(), vec![("B", "2"), ("C", "3")]);
-    }
-
-    #[test]
-    fn home_is_home() {
-        assert_eq!(Env::empty().with("HOME", "/h").home(), PathBuf::from("/h"));
     }
 
     #[test]

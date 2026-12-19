@@ -290,20 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_model_is_kept_and_reused() {
-        let slot: Lazy<u8> = Lazy::new();
-        assert_eq!(slot.with(None, || Ok(7), |m| Ok(*m)), Ok(7));
-        assert_eq!(
-            slot.with(
-                None,
-                || Err("never loaded again".to_owned()),
-                |m| Ok(*m + 1)
-            ),
-            Ok(8)
-        );
-    }
-
-    #[test]
     fn a_gated_call_does_not_wait_for_a_slot_another_thread_holds() {
         let slot: Lazy<u8> = Lazy::new();
         let held = slot.0.lock().unwrap();

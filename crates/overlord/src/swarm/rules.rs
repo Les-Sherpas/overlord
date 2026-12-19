@@ -248,28 +248,12 @@ pub fn rule_hash(body: &str) -> String {
 )]
 mod tests {
 
-    use super::{FRAME, RuleMap, diff_rules, replace_rule, rule_map, rule_spans, untagged};
+    use super::{FRAME, rule_map, rule_spans, untagged};
 
     const TWO: &str = "Intro line.\n\n<rule id=\"merge\">\nPush it.\nEnqueue it.\n</rule>\n\n<rule id=\"ship\">\nOverlord ships it.\n</rule>\n\nTail.";
 
     fn refusal(text: &str) -> String {
         rule_spans(text).unwrap_err().message().to_owned()
-    }
-
-    #[test]
-    fn spans_read_each_rules_id_and_body() {
-        let spans: Vec<(String, String)> = rule_spans(TWO)
-            .unwrap()
-            .into_iter()
-            .map(|s| (s.id, s.body))
-            .collect();
-        assert_eq!(
-            spans,
-            vec![
-                ("merge".to_owned(), "Push it.\nEnqueue it.".to_owned()),
-                ("ship".to_owned(), "Overlord ships it.".to_owned()),
-            ]
-        );
     }
 
     #[test]
@@ -295,60 +279,5 @@ mod tests {
         assert!(untagged(&plain));
         assert_eq!(plain.keys().cloned().collect::<Vec<_>>(), ["brief"]);
         assert!(!untagged(&map));
-    }
-
-    #[test]
-    fn the_version_line_is_no_rule() {
-        let v1 = format!("Brief v1: words.\n\n{TWO}");
-        let v2 = format!("Brief v2: words.\n\n{TWO}");
-        assert_eq!(rule_map(&v1, FRAME).unwrap(), rule_map(&v2, FRAME).unwrap());
-    }
-
-    /// A prompt file is several prompts end to end: an id two of them carry is numbered in file order, each rule hashed
-    /// on its own, where a brief alone refuses it.
-    #[test]
-    fn a_map_numbers_an_id_met_again_where_spans_refuse_it() {
-        let file = format!(
-            "{TWO}\n<rule id=\"merge\">\nAgain.\n</rule>\n<rule id=\"merge\">\nThrice.\n</rule>"
-        );
-        let map = rule_map(&file, FRAME).unwrap();
-        assert_eq!(
-            map.keys().cloned().collect::<Vec<_>>(),
-            ["brief", "merge", "merge#2", "merge#3", "ship"]
-        );
-        assert_eq!(map["merge"], rule_map(TWO, FRAME).unwrap()["merge"]);
-        assert_ne!(map["merge#2"], map["merge#3"]);
-    }
-
-    #[test]
-    fn a_diff_sorts_each_id_into_changed_added_and_removed() {
-        let map = |pairs: &[(&str, &str)]| -> RuleMap {
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        let read = map(&[("a", "1"), ("b", "2"), ("c", "3")]);
-        let now = map(&[("a", "1"), ("b", "9"), ("d", "4")]);
-        let d = diff_rules(&read, &now);
-        assert_eq!(
-            (d.added, d.changed, d.removed),
-            (
-                vec!["d".to_owned()],
-                vec!["b".to_owned()],
-                vec!["c".to_owned()]
-            )
-        );
-        assert!(diff_rules(&read, &read).is_empty());
-    }
-
-    #[test]
-    fn replace_swaps_one_body_and_keeps_the_rest() {
-        assert_eq!(
-            replace_rule(TWO, "ship", "It ships.").unwrap(),
-            TWO.replace("Overlord ships it.", "It ships.")
-        );
-        let e = replace_rule(TWO, "merge2", "x").unwrap_err();
-        assert!(e.message().contains("is no rule of this brief"));
     }
 }

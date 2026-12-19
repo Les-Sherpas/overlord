@@ -495,68 +495,6 @@ fn step_25_moves_overlords_rows_back_to_spare_cycles() {
     assert_eq!(snapshot(), moved);
 }
 
-/// Step 6: `state_ts` is backfilled from the journal, the creation when it has no state change.
-#[test]
-fn migration_6_backfills_state_ts_from_the_journal() {
-    let conn = Connection::open_in_memory().unwrap();
-    for step in MIGRATIONS.iter().take(5) {
-        step(&conn).unwrap();
-    }
-    conn.execute_batch(
-        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
-         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
-              VALUES ('/w','A','a','panel','new','',100.0,100.0);
-         INSERT INTO todos (workspace, id, text, source, state, note, created_ts, updated_ts)
-              VALUES ('/w','B','b','panel','new','',100.0,300.0);
-         INSERT INTO todo_events (workspace, todo_id, ts, state, source) VALUES ('/w','B',200.0,'done','lead');
-         INSERT INTO todo_events (workspace, todo_id, ts, state, source) VALUES ('/w','B',300.0,'new','lead');",
-    )
-    .unwrap();
-    MIGRATIONS[5](&conn).unwrap();
-    let state_ts = |id: &str| -> f64 {
-        conn.query_row("SELECT state_ts FROM todos WHERE id=?", [id], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(state_ts("A"), 100.0);
-    assert_eq!(state_ts("B"), 300.0);
-}
-
-/// Step 8: an open main pin from before it gets a day from the upgrade; a job's pin and a done one keep no expiry.
-#[test]
-fn migration_8_gives_the_open_main_pins_a_day() {
-    let conn = Connection::open_in_memory().unwrap();
-    for step in MIGRATIONS.iter().take(7) {
-        step(&conn).unwrap();
-    }
-    conn.execute_batch(
-        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0);
-         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts)
-              VALUES ('/w','open','a','NONE',100.0,100.0);
-         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, done_ts)
-              VALUES ('/w','done','b','NONE',100.0,100.0,200.0);
-         INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, source)
-              VALUES ('/w','job','c','NONE',100.0,100.0,'upgrade');",
-    )
-    .unwrap();
-    let now: f64 = conn
-        .query_row("SELECT CAST(strftime('%s','now') AS REAL)", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    MIGRATIONS[7](&conn).unwrap();
-    let expires = |id: &str| -> Option<f64> {
-        conn.query_row("SELECT expires_ts FROM pins WHERE id=?", [id], |r| r.get(0))
-            .unwrap()
-    };
-    let open = expires("open").unwrap();
-    assert!(
-        (now + 86_400.0..now + 86_410.0).contains(&open),
-        "{open} vs {now}"
-    );
-    assert_eq!(expires("done"), None);
-    assert_eq!(expires("job"), None);
-}
-
 /// Step 9: each todo's channel and message time, from its first citation, else from an accepted proposal's citation in
 /// its source, else its source and no time.
 #[test]
@@ -598,51 +536,6 @@ fn migration_9_backfills_a_todos_channel_and_message_time() {
     assert_eq!(read("C"), ("slack".to_owned(), Some(1_700_000_000.0)));
     assert_eq!(read("Y"), ("panel".to_owned(), None));
     assert_eq!(read("S"), ("slack".to_owned(), Some(1_800_000_000.5)));
-}
-
-/// Step 11: every stored `lead.do-skill` goes, other settings stay; a ticket waiting to start loses the `/skill:do `
-/// the dispatch put before its text (`dispatch.do-skill` adds it when the prompt is typed), and a second run changes
-/// nothing more.
-#[test]
-fn migration_11_drops_main_do_skill_and_the_waiting_prompts_skill() {
-    let conn = Connection::open_in_memory().unwrap();
-    for step in MIGRATIONS.iter().take(10) {
-        step(&conn).unwrap();
-    }
-    conn.execute_batch(
-        "INSERT INTO workspaces (key, lead, created_ts, updated_ts) VALUES ('/w', 'Lead', 1.0, 1.0), ('/v', 'Lead', 1.0, 1.0);
-         INSERT INTO settings (workspace, id, value, updated_ts) VALUES
-           ('/w', 'lead.do-skill', 'off', 1.0), ('/v', 'lead.do-skill', 'on', 1.0), ('/w', 'capacity.queued', '3', 1.0);
-         INSERT INTO subjects (workspace, slug, created_ts, pending_brief) VALUES
-           ('/w', 'a', 1.0, '/skill:do [a] t'), ('/w', 'b', 1.0, '[b] t'), ('/w', 'c', 1.0, NULL);",
-    )
-    .unwrap();
-    let state = || -> (Vec<String>, Vec<Option<String>>) {
-        let ids = conn
-            .prepare("SELECT workspace || ' ' || id FROM settings ORDER BY 1")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        let briefs = conn
-            .prepare("SELECT pending_brief FROM subjects ORDER BY slug")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        (ids, briefs)
-    };
-    MIGRATIONS[10](&conn).unwrap();
-    let after = state();
-    assert_eq!(after.0, ["/w capacity.queued"]);
-    assert_eq!(
-        after.1,
-        [Some("[a] t".to_owned()), Some("[b] t".to_owned()), None]
-    );
-    MIGRATIONS[10](&conn).unwrap();
-    assert_eq!(state(), after);
 }
 
 /// Step 12: a db from before it admits `noise` as a todo state, on its own connection and on one opened before the

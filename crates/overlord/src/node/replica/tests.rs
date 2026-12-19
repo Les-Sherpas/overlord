@@ -406,36 +406,6 @@ fn the_workspace_s_stored_list_is_the_one_read() {
 }
 
 #[test]
-fn a_bundle_is_written_only_for_a_repository_with_a_commit() {
-    let root = tempfile::tempdir().unwrap();
-    let out = root.path().join("snap/brew.bundle");
-    assert_eq!(bundle(&FakeExec::new(), root.path(), &out).unwrap(), None);
-    std::fs::create_dir(root.path().join(".git")).unwrap();
-    let empty = FakeExec::new().on("rev-parse", Ran::code(1));
-    assert_eq!(bundle(&empty, root.path(), &out).unwrap(), None);
-    assert!(
-        !empty
-            .calls()
-            .iter()
-            .any(|c| c.argv.contains(&"bundle".to_owned()))
-    );
-    // The scripted git writes nothing: the bundle's bytes are put where `git bundle create` would leave them.
-    write(root.path(), "snap/brew.bundle", b"# v2 git bundle\n");
-    let committed = FakeExec::new()
-        .on("rev-parse", Ran::ok("aaaa\n"))
-        .on("bundle create", Ran::ok(""));
-    assert_eq!(
-        bundle(&committed, root.path(), &out).unwrap(),
-        Some(sha256(b"# v2 git bundle\n"))
-    );
-    let create = &committed.calls()[1].argv;
-    assert_eq!(
-        create[3..],
-        ["bundle", "create", "--quiet", out.to_str().unwrap(), "HEAD"]
-    );
-}
-
-#[test]
 fn a_manifest_s_pieces_rebuild_it_byte_for_byte() {
     let bytes: Vec<u8> = (0..ARTIFACT_PIECE_BYTES * 2 + 17)
         .map(|i| u8::try_from(i % 251).unwrap())

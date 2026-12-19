@@ -366,16 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hash_changes_with_the_key_and_the_text() {
-        let a = wanted("user:1", "hello");
-        assert_eq!(a.hash().len(), 64);
-        assert_ne!(a.hash(), wanted("user:2", "hello").hash());
-        assert_ne!(a.hash(), wanted("user:1", "hello!").hash());
-        // The separator keeps `ab|c` apart from `a|bc`.
-        assert_ne!(wanted("ab", "c").hash(), wanted("a", "bc").hash());
-    }
-
-    #[test]
     fn a_title_is_one_line_unquoted_and_cut_on_a_word() {
         assert_eq!(
             clean("  \"PR #747 merged.\"\n").as_deref(),

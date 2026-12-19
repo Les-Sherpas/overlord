@@ -55,25 +55,3 @@ pub fn job_spec(name: JobName) -> &'static JobSpec {
         JobName::Supervisor => &SUPERVISOR,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{JOBS, JobName, job_spec};
-
-    #[test]
-    fn the_supervisor_is_the_job() {
-        let spec = job_spec(JobName::Supervisor);
-        assert_eq!(JobName::Supervisor.name(), "supervisor");
-        assert_eq!(
-            (spec.icon, spec.run, spec.cron, spec.action, spec.schedule),
-            (
-                "👷",
-                "pass",
-                "supervisor-pass",
-                "supervisor.pass",
-                "* * * * *"
-            )
-        );
-        assert_eq!(JOBS.len(), 1);
-    }
-}

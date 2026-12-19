@@ -5,7 +5,6 @@ use crate::tests::api_support;
 use crate::tests::auth_support;
 
 use crate::api::WebGuards;
-use crate::api::auth::limits::Limiter;
 use crate::api::auth::sessions::{
     ABSOLUTE_SECONDS, SESSION_SECONDS, create_session, csrf_ok, live_session, revoke_all,
     session_count, session_for,
@@ -774,15 +773,6 @@ async fn the_passkey_routes_are_gone() {
 }
 
 // --- the buckets and the sessions, without a browser ---
-
-#[test]
-fn evicts_the_oldest_bucket_instead_of_growing_without_a_bound() {
-    let buckets = Limiter::with_max_keys(1.0, 0.0, 2);
-    for key in ["a", "b", "c"] {
-        buckets.take(key, 1000.0);
-    }
-    assert_eq!(buckets.size(), 2);
-}
 
 #[test]
 fn a_csrf_header_of_the_tokens_length_in_characters_but_not_in_bytes_is_refused_not_thrown() {

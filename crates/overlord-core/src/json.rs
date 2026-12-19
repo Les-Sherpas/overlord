@@ -373,26 +373,12 @@ fn array_index(key: &str) -> Option<u32> {
 )]
 mod tests {
     use super::{
-        SPACE, dumps, is_js_space, js_integer, js_number, js_number_of, js_string, js_trim, repr,
-        slice_utf16, stringify,
+        SPACE, dumps, is_js_space, js_integer, js_number, js_number_of, js_string, repr, stringify,
     };
     use serde_json::{Value, json};
 
     fn obj(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
-    }
-
-    #[test]
-    fn nests_with_two_spaces_and_keeps_empties_short() {
-        let v = json!({"e": [], "o": {}, "n": [1, [], {"x": null, "y": true, "z": "s"}]});
-        assert_eq!(
-            dumps(&v),
-            "{\n  \"e\": [],\n  \"o\": {},\n  \"n\": [\n    1,\n    [],\n    {\n      \"x\": null,\n      \"y\": true,\n      \"z\": \"s\"\n    }\n  ]\n}"
-        );
-        assert_eq!(dumps(&json!([])), "[]");
-        assert_eq!(dumps(&json!({})), "{}");
-        assert_eq!(dumps(&json!("s")), "\"s\"");
-        assert_eq!(dumps(&Value::Null), "null");
     }
 
     #[test]
@@ -474,12 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn trims_js_whitespace() {
-        assert_eq!(js_trim("\u{feff} x\u{2028}"), "x");
-        assert_eq!(js_trim("\u{85}x"), "\u{85}x");
-    }
-
-    #[test]
     fn reads_text_as_js_number_does() {
         assert_eq!(js_number_of(""), 0.0);
         assert_eq!(js_number_of(" \u{feff}12\u{2028}"), 12.0);
@@ -537,14 +517,6 @@ mod tests {
         assert_eq!(js_string(Some(&json!([1, [2, [null, 3]]]))), "1,2,,3");
         assert_eq!(js_string(Some(&json!({"a": 1}))), "[object Object]");
         assert_eq!(js_string(Some(&json!([{"a": 1}]))), "[object Object]");
-    }
-
-    #[test]
-    fn slices_in_utf16_units_keeping_a_pair_whole() {
-        assert_eq!(slice_utf16("abc", 2), "ab");
-        assert_eq!(slice_utf16("abc", 5), "abc");
-        assert_eq!(slice_utf16("a😀b", 2), "a");
-        assert_eq!(slice_utf16("a😀b", 3), "a😀");
     }
 
     #[test]

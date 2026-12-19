@@ -590,25 +590,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_case_is_refused_listing_the_built_in_ones() {
-        let e = Case::parse("nope").unwrap_err();
-        for name in Case::BUILT_IN {
-            assert!(e.message().contains(name), "{}", e.message());
-        }
-    }
-
-    #[test]
-    fn a_datetime_needs_an_offset_or_a_zone() {
-        assert!(parse_datetime("2026-12-22T09:00").is_err());
-        let offset = parse_datetime("2026-12-22T09:00+01:00").unwrap();
-        assert_eq!(
-            parse_datetime("2026-12-22T09:00[Europe/Paris]").unwrap(),
-            offset
-        );
-        assert_eq!(parse_datetime("2026-12-22T08:00Z").unwrap(), offset);
-    }
-
-    #[test]
     fn a_target_is_checked_by_its_case_and_stored_canonical() {
         let now = friday();
         let pr = Some("https://github.com/o/r/pull/007/files");

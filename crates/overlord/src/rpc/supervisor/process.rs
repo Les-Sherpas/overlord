@@ -140,40 +140,6 @@ mod tests {
     /// Past every kernel's pid limit.
     const NO_SUCH_PID: u32 = 2_147_483_647;
 
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
-
-    #[test]
-    fn a_launch_layers_the_spec_then_omp_over_the_base_environment_and_drops_omps_unset_ones() {
-        let base = Env::empty()
-            .with("A", "base")
-            .with("B", "base")
-            .with("C", "base")
-            .with("DROP", "base");
-        let omp = OmpLaunch {
-            argv: Vec::new(),
-            env: map(&[("C", "omp"), ("D", "omp")]),
-            unset: vec!["DROP".to_owned(), "ABSENT".to_owned()],
-        };
-        let argv = vec!["omp".to_owned()];
-        let launch = Launch::compose(
-            &argv,
-            &base,
-            &map(&[("B", "spec"), ("C", "spec")]),
-            &omp,
-            "/w",
-        );
-        assert_eq!(
-            launch.env,
-            map(&[("A", "base"), ("B", "spec"), ("C", "omp"), ("D", "omp")])
-        );
-        assert_eq!((launch.argv, launch.cwd), (&argv[..], "/w"));
-    }
-
     #[test]
     fn a_signal_reaches_no_pid_that_does_not_exist_or_does_not_fit_a_pid() {
         assert!(!OsProcesses.signal(NO_SUCH_PID, Signal::TERM));

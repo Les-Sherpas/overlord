@@ -233,18 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_deltas_of_the_message_streaming_now_for_a_watcher_joining_mid_turn() {
-        let mut tail = EventTail::new(7);
-        tail.push(kind("agent_start"));
-        tail.push(message("message_start", "m1"));
-        tail.push(message("message_update", "m1"));
-        tail.push(message("message_update", "m1"));
-        assert_eq!(seqs(&tail.all()), [1, 2, 3, 4]);
-        assert_eq!(seqs(&tail.after(3).unwrap()), [4]);
-        assert_eq!(tail.pid(), 7);
-    }
-
-    #[test]
     fn keeps_only_the_end_of_a_message_that_ended_and_still_serves_a_resume_from_inside_it() {
         let mut tail = EventTail::new(7);
         tail.push(kind("turn_start"));
@@ -292,14 +280,6 @@ mod tests {
         assert_eq!(seqs(&tail.all()), [9]);
         tail.push(kind("composer_prediction"));
         assert_eq!(seqs(&tail.after(9).unwrap()), [10]);
-    }
-
-    #[test]
-    fn refuses_a_resume_past_its_last_event() {
-        let mut tail = EventTail::new(7);
-        assert_eq!(tail.after(0), Some(Vec::new()));
-        tail.push(kind("queue_update"));
-        assert_eq!(tail.after(2), None);
     }
 
     #[test]

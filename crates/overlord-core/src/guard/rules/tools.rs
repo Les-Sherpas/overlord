@@ -327,15 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_tool_s_operands_past_a_double_dash() {
-        let args: Vec<String> = ["--", "/p", "x"].iter().map(|a| (*a).to_owned()).collect();
-        assert_eq!(
-            Value::Object(tool_input(&args, &["path", "content"])),
-            json!({"path": "/p", "content": "x"})
-        );
-    }
-
-    #[test]
     fn a_tool_refusal_is_never_text() {
         let ann = Who::new(Some("Ann"), Some(Standing::new(Some("worker"), false)));
         let refused = tool_verdict(

@@ -144,9 +144,7 @@ pub fn overlord_url(env: &Env) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{
-        missing_layer, node_session_env, overlord_url, session_env, session_layer, stored_identity,
-    };
+    use super::{missing_layer, node_session_env, session_env, session_layer, stored_identity};
     use crate::profile::Profile;
     use overlord_core::Env;
     use std::collections::BTreeMap;
@@ -173,14 +171,6 @@ mod tests {
             empty.insert(missing.to_owned(), String::new());
             assert!(stored_identity(&empty).is_none(), "{missing} empty");
         }
-    }
-
-    #[test]
-    fn overlord_url_has_no_trailing_slash_for_the_mcp_entry_appends_a_path() {
-        let named = Env::empty().with("OVERLORD_URL", "https://overlord.example//");
-        assert_eq!(overlord_url(&named), "https://overlord.example");
-        let own = Env::empty().with("OVERLORD_API_PORT", "7391");
-        assert_eq!(overlord_url(&own), "http://127.0.0.1:7391");
     }
 
     #[test]

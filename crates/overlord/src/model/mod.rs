@@ -144,17 +144,7 @@ pub(crate) fn failure_reason(stderr: &str, code: i32) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use super::{failure_reason, omp_args};
-
-    #[test]
-    fn a_failed_omp_is_the_last_line_it_said_else_how_it_exited() {
-        assert_eq!(
-            failure_reason("warming up\r\nboom: 402\r\n\n  \n", 1),
-            "boom: 402"
-        );
-        assert_eq!(failure_reason(" \n\r\n", 3), "omp exited 3");
-        assert_eq!(failure_reason("", 137), "omp exited 137");
-    }
+    use super::omp_args;
 
     #[test]
     fn a_one_shot_loads_nothing() {

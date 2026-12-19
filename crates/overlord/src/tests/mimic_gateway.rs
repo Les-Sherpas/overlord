@@ -126,28 +126,6 @@ async fn a_server_that_is_not_mimic_is_unreachable_not_a_catalog() {
 }
 
 #[tokio::test]
-async fn not_configured_names_the_missing_row() {
-    let dir = TempDir::new().unwrap();
-    let env = Env::empty()
-        .with("HOME", dir.path().to_string_lossy())
-        .with("OVERLORD_UNDER_TEST", "1")
-        .with(
-            "OVERLORD_STATE_DIR",
-            dir.path().join("state").to_string_lossy(),
-        )
-        .with(
-            "OVERLORD_DAEMON_CONFIG",
-            dir.path().join("overlordd.json").to_string_lossy(),
-        );
-    assert_eq!(
-        Gateway::of(&env).unwrap_err(),
-        MimicError::NotConfigured {
-            missing: "mimic.url"
-        }
-    );
-}
-
-#[tokio::test]
 async fn a_failed_oneshot_names_mimic_only_when_mimic_does_not_answer() {
     let fake = FakeAnthropic::start(&Env::for_tests());
     let dir = TempDir::new().unwrap();

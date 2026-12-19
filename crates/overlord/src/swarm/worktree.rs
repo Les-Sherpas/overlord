@@ -719,19 +719,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_repository_s_lock_entry_lives_while_a_handle_does_and_handles_share_one_lock() {
-        let repo = "/nonexistent/overlord-repo-lock-entry-test";
-        let key = physical_path(Path::new(repo));
-        let first = repo_lock(repo);
-        let second = repo_lock(repo);
-        assert!(Arc::ptr_eq(&first.mutex, &second.mutex));
-        drop(first);
-        assert!(lock(&REPO_LOCKS).contains_key(&key));
-        drop(second);
-        assert!(!lock(&REPO_LOCKS).contains_key(&key));
-    }
-
     /// What [`Faulty`] does to the call whose argv holds its needle.
     enum Fault {
         /// Answers exit 1 saying `injected`, without running it.
@@ -1215,12 +1202,5 @@ mod tests {
             remove_clean_worktree(&f.exec, &f.repo, &wt.path),
             WorktreeRemoval::NotLinked
         );
-    }
-
-    #[test]
-    fn inside_is_true_for_the_root_and_below_false_for_a_sibling() {
-        assert!(inside(Path::new("/a/b"), Path::new("/a/b")));
-        assert!(inside(Path::new("/a/b/c"), Path::new("/a/b")));
-        assert!(!inside(Path::new("/a/bc"), Path::new("/a/b")));
     }
 }

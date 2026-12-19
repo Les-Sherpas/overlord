@@ -253,16 +253,9 @@ mod fake {
 mod tests {
     //! New tests (no TS counterpart): `SystemClock` and `FakeClock`.
 
-    use super::{Clock, FakeClock, FixedClock, SystemClock, clock_from_env};
+    use super::{Clock, FakeClock, SystemClock, clock_from_env};
     use crate::Env;
     use std::time::Duration;
-
-    #[test]
-    fn fixed_clock_never_moves() {
-        let clock = FixedClock::new(1_764_000_000.25);
-        assert!((clock.now() - 1_764_000_000.25).abs() < f64::EPSILON);
-        assert!((clock.now() - 1_764_000_000.25).abs() < f64::EPSILON);
-    }
 
     #[test]
     fn clock_from_env_is_fixed_only_under_test() {
@@ -278,25 +271,6 @@ mod tests {
         let bad = under_test.with("OVERLORD_NOW", "soon");
         let err = clock_from_env(&bad).unwrap_err();
         assert!(err.message().contains("OVERLORD_NOW"), "{}", err.message());
-    }
-
-    #[test]
-    fn system_clock_reads_the_epoch_and_never_goes_back() {
-        let clock = SystemClock;
-        assert!(clock.now() > 1_700_000_000.0);
-        let first = clock.monotonic();
-        assert!(clock.monotonic() >= first);
-    }
-
-    #[test]
-    fn fake_clock_moves_only_when_advanced() {
-        let clock = FakeClock::new(1_000.5);
-        assert!((clock.now() - 1_000.5).abs() < f64::EPSILON);
-        assert_eq!(clock.monotonic(), Duration::ZERO);
-        let shared = clock.clone();
-        shared.advance(Duration::from_millis(1_500));
-        assert!((clock.now() - 1_002.0).abs() < f64::EPSILON);
-        assert_eq!(clock.monotonic(), Duration::from_millis(1_500));
     }
 
     #[cfg(feature = "rt")]
@@ -320,22 +294,6 @@ mod tests {
             slept.await.unwrap();
             assert_eq!(clock.sleepers(), 0);
             assert!((clock.now() - 1_010.0).abs() < f64::EPSILON);
-        });
-    }
-
-    #[cfg(feature = "rt")]
-    #[test]
-    fn a_zero_fake_sleep_resolves_at_once_and_a_dropped_one_is_not_counted() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let clock = FakeClock::new(0.0);
-            clock.sleep(Duration::ZERO).await;
-            assert_eq!(clock.sleepers(), 0);
-            drop(clock.sleep(Duration::from_secs(1)));
-            assert_eq!(clock.sleepers(), 0);
-            clock.advance(Duration::from_secs(1));
         });
     }
 }

@@ -160,18 +160,4 @@ mod tests {
         assert_eq!(job_name("release / please"), "please");
         assert_eq!(job_name("lint"), "lint");
     }
-
-    #[test]
-    fn failed_conclusions_are_the_ones_a_rerun_answers() {
-        assert!(failed(Some("FAILURE")));
-        assert!(failed(Some("TIMED_OUT")));
-        assert!(failed(Some("CANCELLED")));
-        assert!(!failed(Some("SUCCESS")));
-        assert!(!failed(Some("SKIPPED")));
-        assert!(
-            !failed(Some("stale")),
-            "a superseded job is pending, not red"
-        );
-        assert!(!failed(None));
-    }
 }

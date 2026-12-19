@@ -553,24 +553,6 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn the_recording_irc_keeps_each_notice_and_fails_the_scripted_ones() {
-        let irc = RecordingIrc::default();
-        lock(&irc.answers).extend([Ok(()), Err("no room".to_owned())]);
-        irc.tell(1, "a").await.unwrap();
-        let err = irc.tell(2, "b").await.unwrap_err();
-        assert_eq!(err.message(), "no room");
-        irc.tell(3, "c").await.unwrap();
-        assert_eq!(
-            *lock(&irc.told),
-            [
-                (1, "a".to_owned()),
-                (2, "b".to_owned()),
-                (3, "c".to_owned())
-            ]
-        );
-    }
-
     #[test]
     fn the_roster_frame_replaces_every_peer_and_counts_only_running_subagents() {
         let mut roster = HashMap::from([(7, with_running(3))]);

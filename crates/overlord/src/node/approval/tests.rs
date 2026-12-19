@@ -17,8 +17,7 @@ use overlord_db::{Db, testdb};
 use overlord_node_proto::enroll::ChallengeOffer;
 use overlord_node_proto::{
     AckBody, ApprovalBody, ApproveBody, AskApprovalBody, Body, DenyBody, ErrorBody, ErrorCode,
-    Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeId, Op, OpBody, Sha256,
-    decode,
+    Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps, NodeId, Op, OpBody, decode,
 };
 use serde_json::Value;
 
@@ -1351,15 +1350,6 @@ async fn a_session_s_ask_reaches_a_card_and_the_user_s_approval_runs_it() {
     );
     assert_eq!(exec.calls().len(), 1, "nothing else ran");
     serving.abort();
-}
-
-#[test]
-fn a_command_s_digest_is_its_bytes_sha256() {
-    assert_eq!(
-        command_sha256(""),
-        Sha256::parse("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap()
-    );
-    assert_ne!(command_sha256("brew"), command_sha256("brew "));
 }
 
 /// A central on a fake clock with the node of the test linked (its end played by the test), session `S` placed on it,

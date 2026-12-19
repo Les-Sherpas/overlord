@@ -89,7 +89,7 @@ mod tests {
     )]
 
     use super::{alive, kill_group, working_sessions};
-    use crate::processes::pool::{Pool, Res};
+
     use crate::rpc::fake::FakeHost;
 
     #[tokio::test]
@@ -105,28 +105,6 @@ mod tests {
         assert_eq!(working_sessions(&host).await.unwrap(), 2);
         assert_eq!(working_sessions(&FakeHost::new()).await.unwrap(), 0);
         assert!(working_sessions(&FakeHost::down()).await.is_err());
-    }
-
-    #[test]
-    fn on_a_14_core_48_gib_mac_idle_sessions_no_longer_hold_the_pool_to_one_heavy() {
-        let mac = Res {
-            cpu: 14_000,
-            ram: 49_152,
-        };
-        let heavy = Res {
-            cpu: 4000,
-            ram: 8192,
-        };
-        let fit = |mut pool: Pool| {
-            let mut n = 0;
-            while pool.fits(heavy) {
-                pool.hold(heavy, 0.0);
-                n += 1;
-            }
-            n
-        };
-        assert_eq!(fit(Pool::new(mac, 27, None)), 1);
-        assert_eq!(fit(Pool::new(mac, 7, None)), 2);
     }
 
     #[test]

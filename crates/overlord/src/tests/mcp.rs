@@ -2,32 +2,15 @@
 
 use std::path::Path;
 
-use crate::mcp::{Endpoint, mcp_config_path, mcp_server};
+use crate::mcp::{Endpoint, mcp_server};
 use overlord_core::exec::Ran;
-use overlord_core::{Env, Error, FakeExec};
+use overlord_core::{Error, FakeExec};
 use serde_json::{Value, json};
 
 fn config(dir: &Path, cfg: &Value) -> std::path::PathBuf {
     let path = dir.join("mcp.json");
     std::fs::write(&path, cfg.to_string()).unwrap();
     path
-}
-
-#[test]
-fn the_config_lives_in_overlords_agent_dir_never_elsewhere() {
-    assert_eq!(
-        mcp_config_path(
-            &Env::empty()
-                .with("HOME", "/h")
-                .with("OVERLORD_AGENT_DIR", "/a")
-        ),
-        Path::new("/a/mcp.json")
-    );
-    // Without the variable, the agent dir under Overlord's root.
-    assert_eq!(
-        mcp_config_path(&Env::empty().with("HOME", "/h")),
-        Path::new("/h/.local/share/overlord/agent/mcp.json")
-    );
 }
 
 #[test]

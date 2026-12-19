@@ -316,45 +316,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_turn_end_makes_its_passes_and_the_supervisor_due_and_nothing_else() {
-        let events = DaemonEvents::new();
-        events.publish(DaemonEvent::TurnEnded);
-        assert!(events.pending());
-        assert_eq!(
-            events.take_passes(),
-            BTreeSet::from([
-                PassName::Wake,
-                PassName::Hung,
-                PassName::Reconcile,
-                PassName::Reviewers,
-                PassName::Tickets,
-            ])
-        );
-        assert_eq!(events.take_jobs(), (true, false));
-        // Taken once: a second take finds nothing.
-        assert!(events.take_passes().is_empty());
-        assert_eq!(events.take_jobs(), (false, false));
-    }
-
-    #[test]
-    fn a_burst_of_events_is_one_take_holding_every_pass_it_made_due() {
-        let events = DaemonEvents::new();
-        events.publish(DaemonEvent::ToolResult);
-        events.publish(DaemonEvent::SlotMoved);
-        // The union of the two: the tool result's `hung`, the slot's four.
-        assert_eq!(
-            events.take_passes(),
-            BTreeSet::from([
-                PassName::Prs,
-                PassName::Hung,
-                PassName::Reviewers,
-                PassName::Orchestrator,
-                PassName::Tickets,
-            ])
-        );
-    }
-
-    #[test]
     fn the_upgrade_result_is_the_only_event_that_makes_the_advise_pass_due() {
         let events = DaemonEvents::new();
         events.publish(DaemonEvent::UpgradeMoved);

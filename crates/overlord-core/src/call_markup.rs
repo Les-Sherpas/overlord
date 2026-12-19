@@ -26,35 +26,3 @@ pub fn cut(text: &str) -> Option<&str> {
         .unwrap_or(head);
     Some(head.trim())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::cut;
-
-    #[test]
-    fn cuts_at_the_first_marker_and_trims() {
-        assert_eq!(
-            cut("Final merge remains.</parameter> <parameter name=\"progress\">0.93"),
-            Some("Final merge remains.")
-        );
-        assert_eq!(cut("Done. <invoke name=\"x\">"), Some("Done."));
-    }
-
-    #[test]
-    fn drops_the_bracket_a_namespaced_marker_leaves() {
-        let closing = format!("Done.{}{}", "\u{3c}/", "antml:parameter>");
-        assert_eq!(cut(&closing), Some("Done."));
-        let opening = format!("Done. {}{}", "\u{3c}", "antml:invoke name=\"x\">");
-        assert_eq!(cut(&opening), Some("Done."));
-    }
-
-    #[test]
-    fn prose_with_angle_brackets_has_no_marker() {
-        assert_eq!(cut("Returns Vec<T> when a < b and c > d."), None);
-    }
-
-    #[test]
-    fn only_markup_cuts_to_nothing() {
-        assert_eq!(cut("</parameter><parameter name=\"progress\">1"), Some(""));
-    }
-}

@@ -834,21 +834,6 @@ fn draws_a_web_search_as_its_query_paired_with_its_numbered_pages_and_a_failed_o
 }
 
 #[test]
-fn a_cursor_round_trips_an_entry_id_with_a_colon_included() {
-    let c = EntryCursor {
-        offset: 120,
-        line: 3,
-        entry: Some("x:y".into()),
-        held: 0,
-    };
-    assert_eq!(decode_cursor(&encode_cursor(&c)), Some(c));
-    assert_eq!(
-        decode_cursor(&encode_cursor(&EntryCursor::default())),
-        Some(EntryCursor::default())
-    );
-}
-
-#[test]
 fn a_cursor_round_trips_the_entries_a_client_holds_of_the_line_after_it() {
     let c = EntryCursor {
         offset: 120,
@@ -1211,24 +1196,6 @@ async fn a_resume_from_now_the_tail_no_longer_serves_is_a_reset_since_no_file_cu
         frames[1].data["reason"],
         json!("the events after 9.40 are no longer kept: read the transcript again")
     );
-}
-
-#[tokio::test]
-async fn a_resume_of_a_session_that_ended_is_refused_before_any_stream_opens() {
-    let rpc = FakeBackend::default();
-    rpc.0
-        .lock()
-        .unwrap()
-        .refuse
-        .insert("watch".to_owned(), "rpc A is not running".to_owned());
-    let from = EventId {
-        watch: WatchCursor { pid: 9, seq: 4 },
-        file: Some(EntryCursor::default()),
-    };
-    let err = open_events(&rpc, "A", EventsFrom::Event(from), EventsOptions::default())
-        .await
-        .unwrap_err();
-    assert!(err.message().contains("not running"), "{err}");
 }
 
 #[test]

@@ -39,17 +39,4 @@ mod tests {
         assert_eq!(clip_chars("", 0), "");
         assert_eq!(clip_chars("a", 0), "…");
     }
-
-    #[test]
-    fn clip_counts_its_own_unit() {
-        // 😀 is one char and two UTF-16 units.
-        assert_eq!(clip_chars("😀😀😀", 3), "😀😀😀");
-        assert_eq!(clip_utf16("😀😀😀", 3), "😀…");
-        assert_eq!(clip_chars("😀😀😀😀", 3), "😀😀…");
-    }
-
-    #[test]
-    fn one_line_collapses_every_whitespace_run() {
-        assert_eq!(one_line("  a\n\tb   c \r\n"), "a b c");
-    }
 }

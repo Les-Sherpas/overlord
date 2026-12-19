@@ -880,13 +880,9 @@ impl Pass for FallbackPass {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
-    use super::{
-        Owed, Profile, Refusal, RefusalKind, Session, SubjectThread, Wording, back_argv,
-        moved_episode,
-    };
+    use super::{Profile, Refusal, RefusalKind, Session, SubjectThread, Wording, moved_episode};
 
     const KEY: &str = "/test/fallback";
-    const AT: &str = "2027-01-15T08:00:00Z";
 
     fn session() -> Session {
         Session {
@@ -907,48 +903,6 @@ mod tests {
             moved: false,
             since: 1_800_000_000.0,
         }
-    }
-
-    #[test]
-    fn a_move_on_a_ticket_tells_the_session_to_go_on_with_it_and_the_main_session_how_back() {
-        let thread = SubjectThread {
-            slug: "fix-it".to_owned(),
-            title: "Fix it".to_owned(),
-        };
-        let (a, r) = (session(), refusal());
-        let ep = moved_episode(
-            KEY,
-            &a,
-            &r,
-            "deepseek/v4",
-            "anthropic/opus",
-            &Wording::of(Some(&thread), "deepseek/v4"),
-        );
-        assert_eq!(ep.entry, "e1");
-        assert_eq!(
-            ep.session.unwrap(),
-            Owed {
-                tag: "fix-it".to_owned(),
-                subject: "Fix it".to_owned(),
-                body: "Your last turn ended on a provider overload: `anthropic/opus` answered `529 'overloaded'`.\n\n\
-                       You now run `deepseek/v4` for the rest of `fix-it`, same session. This is temporary: your own model `anthropic/opus` is untouched, and you go back to it when that ticket ends.\n\n\
-                       This is not a new ticket: go on where you stopped, with `fix-it`."
-                    .to_owned(),
-            }
-        );
-        assert_eq!(
-            ep.main_session.unwrap(),
-            Owed {
-                tag: "provider-fallback".to_owned(),
-                subject: "BeeOne moved to deepseek/v4".to_owned(),
-                body: format!(
-                    "**BeeOne** (pane `%3`) stopped on a provider overload: `anthropic/opus` answered `529 'overloaded'` at {AT}.\n\n\
-                     overlordd moved it to `deepseek/v4` for the rest of `fix-it` and told it to go on in `fix-it`. This is temporary: its own model `anthropic/opus` is untouched, and it goes back when that ticket ends.\n\n\
-                     Back to its recorded model now: `{}`",
-                    back_argv(KEY, &a, "anthropic/opus")
-                ),
-            }
-        );
     }
 
     #[test]

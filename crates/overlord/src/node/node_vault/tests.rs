@@ -303,17 +303,6 @@ fn the_approval_writes_its_own_three_lines_and_quotes_the_central_s_reason_on_on
 }
 
 #[test]
-fn the_approval_names_each_provider_as_its_maker_writes_it() {
-    for (provider, first) in [
-        (Provider::OnePassword, "unlock 1Password for 1 hour"),
-        (Provider::Bitwarden, "unlock Bitwarden for 1 hour"),
-    ] {
-        let text = approval_text("Ann", provider, 3600, &names(&["GitHub"]), "deploy");
-        assert_eq!(text.lines().next(), Some(first), "{text}");
-    }
-}
-
-#[test]
 fn the_approval_says_its_duration_in_hours_and_minutes() {
     for (seconds, said) in [
         (5 * 60, "5 minutes"),

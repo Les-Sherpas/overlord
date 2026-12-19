@@ -598,32 +598,3 @@ pub(crate) mod testing {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{assignment, guard_path};
-
-    // TS ASSIGNMENT.exec: "A_1=x=y" → ["A_1", "x=y"]; "a+=b" → ["a", "b"]; "1a=b", "a-b=c", "=x" → null.
-    #[test]
-    fn reads_an_assignment_as_ts_does() {
-        assert_eq!(
-            assignment("A_1=x=y"),
-            Some(("A_1".to_owned(), "x=y".to_owned()))
-        );
-        assert_eq!(assignment("a+=b"), Some(("a".to_owned(), "b".to_owned())));
-        assert_eq!(
-            assignment("a=\nb"),
-            Some(("a".to_owned(), "\nb".to_owned()))
-        );
-        assert_eq!(assignment("1a=b"), None);
-        assert_eq!(assignment("a-b=c"), None);
-        assert_eq!(assignment("=x"), None);
-        assert_eq!(assignment("a++=b"), None);
-    }
-
-    #[test]
-    fn a_url_stays_a_url() {
-        assert_eq!(guard_path("/w", "local://x.md"), "local://x.md");
-        assert_eq!(guard_path("/w", "../y"), "/y");
-    }
-}

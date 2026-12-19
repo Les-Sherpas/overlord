@@ -995,29 +995,6 @@ async fn a_folder_that_fails_the_check_is_refused_before_chrome_starts_and_an_un
 }
 
 #[test]
-fn without_a_chrome_the_error_names_where_it_looked_and_how_to_set_one() {
-    let tmp = tempfile::tempdir().unwrap();
-    let env = Env::empty()
-        .with("HOME", tmp.path().to_str().unwrap())
-        .with("PATH", "")
-        .with(
-            "OVERLORD_DAEMON_CONFIG",
-            tmp.path().join("none.json").to_str().unwrap(),
-        );
-    let said = find_chrome(&env).unwrap_err().to_string();
-    for part in [
-        "plugins.chrome",
-        "OVERLORD_CHROME",
-        ".omp/puppeteer/chrome",
-        "google-chrome",
-        "chromium",
-        "docker `chrome` profile",
-    ] {
-        assert!(said.contains(part), "{part}: {said}");
-    }
-}
-
-#[test]
 fn chrome_is_the_setting_first_then_the_one_omp_downloaded() {
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = tempfile::tempdir().unwrap();

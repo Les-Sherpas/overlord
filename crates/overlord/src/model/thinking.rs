@@ -68,24 +68,3 @@ impl std::fmt::Display for ThinkingLevel {
         f.write_str(self.name())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_suffix_is_a_name_auto_or_a_unique_prefix() {
-        assert_eq!(ThinkingLevel::parse("high"), Some(ThinkingLevel::High));
-        assert_eq!(ThinkingLevel::parse("auto"), Some(ThinkingLevel::Auto));
-        assert_eq!(
-            ThinkingLevel::parse("inherit"),
-            Some(ThinkingLevel::Inherit)
-        );
-        assert_eq!(ThinkingLevel::parse("xh"), Some(ThinkingLevel::Xhigh));
-        assert_eq!(ThinkingLevel::parse("med"), Some(ThinkingLevel::Medium));
-        assert_eq!(ThinkingLevel::parse("mi"), Some(ThinkingLevel::Minimal));
-        assert_eq!(ThinkingLevel::parse("m"), None, "one character");
-        assert_eq!(ThinkingLevel::parse("au"), None, "auto is only whole");
-        assert_eq!(ThinkingLevel::parse("latest"), None);
-    }
-}

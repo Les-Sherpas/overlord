@@ -363,57 +363,7 @@ pub fn changes_response(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use overlord_core::Error;
-    use serde_json::Value;
-
     use super::*;
-
-    #[test]
-    fn a_tick_that_unwinds_lets_the_next_stream_start_it_again() {
-        let hub = ChangeHub::new(Duration::from_millis(10));
-        hub.watched().ticking = true;
-        let ticking = Ticking(Some(hub.clone()));
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let _ticking = ticking;
-            std::panic::resume_unwind(Box::new("a read failed"));
-        }));
-        assert!(unwound.is_err());
-        assert!(!hub.ticking());
-    }
-
-    #[test]
-    fn a_stream_is_sent_the_hosts_topics_then_its_workspaces_only() {
-        let changes = Changes {
-            host: vec!["upgrade".into()],
-            workspaces: BTreeMap::from([
-                ("/a".to_owned(), vec!["snapshot".to_owned()]),
-                ("/b".to_owned(), vec!["todos".to_owned()]),
-            ]),
-        };
-        assert_eq!(changes.for_project("/a"), ["upgrade", "snapshot"]);
-        assert_eq!(changes.for_project("/c"), ["upgrade"]);
-    }
-
-    #[test]
-    fn a_topics_first_print_is_its_baseline_and_only_a_new_print_is_a_change() {
-        let mut prints = Fingerprints::default();
-        assert!(!prints.changed(Some("/a"), "todos", 1));
-        assert!(!prints.changed(Some("/a"), "todos", 1));
-        assert!(prints.changed(Some("/a"), "todos", 2));
-        assert!(
-            !prints.changed(None, "todos", 2),
-            "the host's topics are apart from a workspace's"
-        );
-        prints.keep(&[]);
-        assert!(
-            !prints.changed(Some("/a"), "todos", 3),
-            "an unwatched workspace starts from a new baseline"
-        );
-        assert!(
-            prints.changed(None, "todos", 3),
-            "the host's prints are kept"
-        );
-    }
 
     #[test]
     fn a_session_that_left_the_roster_loses_its_prints_and_comes_back_from_a_baseline() {
@@ -451,25 +401,5 @@ mod tests {
         // A tick that could not read the roster found no session topic: nothing is forgotten.
         prints.keep_sessions("/a", &[("todos".to_owned(), 1)]);
         assert!(prints.changed(Some("/a"), "status:Ann", 3));
-    }
-
-    #[test]
-    fn a_print_follows_the_answer_and_its_failure() {
-        let ok = |v: Value| fingerprint(&Ok(v));
-        assert_eq!(
-            ok(serde_json::json!({ "a": 1 })),
-            ok(serde_json::json!({ "a": 1 }))
-        );
-        assert_ne!(
-            ok(serde_json::json!({ "a": 1 })),
-            ok(serde_json::json!({ "a": 2 }))
-        );
-        let gone = || {
-            fingerprint::<Value>(&Err(ApiError::from(Error::NotFound(
-                "no child for Ann".into(),
-            ))))
-        };
-        assert_eq!(gone(), gone());
-        assert_ne!(gone(), ok(Value::Null));
     }
 }

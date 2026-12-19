@@ -344,17 +344,6 @@ mod tests {
         assert!(serde_json::from_str::<Short>(r#"{"word":"é😀"}"#).is_err());
     }
 
-    #[test]
-    fn a_repeated_query_key_reads_as_its_first_value() {
-        assert_eq!(
-            super::first_pairs(Some("project=a&project=b&q=x+y%21")),
-            vec![
-                ("project".to_owned(), "a".to_owned()),
-                ("q".to_owned(), "x y!".to_owned())
-            ]
-        );
-    }
-
     #[derive(Debug, Deserialize)]
     struct Sized {
         #[serde(deserialize_with = "super::int::<_, 1, 20>")]

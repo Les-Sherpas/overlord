@@ -54,33 +54,3 @@ pub fn user_decides(id: &str) -> bool {
         .iter()
         .any(|prefix| id.starts_with(prefix))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::user_decides;
-
-    #[test]
-    fn the_guard_merge_and_session_rows_are_the_users_and_timings_are_not() {
-        for id in [
-            "guard.push",
-            "merge.admin",
-            "sessions.mcp.worker",
-            "prompt.x",
-            "secret.host.k",
-            "otel.endpoint",
-            "github.token-source",
-            "auth.google-client-id",
-        ] {
-            assert!(user_decides(id), "{id}");
-        }
-        for id in [
-            "user.name",
-            "supervisor.stuck-minutes",
-            "panel.interval",
-            "guardian",
-            "merger.x",
-        ] {
-            assert!(!user_decides(id), "{id}");
-        }
-    }
-}

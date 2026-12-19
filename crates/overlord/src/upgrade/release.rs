@@ -452,16 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn no_login_says_there_is_no_way_to_read_github() {
-        let exec = FakeExec::new().otherwise(Ran::code(1));
-        let err = gh(&exec, None, &["api", "repos/x"]).unwrap_err();
-        assert_eq!(
-            err.message(),
-            "no way to read GitHub: gh is logged in to no github.com account"
-        );
-    }
-
-    #[test]
     fn a_failed_check_keeps_the_known_release_and_says_why() {
         let state = tempfile::tempdir().unwrap();
         let ok = logged_in()

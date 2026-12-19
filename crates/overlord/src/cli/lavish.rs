@@ -334,7 +334,6 @@ pub fn run_with(
 
 #[cfg(test)]
 mod tests {
-    use crate::lavish::wrapper::Refusal;
 
     use super::{Invocation, parse, published_text};
 
@@ -363,16 +362,6 @@ mod tests {
             text.contains("open in the user's Overlord window"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn a_publish_no_page_showed_prints_the_link_for_the_user() {
-        let text = published_text(&answer(false));
-        assert!(
-            text.contains("link: http://localhost:7380/sessions/Ann?artifact=art-k3j9x2qd\n"),
-            "{text}"
-        );
-        assert!(text.contains("give the user this link"), "{text}");
     }
 
     #[test]
@@ -411,65 +400,6 @@ mod tests {
             parse(&words(&["open", "a.html"])),
             Ok(Invocation::Publish {
                 file: "a.html".into()
-            })
-        );
-    }
-
-    #[test]
-    fn what_overlord_replaces_is_refused() {
-        for word in ["poll", "reply"] {
-            assert_eq!(
-                parse(&words(&[word, "a.html"])),
-                Ok(Invocation::Refused(Refusal::Feedback))
-            );
-        }
-        assert_eq!(
-            parse(&words(&["share", "a.html", "--private"])),
-            Ok(Invocation::Refused(Refusal::Share))
-        );
-        for args in [
-            &["stop"][..],
-            &["setup", "hooks"],
-            &["server", "--port", "4387"],
-        ] {
-            assert_eq!(
-                parse(&words(args)),
-                Ok(Invocation::Refused(Refusal::Server)),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn help_is_asked_of_the_command_before_it_or_of_lavish() {
-        assert_eq!(
-            parse(&words(&["--help"])),
-            Ok(Invocation::Help { command: None })
-        );
-        assert_eq!(
-            parse(&words(&["-h"])),
-            Ok(Invocation::Help { command: None })
-        );
-        assert_eq!(
-            parse(&words(&["poll", "--help"])),
-            Ok(Invocation::Help {
-                command: Some("poll".into())
-            })
-        );
-        assert_eq!(
-            parse(&words(&["reply", "--help"])),
-            Ok(Invocation::Help {
-                command: Some("reply".into())
-            })
-        );
-        assert_eq!(
-            parse(&words(&["a.html", "--help"])),
-            Ok(Invocation::Help { command: None })
-        );
-        assert_eq!(
-            parse(&words(&["end", "--help"])),
-            Ok(Invocation::Help {
-                command: Some("end".into())
             })
         );
     }

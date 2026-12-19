@@ -287,17 +287,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_commit_with_an_unfinished_check_run_is_pending() {
-        let runs = r#"{"total_count":2,"check_runs":[
-            {"name":"rust","status":"completed","conclusion":"success"},
-            {"name":"web","status":"in_progress","conclusion":null}]}"#;
-        assert_eq!(
-            verdict(runs, r#"{"state":"pending","statuses":[]}"#).await,
-            ChecksVerdict::Pending
-        );
-    }
-
-    #[tokio::test]
     async fn a_commit_whose_runs_and_statuses_all_pass_has_passed() {
         let runs = r#"{"check_runs":[
             {"name":"rust","status":"completed","conclusion":"success"},

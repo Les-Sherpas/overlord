@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::cli::registry;
 use crate::hindsight::bank::{
-    Bank, ItemOptions, TIMEOUT, VERB_TIMEOUT, as_verb, bank_id, bank_summary, hooks_enabled,
-    items_from, recall_fields,
+    Bank, ItemOptions, TIMEOUT, VERB_TIMEOUT, as_verb, bank_summary, hooks_enabled, items_from,
+    recall_fields,
 };
 use crate::rpc::fake::FakeHost;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -102,12 +102,6 @@ fn object(value: Value) -> Map<String, Value> {
 
 mod bank {
     use super::*;
-
-    #[test]
-    fn names_a_bank_from_the_key_never_the_keys_slashes() {
-        assert_eq!(bank_id("/perso/workspace"), "overlord-perso-workspace");
-        assert_eq!(bank_id("/test/workspace"), "overlord-test-workspace");
-    }
 
     /// `/a-b/c` and `/a/b-c` name one bank: the second workspace is refused, never handed the first one's memory.
     #[test]

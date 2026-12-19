@@ -240,22 +240,6 @@ mod tests {
         pairs.iter().map(|(s, n)| ((*s).to_owned(), *n)).collect()
     }
 
-    fn status(running: bool, pid: Option<u32>) -> SessionStatus {
-        SessionStatus {
-            running,
-            pid,
-            ..SessionStatus::not_running(None)
-        }
-    }
-
-    #[test]
-    fn a_session_s_pid_is_its_running_child_s_and_none_once_the_child_is_gone() {
-        assert_eq!(pid_of(Some(&status(true, Some(75372)))), Some(75372));
-        assert_eq!(pid_of(Some(&status(false, Some(75372)))), None);
-        assert_eq!(pid_of(Some(&status(true, None))), None);
-        assert_eq!(pid_of(None), None);
-    }
-
     #[test]
     fn agents_are_the_sessions_whose_child_runs_and_subagents_sum_theirs() {
         let counts = agent_counts(

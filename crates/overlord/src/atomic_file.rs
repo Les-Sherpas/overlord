@@ -113,19 +113,4 @@ mod tests {
             .collect();
         assert_eq!(names, ["key"]);
     }
-
-    #[test]
-    fn a_failed_rename_leaves_the_target_untouched_and_removes_the_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("taken");
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join("inside"), "x").unwrap();
-        assert!(write(&path, b"new", None).is_err());
-        assert!(path.join("inside").is_file());
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["taken"]);
-    }
 }

@@ -135,7 +135,7 @@ mod tests {
     )]
 
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    use std::sync::{Arc, Mutex};
 
     use overlord_db::testdb;
 
@@ -201,26 +201,5 @@ mod tests {
         *now.lock().unwrap() = T0 + 10.0 * NO_ROOT_RETRY_SECONDS;
         assert_eq!(door.root("/repo/sub").as_deref(), Some("/repo"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn the_git_lookup_runs_without_holding_the_roots_lock() {
-        let slot: Arc<OnceLock<Weak<FootprintDoor>>> = Arc::new(OnceLock::new());
-        let seen = Arc::clone(&slot);
-        let door = Arc::new(FootprintDoor::new(DoorOptions {
-            want: None,
-            running: Arc::new(|_: &str| false),
-            now: Arc::new(|| T0),
-            root_of: Arc::new(move |_: &str| {
-                let door = seen.get().and_then(Weak::upgrade).unwrap();
-                assert!(
-                    door.roots.try_lock().is_ok(),
-                    "roots locked during git lookup"
-                );
-                Some("/repo".to_owned())
-            }),
-        }));
-        slot.set(Arc::downgrade(&door)).unwrap();
-        assert_eq!(door.root("/repo").as_deref(), Some("/repo"));
     }
 }

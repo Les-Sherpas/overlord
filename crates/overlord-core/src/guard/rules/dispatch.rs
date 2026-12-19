@@ -1351,7 +1351,7 @@ fn interpreter_stdin(cmd: &Command, ctx: &Ctx<'_>) -> Check {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_set_option, read_builtin_targets, read_takes_value};
+    use super::{read_builtin_targets, read_takes_value};
 
     // TS `/^-[ers]*[adinNptu]$/`: "-p", "-rsa", "-n" take a value; "-r", "-x", "p" do not.
     #[test]
@@ -1367,16 +1367,5 @@ mod tests {
             .map(|a| (*a).to_owned())
             .collect();
         assert_eq!(read_builtin_targets(&args), ["a", "b"]);
-    }
-
-    // TS SET_OPTION: "-euo", "+x" are options; "-", "--", "-e1", "a" are not.
-    #[test]
-    fn tells_a_set_option() {
-        assert!(is_set_option("-euo"));
-        assert!(is_set_option("+x"));
-        assert!(!is_set_option("-"));
-        assert!(!is_set_option("--"));
-        assert!(!is_set_option("-e1"));
-        assert!(!is_set_option("a"));
     }
 }

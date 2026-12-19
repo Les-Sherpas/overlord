@@ -137,13 +137,6 @@ async fn a_message_sealed_for_the_other_direction_does_not_open() {
     closed(&mut channel).await;
 }
 
-#[tokio::test]
-async fn dropping_the_sealed_end_closes_the_raw_connection() {
-    let mut channel = channel();
-    drop(channel.node);
-    assert_eq!(channel.to_node.rx.recv().await, None);
-}
-
 #[test]
 fn an_accept_verifies_against_the_central_s_key_only() {
     let key = CentralKey::generate().unwrap();

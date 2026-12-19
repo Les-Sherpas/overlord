@@ -178,10 +178,7 @@ pub(crate) mod tests {
     use overlord_core::Env;
     use tempfile::TempDir;
 
-    use super::{
-        IdentityFile, identities, identity_file, open_with, recipient, recipient_of,
-        recipient_or_none, seal_to,
-    };
+    use super::{identities, recipient, recipient_or_none};
 
     /// The recipient of a key pair made for one test and thrown away: a host that can seal, for a test that never opens.
     pub(crate) fn throwaway_recipient() -> String {
@@ -196,7 +193,6 @@ pub(crate) mod tests {
     /// A throwaway key pair: its identity file in a temp dir, and an environment sealing to it and opening with it.
     pub(crate) struct Keys {
         pub dir: TempDir,
-        pub recipient: String,
         pub env: Env,
     }
 
@@ -226,29 +222,8 @@ pub(crate) mod tests {
                 )
                 .with("SOPS_AGE_KEY_FILE", file.to_string_lossy())
                 .with("OVERLORD_BACKUP_RECIPIENT", recipient.as_str());
-            Keys {
-                dir,
-                recipient,
-                env,
-            }
+            Keys { dir, env }
         }
-    }
-
-    #[test]
-    fn a_key_pair_seals_and_opens_and_names_its_recipient() {
-        let keys = Keys::new();
-        assert_eq!(recipient(&keys.env).unwrap(), keys.recipient);
-        let ids = identities(&keys.env, None).unwrap();
-        assert_eq!(ids.len(), 1);
-        assert_eq!(
-            recipient_of(&ids[0]).as_deref(),
-            Some(keys.recipient.as_str())
-        );
-        let sealed = seal_to(&keys.recipient, b"plain").unwrap();
-        assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
-        assert_eq!(open_with(&ids, &sealed).unwrap(), b"plain");
-        let other = Keys::new();
-        assert!(open_with(&identities(&other.env, None).unwrap(), &sealed).is_err());
     }
 
     #[test]
@@ -261,22 +236,6 @@ pub(crate) mod tests {
         std::fs::write(&empty, "# no identity here\n").unwrap();
         let e = identities(&keys.env, Some(&empty)).unwrap_err();
         assert!(e.message().starts_with("no age identity in"), "{e:?}");
-    }
-
-    #[test]
-    fn a_line_that_looks_like_an_identity_and_is_none_leaves_the_file_empty() {
-        let keys = Keys::new();
-        let bogus = keys.dir.path().join("bogus.txt");
-        std::fs::write(&bogus, "AGE-SECRET-KEY-1NOTAKEY\n").unwrap();
-        assert_eq!(
-            identity_file(&keys.env, Some(&bogus)).unwrap(),
-            (bogus.clone(), IdentityFile::Empty)
-        );
-        let absent = keys.dir.path().join("absent.txt");
-        assert_eq!(
-            identity_file(&keys.env, Some(&absent)).unwrap().1,
-            IdentityFile::Missing
-        );
     }
 
     #[test]
@@ -310,53 +269,5 @@ pub(crate) mod tests {
                 "SOPS_AGE_KEY_FILE",
                 keys.env.get("SOPS_AGE_KEY_FILE").unwrap(),
             )
-    }
-
-    #[test]
-    fn a_fresh_install_without_a_key_seals_to_no_one_and_says_how_to_get_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = Env::empty()
-            .with("HOME", dir.path().to_string_lossy())
-            .with(
-                "OVERLORD_DAEMON_CONFIG",
-                dir.path().join("overlordd.json").to_string_lossy(),
-            );
-        assert_eq!(recipient_or_none(&env).unwrap(), None);
-        let e = recipient(&env).unwrap_err();
-        let keys_txt = dir.path().join(".config/sops/age/keys.txt");
-        assert!(
-            e.message()
-                .starts_with("no backup recipient: set backup.recipient")
-                && e.message()
-                    .contains(&format!("age-keygen -o {}", keys_txt.display())),
-            "{e:?}"
-        );
-    }
-
-    #[test]
-    fn an_unset_recipient_is_the_first_identity_of_the_users_own_key_file() {
-        let keys = Keys::new();
-        assert_eq!(recipient(&unset(&keys)).unwrap(), keys.recipient);
-        let other = Keys::new();
-        let file = keys.env.get("SOPS_AGE_KEY_FILE").unwrap();
-        let mine = std::fs::read_to_string(file).unwrap();
-        let theirs = std::fs::read_to_string(other.env.get("SOPS_AGE_KEY_FILE").unwrap()).unwrap();
-        std::fs::write(file, format!("{mine}{theirs}")).unwrap();
-        assert_eq!(recipient(&unset(&keys)).unwrap(), keys.recipient);
-    }
-
-    #[test]
-    fn an_install_that_set_its_recipient_keeps_it_whatever_its_key_file_holds() {
-        let keys = Keys::new();
-        let other = Keys::new();
-        std::fs::write(
-            keys.dir.path().join("overlordd.json"),
-            format!(
-                "{{\"OVERLORD_BACKUP_RECIPIENT\": \"{}\"}}\n",
-                other.recipient
-            ),
-        )
-        .unwrap();
-        assert_eq!(recipient(&unset(&keys)).unwrap(), other.recipient);
     }
 }

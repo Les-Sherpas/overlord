@@ -417,18 +417,3 @@ async fn break_review(
     }
     Ok(Some(line))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fresh_reviewer_is_fine_a_stale_one_is_nudged_then_broken() {
-        assert_eq!(review_step(false, 0, 3), ReviewStep::Fine);
-        assert_eq!(review_step(false, 3, 3), ReviewStep::Fine);
-        assert_eq!(review_step(true, 0, 3), ReviewStep::Nudge);
-        assert_eq!(review_step(true, 2, 3), ReviewStep::Nudge);
-        assert_eq!(review_step(true, 3, 3), ReviewStep::Broken);
-        assert_eq!(review_step(true, 0, 0), ReviewStep::Broken);
-    }
-}

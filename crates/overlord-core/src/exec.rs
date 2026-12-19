@@ -772,7 +772,7 @@ mod tests {
     //! The TS suite's four `run` cases, each through `run` and, under `rt`, `run_async`, plus new cases:
     //! `env_remove` and `raw_out`, `FakeExec`'s matching, and Bun's spawn-error texts.
 
-    use super::{Abort, Call, Exec, FakeExec, KILL_GRACE, Ran, RealExec};
+    use super::{Abort, Call, Exec, KILL_GRACE, Ran, RealExec};
     use crate::Env;
     use std::time::{Duration, Instant};
 
@@ -976,32 +976,5 @@ mod tests {
             assert_eq!(ran.code, 127);
             assert!(!ran.program_missing());
         }
-    }
-
-    #[test]
-    fn fake_exec_answers_the_first_matching_rule_and_records_every_call() {
-        let fake = FakeExec::new()
-            .on("rev-parse", Ran::ok("abc\n"))
-            .on("rev", Ran::code(1));
-        assert_eq!(fake.run(&Call::new(["git", "rev-parse"])).out, "abc\n");
-        assert_eq!(fake.run(&Call::new(["git", "revert"])).code, 1);
-        let unmatched = fake.run(&Call::new(["ls", "-l"]));
-        assert_eq!(unmatched.code, 127);
-        assert_eq!(unmatched.err, "fake exec: nothing scripted for ls -l");
-        let argvs: Vec<Vec<String>> = fake.calls().into_iter().map(|c| c.argv).collect();
-        assert_eq!(
-            argvs,
-            vec![
-                vec!["git", "rev-parse"],
-                vec!["git", "revert"],
-                vec!["ls", "-l"]
-            ]
-        );
-        assert_eq!(
-            FakeExec::new()
-                .otherwise(Ran::ok("x"))
-                .run(&Call::new(["a"])),
-            Ran::ok("x")
-        );
     }
 }

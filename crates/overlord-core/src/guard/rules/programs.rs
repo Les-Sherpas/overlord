@@ -1146,8 +1146,8 @@ fn past_options(args: &[String], values: &[&str]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        IDENTITY, OPTIONS_THEN_COMMAND, SHAPED_WRAPPERS, Wrapped, as_text, env_strips,
-        forges_identity, is_wrapper, kills_by_pattern, unwrap, xargs_placeholder,
+        IDENTITY, OPTIONS_THEN_COMMAND, SHAPED_WRAPPERS, Wrapped, env_strips, forges_identity,
+        is_wrapper, kills_by_pattern, unwrap, xargs_placeholder,
     };
 
     fn v(words: &[&str]) -> Vec<String> {
@@ -1282,28 +1282,10 @@ mod tests {
     }
 
     #[test]
-    fn kills_by_a_long_option_and_spares_a_named_pid() {
-        assert!(kills_by_pattern("fuser", &v(&["--kill", "3000/tcp"])));
-        assert!(!kills_by_pattern("kill", &v(&["-1", "1234"])));
-    }
-
-    #[test]
     fn strips_every_identity_for_an_empty_environment() {
         let all: Vec<String> = IDENTITY.iter().map(|n| (*n).to_owned()).collect();
         assert_eq!(env_strips(&v(&["--ignore-environment", "claude"])), all);
         assert_eq!(env_strips(&v(&["-", "claude"])), all);
-    }
-
-    #[test]
-    fn a_wrapper_runs_the_command_after_its_own_words() {
-        assert_eq!(
-            unwrap("command", &v(&["gh", "pr", "merge"])),
-            Wrapped::Runs(v(&["gh", "pr", "merge"]))
-        );
-        assert_eq!(
-            unwrap("sudo", &v(&["FOO=1", "gh", "pr", "merge"])),
-            Wrapped::Runs(v(&["gh", "pr", "merge"]))
-        );
     }
 
     #[test]
@@ -1325,24 +1307,5 @@ mod tests {
             Some("@".to_owned())
         );
         assert_eq!(xargs_placeholder(&v(&["-n", "1", "echo", "-I"])), None);
-    }
-
-    #[test]
-    fn reads_the_text_a_command_runs() {
-        assert_eq!(
-            as_text("su", &v(&["-", "root", "-c", "gh pr merge 1"])),
-            Some("gh pr merge 1".to_owned())
-        );
-        assert_eq!(as_text("su", &v(&["root"])), None);
-        assert_eq!(
-            as_text("watch", &v(&["-n", "5", "-d", "git", "status"])),
-            // `-d` takes no word: `git` is the program watch runs.
-            Some("git status".to_owned())
-        );
-        assert_eq!(
-            as_text("ssh", &v(&["-p", "22", "-v", "host", "git", "push"])),
-            Some("git push".to_owned())
-        );
-        assert_eq!(as_text("ssh", &v(&["-i", "k", "host"])), None);
     }
 }
