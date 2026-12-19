@@ -2,6 +2,13 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.3.0](https://github.com/Les-Sherpas/overlord/compare/v15.2.0...v15.3.0) (2026-12-19)
+
+
+### Features
+
+* **tasks:** graph draws only tasks, Group by and legend in the summary bar ([#367](https://github.com/Les-Sherpas/overlord/issues/367)) ([b07f7e1](https://github.com/Les-Sherpas/overlord/commit/b07f7e129018e7ab7c98c7ca3cc03514b913db6f))
+
 ## [15.2.0](https://github.com/Les-Sherpas/overlord/compare/v15.1.0...v15.2.0) (2026-12-19)
 
 
