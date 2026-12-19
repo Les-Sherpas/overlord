@@ -12,6 +12,7 @@ const SPELLED: Vocab = {
   "main-session": { many: "main sessions", one: "main session" },
   "special-roles": { many: "roles & jobs", one: "role & job" },
   ticket: { many: "tasks", one: "task" },
+  "ticket-project": { many: "projects", one: "project" },
 };
 
 /**

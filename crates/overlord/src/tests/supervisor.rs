@@ -102,6 +102,8 @@ fn ticket(db: &Db, slug: &str, session: &str, at: f64) {
             worktree: None,
             branch: None,
             opened_by: None,
+            project: None,
+            follows: None,
         },
         at,
     )
@@ -1285,6 +1287,8 @@ fn the_cli_shows_the_job_and_lists_the_tickets_with_the_session_host_s_live_stat
                 worktree: None,
                 branch: None,
                 opened_by: None,
+                project: None,
+                follows: None,
             },
             T,
         )

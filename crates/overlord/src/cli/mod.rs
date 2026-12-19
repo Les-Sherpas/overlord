@@ -30,6 +30,7 @@ mod merge;
 mod node;
 pub(crate) mod omp;
 mod plugin;
+mod project;
 mod prompt;
 mod restore_sync;
 mod review;
@@ -966,6 +967,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     prompt::register(&mut registry)?;
     rule::register(&mut registry)?;
     role::register(&mut registry)?;
+    project::register(&mut registry)?;
     supervisor::register(&mut registry)?;
     lifecycle::register(&mut registry)?;
     mcp_auth::register(&mut registry)?;

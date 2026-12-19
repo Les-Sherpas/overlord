@@ -140,6 +140,7 @@ async fn run(
                 todos: &[],
                 opened_by: None,
                 follows: None,
+                project: None,
                 profile: role.profile,
                 custom: role.custom.as_ref(),
                 model: args.model.as_deref(),

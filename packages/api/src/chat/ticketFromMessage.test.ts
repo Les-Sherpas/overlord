@@ -14,6 +14,8 @@ const TICKET = {
   level: "NONE",
   repo: null,
   worktree: null,
+  project: null,
+  follows: null,
   branch: null,
   created: "2027-01-15T08:00:00Z",
   closed: null,

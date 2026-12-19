@@ -318,6 +318,8 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
             worktree: None,
             branch: None,
             opened_by: None,
+            project: None,
+            follows: None,
         },
         T0,
     )

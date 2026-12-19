@@ -486,6 +486,7 @@ fn worker_dispatch(d: &TicketDispatch) -> Dispatch<'_> {
         todos: &[],
         opened_by: None,
         follows: None,
+        project: None,
         profile: crate::profile::Profile::Worker,
         custom: None,
         model: Some(&d.model),

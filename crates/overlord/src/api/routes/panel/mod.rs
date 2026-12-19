@@ -14,6 +14,7 @@ mod cells;
 mod followups;
 mod pins;
 mod processes;
+mod projects;
 mod ticket_from_message;
 mod tickets;
 mod todos;
@@ -111,6 +112,12 @@ pub fn router() -> OpenApiRouter<Shared> {
         )
         .routes(audited("ticket.delete", Target::Param("slug")).on(routes!(tickets::ticket_delete)))
         .routes(audited("ticket.aside", Target::Param("slug")).on(routes!(tickets::ticket_aside)))
+        .routes(
+            audited("ticket.project", Target::Param("slug")).on(routes!(tickets::ticket_project)),
+        )
+        .routes(
+            audited("project.rename", Target::Param("key")).on(routes!(projects::project_rename)),
+        )
         .routes(
             audited("tickets.from_message", Target::Param("id"))
                 .on(routes!(ticket_from_message::ticket_from_message)),

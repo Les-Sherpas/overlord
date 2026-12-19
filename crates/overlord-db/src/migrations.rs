@@ -1487,7 +1487,26 @@ END;",
             130,
         )
     },
+    // 131: a ticket's project and the ticket it follows (`overlord::store::projects`). `projects` holds each workspace's
+    // projects (the user's word for a grouping of tickets across repositories), keyed by a slug-like `key`, renamed
+    // through `title`, closed once by `closed_ts`. `subjects.project` names one of them; `ADD COLUMN` cannot carry the
+    // composite reference, so the store checks it (a project is never deleted, only closed). `subjects.follows` is the
+    // slug of the ticket a dispatch's `follows` named, kept as text: that ticket may be deleted later.
+    &|c: &Connection| c.execute_batch(PROJECTS),
 ];
+
+/// Step 131's SQL: the `projects` table and the two `subjects` columns.
+const PROJECTS: &str = "CREATE TABLE projects (
+       workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+       key TEXT NOT NULL,
+       title TEXT NOT NULL,
+       created_ts REAL NOT NULL,
+       closed_ts REAL,
+       PRIMARY KEY (workspace, key)
+     ) WITHOUT ROWID;
+     ALTER TABLE subjects ADD COLUMN project TEXT;
+     ALTER TABLE subjects ADD COLUMN follows TEXT;
+     CREATE INDEX subjects_by_project ON subjects(workspace, project) WHERE project IS NOT NULL;";
 
 /// Step 126's tables: the custom roles, and the custom role each session runs.
 const ROLES: &str = "

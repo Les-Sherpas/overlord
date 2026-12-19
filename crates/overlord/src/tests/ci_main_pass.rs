@@ -72,6 +72,8 @@ impl CiHost for Host<'_> {
                     worktree: None,
                     branch: None,
                     opened_by: None,
+                    project: None,
+                    follows: None,
                 },
                 T0,
             )
@@ -273,6 +275,8 @@ impl World {
                 worktree: None,
                 branch: None,
                 opened_by: None,
+                project: None,
+                follows: None,
             },
             T0,
         )

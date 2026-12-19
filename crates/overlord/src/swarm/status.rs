@@ -153,6 +153,14 @@ pub struct SlotRow {
     /// The self-review its holder recorded on its current head; null while none is.
     #[schema(required = true)]
     pub self_review: Option<SelfReview>,
+    /// The slot it waits behind and the change they share, as `waiting` says it in words; null when it waits behind no
+    /// slot.
+    #[schema(required = true)]
+    pub after: Option<crate::merge::slots::SlotAfter>,
+    /// Its head's sequenced entries (`merge::sequenced`): the live slots of its base that change the same one, and the
+    /// entry its base changed since its branch point (renumbered at its call); null when neither.
+    #[schema(required = true)]
+    pub migrations: Option<SlotMigrations>,
     #[schema(required = true)]
     pub expires: Option<String>,
     pub carries: Vec<i64>,
@@ -172,6 +180,37 @@ pub struct SlotRow {
     pub age_seconds: f64,
     /// Its pull request's checks as last read (`swarm::links`); empty while it has none.
     pub checks: crate::swarm::links::LinkChecks,
+}
+
+/// What [`SlotRow::migrations`] reads off the board's `migration-claimed` and `migration-collision` events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SlotMigrations {
+    /// Each live slot of the same base whose head changes the same sequenced entry, newest first.
+    pub claims: Vec<MigrationClaim>,
+    /// The sequenced entry its base changed since its branch point; absent when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub collision: Option<String>,
+}
+
+/// A sequenced entry another live slot's head changes too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct MigrationClaim {
+    pub entry: String,
+    pub slot: i64,
+}
+
+/// [`SlotMigrations`] of a slot's current head; None when it has no claim and no collision.
+fn slot_migrations(db: &Db, s: &Slot) -> Result<Option<SlotMigrations>, Error> {
+    let collision = crate::merge::sequenced::logged_collision(db, s)?.map(|c| c.entry);
+    let claims: Vec<MigrationClaim> = crate::merge::sequenced::logged_claims(db, s)?
+        .into_iter()
+        .map(|c| MigrationClaim {
+            entry: c.entry,
+            slot: c.slot_no,
+        })
+        .collect();
+    Ok((collision.is_some() || !claims.is_empty()).then_some(SlotMigrations { claims, collision }))
 }
 
 /// A scheduled job the workspace runs: its last end and run state.
@@ -407,6 +446,8 @@ fn slot_row_of(
         position: place.and_then(|p| p.position),
         waiting: place.map_or_default(|p| p.waiting.clone()),
         self_review: self_review_on(db, key, s)?,
+        after: place.and_then(|p| p.after.clone()),
+        migrations: slot_migrations(db, s)?,
         expires: iso(s.expires_ts),
         carries,
         carried_by: train.as_ref().and_then(|r| r.train_pr),

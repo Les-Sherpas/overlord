@@ -54,6 +54,7 @@ terms! {
     MainSession => "main-session" = "main session|main sessions",
     Session => "session" = "session|sessions",
     Ticket => "ticket" = "task",
+    TicketProject => "ticket-project" = "project|projects",
     Todo => "todo" = "todo",
     Scout => "scout" = "scout",
     Documentalist => "documentalist" = "documentalist|documentalists",

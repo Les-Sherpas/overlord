@@ -299,6 +299,8 @@ mod hooks {
                 branch: None,
                 created: None,
                 closed: None,
+                project: None,
+                follows: None,
                 placement: None,
             },
             by: "the user".to_owned(),

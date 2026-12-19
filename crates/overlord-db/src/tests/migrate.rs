@@ -5517,3 +5517,31 @@ fn step_129_drops_the_reviewer_pool_and_adds_self_reviews() {
     assert!(review("someone", 0).is_err());
     assert!(review("ocr", -1).is_err());
 }
+
+/// Step 131: a workspace's projects are keyed once each, and a ticket names one and the ticket it follows.
+#[test]
+fn step_131_adds_projects_and_a_tickets_project_and_follows() {
+    let c = two_tickets(130);
+    migrate(&c, &MIGRATIONS[..131]).unwrap();
+    assert_eq!(version(&c), 131);
+    c.execute_batch(
+        "INSERT INTO projects (workspace, key, title, created_ts) VALUES ('/w', 'graph', 'Tasks graph', 1);
+         UPDATE subjects SET project = 'graph', follows = 'a' WHERE slug = 'b';",
+    )
+    .unwrap();
+    assert!(
+        c.execute(
+            "INSERT INTO projects (workspace, key, title, created_ts) VALUES ('/w', 'graph', 'Again', 2)",
+            []
+        )
+        .is_err(),
+        "a key is one project per workspace"
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT slug || ':' || coalesce(project, '-') || ':' || coalesce(follows, '-') FROM subjects ORDER BY slug"
+        ),
+        ["a:-:-", "b:graph:a"]
+    );
+}

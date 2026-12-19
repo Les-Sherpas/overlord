@@ -780,6 +780,7 @@ export function graphSnapshot(
       age_seconds: -task.started * 60,
       areas: [...(task.files ?? [])],
       base: "main",
+      after: null,
       carried_by: null,
       carries: [],
       checks: checksOf(task, pr ?? no),
@@ -790,6 +791,7 @@ export function graphSnapshot(
       head: sha(pr ?? no),
       hold: null,
       landed: null,
+      migrations: null,
       off_default: false,
       position: position.get(no) ?? null,
       pr,
@@ -861,11 +863,13 @@ export function graphSnapshot(
       closed: null,
       created: at(t.started),
       home: null,
+      follows: null,
       id: null,
       level: "NONE",
       links,
       pane: null,
       repo: t.repo === null ? null : repoPath(t.repo),
+      project: null,
       session,
       slug: t.slug,
       tab: null,
@@ -894,11 +898,13 @@ export function graphSnapshot(
     closed: at(g.closedAt),
     created: at(g.started),
     home: null,
+    follows: null,
     id: null,
     level: "NONE",
     links: [],
     pane: null,
     repo: g.repo === null ? null : repoPath(g.repo),
+    project: null,
     session: null,
     slug: g.slug,
     tab: null,
@@ -911,6 +917,7 @@ export function graphSnapshot(
     asks,
     blockers,
     status: SNAPSHOT.status === null ? null : { ...SNAPSHOT.status, merge_slots, sessions },
+    projects: [],
     table: { ...SNAPSHOT.table, sessions: [], subjects: [...subjects, ...closed] },
   };
   if (opts.projects !== true) {
@@ -942,7 +949,7 @@ export function graphSnapshot(
       ...snapshot.table,
       subjects: snapshot.table.subjects.map((s) => ({ ...s, ...meta.get(s.slug) })),
     },
-  } as unknown as Snapshot;
+  };
 }
 
 /**

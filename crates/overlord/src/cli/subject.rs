@@ -64,6 +64,40 @@ fn set_title(ctx: &Ctx) -> Result<Output, Error> {
     )?)
 }
 
+/// Refused unless the caller is the main session or the user: what groups tickets is theirs.
+pub(super) fn require_main_here(ctx: &Ctx, does: &str) -> Result<(), Error> {
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    match ctx.caller().claimed_session() {
+        Some(session) if session != main_name(db, key)? => Err(Error::refused(format!(
+            "{session} {does}: only the main session or the user does; message the main session the change you need"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The main session or the user: put a ticket in a project (created with its title when new), or `none` out of it.
+fn set_project(ctx: &Ctx) -> Result<Output, Error> {
+    require_main_here(ctx, "may not change a ticket's project")?;
+    let pick = match super::lifecycle::project_pick(ctx)? {
+        Some(pick) if pick.key == "none" => {
+            if pick.title.is_some() {
+                return Err(Error::refused(
+                    "--project-key none takes the ticket out of its project: drop --project-title",
+                ));
+            }
+            None
+        }
+        other => other,
+    };
+    json(crate::store::projects::set_ticket_project(
+        ctx.db()?,
+        ctx.key()?,
+        ctx.required("slug")?,
+        pick,
+        ctx.now,
+    )?)
+}
+
 fn set_level(ctx: &Ctx) -> Result<Output, Error> {
     let level = parse_level(ctx.required("level")?)?;
     json(tickets::set_level(
@@ -278,6 +312,10 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("subject close", Handler::async_fn(close))?;
     registry.set("subject set-title", Handler::sync(|ctx| set_title(&ctx)))?;
     registry.set("subject set-level", Handler::sync(|ctx| set_level(&ctx)))?;
+    registry.set(
+        "subject set-project",
+        Handler::sync(|ctx| set_project(&ctx)),
+    )?;
     registry.set("subject deallocate", Handler::sync(|ctx| deallocate(&ctx)))?;
     registry.set("subject rm", Handler::sync(|ctx| rm(&ctx)))?;
     registry.set("subject list", Handler::sync(|ctx| list(&ctx)))?;

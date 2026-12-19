@@ -5,9 +5,9 @@
  * Edge direction: `from` is upstream (what is waited on, merges first, was continued) and `to` the task downstream of it,
  * so "to waits on from". Four kinds:
  * - `depends`: a `wait-task` card (any card whose `clears` is a `task`): `slug` waits on `clears.ref`;
- * - `merges`: merge order on one repository's base: `SlotRow.after` once served, `SlotRow.depends`, overlordd's
+ * - `merges`: merge order on one repository's base: `SlotRow.after`, `SlotRow.depends`, overlordd's
  *   `waiting` prose "after slot #N: …", and consecutive queue positions whose areas overlap;
- * - `continues`: `Ticket.follows` once served; the followed ticket, closed, is a ghost node;
+ * - `continues`: `Ticket.follows`; the followed ticket, closed, is a ghost node;
  * - `blocked`: a card that waits on something that is not a task (you, checks, a run, a time) points at a hub.
  */
 
@@ -71,19 +71,10 @@ export type TaskGraph = {
   readonly nodes: readonly TaskGraphNode[];
   readonly edges: readonly TaskGraphEdge[];
   readonly byId: ReadonlyMap<string, TaskGraphNode>;
-  /** Whether the API serves `Ticket.project`: until it does, Group by offers no Project. */
+  /** Whether any open ticket is in a project: until one is, Group by offers no Project. */
   readonly hasProjects: boolean;
-  /** Project titles by key, from `PanelRead.projects` once served. */
+  /** Project titles by key, from `PanelRead.projects`. */
   readonly projectTitles: ReadonlyMap<string, string>;
-};
-
-/** The fields the `project-follows` API adds to a ticket and to the panel; absent on an older overlordd. */
-type ProjectFields = { readonly project?: string | null; readonly follows?: string | null };
-type ProjectsField = {
-  readonly projects?: readonly { readonly key: string; readonly title: string }[];
-};
-type SlotAfter = {
-  readonly after?: { readonly slot: number; readonly file?: string; readonly area?: string } | null;
 };
 
 /** The short name of a repository: `owner/name` → `name`, a local path → its last segment. */
@@ -143,7 +134,7 @@ function repoOf(row: SubjectRow): string | null {
 }
 
 /** The merge edges of a repository's queues, deduplicated by their pair. */
-function mergeEdges(slots: readonly (SlotRow & SlotAfter)[], open: ReadonlySet<string>) {
+function mergeEdges(slots: readonly SlotRow[], open: ReadonlySet<string>) {
   const bySlot = new Map(slots.map((s) => [s.slot, s]));
   const out = new Map<string, TaskGraphEdge>();
   const add = (ahead: SlotRow | undefined, behind: SlotRow, why: string | null) => {
@@ -265,9 +256,8 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
   const ghosts = new Map<string, TaskGraphGhost>();
   let hasProjects = false;
   for (const r of openRows) {
-    const fields = r.subject as typeof r.subject & ProjectFields;
-    hasProjects ||= "project" in fields;
-    const follows = fields.follows ?? null;
+    hasProjects ||= r.subject.project !== null;
+    const follows = r.subject.follows;
     const followed = follows === null ? undefined : subjects.get(follows);
     if (follows === null || followed === undefined) {
       continue;
@@ -301,7 +291,7 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
       holds: [...held].filter((s) => open.has(s)).length,
       id: slug,
       kind: "task",
-      project: (row.subject as typeof row.subject & ProjectFields).project ?? null,
+      project: row.subject.project,
       pulse: pulseClassesOf(row),
       repo: repoOf(row),
       row,
@@ -317,7 +307,7 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
     title: hubTitle(hub.clears),
   }));
   const nodes: TaskGraphNode[] = [...tasks, ...ghosts.values(), ...hubNodes];
-  const titles = (snapshot as Snapshot & ProjectsField).projects ?? [];
+  const titles = snapshot.projects;
   return {
     byId: new Map(nodes.map((n) => [n.id, n])),
     edges: [...edges.values()],

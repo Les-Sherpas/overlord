@@ -583,6 +583,7 @@ impl CiHost for SwarmHost<'_> {
                     todos: &[],
                     opened_by: None,
                     follows: None,
+                    project: None,
                     profile: crate::profile::Profile::Worker,
                     custom: None,
                     model: None,

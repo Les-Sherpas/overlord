@@ -29,6 +29,7 @@ use super::worktree::{Worktree, discard_worktree, ticket_worktree};
 use crate::locks::lock;
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
+use crate::store::projects::{ProjectPick, check_pick, project_of_ticket};
 use crate::store::sessions::{require_live, session_load};
 use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
 use crate::store::workspaces::read_workspace;
@@ -50,8 +51,10 @@ pub struct Dispatch<'a> {
     pub todos: &'a [String],
     /// The session dispatching (the main session); none from the user's shell or the panel.
     pub opened_by: Option<&'a str>,
-    /// The ticket this one follows: its handoff rides at the end of the start prompt.
+    /// The ticket this one follows: its handoff rides at the end of the start prompt, and the ticket records it.
     pub follows: Option<&'a str>,
+    /// The ticket's project (`store::projects`); none inherits the open project of the ticket it `follows`, if any.
+    pub project: Option<ProjectPick<'a>>,
     /// The profile of the session that works it: the worker (the default) delivers through a pull request; the
     /// documentalist produces an artifact and has no worktree, branch or pull request.
     pub profile: Profile,
@@ -111,6 +114,9 @@ pub fn validate_dispatch(
                 repr(d.slug),
                 repr(key)
             )));
+        }
+        if let Some(pick) = d.project {
+            check_pick(&db, key, pick)?;
         }
         read_workspace(&db, key)?.cwd
     };
@@ -525,6 +531,17 @@ fn record(
         s, key, d, todos, ..
     } = job;
     let db = s.db();
+    // No project named: the followed ticket's, while it is open.
+    let inherited = match (d.project, d.follows) {
+        (None, Some(follows)) => match project_of_ticket(db.conn(), key, follows)? {
+            Some(p) if crate::store::projects::is_open(&db, key, &p)? => Some(p),
+            _ => None,
+        },
+        _ => None,
+    };
+    let project = d.project.or(inherited
+        .as_deref()
+        .map(|key| ProjectPick { key, title: None }));
     // The links are Vigie's: `ticket.opened` lands with the ticket, in its transaction, or not at all.
     let new = NewTicket {
         slug: d.slug,
@@ -535,6 +552,8 @@ fn record(
         worktree: (!is_scratch(worktree)).then_some(worktree.path.as_str()),
         branch: Some(worktree.branch.as_str()).filter(|b| !b.is_empty()),
         opened_by: d.opened_by,
+        project,
+        follows: d.follows,
     };
     let subject = add_with(&db, key, &new, s.now(), |conn| {
         record_placement(conn, key, d.slug, d.placement)?;

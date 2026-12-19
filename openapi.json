@@ -6033,6 +6033,234 @@
         }
       }
     },
+    "/api/tickets/{slug}/project": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket, in its new project or in none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: a bad key, an unknown key with no title, a closed project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketProjectBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/projects/{key}/rename": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The project, retitled; its key stays",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Refused, in the CLI's own words: no such project, a title empty or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectRenameBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/sessions/{id}/ticket-from-message": {
       "post": {
         "tags": [
@@ -27294,6 +27522,22 @@
           }
         }
       },
+      "MigrationClaim": {
+        "type": "object",
+        "description": "A sequenced entry another live slot's head changes too.",
+        "required": [
+          "entry",
+          "slot"
+        ],
+        "properties": {
+          "entry": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          }
+        }
+      },
       "MimicAccountChange": {
         "type": "object",
         "description": "A change to one Mimic account: each field present changes, each absent one stays",
@@ -27979,6 +28223,7 @@
           "main_now",
           "status",
           "table",
+          "projects",
           "usage_reset",
           "vocab"
         ],
@@ -28049,6 +28294,13 @@
           },
           "table": {
             "$ref": "#/components/schemas/TableJson"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectView"
+            },
+            "description": "The workspace's projects (`store::projects`), open ones first: what the tickets' `project` keys name."
           },
           "usage_reset": {
             "$ref": "#/components/schemas/UsageReset"
@@ -31328,6 +31580,75 @@
           "documentalist",
           "orchestrator"
         ]
+      },
+      "ProjectRenameBody": {
+        "type": "object",
+        "description": "A project's new title.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectSuggestion": {
+        "type": "object",
+        "description": "A project offered to a ticket with none; assigned only once the user confirms it. `key` may name no project yet\n(a Chantiers section's): confirming it creates the project with `title`.",
+        "required": [
+          "key",
+          "title",
+          "why"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why": {
+            "$ref": "#/components/schemas/SuggestionWhy"
+          }
+        }
+      },
+      "ProjectView": {
+        "type": "object",
+        "description": "A project as the panel and `project list` read it.",
+        "required": [
+          "key",
+          "title",
+          "open",
+          "repos",
+          "closed"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "open": {
+            "type": "integer",
+            "description": "How many of its tickets are open."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The repositories (`owner/name`) its tickets' pull requests are on, sorted, each once."
+          },
+          "closed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was closed; null while open."
+          }
+        }
       },
       "Projection": {
         "type": "object",
@@ -34911,6 +35232,44 @@
         },
         "additionalProperties": false
       },
+      "SlotAfter": {
+        "type": "object",
+        "description": "The slot a slot waits behind, and the change they share: a file both heads change, or an area both declared (neither\nfor a dependency its session named).",
+        "required": [
+          "slot"
+        ],
+        "properties": {
+          "slot": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "area": {
+            "type": "string"
+          }
+        }
+      },
+      "SlotMigrations": {
+        "type": "object",
+        "description": "What [`SlotRow::migrations`] reads off the board's `migration-claimed` and `migration-collision` events.",
+        "required": [
+          "claims"
+        ],
+        "properties": {
+          "claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationClaim"
+            },
+            "description": "Each live slot of the same base whose head changes the same sequenced entry, newest first."
+          },
+          "collision": {
+            "type": "string",
+            "description": "The sequenced entry its base changed since its branch point; absent when none."
+          }
+        }
+      },
       "SlotRow": {
         "type": "object",
         "description": "One merge slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train\nit carries or rides.",
@@ -34932,6 +35291,8 @@
           "position",
           "waiting",
           "self_review",
+          "after",
+          "migrations",
           "expires",
           "carries",
           "carried_by",
@@ -35015,6 +35376,28 @@
               {
                 "$ref": "#/components/schemas/SelfReview",
                 "description": "The self-review its holder recorded on its current head; null while none is."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SlotAfter",
+                "description": "The slot it waits behind and the change they share, as `waiting` says it in words; null when it waits behind no\nslot."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "migrations": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SlotMigrations",
+                "description": "Its head's sequenced entries (`merge::sequenced`): the live slots of its base that change the same one, and the\nentry its base changed since its branch point (renumbered at its call); null when neither."
               },
               {
                 "type": "null"
@@ -35844,6 +36227,15 @@
           }
         }
       },
+      "SuggestionWhy": {
+        "type": "string",
+        "description": "Why a project is suggested to a ticket.",
+        "enum": [
+          "chantier",
+          "slug",
+          "title"
+        ]
+      },
       "SwarmStatus": {
         "type": "object",
         "description": "The session map, the later layers' parts and the open pins (`overlord status`).",
@@ -36044,6 +36436,10 @@
               "history_head": {
                 "type": "integer",
                 "description": "The id of the newest entry of the ticket's history (`store::history`): it changes when an entry is appended, so a\npanel showing the history knows to read it again. Absent for a ticket with none."
+              },
+              "project_suggestion": {
+                "$ref": "#/components/schemas/ProjectSuggestion",
+                "description": "A project offered to a ticket with none (`store::projects::suggestions`), shown for the user to confirm, never\nassigned by itself. Only the panel's read fills it; absent otherwise."
               }
             }
           }
@@ -36425,7 +36821,9 @@
           "worktree",
           "branch",
           "created",
-          "closed"
+          "closed",
+          "project",
+          "follows"
         ],
         "properties": {
           "slug": {
@@ -36503,6 +36901,20 @@
               "null"
             ],
             "description": "When it was closed; null while open."
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of its project (`store::projects`): a grouping of tickets across repositories; null for none."
+          },
+          "follows": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The slug of the ticket it continues (`dispatch --follows`); null for none. That ticket may since be deleted."
           },
           "placement": {
             "oneOf": [
@@ -36627,6 +37039,24 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TicketProjectBody": {
+        "type": "object",
+        "description": "A ticket's project as the panel sets it: a key, or null to take the ticket out of its project; `title` creates the\nproject when the workspace has none of that key (a suggestion's confirmation carries it).",
+        "required": [
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
           }
         }
       },

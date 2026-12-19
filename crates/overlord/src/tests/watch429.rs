@@ -581,6 +581,8 @@ impl WatchHost for Host<'_> {
                     worktree: None,
                     branch: None,
                     opened_by: None,
+                    project: None,
+                    follows: None,
                 },
                 T0,
             )?;

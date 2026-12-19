@@ -22,7 +22,7 @@ use super::sessions::require_live;
 use super::workspaces::assert_workspace;
 
 /// The columns [`TicketRecord`] reads, in its field order.
-const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts, placement";
+const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts, placement, project, follows";
 
 /// The queue order: oldest first, the slug breaking a tie.
 const FIFO: &str = "created_ts, slug";
@@ -126,6 +126,12 @@ pub struct Ticket {
     /// When it was closed; null while open.
     #[schema(required = true)]
     pub closed: Option<String>,
+    /// The key of its project (`store::projects`): a grouping of tickets across repositories; null for none.
+    #[schema(required = true)]
+    pub project: Option<String>,
+    /// The slug of the ticket it continues (`dispatch --follows`); null for none. That ticket may since be deleted.
+    #[schema(required = true)]
+    pub follows: Option<String>,
     /// What it asked of placement at its dispatch: where its session runs (`dispatch --on`, `--estimate-minutes`,
     /// `--durable`, `--needs`). Absent when it asked nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +165,8 @@ pub struct TicketRecord {
     pub started_ts: Option<f64>,
     /// What it asked of placement; every field empty when it asked nothing (`subjects.placement` null).
     pub placement: PlacementInputs,
+    pub project: Option<String>,
+    pub follows: Option<String>,
 }
 
 impl TicketRecord {
@@ -197,6 +205,8 @@ impl TicketRecord {
                     )
                 })?,
             },
+            project: r.get(14)?,
+            follows: r.get(15)?,
         })
     }
 }
@@ -214,6 +224,10 @@ pub struct NewTicket<'a> {
     pub branch: Option<&'a str>,
     /// The session whose dispatch opened it.
     pub opened_by: Option<&'a str>,
+    /// Its project, created in the ticket's transaction when new (`store::projects::ensure`).
+    pub project: Option<crate::store::projects::ProjectPick<'a>>,
+    /// The slug of the ticket it continues.
+    pub follows: Option<&'a str>,
 }
 
 /// What a close leaves: the closed ticket, who closed it and why (`closed by <by>`, or the facts the self-close loop
@@ -469,6 +483,8 @@ fn ticket_of(db: &Db, key: &str, record: TicketRecord) -> Result<Ticket, Error> 
         repo: record.repo,
         worktree: record.worktree,
         branch: record.branch,
+        project: record.project,
+        follows: record.follows,
         placement: Some(record.placement).filter(|p| !p.is_empty()),
     })
 }
@@ -615,9 +631,12 @@ pub fn add_with(
     }
     db.tx(|conn| -> Result<(), Error> {
         let id = next_id(db, key)?;
+        if let Some(project) = ticket.project {
+            crate::store::projects::ensure(conn, key, project, now)?;
+        }
         conn.execute(
             "INSERT INTO subjects (workspace, slug, id, title, body, session, repo, worktree, branch,
-               opened_by, created_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               opened_by, created_ts, project, follows) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
                 ticket.slug,
@@ -629,7 +648,9 @@ pub fn add_with(
                 ticket.worktree.filter(|w| !w.is_empty()),
                 ticket.branch,
                 ticket.opened_by,
-                now
+                now,
+                ticket.project.map(|p| p.key),
+                ticket.follows
             ],
         )?;
         let mut made = overlord_core::ticket_history::NewEntry::new(
