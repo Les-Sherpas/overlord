@@ -3,14 +3,11 @@ import type { PulseClass } from "@overlord/core/sessions/attention";
 import {
   chainOf,
   clustersOf,
-  GRAPH_GROUPS,
   type GraphGroup,
-  graphGroupOf,
   graphSignature,
   neighboursOf,
   type TaskGraph,
   type TaskGraphTask,
-  withoutHubs,
 } from "@overlord/core/sessions/taskGraph";
 import {
   MOTION_DURATION_S,
@@ -25,9 +22,8 @@ import { XIcon } from "lucide-react";
 import { animate } from "motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
-import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { GraphCard } from "./GraphCard";
-import { GraphLegend, NeedsLook } from "./GraphChrome";
+import { NeedsLook } from "./GraphChrome";
 import {
   ALPHA_DRAG,
   ALPHA_RECLUSTER,
@@ -51,11 +47,6 @@ import {
 import { EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf, RING_STROKE } from "./graphLook";
 import { clearPositions, readPositions, writePositions } from "./graphStore";
 
-const GROUP_WORDS: Readonly<Record<GraphGroup, string>> = {
-  files: "Shared files",
-  project: "Project",
-  repo: "Repository",
-};
 /** Pixel width of one character of a label, where the browser cannot measure SVG text (a test's jsdom). */
 const CHAR_PX = 7.2;
 
@@ -110,11 +101,10 @@ function shortTitle(title: string, max: number): string {
  * not by React; Motion carries the fades. On a phone the simulation lays one scrolling column.
  */
 export function TaskGraphView({
-  graph: full,
+  graph,
   vocab,
   workspace,
   group,
-  onGroup,
   pinned,
   onPin,
   lit,
@@ -127,7 +117,6 @@ export function TaskGraphView({
   /** The workspace key positions are remembered under. */
   readonly workspace: string;
   readonly group: GraphGroup;
-  readonly onGroup: (group: GraphGroup) => void;
   /** The pinned task's slug (the dock's open Ticket tab), or null. */
   readonly pinned: string | null;
   readonly onPin: (slug: string | null) => void;
@@ -137,8 +126,6 @@ export function TaskGraphView({
   readonly phone: boolean;
   readonly reduced: boolean;
 }) {
-  // A phone draws no hubs: the task's sheet says what it waits on.
-  const graph = useMemo(() => (phone ? withoutHubs(full) : full), [full, phone]);
   const shell = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size | null>(null);
@@ -328,7 +315,7 @@ export function TaskGraphView({
       requests.push({
         always: loud || full,
         id: n.id,
-        priority: full ? 0 : isLit ? 1 : loud ? 2 : holdsMany ? 3 : node.kind === "hub" ? 4 : 5,
+        priority: full ? 0 : isLit ? 1 : loud ? 2 : holdsMany ? 3 : 5,
         r: n.r * v.k,
         width:
           labelEl === undefined ? text.length * CHAR_PX : textWidth(labelEl, text, widths.current),
@@ -732,50 +719,20 @@ export function TaskGraphView({
     tabIndex: 0,
   });
 
-  const groups = GRAPH_GROUPS.filter((g) => g !== "project" || graph.hasProjects);
   const hoverTask = hover === null ? null : graph.byId.get(hover);
   const empty = tasks.length === 0;
   return (
     <div className="flex min-w-0 flex-col gap-3" data-slot="task-graph" ref={shell}>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="text-xs text-muted-foreground" id="graph-group-label">
-          Group by
-        </span>
-        <ToggleGroup
-          aria-labelledby="graph-group-label"
-          onValueChange={(next) => {
-            const g = graphGroupOf(next[0]);
-            if (g !== null) {
-              onGroup(g);
-            }
-          }}
-          size="sm"
-          spacing={1}
-          value={[group]}
-          variant="button"
-        >
-          {groups.map((g) => (
-            <ToggleGroupItem
-              className="pointer-coarse:h-11 pointer-coarse:min-w-11"
-              key={g}
-              value={g}
-            >
-              {GROUP_WORDS[g]}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        {pinned === null ? null : (
-          <Button onClick={() => onPin(null)} size="xs" variant="outline">
-            Unpin {graph.byId.get(pinned)?.title ?? pinned}
-            <XIcon />
-          </Button>
-        )}
-      </div>
-      <GraphLegend phone={phone} vocab={vocab} />
+      {pinned === null ? null : (
+        <Button className="w-fit" onClick={() => onPin(null)} size="xs" variant="outline">
+          Unpin {graph.byId.get(pinned)?.title ?? pinned}
+          <XIcon />
+        </Button>
+      )}
       <NeedsLook graph={graph} onPick={onPin} phone={phone} tasks={needsLook} vocab={vocab} />
       <div
         className={cn(
-          "relative min-h-[26rem] overflow-hidden rounded-md border bg-background",
+          "relative min-h-[26rem] overflow-hidden rounded-l-md border border-r-0 bg-background",
           phone ? "h-[60dvh] overflow-y-auto" : "h-[max(28rem,62dvh)]",
         )}
         data-slot="task-graph-canvas"
@@ -819,9 +776,8 @@ export function TaskGraphView({
                 {graph.edges.map((e) => {
                   const hot = litSet === null ? false : litSet.has(e.from) && litSet.has(e.to);
                   const dim = litSet !== null && !hot;
-                  const quiet = e.kind === "blocked" && tasks.length > 30 && !hot;
                   return (
-                    <g display={quiet ? "none" : undefined} key={e.id}>
+                    <g key={e.id}>
                       <path
                         fill="none"
                         ref={filed(reg.current.edgePaths, e.id)}
@@ -864,18 +820,7 @@ export function TaskGraphView({
                       {pinned === n.id ? (
                         <circle fill="none" r={r + 5} stroke="var(--primary)" strokeWidth={2} />
                       ) : null}
-                      {n.kind === "hub" ? (
-                        <rect
-                          fill="var(--card)"
-                          height={r * 2}
-                          rx={2}
-                          stroke={dim ? "var(--border-strong)" : "var(--muted-foreground)"}
-                          strokeWidth={1.5}
-                          width={r * 2}
-                          x={-r}
-                          y={-r}
-                        />
-                      ) : n.kind === "ghost" ? (
+                      {n.kind === "ghost" ? (
                         <circle
                           fill="none"
                           r={r}

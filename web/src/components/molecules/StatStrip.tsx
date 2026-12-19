@@ -14,12 +14,18 @@ export function StatStrip({
   lead,
   parts,
   note,
+  middle,
+  end,
   bare = false,
 }: {
   readonly label: string;
   readonly lead: ReactNode;
   readonly parts: readonly BarPart[];
   readonly note?: ReactNode;
+  /** Controls in the empty space between the tally and `end`. */
+  readonly middle?: ReactNode | undefined;
+  /** A control at the right end of the strip. */
+  readonly end?: ReactNode | undefined;
   readonly bare?: boolean;
 }) {
   return (
@@ -33,6 +39,8 @@ export function StatStrip({
       <span className="text-foreground tabular-nums">{lead}</span>
       <Legend parts={parts} />
       {note}
+      {middle === undefined ? null : <div className="flex flex-1 justify-center">{middle}</div>}
+      {end === undefined ? null : <div className="ml-auto">{end}</div>}
     </section>
   );
 }

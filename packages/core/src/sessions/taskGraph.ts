@@ -3,20 +3,20 @@
  * clusters the view pulls nodes toward. Pure: the simulation and the drawing live in the web app.
  *
  * Edge direction: `from` is upstream (what is waited on, merges first, was continued) and `to` the task downstream of it,
- * so "to waits on from". Four kinds:
+ * so "to waits on from". Only tasks (and the closed tickets open ones continue) are nodes: a card that waits on something
+ * that is not a task (you, checks, a run, a time, a condition) is no node and no edge; the task's card says it. Three kinds:
  * - `depends`: a `wait-task` card (any card whose `clears` is a `task`): `slug` waits on `clears.ref`;
  * - `merges`: merge order on one repository's base: `SlotRow.after`, `SlotRow.depends`, overlordd's
  *   `waiting` prose "after slot #N: …", and consecutive queue positions whose areas overlap;
- * - `continues`: `Ticket.follows`; the followed ticket, closed, is a ghost node;
- * - `blocked`: a card that waits on something that is not a task (you, checks, a run, a time) points at a hub.
+ * - `continues`: `Ticket.follows`; the followed ticket, closed, is a ghost node.
  */
 
-import type { BlockerJson, ClearsJson, SlotRow, Snapshot } from "@overlord/api/client/types.gen";
+import type { BlockerJson, SlotRow, Snapshot } from "@overlord/api/client/types.gen";
 import { type Attention, attentionOf, type PulseClass, pulseClassesOf } from "./attention";
 import type { SubjectRow } from "./rows";
 import { type TaskStatusKey, taskStatusKeyOf } from "./taskStatus";
 
-export type TaskGraphEdgeKind = "depends" | "merges" | "continues" | "blocked";
+export type TaskGraphEdgeKind = "depends" | "merges" | "continues";
 
 export type TaskGraphEdge = {
   /** `<kind>:<from>><to>`, unique in a graph. */
@@ -54,18 +54,7 @@ export type TaskGraphGhost = {
   readonly title: string;
 };
 
-/** What tasks wait on that is not a task: you, checks, a CI run, a time. */
-export type TaskGraphHub = {
-  readonly kind: "hub";
-  /** `hub:<clears.kind>:<clears.ref>`. */
-  readonly id: string;
-  readonly title: string;
-  readonly clears: ClearsJson;
-  /** How many tasks wait on it. */
-  readonly holds: number;
-};
-
-export type TaskGraphNode = TaskGraphTask | TaskGraphGhost | TaskGraphHub;
+export type TaskGraphNode = TaskGraphTask | TaskGraphGhost;
 
 export type TaskGraph = {
   readonly nodes: readonly TaskGraphNode[];
@@ -85,43 +74,6 @@ export function repoName(repo: string): string {
 /** A path's last segment, as the graph says a shared file. */
 function fileName(path: string): string {
   return path.replace(/\/+$/u, "").split("/").at(-1) ?? path;
-}
-
-/** A hub's words, short enough for a label beside a small square. */
-export function hubTitle(clears: ClearsJson): string {
-  const ref = clears.ref;
-  switch (clears.kind) {
-    case "hand":
-      return ref === null || ref === "user" ? "You" : `${ref}'s call`;
-    case "run":
-      return ref === null ? "CI run" : `CI run ${ref.split("/").at(-1)}`;
-    case "checks":
-    case "trunk-checks":
-      return ref === null ? "Checks" : `checks on #${ref.split("#").at(-1)}`;
-    case "merged":
-    case "outside-pr":
-      return ref === null ? "A merge" : `${ref.split("/").at(-1)} merges`;
-    case "time":
-      return ref === null ? "A time" : `until ${clockOf(ref)}`;
-    case "window":
-      return ref === null ? "A window" : `window ${ref}`;
-    case "node":
-      return ref === null ? "A node" : `node ${ref}`;
-    case "live":
-      return ref === null ? "A deploy" : `${ref.slice(0, 7)} live`;
-    default:
-      return ref === null ? clears.kind : `${clears.kind} ${ref}`;
-  }
-}
-
-/** `HH:MM` of an ISO time in the reader's zone; the text as it is when it is no time. */
-function clockOf(iso: string): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) {
-    return iso;
-  }
-  const d = new Date(t);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 /** The repository of a ticket: its first pull request's `owner/name`, else its local checkout. */
@@ -219,7 +171,7 @@ function downstream(id: string, out: ReadonlyMap<string, readonly string[]>): Se
 
 /**
  * The graph of the open tickets in `rows` (the Tasks page's rows; closed ones are ignored), with the snapshot's cards
- * and merge slots as edges. Hubs, ghosts and edges only ever join open tasks.
+ * and merge slots as edges. Ghosts and edges only ever join open tasks; a card on anything but a task draws nothing.
  */
 export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): TaskGraph {
   const openRows = rows.filter((r) => r.activity !== null);
@@ -231,22 +183,14 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
       edges.set(id, { ...e, id });
     }
   };
-  const hubs = new Map<string, { clears: ClearsJson; waiters: Set<string> }>();
   for (const card of snapshot.blockers as readonly BlockerJson[]) {
-    if (!open.has(card.slug)) {
+    if (!open.has(card.slug) || (card.clears.kind !== "task" && card.kind !== "wait-task")) {
       continue;
     }
-    if (card.clears.kind === "task" || card.kind === "wait-task") {
-      const ref = card.clears.ref ?? card.target;
-      if (ref !== null && open.has(ref)) {
-        addEdge({ from: ref, kind: "depends", to: card.slug, why: null });
-      }
-      continue;
+    const ref = card.clears.ref ?? card.target;
+    if (ref !== null && open.has(ref)) {
+      addEdge({ from: ref, kind: "depends", to: card.slug, why: null });
     }
-    const id = `hub:${card.clears.kind}:${card.clears.ref ?? ""}`;
-    const hub = hubs.get(id) ?? { clears: card.clears, waiters: new Set<string>() };
-    hub.waiters.add(card.slug);
-    hubs.set(id, hub);
   }
   for (const e of mergeEdges(snapshot.status?.merge_slots ?? [], open)) {
     edges.set(e.id, e);
@@ -267,16 +211,9 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
     }
     addEdge({ from: follows, kind: "continues", to: r.subject.slug, why: null });
   }
-  for (const [id, hub] of hubs) {
-    for (const w of hub.waiters) {
-      addEdge({ from: id, kind: "blocked", to: w, why: hubTitle(hub.clears) });
-    }
-  }
   const out = new Map<string, string[]>();
   for (const e of edges.values()) {
-    if (e.kind !== "blocked") {
-      out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
-    }
+    out.set(e.from, [...(out.get(e.from) ?? []), e.to]);
   }
   const areas = new Map<string, string[]>();
   for (const s of snapshot.status?.merge_slots ?? []) {
@@ -299,14 +236,7 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
       title: row.subject.title,
     };
   });
-  const hubNodes: TaskGraphHub[] = [...hubs].map(([id, hub]) => ({
-    clears: hub.clears,
-    holds: hub.waiters.size,
-    id,
-    kind: "hub",
-    title: hubTitle(hub.clears),
-  }));
-  const nodes: TaskGraphNode[] = [...tasks, ...ghosts.values(), ...hubNodes];
+  const nodes: TaskGraphNode[] = [...tasks, ...ghosts.values()];
   const titles = snapshot.projects;
   return {
     byId: new Map(nodes.map((n) => [n.id, n])),
@@ -339,7 +269,7 @@ export type GraphCluster = {
 export type GraphClusters = {
   /** The named clusters, loudest first, then the largest. */
   readonly clusters: readonly GraphCluster[];
-  /** Each task's and ghost's cluster key; absent for an ungrouped one and for hubs. */
+  /** Each task's and ghost's cluster key; absent for an ungrouped one. */
   readonly clusterOf: ReadonlyMap<string, string>;
 };
 
@@ -444,8 +374,7 @@ export function neighboursOf(graph: TaskGraph, id: string): Set<string> {
 }
 
 /**
- * The node's whole chain: everything upstream and downstream of it through task-to-task edges, and the hubs any of them
- * waits on. What a pin lights.
+ * The node's whole chain: everything upstream and downstream of it through its edges. What a pin lights.
  */
 export function chainOf(graph: TaskGraph, id: string): Set<string> {
   const set = new Set([id]);
@@ -453,20 +382,12 @@ export function chainOf(graph: TaskGraph, id: string): Set<string> {
     const stack = [id];
     for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
       for (const e of graph.edges) {
-        if (e.kind === "blocked") {
-          continue;
-        }
         const [a, z] = forward ? [e.from, e.to] : [e.to, e.from];
         if (a === x && !set.has(z)) {
           set.add(z);
           stack.push(z);
         }
       }
-    }
-  }
-  for (const e of graph.edges) {
-    if (e.kind === "blocked" && set.has(e.to)) {
-      set.add(e.from);
     }
   }
   return set;
@@ -480,18 +401,4 @@ export function graphSignature(graph: TaskGraph, clusters: GraphClusters): strin
   const nodes = graph.nodes.map((n) => `${n.id}@${clusters.clusterOf.get(n.id) ?? ""}`).toSorted();
   const edges = graph.edges.map((e) => e.id).toSorted();
   return `${nodes.join(",")}|${edges.join(",")}`;
-}
-
-/**
- * `graph` without its hubs and the blocked-by edges to them: the phone's graph, where the reason line in the task's
- * sheet says what it waits on.
- */
-export function withoutHubs(graph: TaskGraph): TaskGraph {
-  const nodes = graph.nodes.filter((n) => n.kind !== "hub");
-  return {
-    ...graph,
-    byId: new Map(nodes.map((n) => [n.id, n])),
-    edges: graph.edges.filter((e) => e.kind !== "blocked"),
-    nodes,
-  };
 }

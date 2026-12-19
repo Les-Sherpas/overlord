@@ -1,6 +1,7 @@
 import type { Vocab } from "@overlord/api/vocab";
 import type { PulseClass, Pulse as PulseTally } from "@overlord/core/sessions/attention";
 import { word } from "@overlord/core/vocab";
+import type { ReactNode } from "react";
 import { StatStrip } from "@/components/molecules/StatStrip";
 
 /**
@@ -13,6 +14,8 @@ export function Pulse({
   vocab,
   lit,
   onLight,
+  middle,
+  end,
 }: {
   readonly pulse: PulseTally;
   readonly vocab: Vocab;
@@ -20,6 +23,9 @@ export function Pulse({
   readonly lit?: PulseClass | null | undefined;
   /** Lights a class's tasks in the Graph view; absent where no graph is showing, and the counts stay plain text. */
   readonly onLight?: ((c: PulseClass) => void) | undefined;
+  /** Controls in the strip's empty middle, and at its right end (the Graph view's Group by and legend). */
+  readonly middle?: ReactNode | undefined;
+  readonly end?: ReactNode | undefined;
 }) {
   const calm = pulse.down === 0 && pulse.stuck === 0 && pulse.asking === 0;
   const pick = (c: PulseClass) =>
@@ -28,6 +34,8 @@ export function Pulse({
     <StatStrip
       label={`${word(vocab, "ticket", { sentence: true })} pulse`}
       lead={`${pulse.open} open ${word(vocab, "ticket", { count: pulse.open })}`}
+      end={end}
+      middle={middle}
       note={calm && pulse.open > 0 ? <span>nothing is stuck</span> : null}
       parts={[
         { count: pulse.down, label: "down", tone: "destructive", ...pick("down") },

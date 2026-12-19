@@ -25,9 +25,9 @@ import {
 export type SimNode = SimulationNodeDatum & {
   readonly id: string;
   node: TaskGraphNode;
-  /** Dot radius in world units: `5 + 3·√holds` for a task, small for a ghost, a square's half side for a hub. */
+  /** Dot radius in world units: `5 + 3·√holds` for a task, small for a ghost. */
   readonly r: number;
-  /** Its cluster key, or null while ungrouped (and for a hub). */
+  /** Its cluster key, or null while ungrouped. */
   cluster: string | null;
   x: number;
   y: number;
@@ -56,8 +56,6 @@ export function radiusOf(node: TaskGraphNode): number {
       return 5 + 3 * Math.sqrt(node.holds);
     case "ghost":
       return 4;
-    case "hub":
-      return 4 + 1.5 * Math.sqrt(node.holds);
     default:
       return node satisfies never;
   }
@@ -104,7 +102,7 @@ const CHARGE_CAP = 320;
 
 /**
  * A simulation of `graph`, stopped: repulsion stronger for big dots, springs per edge kind (merges tight, depends and
- * continues at the same length, blocked-by weak), a pull to the node's cluster centre, collision, and an exclusion that
+ * continues at the same length), a pull to the node's cluster centre, collision, and an exclusion that
  * keeps every node outside the hulls it is not a member of. Seeded and deterministic: a node starts at its persisted
  * position, else on a spiral around its cluster's centre.
  */
@@ -146,39 +144,24 @@ export function createLayout(
     const target = byId.get(edge.to);
     return source === undefined || target === undefined ? [] : [{ edge, source, target }];
   });
-  const hubTarget = (n: SimNode): Point => {
-    const ts = links
-      .filter((l) => (l.source as SimNode).id === n.id)
-      .map((l) => l.target as SimNode);
-    return ts.length === 0
-      ? { x: 0, y: 0 }
-      : {
-          x: ts.reduce((s, t) => s + t.x, 0) / ts.length,
-          y: ts.reduce((s, t) => s + t.y, 0) / ts.length - 40,
-        };
-  };
   const targetOf = (n: SimNode): Point =>
-    n.cluster === null
-      ? n.node.kind === "hub"
-        ? hubTarget(n)
-        : { x: 0, y: 0 }
-      : (centers.get(n.cluster) ?? { x: 0, y: 0 });
+    n.cluster === null ? { x: 0, y: 0 } : (centers.get(n.cluster) ?? { x: 0, y: 0 });
   const pull = (n: SimNode, named: number): number =>
-    n.cluster === null ? (n.node.kind === "hub" ? 0.02 : 0.04) : opts.phone ? named * 2.5 : named;
+    n.cluster === null ? 0.04 : opts.phone ? named * 2.5 : named;
   const hullRadii = new Map<string, number>();
   const sim = forceSimulation<SimNode, SimLink>(nodes)
     .force(
       "charge",
       forceManyBody<SimNode>()
-        .strength((n) => (n.node.kind === "hub" ? -60 : -110 - n.r * 6))
+        .strength((n) => -110 - n.r * 6)
         .distanceMax(CHARGE_CAP),
     )
     .force(
       "link",
       forceLink<SimNode, SimLink>(links)
         .id((n) => n.id)
-        .distance((l) => (l.edge.kind === "blocked" ? 70 : l.edge.kind === "merges" ? 46 : 56))
-        .strength((l) => (l.edge.kind === "blocked" ? 0.06 : l.edge.kind === "merges" ? 0.7 : 0.5)),
+        .distance((l) => (l.edge.kind === "merges" ? 46 : 56))
+        .strength((l) => (l.edge.kind === "merges" ? 0.7 : 0.5)),
     )
     .force(
       "x",

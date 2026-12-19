@@ -30,7 +30,6 @@ function view(overrides: Partial<Parameters<typeof TaskGraphView>[0]> = {}) {
     graph: graphOf(),
     group: "repo" as const,
     lit: null,
-    onGroup: vi.fn(),
     onLit: vi.fn(),
     onPin: vi.fn(),
     phone: false,
@@ -46,20 +45,11 @@ function view(overrides: Partial<Parameters<typeof TaskGraphView>[0]> = {}) {
 const dot = (name: string) => screen.getByRole("button", { name });
 
 describe("the Graph view", () => {
-  it("draws every open task as a focusable dot and every hub and ghost as a plain shape", () => {
+  it("draws every open task as a focusable dot", () => {
     view();
     expect(
       screen.getAllByRole("button", { name: /.+/u }).filter((b) => b.dataset.node),
     ).toHaveLength(30);
-  });
-
-  it("offers Repository and Shared files, and Project only once tickets carry one", () => {
-    const first = view();
-    expect(screen.queryByRole("button", { name: "Project" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Repository" })).toBeTruthy();
-    first.unmount();
-    view({ graph: graphOf(30, true) });
-    expect(screen.getByRole("button", { name: "Project" })).toBeTruthy();
   });
 
   it("floats a card for a focused dot and clears it on Escape", () => {
@@ -167,17 +157,11 @@ describe("motion", () => {
 });
 
 describe("on a phone", () => {
-  it("folds the legend and the needs-a-look list behind buttons, and offers no zoom controls", () => {
+  it("folds the needs-a-look list behind a button, and offers no zoom controls", () => {
     view({ phone: true });
-    expect(screen.getByRole("button", { name: /Legend/u }).getAttribute("aria-expanded")).toBe(
-      "false",
-    );
     expect(
       screen.getByRole("button", { name: /Needs a look/u }).getAttribute("aria-expanded"),
     ).toBe("false");
     expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
-    expect(document.querySelector('[data-node^="hub:"]')).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Legend/u }));
-    expect(screen.getByText(/it holds up/u)).toBeTruthy();
   });
 });

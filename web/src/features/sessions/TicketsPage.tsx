@@ -25,6 +25,7 @@ import { useMediaQuery } from "@/lib/media";
 import { useReducedMotion } from "@/lib/motion";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { panelColumns } from "./columns";
+import { GraphGroupBy, GraphLegend } from "./graph/GraphChrome";
 import { readGroup, type TasksMode, writeGroup } from "./graph/graphStore";
 import { TaskGraphView } from "./graph/TaskGraphView";
 import { Pulse } from "./Pulse";
@@ -230,7 +231,20 @@ export function TicketsPage({
         <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
         {rows.length === 0 ? null : (
           <Pulse
+            end={graphShown ? <GraphLegend vocab={vocab} /> : undefined}
             lit={graphShown ? lit : undefined}
+            middle={
+              graphShown ? (
+                <GraphGroupBy
+                  group={group}
+                  hasProjects={graph.hasProjects}
+                  onGroup={(g) => {
+                    writeGroup(project, g);
+                    setStoredGroup(g);
+                  }}
+                />
+              ) : undefined
+            }
             onLight={graphShown ? (c) => setLit(lit === c ? null : c) : undefined}
             pulse={pulseOf(rows)}
             vocab={vocab}
@@ -241,10 +255,6 @@ export function TicketsPage({
             graph={graph}
             group={group}
             lit={lit}
-            onGroup={(g) => {
-              writeGroup(project, g);
-              setStoredGroup(g);
-            }}
             onLit={setLit}
             onPin={show}
             phone={phone}
