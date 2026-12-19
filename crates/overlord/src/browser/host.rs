@@ -63,7 +63,13 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 /// Chrome's arguments (after its path): the profile, the pipe, no first-run pages, the window the live view streams,
-/// timers and renderers that keep running when no one looks, and `about:blank`. The sandbox stays on.
+/// timers and renderers that keep running when no one looks, Blink's `AutomationControlled` off, and `about:blank`.
+/// The sandbox stays on.
+///
+/// `--remote-debugging-pipe` (and `--headless`) turn Blink's `AutomationControlled` feature on
+/// (`content/child/runtime_features.cc`), which sets `navigator.webdriver = true`; Google's sign-in then refuses the
+/// browser ("This browser or app may not be secure") at the identifier step. `--disable-blink-features` is applied
+/// after those switches, so it wins: the pipe and CDP keep working, the page sees an ordinary Chrome.
 pub fn chrome_args(profile: &Path, headless: bool) -> Vec<String> {
     let mut args = vec![
         format!("--user-data-dir={}", profile.display()),
@@ -75,6 +81,7 @@ pub fn chrome_args(profile: &Path, headless: bool) -> Vec<String> {
         "--disable-backgrounding-occluded-windows".to_owned(),
         "--disable-renderer-backgrounding".to_owned(),
         "--disable-background-timer-throttling".to_owned(),
+        "--disable-blink-features=AutomationControlled".to_owned(),
     ];
     if headless {
         args.push("--headless=new".to_owned());
@@ -403,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_runs_headless_only_without_a_display_and_keeps_its_sandbox() {
+    fn chrome_runs_headless_only_without_a_display_and_keeps_its_sandbox_and_hides_automation() {
         let headful = chrome_args(Path::new("/p"), false);
         let headless = chrome_args(Path::new("/p"), true);
         assert!(!headful.iter().any(|a| a.starts_with("--headless")));
@@ -411,6 +418,9 @@ mod tests {
         for list in [&headful, &headless] {
             assert!(list.contains(&"--user-data-dir=/p".to_owned()));
             assert!(list.contains(&"--remote-debugging-pipe".to_owned()));
+            // Google's sign-in refuses a page whose `navigator.webdriver` is true, which the pipe alone turns on.
+            assert!(list.contains(&"--disable-blink-features=AutomationControlled".to_owned()));
+            assert!(!list.iter().any(|a| a.contains("enable-automation")));
             assert!(
                 !list
                     .iter()

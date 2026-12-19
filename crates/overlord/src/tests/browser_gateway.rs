@@ -705,6 +705,24 @@ async fn a_real_chrome_click_lands_while_the_page_waits_for_a_security_key() {
     real.host.abort();
 }
 
+/// Against a real Chrome: a page sees `navigator.webdriver` false although the host drives Chrome over CDP's pipe.
+/// Google's sign-in refuses a browser whose `navigator.webdriver` is true ("This browser or app may not be secure").
+#[tokio::test]
+#[ignore = "needs a Chrome binary: OVERLORD_TEST_CHROME"]
+async fn a_real_chrome_page_does_not_see_navigator_webdriver() {
+    let page =
+        "<!doctype html><script>document.title = 'webdriver=' + navigator.webdriver;</script>"
+            .to_owned();
+    let port = serve_page(page).await;
+    let mut real = real_chrome(&format!("http://localhost:{port}/")).await;
+    let viewing = first_frame(&real.browser, &real.tab).await;
+    assert_eq!(
+        title_after_release(&mut real, viewing.id).await,
+        "webdriver=false"
+    );
+    real.host.abort();
+}
+
 /// Against a real Chrome: a page's alert waits for an answer the screencast does not show. The live view reports the
 /// dialog on the tab, and the user's answer (`dialog`) lets the page go on, so the next click lands.
 #[tokio::test]
