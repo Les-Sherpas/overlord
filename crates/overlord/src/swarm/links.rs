@@ -153,8 +153,9 @@ fn run_of(c: &LinkCheck, usual: Option<f64>) -> CheckRun {
 }
 
 /// `stored`, a link's head and its checks as last read, by what they say; `usual` a check's usual duration by name.
-/// écluse's own check ([`ECLUSE_CHECK`]) is left out: it is the merge queue's verdict, which the `queue` trunk CI shows
-/// job by job, not a job of the head's CI, and it runs as long as the queue holds the pull request.
+/// écluse's own check ([`ECLUSE_CHECK`]) is left out while it is not red: it is the merge queue's verdict, which the
+/// `queue` trunk CI shows job by job, not a job of the head's CI, and it runs as long as the queue holds the pull
+/// request. A red one stays, as `merge::ci::gating_checks` keeps it: an ejection is a failure of the head.
 fn checks_view(
     stored: Option<(String, Vec<LinkCheck>)>,
     ignored: &[String],
@@ -168,7 +169,7 @@ fn checks_view(
         ..LinkChecks::default()
     };
     for c in checks {
-        if c.check.name == ECLUSE_CHECK {
+        if c.check.name == ECLUSE_CHECK && c.state != CheckState::Fail {
             continue;
         }
         if is_ignored(ignored, &c.check.name) {
@@ -422,6 +423,22 @@ mod tests {
             1000.0,
         )
         .unwrap();
+        let ejected = |db: &Db| {
+            record(
+                db,
+                "w",
+                1,
+                "h1",
+                &[
+                    passed("rust-gates / lint", 900.0, 960.0),
+                    running("rust-gates / test 1"),
+                    read(ECLUSE_CHECK, CheckState::Fail),
+                ],
+                1001.0,
+            )
+            .unwrap();
+            link_checks(db, "w", 1, &[]).unwrap().fail.len()
+        };
         for (sha, seconds) in [("c1", 500.0), ("c2", 600.0), ("c3", 700.0)] {
             crate::store::task_link_checks::record_trunk(
                 &db,
