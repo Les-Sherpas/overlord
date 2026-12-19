@@ -26179,7 +26179,8 @@
           "actions",
           "ask",
           "set_by",
-          "set_ts"
+          "set_ts",
+          "created_ts"
         ],
         "properties": {
           "id": {
@@ -26246,6 +26247,10 @@
           },
           "set_ts": {
             "type": "number"
+          },
+          "created_ts": {
+            "type": "number",
+            "description": "When it was first set (epoch s); setting it again keeps it. A chat draws a chat lens no `lens_set` call of its\ntranscript anchors (one set from a shell or a script) at this point of the conversation."
           }
         }
       },
