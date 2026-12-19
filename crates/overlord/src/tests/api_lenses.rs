@@ -362,3 +362,338 @@ fn a_dashboard_lens_with_actions_and_actions_that_break_the_rule_are_refused() {
         assert!(e.message().contains(why), "{text}: {}", e.message());
     }
 }
+
+/// The value the sealed store holds for the weather lens: it must never come back out of overlordd.
+const WEATHER_KEY: &str = "s3cr3t-weather-value";
+const WEATHER: &str = "https://api.weather.test";
+
+/// An age key in `f`'s env and `secret:perso/WEATHER_KEY` sealed with it.
+fn with_weather_key(f: &mut Fixture) {
+    #[expect(
+        deprecated,
+        reason = "the code under test opens X25519 identities only, so test keys are X25519"
+    )]
+    let identity = age::x25519::Identity::generate();
+    let keys = f.world.root().join("keys.txt");
+    std::fs::write(
+        &keys,
+        format!(
+            "{}\n",
+            age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
+        ),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .clone()
+        .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
+        .with(
+            "OVERLORD_BACKUP_RECIPIENT",
+            identity.to_public().to_string(),
+        );
+    crate::secrets::SecretStore::new(&f.open_db(), &f.env)
+        .put(
+            crate::secrets::Scope::Perso,
+            "WEATHER_KEY",
+            WEATHER_KEY,
+            T0,
+            crate::secrets::PutKind::Set,
+            false,
+        )
+        .unwrap();
+}
+
+type Heard = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// The external weather API, in process: it records each request's query and `x-api-key`, and echoes the query back
+/// with a cookie, as a careless API would.
+fn weather_api(f: &Fixture) -> Heard {
+    let heard: Heard = std::sync::Arc::default();
+    let log = std::sync::Arc::clone(&heard);
+    f.env.http_routes().serve(
+        WEATHER,
+        overlord_core::http::HttpRoute::from_fn(move |request| {
+            let query = request.uri().query().unwrap_or_default().to_owned();
+            let key = request
+                .headers()
+                .get("x-api-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            log.lock().unwrap().push(format!("{query}|{key}"));
+            http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .header("set-cookie", "session=1")
+                .body(
+                    json!({ "temp": 21, "echo": query, "key": key })
+                        .to_string()
+                        .into_bytes(),
+                )
+                .unwrap()
+        }),
+    );
+    heard
+}
+
+fn with_secret(url: &str, placement: &serde_json::Value) -> serde_json::Value {
+    let mut secret = json!({ "ref": "secret:perso/WEATHER_KEY" });
+    for (k, v) in placement.as_object().unwrap() {
+        secret[k] = v.clone();
+    }
+    json!({ "url": url, "secret": secret })
+}
+
+#[tokio::test]
+async fn a_lens_fetches_an_external_api_and_its_secret_is_asked_once_injected_server_side_and_never_returned()
+ {
+    let mut f = Fixture::new();
+    with_weather_key(&mut f);
+    let heard = weather_api(&f);
+    store::set(&f.open_db(), KEY, &plain("weather", "<p/>"), "Ann", T0).unwrap();
+    let mut deps = f.deps_at(T0);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let web = As::Session(sign_in(&f.open_db(), T0));
+    let fetch = |body: serde_json::Value| {
+        let (api, web) = (api.clone(), web.clone());
+        async move {
+            send(
+                &api,
+                Method::POST,
+                &format!("/api/lenses/weather/fetch?{}", q()),
+                &web,
+                Some(&body.to_string()),
+            )
+            .await
+        }
+    };
+
+    let plain_call = fetch(json!({ "url": format!("{WEATHER}/now?city=Paris") })).await;
+    assert_eq!(plain_call.status, StatusCode::OK, "{}", plain_call.text);
+    let answer = plain_call.json();
+    assert_eq!(answer["status"], json!(200));
+    assert!(answer["body"].as_str().unwrap().contains("\"temp\":21"));
+    assert!(
+        answer["headers"].get("set-cookie").is_none(),
+        "no cookie reaches the frame"
+    );
+    assert_eq!(
+        heard.lock().unwrap().len(),
+        1,
+        "a call with no secret needs no approval"
+    );
+
+    let keyed = with_secret(&format!("{WEATHER}/now"), &json!({ "query": "appid" }));
+    let first = fetch(keyed.clone()).await;
+    assert_eq!(first.status, StatusCode::FORBIDDEN, "{}", first.text);
+    assert!(first.text.contains("approval #"), "{}", first.text);
+    assert_eq!(fetch(keyed.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        heard.lock().unwrap().len(),
+        1,
+        "nothing is sent before the user's yes"
+    );
+    let cards: Vec<serde_json::Value> = send(&api, Method::GET, "/api/approvals", &web, None)
+        .await
+        .json()["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["requester_kind"] == json!("lens"))
+        .cloned()
+        .collect();
+    assert_eq!(cards.len(), 1, "the first use asks once");
+    assert_eq!(cards[0]["requester"], json!("weather"));
+    let id = cards[0]["id"].as_i64().unwrap();
+    let approved = send(
+        &api,
+        Method::POST,
+        &format!("/api/approvals/{id}"),
+        &web,
+        Some(r#"{"decision":"approve"}"#),
+    )
+    .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.text);
+
+    for _ in 0..2 {
+        let done = fetch(keyed.clone()).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+        assert!(
+            !done.text.contains(WEATHER_KEY),
+            "the value never comes back: {}",
+            done.text
+        );
+        assert!(
+            done.text.contains("[secret]"),
+            "an echoed value reads masked: {}",
+            done.text
+        );
+    }
+    assert_eq!(
+        heard.lock().unwrap().last().unwrap(),
+        &format!("appid={WEATHER_KEY}|"),
+        "overlordd put the value where the lens said"
+    );
+    let header = fetch(with_secret(
+        &format!("{WEATHER}/now"),
+        &json!({ "header": "X-Api-Key" }),
+    ))
+    .await;
+    assert_eq!(header.status, StatusCode::OK, "{}", header.text);
+    assert_eq!(
+        heard.lock().unwrap().last().unwrap(),
+        &format!("|{WEATHER_KEY}"),
+        "the consent is the ref and the host"
+    );
+    let all_approvals = send(&api, Method::GET, "/api/approvals", &web, None).await;
+    assert_eq!(
+        all_approvals.json()["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["requester_kind"] == json!("lens"))
+            .count(),
+        1,
+        "a granted secret does not ask again"
+    );
+
+    let access_path = format!("/api/egress?{}&owner=lens%3Aweather", q());
+    let access = send(&api, Method::GET, &access_path, &web, None).await;
+    assert_eq!(access.status, StatusCode::OK, "{}", access.text);
+    assert_eq!(access.json()["hosts"][0]["host"], json!("api.weather.test"));
+    assert_eq!(access.json()["secrets"][0]["state"], json!("granted"));
+    for shown in [&access.text, &all_approvals.text] {
+        assert!(!shown.contains(WEATHER_KEY), "{shown}");
+    }
+    for row in crate::tests::api_support::audit_rows(&f.open_db()) {
+        assert!(!format!("{row:?}").contains(WEATHER_KEY), "{row:?}");
+    }
+
+    let removed = send(
+        &api,
+        Method::DELETE,
+        &format!("/api/egress/secrets?{}&owner=lens%3Aweather&ref=secret%3Aperso%2FWEATHER_KEY&host=api.weather.test", q()),
+        &web,
+        None,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.text);
+    assert_eq!(
+        fetch(keyed.clone()).await.status,
+        StatusCode::FORBIDDEN,
+        "removed, it asks again"
+    );
+
+    let revoked = send(
+        &api,
+        Method::PUT,
+        &format!(
+            "/api/egress/hosts?{}&owner=lens%3Aweather&host=api.weather.test",
+            q()
+        ),
+        &web,
+        Some(r#"{"revoked":true}"#),
+    )
+    .await;
+    assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text);
+    let sent_before = heard.lock().unwrap().len();
+    let refused = fetch(json!({ "url": format!("{WEATHER}/now") })).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text);
+    assert_eq!(
+        heard.lock().unwrap().len(),
+        sent_before,
+        "a revoked host is never called"
+    );
+
+    let private = fetch(json!({ "url": "https://169.254.169.254/latest" })).await;
+    assert_eq!(private.status, StatusCode::BAD_REQUEST, "{}", private.text);
+    let bearer_revoke = send(
+        &api,
+        Method::PUT,
+        &format!(
+            "/api/egress/hosts?{}&owner=lens%3Aweather&host=api.weather.test",
+            q()
+        ),
+        &As::Bearer,
+        Some(r#"{"revoked":false}"#),
+    )
+    .await;
+    assert_eq!(
+        bearer_revoke.status,
+        StatusCode::CONFLICT,
+        "only the user's panel revokes"
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_script_fetches_through_its_own_lens_and_no_other() {
+    let mut f = Fixture::new();
+    with_weather_key(&mut f);
+    let heard = weather_api(&f);
+    let (_, url) = serve(&f).await;
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import os, urllib.request, urllib.error
+answer = ovl_fetch("{WEATHER}/now", secret={{"ref": "secret:perso/WEATHER_KEY", "query": "appid"}})
+req = urllib.request.Request(f"{{os.environ['OVERLORD_URL']}}/api/lenses/other/fetch?project={project}", method="POST",
+                             data=b'{{"url": "{WEATHER}/x"}}', headers={{"authorization": f"Bearer {{os.environ['OVERLORD_TOKEN']}}",
+                                                                      "content-type": "application/json"}})
+try:
+    other = urllib.request.urlopen(req).status
+except urllib.error.HTTPError as e:
+    other = e.code
+print(f"<p>{{answer['status']}} {{'masked' if '[secret]' in answer['body'] else 'plain'}} {{other}}</p>")
+"#,
+        project = KEY.replace('/', "%2F")
+    );
+    let db = f.open_db();
+    store::set(&db, KEY, &plain("other", "<p/>"), "Ann", T0).unwrap();
+    store::set(&db, KEY, &scripted("weather", &script), "Ann", T0).unwrap();
+    review_probe(
+        &db,
+        KEY,
+        &store::probe_name("weather"),
+        true,
+        None,
+        "Rev",
+        T0,
+    )
+    .unwrap();
+    let owner = crate::egress::Owner::Lens("weather".into());
+    let crate::egress::store::Consent::Pending(id) = crate::egress::store::consent(
+        &db,
+        KEY,
+        &owner,
+        "secret:perso/WEATHER_KEY",
+        "api.weather.test",
+        "query appid",
+        T0,
+    )
+    .unwrap() else {
+        panic!("the first use asks");
+    };
+    crate::approvals::decide(&db, id, true, T0).unwrap();
+    let due = store::due(&db, KEY, T0).unwrap();
+    let env = f.env.clone().with("OVERLORD_URL", &url);
+    let shared = std::sync::Mutex::new(f.open_db());
+    refresh_one(&env, &shared, KEY, &due[0], &|| T0 + 1.0)
+        .await
+        .unwrap();
+    let lens = store::lenses(&shared.lock().unwrap(), KEY, store::Filter::default())
+        .unwrap()
+        .lenses
+        .into_iter()
+        .find(|l| l.id == "weather")
+        .unwrap();
+    assert_eq!(lens.script.unwrap().error, None);
+    assert_eq!(
+        lens.html.unwrap().trim(),
+        "<p>200 masked 403</p>",
+        "its own lens's fetch passes with the secret injected; another lens's is refused"
+    );
+    assert_eq!(
+        heard.lock().unwrap().clone(),
+        [format!("appid={WEATHER_KEY}|")]
+    );
+}

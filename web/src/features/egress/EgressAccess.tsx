@@ -5,6 +5,7 @@ import {
   useForgetEgressSecret,
   useRevokeEgressHost,
 } from "@overlord/api/egress/query";
+import { messageOf } from "@overlord/api/errors";
 import { sizeWords } from "@overlord/core/files/size";
 import { useNow } from "@overlord/core/now";
 import { useQuery } from "@tanstack/react-query";

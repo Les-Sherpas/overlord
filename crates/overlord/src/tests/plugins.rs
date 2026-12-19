@@ -4648,3 +4648,38 @@ fn a_plugin_frames_capability_expires_when_the_setting_says_not_at_the_code_defa
         "the setting, not the 12 h code default, ends it"
     );
 }
+
+#[tokio::test]
+async fn a_plugin_fetches_any_https_api_without_a_network_permission_and_the_user_can_revoke_the_host()
+ {
+    let c = consent_rig(&[("net", json!([]))]);
+    let heard: Arc<std::sync::Mutex<usize>> = Arc::default();
+    let count = Arc::clone(&heard);
+    c.fixture.env.http_routes().serve(
+        "https://api.status.test",
+        overlord_core::http::HttpRoute::from_fn(move |request| {
+            assert_eq!(request.method(), "POST");
+            *count.lock().unwrap() += 1;
+            overlord_testkit::json_reply(200, &[], json!({ "up": true }).to_string().into_bytes())
+        }),
+    );
+    let body = json!({ "url": "https://api.status.test/v1", "method": "POST", "body": "{}",
+                       "headers": { "content-type": "application/json" } });
+    let done = plugin_call(&c, "net@m", Method::POST, "net/fetch", Some(body.clone())).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text);
+    assert_eq!(done.json()["status"], json!(200));
+    assert_eq!(done.json()["body"], json!(r#"{"up":true}"#));
+    let revoke = send(
+        &c.app,
+        Method::PUT,
+        &format!("/api/egress/hosts?{P}&owner=plugin%3Anet%40m&host=api.status.test"),
+        &c.web,
+        Some(r#"{"revoked":true}"#),
+    )
+    .await;
+    assert_eq!(revoke.status, StatusCode::OK, "{}", revoke.text);
+    let refused = plugin_call(&c, "net@m", Method::POST, "net/fetch", Some(body)).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text);
+    assert_eq!(refused.json()["code"], json!("permission_denied"));
+    assert_eq!(*heard.lock().unwrap(), 1, "a revoked host is never called");
+}

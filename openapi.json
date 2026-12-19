@@ -5049,6 +5049,363 @@
         ]
       }
     },
+    "/api/lenses/{id}/fetch": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The external API's answer, its status inside; a secret's value masked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressFetchAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit: no https URL, a private host, a refused header, a secret with no placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user revoked the host for this lens, denied the secret, or has yet to approve it (the approval's number in the message); a session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace; the secret is not set, or the vault could not give it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The lens made 60 calls in the last minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The host did not answer within 30 s, or answered over 2 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EgressFetchBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/egress": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The hosts the owner called, latest first, and the secrets it holds or asked for",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or the owner is neither `lens:<id>` nor `plugin:<id>`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "description": "`lens:<id>` or `plugin:<id>`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/egress/hosts": {
+      "put": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The owner's list as it now stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's web session; no such workspace, or no such owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EgressHostBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/egress/secrets": {
+      "delete": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The owner's list as it now stands: the secret's next use for the host asks the user again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressAccess"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The owner holds no such secret for the host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's web session; no such workspace, or no such owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "The secret's ref, as the list shows it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/transcript": {
       "get": {
         "tags": [
@@ -17844,6 +18201,108 @@
         }
       }
     },
+    "/api/plugin/v1/net/fetch": {
+      "post": {
+        "tags": [
+          "plugin-v1"
+        ],
+        "summary": "One HTTPS request to an external API through overlordd's egress proxy (`crate::egress`): any public host, the\nsecret named by reference injected by overlordd once the user allowed this plugin to send it to that host",
+        "x-overlord-permission": "net.fetch",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EgressFetchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The external API's answer, its status inside; a secret's value masked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressFetchAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the plugin header does not fit: no https URL, a private host, a refused header, a secret with no placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plugin is not loaded or needs the user's review; the user revoked the host for it, denied the secret, or has yet to approve it (the approval's number in the message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The secret is not set, or the vault could not give it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The plugin made 60 calls in the last minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The host did not answer within 30 s, or answered over 2 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/role-access": {
       "get": {
         "tags": [
@@ -23278,6 +23737,220 @@
           "max",
           "auto"
         ]
+      },
+      "EgressAccess": {
+        "type": "object",
+        "description": "What an owner reached out to and holds: the panel's Network list.",
+        "required": [
+          "hosts",
+          "secrets"
+        ],
+        "properties": {
+          "hosts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EgressHost"
+            },
+            "description": "Most recently called first."
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EgressSecret"
+            }
+          }
+        }
+      },
+      "EgressFetchAnswer": {
+        "type": "object",
+        "description": "What the external host answered.",
+        "required": [
+          "status",
+          "headers",
+          "body"
+        ],
+        "properties": {
+          "status": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Its HTTP status."
+          },
+          "headers": {
+            "type": "object",
+            "description": "Its headers, names lower-cased; `set-cookie` dropped.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "body": {
+            "type": "string",
+            "description": "Its body as text (invalid UTF-8 replaced), the secret's value masked as `[secret]`."
+          }
+        }
+      },
+      "EgressFetchBody": {
+        "type": "object",
+        "description": "One HTTPS request a lens or a plugin asks overlordd to make.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The absolute `https://` URL: any public host.",
+            "minLength": 1
+          },
+          "method": {
+            "type": "string",
+            "description": "`GET` (the default), `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`."
+          },
+          "headers": {
+            "type": "object",
+            "description": "The request's headers by name; `Host`, `Cookie` and the connection's own are refused.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "body": {
+            "type": "string",
+            "description": "The body as text (JSON goes as a string with its `content-type`); none for `GET` and `HEAD`."
+          },
+          "secret": {
+            "$ref": "#/components/schemas/EgressSecretUse",
+            "description": "The secret overlordd injects: the caller never holds its value."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EgressHost": {
+        "type": "object",
+        "description": "A host an owner called.",
+        "required": [
+          "host",
+          "calls",
+          "bytes",
+          "last_status",
+          "last",
+          "revoked"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "calls": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer",
+            "description": "The bytes its answers carried."
+          },
+          "last_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The last call's status; none when it got no answer."
+          },
+          "last": {
+            "type": "string",
+            "description": "When the last call was made (ISO 8601)."
+          },
+          "revoked": {
+            "type": "boolean",
+            "description": "The user revoked it: calls to it are refused."
+          }
+        }
+      },
+      "EgressHostBody": {
+        "type": "object",
+        "description": "Revoke a host, or allow it again.",
+        "required": [
+          "revoked"
+        ],
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EgressSecret": {
+        "type": "object",
+        "description": "A secret an owner holds, or asked for: by reference, never its value.",
+        "required": [
+          "ref",
+          "host",
+          "placement",
+          "state",
+          "approval",
+          "decided"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "string",
+            "description": "`header <name>` or `query <name>`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/EgressSecretState"
+          },
+          "approval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The approval card's number while it waits."
+          },
+          "decided": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the user answered (ISO 8601)."
+          }
+        }
+      },
+      "EgressSecretState": {
+        "type": "string",
+        "description": "Where a secret's consent stands.",
+        "enum": [
+          "pending",
+          "granted",
+          "denied"
+        ]
+      },
+      "EgressSecretUse": {
+        "type": "object",
+        "description": "A secret by reference, and where overlordd puts its value in the request.",
+        "required": [
+          "ref"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "`op://<vault>/<item>/<field>`, `bw://<item id>/<field>`, or `secret:perso/NAME` / `secret:work/NAME`.",
+            "minLength": 1
+          },
+          "header": {
+            "type": "string",
+            "description": "The header that carries it; give `header` or `query`, not both."
+          },
+          "query": {
+            "type": "string",
+            "description": "The query parameter that carries it."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Written before the value, such as `Bearer `."
+          }
+        },
+        "additionalProperties": false
       },
       "EndedPin": {
         "allOf": [
@@ -29172,7 +29845,8 @@
           "sessions.transcript",
           "github.graphql",
           "files.read",
-          "ecluse.queues"
+          "ecluse.queues",
+          "net.fetch"
         ]
       },
       "PluginScheme": {
@@ -37197,11 +37871,11 @@
           },
           "requester": {
             "type": "string",
-            "description": "The session's name, `the user` (a client token of theirs) or `overlordd` (the bearer)."
+            "description": "The session's name, `the user` (a client token of theirs), `overlordd` (the bearer), or the id of the lens or\nplugin asking to use a secret (`egress secret`)."
           },
           "requester_kind": {
             "type": "string",
-            "description": "`session`, `user` or `overlordd`."
+            "description": "`session`, `user`, `overlordd`, `lens` or `plugin`."
           },
           "verb": {
             "type": "string",

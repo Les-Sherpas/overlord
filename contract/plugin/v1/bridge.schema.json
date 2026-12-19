@@ -429,27 +429,36 @@
     },
     "PluginOperation": {
       "description": "An operation of `/api/plugin/v1` a frame may call, named as the contract names it.",
-      "type": "string",
-      "enum": [
-        "workspace.get",
-        "sessions.list",
-        "tickets.list",
-        "tickets.get",
-        "pins.list",
-        "pins.done",
-        "pins.undone",
-        "asks.list",
-        "todos.list",
-        "artifacts.list",
-        "storage.get",
-        "storage.set",
-        "storage.delete",
-        "storage.list",
-        "settings.get",
-        "sessions.transcript",
-        "github.graphql",
-        "files.read",
-        "ecluse.queues"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "workspace.get",
+            "sessions.list",
+            "tickets.list",
+            "tickets.get",
+            "pins.list",
+            "pins.done",
+            "pins.undone",
+            "asks.list",
+            "todos.list",
+            "artifacts.list",
+            "storage.get",
+            "storage.set",
+            "storage.delete",
+            "storage.list",
+            "settings.get",
+            "sessions.transcript",
+            "github.graphql",
+            "files.read",
+            "ecluse.queues"
+          ]
+        },
+        {
+          "description": "One HTTPS request to any public host through overlordd's egress proxy; a secret named by reference is injected\nserver-side, so its value never reaches the frame (no permission; contract 1.10).",
+          "type": "string",
+          "const": "net.fetch"
+        }
       ]
     },
     "PluginBridgeToFrame": {

@@ -72,4 +72,35 @@ describe("approvalOutcomes", () => {
     );
     expect(ran.outcomes.map((o) => o.key)).toEqual(["user:3:used", "node:nd_1/ap_1:approved"]);
   });
+
+  it("tells a lens's allowed secret as a success, tied to no session", () => {
+    const ask = (state: UserApproval["state"]) =>
+      user({
+        argv: [
+          "lens",
+          "weather",
+          "sends",
+          "op://P/W/key",
+          "to",
+          "api.example.com",
+          "as",
+          "query appid",
+        ],
+        id: 9,
+        requester: "weather",
+        requester_kind: "lens",
+        state,
+        verb: "egress secret",
+      });
+    const waiting = approvalOutcomes(null, [ask("pending")], []);
+    const answered = approvalOutcomes(waiting.live, [ask("used")], []);
+    expect(answered.outcomes).toMatchObject([
+      {
+        key: "user:9:used",
+        kind: "success",
+        session: undefined,
+        title: "egress secret #9: allowed",
+      },
+    ]);
+  });
 });

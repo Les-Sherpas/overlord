@@ -45,6 +45,58 @@ describe("userApprovalCardView", () => {
   });
 });
 
+describe("a lens's or plugin's ask to use a secret", () => {
+  const ask = (over: Partial<UserApproval> = {}) =>
+    approval({
+      argv: [
+        "lens",
+        "weather",
+        "sends",
+        "op://P/W/key",
+        "to",
+        "api.example.com",
+        "as",
+        "query appid",
+      ],
+      requester: "weather",
+      requester_kind: "lens",
+      verb: "egress secret",
+      why: "weather calls api.example.com with a secret",
+      ...over,
+    });
+
+  it("names the lens and shows the words it asks, not an overlord call", () => {
+    const card = userApprovalCardView(ask());
+    expect(card.title).toBe("Let lens weather use a secret?");
+    expect(card.requester).toBe("Lens weather");
+    expect(card.command).toBe("lens weather sends op://P/W/key to api.example.com as query appid");
+    const plugin = userApprovalCardView(
+      ask({ requester: "notes@overlord", requester_kind: "plugin" }),
+    );
+    expect(plugin.title).toBe("Let plugin notes@overlord use a secret?");
+    expect(plugin.requester).toBe("Plugin notes@overlord");
+  });
+
+  it("says allowing is for good, whether the row reads used or approved, and denying refuses it", () => {
+    const allowed =
+      "Allowed: it uses this secret for this host from now on. Remove it from the lens's or plugin's Network list to stop it.";
+    expect(userApprovalCardView(ask({ state: "used" })).outcome).toBe(allowed);
+    expect(userApprovalCardView(ask({ state: "approved" })).outcome).toBe(allowed);
+    expect(userApprovalCardView(ask({ state: "denied" })).outcome).toBe(
+      "Denied: it cannot use this secret for this host.",
+    );
+  });
+
+  it("lists only the workspace's own, never one that names none", () => {
+    const all = [
+      ask({ id: 1 }),
+      ask({ id: 2, workspace: "/other" }),
+      ask({ id: 3, requester_kind: "plugin", workspace: "" }),
+    ];
+    expect(userApprovalCards(all, { project: "/w", sessions: [] }).map((c) => c.id)).toEqual([1]);
+  });
+});
+
 describe("userApprovalCards", () => {
   it("lists the workspace's sessions' requests and the tokens' ones in the workspace or naming none", () => {
     const all = [
