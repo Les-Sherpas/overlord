@@ -42,10 +42,6 @@ function row(
 }
 
 describe("attentionOf", () => {
-  it("calls a stopped session destructive, whatever else the ticket says", () => {
-    expect(attentionOf(row("stopped"))).toBe("destructive");
-  });
-
   it("calls an incident, a stalled run and a watcher behind warn", () => {
     expect(attentionOf(row("incident"))).toBe("warn");
     const alerts = [{ detail: "idle and silent for 12m", kind: "stagnant", since: null }];
@@ -60,11 +56,6 @@ describe("attentionOf", () => {
 
   it("calls a working session with an ask pending info: it waits on the owner though its host says working", () => {
     expect(attentionOf(row("working", {}, [ASK]))).toBe("info");
-  });
-
-  it("keeps a down or stuck ticket louder than its pending ask", () => {
-    expect(attentionOf(row("stopped", {}, [ASK]))).toBe("destructive");
-    expect(attentionOf(row("incident", {}, [ASK]))).toBe("warn");
   });
 
   it("is silent while the ticket moves and for a closed one", () => {

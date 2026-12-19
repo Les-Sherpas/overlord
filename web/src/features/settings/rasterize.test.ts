@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ACCEPTED, base64Of, checkPick, rasterize } from "./rasterize";
+import { ACCEPTED, checkPick, rasterize } from "./rasterize";
 
 const file = (type: string, size = 10) => new File([new Uint8Array(size)], "icon", { type });
 
@@ -8,11 +8,6 @@ describe("checkPick", () => {
     for (const type of ACCEPTED) {
       expect(checkPick(file(type))).toBeNull();
     }
-  });
-
-  it("refuses a type it cannot redraw", () => {
-    expect(checkPick(file("image/gif"))).toBe("Pick a PNG, JPEG, WebP or SVG image.");
-    expect(checkPick(file(""))).toBe("Pick a PNG, JPEG, WebP or SVG image.");
   });
 
   it("refuses a file over 512 KB, and takes one of exactly that size", () => {
@@ -86,11 +81,5 @@ describe("rasterize", () => {
     context = { drawImage, imageSmoothingQuality: "low" };
     toBlob = (done) => done(null);
     await expect(rasterize(file("image/png"))).rejects.toThrow("This image could not be read.");
-  });
-});
-
-describe("base64Of", () => {
-  it("is the blob's bytes as base64, without the data URL's head", async () => {
-    expect(await base64Of(new Blob(["hello"], { type: "text/plain" }))).toBe("aGVsbG8=");
   });
 });

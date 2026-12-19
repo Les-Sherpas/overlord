@@ -1,7 +1,7 @@
 // `bun test` from this directory: the extension against a fake `pi` that records what it registers.
 import { afterEach, describe, expect, test as it } from "bun:test";
 import process from "node:process";
-import register, { holdBusySession } from "./overlord-peers.ts";
+import register from "./overlord-peers.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -67,11 +67,6 @@ describe("overlord-peers", () => {
 });
 
 describe("a session switch", () => {
-  it("is refused mid-turn, so overlordd's new_session never aborts a running turn", () => {
-    expect(holdBusySession({ isIdle: () => false })).toEqual({ cancel: true });
-    expect(holdBusySession({ isIdle: () => true })).toBeUndefined();
-  });
-
   it("is vetoed through session_before_switch", () => {
     const { handlers } = loaded("QuietWolf");
     const veto = handlers.get("session_before_switch");

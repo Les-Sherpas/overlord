@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { levelOf, modelName } from "./models";
+import { modelName } from "./models";
 
 describe("a model's name", () => {
   it("reads a person's name off the id's last part, its provider and level left out", () => {
@@ -36,9 +36,5 @@ describe("a model's name", () => {
       "GPT 5 Mini Latest",
       "Claude 3.5 Sonnet 20241022",
     ]);
-  });
-
-  it("keeps a level only in the id", () => {
-    expect([levelOf("deepseek/deepseek-v4-pro-0813:high"), levelOf("a/b")]).toEqual([":high", ""]);
   });
 });

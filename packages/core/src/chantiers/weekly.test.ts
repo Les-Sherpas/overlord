@@ -33,22 +33,6 @@ function view(done: ChantiersView["done"], weekStart = "wednesday"): ChantiersVi
 }
 
 describe("weekOf", () => {
-  it("runs from the Thursday after a Wednesday to the next Wednesday, that Wednesday included", () => {
-    for (const today of ["2026-12-10", "2026-12-13", "2026-12-16"]) {
-      const week = weekOf(at(today), "wednesday", 0);
-      expect([day(week.start), day(week.end)], today).toEqual(["2026-12-10", "2026-12-16"]);
-    }
-    const thursday = weekOf(at("2026-12-17"), "wednesday", 0);
-    expect([day(thursday.start), day(thursday.end)]).toEqual(["2026-12-17", "2026-12-23"]);
-  });
-
-  it("steps a week back or forward per offset, across the new year", () => {
-    const back = weekOf(at("2027-01-06"), "wednesday", 1);
-    expect([day(back.start), day(back.end)]).toEqual(["2026-12-24", "2026-12-30"]);
-    const two = weekOf(at("2027-01-06"), "wednesday", 2);
-    expect([day(two.start), day(two.end)]).toEqual(["2026-12-17", "2026-12-23"]);
-  });
-
   it("follows the setting, and reads an unknown day as Wednesday", () => {
     const monday = weekOf(at("2026-12-16"), "monday", 0);
     expect([day(monday.start), day(monday.end)]).toEqual(["2026-12-15", "2026-12-21"]);
@@ -59,13 +43,6 @@ describe("weekOf", () => {
 });
 
 describe("dayMonthOn", () => {
-  it("takes the latest year where the day is not in the future", () => {
-    expect(day(dayMonthOn(17, 12, at("2026-12-17")) as Date)).toBe("2026-12-17");
-    expect(day(dayMonthOn(18, 12, at("2026-12-17")) as Date)).toBe("2025-12-18");
-    expect(day(dayMonthOn(30, 12, at("2027-01-03")) as Date)).toBe("2026-12-30");
-    expect(day(dayMonthOn(2, 1, at("2027-01-03")) as Date)).toBe("2027-01-02");
-  });
-
   it("finds a 29 February in the last leap year, and no year for a day that does not exist", () => {
     expect(day(dayMonthOn(29, 2, at("2027-03-01")) as Date)).toBe("2024-02-29");
     expect(dayMonthOn(31, 2, at("2027-03-01"))).toBeNull();

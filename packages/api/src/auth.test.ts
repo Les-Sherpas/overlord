@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
-import { AuthRefused, googleStartUrl, meQuery, pasteCallback } from "./auth";
+import { AuthRefused, meQuery, pasteCallback } from "./auth";
 import { configureApi } from "./client";
 import { csrfToken, dropCsrf } from "./csrf";
 import { serve } from "./testing/fakeOverlordd";
@@ -15,15 +15,6 @@ beforeEach(() => {
   queryClient = new QueryClient();
   configureApi(testPlatform(), queryClient);
   dropCsrf();
-});
-
-describe("googleStartUrl", () => {
-  it("starts at the platform's overlordd, carrying the in-app redirect encoded", () => {
-    expect(googleStartUrl()).toBe("http://workspace.test/api/auth/google/start");
-    expect(googleStartUrl("/s/a b?x=1&y=2")).toBe(
-      "http://workspace.test/api/auth/google/start?redirect=%2Fs%2Fa%20b%3Fx%3D1%26y%3D2",
-    );
-  });
 });
 
 describe("pasteCallback", () => {

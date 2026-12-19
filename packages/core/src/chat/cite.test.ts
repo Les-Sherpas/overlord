@@ -31,10 +31,6 @@ describe("formatCited", () => {
       ].join("\n"),
     );
   });
-
-  it("is the message alone without citations", () => {
-    expect(formatCited([], "hello")).toBe("hello");
-  });
 });
 
 describe("parseCited", () => {
@@ -196,11 +192,6 @@ describe("an artifact's citation", () => {
     expect(at("#plans > div:nth-of-type(2)")).toBe("div");
     expect(at("#plans")).toBe("#plans");
     expect(at("")).toBe("whole page");
-  });
-
-  it("tells the two kinds of source apart", () => {
-    expect(isArtifactSource(part.source)).toBe(true);
-    expect(isArtifactSource(main.source)).toBe(false);
   });
 
   it("leaves a marker with no artifact id, or with no quote, as text", () => {

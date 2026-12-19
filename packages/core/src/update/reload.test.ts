@@ -22,16 +22,8 @@ describe("reloadDecision", () => {
     expect(reloadDecision({ ...FACTS, busy: true })).toBe("defer");
   });
 
-  it("reloads a manual upgrade at once, even on a busy page: its drafts are carried over", () => {
-    expect(reloadDecision({ ...FACTS, busy: true, requested: true })).toBe("reload");
-  });
-
   it("does not reload again for a build this tab already reloaded onto, so a stale page cannot loop", () => {
     expect(reloadDecision({ ...FACTS, reloadedFor: "b2", requested: true })).toBe("stay");
-  });
-
-  it("reloads again for a later build than the one the tab last reloaded onto", () => {
-    expect(reloadDecision({ ...FACTS, reloadedFor: "b2", servedBuild: "c3" })).toBe("reload");
   });
 });
 

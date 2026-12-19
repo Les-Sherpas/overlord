@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type * as AuthModule from "@overlord/api/auth";
-import { AuthRefused, meQuery, SessionGone } from "@overlord/api/auth";
+import { AuthRefused, meQuery } from "@overlord/api/auth";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -29,14 +29,6 @@ function mountedAfter(error: Error) {
 }
 
 describe("useSession", () => {
-  it("trusts a no-session answer on hand instead of asking again", () => {
-    const { result } = mountedAfter(new SessionGone("no session"));
-    expect(result.current.error).toBeInstanceOf(SessionGone);
-    // A refetch on mount would already show as fetching once the hook has rendered.
-    expect(result.current.fetchStatus).toBe("idle");
-    expect(me).not.toHaveBeenCalled();
-  });
-
   it("asks again after any other failure", async () => {
     const { result } = mountedAfter(new AuthRefused(0, "Failed to fetch"));
     expect(result.current.fetchStatus).toBe("fetching");

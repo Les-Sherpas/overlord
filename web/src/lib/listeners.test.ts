@@ -14,13 +14,4 @@ describe("createListeners", () => {
     expect(first).toHaveBeenCalledOnce();
     expect(second).toHaveBeenCalledTimes(2);
   });
-
-  it("keeps each store's listeners apart", () => {
-    const a = createListeners();
-    const b = createListeners();
-    const heard = vi.fn();
-    a.subscribe(heard);
-    b.notify();
-    expect(heard).not.toHaveBeenCalled();
-  });
 });

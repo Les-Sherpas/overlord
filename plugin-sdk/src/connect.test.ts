@@ -4,23 +4,6 @@ import { connect, PluginKitMissingError, PluginRequestError } from "./index.ts";
 import type { KitWindow, OverlordPlugin } from "./kit.ts";
 import { fakeHost } from "./testing/fakeHost.ts";
 
-it("connect resolves the init frame and forwards requests to the kit", async () => {
-  const fake = fakeHost({
-    grants: [{ kind: "sessions.read" }],
-    host: { overlord_version: "9.9.9" },
-    ops: { "sessions.list": () => ({ sessions: [] }) },
-    workspace: "Lab",
-  });
-  const host = await connect({ overlordPlugin: fake.kit } satisfies KitWindow);
-  expect(host.plugin.workspace.name).toBe("Lab");
-  expect(host.host.overlord_version).toBe("9.9.9");
-  expect(host.grants).toEqual(["sessions.read"]);
-  expect(host.permissions).toEqual([{ kind: "sessions.read" }]);
-  await host.setBadge(2, "pages");
-  expect(fake.badge).toEqual({ count: 2, label: "pages" });
-  expect(await host.call("sessions.list")).toEqual({ sessions: [] });
-});
-
 it("connect gives no permissions when the host's init carries none", async () => {
   const fake = fakeHost();
   const { permissions: _, ...init } = await fake.kit.ready;

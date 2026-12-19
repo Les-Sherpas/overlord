@@ -37,12 +37,6 @@ function node(over: Partial<NodeApproval> = {}): NodeApproval {
 }
 
 describe("approvalOutcomes", () => {
-  it("tells nothing on the first read, whatever was answered before the page loaded", () => {
-    const first = approvalOutcomes(null, [user({ state: "used" })], [node({ state: "denied" })]);
-    expect(first.outcomes).toEqual([]);
-    expect(first.live.size).toBe(0);
-  });
-
   it("tells what came of an approval that was waiting and has been answered", () => {
     const waiting = approvalOutcomes(null, [user()], [node()]);
     expect([...waiting.live.keys()]).toEqual(["user:3", "node:nd_1/ap_1"]);

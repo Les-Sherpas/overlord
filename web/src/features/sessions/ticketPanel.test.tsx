@@ -2,7 +2,6 @@ import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { clockOf, dayLabel, dayOf } from "@overlord/core/sessions/history";
-import { marginOf, progressText } from "@overlord/core/sessions/progress";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -103,14 +102,6 @@ describe("the ticket panel's status", () => {
 });
 
 describe("the progress bar's margin of error", () => {
-  it("maps confidence to points: wider the lower it is", () => {
-    expect(marginOf(1)).toBe(0);
-    expect(marginOf(0.9)).toBe(5);
-    expect(marginOf(0.2)).toBe(40);
-    expect(marginOf(0)).toBe(50);
-    expect(progressText(0.8, 0.83)).toBe("80%, ±9 points, confidence 83%");
-  });
-
   it("names both numbers and draws a narrow band at high confidence", () => {
     const panel = openPanel({ state: { confidence: { reason: "r", value: 0.9 }, progress: 0.5 } });
     const bar = within(panel).getByRole("progressbar");

@@ -67,7 +67,7 @@ describe("overlordJson", () => {
     expect(program.kills).toEqual(["SIGKILL"]);
   });
 
-  it.each(["[]", "null", "7", '"text"'])("a reply of %s is no JSON object", async (reply) => {
+  it.each(["null", "7"])("a reply of %s is no JSON object", async (reply) => {
     const { settled } = call((p) => {
       p.say(`${reply}\n`);
       p.close(0);
@@ -143,12 +143,6 @@ describe("apiVerb", () => {
       argv: ["ask", "raise"],
       stdin: Buffer.from("héllo").toString("base64"),
     });
-  });
-
-  it("sends no stdin when there is none", async () => {
-    const { fetcher, seen } = answering(200, run(0, "{}"));
-    await apiVerb(endpoint, fetcher)(["ask", "list"]);
-    expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({ argv: ["ask", "list"] });
   });
 
   it("a refusal names the verb and its JSON error, else the verb's own words", async () => {

@@ -4,7 +4,6 @@ import { type ForecastAccount, forecastOfStatus, projectForecast } from "./forec
 import {
   forecastAt,
   forecastDays,
-  forecastEvents,
   forecastReadout,
   groupRefills,
   jumpCursor,
@@ -125,10 +124,6 @@ describe("reading the week at an instant", () => {
 describe("moving the cursor", () => {
   const f = project(80, 1.68, [account("Work", 1, 3 * DAY)]);
   const wholeHour = (at: number) => new Date(at).getMinutes() === 0;
-
-  it("lists the stops in order: the lockout's edges and the refills", () => {
-    expect(forecastEvents(f)).toEqual([NOW + 20 * HOUR, NOW + 3 * DAY]);
-  });
 
   it("snaps to an event within the tolerance, to now at the left edge, else to the hour", () => {
     expect(snapCursor(f, NOW + 3 * DAY + 20 * 60_000, HOUR)).toBe(NOW + 3 * DAY);

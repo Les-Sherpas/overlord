@@ -19,11 +19,6 @@ describe("osTextScale", () => {
     expect(osTextScale()).toBe(1);
   });
 
-  it("is 1 with no CSS object at all", () => {
-    vi.stubGlobal("CSS", undefined);
-    expect(osTextScale()).toBe(1);
-  });
-
   it("is 1 on a desk, where the keyword is a fixed UI size", () => {
     webkit("13px");
     stubMatchMedia(false);

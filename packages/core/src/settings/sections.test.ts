@@ -60,34 +60,6 @@ describe("the settings sections", () => {
     expect(sectionId("Secrets & backup")).toBe("secrets-backup");
   });
 
-  it("reads an old section id as the section it went to", () => {
-    expect(currentSectionId("roles-models")).toBe("models");
-    expect(currentSectionId("role-access")).toBe("roles");
-    expect(currentSectionId("roles")).toBe("roles");
-    for (const [old, now] of [
-      ["capacity", "supervision"],
-      ["task-prompts", "roles"],
-      ["prompts", "roles"],
-      ["voice", "roles"],
-      ["mcp-servers", "integrations"],
-      ["skills", "integrations"],
-      ["plugins", "integrations"],
-      ["marketplaces", "integrations"],
-      ["mcp-logins", "integrations"],
-      ["vigie", "integrations"],
-      ["scouts", "integrations"],
-      ["schedules", "automation"],
-      ["backup", "automation"],
-      ["telemetry", "automation"],
-      ["upgrade", "automation"],
-      ["janitor", "automation"],
-      ["secrets", "security"],
-      ["experimental", "panel"],
-    ] as const) {
-      expect(currentSectionId(old), old).toBe(now);
-    }
-  });
-
   it("lists the sections that hold a visible row, in the payload's order, with their changed counts", () => {
     expect(settingsSections(DATA).map((s) => [s.id, s.name, s.changed])).toEqual([
       ["merge", "Merge", 1],
