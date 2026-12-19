@@ -111,10 +111,22 @@ describe("taskGraphOf", () => {
   it("draws a continues edge only while the followed task is open, and never a node for a closed one", () => {
     expect(edgesOfKind(graphOf(30), "continues")).toEqual([]);
     const g = graphOf(30, true);
-    expect(edgesOfKind(g, "continues").every((e) => g.byId.has(e.from) && g.byId.has(e.to))).toBe(
-      true,
-    );
     expect(g.byId.has("tasks-graph-design")).toBe(false);
+    expect(edgesOfKind(g, "continues").some((e) => e.from === "tasks-graph-design")).toBe(false);
+    const base = graphSnapshot(30, { projects: true });
+    const [a, b] = base.table.subjects.filter((s) => s.closed === null);
+    const linked = {
+      ...base,
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((s) =>
+          s.slug === b?.slug ? { ...s, follows: a?.slug ?? null } : s,
+        ),
+      },
+    };
+    expect(edgesOfKind(taskGraphOf(linked, panelRows(linked)), "continues")).toContainEqual(
+      expect.objectContaining({ from: a?.slug, to: b?.slug }),
+    );
   });
 
   it("sizes a dot by how many tasks wait downstream of it", () => {

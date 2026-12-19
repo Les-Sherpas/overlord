@@ -167,7 +167,7 @@ function downstream(id: string, out: ReadonlyMap<string, readonly string[]>): Se
 
 /**
  * The graph of the open tickets in `rows` (the Tasks page's rows; closed ones are ignored), with the snapshot's cards
- * and merge slots as edges. Ghosts and edges only ever join open tasks; a card on anything but a task draws nothing.
+ * and merge slots as edges. Edges only ever join open tasks; a card on anything but a task draws nothing.
  */
 export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): TaskGraph {
   const openRows = rows.filter((r) => r.activity !== null);
