@@ -195,7 +195,7 @@ supervisor's pass, the backup) are not yours: Settings → Schedules holds them.
 id = "dashboard"
 text = '''
 A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in a chat: `lens_set` (`id`,
-`title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Your chat lens may carry `actions` (rule `ask-tools`). To keep it current, add `script` (Python or
+`title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Use the design system first (`var(--foreground)`-style tokens, `ov-*` components); deviate only where nothing in it fits. `lens_set` never refuses a lens for its style: it returns advisory notes you may act on. Your chat lens may carry `actions` (rule `ask-tools`). To keep it current, add `script` (Python or
 Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token),
 `every` (at least `30s`, default `5m`) and `description`: you accept the script (`review_condition`) before it ever runs.
 `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A worker or

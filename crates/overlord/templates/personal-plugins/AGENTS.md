@@ -13,9 +13,9 @@ Rules:
 3. No direct network: no external script, style, font, image or request from the page. An external API is called with
    `overlordPlugin.fetch(url, init)`, through overlordd; an API key is named by ref in `init.secret`, never written in a
    file. Script only from files under `web/`, never inline.
-4. Strictly the design system: draw with the kit's `ov-*` classes and the tokens (`--foreground`, `--border`, `--text-xs`,
-   `calc(var(--spacing) * 3)`, `var(--radius-sm)`, `--font-mono`), never a raw colour, `font-family`, font size, px or
-   rem length, radius or `--*` property of your own: `overlord plugin lint` refuses them. The skill lists the kit.
+4. Use the design system first: draw with the kit's `ov-*` classes and the tokens (`--foreground`, `--border`, `--text-xs`,
+   `calc(var(--spacing) * 3)`, `var(--radius-sm)`, `--font-mono`); deviate (own CSS, raw colour, length, font) only where
+   nothing in it fits. `overlord plugin lint` notes such style as warnings and never refuses it. The skill lists the kit.
 5. No secret, token or personal data in any file: the folder is a git repository and the frame shows what it holds.
 6. Ask only for the permissions the plugin uses. Never approve a permission yourself: the user does, in the dock.
 7. Run the check loop before reporting a plugin done: `overlord plugin check <dir>`, `overlord plugin lint <dir>`,

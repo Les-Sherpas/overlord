@@ -171,14 +171,13 @@ pub struct NewLens<'a> {
     pub actions: &'a [LensAction],
 }
 
-/// The first kit-lint error of `html`, as its message and fix; `None` when it passes ([`lint_lens_html`]).
-pub fn lint_problem(html: &str) -> Option<String> {
-    lint_lens_html(html).into_iter().next().map(|f| {
-        format!(
-            "the HTML breaks the design-system kit: {}; {}",
-            f.message, f.fix
-        )
-    })
+/// Advisory style notes for `html`: each says what breaks the design system and what would fit. Never a refusal;
+/// the lens is stored and shown regardless ([`lint_lens_html`]).
+pub fn lint_notes(html: &str) -> Vec<String> {
+    lint_lens_html(html)
+        .into_iter()
+        .map(|f| format!("{}: {}; {}", f.rule, f.message, f.fix))
+        .collect()
 }
 
 /// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the lens rule; a body
@@ -225,9 +224,6 @@ pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
         return Some(format!(
             "the body is over {MAX_BODY} characters: cut it, and inline no large image"
         ));
-    }
-    if let Some(problem) = lens.body.and_then(lint_problem) {
-        return Some(problem);
     }
     if !lens.actions.is_empty() && lens.placement != LensPlacement::Chat {
         return Some(
@@ -371,9 +367,6 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
                 return Err(Error::refused(format!(
                     "template `{name}` renders over {MAX_BODY} characters: pass fewer fields"
                 )));
-            }
-            if let Some(problem) = lint_problem(&html) {
-                return Err(Error::refused(format!("template `{name}`: {problem}")));
             }
             Some(html)
         }
@@ -1007,46 +1000,19 @@ mod tests {
     }
 
     #[test]
-    fn a_body_that_breaks_the_kit_is_refused_naming_the_token_fix() {
-        let refused = |body: &str| lens_problem(&plain("a", body)).unwrap();
-        let colour = refused("<p style=\"color:#ff0000\">x</p>");
-        assert!(
-            colour.contains("design-system kit") && colour.contains("var(--"),
-            "{colour}"
-        );
-        let length = refused("<div style=\"padding: 13px\">x</div>");
-        assert!(
-            length.contains("13px") && length.contains("calc(var(--spacing)"),
-            "{length}"
-        );
-        let block = refused("<style>p { color: #fff }</style><p>x</p>");
-        assert!(block.contains("var(--"), "{block}");
-        assert_eq!(
-            lens_problem(&plain(
-                "a",
-                "<p style=\"color: var(--foreground); padding: calc(var(--spacing) * 3)\">x</p>"
-            )),
-            None
-        );
-        let e = set(
-            &world(),
-            KEY,
-            &plain("a", "<p style=\"color:#ff0000\">x</p>"),
-            "Ann",
-            T0,
-        )
-        .unwrap_err();
-        assert!(e.message().contains("var(--"), "{}", e.message());
+    fn a_body_with_raw_style_is_stored_and_noted_never_refused() {
+        let raw = "<p style=\"color:#ff0000; padding: 13px\">x</p><style>p { color: #fff }</style>";
+        assert_eq!(lens_problem(&plain("a", raw)), None);
+        set(&world(), KEY, &plain("a", raw), "Ann", T0).unwrap();
+        let notes = lint_notes(raw);
+        assert!(notes.iter().any(|n| n.contains("var(--")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("13px")), "{notes:?}");
+        assert_eq!(lint_notes("<p>ok</p>").len(), 0);
     }
 
     #[test]
-    fn a_script_output_that_breaks_the_kit_is_not_shown() {
+    fn a_script_output_with_raw_style_is_shown() {
         let bad = "<p style=\"color:#ff0000\">x</p>";
-        assert!(
-            lint_problem(bad)
-                .unwrap()
-                .starts_with("the HTML breaks the design-system kit")
-        );
         let ended = |stdout: &str| {
             crate::lenses::refresh::html_of(
                 crate::idleness::probes::ScriptEnd::Exited {
@@ -1057,10 +1023,14 @@ mod tests {
                 None,
             )
         };
-        let why = ended(bad).unwrap_err();
-        assert!(
-            why.starts_with("its output is refused: the HTML breaks"),
-            "{why}"
+        assert_eq!(ended(bad).unwrap(), bad);
+    }
+
+    #[test]
+    fn a_script_without_a_shebang_gets_one_inferred() {
+        assert_eq!(
+            with_interpreter_line("print(ovl_get('/api/x'))"),
+            "#!/usr/bin/env python3\nprint(ovl_get('/api/x'))"
         );
         assert_eq!(ended("<p>ok</p>").unwrap(), "<p>ok</p>");
     }

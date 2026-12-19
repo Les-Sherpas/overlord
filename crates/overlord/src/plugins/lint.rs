@@ -1,6 +1,6 @@
 //! `overlord plugin lint <dir>`: the rules a plugin's files break that [`check_folder`] cannot see, because they live in
 //! `web/` and not in `plugin.json`. An error is something the sandbox refuses or the contract forbids, so the screen
-//! would not work or would not be allowed; a warning is a house style the screen can live without. Each finding names the
+//! would not work or would not be allowed; a warning is a house style the screen can live without; style (raw colours, lengths, fonts, own CSS, emoji) is always a warning, design system first and deviate where nothing fits. Each finding names the
 //! file, the line when it has one, the rule and the fix.
 
 use std::path::{Path, PathBuf};
@@ -196,6 +196,25 @@ impl Linter<'_> {
         );
     }
 
+    /// A style note: advice toward the design system, a warning that never fails a lint.
+    fn note(
+        &mut self,
+        rule: &'static str,
+        file: &str,
+        at: (&str, usize),
+        message: String,
+        fix: &str,
+    ) {
+        self.add(
+            Severity::Warning,
+            rule,
+            file,
+            Some(at),
+            message,
+            fix.to_owned(),
+        );
+    }
+
     fn scan(&mut self, file: &str, text: &str) {
         let ext = file.rsplit('.').next().unwrap_or("");
         let html = matches!(ext, "html" | "htm");
@@ -241,7 +260,7 @@ impl Linter<'_> {
 
     fn emoji(&mut self, file: &str, text: &str) {
         if let Some((at, c)) = text.char_indices().find(|(_, c)| is_emoji(*c)) {
-            self.error(
+            self.note(
                 "emoji",
                 file,
                 (text, at),
@@ -415,12 +434,12 @@ impl Linter<'_> {
         }
     }
 
-    /// Style declarations: `segment` is the CSS text found at byte `start` of `text`. Every finding is an error.
+    /// Style declarations: `segment` is the CSS text found at byte `start` of `text`. Every finding is a warning: style never refuses.
     fn style(&mut self, file: &str, text: &str, start: usize, segment: &str) {
         for Declaration { at, prop, value } in declarations(segment) {
             let at = (text, start + at);
             if prop.starts_with("--") {
-                self.error(
+                self.note(
                     "custom-property",
                     file,
                     at,
@@ -441,7 +460,7 @@ impl Linter<'_> {
                     ["var(--font-mono)", "var(--font-sans)", "inherit"].as_slice()
                 };
                 if !allowed.contains(&lower.as_str()) {
-                    self.error(
+                    self.note(
                         "font-family",
                         file,
                         at,
@@ -457,7 +476,7 @@ impl Linter<'_> {
             }
             if prop == "font-size" {
                 if let Some(message) = font_size_problem(value) {
-                    self.error("font-size", file, at, message.0, &message.1);
+                    self.note("font-size", file, at, message.0, &message.1);
                 }
                 continue;
             }
@@ -499,7 +518,7 @@ impl Linter<'_> {
         }
         for (colour, rgb) in raw {
             let fix = colour_fix(rgb.as_deref().unwrap_or(&colour));
-            self.error(
+            self.note(
                 "raw-colour",
                 file,
                 at,
@@ -544,7 +563,7 @@ impl Linter<'_> {
                     "use the spacing token: `calc(var(--spacing) * {steps})` ({steps} x 0.25rem)"
                 )
             };
-            self.error(
+            self.note(
                 "raw-length",
                 file,
                 at,
@@ -857,7 +876,7 @@ fn style_segments(text: &str, whole: bool) -> Vec<(usize, &str)> {
 }
 
 /// The kit's style rules over a lens's HTML (a `<style>` body or `style=""` attribute: raw colours, raw lengths, own
-/// tokens, font sizes): the errors only, as a lens has no plugin permissions for the other rules to read.
+/// tokens, font sizes), as advisory notes: a lens has no plugin permissions for the other rules to read, and style never refuses.
 pub fn lint_lens_html(html: &str) -> Vec<Finding> {
     let mut linter = Linter {
         permissions: &[],
@@ -866,7 +885,6 @@ pub fn lint_lens_html(html: &str) -> Vec<Finding> {
     for (start, segment) in style_segments(html, false) {
         linter.style("lens", html, start, segment);
     }
-    linter.found.retain(|f| f.severity == Severity::Error);
     linter.found
 }
 

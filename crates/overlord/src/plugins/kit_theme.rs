@@ -1,6 +1,6 @@
 //! The app's colour tokens as `web/src/tokens.css` declares them, read at build time: what the screenshot's fake host
 //! hands a frame in `init` (the real host reads the same custom properties off the page, `PluginFrame.tsx`), and the
-//! palette, text scale and radii `plugin lint` names a variable from when a plugin writes a raw colour, size or radius.
+//! palette, text scale and radii `plugin lint` suggests a variable from, as a warning, when a plugin writes a raw colour, size or radius.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
