@@ -58,12 +58,13 @@ describe("graphSnapshot", () => {
     }
   });
 
-  it("adds project and follows only with projects: true", () => {
+  it("puts tickets in projects and chains only with projects: true", () => {
     const withProjects = graphSnapshot(30, { projects: true });
-    expect(withProjects.table.subjects.every((t) => "project" in t && "follows" in t)).toBe(true);
+    expect(withProjects.table.subjects.some((t) => t.project !== null)).toBe(true);
+    expect(withProjects.table.subjects.some((t) => t.follows !== null)).toBe(true);
     expect(withProjects.table.subjects.some((t) => t.closed !== null)).toBe(true);
     const plain = graphSnapshot(30);
-    expect(plain.table.subjects.some((t) => "project" in t || "follows" in t)).toBe(false);
-    expect("projects" in plain).toBe(false);
+    expect(plain.table.subjects.every((t) => t.project === null && t.follows === null)).toBe(true);
+    expect(plain.projects).toEqual([]);
   });
 });
