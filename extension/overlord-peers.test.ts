@@ -1,7 +1,7 @@
 // `bun test` from this directory: the extension against a fake `pi` that records what it registers.
 import { afterEach, describe, expect, test as it } from "bun:test";
 import process from "node:process";
-import register, { holdBusySession } from "./overlord-peers.ts";
+import register from "./overlord-peers.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
