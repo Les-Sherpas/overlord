@@ -1,15 +1,17 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { shown as flagOn } from "@overlord/api/snapshot";
 import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
-import { attentionOf, pulseOf } from "@overlord/core/sessions/attention";
+import { attentionOf, type PulseClass, pulseOf } from "@overlord/core/sessions/attention";
 import type { PanelRow } from "@overlord/core/sessions/rows";
+import { type GraphGroup, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { ListTodoIcon } from "lucide-react";
-import { useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
@@ -20,7 +22,11 @@ import { Asks } from "@/features/workspace/Asks";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { followInApp } from "@/lib/links";
 import { useMediaQuery } from "@/lib/media";
+import { useReducedMotion } from "@/lib/motion";
+import { useIsMobile } from "@/lib/useIsMobile";
 import { panelColumns } from "./columns";
+import { readGroup, type TasksMode, writeGroup } from "./graph/graphStore";
+import { TaskGraphView } from "./graph/TaskGraphView";
 import { Pulse } from "./Pulse";
 import { TicketPanel } from "./TicketPanel";
 
@@ -52,6 +58,8 @@ export function TicketsPage({
   shown,
   hrefOfTicket,
   show,
+  mode = "table",
+  onMode,
 }: {
   readonly snapshot: Snapshot;
   readonly project: string;
@@ -68,6 +76,10 @@ export function TicketsPage({
   readonly hrefOfTicket: (slug: string) => string;
   /** Opens the ticket `slug`'s panel; null closes it. */
   readonly show: (slug: string | null) => void;
+  /** Which view shows: the table, or the graph. */
+  readonly mode?: TasksMode;
+  /** Switches the view; absent where the page has no Graph view to offer. */
+  readonly onMode?: (mode: TasksMode) => void;
 }) {
   const { alerts, announcement, asks, main, mainAsks, openRow, rows, vocab } = useTicketsPage(
     snapshot,
@@ -94,6 +106,19 @@ export function TicketsPage({
   // The watcher's progress behind its experimental flag, off unless the workspace turned it on: it covers the Progress
   // column and the panel's Progress fact and nothing else.
   const progress = flagOn(snapshot, "progress", false);
+  const phone = useIsMobile();
+  const reduced = useReducedMotion();
+  const graph = useMemo(() => taskGraphOf(snapshot, rows), [snapshot, rows]);
+  const [storedGroup, setStoredGroup] = useState<GraphGroup | null>(() => readGroup(project));
+  // Project is the default once the API serves it; Repository until then.
+  const group: GraphGroup =
+    storedGroup !== null && (storedGroup !== "project" || graph.hasProjects)
+      ? storedGroup
+      : graph.hasProjects
+        ? "project"
+        : "repo";
+  const [lit, setLit] = useState<PulseClass | null>(null);
+  const graphShown = mode === "graph" && rows.length > 0;
   const list = useDataTable<PanelRow>({
     columns: panelColumns({ asks, now, progress, ticketLink, vocab }),
     defaults: {
@@ -166,14 +191,64 @@ export function TicketsPage({
             />
           )}
         </ItemSlot>
-        <PageHeader headingRef={heading} title={title} toolbar={list.toolbar} />
+        <PageHeader
+          actions={
+            onMode === undefined ? undefined : (
+              <ToggleGroup
+                aria-label="View"
+                onValueChange={(next) => {
+                  const m = next[0];
+                  if (m === "table" || m === "graph") {
+                    onMode(m);
+                  }
+                }}
+                size="sm"
+                spacing={1}
+                value={[mode]}
+                variant="button"
+              >
+                <ToggleGroupItem value="table">Table</ToggleGroupItem>
+                <ToggleGroupItem value="graph">Graph</ToggleGroupItem>
+              </ToggleGroup>
+            )
+          }
+          headingRef={heading}
+          title={title}
+          toolbar={list.toolbar}
+        />
         <p aria-live="polite" className="sr-only">
           {announcement}
         </p>
         <Asks asks={mainAsks} shortcut={!coarse} />
         <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
-        {rows.length === 0 ? null : <Pulse pulse={pulseOf(rows)} vocab={vocab} />}
-        {list.body}
+        {rows.length === 0 ? null : (
+          <Pulse
+            lit={graphShown ? lit : undefined}
+            onLight={graphShown ? (c) => setLit(lit === c ? null : c) : undefined}
+            pulse={pulseOf(rows)}
+            vocab={vocab}
+          />
+        )}
+        {graphShown ? (
+          <TaskGraphView
+            graph={graph}
+            group={group}
+            lit={lit}
+            onGroup={(g) => {
+              writeGroup(project, g);
+              setStoredGroup(g);
+            }}
+            onLit={setLit}
+            onPin={show}
+            phone={phone}
+            pinned={shown}
+            reduced={reduced}
+            vocab={vocab}
+            workspace={project}
+          />
+        ) : (
+          list.body
+        )}
       </div>
     </WorkspacePage>
   );
