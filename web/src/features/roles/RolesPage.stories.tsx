@@ -46,7 +46,7 @@ function withWatchers(watcher: object): Snapshot {
   return snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
 }
 
-/** Every watcher failing on the same model error: the summary says since when, each line says the error verbatim. */
+/** Every watcher failing on the same model error: a row each, in error's colour, the error the state's tooltip. */
 export const WatchersFailing: Story = {
   args: {
     snapshot: withWatchers({
@@ -59,7 +59,7 @@ export const WatchersFailing: Story = {
   },
 };
 
-/** Every watcher reading cleanly: the summary says all ok and nothing on the row asks for the eye. */
+/** Every watcher reading cleanly: a row each, nothing asking for the eye. */
 export const WatchersHealthy: Story = {
   args: {
     snapshot: withWatchers({
@@ -68,6 +68,39 @@ export const WatchersHealthy: Story = {
       last_ok: "2027-01-15T07:59:40Z",
       stale: false,
       state: null,
+    }),
+  },
+};
+
+/** `cache-bust` again as another ticket, `slug` and `title` its own, with `watcher` as its watcher. */
+function watchedTicket(slug: string, title: string, watcher: object) {
+  const base = fixture.table.subjects.find((t) => t.slug === "cache-bust");
+  return { ...base, slug, title, watcher: { ...base?.watcher, ...watcher } };
+}
+
+/** Five watchers in every state: failing, stale, held, not run yet and ok, one row each. */
+export const WatchersMixed: Story = {
+  args: {
+    snapshot: snapshotOf({
+      ...fixture,
+      table: {
+        ...fixture.table,
+        subjects: [
+          ...fixture.table.subjects,
+          watchedTicket("hold-me", "Hold the release", { error: null, held: true }),
+          watchedTicket("slow-one", "Slow reader", {
+            error: null,
+            last_ok: "2027-01-15T07:00:00Z",
+            stale: true,
+          }),
+          watchedTicket("fresh", "Fresh ticket", {
+            error: null,
+            last_ok: null,
+            stale: false,
+            state: null,
+          }),
+        ],
+      },
     }),
   },
 };

@@ -5,15 +5,15 @@ import {
   type RoleKind,
   type RoleRow,
   trainLine,
-  type WatcherLine,
+  type WatcherFacts,
+  type WatcherState,
   watcherStateText,
-  watchersSummary,
 } from "@overlord/core/roles/rows";
 import { ago } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { type Col, oneOf } from "@/features/table/features";
-import { followInApp, type InAppLink } from "@/lib/links";
 
 const DASH = <span className="text-subtle-foreground">—</span>;
 
@@ -21,10 +21,11 @@ const DASH = <span className="text-subtle-foreground">—</span>;
 const RUN_WORD: Readonly<Record<string, string>> = {
   "": "never active",
   never: "never run",
+  "never ok": "never succeeded",
 };
 
 /** A failing watcher's state reads in error's colour, a stale one in warning's, the rest muted. */
-const WATCHER_TONE: Record<WatcherLine["state"], string> = {
+const WATCHER_TONE: Record<WatcherState, string> = {
   failing: "text-destructive",
   held: "text-muted-foreground",
   new: "text-muted-foreground",
@@ -33,37 +34,32 @@ const WATCHER_TONE: Record<WatcherLine["state"], string> = {
 };
 
 /**
- * One ticket's watcher under the watchers' summary: the line (the ticket, the state, the last success) as one link to
- * the ticket's panel, 44px tall on a touch screen where it is the row's only target, and the last error verbatim under
- * it.
+ * A watcher's state in its tone, `· off` beside it while the watchers are switched off. Its last error is the state's
+ * tooltip on hover, never text wrapped into the row; the row's link carries it as its description for the keyboard and
+ * a screen reader, and the ticket's panel it opens shows it in full.
  */
-function WatcherLineView({
-  line,
-  link,
-  now,
-}: {
-  readonly line: WatcherLine;
-  readonly link: InAppLink;
-  readonly now: number;
-}) {
+function WatcherStateCell({ watcher }: { readonly watcher: WatcherFacts }) {
+  const { enabled, line } = watcher;
+  const state = <span className={WATCHER_TONE[line.state]}>{watcherStateText(line.state)}</span>;
   return (
-    <span className="mt-1 block text-xs pointer-coarse:mt-0">
-      <a
-        className="group/watcher block rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:py-3.5"
-        href={link.href}
-        onClick={(event) => followInApp(event, link.follow)}
-      >
-        <span className="text-foreground underline-offset-2 group-hover/watcher:underline">
-          {line.title}
-        </span>
-        <span className={WATCHER_TONE[line.state]}>{` · ${watcherStateText(line.state)}`}</span>
-        <span className="text-subtle-foreground">
-          {line.lastOk === null ? " · never succeeded" : ` · last ok ${ago(line.lastOk, now)}`}
-        </span>
-      </a>
-      {line.error === null ? null : (
-        <span className="mt-0.5 block max-w-96 break-words text-destructive">{line.error}</span>
+    <span className="whitespace-nowrap">
+      {line.error === null ? (
+        state
+      ) : (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className={`${WATCHER_TONE[line.state]} cursor-help underline decoration-dotted underline-offset-2`}
+              />
+            }
+          >
+            {watcherStateText(line.state)}
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm break-words">{line.error}</TooltipContent>
+        </Tooltip>
       )}
+      {enabled ? null : <span className="text-subtle-foreground"> · off</span>}
     </span>
   );
 }
@@ -81,11 +77,11 @@ function NameCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Vocab
 
 /** The model a row runs: the watchers', or its session's own or the workspace's. */
 function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Vocab }) {
-  const { session: facts, watchers } = row;
-  if (watchers !== null) {
+  const { session: facts, watcher } = row;
+  if (watcher !== null) {
     return (
-      <span className="block max-w-64 truncate text-muted-foreground" title={watchers.model}>
-        {watchers.model}
+      <span className="block max-w-64 truncate text-muted-foreground" title={watcher.model}>
+        {watcher.model}
       </span>
     );
   }
@@ -107,28 +103,11 @@ function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Voca
   );
 }
 
-/** What a row is doing: the watchers' summary and tickets, or its session's work and the trains it drives. */
-function DoingCell({
-  now,
-  row,
-  ticketLink,
-  vocab,
-}: {
-  readonly now: number;
-  readonly row: RoleRow;
-  readonly ticketLink: (slug: string) => InAppLink;
-  readonly vocab: Vocab;
-}) {
-  const { session: facts, watchers } = row;
-  if (watchers !== null) {
-    return (
-      <span className="block">
-        <span className="text-muted-foreground">{watchersSummary(watchers, vocab, now)}</span>
-        {watchers.lines.map((line) => (
-          <WatcherLineView key={line.slug} line={line} link={ticketLink(line.slug)} now={now} />
-        ))}
-      </span>
-    );
+/** What a row is doing: a watcher's state, or its session's work and the trains it drives. */
+function DoingCell({ row }: { readonly row: RoleRow }) {
+  const { session: facts, watcher } = row;
+  if (watcher !== null) {
+    return <WatcherStateCell watcher={watcher} />;
   }
   if (facts === null) {
     return DASH;
@@ -155,9 +134,17 @@ function DoingCell({
   );
 }
 
-/** A job's last run and its error, or a session's last activity. */
+/** A job's last run and its error, a watcher's last success, or a session's last activity. */
 function RunCell({ now, row }: { readonly now: number; readonly row: RoleRow }) {
-  const { detail, run, session } = row;
+  const { detail, run, session, watcher } = row;
+  if (watcher !== null) {
+    const { lastOk } = watcher.line;
+    return (
+      <span className="whitespace-nowrap text-muted-foreground">
+        {lastOk === null ? "never succeeded" : `last ok ${ago(lastOk, now)}`}
+      </span>
+    );
+  }
   if (run === null) {
     const active = session?.active ?? null;
     return active === null ? (
@@ -184,18 +171,16 @@ function RunCell({ now, row }: { readonly now: number; readonly row: RoleRow }) 
 
 /**
  * The Roles & jobs table's columns: the kind (grouping only), the row's name (a standing session's with its live
- * state), the source a scout watches, a standing session's or the watchers' model and what it is doing (the watchers:
- * their summary, then one line per ticket, each opening its ticket), how and when its last run ended (its reason under
- * it, in error's colour; a standing session's last activity) and when it comes next.
+ * state; a watcher's ticket title), the source a scout watches, a standing session's or the watchers' model, what it
+ * is doing (a watcher: its state, its last error as the state's tooltip), how and when its last run ended (its reason
+ * under it, in error's colour; a standing session's last activity; a watcher's last success) and when it comes next.
  */
 export function roleColumns({
   now,
   vocab,
-  ticketLink,
 }: {
   readonly now: number;
   readonly vocab: Vocab;
-  readonly ticketLink: (slug: string) => InAppLink;
 }): Col<RoleRow>[] {
   return [
     {
@@ -238,8 +223,8 @@ export function roleColumns({
     {
       // A session without a model of its own runs the workspace's: said so, so a phone's line under the name keeps it.
       accessorFn: (r) => {
-        if (r.watchers !== null) {
-          return r.watchers.model;
+        if (r.watcher !== null) {
+          return r.watcher.model;
         }
         return r.session === null ? "" : (r.session.model ?? `${word(vocab, "workspace")} default`);
       },
@@ -256,16 +241,17 @@ export function roleColumns({
     },
     {
       accessorFn: (r) =>
-        r.watchers === null ? (r.session?.doing ?? "") : watchersSummary(r.watchers, vocab, now),
-      cell: ({ row }) => (
-        <DoingCell now={now} row={row.original} ticketLink={ticketLink} vocab={vocab} />
-      ),
+        r.watcher === null ? (r.session?.doing ?? "") : watcherStateText(r.watcher.line.state),
+      cell: ({ row }) => <DoingCell row={row.original} />,
       id: "doing",
       meta: { aside: true, headerSortOnly: true, label: "Doing" },
       sortFn: "text",
     },
     {
       accessorFn: (r) => {
+        if (r.watcher !== null) {
+          return r.watcher.line.lastOk === null ? "never ok" : "last ok";
+        }
         if (r.run !== null) {
           return r.run.phase;
         }
@@ -277,8 +263,8 @@ export function roleColumns({
       meta: {
         aside: true,
         filter: true,
-        // A run that ended says so on a phone's second line; one under way or never run, and a session's last
-        // activity, say what they are on their own.
+        // A run that ended says so on a phone's second line; one under way or never run, a session's last activity
+        // and a watcher's last success say what they are on their own.
         foldLabel: (r: RoleRow) =>
           r.run === null || r.run.phase === "never" || r.run.phase === "running" ? "" : "last run",
         label: "Last run",

@@ -2,7 +2,6 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { PanelLink } from "@overlord/core/panel/context";
-import { clockTime } from "@overlord/core/time";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -436,15 +435,21 @@ describe("the Roles & jobs page", () => {
     expect(watchers.className).toContain("bg-destructive-soft");
   });
 
-  /** The fixture with every open ticket's watcher replaced by `watcher`. */
-  function withWatchers(watcher: object): Snapshot {
-    const subjects = fixture.table.subjects.map((t) =>
-      t.closed === null && t.watcher !== undefined ? { ...t, watcher } : t,
+  it("keeps a watcher's last error out of the row: the state's tooltip and the link's description carry it", async () => {
+    renderRoles();
+    const failing = row("Bust the asset cache");
+    const error = "the model run failed (exit 2): 429 overloaded";
+    expect(visibleText(failing)).not.toContain(error);
+    const link = within(failing).getByRole("link", { name: "Bust the asset cache" });
+    expect(link.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(link.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      `Open its task. Last error: ${error}`,
     );
-    return snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
-  }
+    await userEvent.hover(within(failing).getByText("failing"));
+    expect(await screen.findByText(error, {}, { timeout: 2000 })).toBeTruthy();
+  });
 
-  it("opens a watcher's ticket from its line", async () => {
+  it("opens a watcher's ticket from its row", async () => {
     const open = vi.fn();
     renderRoles(SNAPSHOT, open);
     const link = within(row("Watchers")).getByRole("link", { name: /^Bust the asset cache/u });
@@ -456,37 +461,14 @@ describe("the Roles & jobs page", () => {
     });
   });
 
-  it("says at a glance since when every watcher fails, each line with its error verbatim", () => {
-    const error = "Mimic POST /v1/messages answered 500 api_error: internal error";
+  it("marks each watcher off while the watchers are switched off, its last state kept", () => {
     renderRoles(
-      withWatchers({
-        error,
-        held: false,
-        last_ok: "2027-01-15T07:08:00Z",
-        stale: true,
-        state: null,
+      snapshotOf({
+        ...fixture,
+        status: { ...fixture.status, watchers: { ...fixture.status.watchers, enabled: false } },
       }),
     );
-    const watchers = row("Watchers");
-    expect(watchers.textContent).toContain(
-      `2 watchers, all failing since ${clockTime(Date.parse("2027-01-15T07:08:00Z"))}`,
-    );
-    expect(within(watchers).getAllByText(error)).toHaveLength(2);
-  });
-
-  it("says a healthy set is all ok, with no error and no alarm on the row", () => {
-    renderRoles(
-      withWatchers({
-        error: null,
-        held: false,
-        last_ok: "2027-01-15T07:59:40Z",
-        stale: false,
-        state: null,
-      }),
-    );
-    const watchers = row("Watchers");
-    expect(watchers.textContent).toContain("2 watchers, all ok");
-    expect(watchers.querySelector(".text-destructive")).toBeNull();
-    expect(watchers.className).not.toContain("bg-destructive-soft");
+    expect(row("Fix the login redirect").textContent).toContain("ok · off");
+    expect(row("Bust the asset cache").textContent).toContain("failing · off");
   });
 });
