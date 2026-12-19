@@ -419,6 +419,74 @@ async fn no_new_turns_calls_no_model_and_keeps_the_state() {
     assert_eq!(world.row().last_run_ts, Some(T0 + 45.0));
 }
 
+/// A wait card is what the session said it waits for, not what it does: while it keeps working under the card (rebasing,
+/// pushing while CI runs) its watcher reads the new turns; once it goes quiet, a run calls no model and the row reads
+/// held, its last state from before.
+#[tokio::test]
+async fn a_ticket_with_an_open_wait_card_is_watched_while_its_session_works_and_held_once_quiet() {
+    let world = World::new();
+    world
+        .db
+        .conn()
+        .execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             VALUES (?, ?, 'wait', 'pr-checks-done', 'o/r#1', 'Waits for checks on o/r#1', ?, ?)",
+            rusqlite::params![KEY, SLUG, SESSION, T0],
+        )
+        .unwrap();
+    store::ensure_open(&world.db, T0 + 1.0).unwrap();
+    assert!(
+        world.row().next_run_ts.is_some(),
+        "the card does not pause the row"
+    );
+    world.append(
+        "m1",
+        "user",
+        "Rebase while CI runs.",
+        "2026-12-01T12:00:00Z",
+    );
+    world.append(
+        "m2",
+        "assistant",
+        "Rebased and pushed.",
+        "2026-12-01T12:00:01Z",
+    );
+    let gateway = Arc::new(Gateway::default());
+    gateway.answer(answer(&input("Rebased under the wait.", 0.6)));
+    let deps = world.deps(&gateway);
+    world.tick(&deps, T0 + 10.0).await;
+    assert_eq!(gateway.requests.lock().unwrap().len(), 1);
+    assert_eq!(world.state().unwrap()["summary"], "Rebased under the wait.");
+    let live = store::view(&world.db, KEY, SLUG, T0 + 20.0)
+        .unwrap()
+        .unwrap();
+    assert!(!live.held, "a session working under its card reads live");
+
+    world.tick(&deps, T0 + 45.0).await;
+    world.tick(&deps, T0 + 600.0).await;
+    assert_eq!(
+        gateway.requests.lock().unwrap().len(),
+        1,
+        "no new turns: no model call, card or not"
+    );
+    let quiet = store::view(&world.db, KEY, SLUG, T0 + 600.0)
+        .unwrap()
+        .unwrap();
+    assert!(quiet.held, "quiet under its card: the last state is held");
+    assert!(!quiet.stale, "a held row is not late");
+    assert_eq!(quiet.state.unwrap().summary, "Rebased under the wait.");
+
+    world.append("m3", "user", "CI red: fix it.", "2026-12-01T12:10:00Z");
+    gateway.answer(answer(&input("Fixing the red check.", 0.65)));
+    world.tick(&deps, T0 + 630.0).await;
+    assert_eq!(gateway.requests.lock().unwrap().len(), 2);
+    let back = store::view(&world.db, KEY, SLUG, T0 + 640.0)
+        .unwrap()
+        .unwrap();
+    assert!(!back.held, "new turns under the card read live again");
+    assert_eq!(back.state.unwrap().summary, "Fixing the red check.");
+}
+
 #[tokio::test]
 async fn an_invalid_answer_keeps_the_previous_state_and_backs_off() {
     let world = World::new();

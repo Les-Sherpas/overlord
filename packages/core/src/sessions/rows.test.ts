@@ -1,8 +1,9 @@
+import type { TableTicket } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
 import { attentionOf } from "./attention";
-import { panelRows } from "./rows";
+import { heldMark, heldOn, panelRows } from "./rows";
 
 const PANEL = snapshotOf(fixture);
 
@@ -35,5 +36,44 @@ describe("panelRows", () => {
     expect(asksOf("fix-login")?.map((a) => a.id)).toEqual([1]);
     expect(asksOf("fix-logout")).toEqual([]);
     expect(asksOf("cache-bust")).toEqual([]);
+  });
+});
+
+describe("heldMark", () => {
+  const NOW = Date.parse("2027-01-15T10:00:00Z");
+  const state = {
+    confidence: { reason: "The turns read cleanly.", value: 0.8 },
+    progress: 0.6,
+    remaining: "the merge",
+    remaining_minutes: 10,
+    summary: "Rebased; waits for CI.",
+    updated_at: "2027-01-15T08:00:00Z",
+  };
+  // A run with nothing new moves `last_ok`; the held state's age is when turns were last read.
+  const watcher = { error: null, held: true, last_ok: "2027-01-15T09:59:50Z", stale: false, state };
+  const ticket = (waiting: Record<string, unknown>) =>
+    ({ ...fixture.table.subjects[0], waiting, watcher }) as unknown as TableTicket;
+
+  it("names the card a quiet ticket waits on, aged from its last read turns", () => {
+    const held = ticket({
+      card: { id: "B12" },
+      detail: "",
+      kind: "blocker",
+      text: "wait-pr-checks-done",
+    });
+    expect(heldOn(held)).toBe("waiting on B12");
+    expect(heldMark(held, NOW)).toBe("as of 2h ago, waiting on B12");
+  });
+
+  it("names the task a quiet ticket waits on", () => {
+    expect(heldOn(ticket({ detail: "", kind: "dep", text: "Waits on v", ticket: "v" }))).toBe(
+      "waiting on v",
+    );
+  });
+
+  it("keeps the age and what stopped it for a ticket queued behind another", () => {
+    const queued = ticket({ detail: "", kind: "queued", text: "Queued behind F", ticket: "f" });
+    expect(heldOn(queued)).toBeNull();
+    expect(heldMark(queued, NOW)).toBe("as of 2h ago, before it was queued");
   });
 });
