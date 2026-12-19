@@ -185,9 +185,10 @@ jobs:
           pattern: rust-profile-*
           path: ${{ runner.temp }}/profiles
           merge-multiple: true
-      # `cargo llvm-cov report` reads the objects nextest extracted (target/llvm-cov-target/debug) and, with no .profraw
-      # there, the merged profile target/llvm-cov-target/<workspace directory name>.profdata. Not
-      # `--nextest-archive-file`: that mode looks under target/llvm-cov-target/target/, where nextest extracts nothing.
+      # nextest extracts the archive under target/llvm-cov-target/target/, each test binary in its build dir
+      # (debug/build/<package>/<hash>/out/, binaries-metadata.json); `cargo llvm-cov report` looks for objects in
+      # target/llvm-cov-target/debug/deps/, so the test binaries are linked there. With no .profraw beside it, the report
+      # reads the merged profile target/llvm-cov-target/<workspace directory name>.profdata.
       - name: just coverage-rust-table
         run: |
           . scripts/ci/linux-env-rust.sh
@@ -196,8 +197,14 @@ jobs:
           # The extraction is nextest's own (`--extract-to`); no test is selected, so no profile is written.
           cargo llvm-cov nextest --archive-file "$archive" --no-report -E 'none()' --no-tests=pass
           rm -f target/llvm-cov-target/*.profraw
+          built="$PWD/target/llvm-cov-target/"
+          extracted="$PWD/target/llvm-cov-target/target/"
+          mkdir -p target/llvm-cov-target/debug/deps
+          jq -r '."rust-binaries"[]."binary-path"' target/llvm-cov-target/target/nextest/binaries-metadata.json |
+            while IFS= read -r binary; do
+              ln -v "$extracted${binary#"$built"}" target/llvm-cov-target/debug/deps/
+            done
           ls -l "$RUNNER_TEMP"/profiles
           time scripts/ci/llvm-profdata.sh merge -sparse "$RUNNER_TEMP"/profiles/*.profdata \
             -o "target/llvm-cov-target/$(basename "$PWD").profdata"
-          ls target/llvm-cov-target
           just coverage-rust-table
