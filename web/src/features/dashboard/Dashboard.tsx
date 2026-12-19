@@ -36,6 +36,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/molecules/AlertDialog";
+import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { useDock } from "@/features/dock/DockProvider";
 import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
@@ -238,6 +239,7 @@ function LensCard({
   readonly project: string;
 }) {
   const remove = useRemoveLens(project);
+  const annotate = useAgentationOn(project);
   const [confirming, setConfirming] = useState(false);
   const status = lensStatus(live);
   const failed = live.script !== null && live.script.review !== "pending";
@@ -276,7 +278,7 @@ function LensCard({
         </p>
       ) : null}
       <div className="px-3 py-2">
-        <LensFrame host="dashboard" lens={live} project={project} />
+        <LensFrame annotate={annotate} host="dashboard" lens={live} project={project} />
         <EgressAccess owner={`lens:${live.id}`} project={project} />
       </div>
       <AlertDialog onOpenChange={setConfirming} open={confirming}>

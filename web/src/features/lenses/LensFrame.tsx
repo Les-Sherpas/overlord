@@ -72,10 +72,13 @@ export function LensFrame({
   lens,
   project,
   host,
+  annotate = false,
 }: {
   readonly lens: Lens;
   readonly project: string;
   readonly host: LensHost;
+  /** The workspace's Agentation flag is on: the frame offers Annotate (`LensBody`). */
+  readonly annotate?: boolean;
 }) {
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const settle = (item: Pending) => setPending((all) => all.filter((p) => p !== item));
@@ -109,7 +112,14 @@ export function LensFrame({
       {lens.html === null ? (
         <p className="px-3 py-2 text-muted-foreground text-xs">Nothing to show yet.</p>
       ) : (
-        <LensBody host={host} html={lens.html} onRequest={onRequest} title={lens.title} />
+        <LensBody
+          annotate={annotate ? project : undefined}
+          host={host}
+          html={lens.html}
+          lensId={lens.id}
+          onRequest={onRequest}
+          title={lens.title}
+        />
       )}
       {pending.map((item) => (
         <fieldset

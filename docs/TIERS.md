@@ -123,6 +123,7 @@ Each setting keeps its meaning in every tier; a tier only picks its default.
 | `panel.section.roles`, `panel.section.pins/todos` | Preferences | on | on | on |
 | `panel.section.progress` | Experimental, off until the feature is ready; shown on the settings page's Experimental tab | off | off | off |
 | `panel.section.graph` | Experimental, off until the Tasks page's Graph view is ready; shown on the settings page's Experimental tab | off | off | off |
+| `panel.section.agentation` | Experimental, off until Agentation annotations are ready: on mounts the annotation toolbar and opens the `/agentation/{project}/…` proxy to the local agentation-mcp server; shown on the settings page's Experimental tab | off | off | off |
 ## Closed-loop rules per tier
 
 1. **Alert remedies.** Every remedy is a message to the main session ("Switch <name> to a model that works…", `web/src/features/workspace/Alerts.tsx:89`), so no tier needs the model picker to act on one.

@@ -49,6 +49,7 @@ mod subject_cli;
 mod vault_verbs;
 pub(crate) mod verb_support;
 
+mod agentation_proxy;
 mod api_approvals;
 mod api_artifacts;
 mod api_auth;

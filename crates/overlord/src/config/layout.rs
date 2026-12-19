@@ -231,6 +231,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("chat.internal-notices"),
             id("panel.section.progress"),
             id("panel.section.graph"),
+            id("panel.section.agentation"),
             id("panel.usage-reset"),
             id("chantiers.file"),
             id("chantiers.done-file"),
@@ -257,6 +258,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("OVERLORD_API_HOST"),
             id("OVERLORD_PROCESSES_CAPACITY"),
             id("OVERLORD_WEB_DIST"),
+            id("OVERLORD_AGENTATION_URL"),
         ],
     ),
 ];

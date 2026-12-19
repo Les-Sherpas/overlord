@@ -79,6 +79,8 @@ pub async fn serve(deps: &Shared, req: Request) -> Response {
             HeaderValue::from_static(LENS_FRAME_CSP),
         );
     } else if html {
+        // `connect-src 'self'` also covers the Agentation toolbar's calls: they go to the same-origin
+        // `/agentation/{project}/` proxy (`crate::agentation`), never to the agentation-mcp server itself.
         let origins = deps.origins().join(" ");
         let csp = [
             "default-src 'self'".to_owned(),

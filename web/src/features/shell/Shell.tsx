@@ -8,6 +8,7 @@ import { ErrorBoundary } from "@/components/organisms/ErrorBoundary";
 import { HeaderEdgeContext } from "@/components/organisms/PageHeader";
 import { RoutePending } from "@/components/organisms/RouteError";
 import { useSidebar } from "@/components/organisms/Sidebar";
+import { AgentationMount } from "@/features/agentation/AgentationMount";
 import { AgentCounts } from "@/features/agentCounts/AgentCounts";
 import { BlockersButton } from "@/features/blockers/BlockersButton";
 import { CatFloorClaim, CatStripGate } from "@/features/cats/CatStripGate";
@@ -117,6 +118,7 @@ export function Shell({
   }
   return (
     <StreamStateContext.Provider value={stream}>
+      {workspace === undefined ? null : <AgentationMount project={project} />}
       <ShellDock
         enabled={workspace !== undefined}
         main={main.name}

@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  LENS_ANNOTATE,
   LENS_CSP,
+  LENS_ELEMENT,
   LENS_FRAME_CSP,
   LENS_HEIGHT,
   LENS_IMAGE,
   type LensTheme,
   lensBaseSheet,
   lensDocument,
+  lensElementOf,
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
@@ -150,5 +153,29 @@ describe("the host's resize-loop guard", () => {
   it("forgets changes older than its window", () => {
     const follow = lensLoopGuard(2, 100);
     expect([0, 150, 300, 450].map((at) => follow(at))).toEqual([true, true, true, true]);
+  });
+});
+
+describe("a lens document's element picker", () => {
+  it("is absent unless the document is drawn with annotate", () => {
+    const plain = lensDocument("<p>hi</p>", "", "");
+    expect(plain).not.toContain(LENS_ANNOTATE);
+    expect(plain).not.toContain(LENS_ELEMENT);
+    const picking = lensDocument("<p>hi</p>", "", "", { annotate: true });
+    expect(picking).toContain(LENS_ANNOTATE);
+    expect(picking).toContain(LENS_ELEMENT);
+    expect(picking).toContain(`content="${LENS_CSP}"`);
+  });
+
+  it("reads the picker's message as a Picked and refuses a malformed one", () => {
+    const rect = { height: 20, width: 100, x: 4, y: 8 };
+    expect(
+      lensElementOf({ kind: LENS_ELEMENT, rect, selector: "#a", tag: "p", text: "x".repeat(3000) }),
+    ).toEqual({ rect, selector: "#a", tag: "p", text: "x".repeat(2000) });
+    expect(
+      lensElementOf({ kind: LENS_ELEMENT, rect: { x: 1 }, selector: "#a", tag: "p", text: "" }),
+    ).toBeNull();
+    expect(lensElementOf({ kind: "other", rect, selector: "#a", tag: "p", text: "" })).toBeNull();
+    expect(lensElementOf(null)).toBeNull();
   });
 });
