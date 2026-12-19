@@ -18,7 +18,9 @@ export type HeaderTone = keyof typeof TONE;
  * The one icon button of a page header and its toolbar: a bordered box `--header-control-h` square (44px on touch), the
  * icon alone, quiet. With a `count` above zero it widens to hold the rolling number and takes the `tone`'s triplet
  * (warn by default); `active` marks a control whose state differs from the page's default, as an open popup does.
- * `label` is its accessible name and its tooltip text unless `tooltip` says it otherwise. As a base-ui trigger
+ * `label` is its accessible name and its tooltip text unless `tooltip` says it otherwise. A page's tool that shows its
+ * label on a wide toolbar is a `HeaderToolButton`, the same box when folded; `headerButtonGuard.test.ts` keeps every
+ * other header button out. As a base-ui trigger
  * (`<Popover.Trigger render={<HeaderIconButton … />} />`) it receives the trigger's props and ref.
  */
 export function HeaderIconButton({

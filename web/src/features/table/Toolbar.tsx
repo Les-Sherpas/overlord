@@ -10,12 +10,12 @@ import type { SortKey, View } from "@overlord/core/table/view";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { Button } from "@/components/atoms/Button";
 import { Count } from "@/components/atoms/Count";
 import { useAnnouncer } from "@/lib/announce";
 import { useIsMobile } from "@/lib/useIsMobile";
-import { BESIDE_SEARCH, COMPACT_ICON, type SecondaryTool } from "./compact";
+import { BESIDE_SEARCH, type SecondaryTool } from "./compact";
 import { type Facets, FilterChip } from "./filters";
+import { HeaderToolButton } from "./HeaderToolButton";
 import type { ListColumn, ListTable } from "./listTypes";
 import { Search } from "./Search";
 import {
@@ -286,19 +286,7 @@ export function Toolbar<T extends RowData>({
           )}
         >
           {barTools.map((t) => (
-            <Button
-              className={COMPACT_ICON}
-              key={t.id}
-              onClick={t.onSelect}
-              size="header"
-              title={t.label}
-              variant="outline"
-            >
-              <span aria-hidden="true" className="inline-flex @3xl/toolbar:hidden">
-                {t.icon}
-              </span>
-              <span className="@max-3xl/toolbar:sr-only">{t.label}</span>
-            </Button>
+            <HeaderToolButton icon={t.icon} key={t.id} label={t.label} onClick={t.onSelect} />
           ))}
           {inView ? null : children}
           {hasViewSections(sections) || hasPhoneItems(phoneItems) ? (

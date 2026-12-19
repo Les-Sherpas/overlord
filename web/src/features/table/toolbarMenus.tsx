@@ -114,7 +114,8 @@ export function FilterMenu<T extends RowData>({
               COMPACT_ICON,
               BESIDE_SEARCH,
               // Compact, a filter that holds tints the icon itself, as the chips it stands for are gone.
-              active > 0 && "@max-3xl/toolbar:bg-accent @max-3xl/toolbar:text-accent-foreground",
+              active > 0 &&
+                "@max-3xl/toolbar:bg-accent @max-3xl/toolbar:text-accent-foreground @max-3xl/toolbar:hover:text-accent-foreground @max-3xl/toolbar:aria-expanded:text-accent-foreground",
             )}
             size="header"
             variant="outline"
@@ -352,7 +353,8 @@ export function ViewMenu<T extends RowData>({
             className={cn(
               COMPACT_ICON,
               // A sort that holds tints the trigger, as a filter does: the menu closed, the order still says it is not the page's.
-              holds && "bg-accent text-accent-foreground",
+              holds &&
+                "bg-accent text-accent-foreground @max-3xl/toolbar:text-accent-foreground @max-3xl/toolbar:hover:text-accent-foreground @max-3xl/toolbar:aria-expanded:text-accent-foreground",
             )}
             size="header"
             variant="outline"

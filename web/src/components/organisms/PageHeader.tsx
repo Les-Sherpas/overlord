@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { ChevronLeftIcon } from "lucide-react";
 import { createContext, type ReactNode, type Ref, use } from "react";
-import { Button } from "@/components/atoms/Button";
+import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
 import { heightVar } from "@/lib/heightVar";
 import { useIsMobile } from "@/lib/useIsMobile";
 
@@ -94,15 +94,7 @@ export function PageHeader({
         data-slot="page-title"
       >
         {back === undefined ? null : (
-          <Button
-            aria-label={back.label}
-            className="-ml-2 shrink-0 border-transparent bg-transparent pointer-coarse:-ml-3.5"
-            onClick={back.onBack}
-            size="icon-header"
-            variant="ghost"
-          >
-            <ChevronLeftIcon />
-          </Button>
+          <HeaderIconButton icon={<ChevronLeftIcon />} label={back.label} onClick={back.onBack} />
         )}
         {/* The terminal's block cursor, parked before the title: the page you are on. Static; it never blinks. */}
         <span aria-hidden="true" className="mr-1 h-3.5 w-1.5 shrink-0 bg-primary max-md:hidden" />

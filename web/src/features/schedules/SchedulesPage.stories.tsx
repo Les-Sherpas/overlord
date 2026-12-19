@@ -5,8 +5,10 @@ import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ComponentProps, useState } from "react";
 import { fn } from "storybook/test";
+import { BLOCKERS } from "@/features/blockers/fixtures";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { HEADER_EDGE_API, withHeaderEdge } from "../../../.storybook/shell";
 import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
 
 /** 2027-01-15T08:00:30Z: the clock the fixtures' times are written against. */
@@ -209,6 +211,21 @@ export const LongNamesBesidePanel: Story = {
   },
   decorators: [withDockFrame, withDock],
 };
+
+/** The header bar as the shell draws it: the toolbar and Add schedule, then Questions, Blockers and the dock's button. */
+export const WithHeaderEdge: Story = {
+  decorators: [withHeaderEdge, withDock],
+  parameters: {
+    api: {
+      ...meta.parameters.api,
+      ...HEADER_EDGE_API,
+      "GET /api/snapshot": { ...fixture, blockers: BLOCKERS },
+    },
+  },
+};
+
+/** The header bar with its edge in the dark theme. */
+export const WithHeaderEdgeDark: Story = { ...WithHeaderEdge, globals: { theme: "dark" } };
 
 /** The form for a new schedule open in the dock. */
 export const NewOpen: Story = {

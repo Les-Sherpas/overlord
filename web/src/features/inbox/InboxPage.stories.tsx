@@ -10,8 +10,10 @@ import { INBOX_VIEW, NEEDS_REPLY_VIEW } from "@overlord/core/inbox/view";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ComponentProps, useState } from "react";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
+import { BLOCKERS } from "@/features/blockers/fixtures";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { HEADER_EDGE_API, withHeaderEdge } from "../../../.storybook/shell";
 import { InboxPage } from "./InboxPage";
 
 const NOW = 1_800_000_020_000;
@@ -362,6 +364,17 @@ const REPLY_PAGE = todosPage(MANY, {
 export const NeedsReply: Story = {
   args: { todos: listed(REPLY_PAGE), view: NEEDS_REPLY_VIEW },
 };
+
+/** The header bar as the shell draws it: the toolbar and New todo, then Questions, Blockers and the dock's button. */
+export const WithHeaderEdge: Story = {
+  decorators: [withHeaderEdge, withDock],
+  parameters: {
+    api: { ...HEADER_EDGE_API, "GET /api/snapshot": { ...SNAPSHOT, blockers: BLOCKERS } },
+  },
+};
+
+/** The header bar with its edge in the dark theme. */
+export const WithHeaderEdgeDark: Story = { ...WithHeaderEdge, globals: { theme: "dark" } };
 
 /** Needs reply in the dark theme on a phone. */
 export const NeedsReplyOnAPhoneDark: Story = {
