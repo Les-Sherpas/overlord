@@ -37,6 +37,12 @@ export const LENS_DOCUMENT = "overlord-lens-document";
 export const LENS_HEIGHT = "overlord-card-height";
 /** The message the frame posts when the user opens one of its pictures: `src` (a raster `data:` URI) and `name`. */
 export const LENS_IMAGE = "overlord-lens-image";
+/**
+ * The message the frame posts for a wheel turn or a trackpad swipe nothing in it can use: `deltaX`, `deltaY` and
+ * `deltaMode` as the browser gave them (pixels, lines or pages; a page is the host scroller's, not the frame's). The host scrolls what holds the frame (`LensBody`): the frame is as tall as its content, so a turn over it
+ * would otherwise end in the frame and the chat would stop under the pointer.
+ */
+export const LENS_WHEEL = "overlord-lens-wheel";
 /** The message the host posts to the frame when the theme changes: `sheet` replaces the base sheet. */
 export const LENS_THEME = "overlord-card-theme";
 /** The id of the base sheet's `<style>` in the frame. */
@@ -100,6 +106,13 @@ function declarations(theme: LensTheme): string {
  * The element rules, every one under `:where()` and in the `lens-base` layer, under the kit's `components` layer
  * (`LENS_KIT_SHEET` orders them): a kit class and any rule of the lens's own sheet win. Colours read the tokens
  * (`var(--card-foreground)`), which a lens may use as well.
+ *
+ * The one `!important` rule, `overscroll-behavior:auto` on every element, keeps the chat's wheel and swipe alive over a
+ * lens: the frame is as tall as its content, so nothing in it scrolls vertically, and a scroller that sets
+ * `overscroll-behavior:contain` (the kit's `.ov-card-body`, a lens's own pane) still ends the scroll chain in the
+ * frame, where the wheel never reaches the page. An important declaration of an earlier layer beats every other, the
+ * lens's own style and its inline styles included. A pane that does scroll keeps its place and hands the gesture to
+ * the page at its edges, like any nested scroller.
  */
 const RULES = `@layer lens-base{
 :where(html){font-family:var(--card-font,ui-monospace,monospace);font-size:var(--card-text,14px);line-height:var(--card-leading,1.6);color:var(--card-foreground);background:transparent;-webkit-text-size-adjust:100%;overflow-wrap:break-word;overflow:hidden}
@@ -131,6 +144,7 @@ const RULES = `@layer lens-base{
 :where(img[data-lens-open]:focus-visible){outline:2px solid var(--ring);outline-offset:2px}
 :where(button,input,select,textarea){font:inherit;color:inherit}
 ::selection{background:var(--selection)}
+*{overscroll-behavior:auto!important}
 }`;
 
 /** The base sheet for `theme`: its values on `:root`, then the element rules. */
@@ -147,9 +161,13 @@ const OPENABLE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|avif);/u;
  * and feeds back into the height), so the frame can shrink as well as grow; a picture or a font that loads late resizes
  * the box and is reported too. It makes each raster `data:` picture a button (`data-lens-open`, focusable, Enter or
  * Space or a click) that posts it to the host, which opens it full size. It takes a new base sheet from its parent only,
- * as text, so a theme change restyles the lens without reloading it.
+ * as text, so a theme change restyles the lens without reloading it. A wheel turn that no scroller under the pointer can
+ * use (none, or one at its edge) is cancelled and posted to the host (`LENS_WHEEL`), whose chat then scrolls as if the
+ * pointer were beside the frame; a wide table or a pane with room left takes the turn itself. Only a cancelable turn is
+ * forwarded: the browser makes the later turns of a scroll sequence uncancelable and chains them to the page itself,
+ * so forwarding those too would scroll the page twice.
  */
-const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);const ok=${OPENABLE_IMAGE.toString()};const mark=()=>{for(const i of document.images){if(!i.hasAttribute("data-lens-open")&&ok.test(i.currentSrc||i.src)){i.setAttribute("data-lens-open","");i.tabIndex=0;i.setAttribute("role","button");i.setAttribute("aria-label","Open "+(i.alt||"the picture")+" full size")}}};new MutationObserver(mark).observe(r,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});const open=e=>{const i=e.target instanceof Element?e.target.closest("img[data-lens-open]"):null;if(!i)return;if(e.type==="keydown"&&e.key!=="Enter"&&e.key!==" ")return;e.preventDefault();parent.postMessage({kind:"${LENS_IMAGE}",src:i.currentSrc||i.src,name:i.alt||"Picture"},"*")};addEventListener("click",open);addEventListener("keydown",open);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
+const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);const ok=${OPENABLE_IMAGE.toString()};const mark=()=>{for(const i of document.images){if(!i.hasAttribute("data-lens-open")&&ok.test(i.currentSrc||i.src)){i.setAttribute("data-lens-open","");i.tabIndex=0;i.setAttribute("role","button");i.setAttribute("aria-label","Open "+(i.alt||"the picture")+" full size")}}};new MutationObserver(mark).observe(r,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});const open=e=>{const i=e.target instanceof Element?e.target.closest("img[data-lens-open]"):null;if(!i)return;if(e.type==="keydown"&&e.key!=="Enter"&&e.key!==" ")return;e.preventDefault();parent.postMessage({kind:"${LENS_IMAGE}",src:i.currentSrc||i.src,name:i.alt||"Picture"},"*")};addEventListener("click",open);addEventListener("keydown",open);const room=(el,dx,dy)=>{const s=getComputedStyle(el);const y=dy!==0&&/auto|scroll/.test(s.overflowY)&&(dy<0?el.scrollTop>0:el.scrollTop+el.clientHeight<el.scrollHeight-1);const x=dx!==0&&/auto|scroll/.test(s.overflowX)&&(dx<0?el.scrollLeft>0:el.scrollLeft+el.clientWidth<el.scrollWidth-1);return x||y};addEventListener("wheel",e=>{if(e.ctrlKey||!e.cancelable||e.defaultPrevented)return;for(let n=e.target;n instanceof Element;n=n.parentElement){if(room(n,e.deltaX,e.deltaY))return}e.preventDefault();parent.postMessage({kind:"${LENS_WHEEL}",deltaX:e.deltaX,deltaY:e.deltaY,deltaMode:e.deltaMode},"*")},{passive:false});addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
 
 /**
  * The frame's document, posted to the shell (`LENS_DOCUMENT`): the CSP, the design-system kit (`kit`: its layer order,

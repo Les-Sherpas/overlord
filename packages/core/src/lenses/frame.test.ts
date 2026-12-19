@@ -6,6 +6,7 @@ import {
   LENS_FRAME_CSP,
   LENS_HEIGHT,
   LENS_IMAGE,
+  LENS_WHEEL,
   type LensTheme,
   lensBaseSheet,
   lensDocument,
@@ -13,6 +14,7 @@ import {
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
+  lensWheelOf,
 } from "./frame";
 
 const TEXT = { family: "Geist, sans-serif", leading: "1.6", mono: "monospace", size: "13px" };
