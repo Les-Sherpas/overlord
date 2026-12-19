@@ -350,7 +350,7 @@ describe("a wheel turn over a lens frame", () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent("message", {
-          data: { deltaX: 0, deltaY: 120, kind: LENS_WHEEL },
+          data: { deltaMode: 0, deltaX: 0, deltaY: 120, kind: LENS_WHEEL },
           source: window,
         }),
       );
