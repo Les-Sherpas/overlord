@@ -78,6 +78,7 @@ describe("clearsLabel", () => {
     expect(label("moved-on", "Cy")).toBe("Cy's next call passes or its turn ends");
     expect(label("declared", "Ann")).toBe("Ann records what it waits on");
     expect(label("declared", null)).toBe("the session records what it waits on");
+    expect(label("declared-or-works", "Ann")).toBe("Ann records what it waits on or works again");
     expect(label("moves", "Ann")).toBe("Ann takes a turn again");
     expect(label("recovers", "Ann")).toBe("Ann's agent runs again");
     expect(label("provider", "Ann")).toBe("the model provider recovers");

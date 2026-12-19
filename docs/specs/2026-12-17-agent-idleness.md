@@ -269,15 +269,16 @@ A turn that ends with nothing declared opens a 4b card `undeclared-stop` after a
 | 2d | Nothing beyond the card (`parked-card-only`) | the owner; the main session |
 | 3 | The card is the whole action (`blocked-rule-card-only` + `-self-record`; default, Loup left this open) | the guard extension once the session moves on: a call the gate passed after the refusal succeeds, or the session's turn ends (hidden `subject clear-rule`, outcome `moved-on`); Overlord when the raising session is retired or gone; the main session |
 | 4a | The card names the user as the fixer (`broken-infra-tell-user`) | Overlord when the fact clears; the main session |
-| 4b | The ladder below | Overlord when the session declares a record or the ticket closes; the main session |
+| 4b | The ladder below | Overlord when the session declares a record, works again after the card opened or its last rung ran (outcome `recovered: <session> is working again`, the session told once), or the ticket closes; the main session |
 
 **The main session can always change or clear any card or link; it is the only session with that right.** The user can
 clear any card from its row in the web.
 
 ### The 4b ladder
 
-Each rung runs once. The next rung runs only if the session's next turn also ends with nothing declared while the card is
-still open.
+Each rung runs once. The next rung runs only if the session's next turn also ends with nothing declared. A card that
+ended on a recovery hands its rung to the next `undeclared-stop` card of the ticket (capped below rung 3, so the user is
+told again), unless a declared stop came between them.
 
 1. **Compact and restart.**
    - Overlord sends `AgentCommand::Compact` to the session; today only the user's route sends it
