@@ -21,8 +21,42 @@ function graphOf(size: GraphFixtureSize, projects = false): TaskGraph {
 const edgesOfKind = (g: TaskGraph, kind: string) => g.edges.filter((e) => e.kind === kind);
 
 describe("taskGraphOf", () => {
-  it("makes a node of every open task and of nothing closed", () => {
-    expect(graphOf(30).nodes.filter((n) => n.kind === "task")).toHaveLength(30);
+  it("draws exactly the open tasks: no closed predecessor, no blocker, no dangling reference", () => {
+    const base = graphSnapshot(30, { projects: true });
+    const openSlugs = base.table.subjects.filter((s) => s.closed === null).map((s) => s.slug);
+    const closed = base.table.subjects.filter((s) => s.closed !== null).map((s) => s.slug);
+    expect(closed).toContain("tasks-graph-design");
+    const [first] = base.blockers;
+    const dangling = {
+      ...base,
+      blockers: [
+        ...base.blockers,
+        {
+          ...first,
+          clears: { kind: "task", ref: "tasks-graph-design" },
+          kind: "wait-task",
+          slug: openSlugs[0],
+        },
+        {
+          ...first,
+          clears: { kind: "task", ref: "no-such-ticket" },
+          kind: "wait-task",
+          slug: openSlugs[1],
+        },
+      ] as BlockerJson[],
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((s) =>
+          s.slug === openSlugs[2] ? { ...s, follows: "no-such-ticket" } : s,
+        ),
+      },
+    };
+    const g = taskGraphOf(dangling, panelRows(dangling));
+    expect(g.nodes.map((n) => n.id).toSorted()).toEqual(openSlugs.toSorted());
+    for (const e of g.edges) {
+      expect(openSlugs).toContain(e.from);
+      expect(openSlugs).toContain(e.to);
+    }
   });
 
   it("draws a depends edge from what a task waits on to the waiter", () => {
