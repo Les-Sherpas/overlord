@@ -307,11 +307,15 @@ fn key_of_title(title: &str) -> Option<String> {
             format!("-{}", word.to_ascii_lowercase())
         };
         if key.len() + next.len() > KEY_MAX {
+            if key.is_empty() {
+                // A first word past the limit: its start.
+                key = next.chars().take(KEY_MAX).collect();
+            }
             break;
         }
         key.push_str(&next);
     }
-    (!key.is_empty()).then_some(key)
+    check_key(&key).is_ok().then_some(key)
 }
 
 /// The first two `-` parts of a slug (`tasks-graph` of `tasks-graph-view`); None for a slug of fewer.
@@ -451,6 +455,8 @@ mod tests {
             Some("tasks-graph-b2")
         );
         assert_eq!(key_of_title("—"), None);
+        assert_eq!(key_of_title("None"), None, "`none` is no key");
+        assert_eq!(key_of_title(&"a".repeat(50)).map(|k| k.len()), Some(40));
     }
 
     #[test]
