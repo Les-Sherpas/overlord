@@ -2,6 +2,15 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [14.1.0](https://github.com/Les-Sherpas/overlord/compare/v14.0.0...v14.1.0) (2026-12-19)
+
+
+### Features
+
+* **db:** migration 124 adds merge_slot.hold_reason ([#340](https://github.com/Les-Sherpas/overlord/issues/340)) ([2fc2767](https://github.com/Les-Sherpas/overlord/commit/2fc2767b3943a1f5a961b4a451f8b2db67b0b6e6))
+* **merge:** overlordd marks approved, green slots ready; sessions can hold a slot ([#340](https://github.com/Les-Sherpas/overlord/issues/340)) ([2fc2767](https://github.com/Les-Sherpas/overlord/commit/2fc2767b3943a1f5a961b4a451f8b2db67b0b6e6))
+* **merge:** sessions hold slots with `merge_update hold`; overlordd marks approved, green slots ready ([#340](https://github.com/Les-Sherpas/overlord/issues/340)) ([2fc2767](https://github.com/Les-Sherpas/overlord/commit/2fc2767b3943a1f5a961b4a451f8b2db67b0b6e6))
+
 ## [14.0.0](https://github.com/Les-Sherpas/overlord/compare/v13.10.0...v14.0.0) (2026-12-19)
 
 
