@@ -578,7 +578,7 @@ fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Err
             slug,
             Nudge::ParkOnUser,
             || format!(
-                "parking {slug} on the user is the surest way to let it rot and be forgotten. If anything else can hold it, choose that: your own check script (`--case probe` with `--script`: a release containing a commit, a node's version, a DNS record resolving), a catalog condition ({}, as `--watch` or `--case probe`), `subject_depend` on the ticket that must finish, or doing the step yourself. If parking really is the only option, park again: this nudge comes once",
+                "parking {slug} on the user is the surest way to let it rot and be forgotten. If anything else can hold it, choose that: your own check script (`--case probe` with `--script`: a release containing a commit, a node's version, a DNS record resolving), a catalog condition ({}, as `--watch` or `--case probe`), `subject_depend` on the ticket that must finish, `--case local-jobs-done` when you wait on your own sub-agents or background jobs, or doing the step yourself. If parking really is the only option, park again: this nudge comes once",
                 catalog_names()
             ),
             ctx.now,
@@ -1910,6 +1910,7 @@ mod tests {
             "surest way to let it rot",
             "--script",
             "subject_depend",
+            "local-jobs-done",
             "park again",
         ] {
             assert!(

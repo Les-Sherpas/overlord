@@ -81,7 +81,8 @@ Every stop leaves exactly one record, then you end your turn:
   session started a turn (`session-turn-started`). A session's hold always needs `watch`; the user's has a Done button only
   when no condition can watch it, so omit `watch` only then. Parking a {{ t_ticket }} on the user is the surest way to let
   it rot: look first for whatever fits better (a `subject_depend` on the {{ t_ticket }} that must finish, a catalog
-  condition, your own probe script, doing the step yourself, an `ask` when it is a decision), and park on the user only
+  condition, your own probe script, `local-jobs-done` when you wait on your own sub-agents or background jobs, doing the
+  step yourself, an `ask` when it is a decision), and park on the user only
   when nothing else does: your first bare park on a {{ t_ticket }} is refused once with that advice, and parking again
   goes through. A user step whose effect shows is watched, not left bare: a node upgraded
   (`node-version-at-least`), a release that contains your commit or a DNS record that resolves (your own script). A hold
