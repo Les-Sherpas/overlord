@@ -31,8 +31,11 @@ overlord __browser-host --chrome /opt/google/chrome/chrome --profile /var/lib/ov
   Chrome runs `--headless=new` (development, CI).
 - Chrome's flags, fixed in code (`browser::host::chrome_args`): `--user-data-dir=<profile> --remote-debugging-pipe
   --no-first-run --no-default-browser-check --password-store=basic --window-size=1440,900
-  --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling`,
-  `about:blank`. The sandbox stays on.
+  --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling
+  --disable-blink-features=AutomationControlled`, `about:blank`. The sandbox stays on. `--remote-debugging-pipe` turns
+  on Blink's `AutomationControlled` (`navigator.webdriver = true`), and Google's sign-in refuses such a browser ("This
+  browser or app may not be secure"); disabling the feature keeps the pipe and hides only that marker. Never
+  `--enable-automation`.
 - The socket is created `0660` in a directory the packaging makes `0750 overlord-chrome:overlord-cdp`; the process runs
   with `UMask=0077`, so the profile is `0700`. One client at a time: a second connection waits for the first to end.
   When the client goes, the host detaches every CDP session it opened, so a new client starts from a clean Chrome
