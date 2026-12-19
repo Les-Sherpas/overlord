@@ -1,0 +1,199 @@
+# The Rust gate, called by pr.yml and main.yml (job `rust-gates`); each caller's `rust` job needs it and is the one check
+# branch rules, écluse (.github/ecluse.toml) and overlordd's main-CI watch read. Its jobs run in parallel:
+#
+#   lint          `just check` (check-light, clippy -D warnings over every workspace target), the bun tests outside
+#                 web/ (`just test-scripts`: extension/'s coverage floor, scripts/, plugin-sdk/), oasdiff, cargo deny.
+#   declare-eval  `just declare-eval --offline --max-drop 0`, on its own plain build.
+#   build         the workspace's tests, instrumented for coverage, built once into a nextest archive (an artifact).
+#   test          the archive's tests, split across the matrix (`--partition hash:k/N`); each partition's coverage
+#                 profiles merged into one indexed profile (an artifact).
+#   coverage      the partitions' profiles merged, `just coverage-rust-table` over the archive's objects: the Rust
+#                 coverage floor `just test` holds.
+#
+# `just test` and this gate run the same tests, lints and floors; here the build is paid once (instrumented) and the
+# tests run on 4 runners. One target cache per build flavour (Swatinem/rust-cache, keyed on the toolchain and the
+# lockfile: dependencies only, the workspace crates are cleaned out before saving): `clippy` (check-only), `dev`
+# (declare-eval) and `coverage` (instrumented). Every third-party action is pinned to the commit its name comments; every
+# binary a step downloads is checksummed (scripts/ci/linux-tools.sh). No job holds a secret.
+name: rust
+on:
+  workflow_call:
+    inputs:
+      oasdiff-base:
+        description: The branch the API contract is diffed against (its merge base with the head); empty skips oasdiff.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      # The full history only for oasdiff, which diffs against the merge base of the head and the target branch.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: ${{ inputs.oasdiff-base == '' && 1 || 0 }}
+      - &tools-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.ci-cache/rust
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
+          restore-keys: rust-${{ runner.os }}-
+      - &tools
+        name: tools
+        run: bash scripts/ci/linux-tools.sh rust
+      # After the tools: it reads `rustc -vV` and `cargo metadata` for its key.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: clippy
+          cache-bin: false
+      - name: just check
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just check
+      - name: just test-scripts
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just test-scripts
+      # oasdiff and cargo deny read only committed files, so they report even when a step above failed.
+      - name: oasdiff breaking against the merge base
+        if: ${{ !cancelled() && inputs.oasdiff-base != '' }}
+        env:
+          CI_COMMIT_TARGET_BRANCH: ${{ inputs.oasdiff-base }}
+        run: bash scripts/ci/linux-oasdiff-breaking.sh
+      # Every crate free of a known advisory, not yanked, from crates.io (deny.toml).
+      - name: cargo deny
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo deny --locked check advisories sources
+
+  declare-eval:
+    name: declare-eval
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - *tools-cache
+      - *tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: dev
+          cache-bin: false
+      # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
+      # recorded answers still score no worse (no model call).
+      - name: just declare-eval --offline
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          just declare-eval --offline --max-drop 0
+
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - *tools-cache
+      - *tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: coverage
+          cache-bin: false
+      # Every test binary of the workspace (and the examples, which `cargo test` builds too), instrumented; a rustc
+      # warning is an error at the end of the build (`build.warnings`). The archive goes outside target/, which the
+      # cache saves.
+      - name: build the instrumented tests into a nextest archive
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          cargo llvm-cov nextest-archive --locked --workspace --archive-file "$RUNNER_TEMP/rust-tests.tar.zst"
+          ls -l "$RUNNER_TEMP/rust-tests.tar.zst"
+      # Already zstd: no second compression.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}/rust-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  test:
+    name: test (${{ matrix.partition }})
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - *tools-cache
+      - *tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}
+      # `just test`'s nextest run, on this partition of the archive's tests: the isolated-env wrapper (also
+      # .config/nextest.toml's) gives each test process a throwaway home and drops the caller's OVERLORD_*, NTFY_*, OMP_*
+      # and PI_*.
+      - name: nextest, partition ${{ matrix.partition }} of ${{ strategy.job-total }}
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          scripts/ci/isolated-env.sh cargo llvm-cov nextest --archive-file "$RUNNER_TEMP/rust-tests.tar.zst" \
+            --partition "hash:${{ matrix.partition }}/${{ strategy.job-total }}" --no-fail-fast --no-report
+      - name: merge the partition's profiles
+        run: |
+          shopt -s nullglob
+          raw=(target/llvm-cov-target/*.profraw)
+          echo "${#raw[@]} profraw files, $(du -sch "${raw[@]}" | tail -1 | cut -f1)"
+          printf '%s\n' "${raw[@]}" > "$RUNNER_TEMP/profraw-list"
+          time scripts/ci/llvm-profdata.sh merge -sparse -f "$RUNNER_TEMP/profraw-list" \
+            -o "$RUNNER_TEMP/rust-profile-${{ matrix.partition }}.profdata"
+          ls -l "$RUNNER_TEMP/rust-profile-${{ matrix.partition }}.profdata"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-profile-${{ matrix.partition }}
+          path: ${{ runner.temp }}/rust-profile-${{ matrix.partition }}.profdata
+          retention-days: 1
+          if-no-files-found: error
+
+  coverage:
+    name: coverage
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - *tools-cache
+      - *tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rust-profile-*
+          path: ${{ runner.temp }}/profiles
+          merge-multiple: true
+      # `cargo llvm-cov report --nextest-archive-file` reads the objects where `cargo llvm-cov nextest --archive-file`
+      # extracts them (target/llvm-cov-target/target/<profile>), and, with no .profraw there, the merged profile
+      # target/llvm-cov-target/<workspace directory name>.profdata.
+      - name: just coverage-rust-table
+        run: |
+          . scripts/ci/linux-env-rust.sh
+          archive="$RUNNER_TEMP/rust-tests.tar.zst"
+          mkdir -p target/llvm-cov-target
+          tar --zstd -xf "$archive" -C target/llvm-cov-target
+          ls -l "$RUNNER_TEMP"/profiles
+          time scripts/ci/llvm-profdata.sh merge -sparse "$RUNNER_TEMP"/profiles/*.profdata \
+            -o "target/llvm-cov-target/$(basename "$PWD").profdata"
+          just coverage-rust-table --nextest-archive-file "$archive"
