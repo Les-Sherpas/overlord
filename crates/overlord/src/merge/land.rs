@@ -52,7 +52,7 @@ use super::gh::LandView;
 use super::gh::{
     Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
 };
-use super::ready_gate::own_checks;
+use super::ready_gate::{Checkless, own_checks};
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on, renumbered_head};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
@@ -96,6 +96,9 @@ pub struct LandFacts<'a> {
     /// The checks the base requires that never reported on the head (`ci::missing_required`); read only once `ci` is
     /// neither red nor running.
     pub missing_required: &'a [String],
+    /// Whether a head no check ran on may merge: its repository runs no CI on its base, or a `ci_override` on this head
+    /// covers it. The repository is read only for a head with no check at all.
+    pub checkless: Checkless,
     /// Seconds since the land took this head: its adoption from the land's update or the orchestrator's renumber,
     /// else the call.
     pub watched_for: f64,
@@ -281,7 +284,7 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
             short(&v.head)
         ));
     }
-    if f.ci.total == 0 {
+    if f.ci.total == 0 && f.checkless == Checkless::Refused {
         if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
             return LandStep::SendBack(SendBack::NoChecks);
         }
@@ -489,6 +492,8 @@ struct LandInputs {
     pr: i64,
     ignored: Vec<String>,
     covered: Vec<String>,
+    /// A `ci_override` on the head covers "no check ran on it" (`ci::SlotCi::covers_no_checks_on`).
+    overridden_checkless: bool,
     /// Overlord updated the head during this call.
     updated_this_call: bool,
     /// When the land took the head: its adoption from an update or a renumber during this call, else the call.
@@ -509,26 +514,32 @@ fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInp
     let adopted = event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?;
     let renumbered = event_since(&db, key, slot_no, RENUMBERED, Some(&slot.head_sha), since)?;
     let head_since = adopted.into_iter().chain(renumbered).fold(since, f64::max);
-    let covered =
-        slot_ci(&db, key, slot_no)?.map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
+    let slot_ci = slot_ci(&db, key, slot_no)?;
+    let covered = slot_ci
+        .as_ref()
+        .map_or_default(|c| c.covered_on(&slot.head_sha).to_vec());
+    let overridden_checkless = slot_ci.is_some_and(|c| c.covers_no_checks_on(&slot.head_sha));
     let ignored = super::gh::ignored_checks(&db, key)?;
     Ok(Some(LandInputs {
         slot,
         pr,
         ignored,
         covered,
+        overridden_checkless,
         updated_this_call,
         head_since,
     }))
 }
 
-/// The checks `repo`'s `base` requires ([`required_checks`]), read as `auth`.
+/// The checks `repo`'s `base` requires ([`required_checks`]), read as `auth`; and, for a `checkless` head (no check at
+/// all on it), whether the repository runs no CI on that base (`ready_gate::no_ci_on_base`).
 async fn read_required_checks(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     repo: &str,
     base: &str,
-) -> Result<Vec<String>, Error> {
+    checkless: bool,
+) -> Result<(Vec<String>, bool), Error> {
     let (reader, repo, base, read_auth) = (
         Arc::clone(exec),
         repo.to_owned(),
@@ -536,7 +547,16 @@ async fn read_required_checks(
         auth.clone(),
     );
     tokio::task::spawn_blocking(move || {
-        required_checks(reader.as_ref(), read_auth.env(), &repo, &base)
+        let required = required_checks(reader.as_ref(), read_auth.env(), &repo, &base)?;
+        let no_ci = checkless
+            && super::ready_gate::no_ci_on_base(
+                reader.as_ref(),
+                read_auth.env(),
+                &repo,
+                &base,
+                &required,
+            )?;
+        Ok((required, no_ci))
     })
     .await
     .map_err(Error::internal)?
@@ -621,6 +641,7 @@ async fn land(
         pr,
         ignored,
         covered,
+        overridden_checkless,
         updated_this_call,
         head_since,
     }) = read_land_inputs(s, key, slot_no)?
@@ -669,17 +690,20 @@ async fn land(
         ..gating
     };
     // Only a head whose own checks are green gets this far in `decide`: before that the land waits on them anyway.
-    let missing = if ci.is_red() || !ci.pending.is_empty() {
-        Vec::new()
+    let (missing, no_ci) = if ci.is_red() || !ci.pending.is_empty() {
+        (Vec::new(), false)
     } else {
-        let required = read_required_checks(exec, &auth, &t.repo, &view.base).await?;
-        missing_required(&required, &own, &ignored)
+        let checkless = own.is_empty() && !overridden_checkless;
+        let (required, no_ci) =
+            read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
+        (missing_required(&required, &own, &ignored), no_ci)
     };
     let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
         missing_required: &missing,
+        checkless: Checkless::of(no_ci, overridden_checkless),
         watched_for: now - head_since,
         behind_by: behind,
         updated_this_call,
@@ -1053,6 +1077,7 @@ mod tests {
             view,
             ci,
             missing_required: &[],
+            checkless: Checkless::Refused,
             watched_for: 0.0,
             behind_by: Some(0),
             updated_this_call: false,
@@ -1176,6 +1201,20 @@ mod tests {
             ..facts(&v, &none)
         };
         assert_eq!(decide(&never), LandStep::SendBack(SendBack::NoChecks));
+    }
+
+    #[test]
+    fn a_head_with_no_check_merges_where_its_repository_runs_no_ci_or_an_override_covers_it() {
+        let v = view("MERGEABLE", "CLEAN");
+        let none = Ci::default();
+        for checkless in [Checkless::NoCi, Checkless::Overridden] {
+            let read = LandFacts {
+                checkless,
+                watched_for: REQUIRED_CHECKS_MISSING_SECONDS,
+                ..facts(&v, &none)
+            };
+            assert_eq!(decide(&read), LandStep::Merge, "{checkless:?}");
+        }
     }
 
     #[test]

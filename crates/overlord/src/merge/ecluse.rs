@@ -42,7 +42,7 @@ use utoipa::ToSchema;
 use super::attach::repo_auth;
 use super::ci::slot_ci;
 use super::gh::{call_with, file_at, ignored_checks};
-use super::ready_gate::{NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
+use super::ready_gate::{Checkless, NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
 use super::renumber::{ask_renumber, renumber_asked_on};
 use super::sequenced::{Claim, Sequenced, logged_claims};
 use super::slots::{
@@ -446,8 +446,11 @@ async fn gates(
         return Ok(None);
     }
     let ignored = ignored_checks(&s.db(), key)?;
-    let covered =
-        slot_ci(&s.db(), key, slot.slot_no)?.map_or_default(|c| c.covered_on(head).to_vec());
+    let slot_ci = slot_ci(&s.db(), key, slot.slot_no)?;
+    let covered = slot_ci
+        .as_ref()
+        .map_or_default(|c| c.covered_on(head).to_vec());
+    let overridden = slot_ci.is_some_and(|c| c.covers_no_checks_on(head));
     if let Some(problem) = not_ready(&ReadyFacts {
         mergeable: &read.view.mergeable,
         rollup: &read.view.rollup,
@@ -455,6 +458,7 @@ async fn gates(
         required: &read.required,
         covered: &covered,
         admission: Some(admission),
+        checkless: Checkless::of(read.no_ci, overridden),
     }) {
         // Still settling on GitHub: the next round reads it again.
         if !matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {

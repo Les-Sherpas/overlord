@@ -89,6 +89,12 @@ impl SlotCi {
         }
     }
 
+    /// Whether an override on `head` covers "no check ran on it": one marked over a head no check ran on, which names no
+    /// red check. A head with a red check can hold no such override, since the gate reads red before checkless.
+    pub fn covers_no_checks_on(&self, head: &str) -> bool {
+        self.override_head.as_deref() == Some(head) && self.override_checks.is_empty()
+    }
+
     /// The failed checks the flow acts on: those read on `head` itself that no override on it covers. A check the
     /// override did not name turning red counts.
     pub fn red_on(&self, head: &str) -> Vec<CiCheck> {

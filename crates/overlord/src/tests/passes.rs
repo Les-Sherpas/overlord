@@ -309,6 +309,17 @@ impl Exec for Script {
         if let Some(ran) = self.answer(&line) {
             return ran;
         }
+        // The ready gate's CI read of a base (`gh::base_ci_evidence`): unless a test answers it, every repository runs
+        // CI (`.github/workflows` on its base).
+        if line.starts_with("gh api graphql") && line.contains("history(first: $n)") {
+            return Ran::ok(
+                json!({ "data": { "repository": {
+                    "actions": { "oid": "w1" },
+                    "ref": { "target": { "history": { "nodes": [] } } }
+                } } })
+                .to_string(),
+            );
+        }
         Ran::code(1)
     }
 
