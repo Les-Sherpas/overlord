@@ -37798,7 +37798,7 @@
       },
       "WatcherOut": {
         "type": "object",
-        "description": "What the panel and `subject show` read from a row: the last state, whether it is held (the ticket open and no\nsession on it, so the state is from before it was queued or parked and nothing updates it), when it last succeeded,\nthe last failure, and whether it reads stale (a session on the ticket, watchers on, a state, and either a failure or\nno success in three intervals).",
+        "description": "What the panel and `subject show` read from a row: the last state, whether it is held (the ticket open and either no\nsession on it, or a card or task link it waits on and nothing new from its session for [`STALE_INTERVALS`], so the\nstate is from before and nothing updates it until the session works again), when it last succeeded,\nthe last failure, and whether it reads stale (a session on the ticket, watchers on, a state, and either a failure or\nno success in three intervals).",
         "required": [
           "state",
           "held",
