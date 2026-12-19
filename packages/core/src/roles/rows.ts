@@ -6,9 +6,8 @@ import type {
   WatcherOut,
 } from "@overlord/api/client/types.gen";
 import { standingSessions } from "@overlord/api/snapshot";
-import type { Vocab } from "@overlord/api/vocab";
 import { type SessionStatusKey, sessionState } from "../sessions/status";
-import { clockTime, DAY_MS, instant, spanShort } from "../time";
+import { instant } from "../time";
 import { stateWord, word } from "../vocab";
 
 /**
@@ -23,7 +22,7 @@ export const ROLE_KINDS: readonly RoleKind[] = ["orchestrator", "scout", "watche
  * run failed (until a run succeeds); `stale`, no success in three intervals; `new`, it has not run yet; `ok`.
  */
 export type WatcherState = "held" | "failing" | "stale" | "new" | "ok";
-/** The states worst first: the order the lines and the summary's counts go in. */
+/** The states worst first: the order the lines go in. */
 const WATCHER_STATES: readonly WatcherState[] = ["failing", "stale", "held", "new", "ok"];
 
 /** A watcher state as a line says it. */
@@ -54,51 +53,15 @@ export type WatcherLine = {
   readonly error: string | null;
 };
 
-/** The watchers' facts: the model they call (`watchers.model`), whether they run, and one line per open ticket. */
-export type WatchersFacts = {
+/**
+ * One open ticket's watcher as a Roles & jobs row: its line, the model the watchers call (`watchers.model`), and
+ * whether the watchers run (switched off, its last state stays as it was).
+ */
+export type WatcherFacts = {
+  readonly line: WatcherLine;
   readonly model: string;
   readonly enabled: boolean;
-  /** Worst state first, then by title. */
-  readonly lines: readonly WatcherLine[];
 };
-
-/** Since when they all fail, as far as overlordd knows: the newest success among them, ` since 19:08` or ` for 2d`. */
-function failingSince(lines: readonly WatcherLine[], now: number): string {
-  const oks = lines.flatMap((l) => (l.lastOk === null ? [] : [l.lastOk]));
-  if (oks.length === 0) {
-    return ", none has succeeded yet";
-  }
-  const newest = Math.max(...oks);
-  return now - newest < DAY_MS ? ` since ${clockTime(newest)}` : ` for ${spanShort(now - newest)}`;
-}
-
-/**
- * The watchers at a glance: `off`; `no open tasks to watch`; `3 watchers, all ok`; `3 watchers, all failing since
- * 19:08`; `5 watchers: 2 failing, 1 stale, 2 ok`.
- */
-export function watchersSummary(facts: WatchersFacts, vocab: Vocab, now: number): string {
-  const { enabled, lines } = facts;
-  if (!enabled) {
-    return "off";
-  }
-  if (lines.length === 0) {
-    return `no open ${word(vocab, "ticket", { many: true })} to watch`;
-  }
-  const n = lines.length;
-  const count = `${n} watcher${n === 1 ? "" : "s"}`;
-  const all = n === 1 ? "" : "all ";
-  if (lines.every((l) => l.state === "failing")) {
-    return `${count}, ${all}failing${failingSince(lines, now)}`;
-  }
-  if (lines.every((l) => l.state === "ok")) {
-    return `${count}, ${all}ok`;
-  }
-  const parts = WATCHER_STATES.flatMap((state) => {
-    const k = lines.filter((l) => l.state === state).length;
-    return k === 0 ? [] : [`${k} ${watcherStateText(state)}`];
-  });
-  return `${count}: ${parts.join(", ")}`;
-}
 
 /** Each open ticket's watcher overlordd keeps a row for, worst state first, then by title. */
 export function watcherLines(panel: Snapshot): WatcherLine[] {
@@ -146,7 +109,7 @@ type StandingFacts = {
 export type RoleRow = {
   readonly id: string;
   readonly kind: RoleKind;
-  /** A standing session's name; a scout's word; the watchers' word; a job's word. */
+  /** A standing session's name; a scout's word; a watcher's ticket title; a job's word. */
   readonly name: string;
   /** What a scout watches; "" for the others. */
   readonly source: string;
@@ -156,10 +119,10 @@ export type RoleRow = {
   readonly run: RunView | null;
   /** An errored run's reason, "" otherwise. */
   readonly detail: string;
-  /** A standing session's facts; null for a scout, the watchers or a job. */
+  /** A standing session's facts; null for a scout, a watcher or a job. */
   readonly session: StandingFacts | null;
-  /** The watchers' facts; null for every other row. */
-  readonly watchers: WatchersFacts | null;
+  /** A ticket watcher's facts; null for every other row. */
+  readonly watcher: WatcherFacts | null;
   /**
    * Whether it is at work now: a scout's or a job's run running, the orchestrator in a turn.
    */
@@ -222,8 +185,8 @@ export function boardSlots(status: Snapshot["status"]): SlotRow[] {
 
 /**
  * The workspace's standing roles as the table's rows: the orchestrator with its live state, model,
- * last activity and what it does; each source switched on with its next scan and last run; the ticket watchers, one
- * row with their model and a line per open ticket; then each job with its run and its cron row's next firing.
+ * last activity and what it does; each source switched on with its next scan and last run; one row per open ticket's
+ * watcher, worst state first, with the watchers' model; then each job with its run and its cron row's next firing.
  */
 export function roleRows(panel: Snapshot): RoleRow[] {
   const { status, crons, vocab } = panel;
@@ -236,11 +199,7 @@ export function roleRows(panel: Snapshot): RoleRow[] {
   const carried = status.merge_slots.filter((t) => t.train !== null);
   const idle = stateWord(vocab, "live", "idle");
   const next = new Map((crons ?? []).map((cron) => [cron.name, cron.next_run]));
-  const watchers: WatchersFacts = {
-    enabled: status.watchers.enabled,
-    lines: watcherLines(panel),
-    model: status.watchers.model,
-  };
+  const { enabled, model } = status.watchers;
   return [
     ...standingSessions(status).map((s): RoleRow => {
       const own = s.model ?? null;
@@ -265,7 +224,7 @@ export function roleRows(panel: Snapshot): RoleRow[] {
           carried,
         },
         source: "",
-        watchers: null,
+        watcher: null,
       };
     }),
     ...(status.scouts ?? []).map(
@@ -279,27 +238,25 @@ export function roleRows(panel: Snapshot): RoleRow[] {
         running: scout.run.phase === "running",
         session: null,
         source: scout.source,
-        watchers: null,
+        watcher: null,
       }),
     ),
-    // Switched off with no ticket left showing a state, the watchers are no role at all.
-    ...(watchers.enabled || watchers.lines.length > 0
-      ? [
-          {
-            detail: "",
-            id: "watcher",
-            kind: "watcher",
-            name: word(vocab, "watcher", { many: true, sentence: true }),
-            next: null,
-            run: null,
-            // A run lasts seconds and has no turn to show: the row is never at work.
-            running: false,
-            session: null,
-            source: "",
-            watchers,
-          } satisfies RoleRow,
-        ]
-      : []),
+    // One row per open ticket a watcher keeps a row for, switched off or not: none, and the watchers are no role.
+    ...watcherLines(panel).map(
+      (line): RoleRow => ({
+        detail: "",
+        id: `watcher:${line.slug}`,
+        kind: "watcher",
+        name: line.title,
+        next: null,
+        run: null,
+        // A run lasts seconds and has no turn to show: the row is never at work.
+        running: false,
+        session: null,
+        source: "",
+        watcher: { enabled, line, model },
+      }),
+    ),
     ...Object.entries(status.jobs ?? {}).map(
       ([job, state]): RoleRow => ({
         detail: reasonOf(state.run),
@@ -311,7 +268,7 @@ export function roleRows(panel: Snapshot): RoleRow[] {
         running: state.run.phase === "running",
         session: null,
         source: "",
-        watchers: null,
+        watcher: null,
       }),
     ),
   ];

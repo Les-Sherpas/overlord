@@ -2,7 +2,6 @@ import type { Snapshot } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { PanelLink } from "@overlord/core/panel/context";
-import { clockTime } from "@overlord/core/time";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -421,35 +420,104 @@ describe("the Roles & jobs page", () => {
     expect(orla.textContent).toContain("openai/gpt-6 · workspace");
   });
 
-  it("lists the watchers: their model, a summary, and a line per open ticket with its state, last success and error verbatim", () => {
-    renderRoles();
-    const watchers = row("Watchers");
-    expect(watchers.textContent).toContain("mimic/claude-sonnet-5-5:low");
-    expect(watchers.textContent).toContain("2 watchers: 1 failing, 1 ok");
-    // Worst first: the failing one, its error in error's colour, then the healthy one; each whole line is its link.
-    const links = within(watchers).getAllByRole("link");
-    expect(links.map((a) => a.textContent)).toEqual([
-      "Bust the asset cache · failing · last ok 20m ago",
-      "Fix the login redirect · ok · last ok 50s ago",
-    ]);
-    expect(
-      within(watchers).getByText("the model run failed (exit 2): 429 overloaded").className,
-    ).toContain("text-destructive");
-    expect(watchers.className).toContain("bg-destructive-soft");
-  });
-
-  /** The fixture with every open ticket's watcher replaced by `watcher`. */
-  function withWatchers(watcher: object): Snapshot {
-    const subjects = fixture.table.subjects.map((t) =>
-      t.closed === null && t.watcher !== undefined ? { ...t, watcher } : t,
-    );
-    return snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
+  /** What `el` draws: its text without the `hidden` descriptions a row link carries for a screen reader. */
+  function visibleText(el: Element): string {
+    const copy = el.cloneNode(true) as Element;
+    for (const hidden of copy.querySelectorAll("[hidden]")) {
+      hidden.remove();
+    }
+    return copy.textContent?.trim() ?? "";
   }
 
-  it("opens a watcher's ticket from its line", async () => {
+  /** The fixture with `subjects` added to its tickets. */
+  function withTickets(subjects: readonly object[]): Snapshot {
+    return snapshotOf({
+      ...fixture,
+      table: { ...fixture.table, subjects: [...fixture.table.subjects, ...subjects] },
+    });
+  }
+
+  /** `cache-bust` again as another ticket, `slug` and `title` its own, with `watcher` as its watcher. */
+  function ticket(slug: string, title: string, watcher: object) {
+    const base = fixture.table.subjects.find((t) => t.slug === "cache-bust");
+    return { ...base, slug, title, watcher: { ...base?.watcher, ...watcher } };
+  }
+
+  /** The watcher group's rows, in the order the table draws them. */
+  function watcherRows(): HTMLElement[] {
+    const rows = within(table()).getAllByRole("row");
+    const header = rows.findIndex((tr) => /^Watcher\s*\d+$/u.test(tr.textContent ?? ""));
+    const after = rows.slice(header + 1);
+    const end = after.findIndex((tr) => tr.querySelector("th, [aria-expanded]") !== null);
+    return end === -1 ? after : after.slice(0, end);
+  }
+
+  it("draws one row per watcher under a Watcher group counting them, each in the table's columns, with no aggregate line", () => {
+    renderRoles(
+      withTickets([
+        ticket("hold-me", "Hold the release", { error: null, held: true }),
+        ticket("slow-one", "Slow reader", {
+          error: null,
+          last_ok: "2027-01-15T07:00:00Z",
+          stale: true,
+        }),
+        ticket("fresh", "Fresh ticket", { error: null, last_ok: null, stale: false, state: null }),
+      ]),
+    );
+    expect(within(table()).getByRole("button", { name: /^Watcher\s*5$/u })).toBeTruthy();
+    const rows = watcherRows();
+    // Sorted by name as the page is; each row's cells: name, source, model, doing (state), last run (last ok), next.
+    expect(
+      rows.map((tr) =>
+        Array.from(tr.querySelectorAll("td"), (td) => visibleText(td)).filter((t) => t !== ""),
+      ),
+    ).toEqual([
+      [
+        "Bust the asset cache",
+        "—",
+        "mimic/claude-sonnet-5-5:low",
+        "failing",
+        "last ok 20m ago",
+        "—",
+      ],
+      ["Fix the login redirect", "—", "mimic/claude-sonnet-5-5:low", "ok", "last ok 50s ago", "—"],
+      ["Fresh ticket", "—", "mimic/claude-sonnet-5-5:low", "not run yet", "never succeeded", "—"],
+      ["Hold the release", "—", "mimic/claude-sonnet-5-5:low", "held", "last ok 20m ago", "—"],
+      ["Slow reader", "—", "mimic/claude-sonnet-5-5:low", "stale", "last ok 1h ago", "—"],
+    ]);
+    expect(table().textContent).not.toMatch(/\d watchers/u);
+    // A failing watcher reads in error's colour and asks for the eye, a stale one in warning's; held and ok stay quiet.
+    expect(within(rows[0] as HTMLElement).getByText("failing").className).toContain(
+      "text-destructive",
+    );
+    expect(rows[0]?.className).toContain("bg-destructive-soft");
+    expect(within(rows[4] as HTMLElement).getByText("stale").className).toContain("text-warn");
+    expect(rows[4]?.className).toContain("bg-warn-soft");
+    for (const quiet of [rows[1], rows[2], rows[3]]) {
+      expect(quiet?.className).not.toMatch(/bg-(destructive|warn)-soft/u);
+    }
+  });
+
+  it("keeps a watcher's last error out of the row: the state's tooltip and the link's description carry it", async () => {
+    renderRoles();
+    const failing = row("Bust the asset cache");
+    const error = "the model run failed (exit 2): 429 overloaded";
+    expect(visibleText(failing)).not.toContain(error);
+    const link = within(failing).getByRole("link", { name: "Bust the asset cache" });
+    expect(link.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(link.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      `Open its task. Last error: ${error}`,
+    );
+    await userEvent.hover(within(failing).getByText("failing"));
+    expect(await screen.findByText(error, {}, { timeout: 2000 })).toBeTruthy();
+  });
+
+  it("opens a watcher's ticket from its row", async () => {
     const open = vi.fn();
     renderRoles(SNAPSHOT, open);
-    const link = within(row("Watchers")).getByRole("link", { name: /^Bust the asset cache/u });
+    const link = within(row("Bust the asset cache")).getByRole("link", {
+      name: "Bust the asset cache",
+    });
     expect(link.getAttribute("href")).toBe("/tasks?task=cache-bust");
     await userEvent.click(link);
     expect(open).toHaveBeenCalledWith({
@@ -458,37 +526,14 @@ describe("the Roles & jobs page", () => {
     });
   });
 
-  it("says at a glance since when every watcher fails, each line with its error verbatim", () => {
-    const error = "Mimic POST /v1/messages answered 500 api_error: internal error";
+  it("marks each watcher off while the watchers are switched off, its last state kept", () => {
     renderRoles(
-      withWatchers({
-        error,
-        held: false,
-        last_ok: "2027-01-15T07:08:00Z",
-        stale: true,
-        state: null,
+      snapshotOf({
+        ...fixture,
+        status: { ...fixture.status, watchers: { ...fixture.status.watchers, enabled: false } },
       }),
     );
-    const watchers = row("Watchers");
-    expect(watchers.textContent).toContain(
-      `2 watchers, all failing since ${clockTime(Date.parse("2027-01-15T07:08:00Z"))}`,
-    );
-    expect(within(watchers).getAllByText(error)).toHaveLength(2);
-  });
-
-  it("says a healthy set is all ok, with no error and no alarm on the row", () => {
-    renderRoles(
-      withWatchers({
-        error: null,
-        held: false,
-        last_ok: "2027-01-15T07:59:40Z",
-        stale: false,
-        state: null,
-      }),
-    );
-    const watchers = row("Watchers");
-    expect(watchers.textContent).toContain("2 watchers, all ok");
-    expect(watchers.querySelector(".text-destructive")).toBeNull();
-    expect(watchers.className).not.toContain("bg-destructive-soft");
+    expect(row("Fix the login redirect").textContent).toContain("ok · off");
+    expect(row("Bust the asset cache").textContent).toContain("failing · off");
   });
 });
