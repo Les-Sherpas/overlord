@@ -159,6 +159,9 @@ pub struct ApiDeps {
     pub github_tokens: Arc<dyn crate::github_broker::GithubTokenSource>,
     /// The egress proxy's rate buckets and client (`crate::egress`): lenses' and plugins' calls to external APIs.
     pub egress: Arc<crate::egress::Egress>,
+    /// The agentation-mcp server `/agentation/{project}/…` proxies to, and the annotation notices it batches
+    /// (`crate::agentation`).
+    pub agentation: Arc<crate::agentation::Agentation>,
 }
 
 impl std::fmt::Debug for ApiDeps {
@@ -215,6 +218,7 @@ impl ApiDeps {
             &swarm.env,
             Arc::new(overlord_core::RealExec::new(swarm.env.clone())),
         );
+        let agentation = Arc::new(crate::agentation::Agentation::of_env(&swarm.env));
         let browser = Arc::new(crate::browser::gateway::Browser::new(
             crate::browser::config(&swarm.env)
                 .ok()
@@ -248,6 +252,7 @@ impl ApiDeps {
             mcp_analytics: None,
             nodes,
             egress: Arc::default(),
+            agentation,
         }
     }
 
@@ -337,7 +342,7 @@ pub fn router(deps: Shared) -> Router {
 }
 
 /// TS `serveApp`: the API under `/api`, the unauthenticated `/healthz`, the lavish proxy (`/lavish/v/`) and the plugin frames' files (`/plugins/v/`), each authorized by its
-/// capabilities, and the SPA bundle when `deps.web_dist` names
+/// capabilities, the Agentation proxy (`/agentation/{project}/`, `crate::agentation`), and the SPA bundle when `deps.web_dist` names
 /// one. `commit` is the pin read once at boot: `current` may already name the next version while this process still
 /// answers, and the upgrade's health check must not take this answer for the new one. `/healthz` asks
 /// `deps.seams.health` on each request, and answers 200 either way.
@@ -364,6 +369,7 @@ pub fn serve_app(deps: ApiDeps, commit: Option<&str>) -> Router {
         .merge(crate::lavish::proxy::router(Arc::clone(&deps)))
         .merge(crate::plugins::frame::router(Arc::clone(&deps)))
         .merge(crate::node::http::router(Arc::clone(&deps)))
+        .merge(crate::agentation::router(Arc::clone(&deps)))
         .merge(router(Arc::clone(&deps)))
         .fallback(move |req: Request| async move { static_files::serve(&deps, req).await })
 }

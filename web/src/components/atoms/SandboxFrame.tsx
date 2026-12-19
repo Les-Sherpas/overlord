@@ -54,7 +54,10 @@ export function SandboxFrame<M>({
   onPageLoad,
   onLoad,
   onFailed,
+  attributes,
 }: {
+  /** Extra attributes on every frame (a `data-…` that names what it shows). */
+  readonly attributes?: Readonly<Record<`data-${string}`, string>> | undefined;
   /** Points at the frame on show; null until the first page has loaded. */
   readonly frame: RefObject<HTMLIFrameElement | null>;
   /** The live frames by `src`, for the caller to post to. */
@@ -139,6 +142,7 @@ export function SandboxFrame<M>({
       {shown === null ? loading : null}
       {live.map((page) => (
         <iframe
+          {...attributes}
           aria-hidden={page === shown ? undefined : true}
           className={cn(
             "absolute inset-0 size-full border-0 bg-card",

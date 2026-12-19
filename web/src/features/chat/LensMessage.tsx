@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { memo } from "react";
 import { Button } from "@/components/atoms/Button";
+import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { LensGone } from "@/features/lenses/LiveLensFrame";
@@ -106,6 +107,7 @@ export const LensMessage = memo(function LensMessage({
   const { id, title } = entry.lens;
   const read = useQuery({ ...lensQuery(project, id), enabled: !revised });
   const lens = read.data;
+  const annotate = useAgentationOn(project);
   const heading = lens?.title ?? title;
   const source = { at: entry.at ?? null, author: session, key: entry.key ?? null };
   return (
@@ -135,7 +137,7 @@ export const LensMessage = memo(function LensMessage({
         <LensGone className="text-(length:--chat-meta) text-muted-foreground" />
       ) : (
         <>
-          <LensFrame host="chat" lens={lens} project={project} />
+          <LensFrame annotate={annotate} host="chat" lens={lens} project={project} />
           {lens.ask === null ? null : (
             <LensButtons lens={{ ...lens, ask: lens.ask }} project={project} />
           )}

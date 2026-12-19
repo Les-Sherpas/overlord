@@ -97,6 +97,7 @@ export function ArtifactAlone({
       {failure !== null || view.frame === undefined || scheme === undefined ? null : (
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ArtifactFrameView
+            artifactId={artifactId}
             citing={false}
             frame={frame}
             onFailed={setUnloaded}

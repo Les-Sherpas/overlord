@@ -1,6 +1,7 @@
 import { configureApi } from "@overlord/api/client";
 import { invalidateTopics } from "@overlord/api/shell/changes";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { revealArtifact } from "@overlord/core/artifacts/reveal";
 import { ADDED_MS } from "@overlord/core/artifacts/useCiting";
 import type { Citation } from "@overlord/core/chat/cite";
@@ -86,14 +87,20 @@ let current = "open";
 
 type Routes = {
   readonly state?: string;
+  /** The workspace turned the experimental Agentation panel on. */
+  readonly agentation?: boolean;
   /** The nth frame request (1-based) that fails, with its status. */
   readonly failing?: { readonly from: number; readonly status: number };
 };
 
-function routes({ state = "open", failing }: Routes = {}) {
+function routes({ state = "open", failing, agentation = false }: Routes = {}) {
   frames = 0;
   current = state;
   calls = serve({
+    "GET /api/snapshot": () => ({
+      ...snapshotFixture,
+      sections: { ...snapshotFixture.sections, agentation },
+    }),
     "GET /api/artifacts": () => [viewOf(current)],
     "POST /api/artifacts/:id/end": () => {
       current = "ended";
@@ -255,6 +262,7 @@ describe("ArtifactPanel", () => {
 
   it("never shows the artifact's id as its title while it loads", async () => {
     serve({
+      "GET /api/snapshot": () => snapshotFixture,
       "GET /api/artifacts": () => new Promise(() => undefined),
       "POST /api/artifacts/:id/frame": () => new Promise(() => undefined),
     });
@@ -643,6 +651,32 @@ describe("citing from the page", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     await userEvent.click(toggle);
     expect(screen.getByRole("status").textContent).not.toContain("Click an element");
+  });
+
+  it("offers no Annotate while the Agentation flag is off", async () => {
+    routes();
+    await renderPanel();
+    await pageEl();
+    await screen.findByRole("button", { name: "Cite element" });
+    expect(screen.queryByRole("button", { name: "Annotate" })).toBeNull();
+    expect((await frameEl()).getAttribute("data-artifact-id")).toBe(ID);
+  });
+
+  it("turns the page's element picker on with Annotate, and takes the pick for a comment instead of a citation", async () => {
+    routes({ agentation: true });
+    await renderPanel();
+    const frame = await pageEl();
+    const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    const annotate = await screen.findByRole("button", { name: "Annotate" });
+    await userEvent.click(annotate);
+    expect(post).toHaveBeenCalledWith({ on: true, type: "overlord:citeElement" }, "*");
+    expect(screen.getByRole("button", { name: "Cite element" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    await say(frame, { ...PICKED, type: "overlord:element" }, () =>
+      expect(screen.getByRole("textbox")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
   });
 
   it("switches Cite element on and off in the page, again after a reload", async () => {

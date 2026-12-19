@@ -239,6 +239,14 @@ const HOST_FILE_ROWS: &[HostFileRow] = &[
         applies: Applies::Restart,
         secret: false,
     },
+    HostFileRow {
+        name: crate::agentation::UPSTREAM_SETTING,
+        section: Section::Host,
+        label: "Agentation server",
+        what: "The agentation-mcp server the panel's annotations go to (panel.section.agentation): http://127.0.0.1:4747 unless set, where omp's agentation MCP server listens.",
+        applies: Applies::Restart,
+        secret: false,
+    },
 ];
 
 /// The row of `spec`; an unreadable overlordd.json shows on the row, as on every other host row, rather than failing

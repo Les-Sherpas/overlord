@@ -58,6 +58,7 @@ export function ArtifactFrameView({
   scheme,
   readOnly,
   citing,
+  artifactId,
   reveal,
   onMessage,
   onFailed,
@@ -72,6 +73,8 @@ export function ArtifactFrameView({
   readonly readOnly: boolean;
   /** Cite element is on: the bridge outlines the hovered element and reports a click on it. */
   readonly citing: boolean;
+  /** Names the frame (`data-artifact-id`), so a note Agentation takes on the frame says which artifact. */
+  readonly artifactId?: string;
   /** A cited part to show, once a page is on show; the request is taken off when shown. */
   readonly reveal: Reveal | null;
   /** Stable across renders (a `useCallback`): the listener is set again when it changes. `from` is the page's `src`. */
@@ -139,6 +142,7 @@ export function ArtifactFrameView({
   }, [frame, shown, reveal]);
   return (
     <SandboxFrame<FrameMessage>
+      attributes={artifactId === undefined ? undefined : { "data-artifact-id": artifactId }}
       frame={frame}
       isReady={isReady}
       keyOf={keyOf}

@@ -500,6 +500,10 @@ fn flag_note(flag: PanelFlag, v: &Vocabulary) -> String {
             "Off (the default) hides the Table | Graph switch of the {} page, which always draws the table. On offers the Graph view.",
             many(v, TermId::Ticket)
         ),
+        PanelFlag::Agentation => format!(
+            "Off (the default) shows no annotation toolbar. On mounts Agentation in the panel and lets lenses and artifacts be annotated, every annotation going to the {}.",
+            word(v, TermId::MainSession, Say::ONE)
+        ),
     }
 }
 
@@ -512,6 +516,7 @@ fn flag_heading(flag: PanelFlag, v: &Vocabulary) -> String {
         PanelFlag::Todos => word(v, TermId::Todo, sentence_many),
         PanelFlag::Progress => "Progress".to_owned(),
         PanelFlag::Graph => "Graph view".to_owned(),
+        PanelFlag::Agentation => "Agentation annotations".to_owned(),
     }
 }
 
@@ -1542,6 +1547,7 @@ pub const STORED: &[StoredSpec] = &[
     flag_spec!(PanelFlag::Todos),
     flag_spec!(PanelFlag::Progress),
     flag_spec!(PanelFlag::Graph),
+    flag_spec!(PanelFlag::Agentation),
 ];
 
 /// The stored setting `id`.

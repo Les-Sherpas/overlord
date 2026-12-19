@@ -1,5 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
+import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { initial } from "@overlord/core/chat/fold";
 import { HELD_WHOLE, type History } from "@overlord/core/chat/useSessionEvents";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -282,6 +283,7 @@ describe("a session's chat lenses", () => {
 
   it("draw the lens live in the flow, and an earlier entry of the same id as replaced", async () => {
     serve({
+      "GET /api/snapshot": () => snapshotFixture,
       "GET /api/egress": () => ({ hosts: [], secrets: [] }),
       "GET /api/lenses/:id": () => ({
         actions: [],

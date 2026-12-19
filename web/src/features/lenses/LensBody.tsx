@@ -6,12 +6,14 @@ import {
 } from "@overlord/core/lenses/bridge";
 import {
   isLensReady,
+  LENS_ANNOTATE,
   LENS_DOCUMENT,
   LENS_FRAME_URL,
   LENS_THEME,
   type LensTheme,
   lensBaseSheet,
   lensDocument,
+  lensElementOf,
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
@@ -21,6 +23,12 @@ import { cn } from "cn";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { ImageViewerDialog } from "@/components/molecules/ImageViewer";
+import { lensPage } from "@/features/agentation/agentationClient";
+import {
+  AnnotateToggle,
+  LazyMockupAnnotationPopup,
+  type MockupPick,
+} from "@/features/agentation/MockupAnnotator";
 import { LENS_KIT_SHEET } from "./lensKit";
 
 /** Before the frame reports its height: about four lines of text, so a lens does not jump from nothing. */
@@ -74,17 +82,24 @@ function themeAt(element: Element): LensTheme {
  * the frame (`LensMessage`). The body is drawn on the chat's theme (`lensBaseSheet`), a change of theme is posted to the
  * frame without reloading it, and the frame is exactly as tall as its content, which it reports each time it changes
  * (`LENS_HEIGHT`); `host` says whether it folds there (`LENS_HOSTS`). A picture the frame posts (`LENS_IMAGE`) opens
- * full size in the app's image viewer.
+ * full size in the app's image viewer. `lensId` names the frame (`data-lens-id`) for Agentation's notes on the panel.
+ * `annotate` (the workspace's project, with the Agentation flag on): the document carries the element picker, and an
+ * Annotate toggle above the frame has a click on an element open Agentation's comment popup, whose note goes to the
+ * session of `overlord://lens/<lensId>`.
  */
 export function LensBody({
   html,
   title,
   host,
+  lensId,
+  annotate,
   onRequest,
 }: {
   readonly html: string;
   readonly title: string;
   readonly host: LensHost;
+  readonly lensId?: string;
+  readonly annotate?: string | undefined;
   /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
   readonly onRequest?: (
     request: LensRequest,
@@ -97,14 +112,23 @@ export function LensBody({
   const frame = useRef<HTMLIFrameElement>(null);
   // Each `html` (or bridge) gets a fresh shell: the frame is keyed by its generation, so the old document's scripts and
   // timers end with it.
-  const [drawn, setDrawn] = useState({ bridged, generation: 0, html });
-  if (drawn.html !== html || drawn.bridged !== bridged) {
-    setDrawn({ bridged, generation: drawn.generation + 1, html });
+  const annotatable = annotate !== undefined && lensId !== undefined;
+  const [drawn, setDrawn] = useState({ annotatable, bridged, generation: 0, html });
+  /** Annotate is on: the frame's picker reports clicks, and `annotation` is the element picked and awaiting its comment. */
+  const [annotating, setAnnotating] = useState(false);
+  const [annotation, setAnnotation] = useState<MockupPick | null>(null);
+  if (drawn.html !== html || drawn.bridged !== bridged || drawn.annotatable !== annotatable) {
+    setDrawn({ annotatable, bridged, generation: drawn.generation + 1, html });
+    setAnnotating(false);
+    setAnnotation(null);
   }
   /** The document the shell is handed once ready: the latest `html`, on the sheet the frame's place has then. */
   const documentFor = useRef<() => string>(() => "");
   documentFor.current = () =>
-    lensDocument(html, sheet.current, LENS_KIT_SHEET, bridged ? LENS_BRIDGE : undefined);
+    lensDocument(html, sheet.current, LENS_KIT_SHEET, {
+      annotate: annotatable,
+      bridge: bridged ? LENS_BRIDGE : undefined,
+    });
   /** The content's height as last reported; null until the frame first reports. */
   const [height, setHeight] = useState<number | null>(null);
   const shown = useRef<number | null>(null);
@@ -126,6 +150,10 @@ export function LensBody({
     // A new document may change height as often as it needs again.
     guard.current = lensLoopGuard();
   }, [drawn.generation]);
+
+  useEffect(() => {
+    frame.current?.contentWindow?.postMessage({ kind: LENS_ANNOTATE, on: annotating }, "*");
+  }, [annotating]);
 
   useEffect(() => {
     const restyle = () => {
@@ -155,6 +183,14 @@ export function LensBody({
       if (reported !== null && reported !== shown.current && guard.current(event.timeStamp)) {
         shown.current = reported;
         setHeight(reported);
+      }
+      const picked = lensElementOf(event.data);
+      const box = frame.current?.getBoundingClientRect();
+      if (picked !== null && box !== undefined) {
+        setAnnotation({
+          frameRect: { height: box.height, width: box.width, x: box.x, y: box.y },
+          picked,
+        });
       }
       const opened = lensImageOf(event.data);
       if (opened !== null) {
@@ -186,6 +222,17 @@ export function LensBody({
   const folded = folds && !unfolded;
   return (
     <>
+      {annotatable ? (
+        <div className="flex justify-end">
+          <AnnotateToggle
+            onPressedChange={(on) => {
+              setAnnotating(on);
+              setAnnotation(null);
+            }}
+            pressed={annotating}
+          />
+        </div>
+      ) : null}
       <div
         className={cn(
           "min-w-0 shrink-0",
@@ -203,6 +250,7 @@ export function LensBody({
               !still &&
               "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
           )}
+          data-lens-id={lensId}
           key={drawn.generation}
           ref={frame}
           referrerPolicy="no-referrer"
@@ -224,6 +272,14 @@ export function LensBody({
           {unfolded ? "Show less" : "Show all"}
         </Button>
       ) : null}
+      {annotation === null || !annotatable ? null : (
+        <LazyMockupAnnotationPopup
+          onDone={() => setAnnotation(null)}
+          page={lensPage(lensId)}
+          pick={annotation}
+          project={annotate}
+        />
+      )}
       {picture === null ? null : (
         <ImageViewerDialog
           name={picture.name}

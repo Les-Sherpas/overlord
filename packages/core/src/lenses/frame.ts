@@ -9,6 +9,7 @@
  * `LENS_FRAME_CSP`; it posts `LENS_READY`, the host answers with `LENS_DOCUMENT` carrying `lensDocument(…)`, and the
  * shell writes it over itself (`document.write`), so the lens's document runs under the frame's own CSP.
  */
+import type { FrameRect, Picked } from "../artifacts/kit/messages";
 
 /** The lens frame's shell (`web/public/lens-frame.html`), served by overlordd with `LENS_FRAME_CSP`. */
 export const LENS_FRAME_URL = "/lens-frame.html";
@@ -40,6 +41,15 @@ export const LENS_IMAGE = "overlord-lens-image";
 export const LENS_THEME = "overlord-card-theme";
 /** The id of the base sheet's `<style>` in the frame. */
 const SHEET_ID = "overlord-card-base";
+/**
+ * The message the host posts to a frame drawn with the picker (`lensDocument(…, { annotate: true })`): `on`, whether
+ * the user is annotating it. While on, the frame outlines the hovered element and reports a click on it (`LENS_ELEMENT`).
+ */
+export const LENS_ANNOTATE = "overlord-lens-annotate";
+/** The message the picker posts for an element clicked while annotating: a `Picked`, in the frame's viewport. */
+export const LENS_ELEMENT = "overlord-lens-element";
+/** The most characters of an element's words the picker reports. */
+const PICKED_TEXT_MAX = 2000;
 
 /** The theme a lens is drawn with, as the host reads it at the frame's place in the page. */
 export type LensTheme = {
@@ -148,7 +158,64 @@ const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(
  */
 export function lensDocument(html: string, sheet: string, kit: string, bridge?: string): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
-  return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
+  const picker = annotate ? `<script>${PICKER_SCRIPT}</script>` : "";
+  return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${picker}${html}`;
+}
+
+/**
+ * The picker, in a frame drawn with `annotate`: off until its parent posts `LENS_ANNOTATE` with `on: true`. While on, the
+ * page shows a crosshair cursor, the hovered element is outlined (its own inline outline put back after), presses and
+ * double clicks do nothing, and a click is swallowed (`preventDefault`, `stopPropagation`) and posted to the parent as
+ * `LENS_ELEMENT`: the element's box in the frame's viewport, its shortest unique selector (its unique `#id`, else
+ * `tag:nth-of-type` steps up to one, as the artifact bridge's `selectorOf`), its tag and its words (no script or style
+ * text, at most `PICKED_TEXT_MAX` characters). It reaches nothing but its parent: the frame's CSP is unchanged.
+ */
+const PICKER_SCRIPT = `(()=>{
+let on=false,hovered=null,cursor=null;
+const unique=s=>{try{return document.querySelectorAll(s).length===1}catch{return false}};
+const step=el=>{const t=el.localName;const same=[...(el.parentElement?el.parentElement.children:[])].filter(c=>c.localName===t);return same.length>1?t+":nth-of-type("+(same.indexOf(el)+1)+")":t};
+const selectorOf=el=>{if(el===document.documentElement)return "html";const steps=[];for(let n=el;n!==null;n=n.parentElement){if(n.id!==""){const id="#"+CSS.escape(n.id);if(unique(id))return [id,...steps].join(" > ")}steps.unshift(step(n));const path=steps.join(" > ");if(unique(path))return path}return steps.join(" > ")};
+const textOf=el=>{const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let t="";for(let n=w.nextNode();n!==null&&t.length<=${PICKED_TEXT_MAX};n=w.nextNode()){if(!n.parentElement||!n.parentElement.closest("script, style, noscript, template"))t+=(" "+n.textContent).replace(/\\s+/g," ")}return t.trim().slice(0,${PICKED_TEXT_MAX})};
+const unhover=()=>{if(hovered!==null){hovered.el.style.outline=hovered.outline;hovered=null}};
+const styled=t=>t instanceof HTMLElement||t instanceof SVGElement;
+addEventListener("message",e=>{if(e.source!==parent||!e.data||e.data.kind!=="${LENS_ANNOTATE}")return;on=e.data.on===true;if(on&&cursor===null){cursor=document.createElement("style");cursor.textContent="*{cursor:crosshair !important}";document.head.append(cursor)}else if(!on&&cursor!==null){cursor.remove();cursor=null}if(!on)unhover()});
+document.addEventListener("mouseover",e=>{if(on&&styled(e.target)){unhover();hovered={el:e.target,outline:e.target.style.outline};e.target.style.outline="2px solid var(--primary, currentColor)"}},true);
+document.addEventListener("mouseout",e=>{if(on&&hovered!==null&&hovered.el===e.target)unhover()},true);
+for(const type of ["pointerdown","mousedown","auxclick","dblclick","submit"])document.addEventListener(type,e=>{if(on){e.preventDefault();e.stopPropagation()}},true);
+document.addEventListener("click",e=>{if(!on||!(e.target instanceof Element))return;e.preventDefault();e.stopPropagation();const el=e.target;const b=el.getBoundingClientRect();parent.postMessage({kind:"${LENS_ELEMENT}",rect:{height:b.height,width:b.width,x:b.x,y:b.y},selector:selectorOf(el),tag:el.localName,text:textOf(el)},"*")},true);
+})();`;
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+function frameRectOf(value: unknown): FrameRect | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { height, width, x, y } = value as Record<string, unknown>;
+  return isFiniteNumber(height) && isFiniteNumber(width) && isFiniteNumber(x) && isFiniteNumber(y)
+    ? { height, width, x, y }
+    : null;
+}
+
+/** The element a frame's picker reports (`LENS_ELEMENT`), or null for any other or malformed message. */
+export function lensElementOf(data: unknown): Picked | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const { kind, rect, selector, tag, text } = data as Record<string, unknown>;
+  const box = frameRectOf(rect);
+  if (
+    kind !== LENS_ELEMENT ||
+    box === null ||
+    typeof selector !== "string" ||
+    selector === "" ||
+    typeof tag !== "string" ||
+    typeof text !== "string"
+  ) {
+    return null;
+  }
+  return { rect: box, selector, tag, text: text.slice(0, PICKED_TEXT_MAX) };
 }
 
 /** The picture a frame's message asks the host to open full size, or null for any other message or a non-raster URI. */
