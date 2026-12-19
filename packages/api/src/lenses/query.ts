@@ -1,8 +1,15 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { deleteApiLensesById, getApiLenses, getApiLensesById } from "../client/sdk.gen";
-import type { Lens, Lenses, LensPlacement, LensScript } from "../client/types.gen";
+import type {
+  Lens,
+  LensAction,
+  LensAsk,
+  Lenses,
+  LensPlacement,
+  LensScript,
+} from "../client/types.gen";
 
-export type { Lens, Lenses, LensPlacement, LensScript };
+export type { Lens, LensAction, LensAsk, Lenses, LensPlacement, LensScript };
 
 /** Every lens read of workspace `project`: what the `lenses` topic makes stale. */
 export const lensesKey = (project: string) => ["lenses", project] as const;
@@ -32,11 +39,19 @@ export const lensesQuery = (
     ] as const,
   });
 
-/** `GET /api/lenses/{id}`: one lens. */
+/** `GET /api/lenses/{id}`: one lens; null once it is removed (`404`), which a chat that drew it says, not a failure. */
 export const lensQuery = (project: string, id: string) =>
   queryOptions({
-    queryFn: async () =>
-      (await getApiLensesById({ path: { id }, query: { project }, throwOnError: true })).data,
+    queryFn: async ({ signal }): Promise<Lens | null> => {
+      const res = await getApiLensesById({ path: { id }, query: { project }, signal });
+      if (res.response?.status === 404) {
+        return null;
+      }
+      if (res.error !== undefined) {
+        throw res.error;
+      }
+      return res.data ?? null;
+    },
     queryKey: [...lensesKey(project), "lens", id] as const,
   });
 

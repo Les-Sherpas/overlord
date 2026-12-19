@@ -1,0 +1,1 @@
+Storybook story (Organisms/Chat/LensMessage or Organisms/Pins/MessagePinsButton) rendered in Chromium with the stories' invented lenses and pins (LensMessage.stories.tsx, src/features/pins/fixtures.ts): made-up release, checks and provider costs, no real data.

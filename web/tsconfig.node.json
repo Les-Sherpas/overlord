@@ -10,6 +10,7 @@
     "vite.config.ts",
     "vite-plugin-pwa.ts",
     "vite-plugin-artifact-kit.ts",
-    "vite-plugin-plugin-kit.ts"
+    "vite-plugin-plugin-kit.ts",
+    "vite-plugin-lens-kit.ts"
   ]
 }

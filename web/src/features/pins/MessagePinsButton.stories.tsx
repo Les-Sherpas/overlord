@@ -2,23 +2,25 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, within } from "storybook/test";
 import { withDock } from "../../../.storybook/dock";
-import { MESSAGE_PINS } from "./fixtures";
+import { COST_LENS, MESSAGE_PINS } from "./fixtures";
 import { MessagePinsButton } from "./MessagePinsButton";
+import { PinnedLens } from "./PinnedLens";
 
 function api(pins: unknown) {
   return {
     "GET /api/approvals": { approvals: [] },
+    "GET /api/lenses/lens-cost-table": COST_LENS,
     "GET /api/message-pins": pins,
     "GET /api/node-approvals": { approvals: [] },
     "GET /api/snapshot": fixture,
   };
 }
 
-/** The button at the edge of a page head, as the shell draws it. */
+/** The button at the edge of a page head, as the shell draws it: a pin that carried a lens shows it live under its row. */
 function Head() {
   return (
     <div className="flex h-[36rem] justify-end overflow-hidden p-4">
-      <MessagePinsButton />
+      <MessagePinsButton renderLens={(id, project) => <PinnedLens id={id} project={project} />} />
     </div>
   );
 }

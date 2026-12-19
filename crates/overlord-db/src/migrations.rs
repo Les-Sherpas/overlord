@@ -1434,6 +1434,23 @@ END;",
     // runs, written before its brief so the brief is the role's prompt. A session's `sessions.profile` stays the
     // built-in its placement runs on (`documentalist` for scratch, `worker` for worktree).
     &|c: &Connection| c.execute_batch(ROLES),
+    // 127: a chat lens carries the buttons of the retired `card` tool (`overlord::lenses::store`): `lenses.actions` is
+    // their JSON array (`[]` for none), and the asks they raise are kind `lens` (`overlord::store::asks::raise_lens_ask`),
+    // not `card`. A card still open when this ran can no longer be answered: it ends `gone`; the rest keep their rows.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';
+             UPDATE asks SET state = 'gone' WHERE kind = 'card' AND state = 'pending';",
+        )?;
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (kind IN ('form','tool','card'))",
+            "CHECK (kind IN ('form','tool','lens'))",
+            127,
+        )?;
+        c.execute_batch("UPDATE asks SET kind = 'lens' WHERE kind = 'card';")
+    },
 ];
 
 /// Step 126's tables: the custom roles, and the custom role each session runs.

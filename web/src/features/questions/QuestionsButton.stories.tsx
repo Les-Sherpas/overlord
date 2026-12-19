@@ -4,7 +4,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, within } from "storybook/test";
 import { HeaderEdgeContext, PageHeader } from "@/components/organisms/PageHeader";
 import { withDock } from "../../../.storybook/dock";
-import { ASKS, BREW, CARD_ASK, MERGE } from "./fixtures";
+import { ASKS, BREW, LENS_ASK, LENS_READ, MERGE } from "./fixtures";
 import { QuestionsButton } from "./QuestionsButton";
 
 function api(
@@ -14,6 +14,7 @@ function api(
 ) {
   return {
     "GET /api/approvals": { approvals },
+    "GET /api/lenses/tasks-panel": LENS_READ,
     "GET /api/node-approvals": { approvals: nodes },
     "GET /api/snapshot": { ...fixture, asks },
   };
@@ -91,24 +92,24 @@ export const OpenOnAPhone: Story = {
   globals: { viewport: { isRotated: false, value: "mobile1" } },
 };
 
-/** A card with buttons, answered in its row: the chat's card (title, themed body), then its buttons, a note and Decline. */
-export const OpenWithCard: Story = {
-  parameters: { api: api([CARD_ASK]) },
+/** A lens ask, answered in its row: the lens's live frame, then its buttons, a note and Decline. */
+export const OpenWithLens: Story = {
+  parameters: { api: api([LENS_ASK]) },
   play: async ({ canvasElement }) => {
     await openList(canvasElement);
   },
 };
 
-/** The same card in the dark. */
-export const OpenWithCardDark: Story = { ...OpenWithCard, globals: { theme: "dark" } };
+/** The same lens in the dark. */
+export const OpenWithLensDark: Story = { ...OpenWithLens, globals: { theme: "dark" } };
 
-/** The same card on a phone's sheet. */
-export const OpenWithCardOnAPhone: Story = {
-  ...OpenWithCard,
+/** The same lens on a phone's sheet. */
+export const OpenWithLensOnAPhone: Story = {
+  ...OpenWithLens,
   globals: { viewport: { isRotated: false, value: "mobile1" } },
 };
 
-/** A form that is no card, drawn in place with Send and Decline. */
+/** A form that is no lens, drawn in place with Send and Decline. */
 export const OpenWithForm: Story = {
   parameters: { api: api([ASKS[1] as AskJson]) },
   play: async ({ canvasElement }) => {

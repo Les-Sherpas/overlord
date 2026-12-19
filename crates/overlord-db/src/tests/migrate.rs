@@ -4833,7 +4833,7 @@ fn step_109_admits_card_asks() {
     .unwrap();
     let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (2, 'Lead', 0, 'b', '{}', 2, 'card')";
     assert!(c.execute(card, []).is_err(), "the kind is the step's");
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..109]).unwrap();
     c.execute(card, []).unwrap();
     assert_eq!(
         rows_of(
@@ -4846,6 +4846,35 @@ fn step_109_admits_card_asks() {
         c.execute("UPDATE asks SET kind = 'note' WHERE id = 2", [])
             .is_err()
     );
+}
+
+/// Step 127: `lenses.actions` is `[]` for a lens kept before it, `asks.kind` admits `lens` instead of `card`, an open
+/// card ask ends `gone` and a settled one reads as a `lens` ask.
+#[test]
+fn step_127_moves_card_asks_to_lens_asks_and_adds_lens_actions() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..126]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'plan', 'chat', 'Lead', 'Plan', 'Lead', 1, 1);
+         INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '{}', 1, 'pending', 'card'),
+           (2, 'Lead', 0, 'b', '{}', 2, 'answered', 'card'),
+           (3, 'Lead', 0, 'c', '<form></form>', 3, 'pending', 'tool');",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || kind || ' ' || state FROM asks ORDER BY id"
+        ),
+        ["1 lens gone", "2 lens answered", "3 tool pending"]
+    );
+    assert_eq!(rows_of(&c, "SELECT actions FROM lenses"), ["[]"]);
+    let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (9, 'Lead', 0, 'z', '{}', 9, 'card')";
+    assert!(c.execute(card, []).is_err(), "`card` is no kind any more");
 }
 
 /// Step 110: the sweeper's rows, tables, settings and pin columns go; a note it closed reads as marked done, its own

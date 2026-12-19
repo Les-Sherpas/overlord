@@ -20,7 +20,8 @@ export function entryV1(entry: TranscriptEntry): TranscriptEntryV1 {
     at: entry.at,
     error: entry.error === true,
     from: entry.from ?? null,
-    role: entry.role,
+    // A chat lens is the call that set it: a plugin reads it as the tool line it replaces (`TranscriptRoleV1::from`).
+    role: entry.role === "lens" ? "tool" : entry.role,
     text: entry.text,
     tool: entry.call?.name ?? null,
   };

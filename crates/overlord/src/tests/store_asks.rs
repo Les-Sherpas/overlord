@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use crate::lenses::actions::LensAction;
 use crate::rpc::backend::AskSink;
 use crate::store::asks::{
     Ask, AskKind, AskLine, AskRecord, AskState, MAX_TOOL_FORM, StoreAsks, ask_of, asks_by_request,
-    asks_of_session, card_answer_text, gone_asks, gone_tool_asks, keep_ask, pending_ask_json,
-    pending_asks, raise_card, raise_tool_ask, reopen_ask, settle_ask, tool_answer_text,
+    asks_of_session, gone_asks, gone_tool_asks, keep_ask, lens_answer_text, pending_ask_json,
+    pending_asks, raise_lens_ask, raise_tool_ask, reopen_ask, settle_ask, tool_answer_text,
     undelivered_ask, withdraw_ask,
 };
 use crate::store::sessions::{NewSession, add_worker};
@@ -568,40 +569,43 @@ fn the_supervisors_sink_keeps_every_form_withdraws_it_and_loses_it_with_its_chil
     assert_eq!(state("c").0, AskState::Pending);
 }
 
-fn card_args(id: &str, title: &str, actions: bool) -> serde_json::Map<String, serde_json::Value> {
-    let mut args = json!({"id": id, "title": title, "body": "<p>Look</p>"});
-    if actions {
-        args["actions"] = json!([
-            {"id": "ship", "label": "Ship it", "default": true},
-            {"id": "wait", "label": "Wait"}
-        ]);
-    }
-    args.as_object().cloned().unwrap()
+fn buttons() -> Vec<LensAction> {
+    vec![
+        LensAction {
+            id: "ship".into(),
+            label: "Ship it".into(),
+            default: true,
+            danger: false,
+        },
+        LensAction {
+            id: "wait".into(),
+            label: "Wait".into(),
+            default: false,
+            danger: false,
+        },
+    ]
 }
 
 #[test]
-fn the_main_sessions_card_with_buttons_is_kept_as_a_card_ask_and_lists_like_any_ask() {
+fn the_main_sessions_lens_with_buttons_is_kept_as_a_lens_ask_and_lists_like_any_ask() {
     let db = world();
-    let raised = raise_card(
-        &db,
-        "Lead",
-        "call-1",
-        &card_args("tasks", "Tasks v1", true),
-        T0,
-    )
-    .unwrap();
-    let id = raised.id.unwrap();
+    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
+        .unwrap()
+        .unwrap();
     let row = ask_of(&db, id).unwrap().unwrap();
     assert_eq!(
         (row.kind, row.state, row.request.as_str()),
-        (AskKind::Card, AskState::Pending, "call-1")
+        (AskKind::Lens, AskState::Pending, "tasks")
     );
-    assert_eq!(row.action_card(), Some(raised.card.clone()));
+    assert_eq!(row.lens().map(|l| l.actions), Some(buttons()));
     let pending = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
-    assert_eq!(pending[0].call.as_deref(), Some("call-1"));
+    assert_eq!(pending[0].call.as_deref(), Some("tasks"));
     assert_eq!(
-        pending[0].card.as_ref().map(|c| c.id.as_str()),
-        Some("tasks")
+        pending[0]
+            .lens
+            .as_ref()
+            .map(|l| (l.id.as_str(), l.title.as_str())),
+        Some(("tasks", "Tasks v1"))
     );
     assert!(
         pending[0]
@@ -611,99 +615,75 @@ fn the_main_sessions_card_with_buttons_is_kept_as_a_card_ask_and_lists_like_any_
         pending[0].html
     );
     let record = AskRecord::from(row.clone());
-    assert_eq!((record.kind, record.outcome), ("card", "open"));
+    assert_eq!((record.kind, record.outcome), ("lens", "open"));
     assert_eq!(AskLine::from(&row).excerpt, "Tasks v1");
-    assert_eq!(
-        raise_card(
-            &db,
-            "Lead",
-            "call-1",
-            &card_args("tasks", "Tasks v1", true),
-            T0 + 1.0
-        )
-        .unwrap()
-        .id,
-        Some(id),
-        "a retried call keeps its row"
-    );
 }
 
 #[test]
-fn a_card_raised_again_with_its_id_is_revised_in_place_and_other_ids_open_beside_it() {
+fn a_lens_set_again_keeps_its_ask_for_the_same_buttons_and_replaces_it_for_other_ones() {
     let db = world();
-    let first = raise_card(
-        &db,
-        "Lead",
-        "call-1",
-        &card_args("tasks", "Tasks v1", true),
-        T0,
-    )
-    .unwrap()
-    .id;
-    let other = raise_card(
-        &db,
-        "Lead",
-        "call-2",
-        &card_args("notes", "Notes", true),
-        T0 + 1.0,
-    )
-    .unwrap()
-    .id;
-    let revised = raise_card(
-        &db,
-        "Lead",
-        "call-3",
-        &card_args("tasks", "Tasks v2", true),
-        T0 + 2.0,
-    )
-    .unwrap()
-    .id;
-    assert_eq!(revised, first);
+    let first = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
+        .unwrap()
+        .unwrap();
+    let other = raise_lens_ask(&db, "Lead", "notes", "Notes", &buttons(), T0 + 1.0)
+        .unwrap()
+        .unwrap();
+    // Same buttons, a new title: the same row, the new title.
+    let again = raise_lens_ask(&db, "Lead", "tasks", "Tasks v2", &buttons(), T0 + 2.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again, first);
     assert_ne!(other, first);
-    let open = pending_asks(&db, &["Lead".to_owned()]).unwrap();
-    let titles: Vec<(String, String)> = open
-        .iter()
-        .map(|a| (a.request.clone(), a.action_card().unwrap().title))
-        .collect();
     assert_eq!(
-        titles,
-        [
-            ("call-3".to_owned(), "Tasks v2".to_owned()),
-            ("call-2".to_owned(), "Notes".to_owned())
-        ]
+        ask_of(&db, first).unwrap().unwrap().lens().unwrap().title,
+        "Tasks v2"
     );
-    // A tool ask beside the cards supersedes none of them.
-    raise_tool_ask(&db, KEY, "Lead", "call-4", "<p>q</p>", None, T0 + 3.0).unwrap();
-    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 3);
-    // A display-only revision closes the open card of its id: nothing to answer any more.
-    let shown = raise_card(
-        &db,
-        "Lead",
-        "call-5",
-        &card_args("tasks", "Tasks shipped", false),
-        T0 + 4.0,
-    )
-    .unwrap();
-    assert_eq!(shown.id, None);
+    // Other buttons: the old ask is superseded and a new one opens.
+    let mut changed = buttons();
+    changed.pop();
+    changed.push(LensAction {
+        id: "drop".into(),
+        label: "Drop".into(),
+        default: false,
+        danger: true,
+    });
+    let replaced = raise_lens_ask(&db, "Lead", "tasks", "Tasks v2", &changed, T0 + 3.0)
+        .unwrap()
+        .unwrap();
+    assert_ne!(replaced, first);
     assert_eq!(
-        ask_of(&db, first.unwrap()).unwrap().unwrap().state,
+        ask_of(&db, first).unwrap().unwrap().state,
         AskState::Superseded
     );
+    let open: Vec<String> = pending_asks(&db, &["Lead".to_owned()])
+        .unwrap()
+        .into_iter()
+        .map(|a| a.request)
+        .collect();
+    assert_eq!(open, ["notes", "tasks"]);
+    // A tool ask beside the lens asks supersedes none of them.
+    raise_tool_ask(&db, KEY, "Lead", "call-4", "<p>q</p>", None, T0 + 4.0).unwrap();
+    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 3);
+    // Setting it without buttons closes its open ask: nothing to answer any more.
+    assert_eq!(
+        raise_lens_ask(&db, "Lead", "tasks", "Tasks shipped", &[], T0 + 5.0).unwrap(),
+        None
+    );
+    assert_eq!(
+        ask_of(&db, replaced).unwrap().unwrap().state,
+        AskState::Superseded
+    );
+    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 2);
 }
 
 #[test]
-fn a_worker_shows_display_only_cards_and_is_refused_buttons() {
+fn a_worker_s_lens_carries_no_buttons() {
     let db = world();
-    let shown = raise_card(
-        &db,
-        "Ann",
-        "call-1",
-        &card_args("tasks", "Tasks", false),
-        T0,
-    )
-    .unwrap();
-    assert_eq!((shown.id, shown.card.title.as_str()), (None, "Tasks"));
-    let refused = raise_card(&db, "Ann", "call-2", &card_args("tasks", "Tasks", true), T0)
+    assert_eq!(
+        raise_lens_ask(&db, "Ann", "tasks", "Tasks", &[], T0).unwrap(),
+        None
+    );
+    let refused = raise_lens_ask(&db, "Ann", "tasks", "Tasks", &buttons(), T0)
         .unwrap_err()
         .message()
         .to_owned();
@@ -715,69 +695,41 @@ fn a_worker_shows_display_only_cards_and_is_refused_buttons() {
         pending_asks(&db, &["Ann".to_owned(), "Lead".to_owned()]).unwrap(),
         vec![]
     );
-    let bad = raise_card(&db, "Lead", "call-3", &card_args("Bad Id", "t", true), T0)
-        .unwrap_err()
-        .message()
-        .to_owned();
-    assert!(
-        bad.starts_with("the card is not shown: the id \"Bad Id\" is not kebab-case"),
-        "{bad}"
-    );
 }
 
 #[test]
-fn a_cards_answer_names_the_button_the_note_and_a_dismissal_and_refuses_an_unknown_button() {
+fn a_lens_ask_s_answer_names_the_button_the_note_and_a_dismissal_and_refuses_an_unknown_button() {
     let db = world();
-    let raised = raise_card(
-        &db,
-        "Lead",
-        "call-1",
-        &card_args("tasks", "Tasks v1", true),
-        T0,
-    )
-    .unwrap();
-    let card = raised.card;
-    let chose = |data: serde_json::Value| card_answer_text("call-1", &card, data.as_object());
+    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
+        .unwrap()
+        .unwrap();
+    let lens = ask_of(&db, id).unwrap().unwrap().lens().unwrap();
+    let chose = |data: serde_json::Value| lens_answer_text("tasks", &lens, data.as_object());
     assert_eq!(
         chose(json!({"action": "ship"})).unwrap(),
-        "[ask call-1] Card \"Tasks v1\": the user chose \"Ship it\" (ship)."
+        "[ask tasks] Card \"Tasks v1\": the user chose \"Ship it\" (ship)."
     );
     assert_eq!(
         chose(json!({"action": "wait", "note": "  after lunch  "})).unwrap(),
-        "[ask call-1] Card \"Tasks v1\": the user chose \"Wait\" (wait).\nTheir note: after lunch"
+        "[ask tasks] Card \"Tasks v1\": the user chose \"Wait\" (wait).\nTheir note: after lunch"
     );
     assert_eq!(
-        card_answer_text("call-1", &card, None).unwrap(),
-        "[ask call-1] the user dismissed your card \"Tasks v1\" without choosing. Don't raise it again unless something changed."
+        lens_answer_text("tasks", &lens, None).unwrap(),
+        "[ask tasks] the user dismissed your lens \"Tasks v1\" without choosing. Don't raise it again unless something changed."
     );
     assert!(chose(json!({"action": "drop"})).is_err());
     assert!(chose(json!({"action": "ship", "note": "x".repeat(4_001)})).is_err());
-    let id = raised.id.unwrap();
     settle_ask(&db, id, AskState::Cancelled, None, Some("user"), T0 + 1.0).unwrap();
     assert_eq!(ask_of(&db, id).unwrap().unwrap().outcome(), "dismissed");
 }
 
 #[test]
-fn a_card_whose_click_never_reached_the_main_session_is_open_again() {
+fn a_lens_ask_whose_click_never_reached_the_main_session_is_open_again() {
     let db = world();
-    let id = raise_card(
-        &db,
-        "Lead",
-        "call-1",
-        &card_args("tasks", "Tasks", true),
-        T0,
-    )
-    .unwrap()
-    .id
-    .unwrap();
-    raise_card(
-        &db,
-        "Lead",
-        "call-2",
-        &card_args("notes", "Notes", true),
-        T0 + 1.0,
-    )
-    .unwrap();
+    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks", &buttons(), T0)
+        .unwrap()
+        .unwrap();
+    raise_lens_ask(&db, "Lead", "notes", "Notes", &buttons(), T0 + 1.0).unwrap();
     settle_ask(
         &db,
         id,
@@ -792,7 +744,7 @@ fn a_card_whose_click_never_reached_the_main_session_is_open_again() {
     assert_eq!(
         (row.state, row.answer),
         (AskState::Pending, None),
-        "a card of another id is no newer card of its own"
+        "an ask of another lens is no newer ask of its own"
     );
     gone_tool_asks(&db, "Lead").unwrap();
     assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap(), vec![]);

@@ -1,9 +1,9 @@
 /**
- * The user's answers to the main session's asks and cards, read from the conversation itself: overlordd sends each to
+ * The user's answers to the main session's asks and lens buttons, read from the conversation itself: overlordd sends each to
  * the main session as a message opening with `[ask <call id>]` (`crates/overlord/src/store/asks.rs` `tool_answer_text`,
- * `card_answer_text`): their answers line by line, then the form data; a card's click and note; or a dismissal. The
- * questions themselves are answered in the head's Questions list, never in the chat; the chat draws the answer as the
- * user's message, in their words (`answerWords`).
+ * `card_answer_text`): their answers line by line, then the form data; a lens button's click and note; or a dismissal. An
+ * ask's form is answered in the head's Questions list; a lens's buttons in the chat or there. The chat draws the answer
+ * as the user's message, in their words (`answerWords`).
  */
 import type { TranscriptEntry } from "@overlord/api/events";
 
@@ -48,19 +48,19 @@ function answerOf(text: string): Answer {
 }
 
 /**
- * The display-only cards a later card of the same id revises, by call id: overlordd keeps only the newest one, so an
- * earlier one says it was replaced.
+ * The chat lenses a later one of the same lens id revises, by call id: overlordd keeps one lens per id (and one open ask
+ * for its buttons), so an earlier entry says it was replaced.
  */
-export function revisedCards(entries: readonly TranscriptEntry[]): ReadonlySet<string> {
+export function revisedLenses(entries: readonly TranscriptEntry[]): ReadonlySet<string> {
   const revised = new Set<string>();
-  const cardCalls = new Map<string, string>();
+  const lensCalls = new Map<string, string>();
   for (const entry of entries) {
-    if (entry.role === "card" && entry.call != null && entry.action_card != null) {
-      const earlier = cardCalls.get(entry.action_card.id);
+    if (entry.role === "lens" && entry.call != null && entry.lens != null) {
+      const earlier = lensCalls.get(entry.lens.id);
       if (earlier !== undefined) {
         revised.add(earlier);
       }
-      cardCalls.set(entry.action_card.id, entry.call.id);
+      lensCalls.set(entry.lens.id, entry.call.id);
     }
   }
   return revised;

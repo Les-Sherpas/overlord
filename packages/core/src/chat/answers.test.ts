@@ -1,6 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
-import { answeredCall, answerWords, revisedCards } from "./answers";
+import { answeredCall, answerWords, revisedLenses } from "./answers";
 import { asksTheOwner } from "./fold";
 
 function ask(call: string): TranscriptEntry {
@@ -25,29 +25,19 @@ const ANSWERED =
 const DISMISSED =
   "[ask k2] The user dismissed your ask without answering it. Don't ask it again unless something changed.";
 
-function card(call: string, buttons = true, id = "tasks"): TranscriptEntry {
+function lens(call: string, id = "tasks"): TranscriptEntry {
   return {
-    action_card: {
-      actions: buttons
-        ? [
-            { danger: false, default: true, id: "ship", label: "Ship it" },
-            { danger: false, default: false, id: "wait", label: "Wait" },
-          ]
-        : [],
-      id,
-      title: "Tasks v2",
-    },
     at: 1,
-    call: { id: call, name: "card" },
+    call: { id: call, name: "mcp__overlord_lens_set" },
     id: "c",
     key: "c:1",
-    role: "card",
+    lens: { id, title: "Tasks v2" },
+    role: "lens",
     text: "Tasks v2",
     ts: null,
   };
 }
 
-// The messages overlordd sends for a card (`card_answer_text`).
 const CLICKED = '[ask c1] Card "Tasks v2": the user chose "Ship it" (ship).';
 const CLICKED_WITH_NOTE =
   '[ask c2] Card "Tasks v2": the user chose "Wait" (wait).\nTheir note: after the demo\nand the lunch';
@@ -86,17 +76,16 @@ describe("answeredCall", () => {
   });
 });
 
-describe("revisedCards", () => {
-  it("a card raised again with its id revises the earlier one, whatever its call", () => {
-    expect([...revisedCards([card("c1"), card("c3", true, "notes"), card("c2")])]).toEqual(["c1"]);
+describe("revisedLenses", () => {
+  it("a lens set again with its id revises the earlier one, whatever its call", () => {
+    expect([...revisedLenses([lens("c1"), lens("c3", "notes"), lens("c2")])]).toEqual(["c1"]);
   });
 });
 
 describe("asksTheOwner", () => {
-  it("is an ask form and a card with buttons, never a display-only card or a message", () => {
+  it("is an ask form only: a lens with buttons is drawn in the chat, a message is not a question", () => {
     expect(asksTheOwner(ask("k1"))).toBe(true);
-    expect(asksTheOwner(card("c1"))).toBe(true);
-    expect(asksTheOwner(card("c1", false))).toBe(false);
+    expect(asksTheOwner(lens("c1"))).toBe(false);
     expect(asksTheOwner(user("hi"))).toBe(false);
   });
 });

@@ -21,10 +21,10 @@ import { Skeleton } from "@/components/atoms/Skeleton";
 import { EmptyState } from "@/components/molecules/EmptyState";
 import { useReading } from "@/features/reading/reading";
 import { scrollBehavior } from "@/lib/motion";
-import { ActionCard } from "./ActionCard";
 import { CiteSelection } from "./CiteSelection";
 import { FLASH } from "./flash";
 import { Group } from "./Group";
+import { LensMessage } from "./LensMessage";
 import { Message } from "./Message";
 import { NAV_KEY_ATTR } from "./navigator/measureLog";
 import { Navigator } from "./navigator/Navigator";
@@ -207,9 +207,9 @@ function Anchored({
 }
 
 /**
- * One row of the session's turn: a folded group, a display-only card, a ticket card, or what it said. The turn's first
- * row `opens` it: a group's line or a reply carries the turn's start. Asks and cards with buttons never reach here: they
- * wait in the head's Questions list (`asksTheOwner`).
+ * One row of the session's turn: a folded group, a chat lens, a ticket card, or what it said. The turn's first
+ * row `opens` it: a group's line or a reply carries the turn's start. Ask forms never reach here: they wait in the
+ * head's Questions list (`asksTheOwner`).
  */
 function SessionRow({
   opens,
@@ -220,7 +220,7 @@ function SessionRow({
   streaming,
 }: {
   readonly opens: boolean;
-  /** The display-only cards a newer one of the same id replaced, by call id. */
+  /** The chat lenses a newer one of the same id replaced, by call id. */
   readonly revised: ReadonlySet<string>;
   readonly project: string;
   readonly row: Spoken | ToolGroup;
@@ -232,10 +232,15 @@ function SessionRow({
     return <Group group={row} opens={opens} />;
   }
   const { entry } = row;
-  if (entry.role === "card" && entry.action_card !== undefined) {
+  if (entry.role === "lens" && entry.lens !== undefined) {
     return (
       <Anchored navKey={row.key}>
-        <ActionCard card={entry.action_card} revised={revised.has(entry.call?.id ?? "")} />
+        <LensMessage
+          entry={{ ...entry, lens: entry.lens }}
+          project={project}
+          revised={revised.has(entry.call?.id ?? "")}
+          session={session}
+        />
       </Anchored>
     );
   }
@@ -262,7 +267,7 @@ function SessionRow({
  * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
  * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
  * into one group, open when the user opened it, else when `details` is on; the session's groups, replies and cards
- * between two messages to it draw as one turn. A question to the owner (an ask, a card with buttons) is not drawn: it
+ * between two messages to it draw as one turn. An ask form is not drawn: it
  * waits in the head's Questions list, and the user's answer reads as their message. Rows are memoised: a streamed token
  * redraws the live row.
  */

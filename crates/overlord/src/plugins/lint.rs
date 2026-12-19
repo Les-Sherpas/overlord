@@ -839,6 +839,20 @@ fn style_segments(text: &str, whole: bool) -> Vec<(usize, &str)> {
         .collect()
 }
 
+/// The kit's style rules over a lens's HTML (a `<style>` body or `style=""` attribute: raw colours, raw lengths, own
+/// tokens, font sizes): the errors only, as a lens has no plugin permissions for the other rules to read.
+pub fn lint_lens_html(html: &str) -> Vec<Finding> {
+    let mut linter = Linter {
+        permissions: &[],
+        found: Vec::new(),
+    };
+    for (start, segment) in style_segments(html, false) {
+        linter.style("lens", html, start, segment);
+    }
+    linter.found.retain(|f| f.severity == Severity::Error);
+    linter.found
+}
+
 /// Every text file under `dir`, relative to `root`, in name order; a symlink that resolves outside `dir` is returned
 /// apart.
 fn files_under(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, escaping: &mut Vec<PathBuf>) {

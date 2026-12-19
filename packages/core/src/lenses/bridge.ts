@@ -1,6 +1,6 @@
 /**
  * The bridge a lens frame talks to its host through: `overlord.get(path)` and `overlord.call(method, path, body)` in the
- * frame, each a promise of `{status, body}` (the body as text). The frame has no network (`CARD_CSP`): it posts a
+ * frame, each a promise of `{status, body}` (the body as text). The frame has no network (`LENS_CSP`): it posts a
  * request to the host, which reads a GET through `GET /api/lenses/{id}/read` and asks the user before any other method.
  */
 

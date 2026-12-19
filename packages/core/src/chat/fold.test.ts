@@ -896,61 +896,52 @@ describe("asks", () => {
   });
 });
 
-describe("action cards", () => {
-  const call = (id: string, args: string | Record<string, unknown>) => ({
+describe("chat lenses", () => {
+  const call = (
+    id: string,
+    args: string | Record<string, unknown>,
+    name = "mcp__overlord_lens_set",
+  ) => ({
     arguments: args,
     id,
-    name: "card",
+    name,
     type: "toolCall" as const,
   });
-  const actions = [
-    { default: true, id: "ship", label: " Ship it " },
-    { id: "wait", label: "Wait" },
-  ];
   const shown = {
     content: [
-      call("a1", { actions, body: "<p>Ready</p>", id: "tasks", title: "Tasks v2" }),
-      call("a2", { title: "Report" }),
-      call("a3", { actions: [{ default: true, id: "ship", label: "Ship" }], title: "One action" }),
-      // Still streaming: its arguments are JSON text cut short.
-      call("a4", '{"title":"Tas'),
+      call("l1", { id: "tasks-v2", placement: "chat", title: " Tasks v2 ", body: "<p>Ready</p>" }),
+      call("l2", { id: "report", placement: "chat", title: "Report" }, "lens_set"),
+      // A dashboard lens, a bad id, a bad title and a call still streaming stay tool lines.
+      call("l3", { id: "board", placement: "dashboard", title: "Board" }),
+      call("l4", { id: "Not Kebab", placement: "chat", title: "Bad" }),
+      call("l5", { id: "empty", placement: "chat", title: "  " }),
+      call("l6", '{"id":"tas'),
     ],
     role: "assistant",
     timestamp: AT,
   };
 
-  it("maps a card the shared rule accepts, with its id, body and buttons, and any other call to a tool line", () => {
+  it("maps a chat lens call to a lens entry in place of its tool line, any other call to a tool line", () => {
     expect(
-      messageEntries(shown).map((e) => [e.role, e.text, e.call?.id ?? null, e.action_card ?? null]),
+      messageEntries(shown).map((e) => [e.role, e.text, e.call?.id ?? null, e.lens ?? null]),
     ).toEqual([
-      [
-        "card",
-        "Tasks v2",
-        "a1",
-        {
-          actions: [
-            { danger: false, default: true, id: "ship", label: "Ship it" },
-            { danger: false, default: false, id: "wait", label: "Wait" },
-          ],
-          body: "<p>Ready</p>",
-          id: "tasks",
-          title: "Tasks v2",
-        },
-      ],
-      ["card", "Report", "a2", { actions: [], id: "a2", title: "Report" }],
-      ["tool", "card", "a3", null],
-      ["tool", "card", "a4", null],
+      ["lens", "Tasks v2", "l1", { id: "tasks-v2", title: "Tasks v2" }],
+      ["lens", "Report", "l2", { id: "report", title: "Report" }],
+      ["tool", "mcp__overlord_lens_set", "l3", null],
+      ["tool", "mcp__overlord_lens_set", "l4", null],
+      ["tool", "mcp__overlord_lens_set", "l5", null],
+      ["tool", "mcp__overlord_lens_set", "l6", null],
     ]);
   });
 
-  it("draws no result for a shown card, and keeps a refused one's as a failed call", () => {
+  it("draws no result for a shown lens, and keeps a refused one's as a failed call", () => {
     const result = (isError: boolean) => ({
       content: [{ text: "r", type: "text" as const }],
       isError,
       role: "toolResult",
       timestamp: AT + 1,
-      toolCallId: "a1",
-      toolName: "card",
+      toolCallId: "l1",
+      toolName: "mcp__overlord_lens_set",
     });
     expect(messageEntries(result(false))).toEqual([]);
     expect(messageEntries(result(true)).map((e) => e.role)).toEqual(["result"]);
