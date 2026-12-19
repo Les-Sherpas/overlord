@@ -1,5 +1,6 @@
 import { lensQuery } from "@overlord/api/lenses/query";
 import { useQuery } from "@tanstack/react-query";
+import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import type { LensHost } from "./LensBody";
 import { LensFrame } from "./LensFrame";
 
@@ -22,8 +23,13 @@ export function LiveLensFrame({
   readonly project: string;
 }) {
   const lens = useQuery(lensQuery(project, id)).data;
+  const annotate = useAgentationOn(project);
   if (lens === undefined) {
     return null;
   }
-  return lens === null ? <LensGone /> : <LensFrame host={host} lens={lens} project={project} />;
+  return lens === null ? (
+    <LensGone />
+  ) : (
+    <LensFrame annotate={annotate} host={host} lens={lens} project={project} />
+  );
 }

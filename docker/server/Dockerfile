@@ -4,6 +4,8 @@
 #           linux/amd64 (the servers) and linux/arm64 (Mac nodes, docs/specs/2026-12-15-mac-node-compose.md), each
 #           built natively on its own architecture (BuildKit's TARGETARCH picks the pins)
 #   chrome  the server image plus Chrome, Xvfb and fonts, for `overlord __browser-host`; linux/amd64 only
+# server-base is the server image without dist/ and the stack's own files: the release builds it while the deb is still
+# compiling (scripts/ci/linux-server-image.sh prebuild), so the server build that follows only adds dist/ on top.
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
 #            by scripts/ci/linux-server-image.sh
@@ -192,8 +194,8 @@ RUN case ${TARGETARCH:-} in amd64 | arm64) ;; *) echo "no pins for TARGETARCH '$
     dl /out/deb/1password-cli.deb "https://downloads.1password.com/linux/debian/${TARGETARCH}/pool/main/1/1password-cli/1password-cli-${OP_VERSION}.${TARGETARCH}.deb" OP_SHA256; \
     chmod 0755 /out/usr/local/bin/*; rm -rf /t
 
-# ---------------------------------------------------------------- server
-FROM ${DEBIAN_IMAGE} AS server
+# ---------------------------------------------------------------- server-base: everything but dist/ and the stack's files
+FROM ${DEBIAN_IMAGE} AS server-base
 ARG TARGETARCH
 ARG GNU_ARCH_amd64
 ARG GNU_ARCH_arm64
@@ -263,6 +265,8 @@ RUN --mount=type=bind,source=vendor,target=/tmp/vendor \
       echo "left out:$missing" > /etc/overlord-server-incomplete; \
     fi
 
+# ---------------------------------------------------------------- server
+FROM server-base AS server
 # The release's /opt/overlord (dist/), and the stack's own files.
 COPY dist/ /opt/overlord/
 COPY setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \

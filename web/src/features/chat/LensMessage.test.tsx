@@ -1,5 +1,6 @@
 import type { TranscriptEntry } from "@overlord/api/events";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -31,6 +32,7 @@ const lensRead = (state: "open" | "answered" | "cancelled", choice: string | nul
   session: "Ann",
   set_by: "Ann",
   set_ts: 1,
+  created_ts: 1,
   template: null,
   title: "Ship the release?",
 });
@@ -53,6 +55,7 @@ beforeEach(() => {
   window.localStorage.clear();
   read = () => lensRead("open");
   calls = serve({
+    "GET /api/snapshot": () => snapshotFixture,
     "GET /api/approvals": () => ({ approvals: [] }),
     "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/lenses/:id": () => read(),

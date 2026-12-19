@@ -4,7 +4,7 @@ An Overlord server (overlord-srv and every `overlord_servers` host of overlord-a
 project on its Linux host, with no resource cap on anything Overlord runs. It replaces overlord-ansible's server roles
 (`overlord`, `mimic_hub`, `vigie`, `tools`, `vaults`, `shell`, `sherpas_apt`, and Caddy in
 `edge`); what stays on the host is a small play (§7). Files: `docker/server/` (images, compose, scripts),
-`.github/workflows/release.yml` job `servers` and `scripts/ci/linux-server-image.sh` (publishing). The Mac/Colima stack (root `docker-compose.yml`, `docker/mem-guard`,
+`.github/workflows/release.yml` jobs `servers`, `server-arm64` and `server-index` and `scripts/ci/linux-server-image.sh` (publishing). The Mac/Colima stack (root `docker-compose.yml`, `docker/mem-guard`,
 `docker/disk-gc`, `docker/launchd/`) is a separate stack and keeps its caps and guards; nothing here uses them.
 
 ## 1. Principles

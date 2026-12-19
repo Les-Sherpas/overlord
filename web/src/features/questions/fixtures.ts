@@ -177,6 +177,7 @@ function lensRead(id: string, title: string, row: number, html: string) {
     session: "Lead",
     set_by: "Lead",
     set_ts: 1,
+    created_ts: 1,
     template: null,
     title,
   } as const;
@@ -252,6 +253,7 @@ export const LENS_READ = {
   session: "Lead",
   set_by: "Lead",
   set_ts: 1,
+  created_ts: 1,
   template: null,
   title: "Install the Tasks panel v2?",
 } as const;

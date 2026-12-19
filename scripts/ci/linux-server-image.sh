@@ -11,12 +11,15 @@
 # (roles/stack/files/cosign.pub). The release's IMAGES asset lists the published digests, one `<image>@sha256:…` line
 # per image (overlord-server's is the index), without the registry (whose account number lives in no public file).
 #   sesame        copies the sesame client out of its pinned image (multi-arch) to $RUNNER_TEMP/sesame
-#   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
-#                 overlordd is the apt release's); no credential but the workflow's read token
 #   vendor        fetches the releases docker/server/Dockerfile pins for this runner's architecture into
 #                 docker/server/vendor/ (docker/server/fetch-vendor): the private ones (proxyd, omp) each with a 1 h
 #                 sesame token reading that repository alone, the public Vigie with the workflow's read token (GH_TOKEN)
-#   context       dist, then vendor
+#   prebuild      builds the Dockerfile's server-base (everything but dist/) into the runner's BuildKit cache, while the
+#                 deb job still compiles: build then only adds dist/ and the stack's files; holds no credential
+#   await-deb     waits until this run's `deb (<arch>)` job passed (the workflow's token, actions: read, in GH_TOKEN): the
+#                 image jobs start beside the deb build, and nothing but this wait ties them to it
+#   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
+#                 overlordd is the apt release's) and runs its overlord; no credential but the workflow's read token
 #   build         builds this runner's architecture's images (amd64: server, chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
@@ -88,6 +91,45 @@ dist() {
   cp -a "$work/root/opt/overlord/." "$ctx/dist/"
   test -x "$ctx/dist/bin/overlord" && test -f "$ctx/dist/version.json"
   echo "dist: $(cat "$ctx/dist/version.json")"
+  local said
+  said=$(OVERLORD_VERSION_FILE="$ctx/dist/version.json" "$ctx/dist/bin/overlord" version --no-fetch | jq -r .installed)
+  [ "$said" = "$version" ] || { echo "FATAL: $name's overlord says it is $said, not $version" >&2; exit 1; }
+  echo "dist: its overlord runs here and says $said"
+}
+
+# The deb job of this run for this architecture, once it passed; a deb job that failed or was cancelled fails this.
+# Its upload step ends before the job does, so its artifact (deb-<arch>, when it built one) is there once it passed.
+await_deb() {
+  local job="deb ($arch)" state i
+  : "${GH_TOKEN:?await-deb reads the jobs of this run with the workflow token in GH_TOKEN}"
+  for ((i = 0; i < 360; i++)); do
+    # filter=latest: a re-run of failed jobs lists the deb job of the attempt that passed.
+    state=$(gh api "repos/$repo/actions/runs/${GITHUB_RUN_ID:?}/jobs?filter=latest&per_page=100" \
+      --jq ".jobs[] | select(.name == \"$job\") | \"\(.status)/\(.conclusion)\"") || state="unread"
+    case $state in
+      completed/success) echo "$job passed"; return ;;
+      completed/*) echo "FATAL: $job ended $state: no image is built without its deb" >&2; exit 1 ;;
+    esac
+    [ $((i % 6)) != 0 ] || echo "waiting for $job (${state:-not started})"
+    sleep 10
+  done
+  echo "FATAL: $job did not end within an hour" >&2
+  exit 1
+}
+
+# image_build <target> [docker build args...]: one build of the Dockerfile's <target>, with the arguments every build of
+# this release shares, so prebuild's layers are the ones build reuses.
+image_build() {
+  local target=$1
+  shift
+  # BUILDKIT_SYNTAX pins the Dockerfile frontend its `# syntax=docker/dockerfile:1.7` line would pull by tag.
+  docker build "$ctx" --file "$ctx/Dockerfile" --target "$target" --build-arg REQUIRE_VENDOR=1 \
+    --build-arg BUILDKIT_SYNTAX=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e \
+    "$@"
+}
+
+prebuild() {
+  image_build server-base
 }
 
 # vendor <arch>: the private releases with sesame read tokens, the public Vigie with the step's GH_TOKEN.
@@ -102,9 +144,7 @@ build() {
   sha=$(git rev-parse HEAD)
   rm -rf dist-images && mkdir -p dist-images
   for name in $images; do
-    # BUILDKIT_SYNTAX pins the Dockerfile frontend its `# syntax=docker/dockerfile:1.7` line would pull by tag.
-    docker build "$ctx" --file "$ctx/Dockerfile" --target "${name#overlord-}" --build-arg REQUIRE_VENDOR=1 \
-      --build-arg BUILDKIT_SYNTAX=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e \
+    image_build "${name#overlord-}" \
       --label "org.opencontainers.image.source=https://github.com/$repo" \
       --label "org.opencontainers.image.version=$tag" \
       --label "org.opencontainers.image.revision=$sha" \
@@ -243,11 +283,12 @@ publish() {
 
 case ${1:-} in
   sesame) install_sesame ;;
-  dist) dist ;;
   vendor) vendor "$arch" ;;
-  context) dist && vendor "$arch" ;;
+  prebuild) prebuild ;;
+  await-deb) await_deb ;;
+  dist) dist ;;
   build) build ;;
   push) push ;;
   publish) publish ;;
-  *) echo "usage: linux-server-image.sh sesame|dist|vendor|context|build|push|publish" >&2; exit 2 ;;
+  *) echo "usage: linux-server-image.sh sesame|vendor|prebuild|await-deb|dist|build|push|publish" >&2; exit 2 ;;
 esac

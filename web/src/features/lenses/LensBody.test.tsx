@@ -1,5 +1,6 @@
-import { LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
-import { act, render, screen } from "@testing-library/react";
+import { LENS_ANNOTATE, LENS_ELEMENT, LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lensDocumentOf } from "@/test/lensFrame";
 import { LensBody, type LensHost } from "./LensBody";
@@ -192,5 +193,66 @@ describe("a chat lens away from the view", () => {
     );
     nearView(true);
     expect(again.container.querySelector("iframe")?.style.height).toBe("640px");
+  });
+});
+
+describe("a lens frame's annotation", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no Annotate and no picker while the flag is off", () => {
+    const view = render(<LensBody host="chat" html="<p>hi</p>" lensId="deploys" title="Report" />);
+    expect(screen.queryByRole("button", { name: "Annotate" })).toBeNull();
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    expect(frame.getAttribute("data-lens-id")).toBe("deploys");
+    expect(lensDocumentOf(frame)).not.toContain(LENS_ELEMENT);
+  });
+
+  it("posts the picked element's comment to the lens's agentation session through the proxy", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ body: JSON.parse(init.body as string), url });
+        return Response.json({ id: "s-lens" });
+      }),
+    );
+    const view = render(
+      <LensBody annotate="/w-lens" host="chat" html="<p>hi</p>" lensId="deploys" title="Report" />,
+    );
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    expect(lensDocumentOf(frame)).toContain(LENS_ANNOTATE);
+    const posted = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    await userEvent.click(screen.getByRole("button", { name: "Annotate" }));
+    expect(posted).toHaveBeenCalledWith({ kind: LENS_ANNOTATE, on: true }, "*");
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            kind: LENS_ELEMENT,
+            rect: { height: 10, width: 50, x: 5, y: 6 },
+            selector: "p",
+            tag: "p",
+            text: "hi",
+          },
+          source: frame.contentWindow,
+        }),
+      );
+    });
+    await userEvent.type(await screen.findByRole("textbox"), "wrong colour");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    const endpoint = `${location.origin}/agentation/%2Fw-lens`;
+    expect(calls[0]).toEqual({
+      body: { url: "overlord://lens/deploys" },
+      url: `${endpoint}/sessions`,
+    });
+    expect(calls[1]?.url).toBe(`${endpoint}/sessions/s-lens/annotations`);
+    expect(calls[1]?.body).toMatchObject({
+      comment: "wrong colour",
+      elementPath: "p",
+      url: "overlord://lens/deploys",
+    });
   });
 });

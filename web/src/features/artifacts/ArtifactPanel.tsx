@@ -1,7 +1,7 @@
 import { artifactsQuery, useEndArtifact } from "@overlord/api/artifacts/api";
 import { messageOf } from "@overlord/api/errors";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { CLEAR_SELECTION } from "@overlord/core/artifacts/kit/messages";
+import { CLEAR_SELECTION, ELEMENT } from "@overlord/core/artifacts/kit/messages";
 import {
   DOCUMENT_META,
   type FrameMessage,
@@ -20,6 +20,13 @@ import { Button } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Toggle } from "@/components/atoms/Toggle";
 import { CiteActions } from "@/components/molecules/CiteActions";
+import { artifactPage } from "@/features/agentation/agentationClient";
+import {
+  AnnotateToggle,
+  LazyMockupAnnotationPopup,
+  type MockupPick,
+} from "@/features/agentation/MockupAnnotator";
+import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useCiteSink, useDock, useFocusRequest } from "@/features/dock/DockProvider";
 import { focusComposer, focusSend } from "@/lib/cite/composerFocus";
@@ -84,15 +91,35 @@ export function ArtifactPanel({
   const offer = citing.chatless && artifact !== undefined ? artifact.session : null;
   const reveal = useReveal(artifactId);
   const { onMessage: onCite } = citing;
+  // Annotate (Agentation behind its flag) takes the bridge's element picks that Cite element would, and opens the
+  // comment popup at the element instead.
+  const agentationOn = useAgentationOn(project);
+  const [annotating, setAnnotating] = useState(false);
+  const [annotation, setAnnotation] = useState<MockupPick | null>(null);
+  const annotateNow = agentationOn && annotating;
   const onMessage = useCallback(
     (message: FrameMessage, from: string) => {
       if (message.type === DOCUMENT_META) {
         setNamed({ src: from, title: message.title ?? null });
+      } else if (annotateNow && message.type === ELEMENT) {
+        const { rect, selector, tag, text } = message;
+        const frameRect = frame.current?.getBoundingClientRect();
+        if (frameRect !== undefined) {
+          setAnnotation({
+            frameRect: {
+              height: frameRect.height,
+              width: frameRect.width,
+              x: frameRect.x,
+              y: frameRect.y,
+            },
+            picked: { rect, selector, tag, text },
+          });
+        }
       } else {
         onCite(message);
       }
     },
-    [onCite],
+    [annotateNow, onCite],
   );
   const end = useEndArtifact(project, artifactId, {
     onError: (thrown) =>
@@ -165,7 +192,13 @@ export function ArtifactPanel({
                 <Toggle
                   aria-label="Cite element"
                   disabled={artifact === undefined}
-                  onPressedChange={citing.setCiting}
+                  onPressedChange={(on) => {
+                    if (on) {
+                      setAnnotating(false);
+                      setAnnotation(null);
+                    }
+                    citing.setCiting(on);
+                  }}
                   pressed={citing.citing}
                   size="row"
                   title="Click an element of the page to cite it"
@@ -174,6 +207,18 @@ export function ArtifactPanel({
                   <MousePointerClickIcon aria-hidden="true" />
                   <span className="@max-[23rem]/row:hidden">Cite element</span>
                 </Toggle>
+                {agentationOn ? (
+                  <AnnotateToggle
+                    onPressedChange={(on) => {
+                      if (on) {
+                        citing.setCiting(false);
+                      }
+                      setAnnotating(on);
+                      setAnnotation(null);
+                    }}
+                    pressed={annotating}
+                  />
+                ) : null}
                 <EndReviewButton onEnd={() => end.mutate()} pending={end.isPending} />
               </>
             ) : null}
@@ -249,7 +294,8 @@ export function ArtifactPanel({
       {failure !== null || view.frame === undefined || scheme === undefined ? null : (
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ArtifactFrameView
-            citing={citing.citing}
+            artifactId={artifactId}
+            citing={citing.citing || annotateNow}
             frame={frame}
             onFailed={setUnloaded}
             onLoad={citing.reloaded}
@@ -260,6 +306,14 @@ export function ArtifactPanel({
             src={view.frame.src}
             title={`Artifact: ${title ?? view.frame.title}`}
           />
+          {annotation === null ? null : (
+            <LazyMockupAnnotationPopup
+              onDone={() => setAnnotation(null)}
+              page={artifactPage(artifactId)}
+              pick={annotation}
+              project={project}
+            />
+          )}
           {citing.pick === null ? null : (
             <CiteActions
               key={citing.pick.seq}

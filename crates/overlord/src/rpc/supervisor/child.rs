@@ -967,6 +967,9 @@ impl Supervisor {
                         // now instead of at the round's own wait; and its own idle time starts.
                         published = Some(DaemonEvent::TurnEnded);
                         entry.idle_since = self.0.opts.clock.now();
+                    } else if kind == "agent_start" && current {
+                        // A turn started: the gate ends the `undeclared-stop` card of a session working again.
+                        published = Some(DaemonEvent::TurnStarted);
                     }
                     self.relay(entry, session, pid, frame);
                     None

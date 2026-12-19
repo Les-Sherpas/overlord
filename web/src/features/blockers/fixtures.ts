@@ -110,7 +110,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "info",
   },
   {
-    clears: { kind: "declared", ref: "Ann" },
+    clears: { kind: "declared-or-works", ref: "Ann" },
     detail: null,
     done_button: false,
     id: "B14",

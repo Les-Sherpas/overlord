@@ -1,13 +1,31 @@
 import { useMemo } from "react";
 import { revisedLenses } from "./answers";
 import { type ChatState, drawnRows, groupRows, liveEntries, turnsOf } from "./fold";
+import { type StoredChatLens, withUnanchoredLenses } from "./lens-unanchored";
 
 /**
- * What the conversation draws from the folded chat `state`: its turns, the chat lenses a newer one of the same
- * id replaced, and the messages still streaming. Each is memoised on what it reads: a streamed token redraws the live
- * row only.
+ * What the conversation draws from the folded chat `state` and the chat's stored `lenses` (oldest first): its turns, the
+ * chat lenses a newer one of the same id replaced, and the messages still streaming. A stored lens no `lens_set` call
+ * anchors is drawn where it was first set (`withUnanchoredLenses`); `whole` says the conversation's start is held. Each
+ * is memoised on what it reads: a streamed token redraws the live row only.
  */
-export function useTranscriptModel(state: ChatState) {
+export function useTranscriptModel(
+  folded: ChatState,
+  lenses: readonly StoredChatLens[],
+  whole: boolean,
+) {
+  const state = useMemo(() => {
+    if (lenses.length === 0) {
+      return folded;
+    }
+    const entries = withUnanchoredLenses(
+      folded.entries,
+      [...folded.entries, ...liveEntries(folded).map((l) => l.entry)],
+      lenses,
+      whole,
+    );
+    return entries === folded.entries ? folded : { ...folded, entries };
+  }, [folded, lenses, whole]);
   const rows = useMemo(() => drawnRows(state), [state]);
   // A message written since the stream joined is still live until a reload reads it back: read both.
   const revised = useMemo(

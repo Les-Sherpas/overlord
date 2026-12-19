@@ -229,22 +229,28 @@ pub enum PanelFlag {
     Progress,
     /// The Tasks page's Graph view: its Table | Graph switch; off draws the Table whatever the URL or stored view says.
     Graph,
+    /// The Agentation annotation toolbar: on mounts Agentation in the panel and lets lenses and artifacts be
+    /// annotated, every annotation reaching the main session through the `/agentation/{project}/…` proxy
+    /// ([`crate::agentation`]); off hides the toolbar and the proxy answers 404.
+    Agentation,
 }
 
 impl PanelFlag {
-    pub const ALL: [PanelFlag; 5] = [
+    pub const ALL: [PanelFlag; 6] = [
         PanelFlag::Roles,
         PanelFlag::Pins,
         PanelFlag::Todos,
         PanelFlag::Progress,
         PanelFlag::Graph,
+        PanelFlag::Agentation,
     ];
 
     /// The section-visibility preferences: `Section::Panel` rows, on by default.
     pub const SECTIONS: [PanelFlag; 3] = [PanelFlag::Roles, PanelFlag::Pins, PanelFlag::Todos];
 
     /// The experimental flags, the progress flag first: `Section::Experimental` rows, off by default.
-    pub const EXPERIMENTAL: [PanelFlag; 2] = [PanelFlag::Progress, PanelFlag::Graph];
+    pub const EXPERIMENTAL: [PanelFlag; 3] =
+        [PanelFlag::Progress, PanelFlag::Graph, PanelFlag::Agentation];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -253,6 +259,7 @@ impl PanelFlag {
             PanelFlag::Todos => "todos",
             PanelFlag::Progress => "progress",
             PanelFlag::Graph => "graph",
+            PanelFlag::Agentation => "agentation",
         }
     }
 
@@ -264,6 +271,7 @@ impl PanelFlag {
             PanelFlag::Todos => "panel.section.todos",
             PanelFlag::Progress => "panel.section.progress",
             PanelFlag::Graph => "panel.section.graph",
+            PanelFlag::Agentation => "panel.section.agentation",
         }
     }
 
@@ -271,7 +279,7 @@ impl PanelFlag {
     pub const fn fallback(self) -> &'static str {
         match self {
             PanelFlag::Roles | PanelFlag::Pins | PanelFlag::Todos => "on",
-            PanelFlag::Progress | PanelFlag::Graph => "off",
+            PanelFlag::Progress | PanelFlag::Graph | PanelFlag::Agentation => "off",
         }
     }
 }

@@ -369,7 +369,13 @@ impl LadderOps for Ladder {
         self.push(format!("restart {name}"));
         Box::pin(async { Ok(()) })
     }
-    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()> {
+    fn tell<'a>(
+        &'a self,
+        session: &'a str,
+        slug: &'a str,
+        _subject: &'a str,
+        body: &'a str,
+    ) -> BoxFuture<'a, ()> {
         let refuse = *self.no_tell.lock().unwrap();
         Box::pin(async move {
             if refuse {
@@ -749,6 +755,91 @@ async fn each_new_undeclared_stop_climbs_one_rung_and_a_declaration_clears_the_c
             .as_deref(),
         Some("overlord")
     );
+}
+
+/// A session relaunched by rung 1 that takes a turn ends its card with the reason and is told once; its next undeclared
+/// stop reopens the card on the next rung, as the open card would have climbed.
+#[tokio::test]
+async fn a_relaunched_session_that_takes_a_turn_ends_its_card_and_a_new_stop_climbs_on() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    *fx.ladder.catalog.lock().unwrap() = strings(&["p/deepseek-v4-flash"]);
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(card.rung, 1);
+    let calls = fx.ladder.log().len();
+
+    fx.host.set_status("Ann", "working");
+    fx.gate(T0 + 200.0).await;
+    none(&fx.cards("a"));
+    let ended = fx.card("a", "undeclared-stop").unwrap();
+    assert_eq!(ended.id, card.id);
+    assert_eq!(
+        (ended.cleared_by.as_deref(), ended.outcome.as_deref()),
+        (Some("overlord"), Some("recovered: Ann is working again"))
+    );
+    let log = fx.ladder.log();
+    assert_eq!(log.len(), calls + 1, "{log:?}");
+    assert!(
+        log[calls].starts_with(&format!(
+            "tell Ann a: B{} (Ann stopped without declaring what it waits on) ended: Ann is working again.",
+            card.id
+        )),
+        "{}",
+        log[calls]
+    );
+    // Told once, however many rounds see it working.
+    fx.gate(T0 + 260.0).await;
+    assert_eq!(fx.ladder.log().len(), calls + 1);
+
+    // The restart looped into another undeclared stop: a new card, on rung 2.
+    fx.host.set_status("Ann", "idle");
+    stamp(&file, T0 + 300.0);
+    fx.gate(T0 + 330.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    let again = fx.card("a", "undeclared-stop").unwrap();
+    assert_ne!(again.id, card.id);
+    assert_eq!(again.rung, 2);
+    assert!(
+        fx.ladder
+            .log()
+            .contains(&"move Ann p/deepseek-v4-flash".to_owned())
+    );
+}
+
+/// A relaunched session that never takes a turn keeps its card: a process that exists is no recovery.
+#[tokio::test]
+async fn a_relaunched_session_that_never_takes_a_turn_keeps_its_card() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 130.0).await;
+    let calls = fx.ladder.log().len();
+    fx.gate(T0 + 400.0).await;
+    fx.gate(T0 + 900.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().outcome, None);
+    assert_eq!(fx.ladder.log().len(), calls);
+}
+
+/// A declared stop between a recovery and the next undeclared stop starts the ladder over on rung 1.
+#[tokio::test]
+async fn a_declared_stop_after_a_recovery_starts_the_ladder_over() {
+    let (fx, file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 130.0).await;
+    fx.host.set_status("Ann", "working");
+    fx.gate(T0 + 200.0).await;
+    none(&fx.cards("a"));
+
+    fx.host.set_status("Ann", "idle");
+    stamp(&file, T0 + 250.0);
+    fx.declare_wait("a");
+    fx.gate(T0 + 300.0).await;
+    let wait = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+    assert_eq!(wait.len(), 1);
+    blockers::clear(&fx.db(), KEY, wait[0].id, "Ann", "cleared", T0 + 310.0).unwrap();
+
+    stamp(&file, T0 + 400.0);
+    fx.gate(T0 + 430.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
 }
 
 #[tokio::test]

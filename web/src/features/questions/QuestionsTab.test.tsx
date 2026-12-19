@@ -258,6 +258,7 @@ describe("the Questions tab reader", () => {
         session: "Lead",
         set_by: "Lead",
         set_ts: 1,
+        created_ts: 1,
         template: null,
         title: "Ship 0.9.2?",
       }),

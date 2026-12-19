@@ -4,9 +4,10 @@ parallel jobs of `rust.yml` (lint, declare-eval, one instrumented build, partiti
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
 it and `release / release-pr` opens the next one, then the build `release / deb`
 (a matrix: `overlord_X.Y.Z_amd64.deb` on ubuntu-22.04, `overlord_X.Y.Z_arm64.deb` on ubuntu-24.04-arm, each
-natively), attaching nothing; `release / publish` attaches its files only once it passed, then
-`release / servers`, which publishes the amd64 deb to apt.sherpas.com (`scripts/ci/linux-apt.sh`) and builds and pushes the amd64 server
-images, beside `release / server-arm64`, which builds and pushes the arm64 overlord-server on ubuntu-24.04-arm; `release /
+natively), attaching nothing; beside it `release / servers` (amd64 images) and `release / server-arm64` (arm64
+overlord-server) build every layer but the deb's, wait for their deb job, then build and push under `vX.Y.Z-<arch>`;
+`release / publish` attaches the debs only once every deb passed, then `release / apt` publishes the amd64 deb to
+apt.sherpas.com (`scripts/ci/linux-apt.sh`) and `release /
 server-index` assembles overlord-server's linux/amd64 + linux/arm64 index, tags and signs every image with KMS
 `alias/overlord-release-signing` (`scripts/ci/linux-server-image.sh`), and `release / images` attaches their digests as
 the release's IMAGES asset). The apt Release is signed by the credential broker's oracle, which holds the apt
@@ -27,7 +28,7 @@ Every secret lives in the GitHub environment `release`, never in the repository'
 `v*` tags only and has no required reviewer (merging the release pull request is the approval), so the workflow of a
 pushed branch gets none. Only the jobs that need a secret run in it (`release / cut` and `release / release-pr`, which
 tag and open the release pull request as the release GitHub App, so its pushes start `pr.yml` like any pull request's),
-and a secret sits in the `env` of the one step that spends it, never a job's. `release / servers`,
+and a secret sits in the `env` of the one step that spends it, never a job's. `release / apt`, `release / servers`,
 `release / server-arm64` and `release / server-index` hold no secret but run in it too: their GitHub OIDC token, whose subject is
 `repo:Les-Sherpas@80389571/overlord@1494274056:environment:release` only in that environment, proves the credential broker's workload
 `overlord-release` (sesame's public listener, `SESAME_AUTH=github-actions`), which vends its AWS roles and read tokens.

@@ -1322,13 +1322,14 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "processes.enabled",
         "processes.run-max-seconds",
         "OVERLORD_WEB_DIST",
+        "OVERLORD_AGENTATION_URL",
     ];
     let positions: Vec<usize> = order.iter().map(|id| at(id)).collect();
     assert!(
         positions.windows(2).all(|w| w[0] < w[1]),
         "{order:?} at {positions:?}"
     );
-    assert_eq!(all.last(), Some(&"OVERLORD_WEB_DIST"));
+    assert_eq!(all.last(), Some(&"OVERLORD_AGENTATION_URL"));
     // `merge.auto-merge` is `no` until set, takes yes, no, ask or deploys-ask, and its unset gives `no` back.
     assert_eq!(ws.row(AUTO_MERGE).value.as_deref(), Some("no"));
     for option in ["yes", "ask", "deploys-ask", "no"] {

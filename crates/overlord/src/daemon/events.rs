@@ -41,6 +41,9 @@ pub enum DaemonEvent {
     /// A session's turn ended (omp's `session_settled`): its agent is idle, so its nudge
     /// clock starts and a stall clock that was running stops.
     TurnEnded,
+    /// A session's agent started a turn (omp's `agent_start`): a session that had stopped without a record and works
+    /// again ends its `undeclared-stop` card (the reconcile pass's gate).
+    TurnStarted,
     /// A tool call's result arrived (`tool_execution_end`): the call is no longer in flight.
     ToolResult,
     /// A ticket's progress moved: a commit on its branch, a note on it, or a watcher run.
@@ -62,6 +65,7 @@ impl DaemonEvent {
     pub const fn name(self) -> &'static str {
         match self {
             DaemonEvent::TurnEnded => "turn_ended",
+            DaemonEvent::TurnStarted => "turn_started",
             DaemonEvent::ToolResult => "tool_result",
             DaemonEvent::Progress => "progress",
             DaemonEvent::SlotMoved => "slot_moved",
@@ -76,6 +80,7 @@ impl DaemonEvent {
     pub fn from_name(name: &str) -> Option<DaemonEvent> {
         [
             DaemonEvent::TurnEnded,
+            DaemonEvent::TurnStarted,
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,
@@ -98,6 +103,7 @@ impl DaemonEvent {
                 PassName::Reconcile,
                 PassName::Tickets,
             ],
+            DaemonEvent::TurnStarted => &[PassName::Reconcile],
             DaemonEvent::ToolResult => &[PassName::Hung],
             DaemonEvent::Progress => &[PassName::Reconcile, PassName::Tickets],
             DaemonEvent::BlockerMoved => {
@@ -345,6 +351,7 @@ mod tests {
     fn every_event_round_trips_through_its_travelling_name() {
         for event in [
             DaemonEvent::TurnEnded,
+            DaemonEvent::TurnStarted,
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,

@@ -111,6 +111,7 @@ describe("the Pins button", () => {
       session: "hotfix-login",
       set_by: "Cy",
       set_ts: 1,
+      created_ts: 1,
       template: null,
       title: "Costs",
     };
