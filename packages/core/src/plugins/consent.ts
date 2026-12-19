@@ -31,6 +31,8 @@ function lineOf(permission: Permission): { tier: ConsentTier; lines: string[] } 
       return { lines: ["Read your sessions in this workspace"], tier: "Workspace, read" };
     case "tickets.read":
       return { lines: ["Read your tickets in this workspace"], tier: "Workspace, read" };
+    case "pins.read":
+      return { lines: ["Read your Brief in this workspace"], tier: "Workspace, read" };
     case "asks.read":
       return {
         lines: ["Read the questions your sessions wait on in this workspace"],
@@ -54,6 +56,8 @@ function lineOf(permission: Permission): { tier: ConsentTier; lines: string[] } 
         ],
         tier: "Conversations",
       };
+    case "pins.write":
+      return { lines: ["Mark Brief items done"], tier: "Act" };
     case "chat.cite":
       return { lines: ["Put citations in your message box"], tier: "Act" };
     case "github.read":

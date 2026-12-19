@@ -81,6 +81,12 @@ pub enum PluginOperation {
     TicketsList,
     #[serde(rename = "tickets.get")]
     TicketsGet,
+    #[serde(rename = "pins.list")]
+    PinsList,
+    #[serde(rename = "pins.done")]
+    PinsDone,
+    #[serde(rename = "pins.undone")]
+    PinsUndone,
     #[serde(rename = "asks.list")]
     AsksList,
     #[serde(rename = "todos.list")]
@@ -129,7 +135,7 @@ pub enum PluginOperation {
     ToSchema,
 )]
 pub enum PluginTopic {
-    /// Tickets and asks moved (needs `tickets.read` or `asks.read`).
+    /// Tickets, pins and asks moved (needs `tickets.read`, `pins.read` or `asks.read`).
     #[serde(rename = "snapshot")]
     Snapshot,
     /// A session appeared, left, or changed (needs `sessions.read`).

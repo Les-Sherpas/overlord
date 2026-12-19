@@ -191,6 +191,8 @@ fn all_permissions() -> Value {
         { "kind": "sessions.read" },
         { "kind": "transcript.read", "sessions": "main" },
         { "kind": "tickets.read" },
+        { "kind": "pins.read" },
+        { "kind": "pins.write" },
         { "kind": "asks.read" },
         { "kind": "todos.read" },
         { "kind": "artifacts.read" },
@@ -209,7 +211,7 @@ fn every_permission_kind_the_contract_defines_is_accepted_with_its_scope() {
     else {
         panic!("not ok");
     };
-    assert_eq!(found.permissions.len(), 12);
+    assert_eq!(found.permissions.len(), 14);
     let owners = with(|b| {
         b["permissions"] = json!([{ "kind": "github.read", "owners": ["Les-Sherpas", "octocat"] }]);
     });
@@ -492,7 +494,7 @@ fn the_frames_the_web_posts_fit_the_bridge_schema() {
         typed,
         bridge::PluginBridgeToHost::Action { id: 7, .. }
     ));
-    let call = json!({ "to_host": { "v": 1, "kind": "call", "token": "t", "id": 8, "op": "tickets.list", "params": {} },
+    let call = json!({ "to_host": { "v": 1, "kind": "call", "token": "t", "id": 8, "op": "pins.list", "params": {} },
         "to_frame": samples["to_frame"] });
     assert!(
         validator.is_valid(&call),
@@ -1116,7 +1118,7 @@ async fn allow(c: &Consent, id: &str, key: &str) -> crate::tests::api_support::A
 #[tokio::test]
 async fn a_plugin_with_permissions_needs_review_until_the_user_allows_exactly_what_they_were_shown()
 {
-    let c = consent_rig(&[("asks", json!([{ "kind": "tickets.read" }]))]);
+    let c = consent_rig(&[("asks", json!([{ "kind": "pins.read" }]))]);
     let before = plugin_view(&c, "asks@m").await;
     assert_eq!(before["grant"], "needs_review");
     assert_eq!(
@@ -1124,7 +1126,7 @@ async fn a_plugin_with_permissions_needs_review_until_the_user_allows_exactly_wh
         1,
         "the screen is listed so the dock can ask for the review"
     );
-    assert_eq!(before["permissions"], json!([{ "kind": "tickets.read" }]));
+    assert_eq!(before["permissions"], json!([{ "kind": "pins.read" }]));
     assert_eq!(
         before["components"],
         json!({ "skills": [], "mcp_servers": [] })
@@ -1171,7 +1173,7 @@ async fn a_plugin_with_permissions_needs_review_until_the_user_allows_exactly_wh
 
 #[tokio::test]
 async fn an_upgrade_that_changes_permissions_or_components_asks_again_but_frame_code_does_not() {
-    let c = consent_rig(&[("asks", json!([{ "kind": "tickets.read" }]))]);
+    let c = consent_rig(&[("asks", json!([{ "kind": "pins.read" }]))]);
     let key = plugin_view(&c, "asks@m").await["grant_key"]
         .as_str()
         .unwrap()
@@ -1207,7 +1209,7 @@ async fn an_upgrade_that_changes_permissions_or_components_asks_again_but_frame_
         manifest_json(
             "asks",
             &with(|b| {
-                b["permissions"] = json!([{ "kind": "tickets.read" }, { "kind": "asks.read" }]);
+                b["permissions"] = json!([{ "kind": "pins.read" }, { "kind": "pins.write" }]);
             }),
         )
         .to_string(),
@@ -1384,8 +1386,8 @@ async fn an_operation_without_the_plugins_declared_permission_is_a_403_with_the_
 
 #[tokio::test]
 async fn a_plugin_is_refused_unless_it_is_loaded_valid_and_reviewed() {
-    let c = consent_rig(&[("stale", json!([{ "kind": "tickets.read" }]))]);
-    let path = format!("/api/plugin/v1/tickets?{P}");
+    let c = consent_rig(&[("stale", json!([{ "kind": "pins.read" }]))]);
+    let path = format!("/api/plugin/v1/pins?{P}");
     let stale = call_as(&c, Method::GET, &path, Some("stale@m")).await;
     assert_eq!(stale.status, StatusCode::FORBIDDEN);
     assert!(
@@ -1407,8 +1409,8 @@ async fn a_plugin_is_refused_unless_it_is_loaded_valid_and_reviewed() {
         .unwrap()
         .to_owned();
     assert_eq!(allow(&c, "stale@m", &key).await.status, StatusCode::OK);
-    let tickets = call_as(&c, Method::GET, &path, Some("stale@m")).await;
-    assert_eq!(tickets.status, StatusCode::OK, "{}", tickets.text);
+    let pins = call_as(&c, Method::GET, &path, Some("stale@m")).await;
+    assert_eq!(pins.status, StatusCode::OK, "{}", pins.text);
     drop(c.fixture);
 }
 
@@ -1475,6 +1477,7 @@ async fn the_reads_answer_with_the_workspaces_data_in_the_contracts_shapes() {
     assert_eq!(one.status, StatusCode::OK, "{}", one.text);
     assert_eq!(one.json()["slug"], "t1");
     assert_eq!(get("tickets/nope".into()).await.json()["code"], "not_found");
+    assert_eq!(get("pins".into()).await.json(), json!([]));
     assert_eq!(get("asks".into()).await.json(), json!([]));
     assert_eq!(get("artifacts".into()).await.json(), json!([]));
     drop(c.fixture);
@@ -1573,6 +1576,37 @@ async fn the_main_sessions_conversation_reads_in_the_contracts_shape_and_another
     assert_eq!(unrecorded.json()["code"], "not_found");
     let stranger = read("Nobody", "watcher@m").await;
     assert_eq!(stranger.json()["code"], "not_found", "{}", stranger.text);
+    drop(c.fixture);
+}
+
+#[tokio::test]
+async fn marking_a_pin_done_needs_pins_write_and_is_audited() {
+    let c = consent_rig(&[
+        ("writer", json!([{ "kind": "pins.write" }])),
+        ("reader", json!([{ "kind": "pins.read" }])),
+    ]);
+    for name in ["writer", "reader"] {
+        let key = plugin_view(&c, &format!("{name}@m")).await["grant_key"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            allow(&c, &format!("{name}@m"), &key).await.status,
+            StatusCode::OK
+        );
+    }
+    let path = format!("/api/plugin/v1/pins/p1/done?{P}");
+    let denied = call_as(&c, Method::POST, &path, Some("reader@m")).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.text);
+    let absent = call_as(&c, Method::POST, &path, Some("writer@m")).await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND, "{}", absent.text);
+    assert_eq!(absent.json()["code"], "not_found");
+    let rows = crate::tests::api_support::audit_rows(&c.fixture.open_db());
+    assert!(
+        rows.iter()
+            .any(|r| r.1 == "plugin.pins.done" && r.3 == "refused"),
+        "{rows:?}"
+    );
     drop(c.fixture);
 }
 
@@ -2176,7 +2210,7 @@ async fn ecluse_queues_says_why_ecluse_cannot_be_read_and_refuses_a_plugin_witho
         json!({"configured": true, "error": "écluse answered 401: unknown token", "queues": []})
     );
 
-    let other = consent_rig(&[("p", json!([{ "kind": "tickets.read" }]))]);
+    let other = consent_rig(&[("p", json!([{ "kind": "pins.read" }]))]);
     let key = plugin_view(&other, "p@m").await["grant_key"]
         .as_str()
         .unwrap()

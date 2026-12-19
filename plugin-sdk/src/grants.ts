@@ -21,6 +21,9 @@ export const OPERATION_PERMISSION: Readonly<Record<PluginOperation, PermissionKi
   "files.read": "files.read",
   "github.graphql": "github.read",
   "net.fetch": null,
+  "pins.done": "pins.write",
+  "pins.list": "pins.read",
+  "pins.undone": "pins.write",
   "sessions.list": "sessions.read",
   "sessions.transcript": "transcript.read",
   "settings.get": null,
@@ -41,7 +44,7 @@ export const TOPIC_PERMISSIONS: Readonly<Record<PluginTopic, readonly Permission
   "plugin-files": ["files.read"],
   "session-status": ["sessions.read"],
   sessions: ["sessions.read"],
-  snapshot: ["tickets.read", "asks.read"],
+  snapshot: ["tickets.read", "pins.read", "asks.read"],
   todos: ["todos.read"],
 };
 

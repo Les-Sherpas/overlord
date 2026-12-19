@@ -17335,6 +17335,233 @@
         }
       }
     },
+    "/api/plugin/v1/pins": {
+      "get": {
+        "tags": [
+          "plugin-v1"
+        ],
+        "summary": "Deprecated: the Brief has no pins any more, so this answers an empty list. Kept so a plugin written for contract 1\nstill loads; the operation goes with contract major 2.",
+        "x-overlord-permission": "pins.read",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Always empty: pins no longer exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PinV1"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query or the plugin header does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plugin lacks `pins.read`, is not loaded, or needs the user's review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugin/v1/pins/{id}/done": {
+      "post": {
+        "tags": [
+          "plugin-v1"
+        ],
+        "summary": "Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.",
+        "x-overlord-permission": "pins.write",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Never: pins no longer exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the plugin header does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or pin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Never",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugin/v1/pins/{id}/undone": {
+      "post": {
+        "tags": [
+          "plugin-v1"
+        ],
+        "summary": "Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.",
+        "x-overlord-permission": "pins.write",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Never: pins no longer exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinV1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path, the query or the plugin header does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace or pin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Never",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginV1Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/plugin/v1/asks": {
       "get": {
         "tags": [
@@ -21369,11 +21596,8 @@
             "type": "string"
           },
           "session": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The publishing session; null for a report overlordd filed from a merged pull request."
+            "type": "string",
+            "description": "The publishing session; `overlord` for a report overlordd filed from a merged pull request."
           },
           "slug": {
             "type": [
@@ -28405,6 +28629,36 @@
           },
           {
             "type": "object",
+            "description": "Read the Brief's pins.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "pins.read"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Mark the Brief's pins done, or open again.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "pins.write"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Read the questions sessions wait on the user for.",
             "required": [
               "kind"
@@ -28611,6 +28865,109 @@
             ],
             "maxLength": 200,
             "minLength": 1
+          }
+        }
+      },
+      "PinUntilV1": {
+        "type": "object",
+        "description": "What ends a pin.",
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`pr`, `ticket` or `todo`."
+          },
+          "ref": {
+            "type": "string"
+          }
+        }
+      },
+      "PinV1": {
+        "type": "object",
+        "description": "A pin of the Brief. Deprecated: the Brief has no pins any more; no operation answers one (contract 1.x keeps the type).",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "text",
+          "level",
+          "links",
+          "path",
+          "source",
+          "until",
+          "created",
+          "expires",
+          "done"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`note` or `doc`."
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "A note's Markdown body; empty for a document."
+          },
+          "level": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A document pin's file, absolute."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What put it there: `artifact:<id>` for the pin of a published artifact, a workspace job's name, or null for the\nmain session's own."
+          },
+          "until": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PinUntilV1"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "done": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was marked done; null while open."
           }
         }
       },
@@ -29918,6 +30275,9 @@
           "sessions.list",
           "tickets.list",
           "tickets.get",
+          "pins.list",
+          "pins.done",
+          "pins.undone",
           "asks.list",
           "todos.list",
           "artifacts.list",

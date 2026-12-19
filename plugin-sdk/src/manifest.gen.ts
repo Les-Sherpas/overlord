@@ -85,6 +85,12 @@ export type Permission =
       kind: "tickets.read";
     }
   | {
+      kind: "pins.read";
+    }
+  | {
+      kind: "pins.write";
+    }
+  | {
       kind: "asks.read";
     }
   | {

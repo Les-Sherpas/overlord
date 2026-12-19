@@ -3,17 +3,19 @@ import { serve } from "../testing/fakeOverlordd";
 import { callPluginOperation } from "./call";
 
 const WORKSPACE = { key: "/w/overlord", main_session: "overlord-main", name: "overlord" };
-const TICKET = {
-  body: "",
-  branch: null,
-  closed: null,
+const PIN = {
   created: null,
-  level: "NONE",
-  pr: null,
-  repo: null,
-  session: null,
-  slug: "a b",
-  title: "A ticket",
+  done: "2026-12-11",
+  expires: null,
+  id: "pin 1",
+  kind: "note",
+  level: "info",
+  links: [],
+  path: null,
+  source: null,
+  text: "",
+  title: "A pin",
+  until: null,
 };
 
 const call = (op: Parameters<typeof callPluginOperation>[0]["op"], params: unknown = {}) =>
@@ -38,15 +40,12 @@ describe("callPluginOperation", () => {
   it("sends a path parameter in the path and the other params in the query", async () => {
     const calls = serve({
       "GET /api/plugin/v1/todos": () => ({ items: [], total: 0 }),
-      "GET /api/plugin/v1/tickets/:slug": () => TICKET,
+      "POST /api/plugin/v1/pins/:id/done": () => PIN,
     });
-    await expect(call("tickets.get", { slug: "a b" })).resolves.toEqual({
-      ok: true,
-      value: TICKET,
-    });
+    await expect(call("pins.done", { id: "pin 1" })).resolves.toEqual({ ok: true, value: PIN });
     await call("todos.list", { band: "needs", limit: 5 });
     expect(calls).toMatchObject([
-      { path: "/api/plugin/v1/tickets/a%20b", query: { project: "/w/overlord" } },
+      { path: "/api/plugin/v1/pins/pin%201/done", query: { project: "/w/overlord" } },
       {
         path: "/api/plugin/v1/todos",
         query: { band: "needs", limit: "5", project: "/w/overlord" },
@@ -88,13 +87,14 @@ describe("callPluginOperation", () => {
   it("refuses params that do not fit the operation's schema without any request", async () => {
     const calls = serve({});
     for (const [op, params] of [
+      ["pins.done", {}],
       ["todos.list", { limit: 999 }],
       ["tickets.get", { slug: "" }],
     ] as const) {
       const outcome = await call(op, params);
       expect(outcome).toMatchObject({ error: { code: "invalid_params" }, ok: false });
     }
-    await expect(call("tickets.get", null)).resolves.toMatchObject({
+    await expect(call("pins.done", null)).resolves.toMatchObject({
       error: { code: "invalid_params" },
     });
     expect(calls).toEqual([]);
@@ -211,7 +211,7 @@ describe("callPluginOperation", () => {
   it("calls an untyped failure upstream, and a request that never arrived unavailable", async () => {
     serve({
       "GET /api/plugin/v1/asks": () => Response.json({ error: "boom" }, { status: 500 }),
-      "GET /api/plugin/v1/todos": () => {
+      "GET /api/plugin/v1/pins": () => {
         throw new TypeError("failed to fetch");
       },
     });
@@ -219,7 +219,7 @@ describe("callPluginOperation", () => {
       error: { code: "upstream", message: "boom" },
       ok: false,
     });
-    await expect(call("todos.list")).resolves.toMatchObject({
+    await expect(call("pins.list")).resolves.toMatchObject({
       error: { code: "unavailable" },
       ok: false,
     });

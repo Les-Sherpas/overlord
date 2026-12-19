@@ -20,6 +20,7 @@ describe("consentLines", () => {
         { kind: "transcript.read", sessions: "main" },
         { kind: "sessions.read" },
         { kind: "files.read", paths: ["~/a-toi.md", "/etc/hosts"] },
+        { kind: "pins.write" },
         { kind: "network", origins: ["https://avatars.githubusercontent.com"] },
         { kind: "github.read", owners: ["Les-Sherpas", "octocat"] },
         { kind: "transcript.read", sessions: "any" },
@@ -36,7 +37,7 @@ describe("consentLines", () => {
         tier: "Conversations",
       },
       {
-        lines: ["Put citations in your message box"],
+        lines: ["Put citations in your message box", "Mark Brief items done"],
         tier: "Act",
       },
       {
@@ -56,6 +57,7 @@ describe("consentLines", () => {
     const content = consentLines(
       [
         { kind: "tickets.read" },
+        { kind: "pins.read" },
         { kind: "asks.read" },
         { kind: "todos.read" },
         { kind: "artifacts.read" },
@@ -66,6 +68,7 @@ describe("consentLines", () => {
     expect(content.tiers.map((entry) => entry.lines)).toEqual([
       [
         "Read your tickets in this workspace",
+        "Read your Brief in this workspace",
         "Read the questions your sessions wait on in this workspace",
         "Read your messages in this workspace",
         "Read your artifacts in this workspace",

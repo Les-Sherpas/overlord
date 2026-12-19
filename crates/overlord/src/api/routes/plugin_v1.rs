@@ -72,6 +72,9 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(sessions_list)))
         .routes(read().on(routes!(tickets_list)))
         .routes(read().on(routes!(ticket_get)))
+        .routes(read().on(routes!(pins_list)))
+        .routes(audited("plugin.pins.done", Target::Param("id")).on(routes!(pin_done)))
+        .routes(audited("plugin.pins.undone", Target::Param("id")).on(routes!(pin_undone)))
         .routes(read().on(routes!(asks_list)))
         .routes(read().on(routes!(todos_list)))
         .routes(read().on(routes!(artifacts_list)))
@@ -155,6 +158,44 @@ pub struct TicketV1 {
     /// When it was closed; null while open.
     #[schema(required = true)]
     pub closed: Option<String>,
+}
+
+/// What ends a pin.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PinUntilV1 {
+    /// `pr`, `ticket` or `todo`.
+    pub kind: String,
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+/// A pin of the Brief. Deprecated: the Brief has no pins any more; no operation answers one (contract 1.x keeps the type).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PinV1 {
+    pub id: String,
+    /// `note` or `doc`.
+    pub kind: String,
+    pub title: String,
+    /// A note's Markdown body; empty for a document.
+    pub text: String,
+    pub level: String,
+    pub links: Vec<String>,
+    /// A document pin's file, absolute.
+    #[schema(required = true)]
+    pub path: Option<String>,
+    /// What put it there: `artifact:<id>` for the pin of a published artifact, a workspace job's name, or null for the
+    /// main session's own.
+    #[schema(required = true)]
+    pub source: Option<String>,
+    #[schema(required = true)]
+    pub until: Option<PinUntilV1>,
+    #[schema(required = true)]
+    pub created: Option<String>,
+    #[schema(required = true)]
+    pub expires: Option<String>,
+    /// When it was marked done; null while open.
+    #[schema(required = true)]
+    pub done: Option<String>,
 }
 
 /// A question a session waits on the user for.
@@ -249,9 +290,8 @@ pub enum ArtifactStateV1 {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ArtifactV1 {
     pub id: String,
-    /// The publishing session; null for a report overlordd filed from a merged pull request.
-    #[schema(required = true)]
-    pub session: Option<String>,
+    /// The publishing session; `overlord` for a report overlordd filed from a merged pull request.
+    pub session: String,
     #[schema(required = true)]
     pub slug: Option<String>,
     pub title: String,
@@ -492,6 +532,90 @@ async fn ticket_get(
     Ok(ok(ticket_v1(found))?)
 }
 
+/// Deprecated: the Brief has no pins any more, so this answers an empty list. Kept so a plugin written for contract 1
+/// still loads; the operation goes with contract major 2.
+#[utoipa::path(
+    get,
+    path = "/plugin/v1/pins",
+    tag = "plugin-v1",
+    params(Project),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsRead.as_str()))),
+    responses(
+        (status = 200, description = "Always empty: pins no longer exist", body = Vec<PinV1>),
+        (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
+        (status = 403, description = "The plugin lacks `pins.read`, is not loaded, or needs the user's review", body = PluginV1Error),
+        (status = 404, description = "No such workspace", body = PluginV1Error)
+    )
+)]
+async fn pins_list(call: Call, Query(Project { project }): Query<Project>) -> Answer {
+    authorize(&call, Some(PermissionKind::PinsRead)).await?;
+    workspace_checked(&call, &project)?;
+    Ok(ok(Vec::<PinV1>::new())?)
+}
+
+#[derive(Debug, Deserialize)]
+struct IdPath {
+    id: String,
+}
+
+/// The answer of the two retired pin writes: no pin exists.
+fn no_pin(call: &Call, project: &str, id: &str) -> V1Failure {
+    match workspace_checked(call, project) {
+        Err(e) => e,
+        Ok(()) => {
+            overlord_core::Error::NotFound(format!("no pin {id}: pins no longer exist")).into()
+        }
+    }
+}
+
+/// Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.
+#[utoipa::path(
+    post,
+    path = "/plugin/v1/pins/{id}/done",
+    tag = "plugin-v1",
+    params(("id" = String, Path, min_length = 1), Project),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
+    responses(
+        (status = 200, description = "Never: pins no longer exist", body = PinV1),
+        (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
+        (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
+        (status = 404, description = "No such workspace or pin", body = PluginV1Error),
+        (status = 409, description = "Never", body = PluginV1Error)
+    )
+)]
+async fn pin_done(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(IdPath { id }): Path<IdPath>,
+) -> Answer {
+    authorize(&call, Some(PermissionKind::PinsWrite)).await?;
+    Err(no_pin(&call, &project, &id))
+}
+
+/// Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.
+#[utoipa::path(
+    post,
+    path = "/plugin/v1/pins/{id}/undone",
+    tag = "plugin-v1",
+    params(("id" = String, Path, min_length = 1), Project),
+    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
+    responses(
+        (status = 200, description = "Never: pins no longer exist", body = PinV1),
+        (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
+        (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
+        (status = 404, description = "No such workspace or pin", body = PluginV1Error),
+        (status = 409, description = "Never", body = PluginV1Error)
+    )
+)]
+async fn pin_undone(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(IdPath { id }): Path<IdPath>,
+) -> Answer {
+    authorize(&call, Some(PermissionKind::PinsWrite)).await?;
+    Err(no_pin(&call, &project, &id))
+}
+
 /// The questions sessions wait on the user for, oldest first
 #[utoipa::path(
     get,
@@ -691,7 +815,7 @@ async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) 
                     ArtifactState::Archived => ArtifactStateV1::Archived,
                 },
                 id: a.id,
-                session: a.session,
+                session: a.session.unwrap_or_else(|| "overlord".to_owned()),
                 slug: a.slug,
                 title: a.title,
                 created_ts: a.created_ts,

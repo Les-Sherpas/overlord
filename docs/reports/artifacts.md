@@ -53,8 +53,10 @@ Every file but the lavish HTML is copied into overlordd's state, so it outlives 
 
 - New: `artifact_publish` (`files`, `title`), `artifact_end` (`id`), `artifact_list` (`slug`, `kind`). `overlord lavish`
   keeps only design, playbook, export and libraries.
-- Gone: `pin_add`, `pin_list`, `pin_edit`, `pin_done`, `pin_undone`, the `/pins/*` routes, the plugin ops `pins.*` and
-  permissions `pins.read`/`pins.write`, the settings `pins.*-ttl-days`, `merge.callable-pin-seconds` and
-  `panel.section.pins`, the memory's Keep in mind source.
+- Gone: `pin_add`, `pin_list`, `pin_edit`, `pin_done`, `pin_undone`, the panel's `/pins/*` routes, the settings
+  `pins.*-ttl-days`, `merge.callable-pin-seconds` and `panel.section.pins`, the memory's Keep in mind source.
+- Plugin contract 1 stays compatible: `pins.list` answers an empty list and `pins.done`/`pins.undone` a 404, and the
+  `pins.read`/`pins.write` permissions are still accepted. They go with contract major 2. Plugins read documents with
+  `artifacts.list`; a report overlordd filed names `overlord` as its session there.
 - Brief: rule `keep-in-mind` deleted; `role`, `quiet`, `merges`, `ask-tools`, the worker's `reply-lines` and the
   documentalist's `artifact` rule rewritten.

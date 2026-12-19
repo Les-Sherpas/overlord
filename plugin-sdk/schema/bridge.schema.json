@@ -405,7 +405,7 @@
       "description": "A live signal a screen may subscribe to (README section 6): the reads it makes are stale. A topic carries no data, so\nthe screen reads again through `call`. The topics of one plugin's own storage, settings and files carry no id: the\nhost only ever relays the screen's own.",
       "oneOf": [
         {
-          "description": "Tickets and asks moved (needs `tickets.read` or `asks.read`).",
+          "description": "Tickets, pins and asks moved (needs `tickets.read`, `pins.read` or `asks.read`).",
           "type": "string",
           "const": "snapshot"
         },
@@ -451,6 +451,9 @@
             "sessions.list",
             "tickets.list",
             "tickets.get",
+            "pins.list",
+            "pins.done",
+            "pins.undone",
             "asks.list",
             "todos.list",
             "artifacts.list",
@@ -847,6 +850,34 @@
             "kind": {
               "type": "string",
               "const": "tickets.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the Brief's pins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Mark the Brief's pins done, or open again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.write"
             }
           },
           "required": [

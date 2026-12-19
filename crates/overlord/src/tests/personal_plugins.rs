@@ -167,7 +167,7 @@ fn sessions_load_the_authoring_skill_and_a_personal_plugin_only_once_the_user_al
     let root = personal_root(&f.env).unwrap();
     seed_at(&root, &exec(&f)).unwrap();
     let bare = plugin(&root, "bare", &json!([]));
-    let asks = plugin(&root, "asks", &json!([{ "kind": "tickets.read" }]));
+    let asks = plugin(&root, "asks", &json!([{ "kind": "pins.read" }]));
     let db = f.open_db();
     let authoring = root.join(AUTHORING_DIR);
     assert_eq!(
@@ -176,7 +176,7 @@ fn sessions_load_the_authoring_skill_and_a_personal_plugin_only_once_the_user_al
     );
 
     let key = grants::grant_key(
-        &[serde_json::from_value(json!({ "kind": "tickets.read" })).unwrap()],
+        &[serde_json::from_value(json!({ "kind": "pins.read" })).unwrap()],
         &grants::Components::default(),
     );
     grants::allow(&db, "asks@dev", &key, T0).unwrap();
@@ -187,7 +187,7 @@ fn sessions_load_the_authoring_skill_and_a_personal_plugin_only_once_the_user_al
 async fn a_personal_plugin_with_permissions_opens_only_once_the_web_user_allows_its_exact_grant() {
     let f = Fixture::new();
     let root = personal_root(&f.env).unwrap();
-    plugin(&root, "asks", &json!([{ "kind": "tickets.read" }]));
+    plugin(&root, "asks", &json!([{ "kind": "pins.read" }]));
     let mut deps = f.deps();
     deps.web = Some(Fixture::web());
     deps.seams.plugins.exec = Some(Arc::new(FakeExec::new().on(

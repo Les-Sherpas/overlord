@@ -22,6 +22,7 @@ describe("OPERATION_PERMISSION", () => {
       "get /api/plugin/v1/asks": "asks.list",
       "get /api/plugin/v1/ecluse/queues": "ecluse.queues",
       "get /api/plugin/v1/files": "files.read",
+      "get /api/plugin/v1/pins": "pins.list",
       "get /api/plugin/v1/sessions": "sessions.list",
       "get /api/plugin/v1/sessions/{session}/transcript": "sessions.transcript",
       "get /api/plugin/v1/tickets": "tickets.list",
@@ -35,6 +36,8 @@ describe("OPERATION_PERMISSION", () => {
       "get /api/plugin/v1/workspace": "workspace.get",
       "post /api/plugin/v1/github/graphql": "github.graphql",
       "post /api/plugin/v1/net/fetch": "net.fetch",
+      "post /api/plugin/v1/pins/{id}/done": "pins.done",
+      "post /api/plugin/v1/pins/{id}/undone": "pins.undone",
     };
     const declared: Record<string, unknown> = {};
     for (const [path, methods] of Object.entries(spec.paths)) {

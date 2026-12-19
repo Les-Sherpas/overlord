@@ -262,6 +262,34 @@
           "additionalProperties": false
         },
         {
+          "description": "Read the Brief's pins.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.read"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Mark the Brief's pins done, or open again.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pins.write"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
           "description": "Read the questions sessions wait on the user for.",
           "type": "object",
           "properties": {

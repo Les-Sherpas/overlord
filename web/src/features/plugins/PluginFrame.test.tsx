@@ -377,12 +377,12 @@ describe("PluginFrame", () => {
   });
 
   it("says invalid_params for a granted call whose params do not fit, without a request", async () => {
-    const calls = serve(pluginRoutes(withPermissions([{ kind: "tickets.read" }])));
-    await renderFrame(withPermissions([{ kind: "tickets.read" }]));
+    const calls = serve(pluginRoutes(withPermissions([{ kind: "pins.write" }])));
+    await renderFrame(withPermissions([{ kind: "pins.write" }]));
     const frame = await frameEl();
     fireEvent.load(frame);
     const sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
-    fromFrame(frame, { id: 3, kind: "call", op: "tickets.get", params: {}, token: TOKEN, v: 1 });
+    fromFrame(frame, { id: 3, kind: "call", op: "pins.done", params: {}, token: TOKEN, v: 1 });
     await vi.waitFor(() =>
       expect(sent).toHaveBeenCalledWith(
         expect.objectContaining({

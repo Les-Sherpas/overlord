@@ -64,11 +64,11 @@ it("emitTheme changes the theme and reaches listeners until they unsubscribe", (
 
 it("call runs the test's answer with the params and records each call the host ran", async () => {
   const host = fakeHost({
-    grants: [{ kind: "tickets.read" }],
-    ops: { "tickets.get": (params) => ({ slug: params["slug"] }) },
+    grants: [{ kind: "pins.write" }],
+    ops: { "pins.done": (params) => ({ done: params["id"] }) },
   });
-  expect(await host.call("tickets.get", { slug: "a" })).toEqual({ slug: "a" });
-  expect(host.calls).toEqual([{ op: "tickets.get", params: { slug: "a" } }]);
+  expect(await host.call("pins.done", { id: "p1" })).toEqual({ done: "p1" });
+  expect(host.calls).toEqual([{ op: "pins.done", params: { id: "p1" } }]);
 });
 
 it("fetch needs no grant, runs the net.fetch answer with the url and the init, and records the call", async () => {
