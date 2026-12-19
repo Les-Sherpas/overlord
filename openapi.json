@@ -37787,6 +37787,7 @@
           "queued",
           "starting",
           "ask",
+          "rebase_needed",
           "dep",
           "blocker",
           "ci_failing",

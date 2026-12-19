@@ -84,6 +84,7 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         "files": files,
         "ci_red": red_checks_text(db, slot)?,
         "migrations": sequenced_text(db, slot)?,
+        "rebase_needed": rebase_text(db, slot)?,
         "ci_override": standing_ci_override(db, slot)?,
         "no_ci": standing_no_ci(db, slot)?,
         "hold": slot.hold,
@@ -112,6 +113,19 @@ fn sequenced_text(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
         ));
     }
     Ok((!parts.is_empty()).then(|| parts.join("; ")))
+}
+
+/// `rebase needed: <files>` while its session was told its head conflicts with its base; `None` otherwise.
+fn rebase_text(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+    Ok(
+        crate::merge::rebase_needed::logged_on_head(db, slot)?.map(|files| {
+            if files.is_empty() {
+                "rebase needed: files unknown".to_owned()
+            } else {
+                format!("rebase needed: {}", files.join(", "))
+            }
+        }),
+    )
 }
 
 /// `seconds` as the nearest whole minute (rounded, negatives kept), for the lines a session reads.
@@ -148,6 +162,10 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
         _ => note,
     };
     let note = match sequenced_text(db, slot)? {
+        Some(text) => format!("{note} · {text}"),
+        None => note,
+    };
+    let note = match rebase_text(db, slot)? {
         Some(text) => format!("{note} · {text}"),
         None => note,
     };

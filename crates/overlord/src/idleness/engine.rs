@@ -47,8 +47,8 @@ use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::swarm::Swarm;
-use crate::swarm::pr_facts::PR_TTL_SECONDS;
 use crate::swarm::waiting_on::{WaitingKind, waiting_on};
+use rusqlite::params;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,42 @@ pub enum MergeFact {
     Merged,
     /// The slot's call ran out.
     Expired,
+    /// Its pull request closed unmerged: the merge can no longer happen.
+    Closed,
+}
+
+/// How long a card's networked read stands before it is read again: GitHub has no push to overlordd, so a card whose
+/// condition only GitHub knows (a run, a pull request no slot of this workspace holds) looks again every minute, over
+/// REST's `ETags`. What the store already knows (a slot or link that settled) is read every round, with no wait.
+const NETWORK_TTL_SECONDS: f64 = 60.0;
+
+/// The state of pull request `url` when the store already knows it settled (a link `merged` or `closed`, the merge
+/// slot's settle): no GitHub read needed.
+fn settled_in_store(
+    db: &overlord_db::Db,
+    key: &str,
+    url: &str,
+) -> Result<Option<(PrState, Option<String>)>, Error> {
+    use rusqlite::OptionalExtension as _;
+    let Some((repo, n)) = pr_ref(url) else {
+        return Ok(None);
+    };
+    let row: Option<(String, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT state, merge_sha FROM task_links
+             WHERE workspace=?1 AND lower(repo)=?2 AND pr=?3 AND state IN ('merged','closed')",
+            params![key, repo.to_lowercase(), n],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(state, sha)| {
+        if state == "merged" {
+            (PrState::Merged, sha)
+        } else {
+            (PrState::Closed, None)
+        }
+    }))
 }
 
 /// What [`decide`] reads: the facts one card's case needs, already read. A field a case does not use stays `None`; a
@@ -140,6 +176,10 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
         Case::PrMerged => match facts.merge {
             Some(MergeFact::Merged) => ended("merged"),
             Some(MergeFact::Expired) => ended("expired"),
+            Some(MergeFact::Closed) => ended_with(
+                "cant-hold",
+                "its pull request was closed without merging: the merge this card waited for cannot happen".to_owned(),
+            ),
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
         Case::OutsidePrMerged => {
@@ -202,7 +242,7 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
     }
 }
 
-/// Whether reading `case` asks GitHub or an outside system: read at most once per [`PR_TTL_SECONDS`] per card.
+/// Whether reading `case` asks GitHub or an outside system: read at most once per [`NETWORK_TTL_SECONDS`] per card.
 fn networked(case: &Case) -> bool {
     matches!(
         case,
@@ -528,6 +568,26 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
         let Some(case) = derived_case(wait.kind) else {
             continue;
         };
+        // One derived card of a case per ticket: an open one (targeted or raised before targets) stands until it ends.
+        let name = case.name();
+        if blockers::open_of(&db, key, &slug)?
+            .iter()
+            .any(|c| c.kind == BlockerKind::Wait && c.name == name)
+        {
+            continue;
+        }
+        // A merge card is about the one pull request its ticket's newest slot holds.
+        let target = if case == Case::PrMerged {
+            crate::merge::slots::live_slots(&db, key)?
+                .into_iter()
+                .filter(|m| m.slug == slug && m.pr.is_some())
+                .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts))
+                .and_then(|m| {
+                    m.pr.map(|n| format!("https://github.com/{}/pull/{n}", m.repo))
+                })
+        } else {
+            None
+        };
         let prose = if wait.detail.is_empty() {
             &wait.text
         } else {
@@ -539,8 +599,8 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
             &NewBlocker {
                 slug: &slug,
                 kind: BlockerKind::Wait,
-                name: &case.name(),
-                target: None,
+                name: &name,
+                target: target.as_deref(),
                 prose,
                 detail: None,
                 owner: None,
@@ -639,14 +699,29 @@ async fn read_facts(
         }
         Case::PrMerged => {
             let db = s.db();
-            let links = links_of(&db, key, &card.slug)?;
+            let mut links = links_of(&db, key, &card.slug)?;
+            // Overlord's own card names the pull request it was raised about: only that one settles it, never the
+            // ticket's other pull requests (the re-raise loop on a ticket with several).
+            let scoped = target.and_then(pr_ref);
+            if let Some((repo, n)) = &scoped {
+                links.retain(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo));
+            }
             let all_merged = links.iter().any(|l| l.state == LinkState::Merged)
                 && !links.iter().any(|l| l.state.is_left());
+            let all_closed =
+                !links.is_empty() && links.iter().all(|l| l.state == LinkState::Closed);
             facts.merge = Some(if all_merged {
                 MergeFact::Merged
+            } else if all_closed {
+                MergeFact::Closed
             } else if crate::merge::slots::live_slots(&db, key)?
                 .into_iter()
                 .filter(|slot| slot.slug == card.slug)
+                .filter(|slot| {
+                    scoped.as_ref().is_none_or(|(repo, n)| {
+                        slot.pr == Some(*n) && slot.repo.eq_ignore_ascii_case(repo)
+                    })
+                })
                 .max_by_key(|slot| slot.slot_no)
                 .is_some_and(|slot| slot.state == crate::merge::slots::SlotState::Expired)
             {
@@ -800,17 +875,29 @@ async fn settle_card(
     {
         return Ok(());
     }
-    if networked(&case) {
+    let known = match (&case, card.target.as_deref()) {
+        (Case::OutsidePrMerged, Some(url)) => settled_in_store(&s.db(), key, url)?,
+        _ => None,
+    };
+    if known.is_none() && networked(&case) {
         if memory
             .read
             .get(&card.id)
-            .is_some_and(|at| now - at < PR_TTL_SECONDS)
+            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
         {
             return Ok(());
         }
         memory.read.insert(card.id, now);
     }
-    let facts = read_facts(s, ops, key, card, &case).await?;
+    let facts = match known {
+        Some(pr) => CaseFacts {
+            slug: card.slug.clone(),
+            target: card.target.clone(),
+            pr: Some(pr),
+            ..CaseFacts::default()
+        },
+        None => read_facts(s, ops, key, card, &case).await?,
+    };
     match decide(&case, &facts, now) {
         Settled::Ended(outcome, detail) => {
             let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
@@ -1745,6 +1832,79 @@ mod tests {
         assert_eq!(fx.sent().len(), 1);
     }
 
+    /// Ticket `a`'s link to `o/r#<pr>` in `state`.
+    fn link(fx: &Fixture, pr: i64, state: &str) {
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'a', 'o/r', ?2, ?3, 'branch', 0)
+                 ON CONFLICT (workspace, repo, pr) WHERE pr IS NOT NULL DO UPDATE SET state=?3",
+                params![KEY, pr, state],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_merge_card_on_one_pull_request_ends_when_it_merges_though_the_ticket_has_others_open()
+     {
+        let fx = Fixture::new();
+        link(&fx, 7, "open");
+        link(&fx, 8, "open");
+        let id = card(&fx, "a", "pr-merged", Some("https://github.com/o/r/pull/7"));
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(row(&fx, id).cleared_ts, None);
+        link(&fx, 7, "merged");
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("merged"));
+        assert!(
+            blockers::open_all(&fx.db(), KEY)
+                .unwrap()
+                .iter()
+                .all(|c| c.id != id)
+        );
+        assert_eq!(fx.sent().len(), 1, "{:?}", fx.sent());
+    }
+
+    #[tokio::test]
+    async fn a_merge_card_whose_pull_request_closed_unmerged_ends_as_it_can_no_longer_hold() {
+        let fx = Fixture::new();
+        link(&fx, 7, "closed");
+        let id = card(&fx, "a", "pr-merged", None);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("cant-hold"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.contains("closed without merging"),
+            "{}",
+            sent[0].1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_outside_pull_request_the_store_knows_merged_ends_its_card_without_reading_github() {
+        let fx = Fixture::new();
+        link(&fx, 9, "merged");
+        // `FakeOps::pr_state` panics: the store alone ends the card, every round, with no TTL in the way.
+        let id = card(
+            &fx,
+            "b",
+            "outside-pr-merged",
+            Some("https://github.com/O/R/pull/9"),
+        );
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("merged"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "Bob");
+    }
+
     #[tokio::test]
     async fn wake_tells_the_holder_once_and_records_it() {
         let fx = Fixture::new();
@@ -1773,7 +1933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_outside_read_is_throttled_to_one_per_card_per_five_minutes() {
+    async fn an_outside_read_is_throttled_to_one_per_card_per_minute() {
         let fx = Fixture::new();
         fx.db()
             .conn()
@@ -1799,12 +1959,12 @@ mod tests {
         let ops = FakeOps::default();
         *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Pending);
         let mut memory = Memory::default();
-        for at in [10.0, 20.0, 299.0] {
+        for at in [10.0, 20.0, 69.0] {
             round(&fx, &ops, &mut memory, T0 + at).await;
         }
         assert_eq!(*ops.trunk_reads.lock().unwrap(), 1);
         *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Failed("rust".into()));
-        round(&fx, &ops, &mut memory, T0 + 311.0).await;
+        round(&fx, &ops, &mut memory, T0 + 71.0).await;
         assert_eq!(*ops.trunk_reads.lock().unwrap(), 2);
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("failed"));
         assert_eq!(fx.sent().len(), 1);

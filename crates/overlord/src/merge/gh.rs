@@ -30,6 +30,9 @@ pub struct PrView {
     pub branch: String,
     pub merge_sha: Option<String>,
     pub files: Vec<String>,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub still computing), as the read saw it: the slots pass sends a
+    /// conflicting slot's session its rebase notice from this (`super::rebase_needed`).
+    pub mergeable: String,
     /// Its body names a pull request it depends on (`Depends on owner/repo#n`).
     pub depends: bool,
     /// The pull requests its body's `Carries #a, #b` line names: it is a merge train for them (`merge::train`).
@@ -478,6 +481,40 @@ pub(crate) fn behind_by(
             read.out
         ))
     })
+}
+
+/// What `base` changed since it and `head` diverged: the files it touched and its commits, oldest first, each a
+/// `(sha, subject)`. GitHub lists at most 300 files and 250 commits of a comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct BaseSide {
+    pub files: Vec<String>,
+    pub commits: Vec<(String, String)>,
+}
+
+/// [`BaseSide`] of `repo`'s `base` against pull request head `head` (`compare/<head>...<base>`).
+pub(crate) fn base_side(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<BaseSide, Error> {
+    let path = format!("repos/{repo}/compare/{head}...{base}");
+    let read = exec.run(&call_with(
+        &[
+            "gh",
+            "api",
+            &path,
+            "--jq",
+            "{files: [.files[].filename], commits: [.commits[] | [.sha, (.commit.message | split(\"\\n\")[0])]]}",
+        ],
+        env,
+    ));
+    if read.code != 0 {
+        return Err(gh_failed(&format!("gh api {path}"), &read.err));
+    }
+    serde_json::from_str(&read.out)
+        .map_err(|e| Error::internal(format!("gh api {path}: unreadable answer: {e}")))
 }
 
 /// The parents of commit `sha`, first parent first.
@@ -940,6 +977,7 @@ mod tests {
                 branch: "feat/x".to_owned(),
                 merge_sha: Some("m1".to_owned()),
                 files: vec!["a.ts".to_owned(), "b/c.ts".to_owned()],
+                mergeable: "UNKNOWN".to_owned(),
                 depends: false,
                 carries: Vec::new(),
                 marker: Some("dock-tabs".to_owned()),

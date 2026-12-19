@@ -37,6 +37,8 @@ pub enum WaitingKind {
     Starting,
     /// Its session asked the user a form.
     Ask,
+    /// Its pull request conflicts with its base: overlordd told its session to rebase (`merge::rebase_needed`).
+    RebaseNeeded,
     /// It waits on another task (`subject_depend`): a `task_deps` link is open.
     Dep,
     /// A Blockers card holds it: a named wait, a parked hold, a refusing rule or a broken fact.
@@ -278,6 +280,30 @@ fn waiting_fact_of_ticket(
             format!("{session} asked you something: answer its ask."),
         ));
     }
+    let newest = facts
+        .live
+        .iter()
+        .filter(|m| m.slug == t.slug)
+        .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts));
+    if let Some(m) = newest
+        && let Some(files) = crate::merge::rebase_needed::logged_on_head(db, m)?
+    {
+        let files = if files.is_empty() {
+            "files unknown".to_owned()
+        } else {
+            files.join(", ")
+        };
+        return Ok(fact(
+            WaitingKind::RebaseNeeded,
+            format!("Rebase needed: {files}"),
+            format!(
+                "{} conflicts with {}: {session} was told to rebase it onto origin/{}.",
+                m.name(),
+                m.base,
+                m.base
+            ),
+        ));
+    }
     if let Some(dep) = facts.deps.get(&t.slug) {
         return Ok(WaitingOn {
             ticket: Some(dep.on_slug.clone()),
@@ -298,11 +324,6 @@ fn waiting_fact_of_ticket(
             ..fact(WaitingKind::Blocker, text, card.prose.clone())
         });
     }
-    let newest = facts
-        .live
-        .iter()
-        .filter(|m| m.slug == t.slug)
-        .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts));
     if let Some(red) = slot_red_fact(db, key, session, newest)? {
         return Ok(red);
     }

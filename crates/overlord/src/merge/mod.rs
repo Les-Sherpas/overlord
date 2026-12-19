@@ -9,7 +9,8 @@
 //! owner, the merge method), what a slot reads off GitHub (`gh`), the merge trains that carry several
 //! slots in one pull request (`train`, settled by `train_pass`), and the gate that refuses a head whose tree deletes the
 //! repository (`mass_deletion`). A slot self-reviewed clean and green on its head is marked ready by overlordd itself
-//! (`auto_ready`) unless its session holds it.
+//! (`auto_ready`) unless its session holds it. A slot whose pull request conflicts with its base is told once, by a
+//! fixed notice, to rebase (`rebase_needed`).
 
 pub mod admin_grants;
 pub mod attach;
@@ -31,6 +32,7 @@ pub mod policy;
 pub mod post_merge;
 pub mod push_grants;
 pub mod ready_gate;
+pub mod rebase_needed;
 pub mod renumber;
 pub mod repo_moves;
 pub mod report_pins;
