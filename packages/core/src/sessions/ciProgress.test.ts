@@ -43,7 +43,7 @@ describe("a link's CI progress", () => {
     expect(view?.summary).toBe("CI 2/5 done · 2 passed, 2 running, 1 queued · running 5m");
   });
 
-  it("tells the time left only when every unfinished check runs with a usual duration", () => {
+  it("tells the time left as the slowest unfinished job's remaining usual time, a queued job owing all of it", () => {
     const usual = 600;
     const running = [
       run("e2e", "running", { usual }),
@@ -52,11 +52,15 @@ describe("a link's CI progress", () => {
     const view = ciProgress(checks([run("lint", "passed"), ...running]), NOW);
     expect(view?.left).toBe("~5m left");
     expect(view?.lines.map((l) => l.usual)).toEqual([null, "~5m left", "~4m left"]);
-    expect(ciProgress(checks([...running, run("web", "running")]), NOW)?.left).toBeNull();
     expect(
-      ciProgress(checks([...running, run("web", "queued", { usual })]), NOW)?.left,
-      "a queued check has not started: its end cannot be told",
-    ).toBeNull();
+      ciProgress(checks([...running, run("web", "running")]), NOW)?.left,
+      "a job with no usual duration is left out",
+    ).toBe("~5m left");
+    expect(
+      ciProgress(checks([...running, run("web", "queued", { usual: 900 })]), NOW)?.left,
+      "a queued job has run nothing: it owes its whole usual duration",
+    ).toBe("~15m left");
+    expect(ciProgress(checks([run("web", "running")]), NOW)?.left).toBeNull();
     expect(ciProgress(checks([run("web", "queued", { usual })]), NOW)?.lines[0]?.usual).toBe(
       "usually 10m",
     );

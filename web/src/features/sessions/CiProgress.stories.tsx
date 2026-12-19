@@ -45,8 +45,8 @@ export const Queued: Story = {
 };
 
 /**
- * Checks under way: two passed, two running (their segments sweep), one queued; the longest running one's time, and no
- * estimate, since the queued one has not started.
+ * Checks under way: two passed, two running (their segments sweep), one queued; the longest running one's time, and the
+ * slowest timed job's time left (the queued one has no usual time, so it is left out).
  */
 export const RunningMixed: Story = {
   args: {
@@ -75,7 +75,7 @@ const ESTIMATED = {
   reason: "overlord #1077 · Merge called · #117",
 };
 
-/** Every unfinished check runs and earlier runs tell their usual time: the time left shows. */
+/** Earlier runs tell each unfinished check's usual time: the time left is the slowest one's. */
 export const RunningWithEstimate: Story = { args: ESTIMATED };
 
 /** One check failed while another still runs: it settles red at once, static. */
@@ -144,6 +144,48 @@ export const Kinds: Story = {
       {(["branch", "main", "queue"] as const).map((kind) => (
         <CiProgress {...ESTIMATED} key={kind} kind={kind} />
       ))}
+    </div>
+  ),
+};
+
+/** One job set, as the merge wait card shows it once the queue builds: the branch's jobs, then the same jobs on the queue's build. */
+const JOBS = [
+  "changes",
+  "leaks",
+  "web",
+  "rust",
+  "rust-gates / lint",
+  "rust-gates / build",
+  "rust-gates / declare-eval",
+  "rust-gates / coverage",
+  ...Array.from({ length: 8 }, (_, i) => `rust-gates / test ${i + 1}`),
+];
+
+export const BranchAndQueue: Story = {
+  render: () => (
+    <div className="flex flex-col gap-2">
+      <CiProgress
+        checks={checksOf(
+          JOBS.map((name) =>
+            name === "rust"
+              ? run(name, "running", { usual: 840 })
+              : run(name, "passed", { usual: 300 }),
+          ),
+        )}
+        kind="branch"
+      />
+      <CiProgress
+        checks={checksOf(
+          JOBS.map((name, i) =>
+            i < 6
+              ? run(name, "passed", { usual: 300 })
+              : i < 12
+                ? run(name, "running", { started: NOW_S - 120, usual: name === "rust" ? 840 : 600 })
+                : run(name, "queued", { usual: 600 }),
+          ),
+        )}
+        kind="queue"
+      />
     </div>
   ),
 };

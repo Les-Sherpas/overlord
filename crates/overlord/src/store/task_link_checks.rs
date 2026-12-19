@@ -334,7 +334,9 @@ impl TrunkCiKind {
 
 /// Record `reads`, the checks of `kind` read now on commit `sha` for link `link_id`, as [`record`] does for a head: a
 /// check keeps its `since` while it says the same, a check gone is dropped, and every row of `kind` read on another sha
-/// goes. A name read twice keeps its worst state. No duration is kept: trunk checks are not the head's.
+/// goes. A name read twice keeps its worst state. A `queue` check that passed with both GitHub times adds its duration
+/// to its repository's `check_durations` as [`record`] does: the merge queue's build runs the head's jobs, so a job
+/// shares one history (and one usual time) on both. A `main` check keeps none: main's jobs are not the head's.
 pub fn record_trunk(
     db: &Db,
     key: &str,
@@ -380,6 +382,12 @@ pub fn record_trunk(
                     r.finished
                 ],
             )?;
+            if let (TrunkCiKind::Queue, CheckState::Pass, Some(started), Some(finished)) =
+                (kind, r.state, r.started, r.finished)
+                && finished >= started
+            {
+                record_duration(db, key, link_id, sha, &r.check.name, finished - started, finished)?;
+            }
         }
         Ok(())
     })
