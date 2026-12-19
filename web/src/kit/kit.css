@@ -203,13 +203,15 @@
     display: flex;
     flex-direction: column;
     gap: calc(var(--spacing) * 1);
+    padding-left: 0;
+    list-style: none;
     padding-top: calc(var(--spacing) * 2);
     border-top: 1px solid var(--border-faint);
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
   }
 
-  /* A row: a badge or tag, the title (cut to one line), facts at the end. */
+  /* A row: a badge or tag, the title (cut to one line unless it is prose), facts at the end. */
   .ov-row {
     display: flex;
     align-items: center;
@@ -224,6 +226,22 @@
     color: var(--foreground);
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* Prose in a row (card items, bullets): wraps to as many lines as it needs. */
+  .ov-row-title.ov-row-prose {
+    overflow: visible;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .ov-row:has(> .ov-row-prose) {
+    align-items: flex-start;
+  }
+
+  .ov-list:has(> .ov-row > .ov-row-prose) {
+    gap: calc(var(--spacing) * 2);
   }
 
   .ov-row-meta {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LENS_CSP,
+  LENS_FRAME_CSP,
   LENS_HEIGHT,
   LENS_IMAGE,
   type LensTheme,
@@ -8,7 +9,6 @@ import {
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
-  lensSrcDoc,
 } from "./frame";
 
 const TEXT = { family: "Geist, sans-serif", leading: "1.6", mono: "monospace", size: "13px" };
@@ -54,8 +54,8 @@ describe("the card base sheet", () => {
   });
 });
 
-describe("the card srcdoc", () => {
-  const doc = lensSrcDoc(
+describe("the lens document", () => {
+  const doc = lensDocument(
     "<p>Body</p><style>p{color:red}</style>",
     lensBaseSheet(DARK),
     "@layer lens-base, components;.ov-row{display:flex}",
@@ -67,6 +67,12 @@ describe("the card srcdoc", () => {
     ).toBe(true);
     expect(LENS_CSP).toBe(
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:",
+    );
+  });
+
+  it("is served under a frame CSP that is the lens CSP, sandboxed, framed by the app alone (as overlordd sends it)", () => {
+    expect(LENS_FRAME_CSP).toBe(
+      "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
     );
   });
 

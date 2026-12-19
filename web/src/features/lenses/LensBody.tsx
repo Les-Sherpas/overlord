@@ -5,13 +5,16 @@ import {
   lensRequestOf,
 } from "@overlord/core/lenses/bridge";
 import {
+  isLensReady,
+  LENS_DOCUMENT,
+  LENS_FRAME_URL,
   LENS_THEME,
   type LensTheme,
   lensBaseSheet,
+  lensDocument,
   lensHeightOf,
   lensImageOf,
   lensLoopGuard,
-  lensSrcDoc,
 } from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
@@ -64,7 +67,10 @@ function themeAt(element: Element): LensTheme {
 /**
  * The only way a lens's HTML is drawn: in a frame that runs its scripts and nothing else. `sandbox="allow-scripts"`
  * alone gives it an opaque origin, so it reads none of this app's storage or cookies and cannot reach its DOM or submit
- * forms, and the CSP closes the network (`LENS_CSP`; `overlord.fetch` goes through the host to overlordd). The buttons are never in the body: the host draws them outside
+ * forms, and the CSP closes the network (`LENS_CSP`; `overlord.fetch` goes through the host to overlordd). The frame
+ * loads the shell (`LENS_FRAME_URL`, its own CSP; a `srcdoc` would inherit the page's and run no script) and is handed
+ * the lens's document when the shell says it is ready (`LENS_READY`, `LENS_DOCUMENT`); a new `html` loads a new shell.
+ * The buttons are never in the body: the host draws them outside
  * the frame (`LensMessage`). The body is drawn on the chat's theme (`lensBaseSheet`), a change of theme is posted to the
  * frame without reloading it, and the frame is exactly as tall as its content, which it reports each time it changes
  * (`LENS_HEIGHT`); `host` says whether it folds there (`LENS_HOSTS`). A picture the frame posts (`LENS_IMAGE`) opens
@@ -89,7 +95,16 @@ export function LensBody({
   handler.current = onRequest;
   const bridged = onRequest !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
-  const [srcDoc, setSrcDoc] = useState<string | null>(null);
+  // Each `html` (or bridge) gets a fresh shell: the frame is keyed by its generation, so the old document's scripts and
+  // timers end with it.
+  const [drawn, setDrawn] = useState({ bridged, generation: 0, html });
+  if (drawn.html !== html || drawn.bridged !== bridged) {
+    setDrawn({ bridged, generation: drawn.generation + 1, html });
+  }
+  /** The document the shell is handed once ready: the latest `html`, on the sheet the frame's place has then. */
+  const documentFor = useRef<() => string>(() => "");
+  documentFor.current = () =>
+    lensDocument(html, sheet.current, LENS_KIT_SHEET, bridged ? LENS_BRIDGE : undefined);
   /** The content's height as last reported; null until the frame first reports. */
   const [height, setHeight] = useState<number | null>(null);
   const shown = useRef<number | null>(null);
@@ -102,6 +117,7 @@ export function LensBody({
   const sheet = useRef("");
   const { foldAtRem, still } = LENS_HOSTS[host];
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new shell (`drawn.generation`) starts a new guard
   useLayoutEffect(() => {
     if (frame.current === null) {
       return;
@@ -109,8 +125,7 @@ export function LensBody({
     sheet.current = lensBaseSheet(themeAt(frame.current));
     // A new document may change height as often as it needs again.
     guard.current = lensLoopGuard();
-    setSrcDoc(lensSrcDoc(html, sheet.current, LENS_KIT_SHEET, bridged ? LENS_BRIDGE : undefined));
-  }, [html, bridged]);
+  }, [drawn.generation]);
 
   useEffect(() => {
     const restyle = () => {
@@ -130,6 +145,10 @@ export function LensBody({
     const heard = (event: MessageEvent) => {
       const target = frame.current?.contentWindow;
       if (target === undefined || target === null || event.source !== target) {
+        return;
+      }
+      if (isLensReady(event.data)) {
+        target.postMessage({ html: documentFor.current(), kind: LENS_DOCUMENT }, "*");
         return;
       }
       const reported = lensHeightOf(event.data);
@@ -184,10 +203,11 @@ export function LensBody({
               !still &&
               "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
           )}
+          key={drawn.generation}
           ref={frame}
           referrerPolicy="no-referrer"
           sandbox="allow-scripts"
-          srcDoc={srcDoc ?? undefined}
+          src={LENS_FRAME_URL}
           style={{ height: height ?? FIRST_HEIGHT }}
           title={title}
         />

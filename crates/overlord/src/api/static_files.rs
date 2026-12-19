@@ -73,7 +73,12 @@ pub async fn serve(deps: &Shared, req: Request) -> Response {
             HeaderValue::from_static("/"),
         );
     }
-    if html {
+    if html && path == LENS_FRAME_PATH {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(LENS_FRAME_CSP),
+        );
+    } else if html {
         let origins = deps.origins().join(" ");
         let csp = [
             "default-src 'self'".to_owned(),
@@ -92,6 +97,15 @@ pub async fn serve(deps: &Shared, req: Request) -> Response {
     }
     response
 }
+
+/// The lens frame's shell (`web/public/lens-frame.html`, `LENS_FRAME_URL` in `packages/core/src/lenses/frame.ts`).
+const LENS_FRAME_PATH: &str = "/lens-frame.html";
+
+/// The shell's own CSP (`LENS_FRAME_CSP` in `packages/core/src/lenses/frame.ts`, the same text). The page's CSP admits
+/// no inline script, and a `srcdoc` frame inherits it: the lens frame loads this shell instead, whose CSP runs the
+/// lens's inline scripts with no network, opaque even outside a frame, framed by the app alone.
+const LENS_FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; \
+script-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// The SPA bundle overlordd serves: `OVERLORD_WEB_DIST`, else the install's `web/dist`; `None` unless it holds
 /// `index.html`.

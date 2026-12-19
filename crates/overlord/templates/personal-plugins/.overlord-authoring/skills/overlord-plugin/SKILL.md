@@ -119,7 +119,7 @@ allows scripts and forms only. So:
   `data-font="mono"`; `ov-badge ov-tag` is a bracketed word such as `[running]`. Classes: `ov-card`, `ov-card-head`,
   `ov-card-title`, `ov-card-body`, `ov-section`, `ov-heading`, `ov-label`, `ov-label-count`, `ov-stat`,
   `ov-stat-count`, `ov-stat-value`, `ov-bar`, `ov-bar-part`, `ov-legend`, `ov-legend-item`, `ov-legend-count`,
-  `ov-swatch`, `ov-list`, `ov-row`, `ov-row-title`, `ov-row-meta`, `ov-link`, `ov-badge`, `ov-tag`, `overlord-cite`.
+  `ov-swatch`, `ov-list`, `ov-row`, `ov-row-title` (add `ov-row-prose` for a title that wraps), `ov-row-meta`, `ov-link`, `ov-badge`, `ov-tag`, `overlord-cite`.
 
 ```html
 <main class="ov-card-body">

@@ -1,6 +1,7 @@
 import { LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { lensDocumentOf } from "@/test/lensFrame";
 import { LensBody, type LensHost } from "./LensBody";
 
 /** The frame reports `height` to its host as its own window would. */
@@ -62,6 +63,30 @@ describe("a lens frame's height", () => {
     expect(kept).toBeLessThan(200);
     report(frame, 9000);
     expect(frame.style.height).toBe(`${kept}px`);
+  });
+});
+
+describe("a lens frame's document", () => {
+  it("loads the shell, not a srcdoc that would inherit the page's CSP, and hands it the lens once ready", () => {
+    const view = render(<LensBody host="chat" html="<p>first</p>" title="Report" />);
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
+    const handed = lensDocumentOf(frame);
+    expect(handed).toContain("<p>first</p>");
+    // The frame's own script (its height report) runs only because the shell's CSP admits inline scripts.
+    expect(handed).toContain("overlord-card-height");
+  });
+
+  it("loads a fresh shell for new HTML and grows to the new content's height", () => {
+    const view = render(<LensBody host="chat" html="<p>first</p>" title="Report" />);
+    const first = view.container.querySelector("iframe") as HTMLIFrameElement;
+    report(first, 60);
+    view.rerender(<LensBody host="chat" html="<p>second</p>" title="Report" />);
+    const second = view.container.querySelector("iframe") as HTMLIFrameElement;
+    expect(second).not.toBe(first);
+    expect(lensDocumentOf(second)).toContain("<p>second</p>");
+    report(second, 480);
+    expect(second.style.height).toBe("480px");
   });
 });
 

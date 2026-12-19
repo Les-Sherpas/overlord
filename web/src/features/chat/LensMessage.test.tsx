@@ -11,6 +11,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
+import { lensDocumentOf } from "@/test/lensFrame";
 import { LensMessage } from "./LensMessage";
 
 const PROJECT = "/test/workspace";
@@ -94,7 +95,7 @@ describe("a lens in the chat", () => {
     });
     expect(within(article).getByRole("heading", { name: "Ship the release?" })).toBeTruthy();
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(frame.getAttribute("srcdoc")).toContain("<p>Ready to ship</p>");
+    expect(lensDocumentOf(frame)).toContain("<p>Ready to ship</p>");
     expect(
       calls.some((c) => c.path === "/api/lenses/release" && c.query["project"] === PROJECT),
     ).toBe(true);

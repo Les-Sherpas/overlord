@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
+import { lensDocumentOf } from "@/test/lensFrame";
 import { MESSAGE_PINS } from "./fixtures";
 import { MessagePinsButton } from "./MessagePinsButton";
 import { PinMessageButton } from "./PinMessageButton";
@@ -131,7 +132,7 @@ describe("the Pins button", () => {
     });
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("title")).toBe("Costs");
-    expect(frame.getAttribute("srcdoc")).toContain("<p>Costs</p>");
+    expect(lensDocumentOf(frame)).toContain("<p>Costs</p>");
   });
 
   it("unpins a row through its route", async () => {

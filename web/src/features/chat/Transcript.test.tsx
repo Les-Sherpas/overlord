@@ -14,6 +14,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { lensDocumentOf } from "@/test/lensFrame";
 import { replyAbove, Transcript } from "./Transcript";
 
 const SESSION = "SpongyTesla";
@@ -302,11 +303,12 @@ describe("a session's chat lenses", () => {
     expect(lenses).toHaveLength(2);
     expect(within(lenses[0] as HTMLElement).getByText("Replaced")).toBeTruthy();
     expect(within(lenses[1] as HTMLElement).queryByText("Replaced")).toBeNull();
-    await waitFor(() =>
-      expect(lenses[1]?.querySelector("iframe")?.getAttribute("srcdoc")).toContain(
-        "<p>Ready to ship</p>",
-      ),
-    );
+    const frame = await waitFor(() => {
+      const found = lenses[1]?.querySelector("iframe");
+      expect(found).toBeTruthy();
+      return found as HTMLIFrameElement;
+    });
+    expect(lensDocumentOf(frame)).toContain("<p>Ready to ship</p>");
     expect(lenses[0]?.querySelector("iframe")).toBeNull();
   });
 });
