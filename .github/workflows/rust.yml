@@ -13,8 +13,10 @@
 # `just test` and this gate run the same tests, lints and floors; here the build is paid once (instrumented) and the
 # tests run on 8 runners. One target cache per build flavour (Swatinem/rust-cache, keyed on the toolchain and the
 # lockfile: dependencies only, the workspace crates are cleaned out before saving): `clippy` (check-only), `dev`
-# (declare-eval) and `coverage` (instrumented). Every third-party action is pinned to the commit its name comments; every
-# binary a step downloads is checksummed (scripts/ci/linux-tools.sh). No job holds a secret.
+# (declare-eval) and `coverage` (instrumented). Only main saves them (about 1.4 GB per lockfile): pull requests and
+# écluse's mq/** builds read main's, so they do not crowd the repository's 10 GB of caches. Every third-party action is
+# pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh). No
+# job holds a secret.
 name: rust
 on:
   workflow_call:
@@ -58,6 +60,7 @@ jobs:
         with:
           shared-key: clippy
           cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: just check
         run: |
           . scripts/ci/linux-env-rust.sh
@@ -90,6 +93,7 @@ jobs:
         with:
           shared-key: dev
           cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
       # recorded answers still score no worse (no model call).
       - name: just declare-eval --offline
@@ -108,6 +112,7 @@ jobs:
         with:
           shared-key: coverage
           cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Every test binary of the workspace (and the examples, which `cargo test` builds too), instrumented; a rustc
       # warning is an error at the end of the build (`build.warnings`). The archive goes outside target/, which the
       # cache saves.
