@@ -102,7 +102,7 @@ describe("overlord-ask", () => {
     );
   });
 
-  it.each(["worker", "", "documentalist", "orchestrator"])(
+  it.each(["worker", "", "reviewer", "orchestrator"])(
     "%s gets the shadowed `ask` too, and the status command",
     (profile) => {
       const { commands, tools } = loaded(profile);

@@ -81,7 +81,7 @@ describe("overlord-ticket-card", () => {
     });
   });
 
-  it.each(["worker", "", "documentalist", "orchestrator"])(
+  it.each(["worker", "", "reviewer", "orchestrator"])(
     "%s gets the status command and no tool",
     (profile) => {
       expect(loaded(profile)).toEqual({ commands: ["overlord-ticket-card"], tools: [] });
