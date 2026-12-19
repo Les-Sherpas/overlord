@@ -10,7 +10,6 @@ import {
   getApiPluginV1Asks,
   getApiPluginV1EcluseQueues,
   getApiPluginV1Files,
-  getApiPluginV1Pins,
   getApiPluginV1Sessions,
   getApiPluginV1SessionsBySessionTranscript,
   getApiPluginV1Settings,
@@ -22,8 +21,6 @@ import {
   getApiPluginV1Workspace,
   postApiPluginV1GithubGraphql,
   postApiPluginV1NetFetch,
-  postApiPluginV1PinsByIdDone,
-  postApiPluginV1PinsByIdUndone,
   putApiPluginV1StorageValue,
 } from "../client/sdk.gen";
 import type { PluginBridgeError, PluginGithubFailure, PluginOperation } from "../client/types.gen";
@@ -33,7 +30,6 @@ import {
   zGetApiPluginV1AsksQuery,
   zGetApiPluginV1EcluseQueuesQuery,
   zGetApiPluginV1FilesQuery,
-  zGetApiPluginV1PinsQuery,
   zGetApiPluginV1SessionsBySessionTranscriptPath,
   zGetApiPluginV1SessionsBySessionTranscriptQuery,
   zGetApiPluginV1SessionsQuery,
@@ -51,10 +47,6 @@ import {
   zPostApiPluginV1GithubGraphqlQuery,
   zPostApiPluginV1NetFetchBody,
   zPostApiPluginV1NetFetchQuery,
-  zPostApiPluginV1PinsByIdDonePath,
-  zPostApiPluginV1PinsByIdDoneQuery,
-  zPostApiPluginV1PinsByIdUndonePath,
-  zPostApiPluginV1PinsByIdUndoneQuery,
   zPutApiPluginV1StorageValueBody,
   zPutApiPluginV1StorageValueQuery,
 } from "../client/zod.gen";
@@ -121,21 +113,6 @@ const OPERATIONS: Record<PluginOperation, Operation> = {
     path: null,
     query: withoutProject(zPostApiPluginV1NetFetchQuery),
     run: sdk(postApiPluginV1NetFetch),
-  },
-  "pins.done": {
-    path: zPostApiPluginV1PinsByIdDonePath,
-    query: withoutProject(zPostApiPluginV1PinsByIdDoneQuery),
-    run: sdk(postApiPluginV1PinsByIdDone),
-  },
-  "pins.list": {
-    path: null,
-    query: withoutProject(zGetApiPluginV1PinsQuery),
-    run: sdk(getApiPluginV1Pins),
-  },
-  "pins.undone": {
-    path: zPostApiPluginV1PinsByIdUndonePath,
-    query: withoutProject(zPostApiPluginV1PinsByIdUndoneQuery),
-    run: sdk(postApiPluginV1PinsByIdUndone),
   },
   "sessions.list": {
     path: null,

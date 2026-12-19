@@ -1,4 +1,4 @@
-//! `overlord status`, the workspace's sessions, scheduled jobs and pins in one
+//! `overlord status`, the workspace's sessions, merge slots and scheduled jobs in one
 //! read, keys in TS's order.
 //!
 //! Its parts that later layers own are [`StatusSections`], whose default methods answer as the baseline does for a
@@ -22,7 +22,6 @@ use crate::future::BoxFuture;
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{SelfReview, Size, Slot, SlotState, live_slots, self_review_on};
 use crate::merge::train::{TrainState, TrainView, carried_slot_rows};
-use crate::pins::{EndedPin, PinView, Store};
 use crate::profile::Profile;
 use crate::session_host::{SessionNode, SessionPane};
 use crate::store::job_state::{cron_fire, last_end};
@@ -222,7 +221,7 @@ pub struct JobView {
     pub run: RunView,
 }
 
-/// The session map, the later layers' parts and the open pins (`overlord status`).
+/// The session map and the later layers' parts (`overlord status`).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SwarmStatus {
     pub workspace: String,
@@ -257,10 +256,6 @@ pub struct SwarmStatus {
     /// The supervisor's open incidents; absent while it does not run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incidents: Option<Vec<Incident>>,
-    /// What is still to do: the open pins whose end does not hold yet.
-    pub pins: Vec<PinView>,
-    /// The main session's notes and documents and the artifacts' pins that ended in the last week, newest first.
-    pub pins_done: Vec<EndedPin>,
 }
 
 /// The parts of `status` later layers fill.
@@ -508,10 +503,6 @@ fn auto_merge_change(db: &Db, key: &str) -> Result<Option<String>, Error> {
     )?))
 }
 
-/// How far back the Brief's Done part lists ended notes and documents, and how many at most.
-const ENDED_WINDOW_SECONDS: f64 = 7.0 * 86_400.0;
-const ENDED_LIMIT: usize = 30;
-
 /// The workers and bare sessions of `rows` (every session but the standing ones), in their order, each with its pane's
 /// view.
 async fn worker_sessions(s: &Swarm, rows: &[SessionLoad]) -> Result<Vec<StatusSession>, Error> {
@@ -555,7 +546,7 @@ async fn standing_sessions_view(
 }
 
 /// The session map: db rows joined with the session host's view of each home, the
-/// later layers' parts, and the open pins. `sessions` lists every session but the main one, each with its `profile`: the workers and bare sessions in creation order, then the standing one (the orchestrator), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
+/// later layers' parts. `sessions` lists every session but the main one, each with its `profile`: the workers and bare sessions in creation order, then the standing one (the orchestrator), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
 pub async fn status(
     s: &Swarm,
     key: &str,
@@ -605,7 +596,5 @@ pub async fn status(
         jobs: (!jobs.is_empty()).then_some(jobs),
         watchers: watchers_view(&db, key)?,
         incidents,
-        pins: Store::new(&db, key).open_now(now)?,
-        pins_done: Store::new(&db, key).ended_since(now, ENDED_WINDOW_SECONDS, ENDED_LIMIT)?,
     })
 }

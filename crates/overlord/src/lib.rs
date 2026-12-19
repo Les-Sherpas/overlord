@@ -1,5 +1,5 @@
 //! The `overlord` binary's library: the verb registry (`cli`), workspace resolution (`resolve`), the records of who
-//! exists (`store`, `pins`, `bind`), the settings library (`config`, with `telemetry`'s settings), the secrets store
+//! exists (`store`, `bind`), the settings library (`config`, with `telemetry`'s settings), the secrets store
 //! (`secrets`), the workspace's words (`vocab`), the swarm context and its reads (`swarm`), the identity and main
 //! gates (`caller`), what overlordd and the verbs tell a session (`notice`), the daemon runtime (`daemon`) and its
 //! HTTP surface (`api`), the session host (`rpc`, `session_host`) and the session files (`session_files`). Modules
@@ -56,8 +56,6 @@ pub mod node;
 pub mod notice;
 pub mod omp;
 pub mod orchestrator;
-pub mod pins;
-pub mod pins_pass;
 pub mod plugins;
 pub mod processes;
 pub mod profile;

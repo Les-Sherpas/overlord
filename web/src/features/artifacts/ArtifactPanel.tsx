@@ -86,7 +86,7 @@ export function ArtifactPanel({
     title: title ?? artifactId,
   });
   useFrameResize(frame, citing.pick?.seq, citing.frameResized);
-  const openChat = useOpenChat(artifact?.session);
+  const openChat = useOpenChat(artifact?.session ?? undefined);
   /** The session whose chat must open before a pick can be cited there: it is not mounted. */
   const offer = citing.chatless && artifact !== undefined ? artifact.session : null;
   const reveal = useReveal(artifactId);

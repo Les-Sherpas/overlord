@@ -3,7 +3,7 @@
 //! plain inserts: `initWorkspace` is layer 06's. The pure half (`encode`, `decode`, `nextSeq`, `padId`) is
 //! `overlord_core::ids`'s test.
 //!
-//! Beyond the TS block: `find_pin_id`, `near_ids` and `require_pin_id`, whose TS cases sit in the verbs' tests.
+//! Beyond the TS block: `near_ids`, whose TS cases sit in the verbs' tests.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,7 +14,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use crate::ids::{FoundId, NearTable, find_pin_id, near_ids, next_id, require_pin_id};
+use crate::ids::{NearTable, near_ids, next_id};
 use crate::{Db, testdb};
 use overlord_core::ids::decode;
 use overlord_core::{Env, Error};
@@ -92,65 +92,25 @@ fn two_writers_on_one_file_never_share_an_id_and_each_sees_its_own_ids_rise() {
     }
 }
 
-/// A pin row with id `id` and old id `old`.
-fn add_pin(db: &Db, id: &str, old: Option<&str>) {
+/// A subject row with id `id` and old id `old`.
+fn add_subject(db: &Db, id: &str, old: Option<&str>) {
     db.conn()
         .execute(
-            "INSERT INTO pins (workspace, id, text, level, created_ts, updated_ts, old_id)
-             VALUES (?1, ?2, 't', 'LOW', ?3, ?3, ?4)",
-            rusqlite::params![KEY, id, T0, old],
+            "INSERT INTO subjects (workspace, slug, title, id, old_id, created_ts) VALUES (?1, ?2, '', ?2, ?3, ?4)",
+            rusqlite::params![KEY, id, old, T0],
         )
         .unwrap();
-}
-
-#[test]
-fn find_id_by_id_else_by_old_id() {
-    let db = testdb();
-    add_workspace(&db, KEY);
-    add_pin(&db, "B", Some("ab12"));
-    let found = |given: &str| find_pin_id(&db, KEY, given).unwrap();
-    assert_eq!(
-        found("B"),
-        Some(FoundId {
-            id: "B".into(),
-            old: false
-        })
-    );
-    assert_eq!(
-        found("ab12"),
-        Some(FoundId {
-            id: "B".into(),
-            old: true
-        })
-    );
-    assert_eq!(found("b"), None);
 }
 
 #[test]
 fn near_ids_names_the_case_near_misses_never_the_id_itself() {
     let db = testdb();
     add_workspace(&db, KEY);
-    add_pin(&db, "Bc", Some("AB12"));
-    let pins = NearTable::Pins;
-    assert_eq!(near_ids(&db, pins, KEY, "bc").unwrap(), ["Bc"]);
-    assert_eq!(near_ids(&db, pins, KEY, "ab12").unwrap(), ["AB12"]);
+    add_subject(&db, "Bc", Some("AB12"));
+    let subjects = NearTable::Subjects;
+    assert_eq!(near_ids(&db, subjects, KEY, "bc").unwrap(), ["Bc"]);
+    assert_eq!(near_ids(&db, subjects, KEY, "ab12").unwrap(), ["AB12"]);
     let none: [&str; 0] = [];
-    assert_eq!(near_ids(&db, pins, KEY, "Bc").unwrap(), none);
-    assert_eq!(near_ids(&db, NearTable::Subjects, KEY, "bc").unwrap(), none);
-}
-
-#[test]
-fn require_id_resolves_an_old_id_and_refuses_naming_a_case_near_miss() {
-    let db = testdb();
-    add_workspace(&db, KEY);
-    add_pin(&db, "Bc", Some("ab12"));
-    assert_eq!(require_pin_id(&db, KEY, "ab12").unwrap(), "Bc");
-    let err = require_pin_id(&db, KEY, "bc").unwrap_err();
-    assert!(matches!(err, Error::Refused { .. }), "{err:?}");
-    assert_eq!(
-        err.message(),
-        "no pin 'bc' in workspace '/test/workspace': ids are case-sensitive, did you mean Bc?"
-    );
-    let err = require_pin_id(&db, KEY, "zz").unwrap_err();
-    assert_eq!(err.message(), "no pin 'zz' in workspace '/test/workspace'");
+    assert_eq!(near_ids(&db, subjects, KEY, "Bc").unwrap(), none);
+    assert_eq!(near_ids(&db, subjects, "/elsewhere", "bc").unwrap(), none);
 }

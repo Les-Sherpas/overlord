@@ -31,13 +31,13 @@ impl Filter {
     }
 }
 
-/// Why a doc of `source` cannot be deleted; none for a retained one. A ticket, note, pin or transcript doc is derived
+/// Why a doc of `source` cannot be deleted; none for a retained one. A ticket, note or transcript doc is derived
 /// from its record: the next index pass would write it again, so it goes with its record, never on its own.
 pub fn undeletable(source: &str) -> Option<&'static str> {
     match source {
         "retain" => None,
-        "subject" | "note" | "pin" => Some(
-            "Indexed from a ticket, note or pin: the next index pass would write it again. It goes when that record does.",
+        "subject" | "note" => Some(
+            "Indexed from a ticket or note: the next index pass would write it again. It goes when that record does.",
         ),
         _ => Some(
             "Indexed from a session transcript: the next index pass would write it again. It goes when the transcript does.",

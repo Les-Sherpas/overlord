@@ -1,9 +1,10 @@
 //! A slot that becomes callable tells the orchestrator once per head, and one left uncalled on a free base is chased:
-//! a nudge after ten minutes, a Keep in mind pin for the main session after thirty.
+//! a nudge after ten minutes. Under `merge.auto-merge: ask` the user is asked through the main session's `go` question.
 
 use super::*;
-use crate::pins::Store as Pins;
+use crate::lenses::questions::{Question, QuestionKind};
 use crate::sha::short;
+use crate::store::asks::{AskKind, pending_asks};
 
 /// The callable windows as the pass reads them, in seconds: the settings' defaults, which this fixture stores nothing
 /// for.
@@ -13,12 +14,6 @@ use crate::sha::short;
     reason = "a whole number of seconds"
 )]
 const NUDGE_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_NUDGE_SECONDS as f64;
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "a whole number of seconds"
-)]
-const PIN_AFTER_SECONDS: f64 = crate::config::stored::CALLABLE_PIN_SECONDS as f64;
 
 /// `#5` open on `head`, its rust check in `linux` (`SUCCESS`, `PENDING`…) and a docs preview check that failed, which
 /// the workspace's `merge.ignored-checks` ignores.
@@ -91,14 +86,13 @@ pub(super) async fn round(fx: &Fx, at: f64) {
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
 }
 
-/// The open Keep in mind pins about uncalled slots, by source.
-fn uncalled_pins(fx: &Fx) -> Vec<String> {
-    Pins::new(&fx.db(), KEY)
-        .list(false)
+/// The main session's open questions asking the user to approve a slot's call.
+fn approval_questions(fx: &Fx) -> Vec<Question> {
+    pending_asks(&fx.db(), &["Lead".to_owned()])
         .unwrap()
         .into_iter()
-        .filter_map(|p| p.source)
-        .filter(|s| s.starts_with("merge-uncalled:"))
+        .filter(|a| a.kind == AskKind::Question && a.request.starts_with("merge-call-"))
+        .map(|a| serde_json::from_str(&a.html).unwrap())
         .collect()
 }
 
@@ -230,7 +224,7 @@ async fn a_slot_whose_head_moved_tells_again_only_once_callable_on_the_new_head(
 }
 
 #[tokio::test]
-async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_its_call() {
+async fn a_slot_left_uncalled_is_nudged_once_and_asks_the_user_nothing() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
@@ -251,24 +245,9 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
         )),
         "{told:?}"
     );
-    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
-    round(&fx, told_at + PIN_AFTER_SECONDS).await;
-    round(&fx, told_at + PIN_AFTER_SECONDS + 60.0).await;
-    assert_eq!(uncalled_pins(&fx), ["merge-uncalled:1"]);
-    assert_eq!(
-        told_orch(&fx).len(),
-        2,
-        "the pin tells the orchestrator nothing"
-    );
-    let pin = Pins::new(&fx.db(), KEY).list(false).unwrap().remove(0);
-    assert_eq!(pin.title, "Merge slot #1 uncalled for 15 min");
-    // Called at last: the pin is done.
-    fx.sql(&format!(
-        "UPDATE merge_slot SET state='called', called_ts={0}, expires_ts={0} + 3600 WHERE pr=5",
-        told_at + PIN_AFTER_SECONDS + 120.0
-    ));
-    round(&fx, told_at + PIN_AFTER_SECONDS + 180.0).await;
-    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+    round(&fx, told_at + 20.0 * NUDGE_AFTER_SECONDS).await;
+    assert_eq!(told_orch(&fx).len(), 2, "nudged once, never again");
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
 }
 
 #[tokio::test]
@@ -309,7 +288,7 @@ fn set_auto_merge(fx: &Fx, mode: &str) {
 }
 
 #[tokio::test]
-async fn under_ask_a_callable_slot_raises_a_high_note_for_the_user_once_and_is_told_to_call_only_when_approved()
+async fn under_ask_a_callable_slot_raises_a_go_question_once_and_is_told_to_call_only_when_approved()
  {
     let fx = Fx::new();
     set_auto_merge(&fx, "ask");
@@ -325,35 +304,59 @@ async fn under_ask_a_callable_slot_raises_a_high_note_for_the_user_once_and_is_t
         "{}",
         told[0]
     );
-    let pins = Pins::new(&fx.db(), KEY).list(false).unwrap();
-    assert_eq!(pins.len(), 1, "one note for the user");
-    assert_eq!(pins[0].source.as_deref(), Some("merge-uncalled:1"));
-    assert_eq!(pins[0].level, overlord_core::levels::Level::High);
-    assert_eq!(
-        pins[0].cmd.as_deref(),
-        Some("overlord merge approve --slot 1")
-    );
-    assert!(pins[0].text.contains(MERGE_REPO), "{}", pins[0].text);
-    assert!(pins[0].text.contains("`main`"), "{}", pins[0].text);
+    let asked = approval_questions(&fx);
+    assert_eq!(asked.len(), 1, "one question, in the main session's chat");
+    let q = &asked[0];
+    assert_eq!(q.id, "merge-call-1");
+    assert_eq!(q.title, "Call merge slot #1?");
+    let context = q.context.join("\n");
+    assert!(context.contains(MERGE_REPO), "{context}");
+    assert!(context.contains("`main`"), "{context}");
+    assert!(context.contains("no deploy listed"), "{context}");
+    let QuestionKind::Go { sets_going, .. } = &q.kind else {
+        panic!("not a go question: {q:?}");
+    };
     assert!(
-        pins[0].text.contains("no deploy listed"),
-        "{}",
-        pins[0].text
+        sets_going.contains("`overlord merge approve --slot 1`"),
+        "{sets_going}"
     );
 
     round(&fx, T0 + 2.0).await;
     assert_eq!(told_orch(&fx).len(), 1, "asked once per head");
-    assert_eq!(uncalled_pins(&fx).len(), 1, "the note stays while it waits");
+    assert_eq!(
+        approval_questions(&fx).len(),
+        1,
+        "the question stays while it waits"
+    );
 
-    // The user's yes: the slot is callable like under `yes`, its note ends, the orchestrator is told to call it.
+    // The user's yes: the slot is callable like under `yes`, the orchestrator is told to call it.
     crate::merge::slots::approve(&fx.db(), KEY, 1, T0 + 3.0).unwrap();
     round(&fx, T0 + 4.0).await;
     assert_eq!(told_orch(&fx).last(), Some(&ready_to_call(HEAD_A)));
-    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
 }
 
 #[tokio::test]
-async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_high_note_like_under_ask() {
+async fn under_ask_the_question_is_withdrawn_once_the_slot_no_longer_waits_for_it() {
+    let fx = Fx::new();
+    set_auto_merge(&fx, "ask");
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    open_with_checks(&fx, HEAD_A, "SUCCESS");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+    // The slot is cancelled: it leaves the plan, its question goes, the card marked withdrawn.
+    fx.sql("UPDATE merge_slot SET state='cancelled' WHERE slot_no=1");
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+    let last = crate::store::asks::latest_question(&fx.db(), "Lead", "merge-call-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.state, crate::store::asks::AskState::Superseded);
+}
+
+#[tokio::test]
+async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_question_like_under_ask() {
     let fx = Fx::new();
     set_auto_merge(&fx, "deploys-ask");
     crate::store::stored::store_value(&fx.db(), KEY, "merge.deploys", "Alice-Dev/*", T0).unwrap();
@@ -370,14 +373,10 @@ async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_high_note_li
         "{}",
         told[0]
     );
-    let pins = Pins::new(&fx.db(), KEY).list(false).unwrap();
-    assert_eq!(pins.len(), 1, "one note for the user");
-    assert_eq!(pins[0].level, overlord_core::levels::Level::High);
-    assert!(
-        pins[0].text.contains("a merge there deploys"),
-        "{}",
-        pins[0].text
-    );
+    let asked = approval_questions(&fx);
+    assert_eq!(asked.len(), 1, "one question for the user");
+    let context = asked[0].context.join("\n");
+    assert!(context.contains("a merge there deploys"), "{context}");
 }
 
 #[tokio::test]
@@ -397,20 +396,20 @@ async fn under_deploys_ask_a_slot_of_a_repo_that_does_not_deploy_is_told_to_call
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
-    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
 }
 
 #[tokio::test]
-async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
+async fn under_no_a_ready_slot_tells_nobody_and_raises_no_question() {
     let fx = Fx::new();
     set_auto_merge(&fx, "no");
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
-    round(&fx, T0 + NUDGE_AFTER_SECONDS + PIN_AFTER_SECONDS).await;
+    round(&fx, T0 + 3.0 * NUDGE_AFTER_SECONDS).await;
     assert_eq!(told_orch(&fx), Vec::<String>::new());
-    assert_eq!(uncalled_pins(&fx), Vec::<String>::new());
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
 }
 
 /// écluse's API, in process at `http://ecluse.test`: answers `GET /v1/queues` with `queues`.

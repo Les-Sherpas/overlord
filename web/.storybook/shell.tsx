@@ -31,7 +31,7 @@ export const STORY_MAIN: MainState = { asks: 1, name: "Lead", state: "Idle", ton
 export const STORY_LINKS: readonly RailLink[] = [
   { alarm: 1, count: 3, label: "Tasks", tip: null, to: "/tasks", words: null },
   { alarm: 0, count: 2, label: "Messages", tip: null, to: "/messages", words: null },
-  { alarm: 0, count: 3, label: "Notes", tip: null, to: "/notes", words: null },
+  { alarm: 0, count: null, label: "Artifacts", tip: null, to: "/artifacts", words: null },
   { alarm: 0, count: 1, label: "Processes", tip: null, to: "/processes", words: null },
   { alarm: 0, count: 2, label: "Roles & jobs", tip: null, to: "/roles", words: null },
   { alarm: 0, count: null, label: "Schedules", tip: null, to: "/schedules", words: null },

@@ -102,7 +102,7 @@ export type InboxPanel = {
  * answer to the view (the rows, the total, the filter menus' counts): the filters, the search, the order and the
  * paging are the server's. Its default view is every todo the user can act on, most pressing first; the Needs reply
  * chip narrows it to the inbound messages waiting on a reply, grouped by where each stands on it. The pager under the
- * table jumps to any page, which reads only that page's rows. Keep in mind notes stay in the Brief. A row opens the
+ * table jumps to any page, which reads only that page's rows. A row opens the
  * todo's panel beside the table (named in the URL's `todo`); a linked ticket in its Task cell opens that ticket's
  * session chat. Rows select for Done, Postpone and Cancel in bulk, the page's or every todo the view matches. A failed
  * todos read says so in place of the table, never as "no todos".

@@ -7,7 +7,7 @@
 //!
 //! An override of a ruled prompt the parser refuses, left in `prompt_overrides` by step 87 (it could not read it into a
 //! layer), never stops a session's prompt from rendering: the shipped part runs in its place, [`unreadable`] lists it for
-//! the note that says so (`prompts::unreadable_pin`), and Settings → Roles shows its text above the roles until a save
+//! the host alert that says so (`prompts::unreadable`), and Settings → Roles shows its text above the roles until a save
 //! or a revert replaces it.
 
 use overlord_core::Error;

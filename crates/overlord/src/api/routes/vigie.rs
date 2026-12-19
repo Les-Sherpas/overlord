@@ -20,7 +20,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// One webhook from Vigie: the signature (`Vigie-Signature: v1=<hex HMAC-SHA256(webhook key, "<timestamp>.<id>." + raw body)>`) and the timestamp (`Vigie-Timestamp`, within 300 s of now) are the only credential. While Vigie is on the types act: `scan.report` is told to the home workspace's main session, `todo.closed` ends the pins that wait on the to-do, `todos.changed` keeps the highest generation for the change stream. While it is off the route takes `ping` only: every other type is answered 503, which Vigie retries
+/// One webhook from Vigie: the signature (`Vigie-Signature: v1=<hex HMAC-SHA256(webhook key, "<timestamp>.<id>." + raw body)>`) and the timestamp (`Vigie-Timestamp`, within 300 s of now) are the only credential. While Vigie is on the types act: `scan.report` is told to the home workspace's main session, `todo.closed` is checked and remembered, `todos.changed` keeps the highest generation for the change stream. While it is off the route takes `ping` only: every other type is answered 503, which Vigie retries
 #[utoipa::path(
     post,
     path = "/vigie/events",

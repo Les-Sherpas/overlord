@@ -20,9 +20,9 @@ import {
   CpuIcon,
   GlobeIcon,
   InboxIcon,
+  LibraryBigIcon,
   ListTodoIcon,
   type LucideIcon,
-  NotebookPenIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -49,10 +49,10 @@ import { RailLinkCounts } from "./RailLinkCounts";
 
 /** The icon each rail page wears. */
 const RAIL_ICONS: Readonly<Record<RailLink["to"], LucideIcon>> = {
+  "/artifacts": LibraryBigIcon,
   "/browser": GlobeIcon,
   "/memory": BrainIcon,
   "/messages": InboxIcon,
-  "/notes": NotebookPenIcon,
   "/processes": CpuIcon,
   "/roles": BriefcaseBusinessIcon,
   "/schedules": CalendarClockIcon,

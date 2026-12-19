@@ -12,7 +12,6 @@
 mod alerts;
 mod cells;
 mod followups;
-mod pins;
 mod processes;
 mod projects;
 mod ticket_from_message;
@@ -36,7 +35,6 @@ use crate::api::http::{ApiError, Call, Params, Reply, Shared, Target, ok, param}
 use crate::api::reads::session_summaries;
 use crate::api::schema::{self, Project};
 
-pub(crate) use pins::pin_set_done;
 pub(crate) use processes::{Processes, processes_view};
 
 /// Whether a footprint analysis of a repository runs now.
@@ -76,7 +74,7 @@ fn not_found(e: Error) -> Error {
     }
 }
 
-/// A todo's, a follow-up's, a pin's or an alert's path.
+/// A todo's, a follow-up's or an alert's path.
 #[derive(Debug, Deserialize)]
 struct IdPath {
     id: String,
@@ -88,10 +86,6 @@ fn todo_target(params: Params<'_>) -> String {
 
 fn followup_target(params: Params<'_>) -> String {
     format!("followup {}", param(params, "id"))
-}
-
-fn pin_target(params: Params<'_>) -> String {
-    format!("pin {}", param(params, "id"))
 }
 
 fn alert_target(params: Params<'_>) -> String {
@@ -161,10 +155,6 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(
             audited("followup.dismiss", Target::Params(followup_target))
                 .on(routes!(followups::followup_dismiss)),
-        )
-        .routes(audited("pin.done", Target::Params(pin_target)).on(routes!(pins::pin_mark_done)))
-        .routes(
-            audited("pin.undone", Target::Params(pin_target)).on(routes!(pins::pin_mark_undone)),
         )
         .routes(
             audited("alert.dismiss", Target::Params(alert_target))

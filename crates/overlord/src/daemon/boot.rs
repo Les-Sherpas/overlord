@@ -46,7 +46,6 @@ pub enum PassName {
     Nodes,
     Blockers,
     Todos,
-    Pins,
     Chantiers,
     McpLogins,
     Alert,
@@ -60,7 +59,7 @@ pub enum PassName {
 
 /// The order a round runs them in: prs before reconcile, whose weighing reads the pull requests it records; nodes
 /// before blockers, which settles the `node-online` cards the nodes pass raises.
-pub const PASS_ORDER: [PassName; 23] = [
+pub const PASS_ORDER: [PassName; 22] = [
     PassName::Snapshot,
     PassName::PromptOverrides,
     PassName::Prs,
@@ -74,7 +73,6 @@ pub const PASS_ORDER: [PassName; 23] = [
     PassName::Nodes,
     PassName::Blockers,
     PassName::Todos,
-    PassName::Pins,
     PassName::Chantiers,
     PassName::McpLogins,
     PassName::Alert,

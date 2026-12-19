@@ -1,25 +1,25 @@
 //! MCP logins are omp's: what Overlord reads of them is omp's typed `mcp_test` answer for each HTTP server of `mcp.json`
 //! (scripted here as the response `omp --mode rpc` prints), and what it does with them is a badge that says whether a
-//! session can use the server, a Keep in mind note while a login is missing, and `/mcp reload` for running sessions after
-//! a login.
+//! session can use the server, the host alert `mcp-logins` while a login is missing, and `/mcp reload` for running
+//! sessions after a login.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::daemon::boot::Pass;
 use crate::mcp_auth::{
-    LoginState, McpLoginsPass, ServerState, expired_title, probe, reload_sessions,
+    ALERT_KEY, LoginState, McpLoginsPass, ServerState, expired_title, expired_why, probe,
+    reload_sessions,
 };
-use crate::pins::{PinInput, Store as Pins};
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_access::mcp_setting_id;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, PROGRAM, SessionHost, SessionPane};
+use crate::store::host_alerts::{self, HostAlert};
 use crate::store::stored::store_value;
 use crate::tests::api_support::{Fixture, KEY, T0};
 use overlord_core::exec::Ran;
-use overlord_core::levels::Level;
 use overlord_core::{Error, FakeExec};
 use serde_json::{Value, json};
 
@@ -65,13 +65,14 @@ fn omp_says(servers: &[Value]) -> Arc<FakeExec> {
     Arc::new(FakeExec::new().on("--only-mcp", Ran::ok(crate::mcp_auth::omp_tested(servers))))
 }
 
-fn open_pins(f: &Fixture) -> Vec<String> {
-    Pins::new(&f.open_db(), KEY)
-        .list(false)
-        .unwrap()
-        .into_iter()
-        .map(|pin| pin.title)
-        .collect()
+/// The open `mcp-logins` alert at `now`.
+fn alert(f: &Fixture, now: f64) -> Option<HostAlert> {
+    host_alerts::get(&f.open_db(), ALERT_KEY, now).unwrap()
+}
+
+/// The open `mcp-logins` alert's `what` at `now`.
+fn alert_what(f: &Fixture, now: f64) -> Option<String> {
+    alert(f, now).map(|a| a.what)
 }
 
 fn state_of(states: &[ServerState], name: &str) -> (LoginState, Option<String>) {
@@ -110,25 +111,29 @@ async fn a_server_omp_connects_is_connected_and_one_it_cannot_reach_is_an_error_
 }
 
 #[tokio::test]
-async fn a_login_omp_is_refused_at_is_a_note_in_the_brief_until_the_server_connects_again() {
+async fn a_login_omp_is_refused_at_is_a_host_alert_until_the_server_connects_again() {
     let f = fixture();
-    let db = f.open_db();
     let mut pass = McpLoginsPass::new(omp_says(&[refused("slack")]));
     pass.run(&f.swarm(T0)).await.unwrap();
-    assert_eq!(open_pins(&f), [expired_title(&["slack"])]);
-    assert_eq!(expired_title(&["slack"]), "Slack login expired");
-    let pin = &Pins::new(&db, KEY).list(false).unwrap()[0];
-    assert_eq!(pin.cmd.as_deref(), Some("overlord mcp-auth login slack"));
+    let raised = alert(&f, T0).unwrap();
+    assert_eq!(raised.what, "Slack login expired");
+    assert_eq!(
+        raised.why,
+        "Run `overlord mcp-auth login slack` to log in again: Slack"
+    );
+    assert_eq!(raised.expires, None);
 
-    // An error asking omp is no verdict: the note stays.
+    // An error asking omp is no verdict: the alert stays, its episode kept.
     let mut pass = McpLoginsPass::new(omp_says(&[unreachable("slack")]));
     pass.run(&f.swarm(T0 + 1_000.0)).await.unwrap();
-    assert_eq!(open_pins(&f), [expired_title(&["slack"])]);
+    let kept = alert(&f, T0 + 1_000.0).unwrap();
+    assert_eq!(kept.what, raised.what);
+    assert_eq!(kept.since, raised.since);
 
-    // The login done again: omp connects, the note is marked done.
+    // The login done again: omp connects, the alert is cleared.
     let mut pass = McpLoginsPass::new(omp_says(&[connected("slack", 33)]));
     pass.run(&f.swarm(T0 + 2_000.0)).await.unwrap();
-    assert_eq!(open_pins(&f), Vec::<String>::new());
+    assert_eq!(alert(&f, T0 + 2_000.0), None);
 }
 
 /// A fixture whose `mcp.json` lists the HTTP servers `names`, none with a header of its own.
@@ -157,15 +162,6 @@ fn fixture_of(names: &[&str]) -> Fixture {
     f
 }
 
-fn pin_levels(f: &Fixture) -> Vec<(String, Level)> {
-    Pins::new(&f.open_db(), KEY)
-        .list(false)
-        .unwrap()
-        .into_iter()
-        .map(|pin| (pin.title, pin.level))
-        .collect()
-}
-
 /// Every role starts with exactly `servers`, whatever its default.
 fn start_roles_with(db: &overlord_db::Db, servers: &str) {
     for profile in Profile::ALL {
@@ -174,7 +170,7 @@ fn start_roles_with(db: &overlord_db::Db, servers: &str) {
 }
 
 #[tokio::test]
-async fn logged_out_servers_a_role_starts_with_share_one_medium_pin_that_survives_restarts_untouched()
+async fn logged_out_servers_a_role_starts_with_share_one_alert_that_survives_restarts_and_names_them_all()
  {
     let f = fixture_of(&["apify", "slack", "stripe-athome", "medicap"]);
     let db = f.open_db();
@@ -185,75 +181,59 @@ async fn logged_out_servers_a_role_starts_with_share_one_medium_pin_that_survive
         refused("slack"),
         refused("stripe-athome"),
         refused("medicap"),
-    ];
-    let out = out.to_vec();
-
-    // The eleven-pin days: an older overlordd held one pin per server, High.
-    let pins = Pins::new(&db, KEY);
-    for name in ["apify", "stripe-athome"] {
-        let old = PinInput {
-            title: expired_title(&[name]),
-            text: String::new(),
-            links: Vec::new(),
-            cmd: None,
-            level: Level::High,
-            until: None,
-            expires_in: None,
-            doc: None,
-        };
-        pins.keep_source_pin(&format!("mcp-login:{name}"), T0, Some(&old))
-            .unwrap();
-    }
-    assert_eq!(open_pins(&f).len(), 2);
+    ]
+    .to_vec();
 
     let mut pass = McpLoginsPass::new(omp_says(&out));
     pass.run(&f.swarm(T0)).await.unwrap();
+    let first = alert(&f, T0).unwrap();
     assert_eq!(
-        pin_levels(&f),
-        [("2 MCP logins expired".to_owned(), Level::Medium)],
-        "one pin, medium, only the servers a role starts with; the per-server pins are done"
+        first.what, "2 MCP logins expired",
+        "only the servers a role starts with"
     );
-    let first = pins.list(false).unwrap()[0].clone();
-    assert_eq!(first.cmd.as_deref(), Some("overlord mcp-auth status"));
+    assert_eq!(first.why, expired_why(&["apify", "slack"]));
+    assert_eq!(
+        first.why,
+        "Run `overlord mcp-auth status` to log in again: Apify, Slack"
+    );
 
-    // A restart: a new pass asks again and finds the same set: the same pin, not rewritten.
+    // A restart: a new pass asks again and finds the same set: the same alert, its episode kept.
     let mut restarted = McpLoginsPass::new(omp_says(&out));
     restarted.run(&f.swarm(T0 + 5_000.0)).await.unwrap();
-    assert_eq!(pins.list(false).unwrap(), std::slice::from_ref(&first));
-    assert_eq!(pins.list(true).unwrap().len(), 3, "no new pin was added");
+    let again = alert(&f, T0 + 5_000.0).unwrap();
+    assert_eq!((again.what, again.since), (first.what.clone(), first.since));
 
-    // omp cannot answer for one server: it keeps its place. One logs in: the pin is rewritten in place.
+    // omp cannot answer for one server: it keeps its place. One logs in: the alert is rewritten, same episode.
     let mut pass = McpLoginsPass::new(omp_says(&[refused("apify"), unreachable("slack")]));
     pass.run(&f.swarm(T0 + 10_000.0)).await.unwrap();
     assert_eq!(
-        open_pins(&f),
-        [expired_title(&["apify", "slack"])],
+        alert_what(&f, T0 + 10_000.0),
+        Some(expired_title(&["apify", "slack"])),
         "an error is no verdict"
     );
     let mut pass = McpLoginsPass::new(omp_says(&[refused("apify"), connected("slack", 33)]));
     pass.run(&f.swarm(T0 + 20_000.0)).await.unwrap();
-    let rewritten = pins.list(false).unwrap();
-    assert_eq!(rewritten.len(), 1);
-    assert_eq!(rewritten[0].id, first.id);
-    assert_eq!(rewritten[0].title, "Apify login expired");
+    let rewritten = alert(&f, T0 + 20_000.0).unwrap();
+    assert_eq!(rewritten.what, "Apify login expired");
     assert_eq!(
-        rewritten[0].cmd.as_deref(),
-        Some("overlord mcp-auth login apify")
+        rewritten.why,
+        "Run `overlord mcp-auth login apify` to log in again: Apify"
     );
+    assert_eq!(rewritten.since, first.since);
 
-    // Every login done: the pin is marked done.
+    // Every login done: the alert is cleared.
     let mut pass = McpLoginsPass::new(omp_says(&[connected("apify", 3), connected("slack", 33)]));
     pass.run(&f.swarm(T0 + 30_000.0)).await.unwrap();
-    assert_eq!(open_pins(&f), Vec::<String>::new());
+    assert_eq!(alert(&f, T0 + 30_000.0), None);
 }
 
 #[tokio::test]
-async fn a_server_no_role_starts_with_raises_no_pin() {
+async fn a_server_no_role_starts_with_raises_no_alert() {
     let f = fixture_of(&["stripe-athome"]);
     start_roles_with(&f.open_db(), "slack");
     let mut pass = McpLoginsPass::new(omp_says(&[refused("stripe-athome")]));
     pass.run(&f.swarm(T0)).await.unwrap();
-    assert_eq!(open_pins(&f), Vec::<String>::new());
+    assert_eq!(alert(&f, T0), None);
 }
 
 #[tokio::test]

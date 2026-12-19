@@ -121,7 +121,10 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "todo link"
         | "todo unlink"
         | "todo set-level"
-        | "pin list"
+        // Any session files, ends and lists its artifacts: `artifact end` refuses one another session authored.
+        | "artifact publish"
+        | "artifact end"
+        | "artifact list"
         // Any session reads and sets lenses; the verb refuses a dashboard lens unless the main session or the role's switch allows it.
         | "lens set"
         | "lens remove"
@@ -181,10 +184,6 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "todo add"
         // The handler refuses the user too: it is the main session's close of the todos it recorded, the user has set-state.
         | "todo state"
-        | "pin add"
-        | "pin edit"
-        | "pin done"
-        | "pin undone"
         | "rule set"
         | "rule clear"
         | "project list"

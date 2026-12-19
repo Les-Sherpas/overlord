@@ -151,10 +151,10 @@ async fn unset(ctx: Ctx) -> Result<Output, Error> {
     finish(ctx, state).await
 }
 
-/// The prompt's state, and for a brief the rewrite of every workspace's briefs. The note of unreadable overrides is held
+/// The prompt's state, and for a brief the rewrite of every workspace's briefs. The alert of unreadable overrides is held
 /// first, so a fix or a revert clears it at once.
 async fn finish(mut ctx: Ctx, state: prompts::PromptState) -> Result<Output, Error> {
-    prompts::unreadable_pin::keep_unreadable_pins(ctx.db()?, ctx.now)?;
+    prompts::unreadable::keep_unreadable_alert(ctx.db()?, ctx.now)?;
     let rewritten = if prompts::def(&state.id)?.reach == Reach::Briefs {
         let key = ctx.key()?.to_owned();
         let swarm = Swarm::of(ctx.take_db()?, &ctx.env, Arc::clone(&ctx.clock), ctx.rpc()?)?;

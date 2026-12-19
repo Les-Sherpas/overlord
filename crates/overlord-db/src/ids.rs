@@ -2,9 +2,7 @@
 //! `next_seq`, `did_you_mean`) is `overlord_core::ids`.
 
 use overlord_core::Error;
-use overlord_core::ids::{did_you_mean, encode, next_seq};
-use overlord_core::json::repr;
-use rusqlite::OptionalExtension;
+use overlord_core::ids::{encode, next_seq};
 
 use crate::Db;
 
@@ -41,42 +39,15 @@ pub fn next_id(db: &Db, workspace: &str) -> Result<String, Error> {
 /// The tables `near_ids` searches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NearTable {
-    Pins,
     Subjects,
 }
 
 impl NearTable {
     pub fn name(self) -> &'static str {
         match self {
-            NearTable::Pins => "pins",
             NearTable::Subjects => "subjects",
         }
     }
-}
-
-/// The row an id names: `old` when `given` was its old id.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FoundId {
-    pub id: String,
-    pub old: bool,
-}
-
-/// The pin id `given` names: itself, else the pin whose `old_id` it is; `None` when neither.
-pub fn find_pin_id(db: &Db, workspace: &str, given: &str) -> Result<Option<FoundId>, Error> {
-    let lookup = |column: &str| -> Result<Option<String>, Error> {
-        Ok(db
-            .conn()
-            .query_row(
-                &format!("SELECT id FROM pins WHERE workspace=?1 AND {column}=?2"),
-                [workspace, given],
-                |row| row.get(0),
-            )
-            .optional()?)
-    };
-    if let Some(id) = lookup("id")? {
-        return Ok(Some(FoundId { id, old: false }));
-    }
-    Ok(lookup("old_id")?.map(|id| FoundId { id, old: true }))
 }
 
 /// Ids and old ids in `table` equal to `given` but for case: what a refusal names, never what resolves.
@@ -96,21 +67,4 @@ pub fn near_ids(
         .filter(|id| id.as_ref().map_or(true, |id| id != given))
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(ids)
-}
-
-/// `find_pin_id`, with a stderr note when it went through an old id; else a refusal naming any case near-miss.
-pub fn require_pin_id(db: &Db, workspace: &str, given: &str) -> Result<String, Error> {
-    if let Some(hit) = find_pin_id(db, workspace, given)? {
-        if hit.old {
-            tracing::info!("{given} is the old id of pin {}", hit.id);
-        }
-        return Ok(hit.id);
-    }
-    let near = near_ids(db, NearTable::Pins, workspace, given)?;
-    Err(Error::refused(format!(
-        "no pin {} in workspace {}{}",
-        repr(given),
-        repr(workspace),
-        did_you_mean(&near),
-    )))
 }

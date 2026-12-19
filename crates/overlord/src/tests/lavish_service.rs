@@ -8,13 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::api::ApiDeps;
-use crate::api::actions::answered_by_message;
 use crate::api::auth::sessions::create_session;
-use crate::api::http::Caller;
 use crate::lavish::runtime::{Lavish, Timing};
 use crate::lavish::service::{self, Author, Ender, Scheme};
-use crate::lavish::store::{self, ArtifactState};
-use crate::pins::Store as Pins;
+use crate::lavish::store::{self, ArtifactKind, ArtifactState};
 use crate::store::tickets::{NewTicket, add};
 use api_support::{Fixture, KEY, T0};
 use lavish_support::{FakeSpawner, Mode, lavish_root, listening, node_exec};
@@ -98,7 +95,7 @@ fn lavish_calls(rig: &Rig, path: &str) -> Vec<lavish_support::Seen> {
 }
 
 #[tokio::test]
-async fn publishing_inside_the_ticket_worktree_stores_the_row_opens_lavish_and_pins_the_brief() {
+async fn publishing_inside_the_ticket_worktree_stores_the_row_and_opens_lavish() {
     let rig = rig();
     let file = write(rig.tree.path(), ".lavish/billing/index.html", PAGE);
     let published = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
@@ -108,21 +105,25 @@ async fn publishing_inside_the_ticket_worktree_stores_the_row_opens_lavish_and_p
     assert_eq!(published.title, "Billing options");
     assert_eq!(
         published.url,
-        format!(
-            "http://workspace.test/sessions/Ann?artifact={}",
-            published.id
-        )
+        format!("http://workspace.test/artifacts?artifact={}", published.id)
     );
     let db = rig.fixture.open_db();
     let row = store::get(&db, KEY, &published.id).unwrap().unwrap();
     assert_eq!(
         (
-            row.session.as_str(),
+            row.kind,
+            row.session.as_deref(),
             row.slug.as_deref(),
             row.state,
-            row.lavish_key.as_str()
+            row.lavish_key.as_deref()
         ),
-        ("Ann", Some("t1"), ArtifactState::Open, "fakekey")
+        (
+            ArtifactKind::Lavish,
+            Some("Ann"),
+            Some("t1"),
+            ArtifactState::Open,
+            Some("fakekey")
+        )
     );
     assert_eq!(row.file, std::fs::canonicalize(&file).unwrap());
     // Lavish was asked to open the canonical file, `reopen` set.
@@ -137,97 +138,11 @@ async fn publishing_inside_the_ticket_worktree_stores_the_row_opens_lavish_and_p
         body,
         serde_json::json!({ "file": row.file, "reopen": true })
     );
-    // One Brief pin, held by its source key, titled with the artifact's title, linking to the author's chat.
-    let pins = Pins::new(&db, KEY).list(false).unwrap();
-    let pin = pins
-        .iter()
-        .find(|p| p.source.as_deref() == Some(format!("artifact:{}", published.id).as_str()))
-        .unwrap();
-    assert_eq!(
-        (pin.title.as_str(), pin.links.clone()),
-        ("Billing options", vec![published.url.clone()])
-    );
-    // The same file again is the same artifact and still one pin.
+    // The same file again is the same artifact.
     let again = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
         .await
         .unwrap();
     assert_eq!(again.id, published.id);
-    assert_eq!(Pins::new(&db, KEY).list(false).unwrap().len(), pins.len());
-}
-
-#[tokio::test]
-async fn the_users_feedback_to_the_author_takes_the_artifact_off_keep_in_mind_until_it_is_published_again()
- {
-    let rig = rig();
-    let file = write(rig.tree.path(), ".lavish/billing/index.html", PAGE);
-    let published = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
-        .await
-        .unwrap();
-    let db = rig.fixture.open_db();
-    let source = format!("artifact:{}", published.id);
-    let pinned = || {
-        Pins::new(&db, KEY)
-            .list(false)
-            .unwrap()
-            .iter()
-            .any(|p| p.source.as_deref() == Some(source.as_str()))
-    };
-    let cite = format!(
-        "[cite · artifact {} · section#plans] What follows is about this part of the artifact \"Billing options\" (/x); open it before answering.\n> Plan B\nGo with B",
-        published.id
-    );
-    service::feedback_sent(&db, "Bob", &cite, T0 + 1.0).unwrap();
-    assert!(
-        pinned(),
-        "a message to another session answers nothing of Ann's"
-    );
-    service::feedback_sent(&db, "Ann", "no citation here", T0 + 1.0).unwrap();
-    assert!(pinned());
-    service::feedback_sent(&db, "Ann", &cite, T0 + 2.0).unwrap();
-    assert!(!pinned(), "answered: off Keep in mind");
-    assert_eq!(
-        store::get(&db, KEY, &published.id).unwrap().unwrap().state,
-        ArtifactState::Open,
-        "the artifact itself stays open for more feedback"
-    );
-    service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
-        .await
-        .unwrap();
-    assert!(pinned(), "published again: a new round to review");
-}
-
-#[tokio::test]
-async fn only_the_users_web_session_answers_an_artifact_by_citing_it() {
-    let rig = rig();
-    let file = write(rig.tree.path(), ".lavish/billing/index.html", PAGE);
-    let published = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
-        .await
-        .unwrap();
-    let db = rig.fixture.open_db();
-    let source = format!("artifact:{}", published.id);
-    let pinned = || {
-        Pins::new(&db, KEY)
-            .list(false)
-            .unwrap()
-            .iter()
-            .any(|p| p.source.as_deref() == Some(source.as_str()))
-    };
-    let cite = format!(
-        "[cite · artifact {} · section#plans] Go with B",
-        published.id
-    );
-    let caller = |from_web_session| Caller {
-        ip: None,
-        project: None,
-        from_web_session,
-    };
-    answered_by_message(&rig.deps, &caller(false), "Ann", &cite);
-    assert!(
-        pinned(),
-        "a prompt from another session or an API token answers nothing"
-    );
-    answered_by_message(&rig.deps, &caller(true), "Ann", &cite);
-    assert!(!pinned(), "the user's own message answers it");
 }
 
 #[tokio::test]
@@ -366,7 +281,7 @@ async fn a_frame_hands_lavishs_load_to_a_capability_bound_to_the_web_session_and
             .iter()
             .all(|c| c.header("origin") == Some(format!("http://127.0.0.1:{port}").as_str()))
     );
-    // The page's title is read at each frame; a changed one reaches the row and the pin.
+    // The page's title is read at each frame; a changed one reaches the row.
     write(
         rig.tree.path(),
         ".lavish/billing/index.html",
@@ -381,13 +296,7 @@ async fn a_frame_hands_lavishs_load_to_a_capability_bound_to_the_web_session_and
         store::get(&db, KEY, &published.id).unwrap().unwrap().title,
         "Billing, revised"
     );
-    assert!(
-        Pins::new(&db, KEY)
-            .list(false)
-            .unwrap()
-            .iter()
-            .any(|p| p.title == "Billing, revised")
-    );
+
     // A file that has gone cannot be framed.
     std::fs::remove_file(&file).unwrap();
     let gone = service::frame(&rig.deps, KEY, &published.id, Scheme::Light, &web.id)
@@ -401,7 +310,7 @@ async fn a_frame_hands_lavishs_load_to_a_capability_bound_to_the_web_session_and
 }
 
 #[tokio::test]
-async fn ending_closes_the_pin_tells_a_running_lavish_and_only_the_author_or_the_user_may() {
+async fn ending_tells_a_running_lavish_and_only_the_author_or_the_user_may() {
     let rig = rig();
     let file = write(rig.tree.path(), ".lavish/billing/index.html", PAGE);
     let published = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
@@ -417,35 +326,24 @@ async fn ending_closes_the_pin_tells_a_running_lavish_and_only_the_author_or_the
     assert_eq!(ended.state, ArtifactState::Ended);
     assert!(ended.ended_ts.is_some());
     assert_eq!(lavish_calls(&rig, "/api/end").len(), 1);
-    let db = rig.fixture.open_db();
-    assert!(
-        Pins::new(&db, KEY)
-            .list(false)
-            .unwrap()
-            .iter()
-            .all(|p| p.source.as_deref() != Some(format!("artifact:{}", published.id).as_str()))
-    );
+
     // Again, by the user: nothing changes and lavish is not asked twice.
     let again = service::end(&rig.deps, KEY, &published.id, Ender::User)
         .await
         .unwrap();
     assert_eq!(again.ended_ts, ended.ended_ts);
     assert_eq!(lavish_calls(&rig, "/api/end").len(), 1);
-    // Publishing the file again reopens the artifact and its pin comes back, though it was closed with this very title.
+    // Publishing the file again reopens the artifact.
     let back = service::publish(&rig.deps, &author("Ann"), file.to_str().unwrap())
         .await
         .unwrap();
     assert_eq!(back.id, published.id);
     assert_eq!(
-        store::get(&db, KEY, &back.id).unwrap().unwrap().state,
-        ArtifactState::Open
-    );
-    assert!(
-        Pins::new(&db, KEY)
-            .list(false)
+        store::get(&rig.fixture.open_db(), KEY, &back.id)
             .unwrap()
-            .iter()
-            .any(|p| p.source.as_deref() == Some(format!("artifact:{}", back.id).as_str()))
+            .unwrap()
+            .state,
+        ArtifactState::Open
     );
 }
 
@@ -543,4 +441,236 @@ async fn two_frames_of_one_artifact_at_once_take_turns_instead_of_superseding_ea
         lavish_calls(&rig, "/api/fakekey/chrome-loads/begin").len(),
         2
     );
+}
+
+fn files_of(paths: &[&Path]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn markdown_svg_and_images_file_rows_of_their_kind_with_copies_that_outlive_the_worktree() {
+    let rig = rig();
+    let md = write(
+        rig.tree.path(),
+        "notes/plan.md",
+        "intro\n\n```\n# not a title\n```\n\n# The plan\n\nbody",
+    );
+    let svg = write(
+        rig.tree.path(),
+        "flow.svg",
+        "<svg><title>Flow</title></svg>",
+    );
+    let one = write(rig.tree.path(), "a/shot.png", "png-a");
+    let two = write(rig.tree.path(), "b/shot.png", "png-b");
+    let db = rig.fixture.open_db();
+    let mut seen = Vec::new();
+    for (given, title, expect) in [
+        (files_of(&[&md]), None, ("The plan", ArtifactKind::Doc)),
+        (files_of(&[&svg]), None, ("Flow", ArtifactKind::Diagram)),
+        (
+            files_of(&[&one, &two]),
+            None,
+            ("shot", ArtifactKind::Images),
+        ),
+        (files_of(&[&md]), Some("Mine"), ("Mine", ArtifactKind::Doc)),
+    ] {
+        let kind = service::kind_of(&given).unwrap();
+        assert_eq!(kind, expect.1);
+        let published = service::file_documents(&rig.deps, &author("Ann"), kind, &given, title)
+            .await
+            .unwrap();
+        assert_eq!((published.title.as_str(), published.kind), expect);
+        assert_eq!(
+            published.url,
+            format!("http://workspace.test/artifacts?artifact={}", published.id)
+        );
+        let row = store::get(&db, KEY, &published.id).unwrap().unwrap();
+        assert_eq!(
+            (
+                row.kind,
+                row.session.as_deref(),
+                row.slug.as_deref(),
+                row.state
+            ),
+            (expect.1, Some("Ann"), Some("t1"), ArtifactState::Open)
+        );
+        assert_eq!(row.files.len(), given.len());
+        assert_eq!(row.file, row.files[0]);
+        for copy in &row.files {
+            assert!(
+                copy.is_file() && !copy.starts_with(rig.tree.path()),
+                "{}",
+                copy.display()
+            );
+            assert_eq!(
+                copy.parent().unwrap().file_name().unwrap().to_str(),
+                Some(published.id.as_str())
+            );
+        }
+        seen.push(row);
+    }
+    // Two images of one name keep apart, in reading order, with their own bytes.
+    let images = &seen[2];
+    assert_eq!(std::fs::read_to_string(&images.files[0]).unwrap(), "png-a");
+    assert_eq!(std::fs::read_to_string(&images.files[1]).unwrap(), "png-b");
+    // The copies survive the worktree, and the lavish server was never asked.
+    drop(std::fs::remove_dir_all(rig.tree.path()));
+    assert!(seen[0].files[0].is_file());
+    assert!(lavish_calls(&rig, "/api/sessions").is_empty());
+}
+
+#[tokio::test]
+async fn mixed_kinds_unknown_extensions_and_files_outside_the_worktree_are_refused() {
+    let rig = rig();
+    let html = write(rig.tree.path(), "p.html", PAGE);
+    let md = write(rig.tree.path(), "n.md", "# n");
+    let png = write(rig.tree.path(), "i.png", "x");
+    let outside = tempfile::tempdir().unwrap();
+    let away = write(outside.path(), "away.md", "# away");
+    for (given, says) in [
+        (files_of(&[&md, &html]), "alone"),
+        (files_of(&[&png, &md]), "n.md"),
+        (files_of(&[&html, &html]), "alone"),
+        (vec!["/x/data.csv".to_owned()], "data.csv"),
+        (Vec::new(), "no file"),
+    ] {
+        let refused = service::kind_of(&given).unwrap_err();
+        assert!(
+            refused.message().contains(says),
+            "{given:?}: {}",
+            refused.message()
+        );
+    }
+    let many = (0..21).map(|n| format!("/x/{n}.png")).collect::<Vec<_>>();
+    assert!(
+        service::kind_of(&many)
+            .unwrap_err()
+            .message()
+            .contains("more than 20")
+    );
+    let given = files_of(&[&away]);
+    let refused =
+        service::file_documents(&rig.deps, &author("Ann"), ArtifactKind::Doc, &given, None)
+            .await
+            .unwrap_err();
+    assert!(
+        refused.message().contains("outside"),
+        "{}",
+        refused.message()
+    );
+    let relative = vec!["n.md".to_owned()];
+    let refused = service::file_documents(
+        &rig.deps,
+        &author("Ann"),
+        ArtifactKind::Doc,
+        &relative,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message().contains("absolute"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(
+        store::list(&rig.fixture.open_db(), KEY, None, None, None)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_list_narrows_to_a_kind() {
+    let rig = rig();
+    let page = write(rig.tree.path(), "p.html", PAGE);
+    let md = write(rig.tree.path(), "n.md", "# n");
+    service::publish(&rig.deps, &author("Ann"), page.to_str().unwrap())
+        .await
+        .unwrap();
+    let given = files_of(&[&md]);
+    service::file_documents(&rig.deps, &author("Ann"), ArtifactKind::Doc, &given, None)
+        .await
+        .unwrap();
+    let db = rig.fixture.open_db();
+    let kinds = |kind| {
+        store::list(&db, KEY, None, None, kind)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(None).len(), 2);
+    assert_eq!(kinds(Some(ArtifactKind::Doc)), [ArtifactKind::Doc]);
+    assert_eq!(kinds(Some(ArtifactKind::Lavish)), [ArtifactKind::Lavish]);
+    assert_eq!(kinds(Some(ArtifactKind::Images)).len(), 0);
+}
+
+#[tokio::test]
+async fn a_document_has_no_review_to_end_and_a_link_to_another_kind_is_refused() {
+    let rig = rig();
+    let md = write(rig.tree.path(), "n.md", "# n");
+    let doc = service::file_documents(
+        &rig.deps,
+        &author("Ann"),
+        ArtifactKind::Doc,
+        &files_of(&[&md]),
+        None,
+    )
+    .await
+    .unwrap();
+    let refused = service::end(&rig.deps, KEY, &doc.id, Ender::User)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("only an HTML artifact"),
+        "{}",
+        refused.message()
+    );
+    let png = rig.tree.path().join("shot.png");
+    std::os::unix::fs::symlink(&md, &png).unwrap();
+    let refused = service::file_documents(
+        &rig.deps,
+        &author("Ann"),
+        ArtifactKind::Images,
+        &files_of(&[&png]),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message().contains("links to another kind"),
+        "{}",
+        refused.message()
+    );
+}
+
+#[tokio::test]
+async fn pictures_of_one_name_keep_every_copy() {
+    let rig = rig();
+    let a = write(rig.tree.path(), "a/x.png", "1");
+    let b = write(rig.tree.path(), "b/1-x.png", "2");
+    let c = write(rig.tree.path(), "c/x.png", "3");
+    let published = service::file_documents(
+        &rig.deps,
+        &author("Ann"),
+        ArtifactKind::Images,
+        &files_of(&[&a, &b, &c]),
+        None,
+    )
+    .await
+    .unwrap();
+    let row = store::get(&rig.fixture.open_db(), KEY, &published.id)
+        .unwrap()
+        .unwrap();
+    let contents: Vec<String> = row
+        .files
+        .iter()
+        .map(|f| std::fs::read_to_string(f).unwrap())
+        .collect();
+    assert_eq!(contents, ["1", "2", "3"]);
 }

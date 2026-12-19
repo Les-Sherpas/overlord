@@ -25,7 +25,7 @@ pub const DOCUMENTALIST_TEMPLATE: &str = include_str!("../../templates/documenta
 /// The common prompt's template (`templates/common.toml`): what is true of every session.
 pub const COMMON_TEMPLATE: &str = include_str!("../../templates/common.toml");
 
-/// The main session's mechanics (`templates/lead-system.toml`): its role, what it may do, its turn, Keep in mind.
+/// The main session's mechanics (`templates/lead-system.toml`): its role, what it may do, its turn, what goes to `question`.
 pub const LEAD_SYSTEM_TEMPLATE: &str = include_str!("../../templates/lead-system.toml");
 
 /// The main session's voice (`templates/lead-personality.md`): tone, character and background, no rules; prose, the one
@@ -341,7 +341,7 @@ mod tests {
             "mcp__",
             "`",
             "dispatch",
-            "pin_",
+            "artifact_",
             "merge",
             "write agent",
             "ABSOLUTE",

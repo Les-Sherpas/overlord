@@ -6,8 +6,6 @@
 //! The workspace is the `project` query, as everywhere in the API.
 
 use axum::http::StatusCode;
-use overlord_core::clock::DAY_SECONDS;
-use overlord_core::state::iso;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -23,7 +21,6 @@ use crate::merge::ecluse::{
     EcluseBatch, EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue,
     WorkspaceQueues, workspace_queues,
 };
-use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};
 use crate::plugins::bridge::PluginBridgeErrorCode;
 use crate::plugins::permission::{Permission, PermissionKind, TranscriptScope};
@@ -37,9 +34,6 @@ use crate::vigie::client::Request;
 use crate::vigie::forward;
 
 type Answer = Result<Reply, V1Failure>;
-
-/// Done pins stay readable this long after they were marked done.
-const DONE_PINS_DAYS: f64 = 7.0;
 
 /// The `x-overlord-permission` of an operation that needs no consent: it acts only on what the plugin is shown
 /// (`workspace.read`) or keeps (`storage`, `settings`), so its handler calls [`authorize`] with no
@@ -78,9 +72,6 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(sessions_list)))
         .routes(read().on(routes!(tickets_list)))
         .routes(read().on(routes!(ticket_get)))
-        .routes(read().on(routes!(pins_list)))
-        .routes(audited("plugin.pins.done", Target::Param("id")).on(routes!(pin_done)))
-        .routes(audited("plugin.pins.undone", Target::Param("id")).on(routes!(pin_undone)))
         .routes(read().on(routes!(asks_list)))
         .routes(read().on(routes!(todos_list)))
         .routes(read().on(routes!(artifacts_list)))
@@ -164,44 +155,6 @@ pub struct TicketV1 {
     /// When it was closed; null while open.
     #[schema(required = true)]
     pub closed: Option<String>,
-}
-
-/// What ends a pin.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct PinUntilV1 {
-    /// `pr`, `ticket` or `todo`.
-    pub kind: String,
-    #[serde(rename = "ref")]
-    pub reference: String,
-}
-
-/// A pin of the Brief.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct PinV1 {
-    pub id: String,
-    /// `note` or `doc`.
-    pub kind: String,
-    pub title: String,
-    /// A note's Markdown body; empty for a document.
-    pub text: String,
-    pub level: String,
-    pub links: Vec<String>,
-    /// A document pin's file, absolute.
-    #[schema(required = true)]
-    pub path: Option<String>,
-    /// What put it there: `artifact:<id>` for the pin of a published artifact, a workspace job's name, or null for the
-    /// main session's own.
-    #[schema(required = true)]
-    pub source: Option<String>,
-    #[schema(required = true)]
-    pub until: Option<PinUntilV1>,
-    #[schema(required = true)]
-    pub created: Option<String>,
-    #[schema(required = true)]
-    pub expires: Option<String>,
-    /// When it was marked done; null while open.
-    #[schema(required = true)]
-    pub done: Option<String>,
 }
 
 /// A question a session waits on the user for.
@@ -296,7 +249,9 @@ pub enum ArtifactStateV1 {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ArtifactV1 {
     pub id: String,
-    pub session: String,
+    /// The publishing session; null for a report overlordd filed from a merged pull request.
+    #[schema(required = true)]
+    pub session: Option<String>,
     #[schema(required = true)]
     pub slug: Option<String>,
     pub title: String,
@@ -537,121 +492,6 @@ async fn ticket_get(
     Ok(ok(ticket_v1(found))?)
 }
 
-fn pin_v1(p: PinView) -> PinV1 {
-    PinV1 {
-        id: p.id,
-        kind: match p.kind {
-            PinKind::Note => "note",
-            PinKind::Doc => "doc",
-        }
-        .to_owned(),
-        title: p.title,
-        text: p.text,
-        level: p.level.as_str().to_owned(),
-        links: p.links,
-        path: p.path,
-        source: p.source,
-        until: p.until.map(|u| PinUntilV1 {
-            kind: match u.kind {
-                UntilKind::Pr => "pr",
-                UntilKind::Ticket => "ticket",
-                UntilKind::Todo => "todo",
-            }
-            .to_owned(),
-            reference: u.reference,
-        }),
-        created: p.created,
-        expires: p.expires,
-        done: p.done,
-    }
-}
-
-/// The Brief's pins: the open ones, and those done in the last 7 days
-#[utoipa::path(
-    get,
-    path = "/plugin/v1/pins",
-    tag = "plugin-v1",
-    params(Project),
-    extensions(("x-overlord-permission" = json!(PermissionKind::PinsRead.as_str()))),
-    responses(
-        (status = 200, description = "Open pins, then recently done ones", body = Vec<PinV1>),
-        (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
-        (status = 403, description = "The plugin lacks `pins.read`, is not loaded, or needs the user's review", body = PluginV1Error),
-        (status = 404, description = "No such workspace", body = PluginV1Error)
-    )
-)]
-async fn pins_list(call: Call, Query(Project { project }): Query<Project>) -> Answer {
-    authorize(&call, Some(PermissionKind::PinsRead)).await?;
-    workspace_checked(&call, &project)?;
-    let now = call.now();
-    let cutoff = iso(Some(now - DONE_PINS_DAYS * DAY_SECONDS)).unwrap_or_default();
-    let pins = Pins::new(&call.deps.db(), &project).list(true)?;
-    let (open, done): (Vec<_>, Vec<_>) = pins.into_iter().partition(|p| p.done.is_none());
-    let recent = done
-        .into_iter()
-        .filter(|p| p.done.as_deref().is_some_and(|d| d >= cutoff.as_str()));
-    Ok(ok(open
-        .into_iter()
-        .chain(recent)
-        .map(pin_v1)
-        .collect::<Vec<_>>())?)
-}
-
-#[derive(Debug, Deserialize)]
-struct IdPath {
-    id: String,
-}
-
-/// Marks a pin done
-#[utoipa::path(
-    post,
-    path = "/plugin/v1/pins/{id}/done",
-    tag = "plugin-v1",
-    params(("id" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
-    responses(
-        (status = 200, description = "The pin, done", body = PinV1),
-        (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
-        (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
-        (status = 404, description = "No such workspace or pin", body = PluginV1Error),
-        (status = 409, description = "The pin is already done", body = PluginV1Error)
-    )
-)]
-async fn pin_done(
-    call: Call,
-    Query(Project { project }): Query<Project>,
-    Path(IdPath { id }): Path<IdPath>,
-) -> Answer {
-    authorize(&call, Some(PermissionKind::PinsWrite)).await?;
-    let pin = super::panel::pin_set_done(&call.deps, &project, &id, call.now(), false)?;
-    Ok(ok(pin_v1(pin))?)
-}
-
-/// Opens a done pin again
-#[utoipa::path(
-    post,
-    path = "/plugin/v1/pins/{id}/undone",
-    tag = "plugin-v1",
-    params(("id" = String, Path, min_length = 1), Project),
-    extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
-    responses(
-        (status = 200, description = "The pin, open again", body = PinV1),
-        (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
-        (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
-        (status = 404, description = "No such workspace or pin", body = PluginV1Error),
-        (status = 409, description = "The pin is not done", body = PluginV1Error)
-    )
-)]
-async fn pin_undone(
-    call: Call,
-    Query(Project { project }): Query<Project>,
-    Path(IdPath { id }): Path<IdPath>,
-) -> Answer {
-    authorize(&call, Some(PermissionKind::PinsWrite)).await?;
-    let pin = super::panel::pin_set_done(&call.deps, &project, &id, call.now(), true)?;
-    Ok(ok(pin_v1(pin))?)
-}
-
 /// The questions sessions wait on the user for, oldest first
 #[utoipa::path(
     get,
@@ -838,7 +678,7 @@ async fn todos_list(call: Call, Query(q): Query<TodosQuery>) -> Answer {
 async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) -> Answer {
     authorize(&call, Some(PermissionKind::ArtifactsRead)).await?;
     workspace_checked(&call, &project)?;
-    let rows = store::list(&call.deps.db(), &project, None, None)?;
+    let rows = store::list(&call.deps.db(), &project, None, None, None)?;
     let lavish = LavishSessions::read(&state_file(&call.deps.env)?);
     let artifacts = rows
         .into_iter()

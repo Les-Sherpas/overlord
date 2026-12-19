@@ -1,6 +1,6 @@
 //! The pure half of the workspace ids: base64url digits of one per-workspace sequence (`id_seq`),
 //! shortest form, no padding, case-sensitive. No id starts with `-` or `_` (one would read as a CLI flag), so the
-//! allocator skips those numbers. The db half (`next_id`, `find_pin_id`, `near_ids`, `require_pin_id`) is `overlord_db::ids`.
+//! allocator skips those numbers. The db half (`next_id`, `near_ids`) is `overlord_db::ids`.
 
 use crate::Error;
 

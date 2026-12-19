@@ -78,22 +78,6 @@ pub fn images_of(images: Option<Vec<schema::ImageContent>>) -> Vec<ImageContent>
         .collect()
 }
 
-/// The user's message reached `session`: the artifacts it cites leave Keep in mind. Only the user's web session answers
-/// an artifact; another session or an API token citing one answers nothing. The send already happened, so a failure
-/// here is logged, never the request's result (a retry would deliver the message twice).
-pub(crate) fn answered_by_message(deps: &ApiDeps, caller: &Caller, session: &str, message: &str) {
-    if !caller.from_web_session {
-        return;
-    }
-    if let Err(e) = crate::lavish::service::feedback_sent(&deps.db(), session, message, deps.now())
-    {
-        tracing::warn!(
-            "overlordd: artifacts cited to {session} kept their pins: {}",
-            e.message()
-        );
-    }
-}
-
 /// `POST /sessions/:id/prompt`: the agent's `prompt`, answered once the agent admitted it; `streamingBehavior` queues
 /// it into a running turn.
 pub async fn prompt_session(
@@ -107,7 +91,6 @@ pub async fn prompt_session(
     let session = rpc_session(deps, name, caller.project.as_deref())?;
     refuse_bearer_to_main(deps, &session, caller)?;
     deps.rpc.prompt(&session, message, behavior, images).await?;
-    answered_by_message(deps, caller, &session, message);
     let tag = behavior.map(|b| format!("{}:", b.as_str()));
     let words: Vec<&str> = tag.as_deref().into_iter().chain([message]).collect();
     Ok((
@@ -130,7 +113,6 @@ pub async fn steer_session(
     let session = rpc_session(deps, name, caller.project.as_deref())?;
     refuse_bearer_to_main(deps, &session, caller)?;
     deps.rpc.steer(&session, text, images).await?;
-    answered_by_message(deps, caller, &session, text);
     Ok((
         Steered {
             session,

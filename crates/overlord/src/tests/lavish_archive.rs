@@ -11,14 +11,12 @@ use std::sync::{Arc, Mutex};
 
 use crate::lavish::archive::ArchiveArtifacts;
 use crate::lavish::store::{self, ArtifactState, NewArtifact};
-use crate::pins::{PinInput, Store as Pins};
 use crate::store::tickets::{self, Closed, NewTicket, close};
 use crate::swarm::Swarm;
 use crate::swarm::tickets::{CloseHook, TicketHooks};
 use api_support::{Fixture, KEY, T0};
 use lavish_support::{lavish_root, node_exec};
 use overlord_core::exec::{Call, Exec, FakeExec, Ran};
-use overlord_core::levels::Level;
 
 /// When Ann's ticket closes, and so when its open artifacts end.
 const CLOSE: f64 = T0 + 100.0;
@@ -145,7 +143,7 @@ impl Rig {
         path
     }
 
-    /// A published artifact with its Brief pin, as `service::publish` leaves it.
+    /// A published artifact, as `service::publish` leaves it.
     fn publish(&self, session: &str, slug: Option<&str>, file: &Path) -> String {
         let db = self.swarm.db();
         let new = NewArtifact {
@@ -156,22 +154,6 @@ impl Rig {
             lavish_key: "k1",
         };
         let (a, _) = store::publish(&db, KEY, &new, T0).unwrap();
-        Pins::new(&db, KEY)
-            .keep_source_pin(
-                &format!("artifact:{}", a.id),
-                T0,
-                Some(&PinInput {
-                    title: a.title.clone(),
-                    text: String::new(),
-                    links: Vec::new(),
-                    cmd: None,
-                    level: Level::None,
-                    until: None,
-                    expires_in: None,
-                    doc: None,
-                }),
-            )
-            .unwrap();
         a.id
     }
 
@@ -181,20 +163,6 @@ impl Rig {
 
     fn row(&self, id: &str) -> store::Artifact {
         store::get(&self.swarm.db(), KEY, id).unwrap().unwrap()
-    }
-
-    fn pin_done(&self, id: &str) -> bool {
-        let done: Option<f64> = self
-            .swarm
-            .db()
-            .conn()
-            .query_row(
-                "SELECT done_ts FROM pins WHERE workspace=? AND source=?",
-                [KEY, &format!("artifact:{id}")],
-                |r| r.get(0),
-            )
-            .unwrap();
-        done.is_some()
     }
 
     /// Where an artifact's archive is: the state dir's `artifacts/<workspace slug>/<id>/index.html`, canonical.
@@ -236,7 +204,6 @@ async fn closing_a_ticket_exports_its_open_artifact_ends_it_and_points_the_row_a
             std::fs::read_to_string(&source).unwrap()
         )
     );
-    assert!(rig.pin_done(&id), "the Brief pin closes with the artifact");
     assert!(source.is_file(), "the author's file is not touched");
     // The call: `<node> <cli.mjs> export <source> --out <archive>`, lavish's environment with telemetry off.
     let calls = rig.exec.exports();
@@ -291,7 +258,6 @@ async fn an_artifact_ended_earlier_is_archived_with_its_own_end_time_and_only_th
     for untouched in [&other_ticket, &main] {
         let a = rig.row(untouched);
         assert_eq!((a.state, a.ended_ts), (ArtifactState::Open, None));
-        assert!(!rig.pin_done(untouched));
     }
     assert_eq!(rig.exec.exports().len(), 1);
 }
@@ -325,10 +291,6 @@ async fn a_failed_export_leaves_that_artifact_ended_names_it_in_the_error_and_th
         "a failed export leaves no folder behind"
     );
     assert_eq!(rig.row(&good).state, ArtifactState::Archived);
-    assert!(
-        rig.pin_done(&bad),
-        "the pin closes with the end, not with the archive"
-    );
 }
 
 #[tokio::test]

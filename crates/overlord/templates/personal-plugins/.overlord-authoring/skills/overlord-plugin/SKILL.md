@@ -67,7 +67,7 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   (`{ "size": "s" | "m" | "l" }`, contract 1.6 for `l`: the screen also shows as a dashboard card whose frame is 96, 176
   or 352 px tall; pick `l` for a list of rows that wrap, and let the page scroll inside it with `overflow-y: auto`).
 - `permissions[]`: one entry per kind, only those the screen calls. Kinds: `sessions.read`, `transcript.read`
-  (`sessions`: `"main"` or `"any"`), `tickets.read`, `pins.read`, `pins.write`, `asks.read`, `todos.read`,
+  (`sessions`: `"main"` or `"any"`), `tickets.read`, `asks.read`, `todos.read`,
   `artifacts.read`, `ecluse.read` (contract 1.7), `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`:
   absolute or `~/`), `network`
   (`origins`: https), `links` (`origins`), `chat.cite`. `workspace.get`, `storage.*` and `settings.get` need none.
@@ -152,7 +152,7 @@ allows scripts and forms only. So:
 - `ready`: resolves with `init` once the host answers: `init.plugin.workspace.name`, `init.theme`, `init.host`,
   `init.grants` (the allowed kinds).
 - `call(op, params)`: an `/api/plugin/v1` operation: `workspace.get`, `sessions.list`, `tickets.list`, `tickets.get`,
-  `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
+  `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
   `net.fetch` (what `overlordPlugin.fetch` calls, no permission), `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
   `batch` or `unknown`, `batch` is null outside batch mode; an entry's `state` keeps contract 1.0's five values and its
@@ -160,7 +160,7 @@ allows scripts and forms only. So:
   Rejects with `{ code, message }`:
   `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
 - `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`
-  (tickets, pins and asks: a pin done or undone arrives here, there is no `pins` topic), `sessions`, `session-status`,
+  (tickets and asks), `sessions`, `session-status`,
   `todos`, `artifacts`, `plugin` (this plugin's storage and settings) and `plugin-files`; any other name fails the
   screen.
 - `follow(session, after)` + `onSessionEvent(callback)`: a session's conversation, live (`transcript.read`).

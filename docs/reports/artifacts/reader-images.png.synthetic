@@ -1,0 +1,1 @@
+Storybook screenshot (headless WebKit) of web/src/features/artifacts stories; every title, ticket, session and file in it is invented fixture data (web/src/features/artifacts/fixtures.ts).

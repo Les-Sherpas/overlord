@@ -265,8 +265,8 @@ fn seed_artifact(f: &Fixture, id: &str, state: &str) -> std::path::PathBuf {
     f.open_db()
         .conn()
         .execute(
-            "INSERT INTO artifacts (workspace, id, session, slug, file, title, lavish_key, state, created_ts, \
-             updated_ts, ended_ts) VALUES (?1, ?2, 'Ann', 't1', ?3, 'One', 'k1', ?4, ?5, ?5, NULL)",
+            "INSERT INTO artifacts (workspace, id, kind, session, slug, file, files, title, lavish_key, state, created_ts, \
+             updated_ts, ended_ts) VALUES (?1, ?2, 'lavish', 'Ann', 't1', ?3, json_array(?3), 'One', 'k1', ?4, ?5, ?5, NULL)",
             rusqlite::params![KEY, id, file.to_str().unwrap(), state, T0],
         )
         .unwrap();

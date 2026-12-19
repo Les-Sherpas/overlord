@@ -312,9 +312,6 @@ export type PluginOperation =
       | "sessions.list"
       | "tickets.list"
       | "tickets.get"
-      | "pins.list"
-      | "pins.done"
-      | "pins.undone"
       | "asks.list"
       | "todos.list"
       | "artifacts.list"
@@ -402,12 +399,6 @@ export type Permission =
     }
   | {
       kind: "tickets.read";
-    }
-  | {
-      kind: "pins.read";
-    }
-  | {
-      kind: "pins.write";
     }
   | {
       kind: "asks.read";

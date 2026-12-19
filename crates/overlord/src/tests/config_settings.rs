@@ -824,13 +824,13 @@ fn config_unset_gives_every_family_its_default_back() {
     ws.set("panel.usage-reset", "delta").unwrap();
     ws.set("vocab.main-session", "regent").unwrap();
     ws.set("capacity.job-consumers", "9").unwrap();
-    ws.set("panel.section.pins", "off").unwrap();
+    ws.set("panel.section.roles", "off").unwrap();
     for id in [
         "capacity.scale-in",
         "panel.usage-reset",
         "vocab.main-session",
         "capacity.job-consumers",
-        "panel.section.pins",
+        "panel.section.roles",
     ] {
         let row = ws.unset(id).unwrap();
         assert_eq!((id, row.value.clone()), (id, row.default.clone()));
@@ -881,14 +881,14 @@ fn every_section_flag_has_its_own_default_a_toggle_and_only_on_off_is_taken() {
             && r.toggle.as_ref().is_some_and(|t| t.enabled == on)
             && r.value.as_deref() == Some(flag.fallback())
     }));
-    let written = ws.set("panel.section.pins", "off").unwrap();
+    let written = ws.set("panel.section.roles", "off").unwrap();
     assert_eq!(written.value.as_deref(), Some("off"));
     let toggle = written.toggle.unwrap();
     assert!(!toggle.enabled);
     assert_eq!(toggle.on.last().map(String::as_str), Some("on"));
     let flags: BTreeMap<_, _> = section_flags(&ws.db, KEY).unwrap().into_iter().collect();
     assert_eq!(
-        (flags[&PanelFlag::Pins], flags[&PanelFlag::Todos]),
+        (flags[&PanelFlag::Roles], flags[&PanelFlag::Todos]),
         (false, true)
     );
     // An experimental flag flips on the same way and reads back on.
@@ -904,7 +904,7 @@ fn every_section_flag_has_its_own_default_a_toggle_and_only_on_off_is_taken() {
             .1
     );
     assert!(
-        ws.set("panel.section.pins", "hidden")
+        ws.set("panel.section.roles", "hidden")
             .unwrap_err()
             .is_refusal()
     );
@@ -1296,7 +1296,6 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "watchers.interval",
         "worktree.root",
         "supervisor.stall.hung-minutes",
-        "merge.callable-pin-seconds",
         AUTO_MERGE,
         "github.token-source",
         "supervisor.stuck-minutes",
@@ -1768,8 +1767,8 @@ fn the_idleness_rows_show_their_defaults_take_a_value_and_reset() {
     }
 }
 
-/// The 16 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
-pub(crate) const TIMEOUT_STORED: [(&str, i64); 16] = {
+/// The 12 timeout-policy rows stored per workspace, each with its code default in the unit its id names.
+pub(crate) const TIMEOUT_STORED: [(&str, i64); 12] = {
     use crate::config::stored::*;
     [
         (NO_TURN_SETTING, NO_TURN_SECONDS),
@@ -1780,12 +1779,8 @@ pub(crate) const TIMEOUT_STORED: [(&str, i64); 16] = {
         (RESUME_SETTLE_SETTING, RESUME_SETTLE_SECONDS),
         (RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_POLL_MS),
         (CALLABLE_NUDGE_SETTING, CALLABLE_NUDGE_SECONDS),
-        (CALLABLE_PIN_SETTING, CALLABLE_PIN_SECONDS),
         (CI_STALE_AFTER_SETTING, CI_STALE_AFTER_SECONDS),
         (SPAWN_BACKOFF_SETTING, SPAWN_BACKOFF_SECONDS),
-        (NOTE_TTL_SETTING, NOTE_TTL_DAYS),
-        (DOC_TTL_SETTING, DOC_TTL_DAYS),
-        (PR_TTL_SETTING, PR_TTL_DAYS),
         (WATCHER_HISTORY_SETTING, WATCHER_HISTORY_DAYS),
         (LAVISH_KEEP_SETTING, LAVISH_KEEP_SECONDS),
     ]
@@ -1942,24 +1937,19 @@ fn stored_timeout_readings(ws: &Ws) -> Vec<(&'static str, f64)> {
     use crate::config::stored::*;
     let clocks = crate::swarm::reconcile::Clocks::read(&ws.db, KEY).unwrap();
     let hung = crate::swarm::hung::HungClocks::read(&ws.db, KEY).unwrap();
-    let callable = crate::merge::callable::CallableClocks::read(&ws.db, KEY).unwrap();
+    let nudge = crate::merge::callable::nudge_seconds(&ws.db, KEY).unwrap();
     let settle = crate::swarm::restart::Settle::read(&ws.db, KEY).unwrap();
-    let pins = crate::pins::Lifetimes::read(&ws.db, KEY).unwrap();
     vec![
         (NO_TURN_SETTING, clocks.no_turn),
         (NO_TURN_RED_SETTING, clocks.no_turn_red),
         (TOOL_CALL_GRACE_SETTING, hung.tool_call_grace),
         (STALL_HUNG_SESSION_SETTING, hung.stall),
-        (CALLABLE_NUDGE_SETTING, callable.nudge),
-        (CALLABLE_PIN_SETTING, callable.pin),
+        (CALLABLE_NUDGE_SETTING, nudge),
         (
             RESUME_SETTLE_POLL_SETTING,
             f64::from(u32::try_from(settle.poll.as_millis()).unwrap()),
         ),
         (RESUME_SETTLE_SETTING, whole_secs(settle.limit)),
-        (NOTE_TTL_SETTING, whole(pins.note) / 86_400.0),
-        (DOC_TTL_SETTING, whole(pins.doc) / 86_400.0),
-        (PR_TTL_SETTING, whole(pins.pr) / 86_400.0),
     ]
 }
 

@@ -2470,7 +2470,7 @@ fn step_57_gives_every_pin_a_title_from_its_text() {
         )
         .unwrap();
     }
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..57]).unwrap();
     let pin = |id: &str| -> (String, String) {
         c.query_row("SELECT title, text FROM pins WHERE id=?", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -2554,7 +2554,7 @@ fn step_58_strips_a_body_paragraph_that_repeats_the_title() {
         )
         .unwrap();
     }
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..58]).unwrap();
     let text = |id: &str| -> String {
         c.query_row("SELECT text FROM pins WHERE id=?", [id], |r| r.get(0))
             .unwrap()
@@ -5617,4 +5617,123 @@ fn step_132_turns_lens_asks_into_choice_questions_and_drops_lens_actions() {
     assert!(c.execute(lens, []).is_err(), "`lens` is no kind any more");
     c.execute(&lens.replace("'lens'", "'question'"), [])
         .unwrap();
+}
+
+/// Step 134: an open document pin becomes an artifact (a report under `<state>/docs/`, else a document, its pull request
+/// read off its links), an open note of the main session a pending `done` question with its chat lens, and everything
+/// else (the stale upgrade notes, a job's pin, a done pin, a workspace without a main session) is gone with `pins`.
+#[test]
+fn step_134_turns_pins_into_artifacts_and_done_questions_and_drops_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = file_db(&dir.path().join("overlord.db"));
+    c.pragma_update(None, "foreign_keys", true).unwrap();
+    migrate(&c, &MIGRATIONS[..133]).unwrap();
+    let state = dir.path().display();
+    c.execute_batch(&format!(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0), ('/bare', 0, 0);
+         INSERT INTO sessions (workspace, name, profile, main, created_ts) VALUES ('/w', 'Lead', 'lead', 1, 0);
+         INSERT INTO artifacts (workspace, id, kind, session, file, files, title, state, created_ts, updated_ts)
+           VALUES ('/w', 'art-aaaaaaaa', 'doc', NULL, '/w/taken.md', json_array('/w/taken.md'), 'Taken', 'open', 1, 1);
+         INSERT INTO pins (workspace, id, title, text, links, cmd, level, created_ts, updated_ts, done_ts, source, kind, path) VALUES
+           ('/w', 'D1', 'Report', '', '[\"https://github.com/o/r/pull/7\"]', NULL, 'NONE', 10, 11, NULL, NULL, 'doc', '{state}/docs/r/report.md'),
+           ('/w', 'D2', 'Plain', '', '[]', NULL, 'NONE', 12, 13, NULL, NULL, 'doc', '/w/plain.md'),
+           ('/w', 'D3', 'Taken again', '', '[]', NULL, 'NONE', 14, 15, NULL, NULL, 'doc', '/w/taken.md'),
+           ('/w', 'D4', 'Done', '', '[]', NULL, 'NONE', 16, 17, 18, NULL, 'doc', '/w/done.md'),
+           ('/w', 'N1', 'Revoke the <old> tokens', '- the trial ended'||char(10)||char(10)||'- after: the queue stops', '[\"https://x.y/z\"]', 'revoke --all', 'HIGH', 20, 21, NULL, NULL, 'note', NULL),
+           ('/w', 'N2', 'Upgrade the server to Overlord 13.7.0', '', '[]', NULL, 'HIGH', 22, 22, NULL, NULL, 'note', NULL),
+           ('/w', 'N3', 'Upgrade the server to Overlord 13.9.0', '', '[]', NULL, 'HIGH', 23, 23, NULL, NULL, 'note', NULL),
+           ('/w', 'N4', 'Answered', '', '[]', NULL, 'LOW', 24, 24, 25, NULL, 'note', NULL),
+           ('/w', 'N6', 'Sign in to Slack', '', '[]', NULL, 'HIGH', 29, 29, NULL, NULL, 'note', NULL),
+           ('/w', 'J1', 'Job', '', '[]', NULL, 'LOW', 26, 26, NULL, 'mcp-logins', 'note', NULL),
+           ('/w', 'A1', 'Artifact', '', '[]', NULL, 'LOW', 27, 27, NULL, 'artifact:art-aaaaaaaa', 'note', NULL),
+           ('/bare', 'N5', 'No main session', '', '[]', NULL, 'LOW', 28, 28, NULL, NULL, 'note', NULL);"
+    ))
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..134]).unwrap();
+    assert_eq!(version(&c), 134);
+
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT kind || ' ' || coalesce(session, '-') || ' ' || file || ' ' || files || ' ' || title || ' ' || coalesce(pr, '-') || ' ' || state || ' ' || created_ts || ' ' || updated_ts
+               FROM artifacts WHERE id <> 'art-aaaaaaaa' ORDER BY created_ts"
+        ),
+        [
+            format!("report - {state}/docs/r/report.md [\"{state}/docs/r/report.md\"] Report o/r#7 open 10.0 11.0"),
+            "doc - /w/plain.md [\"/w/plain.md\"] Plain - open 12.0 13.0".to_owned(),
+        ]
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM artifacts WHERE id GLOB 'art-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]'"
+        ),
+        3
+    );
+
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT session || ' ' || request || ' ' || kind || ' ' || state || ' ' || coalesce(slug, '-') FROM asks"
+        ),
+        [
+            "Lead note-n1 question pending -",
+            "Lead note-n6 question pending -"
+        ]
+    );
+    let text: String = c
+        .query_row("SELECT html FROM asks WHERE request = 'note-n1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({
+            "id": "note-n1",
+            "title": "Revoke the <old> tokens",
+            "context": ["- the trial ended", "- after: the queue stops", "<https://x.y/z>"],
+            "recommendation": null,
+            "template": "done",
+            "command": "revoke --all"
+        })
+    );
+    // A note with no command still names its step: a `done` question's command is never empty.
+    let text: String = c
+        .query_row("SELECT html FROM asks WHERE request = 'note-n6'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["command"],
+        "Sign in to Slack"
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT placement || ' ' || session || ' ' || id || ' ' || template || ' ' || title FROM lenses ORDER BY id"
+        ),
+        [
+            "chat Lead note-n1 question Revoke the <old> tokens",
+            "chat Lead note-n6 question Sign in to Slack"
+        ]
+    );
+    let body: String = c
+        .query_row("SELECT body FROM lenses WHERE id = 'note-n1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(body.contains("Revoke the &lt;old&gt; tokens"), "{body}");
+    assert!(
+        body.contains("<pre><code>revoke --all</code></pre>"),
+        "{body}"
+    );
+
+    assert!(c.prepare("SELECT 1 FROM pins").is_err(), "pins is dropped");
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'pins%'"
+        ),
+        0
+    );
 }

@@ -14,11 +14,9 @@ use crate::api::extract::{Json, Path};
 use crate::api::gate::audited;
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema;
-use crate::store::host_alerts::{self, HostAlert};
+use crate::store::host_alerts::{self, HostAlert, WHAT_MAX, WHY_MAX};
 use crate::swarm::alerts::{host_alert_id, host_episode};
 
-const WHAT_MAX: usize = 200;
-const WHY_MAX: usize = 1000;
 const TTL_MAX: u32 = 86_400;
 
 pub fn router() -> OpenApiRouter<Shared> {

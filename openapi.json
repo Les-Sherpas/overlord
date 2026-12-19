@@ -2219,7 +2219,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The workspace's artifacts, newest first, narrowed to a session and/or a ticket; a session's token sees its own session's alone",
+            "description": "The workspace's artifacts, newest first, narrowed to a session, a ticket and/or a kind",
             "content": {
               "application/json": {
                 "schema": {
@@ -2289,6 +2289,22 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`report`, `doc`, `lavish`, `diagram` or `images`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "report",
+                "doc",
+                "lavish",
+                "diagram",
+                "images"
+              ]
+            }
           }
         ]
       },
@@ -2338,7 +2354,7 @@
             }
           },
           "409": {
-            "description": "The caller is not a session, or the file is not an HTML file inside its worktree or working directory",
+            "description": "The caller is not a session, or the files do not make one artifact (mixed kinds, a wrong extension) or are not inside its worktree or working directory",
             "content": {
               "application/json": {
                 "schema": {
@@ -8208,224 +8224,6 @@
             "name": "id",
             "in": "path",
             "description": "the follow-up's id",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ]
-      }
-    },
-    "/api/pins/{id}/done": {
-      "post": {
-        "tags": [
-          "panel"
-        ],
-        "responses": {
-          "200": {
-            "description": "The pin, marked done",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PinView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body, the path or the query does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace or pin",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Refused, in the CLI's own words",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "A session's mutation past its address's or its session's action bucket",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ]
-      }
-    },
-    "/api/pins/{id}/undone": {
-      "post": {
-        "tags": [
-          "panel"
-        ],
-        "responses": {
-          "200": {
-            "description": "The pin, open again with its condition and expiry",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PinView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body, the path or the query does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace or pin",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Refused, in the CLI's own words",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this route's cap",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "A session's mutation past its address's or its session's action bucket",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
             "required": true,
             "schema": {
               "type": "string",
@@ -17537,233 +17335,6 @@
         }
       }
     },
-    "/api/plugin/v1/pins": {
-      "get": {
-        "tags": [
-          "plugin-v1"
-        ],
-        "summary": "The Brief's pins: the open ones, and those done in the last 7 days",
-        "x-overlord-permission": "pins.read",
-        "parameters": [
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Open pins, then recently done ones",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/PinV1"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The query or the plugin header does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The plugin lacks `pins.read`, is not loaded, or needs the user's review",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/plugin/v1/pins/{id}/done": {
-      "post": {
-        "tags": [
-          "plugin-v1"
-        ],
-        "summary": "Marks a pin done",
-        "x-overlord-permission": "pins.write",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The pin, done",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PinV1"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The path, the query or the plugin header does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace or pin",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The pin is already done",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/plugin/v1/pins/{id}/undone": {
-      "post": {
-        "tags": [
-          "plugin-v1"
-        ],
-        "summary": "Opens a done pin again",
-        "x-overlord-permission": "pins.write",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The pin, open again",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PinV1"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The path, the query or the plugin header does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such workspace or pin",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The pin is not done",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PluginV1Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/plugin/v1/asks": {
       "get": {
         "tags": [
@@ -21379,7 +20950,7 @@
         "tags": [
           "events"
         ],
-        "summary": "One webhook from Vigie: the signature (`Vigie-Signature: v1=<hex HMAC-SHA256(webhook key, \"<timestamp>.<id>.\" + raw body)>`) and the timestamp (`Vigie-Timestamp`, within 300 s of now) are the only credential. While Vigie is on the types act: `scan.report` is told to the home workspace's main session, `todo.closed` ends the pins that wait on the to-do, `todos.changed` keeps the highest generation for the change stream. While it is off the route takes `ping` only: every other type is answered 503, which Vigie retries",
+        "summary": "One webhook from Vigie: the signature (`Vigie-Signature: v1=<hex HMAC-SHA256(webhook key, \"<timestamp>.<id>.\" + raw body)>`) and the timestamp (`Vigie-Timestamp`, within 300 s of now) are the only credential. While Vigie is on the types act: `scan.report` is told to the home workspace's main session, `todo.closed` is checked and remembered, `todos.changed` keeps the highest generation for the change stream. While it is off the route takes `ping` only: every other type is answered 503, which Vigie retries",
         "security": [
           {}
         ],
@@ -21798,7 +21369,11 @@
             "type": "string"
           },
           "session": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The publishing session; null for a report overlordd filed from a merged pull request."
           },
           "slug": {
             "type": [
@@ -21841,10 +21416,11 @@
         "type": "object",
         "required": [
           "id",
-          "session",
+          "kind",
           "title",
           "state",
           "file",
+          "files",
           "createdTs",
           "updatedTs"
         ],
@@ -21852,10 +21428,29 @@
           "id": {
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/KindView"
+          },
           "session": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None for an artifact overlordd filed itself."
           },
           "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ticketTitle": {
             "type": [
               "string",
               "null"
@@ -21869,6 +21464,23 @@
           },
           "file": {
             "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pr": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PrView",
+                "description": "The pull request a merged report is of."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "createdTs": {
             "type": "number"
@@ -24406,25 +24018,6 @@
         },
         "additionalProperties": false
       },
-      "EndedPin": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/PinView"
-          },
-          {
-            "type": "object",
-            "required": [
-              "ended"
-            ],
-            "properties": {
-              "ended": {
-                "$ref": "#/components/schemas/PinEnd"
-              }
-            }
-          }
-        ],
-        "description": "A pin that ended, and why ([`ended_why`])."
-      },
       "EnvMode": {
         "type": "string",
         "enum": [
@@ -26060,6 +25653,16 @@
             "$ref": "#/components/schemas/RunView"
           }
         }
+      },
+      "KindView": {
+        "type": "string",
+        "enum": [
+          "report",
+          "doc",
+          "lavish",
+          "diagram",
+          "images"
+        ]
       },
       "LabelledBy": {
         "type": "string",
@@ -28802,36 +28405,6 @@
           },
           {
             "type": "object",
-            "description": "Read the Brief's pins.",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "pins.read"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Mark the Brief's pins done, or open again.",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "pins.write"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
             "description": "Read the questions sessions wait on the user for.",
             "required": [
               "kind"
@@ -29038,231 +28611,6 @@
             ],
             "maxLength": 200,
             "minLength": 1
-          }
-        }
-      },
-      "PinEnd": {
-        "type": "string",
-        "description": "Why a pin ended (`pins.end_reason`): `done` marked done, `expired`, `ticket` its ticket closed, `pr` its pull request\nmerged or closed, `todo` its to-do closed, `file` its document went, `artifact` its artifact was answered or ended,\n`replaced` a newer pin of the same document.",
-        "enum": [
-          "done",
-          "expired",
-          "ticket",
-          "pr",
-          "todo",
-          "file",
-          "artifact",
-          "replaced"
-        ]
-      },
-      "PinKind": {
-        "type": "string",
-        "description": "What a pin is: a note, or a document.",
-        "enum": [
-          "note",
-          "doc"
-        ]
-      },
-      "PinUntilV1": {
-        "type": "object",
-        "description": "What ends a pin.",
-        "required": [
-          "kind",
-          "ref"
-        ],
-        "properties": {
-          "kind": {
-            "type": "string",
-            "description": "`pr`, `ticket` or `todo`."
-          },
-          "ref": {
-            "type": "string"
-          }
-        }
-      },
-      "PinV1": {
-        "type": "object",
-        "description": "A pin of the Brief.",
-        "required": [
-          "id",
-          "kind",
-          "title",
-          "text",
-          "level",
-          "links",
-          "path",
-          "source",
-          "until",
-          "created",
-          "expires",
-          "done"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string",
-            "description": "`note` or `doc`."
-          },
-          "title": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string",
-            "description": "A note's Markdown body; empty for a document."
-          },
-          "level": {
-            "type": "string"
-          },
-          "links": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A document pin's file, absolute."
-          },
-          "source": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "What put it there: `artifact:<id>` for the pin of a published artifact, a workspace job's name, or null for the\nmain session's own."
-          },
-          "until": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PinUntilV1"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "expires": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "done": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "When it was marked done; null while open."
-          }
-        }
-      },
-      "PinView": {
-        "type": "object",
-        "description": "A pin as the CLI and the panel read it, keys in alphabetical order.",
-        "required": [
-          "cmd",
-          "created",
-          "done",
-          "expires",
-          "id",
-          "kind",
-          "level",
-          "links",
-          "path",
-          "source",
-          "text",
-          "title",
-          "until",
-          "updated"
-        ],
-        "properties": {
-          "cmd": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "created": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "done": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "expires": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/PinKind",
-            "description": "`note` or `doc`."
-          },
-          "level": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "links": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "path": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A document pin's file, absolute."
-          },
-          "source": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The workspace job holding the pin; null for the main session's."
-          },
-          "text": {
-            "type": "string",
-            "description": "A note's optional Markdown body; empty for a document."
-          },
-          "title": {
-            "type": "string",
-            "description": "One line of plain text: what the panel shows while the note is collapsed; a document's name."
-          },
-          "until": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/UntilView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "updated": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },
@@ -30570,9 +29918,6 @@
           "sessions.list",
           "tickets.list",
           "tickets.get",
-          "pins.list",
-          "pins.done",
-          "pins.undone",
           "asks.list",
           "todos.list",
           "artifacts.list",
@@ -31118,6 +30463,22 @@
           "1m",
           "forever"
         ]
+      },
+      "PrView": {
+        "type": "object",
+        "required": [
+          "repo",
+          "number"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
       },
       "Prediction": {
         "type": "object",
@@ -31888,12 +31249,20 @@
       "PublishBody": {
         "type": "object",
         "required": [
-          "file"
+          "files"
         ],
         "properties": {
-          "file": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The files: absolute, inside the session's worktree (or working directory). One `.html`/`.htm` (alone), one `.md`,\none `.svg`, or one to twenty `.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`.",
+            "minItems": 1
+          },
+          "title": {
             "type": "string",
-            "description": "The HTML file: absolute, inside the session's worktree (or working directory), `.html` or `.htm`.",
+            "description": "The title; else a Markdown file's first heading, an HTML or SVG `<title>`, else the first file's name.",
             "minLength": 1
           }
         }
@@ -31902,6 +31271,7 @@
         "type": "object",
         "required": [
           "id",
+          "kind",
           "title",
           "url",
           "shown"
@@ -31910,12 +31280,15 @@
           "id": {
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/KindView"
+          },
           "title": {
             "type": "string"
           },
           "url": {
             "type": "string",
-            "description": "The web app's link to the author's chat with the artifact's panel open."
+            "description": "The web app's link to the Artifacts space with the artifact open."
           },
           "shown": {
             "type": "boolean",
@@ -36465,7 +35838,7 @@
       },
       "SwarmStatus": {
         "type": "object",
-        "description": "The session map, the later layers' parts and the open pins (`overlord status`).",
+        "description": "The session map and the later layers' parts (`overlord status`).",
         "required": [
           "workspace",
           "main",
@@ -36477,9 +35850,7 @@
           "merge_trains",
           "auto_merge",
           "auto_merge_change",
-          "watchers",
-          "pins",
-          "pins_done"
+          "watchers"
         ],
         "properties": {
           "workspace": {
@@ -36575,20 +35946,6 @@
               "$ref": "#/components/schemas/Incident"
             },
             "description": "The supervisor's open incidents; absent while it does not run."
-          },
-          "pins": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PinView"
-            },
-            "description": "What is still to do: the open pins whose end does not hold yet."
-          },
-          "pins_done": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/EndedPin"
-            },
-            "description": "The main session's notes and documents and the artifacts' pins that ended in the last week, newest first."
           }
         }
       },
@@ -38775,31 +38132,6 @@
         ],
         "description": "A session the session host holds a home for whose workspace has no live `sessions` row: nothing of the workspace's\nlists it, so `status` names it here instead of hiding it. Its child ran once (a session token was issued for it in\nthis workspace), and whoever removed the row did not stop it: it keeps its own view of the workspace and every verb\nit calls answers 401. overlordd stops its child and drops the home on the next tick."
       },
-      "UntilKind": {
-        "type": "string",
-        "description": "What ends a pin, as its kind: a pull request, a ticket or a todo.",
-        "enum": [
-          "pr",
-          "ticket",
-          "todo"
-        ]
-      },
-      "UntilView": {
-        "type": "object",
-        "description": "A pin's condition as the panel reads it.",
-        "required": [
-          "kind",
-          "ref"
-        ],
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/UntilKind"
-          },
-          "ref": {
-            "type": "string"
-          }
-        }
-      },
       "UpgradeBody": {
         "type": "object",
         "required": [
@@ -39587,22 +38919,6 @@
         },
         "additionalProperties": false
       },
-      "VigieEndedPin": {
-        "type": "object",
-        "description": "A pin a closed to-do ended.",
-        "required": [
-          "workspace",
-          "id"
-        ],
-        "properties": {
-          "workspace": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          }
-        }
-      },
       "VigieEvent": {
         "type": "object",
         "description": "A webhook from Vigie, as its signature covers it.",
@@ -39648,7 +38964,7 @@
           "result": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/VigieEventResult"
+                "$ref": "#/components/schemas/VigieEventOk"
               },
               {
                 "type": "null"
@@ -39657,22 +38973,9 @@
           }
         }
       },
-      "VigieEventEnded": {
-        "type": "object",
-        "required": [
-          "ended"
-        ],
-        "properties": {
-          "ended": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VigieEndedPin"
-            }
-          }
-        }
-      },
       "VigieEventOk": {
         "type": "object",
+        "description": "An effect's answer: every type answers `ok` once its effect is done.",
         "required": [
           "ok"
         ],
@@ -39682,17 +38985,6 @@
           }
         }
       },
-      "VigieEventResult": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/VigieEventEnded"
-          },
-          {
-            "$ref": "#/components/schemas/VigieEventOk"
-          }
-        ],
-        "description": "An effect's answer: `ping` and the notices answer `ok`; `todo.closed` answers the pins it ended."
-      },
       "VigieEventTaken": {
         "oneOf": [
           {
@@ -39700,7 +38992,7 @@
             "description": "The id was taken before: nothing ran again."
           },
           {
-            "$ref": "#/components/schemas/VigieEventResult",
+            "$ref": "#/components/schemas/VigieEventOk",
             "description": "The effect's answer."
           },
           {

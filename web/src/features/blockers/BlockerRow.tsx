@@ -13,8 +13,8 @@ import {
 import { Age } from "@/components/atoms/Age";
 import { Badge } from "@/components/atoms/Badge";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
-import { ClearsWhen } from "@/features/notes/NoteRow";
 import { useHeldFailure } from "@/features/readers/heldAnswers";
+import { ClearsWhen } from "./ClearsWhen";
 
 const CLEARS_ICONS: Readonly<Record<string, LucideIcon>> = {
   checks: GitPullRequestIcon,

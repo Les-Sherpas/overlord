@@ -91,12 +91,12 @@ export function setArtifactFrame(
   queryClient.setQueryData(frameKey(project, id), frame);
 }
 
-/** Ends the review of artifact `id`: lavish stops watching it and its Brief pin closes. */
+/** Ends the review of lavish artifact `id`: lavish stops watching it. */
 export async function endArtifact(project: string, id: string): Promise<void> {
   await postApiArtifactsByIdEnd({ path: { id }, query: { project }, throwOnError: true });
 }
 
-/** What a change to artifact `id` makes stale: the lists and the Brief's pins; its frame stays, the page is unchanged. */
+/** What a change to artifact `id` makes stale: the lists and the snapshot; its frame stays, the page is unchanged. */
 export async function invalidateArtifact(queryClient: QueryClient, project: string): Promise<void> {
   await Promise.all(
     [artifactsKey(project), snapshotQuery(project).queryKey].map((queryKey) =>

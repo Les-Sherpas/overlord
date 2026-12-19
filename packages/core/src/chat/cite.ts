@@ -17,11 +17,6 @@
  *
  *   [cite · artifact art-k3j9x2qd · section#plans > div.card:nth-of-type(2)] What follows is about this part of the artifact "Billing options" (/abs/path/index.html); open it before answering.
  *
- * A Keep in mind note is cited with its own marker (id and level); the quote is the note's text, then its command, links
- * and end condition, one per line (`brief/noteCitation.ts`).
- *
- *   [cite · note H · warn] What follows is a note the user keeps in mind (…); act on it as written.
- *
  * `parseCited` reads back only blocks at the very top, so a message that merely mentions the format stays text.
  */
 import { createContext, useContext } from "react";
@@ -42,13 +37,6 @@ export type ArtifactSource = {
   readonly selector: string;
 };
 
-/** Where an excerpt came from: a Keep in mind note, with the id and level it was pinned under. */
-export type NoteSource = {
-  readonly kind: "note";
-  readonly id: string;
-  readonly level: string;
-};
-
 /**
  * Where an excerpt came from: an item the user cited with `%` or its Cite (a question waiting on them, an approval, a
  * dashboard card), by its `%` handle and what it is (`question`, `approval`, `card`).
@@ -59,8 +47,8 @@ export type ItemSource = {
   readonly what: string;
 };
 
-/** Where an excerpt came from: a message of the conversation, a part of an artifact, a note, or a cited item. */
-export type CitationSource = CiteSource | ArtifactSource | NoteSource | ItemSource;
+/** Where an excerpt came from: a message of the conversation, a part of an artifact, or a cited item. */
+export type CitationSource = CiteSource | ArtifactSource | ItemSource;
 
 /** `comment`: the user's words on this excerpt alone, sent under it; absent or empty for a bare citation. */
 export type Citation = {
@@ -84,10 +72,6 @@ export function isArtifactSource(source: CitationSource): source is ArtifactSour
 
 export function isMessageSource(source: CitationSource): source is CiteSource {
   return !("kind" in source);
-}
-
-export function isNoteSource(source: CitationSource): source is NoteSource {
-  return "kind" in source && source.kind === "note";
 }
 
 export function isItemSource(source: CitationSource): source is ItemSource {
@@ -139,6 +123,11 @@ export function toPending(c: Citation): PendingCitation {
   return { ...c, id: `cite-${pendingCount}` };
 }
 
+/** The queue keys of the citations waiting in the composer. */
+export function queuedKeys(cited: readonly PendingCitation[]): readonly string[] {
+  return cited.flatMap((c) => (c.queueKey === undefined ? [] : [c.queueKey]));
+}
+
 /**
  * `pending` with `c` added at the end; a citation queued under the same `queueKey` as one already waiting replaces it,
  * in its place (lavish's rule for a question answered again before Send).
@@ -163,10 +152,6 @@ const ASK = "What follows is about this excerpt; recall its context before answe
 const COMMENTED = "The ↳ lines under it are the user's comment on it.";
 const MARKER =
   /^\[cite · from (.+?) · (\S+)(?: · (\S+))?\] What follows is about this excerpt; recall its context before answering\.( The ↳ lines under it are the user's comment on it\.)?$/u;
-const NOTE_ASK =
-  "What follows is a note the user keeps in mind (its command, links and end condition are listed under the text); act on it as written.";
-const NOTE_MARKER =
-  /^\[cite · note (\S+) · (\S+)\] What follows is a note the user keeps in mind \(its command, links and end condition are listed under the text\); act on it as written\.( The ↳ lines under it are the user's comment on it\.)?$/u;
 const ITEM_ASK =
   "What follows is an item of the user's dashboard as they saw it (its facts are quoted); act on it as written.";
 const ITEM_MARKER =
@@ -176,9 +161,6 @@ const ARTIFACT_MARKER =
 
 function markerOf(source: CitationSource, commented: boolean): string {
   const tail = commented ? ` ${COMMENTED}` : "";
-  if (isNoteSource(source)) {
-    return `[cite · note ${source.id} · ${source.level}] ${NOTE_ASK}${tail}`;
-  }
   if (isItemSource(source)) {
     return `[cite · %${source.ref} · ${source.what}] ${ITEM_ASK}${tail}`;
   }
@@ -210,13 +192,6 @@ function readMarker(line: string): { source: CitationSource; commented: boolean 
     return {
       commented: item[3] !== undefined,
       source: { kind: "item", ref: item[1] ?? "", what: item[2] ?? "" },
-    };
-  }
-  const note = NOTE_MARKER.exec(line);
-  if (note !== null) {
-    return {
-      commented: note[3] !== undefined,
-      source: { id: note[1] ?? "", kind: "note", level: note[2] ?? "" },
     };
   }
   const chat = MARKER.exec(line);

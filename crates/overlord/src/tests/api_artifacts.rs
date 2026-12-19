@@ -91,7 +91,7 @@ fn page(rig: &Rig) -> String {
 }
 
 async fn publish(rig: &Rig, token: &str) -> Value {
-    let body = json!({ "file": page(rig) }).to_string();
+    let body = json!({ "files": [page(rig)] }).to_string();
     send(
         &rig.app,
         Method::POST,
@@ -110,9 +110,10 @@ async fn a_sessions_token_publishes_and_the_answer_names_the_id_the_title_and_th
     let id = answer["id"].as_str().unwrap();
     assert!(id.starts_with("art-"));
     assert_eq!(answer["title"], "Billing options");
+    assert_eq!(answer["kind"], "lavish");
     assert_eq!(
         answer["url"],
-        format!("http://workspace.test/sessions/Ann?artifact={id}")
+        format!("http://workspace.test/artifacts?artifact={id}")
     );
     let audit = api_support::audit_rows(&rig.fixture.open_db());
     assert!(
@@ -166,7 +167,7 @@ async fn a_closed_page_no_longer_counts_as_showing() {
 #[tokio::test]
 async fn nobody_but_a_session_publishes() {
     let rig = rig();
-    let body = json!({ "file": page(&rig) }).to_string();
+    let body = json!({ "files": [page(&rig)] }).to_string();
     for who in [As::Bearer, As::Session(sign_in(&rig.fixture.open_db(), T0))] {
         let path = "/api/artifacts?project=%2Ftest%2Fworkspace";
         let answer = send(&rig.app, Method::POST, path, &who, Some(&body)).await;
@@ -195,7 +196,7 @@ async fn nobody_but_a_session_publishes() {
         Method::POST,
         "/api/artifacts",
         &bearer(&rig.ann),
-        Some(&json!({ "file": file }).to_string()),
+        Some(&json!({ "files": [file] }).to_string()),
     )
     .await;
     assert_eq!(outside.status, StatusCode::CONFLICT);
@@ -212,7 +213,8 @@ async fn nobody_but_a_session_publishes() {
 }
 
 #[tokio::test]
-async fn a_session_lists_its_own_artifacts_and_the_users_session_lists_the_workspaces() {
+async fn a_session_and_the_users_session_list_the_workspaces_artifacts_narrowed_by_session_slug_and_kind()
+ {
     let rig = rig();
     let published = publish(&rig, &rig.ann).await;
     let mine = send(
@@ -228,23 +230,44 @@ async fn a_session_lists_its_own_artifacts_and_the_users_session_lists_the_works
     let first = &mine[0];
     assert_eq!(first["id"], published["id"]);
     assert_eq!(first["session"], "Ann");
+    assert_eq!(first["kind"], "lavish");
     assert_eq!(first["slug"], "t1");
+    assert_eq!(first["pr"], Value::Null);
+    assert_eq!(first["files"], json!([first["file"]]));
     assert_eq!(first["state"], "open");
     assert_eq!(first["endedTs"], Value::Null);
     assert!(
         first["createdTs"].is_number() && first["file"].as_str().unwrap().ends_with("index.html")
     );
-    // Bob sees none of Ann's, whatever `session` he names.
-    let bobs = send(
-        &rig.app,
-        Method::GET,
-        "/api/artifacts?session=Ann",
-        &bearer(&rig.bob),
-        None,
-    )
-    .await
-    .json();
-    assert_eq!(bobs, json!([]));
+    // Bob sees the workspace's, narrowed as he asks.
+    let get = |path: &'static str, who: As| {
+        let app = rig.app.clone();
+        async move { send(&app, Method::GET, path, &who, None).await.json() }
+    };
+    assert_eq!(
+        get("/api/artifacts", bearer(&rig.bob))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        get("/api/artifacts?session=Bob", bearer(&rig.bob)).await,
+        json!([])
+    );
+    assert_eq!(
+        get("/api/artifacts?kind=doc", bearer(&rig.bob)).await,
+        json!([])
+    );
+    assert_eq!(
+        get("/api/artifacts?kind=lavish", bearer(&rig.bob))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let web = As::Session(sign_in(&rig.fixture.open_db(), T0));
     let all = send(
         &rig.app,

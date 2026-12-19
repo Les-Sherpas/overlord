@@ -1508,7 +1508,256 @@ END;",
         )?;
         c.execute_batch("UPDATE asks SET kind = 'question' WHERE kind = 'lens';")
     },
+    // 133: the Artifacts space (`overlord::lavish::store`): an artifact has a kind, the files it is made of (JSON array of
+    // absolute paths, reading order), its project and ticket title (kept once the ticket closes), and the pull request
+    // a merged report came from (`owner/repo#n`). `session` becomes nullable: overlordd files a merged report itself.
+    // `lavish_key` is only a lavish artifact's. Existing rows are lavish artifacts whose one file is `file`.
+    &|c: &Connection| c.execute_batch(ARTIFACT_KINDS),
+    // 134: the Artifacts space replaces Keep in mind. An open document pin becomes an artifact (a report when its file is
+    // under the state dir's `docs/`, where a merged report was copied), an open note of the main session a `done`
+    // question of that session (its chat lens beside it), except the two stale upgrade notes; job and artifact pins go.
+    // `pins` is dropped with its indexes.
+    &pins_become_artifacts_and_questions,
 ];
+
+/// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.
+const STALE_UPGRADE_NOTES: [&str; 2] = [
+    "Upgrade the server to Overlord 13.7.0",
+    "Upgrade the server to Overlord 13.9.0",
+];
+
+/// An open main-session note pin as step 134 reads it: workspace, id, title, text, links, cmd, created.
+type OpenNote = (String, String, String, String, String, Option<String>, f64);
+
+/// Lowercase RFC 4648 base32 of five random bytes: the eight characters of an `art-` id.
+fn base32_id(bytes: [u8; 5]) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let word = bytes.iter().fold(0_u64, |w, b| (w << 8) | u64::from(*b));
+    (0..8)
+        .map(|i| {
+            let index = usize::try_from((word >> (35 - 5 * i)) & 31).unwrap_or(0);
+            char::from(ALPHABET.get(index).copied().unwrap_or(b'a'))
+        })
+        .collect()
+}
+
+/// `owner/repo#n` of the first GitHub pull request link in `links` (a JSON array of URLs).
+fn pull_ref(links: &str) -> Option<String> {
+    let links: Vec<String> = serde_json::from_str(links).ok()?;
+    links.iter().find_map(|link| {
+        let rest = link.strip_prefix("https://github.com/")?;
+        let mut parts = rest.split('/');
+        let (owner, repo, kind, number) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let digits = number.split(['#', '?']).next()?;
+        (kind == "pull" && !owner.is_empty() && !repo.is_empty() && digits.parse::<u64>().is_ok())
+            .then(|| format!("{owner}/{repo}#{digits}"))
+    })
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Step 134: see the list above. A workspace with no main session keeps none of its notes.
+fn pins_become_artifacts_and_questions(c: &Connection) -> rusqlite::Result<()> {
+    // The state dir is the db file's: `<state>/overlord.db`. An in-memory db has none, so no report is recognised.
+    let docs_prefix = c
+        .path()
+        .and_then(|file| std::path::Path::new(file).parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| format!("{}/docs/", dir.display()));
+    let docs: Vec<(String, String, String, String, f64, f64)> = c
+        .prepare(
+            "SELECT workspace, title, path, links, created_ts, updated_ts FROM pins
+              WHERE kind = 'doc' AND done_ts IS NULL AND path IS NOT NULL AND source IS NULL
+              ORDER BY workspace, created_ts, id",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (workspace, title, path, links, created, updated) in docs {
+        let taken: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM artifacts WHERE workspace = ? AND file = ? AND state = 'open')",
+            [&workspace, &path],
+            |r| r.get(0),
+        )?;
+        if taken {
+            continue;
+        }
+        let kind = if docs_prefix
+            .as_deref()
+            .is_some_and(|prefix| path.starts_with(prefix))
+        {
+            "report"
+        } else {
+            "doc"
+        };
+        let random: Vec<u8> = c.query_row("SELECT randomblob(5)", [], |r| r.get(0))?;
+        let bytes: [u8; 5] = random
+            .try_into()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        c.execute(
+            "INSERT INTO artifacts (workspace, id, kind, session, slug, project, ticket_title, file, files, title,
+                                    lavish_key, pr, state, created_ts, updated_ts, ended_ts)
+             VALUES (?1, ?2, ?3, NULL, NULL, NULL, NULL, ?4, json_array(?4), ?5, NULL, ?6, 'open', ?7, ?8, NULL)",
+            rusqlite::params![
+                workspace,
+                format!("art-{}", base32_id(bytes)),
+                kind,
+                path,
+                title,
+                pull_ref(&links),
+                created,
+                updated
+            ],
+        )?;
+    }
+
+    let notes: Vec<OpenNote> = c
+        .prepare(
+            "SELECT workspace, id, title, text, links, cmd, created_ts FROM pins
+              WHERE kind = 'note' AND done_ts IS NULL AND source IS NULL
+              ORDER BY workspace, created_ts, id",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (workspace, id, title, text, links, cmd, created) in notes {
+        if STALE_UPGRADE_NOTES
+            .iter()
+            .any(|stale| title.contains(stale))
+        {
+            continue;
+        }
+        let main: Option<String> = c
+            .query_row(
+                "SELECT name FROM sessions WHERE workspace = ? AND main = 1 AND retired_ts IS NULL AND gone_ts IS NULL",
+                [&workspace],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        let Some(main) = main else { continue };
+        let question_id = format!("note-{}", id.to_lowercase());
+        let lens_taken: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM lenses WHERE workspace = ? AND id = ?)",
+            [&workspace, &question_id],
+            |r| r.get(0),
+        )?;
+        if lens_taken {
+            continue;
+        }
+        let mut context: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            // A question's context line is at most 300 characters (`lenses::questions`).
+            .map(|line| line.chars().take(300).collect())
+            .collect();
+        let urls: Vec<String> = serde_json::from_str(&links).unwrap_or_default();
+        context.extend(urls.iter().map(|url| format!("<{url}>")));
+        context.truncate(6);
+        // A `done` question always names the step: the note's command, else its title (a pin title is at most 80
+        // characters, under a question's 120).
+        let command = cmd
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| title.clone());
+        let question = serde_json::json!({
+            "id": question_id,
+            "title": title,
+            "context": context,
+            "recommendation": null,
+            "template": "done",
+            "command": command,
+        });
+        let mut body = format!(
+            "<section class=\"ov-section\"><h2 class=\"ov-heading\">{}</h2>",
+            html_escape(&title)
+        );
+        if !context.is_empty() {
+            body.push_str("<ul class=\"ov-list\">");
+            for line in &context {
+                body.push_str("<li class=\"ov-row\"><span class=\"ov-row-title ov-row-prose\">");
+                body.push_str(&html_escape(line));
+                body.push_str("</span></li>");
+            }
+            body.push_str("</ul>");
+        }
+        if !command.is_empty() {
+            body.push_str("<pre><code>");
+            body.push_str(&html_escape(&command));
+            body.push_str("</code></pre>");
+        }
+        body.push_str("</section>");
+        c.execute(
+            "INSERT INTO asks (session, pid, request, html, created_ts, state, kind, slug)
+             VALUES (?1, 0, ?2, ?3, ?4, 'pending', 'question', NULL)",
+            rusqlite::params![main, question_id, question.to_string(), created],
+        )?;
+        c.execute(
+            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts)
+             VALUES (?1, ?2, 'chat', ?3, ?4, 'question', ?5, NULL, ?3, ?6, ?6)",
+            rusqlite::params![workspace, question_id, main, title, body, created],
+        )?;
+    }
+    c.execute_batch("DROP TABLE pins;")
+}
+
+/// Step 133's SQL: `artifacts` rebuilt with the columns an artifact of any kind needs.
+const ARTIFACT_KINDS: &str = "
+    CREATE TABLE new_artifacts (
+        workspace TEXT NOT NULL REFERENCES \"workspaces\"(key) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('report','doc','lavish','diagram','images')),
+        session TEXT,
+        slug TEXT,
+        project TEXT,
+        ticket_title TEXT,
+        file TEXT NOT NULL,
+        files TEXT NOT NULL,
+        title TEXT NOT NULL,
+        lavish_key TEXT,
+        pr TEXT,
+        state TEXT NOT NULL CHECK (state IN ('open','ended','archived')),
+        created_ts REAL NOT NULL,
+        updated_ts REAL NOT NULL,
+        ended_ts REAL,
+        PRIMARY KEY (workspace, id)
+    ) WITHOUT ROWID;
+    INSERT INTO new_artifacts (workspace, id, kind, session, slug, project, ticket_title, file, files, title, lavish_key,
+                               pr, state, created_ts, updated_ts, ended_ts)
+      SELECT a.workspace, a.id, 'lavish', a.session, a.slug, s.project, s.title, a.file, json_array(a.file), a.title,
+             a.lavish_key, NULL, a.state, a.created_ts, a.updated_ts, a.ended_ts
+        FROM artifacts a LEFT JOIN subjects s ON s.workspace = a.workspace AND s.slug = a.slug;
+    DROP TABLE artifacts;
+    ALTER TABLE new_artifacts RENAME TO artifacts;
+    CREATE UNIQUE INDEX artifacts_open_file ON artifacts (workspace, file) WHERE state = 'open';
+    CREATE INDEX artifacts_newest ON artifacts (workspace, created_ts DESC);";
 
 /// Step 132's SQL before the `asks.kind` check changes: each lens ask's `{id, title, actions}` as a `choice` question,
 /// its answer's `action` as `choice`; the lenses those asks belong to as `question` lenses; `lenses.actions` dropped.

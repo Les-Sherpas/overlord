@@ -9,7 +9,6 @@ use std::time::Duration;
 use overlord_core::exec::{Call, Exec};
 use overlord_core::{Error, RealExec};
 
-use super::service::drop_pin;
 use super::store::{self, Artifact, ArtifactState};
 use super::tools::Tools;
 use crate::future::BoxFuture;
@@ -58,10 +57,16 @@ pub async fn archive_ticket(
 ) -> Result<(), Error> {
     let pending: Vec<Artifact> = {
         let db = swarm.db();
-        store::list(&db, key, None, Some(slug))?
-            .into_iter()
-            .filter(|a| a.state != ArtifactState::Archived)
-            .collect()
+        store::list(
+            &db,
+            key,
+            None,
+            Some(slug),
+            Some(store::ArtifactKind::Lavish),
+        )?
+        .into_iter()
+        .filter(|a| a.state != ArtifactState::Archived)
+        .collect()
     };
     if pending.is_empty() {
         return Ok(());
@@ -71,7 +76,6 @@ pub async fn archive_ticket(
         let now = swarm.now();
         for artifact in pending.iter().filter(|a| a.state == ArtifactState::Open) {
             store::set_ended(&db, key, &artifact.id, now)?;
-            drop_pin(&db, key, &artifact.id, now)?;
         }
     }
     let tools = Tools::of(&swarm.env, exec)?;

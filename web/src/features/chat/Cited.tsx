@@ -5,7 +5,6 @@ import {
   isArtifactSource,
   isItemSource,
   isMessageSource,
-  isNoteSource,
   partOf,
   USER,
 } from "@overlord/core/chat/cite";
@@ -15,7 +14,6 @@ import { ArrowUpRightIcon, QuoteIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
-import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
@@ -126,8 +124,6 @@ export function Cited({
   let source: string;
   if (isArtifactSource(from)) {
     source = `Artifact ${from.title} · ${partOf(from)}`;
-  } else if (isNoteSource(from)) {
-    source = `Note ${from.id}`;
   } else if (isItemSource(from)) {
     source = `${from.what === "approval" ? "Approval" : from.what === "card" ? "Card" : "Question"} %${from.ref}`;
   } else {
@@ -179,16 +175,11 @@ export function Cited({
       {citation.excerpt === "" ? null : (
         <blockquote
           className={cn(
-            "text-foreground/80 [overflow-wrap:anywhere]",
-            isNoteSource(citation.source) ? "[--chat-para:0.4em]" : "whitespace-pre-wrap",
+            "whitespace-pre-wrap text-foreground/80 [overflow-wrap:anywhere]",
             !open && (tight ? "line-clamp-2" : "line-clamp-3"),
           )}
         >
-          {isNoteSource(citation.source) ? (
-            <Markdown breaks image={NoImage} text={citation.excerpt} />
-          ) : (
-            citation.excerpt
-          )}
+          {citation.excerpt}
         </blockquote>
       )}
       {remark}

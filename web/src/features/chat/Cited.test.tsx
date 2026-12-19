@@ -127,21 +127,6 @@ describe("an artifact citation's source line", () => {
     expect(screen.queryByRole("button", { name: "Artifact Billing options · div" })).toBeNull();
   });
 
-  it("draws a Keep in mind note's excerpt as Markdown, a message's as plain text", () => {
-    const { container, rerender } = render(
-      <Cited
-        citation={{
-          excerpt: "**Move the server**\n- needs `go`",
-          source: { id: "H", kind: "note", level: "NONE" },
-        }}
-      />,
-    );
-    expect(container.querySelector("blockquote strong")?.textContent).toBe("Move the server");
-    expect(container.querySelector("blockquote li code")?.textContent).toBe("go");
-    rerender(<Cited citation={{ ...citation, excerpt: "**kept**" }} />);
-    expect(container.querySelector("blockquote")?.textContent).toBe("**kept**");
-  });
-
   it("edits the note in place in the composer", async () => {
     const onComment = vi.fn();
     render(

@@ -716,7 +716,7 @@ async fn the_to_do_tools_are_listed_only_while_vigie_is_on_and_only_to_the_main_
             && !n.starts_with("notify")),
         "{off:?}"
     );
-    assert!(off.contains(&"pin_add"));
+    assert!(off.contains(&"dispatch"));
     for role in [Role::Builder, Role::Orchestrator] {
         for vigie in [true, false] {
             assert!(
@@ -755,7 +755,7 @@ async fn while_vigie_is_off_tools_list_hides_the_to_do_tools_and_tools_call_refu
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"pin_add"), "{names:?}");
+    assert!(names.contains(&"dispatch"), "{names:?}");
     assert!(
         names.iter().all(|n| !n.starts_with("todo_")
             && !n.starts_with("scout_")

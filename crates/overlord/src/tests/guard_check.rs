@@ -164,15 +164,12 @@ fn a_sessions_roles_overlord_verbs_are_refused_in_the_shell_naming_the_tool() {
     );
     assert!(!text.to_lowercase().contains("strike"), "{text}");
 
-    // The main session's Keep in mind note.
-    let r = check(
-        &main_session,
-        &shell("overlord pin add --text 'decided: x'"),
-    );
+    // A main-session verb typed in a shell.
+    let r = check(&main_session, &shell("overlord dispatch --body 'x'"));
     assert_eq!(r["block"], json!(true), "{r}");
     let text = r["reason"].as_str().unwrap();
     assert!(
-        text.contains("`overlord pin add` is your tool `mcp__overlord_pin_add`"),
+        text.contains("`overlord dispatch` is your tool `mcp__overlord_dispatch`"),
         "{text}"
     );
 
@@ -186,8 +183,8 @@ fn a_sessions_roles_overlord_verbs_are_refused_in_the_shell_naming_the_tool() {
         let r = check(env, &body);
         assert_eq!(r["block"], json!(false), "{body}: {r}");
     }
-    // Another role's tool is not this role's: a builder's `pin add` is the verb's to refuse, not this rule's.
-    let r = check(&ann, &shell("overlord pin add --text x"));
+    // Another role's tool is not this role's: a builder's `dispatch` is the verb's to refuse, not this rule's.
+    let r = check(&ann, &shell("overlord dispatch --body x"));
     assert_ne!(
         r["reason"].as_str().map(|t| t.contains("overlord-tool")),
         Some(true),
@@ -195,7 +192,7 @@ fn a_sessions_roles_overlord_verbs_are_refused_in_the_shell_naming_the_tool() {
     );
 
     // the user's shell is never checked.
-    let r = check(&[], &shell("overlord pin add --text x"));
+    let r = check(&[], &shell("overlord dispatch --body x"));
     assert_eq!(r["block"], json!(false), "{r}");
 }
 

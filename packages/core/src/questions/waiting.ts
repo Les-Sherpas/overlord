@@ -77,6 +77,24 @@ export function askerName(
   return slug === null ? who : `${who} · ${slug}`;
 }
 
+/** The question cut short for a button's name, so each one says which question it acts on. */
+export function excerpt(text: string): string {
+  if (text.length <= 48) {
+    return text;
+  }
+  const cut = text.slice(0, 47);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 24 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** Past a day, a question's age turns warn: it has waited long. */
+const STALE_MS = 86_400_000;
+
+/** Whether `ask` has waited past a day, against `now`. */
+export function askIsStale(ask: Pick<AskJson, "created">, now: number): boolean {
+  return ask.created !== null && now - Date.parse(ask.created) >= STALE_MS;
+}
+
 /** An ask's `%` handle: `Q` and its id. */
 export function askRef(ask: Pick<AskJson, "id">): string {
   return `Q${ask.id}`;

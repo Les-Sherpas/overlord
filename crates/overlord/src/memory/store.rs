@@ -125,7 +125,7 @@ pub fn sync(
 /// rate. The cap bounds the source; keeping the *newest* is what makes it workable, since what a session wants back is
 /// the conversation it just had.
 ///
-/// Nothing else is touched: `subject`, `note`, `pin` and `retain` docs are the curated records a recall is for, and
+/// Nothing else is touched: `subject`, `note` and `retain` docs are the curated records a recall is for, and
 /// the whole of what `browse::undeletable` protects. No rule here reads `embedding` — the delete is one indexed range
 /// walk on `(workspace, source, ts)` (`memory_docs_by_source_ts`), never a vector load.
 pub fn prune(db: &Db, key: &str, session_docs_max: usize) -> Result<usize, Error> {
@@ -496,9 +496,9 @@ mod tests {
         sync(
             &db,
             &key,
-            Source::Pin,
+            Source::Retain,
             "",
-            &[doc_of(Source::Pin, "P#0", "keep")],
+            &[doc_of(Source::Retain, "P#0", "keep")],
         )
         .unwrap();
         let (id, _) = pending(&db, &key, "m", 1).unwrap()[0].clone();
@@ -509,7 +509,7 @@ mod tests {
         let shown = doc(&db, &key, id).unwrap().unwrap();
         assert_eq!(
             (shown.source.as_str(), shown.reference.as_str(), shown.tags),
-            ("pin", "P#0", vec!["t".to_owned()])
+            ("retain", "P#0", vec!["t".to_owned()])
         );
         assert_eq!(doc(&db, "/elsewhere", id).unwrap(), None);
     }

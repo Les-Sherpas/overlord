@@ -11,8 +11,7 @@
 //! The effects, while Vigie is on:
 //!
 //! - `scan.report`: a notice to `vigie.home`'s main session ([`tell_main`]);
-//! - `todo.closed`: every open pin `until todo:<id>`, in every workspace, ends ([`crate::pins::end_todo`]), in the
-//!   transaction that writes the event's `vigie_inbox` row;
+//! - `todo.closed`: checked (a closed state) and remembered; nothing in overlordd waits on a to-do's close;
 //! - `todos.changed`: the highest generation received is kept in memory ([`Generation`]), which the change stream
 //!   fingerprints (design spec §4.6);
 //! - `ping`: `{"ok": true}`.
@@ -26,13 +25,10 @@ use std::sync::{Arc, Mutex};
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::Deserialize;
 
-use crate::api::schema::{
-    Error as ErrorBody, VigieEndedPin, VigieEventDuplicate, VigieEventEnded, VigieEventOk,
-    VigieEventResult, VigieEventTaken,
-};
+use crate::api::schema::{Error as ErrorBody, VigieEventDuplicate, VigieEventOk, VigieEventTaken};
 use crate::locks::lock;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -122,9 +118,9 @@ fn error(status: u16, why: impl Into<String>) -> Answer {
     )
 }
 
-/// The answer of an effect that did nothing but say `ok`.
-fn ok_result() -> VigieEventResult {
-    VigieEventResult::Ok(VigieEventOk { ok: true })
+/// What every effect answers once done.
+fn ok_result() -> VigieEventOk {
+    VigieEventOk { ok: true }
 }
 
 /// The event's envelope: `{id, type, ts, data}`.
@@ -153,13 +149,12 @@ struct Changed {
 /// `todo.closed`'s data.
 #[derive(Debug, Deserialize)]
 struct Closed {
-    todo_id: String,
     state: String,
 }
 
 /// An inbox row's answer for a repeated id.
 fn duplicate(result: &str) -> Answer {
-    let result = serde_json::from_str::<VigieEventResult>(result).ok();
+    let result = serde_json::from_str::<VigieEventOk>(result).ok();
     answer(
         200,
         VigieEventTaken::Duplicate(VigieEventDuplicate {
@@ -242,11 +237,10 @@ pub async fn receive(
         Ok(None) => {}
         Err(e) => return busy(&e),
     }
-    let work = match effect(db, notify, env, generation, &event).await {
-        Ok(work) => work,
-        Err(refusal) => return refusal,
-    };
-    let remembered = remember(&lock(db), env, &event, now, work);
+    if let Err(refusal) = effect(db, notify, env, generation, &event).await {
+        return refusal;
+    }
+    let remembered = remember(&lock(db), env, &event, now);
     match remembered {
         Ok(Some(result)) => answer(200, VigieEventTaken::Result(result)),
         // Another delivery of the same id won the race.
@@ -261,14 +255,6 @@ pub async fn receive(
     }
 }
 
-/// What an effect leaves for [`remember`] to finish in the inbox row's transaction.
-enum Work {
-    /// Done already (a notice told): its answer.
-    Done(VigieEventResult),
-    /// Every open pin `until todo:<id>` ends.
-    EndPins { todo_id: String },
-}
-
 /// `event`'s data as `T`, or the 400 that says why not.
 fn parsed<T: DeserializeOwned>(event: &Envelope) -> Result<T, Answer> {
     serde_json::from_value(Value::Object(event.data.clone()))
@@ -281,7 +267,7 @@ async fn tell_home(
     notify: &dyn Notify,
     env: &Env,
     notice: &Notice<'_>,
-) -> Result<Work, Answer> {
+) -> Result<(), Answer> {
     let home = config::home(&lock(db), env).map_err(|e| error(503, e.message()))?;
     tell_main(notify, db, &home, notice).await.map_err(|e| {
         error(
@@ -289,20 +275,19 @@ async fn tell_home(
             format!("{home}'s main session cannot be told now: {}", e.message()),
         )
     })?;
-    Ok(Work::Done(ok_result()))
+    Ok(())
 }
 
-/// The effect of `event`: work for [`remember`], or the answer that refuses it. Everything but `ping` waits for
-/// Vigie to be on.
+/// Run the effect of `event`, or the answer that refuses it. Everything but `ping` waits for Vigie to be on.
 async fn effect(
     db: &Mutex<Db>,
     notify: &dyn Notify,
     env: &Env,
     generation: &Generation,
     event: &Envelope,
-) -> Result<Work, Answer> {
+) -> Result<(), Answer> {
     if event.kind == "ping" {
-        return Ok(Work::Done(ok_result()));
+        return Ok(());
     }
     match config::enabled(env) {
         Ok(true) => {}
@@ -342,7 +327,7 @@ async fn effect(
                     format!("todo.closed: state {:?} is not a closed one", d.state),
                 ));
             }
-            Ok(Work::EndPins { todo_id: d.todo_id })
+            Ok(())
         }
         "todos.changed" => {
             let d: Changed = parsed(event)?;
@@ -353,7 +338,7 @@ async fn effect(
                 ));
             }
             generation.observe(d.generation);
-            Ok(Work::Done(ok_result()))
+            Ok(())
         }
         other => Err(error(400, format!("unknown event type {other}"))),
     }
@@ -372,49 +357,20 @@ fn known(db: &Db, id: &str) -> Result<Option<String>, Error> {
     }
 }
 
-/// `event` in the inbox, in one transaction with the old rows' deletion and the effect's own database writes; the
-/// effect's answer, none when another delivery of this id wrote the row first (then nothing was done here).
-fn remember(
-    db: &Db,
-    env: &Env,
-    event: &Envelope,
-    now: f64,
-    work: Work,
-) -> Result<Option<VigieEventResult>, Error> {
+/// `event` in the inbox with its answer, in one transaction with the old rows' deletion; the answer, none when another
+/// delivery of this id wrote the row first.
+fn remember(db: &Db, env: &Env, event: &Envelope, now: f64) -> Result<Option<VigieEventOk>, Error> {
     let keep = inbox_keep(env);
     db.tx(|conn| {
         conn.execute(
             "DELETE FROM vigie_inbox WHERE received_ts < ?",
             [now - keep],
         )?;
+        let result = ok_result();
         let written = conn.execute(
-            "INSERT OR IGNORE INTO vigie_inbox (id, type, received_ts, status, result) VALUES (?, ?, ?, 200, NULL)",
-            params![event.id, event.kind, now],
+            "INSERT OR IGNORE INTO vigie_inbox (id, type, received_ts, status, result) VALUES (?, ?, ?, 200, ?)",
+            params![event.id, event.kind, now, serde_json::to_string(&result)?],
         )?;
-        if written == 0 {
-            return Ok(None);
-        }
-        let result = apply(conn, work, now)?;
-        conn.execute(
-            "UPDATE vigie_inbox SET result = ? WHERE id = ?",
-            params![serde_json::to_string(&result)?, event.id],
-        )?;
-        Ok::<_, Error>(Some(result))
+        Ok::<_, Error>((written > 0).then_some(result))
     })
-}
-
-/// The database half of an effect, in the inbox row's transaction.
-fn apply(conn: &Connection, work: Work, now: f64) -> Result<VigieEventResult, Error> {
-    match work {
-        Work::Done(result) => Ok(result),
-        Work::EndPins { todo_id } => {
-            let ended = crate::pins::end_todo(conn, &todo_id, now)?;
-            Ok(VigieEventResult::Ended(VigieEventEnded {
-                ended: ended
-                    .into_iter()
-                    .map(|(workspace, id)| VigieEndedPin { workspace, id })
-                    .collect(),
-            }))
-        }
-    }
 }

@@ -3,8 +3,8 @@ import { peekAskDraft } from "@overlord/core/asks/drafts";
 import { parseAsk } from "@overlord/core/asks/parseForm";
 import { answered } from "@overlord/core/asks/reply";
 import { askChoices, type QuickChoice } from "@overlord/core/home/needs";
-import { askIsStale } from "@overlord/core/notes/lists";
 import { questionKindLine } from "@overlord/core/questions/question";
+import { askIsStale } from "@overlord/core/questions/waiting";
 import { plural } from "@/lib/plural";
 
 const HOUR_MS = 3_600_000;

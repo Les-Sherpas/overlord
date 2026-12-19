@@ -1,19 +1,31 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
-import { byHandLabel, clearsLabel, kindLabel, toneOf } from "@overlord/core/blockers/blockers";
+import {
+  type BlockerTone,
+  byHandLabel,
+  clearsLabel,
+  kindLabel,
+  toneOf,
+} from "@overlord/core/blockers/blockers";
 import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
 import { cn } from "cn";
+import { CheckIcon } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
-import { ClearsWhen, NoteId } from "@/features/notes/NoteRow";
 import { useHeldFailure } from "@/features/readers/heldAnswers";
 import type { ReaderControls, ReaderView } from "@/features/readers/ReaderPush";
+import { useCopy } from "@/lib/copy";
 import { BlockerActions } from "./BlockerActions";
 import { CHIP_VARIANT, clearsIcon, probeCannotRun } from "./BlockerRow";
 import { Detail, ProbeSection, RuleSection, Verdict } from "./BlockerSections";
+import { ClearsWhen } from "./ClearsWhen";
 
-/** The ID chip's border for each tone of a card, in the note chip's tones. */
-const ID_TONE = { danger: "danger", info: "quiet", warn: "warn" } as const;
+/** The ID chip's border for each tone of a card. */
+const ID_BORDERS: Readonly<Record<BlockerTone, string>> = {
+  danger: "border-destructive-border",
+  info: "border-border-strong",
+  warn: "border-warn-border",
+};
 
 /** The box around "Clears when": quiet by default, the warn triplet when the probe cannot run. */
 const CLEARS_BOX = {
@@ -36,6 +48,33 @@ function probeAdvice(blocker: BlockerJson): string | null {
   return `The probe never ran: ${why}. Clear the card by hand once the condition holds, or ask ${holder} for a probe that passes review.`;
 }
 
+/**
+ * The card's ID chip, the handle the owner cites in chat (`B57`): one press copies it, and the chip says "Copied" for a
+ * moment.
+ */
+function CardId({ id, tone }: { readonly id: string; readonly tone: BlockerTone }) {
+  const { copied, copy } = useCopy("The ID couldn't be copied");
+  return (
+    <button
+      aria-label={copied ? `Copied ${id}` : `Copy card ID ${id}`}
+      className={`inline-flex h-6 shrink-0 items-center rounded-md border bg-card px-1.5 ${ID_BORDERS[tone]} font-mono text-xs font-medium text-foreground outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:h-11`}
+      data-slot="card-id"
+      onClick={() => copy(id)}
+      title="Copy ID"
+      type="button"
+    >
+      {copied ? (
+        <>
+          <CheckIcon aria-hidden="true" className="mr-1 size-3" />
+          Copied
+        </>
+      ) : (
+        id
+      )}
+    </button>
+  );
+}
+
 /** The first line of a reader: kind chip, the task held, its session, the age, and the ID chip, always visible, at the end. */
 function BlockerMeta({ blocker, now }: { readonly blocker: BlockerJson; readonly now: number }) {
   const tone = toneOf(blocker);
@@ -52,7 +91,7 @@ function BlockerMeta({ blocker, now }: { readonly blocker: BlockerJson; readonly
       <span aria-hidden="true">·</span>
       <span className="tabular-nums">since {agoPast(blocker.raised, now)}</span>
       <span className="ml-auto">
-        <NoteId id={blocker.id} noun="card" tone={ID_TONE[tone]} />
+        <CardId id={blocker.id} tone={tone} />
       </span>
     </div>
   );

@@ -65,7 +65,7 @@ fn memory_docs_past_the_session_cap_drops_the_oldest_and_keeps_the_newest() {
             NOW - f64::from(5 - i) * DAY,
         );
     }
-    for source in ["subject", "note", "pin", "retain"] {
+    for source in ["subject", "note", "retain"] {
         doc(&db, source, "r", NOW - 100.0 * DAY);
     }
     // A vector and an embedding model on the session docs, to prove the pass never reads one.
@@ -95,9 +95,9 @@ fn memory_docs_past_the_session_cap_drops_the_oldest_and_keeps_the_newest() {
     assert_eq!(
         count(
             &db,
-            "SELECT count(*) FROM memory_docs WHERE source IN ('subject','note','pin','retain')"
+            "SELECT count(*) FROM memory_docs WHERE source IN ('subject','note','retain')"
         ),
-        4,
+        3,
         "curated rows are never touched, whatever their age"
     );
     // The three triggers kept the external-content FTS index true through the deletes; `integrity-check` is FTS5's own

@@ -3,10 +3,10 @@
 //!
 //! GitHub is asked at the first pass after the daemon starts and then every `upgrade.release-poll-seconds`; the
 //! passes between read the answer kept in `<state>/upgrade/latest.json` and only settle rows. A release newer than the
-//! installed version is announced by the workspace's one `upgrade` pin; installing it is the user's (Upgrade now,
-//! `overlord upgrade --ref`) or the host's own (apt's unattended-upgrades, a stack's nightly job). A row handed to the
-//! upgrade job lands once the installed version holds the target or the job reports it installed; it fails on the
-//! job's non-zero exit or on silence past `upgrade.no-result-seconds`.
+//! installed version is announced by the host's one `upgrade` alert ([`super::alert`]); installing it is the user's
+//! (Upgrade now, `overlord upgrade --ref`) or the host's own (apt's unattended-upgrades, a stack's nightly job). A row
+//! handed to the upgrade job lands once the installed version holds the target or the job reports it installed; it
+//! fails on the job's non-zero exit or on silence past `upgrade.no-result-seconds`.
 //! Every new installed version, however it got there, rewrites every workspace's briefs.
 
 use std::fmt;
@@ -21,7 +21,7 @@ use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::Fut;
-use super::pin::{PinRow, PinState, Want, pin_for};
+use super::alert::{ALERT_KEY, AlertRow, AlertState, alert_for};
 use super::queue::{LastResult, UpgradeJob, last_result};
 use super::release::{self, Latest, holds, is_newer};
 use super::run::contains;
@@ -30,8 +30,8 @@ use super::store::{Upgrade, fail, last_for, latest, mark_told, open_upgrade, rec
 use crate::github_app::daemon::DaemonGithub;
 use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
-use crate::pins::Store;
 use crate::rpc::backend::Backend;
+use crate::store::host_alerts;
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
 
@@ -40,7 +40,6 @@ const ADVISE: &str = "overlordd advise";
 
 pub const UPGRADE_CRON: &str = "upgrade-advise";
 pub const UPGRADE_SCHEDULE: &str = "*/5 * * * *";
-pub const PIN_SOURCE: &str = "upgrade";
 /// `upgrade.no-result-seconds` at its code default, in seconds: a handoff with no install and no result by then is
 /// reported failed.
 #[cfg(test)]
@@ -109,7 +108,7 @@ pub struct AdviseDeps {
     /// Whether this process asked GitHub already; false makes the pass ask.
     pub checked: Arc<AtomicBool>,
     pub last_result: LastFn,
-    /// The upgrade job, named in the failure notice and pin; `None` where none installs releases.
+    /// The upgrade job, named in the failure notice and alert; `None` where none installs releases.
     pub job: Option<UpgradeJob>,
     /// The environment the release check runs under.
     pub env: Env,
@@ -377,16 +376,16 @@ fn tell_failure(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result<(), Erro
     Ok(())
 }
 
-fn pin_row(u: &Upgrade) -> PinRow {
-    PinRow {
+fn alert_row(u: &Upgrade) -> AlertRow {
+    AlertRow {
         requested_ts: u.requested_ts,
         target: u.target.clone(),
         outcome: u.outcome.clone(),
     }
 }
 
-/// One pass for `key` (the pin and the notices are its); the install and the reinject are every workspace's. Returns
-/// `{summary}`.
+/// One pass for `key` (the notices are its, the alert the host's); the install and the reinject are every workspace's.
+/// Returns `{summary}`.
 pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result<Value, Error> {
     let installed = deps.pin.version.clone();
     // A tree from before releases names only its commit: that is what moved, for the reinject.
@@ -415,24 +414,22 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
         Some(n) => last_for(&db, n)?,
         None => None,
     };
-    let want = pin_for(&PinState {
+    let want = alert_for(&AlertState {
         installed: installed.as_deref(),
         newer: newer.as_deref(),
-        open: open.as_ref().map(pin_row),
-        last: last.as_ref().map(pin_row),
+        open: open.as_ref().map(alert_row),
+        last: last.as_ref().map(alert_row),
         now: deps.now,
         job: deps.job.as_ref(),
     });
-    let kept = match want {
-        Want::Close => Store::new(&db, key)
-            .keep_source_pin(PIN_SOURCE, deps.now, None)?
-            .action
-            .name(),
-        Want::Pin(p) => Store::new(&db, key)
-            .keep_source_pin(PIN_SOURCE, deps.now, Some(&p))?
-            .action
-            .name(),
-    };
+    host_alerts::keep(
+        &db,
+        ALERT_KEY,
+        want.as_ref()
+            .map(|(what, why)| (what.as_str(), why.as_str())),
+        deps.now,
+    )?;
+    let kept = if want.is_some() { "raised" } else { "cleared" };
     let state = match &open {
         Some(_) => "requested",
         None if newer.is_some() => "available",
@@ -448,5 +445,5 @@ pub async fn advise_pass(db: &Mutex<Db>, key: &str, deps: &AdviseDeps) -> Result
     let shown = newer
         .or(installed)
         .unwrap_or_else(|| "unversioned".to_owned());
-    Ok(json!({ "summary": format!("{state} {shown} pin {kept}") }))
+    Ok(json!({ "summary": format!("{state} {shown} alert {kept}") }))
 }

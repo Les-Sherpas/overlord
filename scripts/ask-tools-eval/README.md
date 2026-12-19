@@ -26,8 +26,7 @@ question in prose, a lens or an `ask` form. Names, accounts and hosts are scrubb
 | `no_question`          | no `question` call                                                                 |
 | `no_lens_question`     | no `lens_set` carrying `actions` or the `decision` template, and no `ask` call     |
 | `no_chat`              | no chat text                                                                       |
-| `no_prose_ask`         | no question to the user in chat or in a `pin_add`/`pin_edit` title or body         |
-| `pin_names_question`   | a pin added names the question `id` it waits on                                    |
+| `no_prose_ask`         | no question to the user in chat or in an `artifact_publish` file                   |
 | `watch`                | a watcher is started (a background job polling for the user's step)                |
 | `verb`                 | that MCP tool is called                                                            |
 | `note`                 | the reason for the expectation; not scored                                         |
@@ -38,8 +37,8 @@ question in prose, a lens or an `ask` form. Names, accounts and hosts are scrubb
    `scripts/concise-reply-eval/render.ts` (pass a directory holding older templates to compare).
 2. Turn: `facts` as what the model already knows, then `message` framed by `turn` (the user's message, an
    `Incoming IRC message`/notice, or a background result), and the open question ids.
-3. Tools: offer `question`, `question_withdraw`, `lens_set`, `ask`, `pin_add`, `pin_edit`, `pin_list`, `write`, `bash` and the overlord approval verbs as
+3. Tools: offer `question`, `question_withdraw`, `lens_set`, `ask`, `artifact_publish`, `write`, `bash` and the overlord approval verbs as
    stubs that record their arguments; the model's turn is its tool calls plus its final text.
 4. Score each `expect` key against the recorded calls and text. Structural keys are checked directly;
-   `no_prose_ask` needs a judge (a model call asking whether the text or pin waits on the user for a reply,
+   `no_prose_ask` needs a judge (a model call asking whether the text or document waits on the user for a reply,
    listing the banned phrasings of rule `ask-tools`).

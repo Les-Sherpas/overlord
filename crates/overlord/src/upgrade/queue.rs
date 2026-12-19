@@ -137,7 +137,7 @@ impl UpgradeJob {
         }
     }
 
-    /// Where the job runs, as the notices and the pin say it.
+    /// Where the job runs, as the notices and the alert say it.
     pub fn place(&self) -> &'static str {
         match self {
             UpgradeJob::MacNode { .. } => "on the Mac",

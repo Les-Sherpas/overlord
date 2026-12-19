@@ -10,6 +10,7 @@
 
 pub mod access;
 mod api;
+mod artifact;
 mod ask;
 mod backup;
 mod block;
@@ -560,7 +561,7 @@ impl Registry {
         out
     }
 
-    /// The leaf at `path` (`"pin add"`), hidden ones included; none for a group or an unknown path.
+    /// The leaf at `path` (`"lens set"`), hidden ones included; none for a group or an unknown path.
     pub fn leaf(&self, path: &str) -> Option<&Leaf<Verb>> {
         match find(&self.root, &words(path))? {
             Command::Leaf(leaf) => Some(leaf),
@@ -943,6 +944,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
         Handler::sync(|ctx: Ctx| crate::cli::omp::run(&ctx)),
     )?;
     verbs::register(&mut registry)?;
+    artifact::register(&mut registry)?;
     api::register(&mut registry)?;
     secret::register(&mut registry)?;
     subject::register(&mut registry)?;
@@ -1123,7 +1125,7 @@ mod tests {
     fn a_verb_wired_to_a_path_the_registry_lacks_is_a_wiring_error_naming_it() {
         let mut registry = Registry::baseline(&env());
         let wiring = |r: Result<(), overlord_core::Error>| r.unwrap_err().message().to_owned();
-        for path in ["no such verb", "pin", "pin add extra"] {
+        for path in ["no such verb", "lens", "lens set extra"] {
             assert_eq!(
                 wiring(registry.set(path, Handler::Stub)),
                 format!("no verb `{path}` in the registry"),
@@ -1135,12 +1137,12 @@ mod tests {
         };
         assert_eq!(hidden(&mut registry, ""), "no verb `` in the registry");
         assert_eq!(
-            hidden(&mut registry, "pin add"),
-            "`pin add` is already in the registry"
+            hidden(&mut registry, "lens set"),
+            "`lens set` is already in the registry"
         );
         assert_eq!(
-            hidden(&mut registry, "pin add deeper"),
-            "`add` is a leaf, not a group, in `pin add deeper`"
+            hidden(&mut registry, "lens set deeper"),
+            "`set` is a leaf, not a group, in `lens set deeper`"
         );
     }
 
@@ -1159,11 +1161,11 @@ mod tests {
         assert!(registry.leaf("probe group leaf").is_some());
         assert!(registry.leaf("probe group").is_none(), "a group is no leaf");
         assert!(registry.leaf("probe nothing").is_none());
-        assert!(registry.leaf("pin").is_none());
-        assert!(registry.leaf("pin add").is_some());
+        assert!(registry.leaf("lens").is_none());
+        assert!(registry.leaf("lens set").is_some());
         let listed = registry.paths();
         assert_eq!(listed[0], ["overlord"]);
-        assert!(listed.iter().any(|p| p == &["overlord", "pin", "add"]));
+        assert!(listed.iter().any(|p| p == &["overlord", "lens", "set"]));
         assert!(listed.iter().all(|p| p.get(1).is_none_or(|w| w != "probe")));
     }
 

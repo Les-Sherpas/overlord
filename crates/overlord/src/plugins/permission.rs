@@ -79,12 +79,6 @@ pub enum Permission {
     /// Read the workspace's tickets.
     #[serde(rename = "tickets.read")]
     TicketsRead,
-    /// Read the Brief's pins.
-    #[serde(rename = "pins.read")]
-    PinsRead,
-    /// Mark the Brief's pins done, or open again.
-    #[serde(rename = "pins.write")]
-    PinsWrite,
     /// Read the questions sessions wait on the user for.
     #[serde(rename = "asks.read")]
     AsksRead,
@@ -136,10 +130,6 @@ pub enum PermissionKind {
     TranscriptRead,
     #[serde(rename = "tickets.read")]
     TicketsRead,
-    #[serde(rename = "pins.read")]
-    PinsRead,
-    #[serde(rename = "pins.write")]
-    PinsWrite,
     #[serde(rename = "asks.read")]
     AsksRead,
     #[serde(rename = "todos.read")]
@@ -167,8 +157,6 @@ impl PermissionKind {
             PermissionKind::SessionsRead => "sessions.read",
             PermissionKind::TranscriptRead => "transcript.read",
             PermissionKind::TicketsRead => "tickets.read",
-            PermissionKind::PinsRead => "pins.read",
-            PermissionKind::PinsWrite => "pins.write",
             PermissionKind::AsksRead => "asks.read",
             PermissionKind::TodosRead => "todos.read",
             PermissionKind::ArtifactsRead => "artifacts.read",
@@ -188,8 +176,6 @@ impl Permission {
             Permission::SessionsRead => PermissionKind::SessionsRead,
             Permission::TranscriptRead { .. } => PermissionKind::TranscriptRead,
             Permission::TicketsRead => PermissionKind::TicketsRead,
-            Permission::PinsRead => PermissionKind::PinsRead,
-            Permission::PinsWrite => PermissionKind::PinsWrite,
             Permission::AsksRead => PermissionKind::AsksRead,
             Permission::TodosRead => PermissionKind::TodosRead,
             Permission::ArtifactsRead => PermissionKind::ArtifactsRead,

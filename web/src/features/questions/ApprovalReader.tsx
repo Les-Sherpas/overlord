@@ -1,4 +1,4 @@
-import { askIsStale } from "@overlord/core/notes/lists";
+import { askIsStale } from "@overlord/core/questions/waiting";
 import { cn } from "cn";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";

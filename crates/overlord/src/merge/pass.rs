@@ -2,7 +2,7 @@
 //! on the clock (`slots::settlement`), is recorded (`slots::settle`), and then the sessions that must act are told, best
 //! effort: the orchestrator of a base freed (merged, closed), of a call expired and of a head that moved; the slot's
 //! session of its call expired. A live slot's head has its changed files read once (`facts`). A merged pull request's
-//! reports pin themselves in the user's Documents (`report_pins`). A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
+//! reports file themselves as artifacts (`report_artifacts`). A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
 //! that turns red on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its
 //! land (`land`): the head its own branch update or the orchestrator's renumber made is adopted before the settle reads
 //! it, and the land's step runs after the sequenced check, on what it found. Last, a slot that became callable tells the orchestrator, and one left uncalled is chased
@@ -22,7 +22,7 @@ use super::ecluse::Lanes;
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
-use super::report_pins::{ReportDeps, pin_reports};
+use super::report_artifacts::{Merged, ReportDeps, file_reports};
 use super::sequenced::{Sequenced, SequencedReads, check_slot};
 use super::slots::{
     PrNow, Settled, Slot, SlotState, live_slots, message_orchestrator, settle, settlement,
@@ -275,8 +275,8 @@ async fn read_facts(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, slot_no: i64, no
     }
 }
 
-/// Pin the merged PR's reports, read as `auth`.
-async fn pin_merged(
+/// File the merged PR's reports as artifacts, read as `auth`.
+async fn file_merged(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     t: &Slot,
@@ -286,7 +286,7 @@ async fn pin_merged(
 ) {
     let (Some(sha), Some(pr)) = (view.merge_sha.as_deref(), t.pr) else {
         tracing::info!(
-            "report pins: {}: no merge commit or pull request to read it with",
+            "report artifacts: {}: no merge commit or pull request to read it with",
             t.label()
         );
         return;
@@ -294,7 +294,7 @@ async fn pin_merged(
     let docs_root = match StateDir::resolve(&s.env) {
         Ok(dir) => dir.path().join("docs"),
         Err(e) => {
-            tracing::info!("report pins: {}: {}", t.label(), e.message());
+            tracing::info!("report artifacts: {}: {}", t.label(), e.message());
             return;
         }
     };
@@ -303,7 +303,14 @@ async fn pin_merged(
         exec,
         docs_root: &docs_root,
     };
-    pin_reports(deps, &t.workspace, &t.repo, pr, &view.files, sha, auth, now).await;
+    let merged = Merged {
+        key: &t.workspace,
+        slug: Some(t.slug.as_str()).filter(|slug| !slug.is_empty()),
+        repo: &t.repo,
+        pr,
+        sha,
+    };
+    file_reports(deps, merged, &view.files, auth, now).await;
 }
 
 /// Each repository's read of the round (`gh_batch`), by lowercased `owner/name`, with who it was read as: the pull
@@ -617,7 +624,7 @@ async fn adopt_landing_head(
     }
 }
 
-/// Records slot `t`'s settlement and tells whom it concerns: a moved head has its facts read; a merged pull request records its merge commit and pins its reports. False, logged, when the
+/// Records slot `t`'s settlement and tells whom it concerns: a moved head has its facts read; a merged pull request records its merge commit and files its reports. False, logged, when the
 /// row changed as it settled: the next round reads it again.
 async fn settle_and_tell(
     s: &Swarm,
@@ -654,7 +661,7 @@ async fn settle_and_tell(
                 e.message()
             );
         }
-        pin_merged(s, exec, t, view, auth, now).await;
+        file_merged(s, exec, t, view, auth, now).await;
     }
     Ok(true)
 }

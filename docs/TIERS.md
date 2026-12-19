@@ -42,7 +42,7 @@ Each cell lists the features a tier adds; they stay in every tier above.
 |---|---|---|---|
 | Main session chat | Chat; composer with `/` commands, `@` files, `$` tasks; chips; images; stop the turn (press twice); folded thinking and tool calls; jump to the latest message | Steer during a turn; queue for after this turn; "Stop and send"; Cite; Rewind and Summarise; Details toggle; model (⌥P) and thinking level | — |
 | Reading | — | Reading column; conversation navigator (outline or minimap) | — |
-| Asks and Brief | Ask cards; Questions band ("Now" / "Tonight"); "N asks waiting on you" counter; Brief's Keep in mind (notes and documents in one list); quiet main session | Brief folded into the chat head's Brief button | Home "Needs you" strip (it shows only in a workspace with no main session) |
+| Asks and Brief | Ask cards; Questions band ("Now" / "Tonight"); "N asks waiting on you" counter; quiet main session | Brief folded into the chat head's Brief button | Home "Needs you" strip (it shows only in a workspace with no main session) |
 | Tasks page | Sessions with their tasks; statuses; "PR" column; Asks section; task panel with "Open <name>'s chat"; red counter on the "Tasks" rail item; task menu item "Ask the main session to…" only | Search, filters, Group by; resizable columns; "Show N closed"; full task menu (Steer directly, Abort, Take off, Delete); key A jumps to Asks | Watchers: "Progress" column, "Watch open tickets" |
 | Session chats | `/sessions/<name>` read-only: transcript, stopped banner with "Restart"; no composer | Composer in every session chat: you steer the session yourself | — |
 | Alerts | Alerts band; each remedy asks the main session, after a confirm | — | — |
@@ -168,7 +168,7 @@ Overlord has no French locale (no `fr` or i18n file under `web/src/`). These lab
 | Waiting for you | En attente de vous |
 | Merging by itself | Fusion automatique |
 | Upgrade automatically | Mettre à jour automatiquement |
-| Keep in mind / Note / Document | À garder en tête / Note / Document |
+| Artifacts / Report / Document | Artefacts / Rapport / Document |
 | Hide Brief / Show Brief | Masquer le Brief / Afficher le Brief |
 | Needs you | Vous attend |
 | Watch open tickets | Surveiller les tâches ouvertes |

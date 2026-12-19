@@ -204,7 +204,7 @@ overlord's interface is a calm, dense console for watching and steering a worksp
 - [The Watch Room: calm at rest, loud on a state that needs the owner](#the-watch-room-calm-at-rest-loud-on-a-state-that-needs-the-owner)
 - [Colors](#colors) · [Typography](#typography) · [Layout](#layout) · [Elevation & Depth](#elevation--depth) · [Shapes](#shapes)
 - [Layers](#layers) · [Motion](#motion)
-- [Components](#components): controls, navigation, page header, list page, Tasks page, right dock, Dashboard, Questions, Blockers, Notes, merge queue
+- [Components](#components): controls, navigation, page header, list page, Tasks page, right dock, Dashboard, Questions, Blockers, Artifacts, merge queue
 - [Code rules](#code-rules): no `unsafe`
 
 ## The Watch Room: a terminal's grid, a browser's finish
@@ -458,7 +458,7 @@ Tasks, Messages, Processes, Roles & jobs, Schedules and the merge queue share on
 
 ### Sections under a list table
 
-A section is a block below a list page's table (pins, usage): a small uppercase label, a tabular count and right-aligned actions over a 1px rule, then its rows directly underneath, with no card. The workspace's machinery folds.
+A section is a block below a list page's table (usage): a small uppercase label, a tabular count and right-aligned actions over a 1px rule, then its rows directly underneath, with no card. The workspace's machinery folds.
 
 ### Tasks page
 
@@ -467,7 +467,7 @@ The Tasks page (`/tasks`) is a list page with one flat table of the tasks. "Task
 - **Order:** the open tasks first, what needs the eye first (stopped, working, waiting, then the ones nobody works yet), each status in queue order; then the closed tasks, newest first, in a "Closed tasks" group folded by default.
 - **Rows:** the activity dot and the title, Status, progress, pull request and age, and its menu.
 - **Activity dot:** an 8px circle before the title, on its first line: what the omp session on the task does now, as the session host reports it. Told apart by shape as well as colour: working `ok-core` with a soft halo (pulsing, still under reduced motion), asking `info-core` with a halo (its session holds a form for the user), provider incident `warn-core` with a `warn` rim, stopped `danger-core`, idle `subtle-foreground`, starting a half-filled ring, no session (unassigned or queued) a hollow ring. Named to a screen reader after the title and on hover. A closed task has none; its slot stays so titles align. The Activity filter offers each in words; it has no column.
-- **Status:** the watcher's tag as a square chip (`implementing`, `testing`, `waiting`), and under it, while the task does not progress, why: what it waits on (overlordd's fact, linked to the task it waits behind), else the state's own reason; a blocked one with none says "no reason recorded". An open task with neither reads "no state yet", muted. A wait on a Keep in mind note (a pin whose question the ticket ends) names it in one line with the note's Markdown stripped (bold, code, list markers and emoji kept, lines joined by " · "), and the panel draws the note itself as a block under it, the Notes page's own Markdown, the whole note once its toggle is pressed. The ticket panel's head shows the dot and its word; its Status fact comes before Waiting on. A task row opens it in the right dock's Ticket tab (`?task=<slug>`), with a link to the chat working on it; the task banners head the body.
+- **Status:** the watcher's tag as a square chip (`implementing`, `testing`, `waiting`), and under it, while the task does not progress, why: what it waits on (overlordd's fact, linked to the task it waits behind), else the state's own reason; a blocked one with none says "no reason recorded". An open task with neither reads "no state yet", muted. A wait on a Keep in mind note (a pin whose question the ticket ends) names it in one line with the note's Markdown stripped (bold, code, list markers and emoji kept, lines joined by " · "), and the panel draws the note itself as a block under it, Markdown, the whole note once its toggle is pressed. The ticket panel's head shows the dot and its word; its Status fact comes before Waiting on. A task row opens it in the right dock's Ticket tab (`?task=<slug>`), with a link to the chat working on it; the task banners head the body.
 - **Words:** every label (task, main session) comes from the vocabulary.
 
 ### Right dock
@@ -518,9 +518,9 @@ The Blockers button sits right after Questions at the page head's outer edge and
 
 **Reader.** The meta line: the kind chip, the task the card holds, the session, the age and the always-visible, copyable ID chip. The title is the card's summary sentence. "Clears when" shows the whole condition in a box of its own, turning warn when the probe cannot run and then saying what to do. The details are sections under small labels: the reviewer's verdict as prose with inline code and Copy; the provider's output as mono, the last lines, with "All 41" to expand; the probe (its name, what it is for, "checked N×") with its Script disclosure folded; the rule and its pass, with Revoke. A broken-agent card the ladder has taken to the user says "Told the user". The pinned action bar: Clear (which ends the entry as the user), Allow once ▾, the ask-main remedy, Open chat and Cite; a cleared entry leaves as an answered question does (Undo for 5 seconds), and one cleared elsewhere shows the same `role="status"` banner.
 
-### Notes
+### Artifacts
 
-Notes and documents the main session pins are the page `/notes`, after Messages in the rail with the count of open ones: one reading column, the most urgent first, what ended lately folded under it. A note's title is foreground text above its chip and meta; a level draws only for low and above (a four-bar gauge and its word), critical and high as the attention row (a 2px line in the tone's core colour and a 40% soft tint), never a full-card fill; what ends a note is said in words ("clears when #687 lands"); the check that ends it is quiet. Cite, the ID chip and Undo work as before.
+Everything an agent files for the user is the page `/artifacts`, after Messages in the rail: one reading column, newest first, a kind chip (report, document, lavish, diagram, images) before the title, then the ticket, the project and the age on one muted line. A decision or a step the user must take is never an artifact: it is a Question card.
 
 ### Chat head
 

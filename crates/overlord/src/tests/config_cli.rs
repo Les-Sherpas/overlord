@@ -7,7 +7,7 @@
 //! Left out: "turns a lane back to its default" and every `merge.enabled.*` case of the TS db CLI tests (the lanes
 //! are gone: `merge.auto-merge` replaces them); the `roles.coordinator.enabled` main-only gate expectation of the merge-gate case (the role
 //! switches are dropped: the id is refused as unknown, asserted instead); "the main session's name holds only from her own rpc
-//! child" (translated on `pin add`, the same gate, in `tests/it/workspace_verbs.rs`).
+//! child" (the main-only gate, translated in `tests/it/workspace_verbs.rs`).
 
 use crate::tests::verb_support;
 use overlord_core::Env;
@@ -641,8 +641,8 @@ fn timeout_ids() -> Vec<&'static str> {
 fn every_timeout_row_is_readable_and_writable_through_the_config_verb() {
     let s = Suite::new();
     let ids = timeout_ids();
-    assert_eq!(ids.len(), 32, "{ids:?}");
-    // `config get` lists every row; each of the 32 must be one of them, with the default it documents.
+    assert_eq!(ids.len(), 28, "{ids:?}");
+    // `config get` lists every row; each of the 28 must be one of them, with the default it documents.
     let all = s.run(MAIN, "get", &[]);
     assert_eq!(all.code, 0, "config get: {}", all.err);
     let listed: Vec<(String, Option<String>)> = all

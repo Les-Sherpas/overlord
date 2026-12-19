@@ -1,6 +1,8 @@
-//! The artifacts table: one row per HTML file an agent published, owned by its session and ticket. States: `open` (its
-//! ticket lives), `ended` (the author or the user ended it; it still opens, read-only), `archived` (its ticket closed and
-//! `file` is now the one-file export). One `open` row per `(workspace, file)`.
+//! The artifacts table: every document a session published or overlordd filed, one id space (`art-…`) whatever its
+//! [`ArtifactKind`]. A lavish artifact is one HTML file lavish serves, owned by its session and ticket, with a life:
+//! `open` (its ticket lives), `ended` (the author or the user ended it; it still opens, read-only), `archived` (its
+//! ticket closed and `file` is now the one-file export). Every other kind is `open` for good and is only files on the
+//! host (`files`, reading order). One `open` row per `(workspace, file)`.
 
 use std::path::{Path, PathBuf};
 
@@ -37,49 +39,139 @@ impl ArtifactState {
     }
 }
 
+/// What an artifact is, which decides how the panel draws it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactKind {
+    /// A Markdown report, research or plan merged from a repository's `docs/{reports,research,plans}/`.
+    Report,
+    /// Any other Markdown a session published: a design doc, release notes, a write-up.
+    Doc,
+    /// A live HTML artifact lavish serves in its sandbox.
+    Lavish,
+    /// One SVG file.
+    Diagram,
+    /// One or more pictures: screenshots, mockups.
+    Images,
+}
+
+impl ArtifactKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArtifactKind::Report => "report",
+            ArtifactKind::Doc => "doc",
+            ArtifactKind::Lavish => "lavish",
+            ArtifactKind::Diagram => "diagram",
+            ArtifactKind::Images => "images",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ArtifactKind> {
+        match text {
+            "report" => Some(ArtifactKind::Report),
+            "doc" => Some(ArtifactKind::Doc),
+            "lavish" => Some(ArtifactKind::Lavish),
+            "diagram" => Some(ArtifactKind::Diagram),
+            "images" => Some(ArtifactKind::Images),
+            _ => None,
+        }
+    }
+}
+
 /// One artifact, as its row says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Artifact {
     pub workspace: String,
     pub id: String,
-    /// The authoring session's name.
-    pub session: String,
-    /// Its ticket at publish; none for a main session.
+    pub kind: ArtifactKind,
+    /// The publishing session's name; none for one overlordd filed itself (a merged report).
+    pub session: Option<String>,
+    /// Its ticket at publish; none for a main session's or overlordd's.
     pub slug: Option<String>,
-    /// The HTML file lavish serves: absolute and canonical.
+    /// That ticket's project key at publish.
+    pub project: Option<String>,
+    /// That ticket's title at publish, kept once the ticket closes.
+    pub ticket_title: Option<String>,
+    /// Its first file (a lavish artifact's HTML lavish serves): absolute and canonical. One open row per file.
     pub file: PathBuf,
+    /// Every file, in reading order, `file` first.
+    pub files: Vec<PathBuf>,
     pub title: String,
-    pub lavish_key: String,
+    /// The key lavish knows a lavish artifact's file by; none for any other kind.
+    pub lavish_key: Option<String>,
+    /// The pull request a merged report came from, `owner/repo#n`.
+    pub pr: Option<String>,
     pub state: ArtifactState,
     pub created_ts: f64,
     pub updated_ts: f64,
     pub ended_ts: Option<f64>,
 }
 
-const COLUMNS: &str = "workspace, id, session, slug, file, title, lavish_key, state, created_ts, updated_ts, ended_ts";
+const COLUMNS: &str = "workspace, id, kind, session, slug, project, ticket_title, file, files, title, lavish_key, pr, \
+                       state, created_ts, updated_ts, ended_ts";
+
+fn bad(column: usize, what: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
+}
 
 fn read(r: &Row<'_>) -> rusqlite::Result<Artifact> {
-    let state: String = r.get(7)?;
-    let file: String = r.get(4)?;
+    let kind: String = r.get(2)?;
+    let file: String = r.get(7)?;
+    let files: String = r.get(8)?;
+    let state: String = r.get(12)?;
+    let files: Vec<String> =
+        serde_json::from_str(&files).map_err(|e| bad(8, format!("an artifact's files: {e}")))?;
     Ok(Artifact {
         workspace: r.get(0)?,
         id: r.get(1)?,
-        session: r.get(2)?,
-        slug: r.get(3)?,
+        kind: ArtifactKind::parse(&kind)
+            .ok_or_else(|| bad(2, format!("an artifact kind: {kind}")))?,
+        session: r.get(3)?,
+        slug: r.get(4)?,
+        project: r.get(5)?,
+        ticket_title: r.get(6)?,
         file: PathBuf::from(file),
-        title: r.get(5)?,
-        lavish_key: r.get(6)?,
-        state: ArtifactState::parse(&state).ok_or_else(|| {
-            rusqlite::Error::FromSqlConversionFailure(
-                7,
-                rusqlite::types::Type::Text,
-                format!("an artifact state: {state}").into(),
-            )
-        })?,
-        created_ts: r.get(8)?,
-        updated_ts: r.get(9)?,
-        ended_ts: r.get(10)?,
+        files: files.into_iter().map(PathBuf::from).collect(),
+        title: r.get(9)?,
+        lavish_key: r.get(10)?,
+        pr: r.get(11)?,
+        state: ArtifactState::parse(&state)
+            .ok_or_else(|| bad(12, format!("an artifact state: {state}")))?,
+        created_ts: r.get(13)?,
+        updated_ts: r.get(14)?,
+        ended_ts: r.get(15)?,
     })
+}
+
+/// A fresh id no artifact of `workspace` holds.
+pub fn free_id(db: &Db, workspace: &str) -> Result<String, Error> {
+    loop {
+        let id = new_id()?;
+        if get(db, workspace, &id)?.is_none() {
+            return Ok(id);
+        }
+    }
+}
+
+/// The project and title of ticket `slug` now, to keep on the row.
+fn ticket_of(
+    db: &Db,
+    workspace: &str,
+    slug: Option<&str>,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let Some(slug) = slug else {
+        return Ok((None, None));
+    };
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT project, title FROM subjects WHERE workspace=? AND slug=?",
+            [workspace, slug],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .map_or((None, None), |(project, title)| {
+            (project, Some(title).filter(|t| !t.is_empty()))
+        }))
 }
 
 /// RFC 4648 base32 in lowercase, five bytes to eight characters (a trailing partial group is zero-padded, no `=`).
@@ -142,22 +234,118 @@ pub fn live_by_file(db: &Db, workspace: &str, file: &Path) -> Result<Option<Arti
         .optional()?)
 }
 
-/// A workspace's artifacts, newest first, narrowed to one session and/or one ticket.
+/// A workspace's artifacts, newest first, narrowed to one session, one ticket and/or one kind.
 pub fn list(
     db: &Db,
     workspace: &str,
     session: Option<&str>,
     slug: Option<&str>,
+    kind: Option<ArtifactKind>,
 ) -> Result<Vec<Artifact>, Error> {
     let mut stmt = db.conn().prepare(&format!(
         "SELECT {COLUMNS} FROM artifacts
-          WHERE workspace=?1 AND (?2 IS NULL OR session=?2) AND (?3 IS NULL OR slug=?3)
+          WHERE workspace=?1 AND (?2 IS NULL OR session=?2) AND (?3 IS NULL OR slug=?3) AND (?4 IS NULL OR kind=?4)
           ORDER BY created_ts DESC, id"
     ))?;
     let rows = stmt
-        .query_map(params![workspace, session, slug], read)?
+        .query_map(
+            params![workspace, session, slug, kind.map(ArtifactKind::as_str)],
+            read,
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// What filing a document artifact (any kind but lavish) records.
+#[derive(Debug, Clone)]
+pub struct NewDocument<'a> {
+    pub kind: ArtifactKind,
+    /// None for one overlordd files itself.
+    pub session: Option<&'a str>,
+    pub slug: Option<&'a str>,
+    /// Absolute and canonical, reading order; the first is the row's `file`.
+    pub files: &'a [PathBuf],
+    pub title: &'a str,
+    pub pr: Option<&'a str>,
+}
+
+/// File a document artifact: the open row of its first file again, its title, files and pull request refreshed, else
+/// a new row. Refused for the lavish kind (`publish`) and for no file.
+pub fn file_document(
+    db: &Db,
+    workspace: &str,
+    new: &NewDocument<'_>,
+    now: f64,
+) -> Result<(Artifact, Published), Error> {
+    file_document_as(db, workspace, new, None, now)
+}
+
+/// [`file_document`] with the id a new row takes chosen by the caller (the folder its files were copied into is named
+/// by it); an open row of the first file keeps its own id.
+pub fn file_document_as(
+    db: &Db,
+    workspace: &str,
+    new: &NewDocument<'_>,
+    id: Option<&str>,
+    now: f64,
+) -> Result<(Artifact, Published), Error> {
+    if new.kind == ArtifactKind::Lavish {
+        return Err(Error::internal(
+            "a lavish artifact is published through lavish",
+        ));
+    }
+    let first = new
+        .files
+        .first()
+        .ok_or_else(|| Error::refused("an artifact needs at least one file"))?;
+    let files = serde_json::to_string(
+        &new.files
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    )
+    .map_err(Error::internal)?;
+    db.tx(|_| -> Result<(Artifact, Published), Error> {
+        let (project, ticket_title) = ticket_of(db, workspace, new.slug)?;
+        let how = if let Some(held) = live_by_file(db, workspace, first)? {
+            db.conn().execute(
+                "UPDATE artifacts SET kind=?, title=?, files=?, pr=?, updated_ts=? WHERE workspace=? AND id=?",
+                params![new.kind.as_str(), new.title, files, new.pr, now, workspace, held.id],
+            )?;
+            (held.id, Published::Unchanged)
+        } else {
+            {
+                let id = match id {
+                    Some(id) => id.to_owned(),
+                    None => free_id(db, workspace)?,
+                };
+                db.conn().execute(
+                    "INSERT INTO artifacts (workspace, id, kind, session, slug, project, ticket_title, file, files, title,
+                                            lavish_key, pr, state, created_ts, updated_ts)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'open', ?, ?)",
+                    params![
+                        workspace,
+                        id,
+                        new.kind.as_str(),
+                        new.session,
+                        new.slug,
+                        project,
+                        ticket_title,
+                        first.to_string_lossy(),
+                        files,
+                        new.title,
+                        new.pr,
+                        now,
+                        now
+                    ],
+                )?;
+                (id, Published::Created)
+            }
+        };
+        let artifact = get(db, workspace, &how.0)?
+            .ok_or_else(|| Error::internal(format!("artifact {} disappeared", how.0)))?;
+        Ok((artifact, how.1))
+    })
 }
 
 /// What a publish records.
@@ -206,16 +394,27 @@ pub fn publish(
                 (held.id, Published::Reopened)
             }
             None => {
-                let id = loop {
-                    let id = new_id()?;
-                    if get(db, workspace, &id)?.is_none() {
-                        break id;
-                    }
-                };
+                let id = free_id(db, workspace)?;
+                let (project, ticket_title) = ticket_of(db, workspace, new.slug)?;
+                let files = serde_json::to_string(&[&file]).map_err(Error::internal)?;
                 db.conn().execute(
-                    "INSERT INTO artifacts (workspace, id, session, slug, file, title, lavish_key, state, created_ts, updated_ts)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
-                    params![workspace, id, new.session, new.slug, file, new.title, new.lavish_key, now, now],
+                    "INSERT INTO artifacts (workspace, id, kind, session, slug, project, ticket_title, file, files, title,
+                                            lavish_key, state, created_ts, updated_ts)
+                     VALUES (?, ?, 'lavish', ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                    params![
+                        workspace,
+                        id,
+                        new.session,
+                        new.slug,
+                        project,
+                        ticket_title,
+                        file,
+                        files,
+                        new.title,
+                        new.lavish_key,
+                        now,
+                        now
+                    ],
                 )?;
                 (id, Published::Created)
             }
@@ -262,7 +461,8 @@ pub fn set_archived(
     now: f64,
 ) -> Result<bool, Error> {
     let changed = db.conn().execute(
-        "UPDATE artifacts SET state='archived', file=?, updated_ts=? WHERE workspace=? AND id=? AND state='ended'",
+        "UPDATE artifacts SET state='archived', file=?1, files=json_array(?1), updated_ts=?2
+          WHERE workspace=?3 AND id=?4 AND state='ended'",
         params![archive.to_string_lossy(), now, workspace, id],
     )?;
     Ok(changed > 0)
@@ -337,28 +537,28 @@ mod tests {
         let got = get(&db, WS, &first.id).unwrap().unwrap();
         assert_eq!(
             (
-                got.session.as_str(),
+                got.session.as_deref(),
                 got.slug.as_deref(),
                 got.state,
                 got.ended_ts
             ),
-            ("Ann", Some("t1"), ArtifactState::Open, None)
+            (Some("Ann"), Some("t1"), ArtifactState::Open, None)
         );
         assert_eq!(got.file, Path::new("/w/a/index.html"));
-        let ids: Vec<String> = list(&db, WS, None, None)
+        let ids: Vec<String> = list(&db, WS, None, None, None)
             .unwrap()
             .into_iter()
             .map(|a| a.id)
             .collect();
         assert_eq!(ids, [second.id.clone(), first.id.clone()]);
-        let ann: Vec<String> = list(&db, WS, Some("Ann"), None)
+        let ann: Vec<String> = list(&db, WS, Some("Ann"), None, None)
             .unwrap()
             .into_iter()
             .map(|a| a.id)
             .collect();
         assert_eq!(ann, std::slice::from_ref(&first.id));
         assert_eq!(
-            list(&db, WS, None, Some("nope")).unwrap(),
+            list(&db, WS, None, Some("nope"), None).unwrap(),
             Vec::<Artifact>::new()
         );
         assert_eq!(get(&db, WS, "art-zzzzzzzz").unwrap(), None);
@@ -376,8 +576,8 @@ mod tests {
         );
         // The author of the open artifact stays; its title follows the file.
         assert_eq!(
-            (again.session.as_str(), again.title.as_str()),
-            ("Ann", "New")
+            (again.session.as_deref(), again.title.as_str()),
+            (Some("Ann"), "New")
         );
         assert!(set_ended(&db, WS, &a.id, 30.0).unwrap());
         assert!(!set_ended(&db, WS, &a.id, 31.0).unwrap());
@@ -392,10 +592,10 @@ mod tests {
             (a.id.as_str(), Published::Reopened)
         );
         assert_eq!(
-            (back.state, back.ended_ts, back.session.as_str()),
-            (ArtifactState::Open, None, "Cid")
+            (back.state, back.ended_ts, back.session.as_deref()),
+            (ArtifactState::Open, None, Some("Cid"))
         );
-        assert_eq!(list(&db, WS, None, None).unwrap().len(), 1);
+        assert_eq!(list(&db, WS, None, None, None).unwrap().len(), 1);
     }
 
     #[test]
@@ -403,15 +603,15 @@ mod tests {
         let db = db();
         publish(&db, WS, &new("Ann", "/w/a/index.html", "A"), 10.0).unwrap();
         let second = db.conn().execute(
-            "INSERT INTO artifacts (workspace, id, session, slug, file, title, lavish_key, state, created_ts, updated_ts)
-             VALUES (?, 'art-aaaaaaaa', 'Bob', NULL, '/w/a/index.html', 'x', 'k', 'open', 1, 1)",
+            "INSERT INTO artifacts (workspace, id, kind, session, slug, file, files, title, lavish_key, state, created_ts, updated_ts)
+             VALUES (?, 'art-aaaaaaaa', 'lavish', 'Bob', NULL, '/w/a/index.html', '[]', 'x', 'k', 'open', 1, 1)",
             [WS],
         );
         assert!(second.is_err());
         db.conn()
             .execute(
-                "INSERT INTO artifacts (workspace, id, session, slug, file, title, lavish_key, state, created_ts, updated_ts)
-                 VALUES (?, 'art-bbbbbbbb', 'Bob', NULL, '/w/a/index.html', 'x', 'k', 'archived', 1, 1)",
+                "INSERT INTO artifacts (workspace, id, kind, session, slug, file, files, title, lavish_key, state, created_ts, updated_ts)
+                 VALUES (?, 'art-bbbbbbbb', 'lavish', 'Bob', NULL, '/w/a/index.html', '[]', 'x', 'k', 'archived', 1, 1)",
                 [WS],
             )
             .unwrap();
@@ -425,8 +625,12 @@ mod tests {
         set_key(&db, WS, &a.id, "k2", 60.0).unwrap();
         let got = get(&db, WS, &a.id).unwrap().unwrap();
         assert_eq!(
-            (got.title.as_str(), got.lavish_key.as_str(), got.updated_ts),
-            ("Renamed", "k2", 60.0)
+            (
+                got.title.as_str(),
+                got.lavish_key.as_deref(),
+                got.updated_ts
+            ),
+            ("Renamed", Some("k2"), 60.0)
         );
     }
 

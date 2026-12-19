@@ -6,10 +6,10 @@
 //! which of those jobs, if any, a host has.
 
 pub mod advise;
+pub mod alert;
 pub mod behind;
 pub mod handlers;
 pub mod panel;
-pub mod pin;
 pub mod queue;
 pub mod release;
 pub mod run;

@@ -108,8 +108,9 @@ a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (i
 once every pull request is merged and nothing is open on it). Waiting on
 something after a merge (a CI run, a release): `subject_block` it (rule `ticket`).
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
-`docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord pins it in their Documents
-once its pull request merges.
+`docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord files it in their
+Artifacts once its pull request merges. Any other document for them (a page, a diagram, images, a Markdown file outside
+those directories) is one `artifact_publish` call.
 '''
 
 [[rule]]
@@ -222,7 +223,7 @@ text = '''
 exists (the `impeccable` skill's `critique`, when you have it; else your own review of hierarchy, layout, copy,
 accessibility and edge cases) and fixes every problem it finds. Then:
 - **The shape is open** ({{ USER }} names a problem or goal, not the layout): 3 to 4 alternatives (`impeccable` `design`
-  or `harden`, when you have it) in one HTML artifact published to Overlord (`overlord lavish <file>`; `overlord lavish
+  or `harden`, when you have it) in one HTML artifact published to Overlord (`artifact_publish`; `overlord lavish
   design` prints the design block, and the `lavish` skill adds its guidance, when you have it), end your turn; their
   choice and comments arrive in your chat. Build only the chosen one.
 - **The shape is specified** (their words, an annotated screenshot or the {{ t_ticket }}): no alternatives round; build
