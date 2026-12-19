@@ -311,9 +311,11 @@ pub struct LensRow {
     pub run_ts: Option<f64>,
     pub set_by: String,
     pub set_ts: f64,
+    /// When it was first set; setting it again keeps it.
+    pub created_ts: f64,
 }
 
-const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts, actions";
+const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts, actions, created_ts";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
     let placement: String = r.get(1)?;
@@ -336,6 +338,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
         set_by: r.get(11)?,
         set_ts: r.get(12)?,
         actions: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
+        created_ts: r.get(14)?,
     })
 }
 
@@ -599,6 +602,9 @@ pub struct Lens {
     /// Who set it: a session's name, or the user.
     pub set_by: String,
     pub set_ts: f64,
+    /// When it was first set (epoch s); setting it again keeps it. A chat draws a chat lens no `lens_set` call of its
+    /// transcript anchors (one set from a shell or a script) at this point of the conversation.
+    pub created_ts: f64,
 }
 
 /// Where the ask a lens's actions raised stands.
@@ -691,6 +697,7 @@ pub fn lens(db: &Db, key: &str, row: LensRow) -> Result<Lens, Error> {
         script,
         set_by: row.set_by,
         set_ts: row.set_ts,
+        created_ts: row.created_ts,
     })
 }
 

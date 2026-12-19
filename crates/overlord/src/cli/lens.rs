@@ -125,10 +125,18 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
         .html
         .as_deref()
         .map_or_else(Vec::new, store::lint_notes);
+    // The panel draws every chat lens in its chat (anchored at its `lens_set` call, else at its first set time) and
+    // every dashboard lens on the Dashboard: the note names where.
+    let place = match &shown.session {
+        Some(chat) => format!("in the chat of {chat}"),
+        None => "on the Dashboard".to_owned(),
+    };
     let note = if pending {
-        "the lens shows its body until the main session accepts its script; `lens_list` shows the verdict"
+        format!(
+            "the lens shows {place} with its body until the main session accepts its script; `lens_list` shows the verdict"
+        )
     } else {
-        "the lens is shown"
+        format!("the lens is shown {place}")
     };
     Ok(Output::Json(
         json!({ "lens": shown, "note": note, "style_notes": notes }),

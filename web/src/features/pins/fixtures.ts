@@ -49,6 +49,7 @@ export const COST_LENS = {
   session: "Cy",
   set_by: "Cy",
   set_ts: 1_800_000_000,
+  created_ts: 1_800_000_000,
   template: null,
   title: "Provider costs",
 };

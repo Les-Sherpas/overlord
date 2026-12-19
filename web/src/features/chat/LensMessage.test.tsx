@@ -32,6 +32,7 @@ const lensRead = (state: "open" | "answered" | "cancelled", choice: string | nul
   session: "Ann",
   set_by: "Ann",
   set_ts: 1,
+  created_ts: 1,
   template: null,
   title: "Ship the release?",
 });

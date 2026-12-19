@@ -119,6 +119,7 @@ describe("the dashboard's numbers", () => {
       },
       set_by: "builder-3",
       set_ts: 1_800_000_000,
+      created_ts: 1_800_000_000,
       title: "Deploys this week",
     };
     const cards = dashboardCards(SNAPSHOT, NOW, {

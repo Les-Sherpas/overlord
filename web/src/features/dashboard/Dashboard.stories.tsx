@@ -192,6 +192,7 @@ const LENSES = {
       script: null,
       set_by: "builder-2",
       set_ts: 1_800_000_000,
+      created_ts: 1_800_000_000,
       title: "Deploys",
     },
     {
@@ -209,6 +210,7 @@ const LENSES = {
       },
       set_by: "builder-2",
       set_ts: 1_800_000_000,
+      created_ts: 1_800_000_000,
       title: "Latency by service",
     },
   ],

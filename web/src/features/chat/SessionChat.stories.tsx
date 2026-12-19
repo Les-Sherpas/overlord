@@ -791,6 +791,7 @@ function lensRead(
     session: "Lead",
     set_by: "Lead",
     set_ts: 1,
+    created_ts: 1,
     template: null,
     title: lens.title,
   };
@@ -865,6 +866,35 @@ export const HomeAtTheDeskWithLenses: Story = withLenses(false);
 
 /** On a phone, after two lenses. */
 export const HomeOnAPhoneWithLenses: Story = withLenses(true);
+
+/**
+ * A lens set from a shell, whose `lens_set` call the transcript does not hold: the chat draws it where it was first set,
+ * between the reply before and the message after.
+ */
+export const HomeWithALensSetFromAShell: Story = (() => {
+  const base = homeWith({ asks: [], phone: false });
+  const lens = {
+    ...lensRead(APT_LENS, { choice: null, row: 4, state: "open" }),
+    ask: null,
+    actions: [],
+  };
+  const stored = { ...lens, created_ts: (START + 401_000) / 1000 };
+  return {
+    ...base,
+    parameters: {
+      ...base.parameters,
+      api: {
+        ...base.parameters?.["api"],
+        "GET /api/lenses": { lenses: [stored] },
+        "GET /api/lenses/apt-timeout": stored,
+        "GET /api/sessions/Lead/transcript": {
+          ...HOME_API["GET /api/sessions/Lead/transcript"],
+          entries: LENS_ENTRIES.filter((e) => e.role !== "lens"),
+        },
+      },
+    },
+  };
+})();
 
 /** A node session whose node went silent: `laptop-work`, then `node asleep`, in the head. */
 export const NodeAsleep: Story = { parameters: { api: ASLEEP_API } };
