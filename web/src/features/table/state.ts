@@ -32,6 +32,13 @@ function useBand(): Band {
   );
 }
 
+type UseVisibilityOptions = {
+  /** The columns hidden until the reader says otherwise. */
+  readonly defaultHidden?: readonly string[];
+  /** The table's measured width, px (`fromRoom`); null before it is measured. */
+  readonly room?: number | null;
+};
+
 /**
  * Which columns show (`columnVisibility`), the reader's own choices remembered per browser under `key`. `narrow` lists
  * the columns the window hides; `aside` the ids a phone draws on the second line, bar those the reader hid; `phone`
@@ -41,13 +48,13 @@ export function useColumnVisibility<T extends RowData>(
   key: string,
   columns: readonly Col<T>[],
   rows: readonly T[],
-  defaultHidden: readonly string[] = [],
+  { defaultHidden = [], room = null }: UseVisibilityOptions = {},
 ): Omit<ColumnVisibility<Col<T>>, "hiddenAfter"> & {
   readonly onVisibilityChange: OnChangeFn<ColumnVisibilityState>;
 } {
   const band = useBand();
   const [hidden, setHidden] = useStoredList(key, defaultHidden);
-  const { hiddenAfter, ...shown } = columnVisibility(band, columns, rows, hidden);
+  const { hiddenAfter, ...shown } = columnVisibility(band, columns, rows, { hidden, room });
   return {
     ...shown,
     onVisibilityChange: (updater) =>

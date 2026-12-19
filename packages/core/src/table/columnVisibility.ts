@@ -25,6 +25,7 @@ export type VisibilityColumn<T> = {
   readonly accessorFn?: ((row: T, index: number) => unknown) | undefined;
   readonly meta: {
     readonly from?: "sm" | "md" | "lg" | undefined;
+    readonly fromRoom?: number | undefined;
     readonly aside?: true | undefined;
     readonly groupOnly?: true | undefined;
     readonly primary?: true | undefined;
@@ -87,13 +88,14 @@ export function columnVisibility<T, C extends VisibilityColumn<T>>(
   band: Band,
   columns: readonly C[],
   rows: readonly T[],
-  hidden: readonly string[],
+  { hidden, room = null }: { readonly hidden: readonly string[]; readonly room?: number | null },
 ): ColumnVisibility<C> {
   const at = BANDS.indexOf(band);
   const phone = at < BANDS.indexOf("sm");
   const narrow = columns.filter(
     (c) =>
       (c.meta.from !== undefined && at < BANDS.indexOf(c.meta.from)) ||
+      (!phone && room !== null && c.meta.fromRoom !== undefined && room < c.meta.fromRoom) ||
       (phone && c.meta.aside === true),
   );
   const aside = phone
