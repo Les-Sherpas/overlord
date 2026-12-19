@@ -531,6 +531,17 @@ fn record(
         s, key, d, todos, ..
     } = job;
     let db = s.db();
+    // No project named: the followed ticket's, while it is open.
+    let inherited = match (d.project, d.follows) {
+        (None, Some(follows)) => match project_of_ticket(db.conn(), key, follows)? {
+            Some(p) if crate::store::projects::is_open(&db, key, &p)? => Some(p),
+            _ => None,
+        },
+        _ => None,
+    };
+    let project = d.project.or(inherited
+        .as_deref()
+        .map(|key| ProjectPick { key, title: None }));
     // The links are Vigie's: `ticket.opened` lands with the ticket, in its transaction, or not at all.
     let new = NewTicket {
         slug: d.slug,

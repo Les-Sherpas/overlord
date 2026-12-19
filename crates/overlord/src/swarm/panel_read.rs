@@ -114,7 +114,17 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
     let main_now = main_now(main_session_file.as_deref().map(Path::new));
     let status = status(s, key, &Sections).await.ok();
     let db = s.db();
-    let table = table_json(&db, key, true, now)?;
+    let mut table = table_json(&db, key, true, now)?;
+    let projects = crate::store::projects::list(&db, key)?;
+    {
+        let chantiers = crate::chantiers::view(&db, key, &s.env.home()).chantiers;
+        let tickets: Vec<&crate::store::tickets::Ticket> =
+            table.subjects.iter().map(|t| &t.ticket).collect();
+        let mut offered = crate::store::projects::suggestions(&projects, &tickets, &chantiers);
+        for row in &mut table.subjects {
+            row.project_suggestion = offered.remove(&row.ticket.slug);
+        }
+    }
     let usage_reset = match stored_choice(&db, key, USAGE_RESET, USAGE_RESETS, USAGE_RESET_DEFAULT)?
     {
         "delta" => UsageReset::Delta,

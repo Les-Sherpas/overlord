@@ -312,6 +312,10 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("subject close", Handler::async_fn(close))?;
     registry.set("subject set-title", Handler::sync(|ctx| set_title(&ctx)))?;
     registry.set("subject set-level", Handler::sync(|ctx| set_level(&ctx)))?;
+    registry.set(
+        "subject set-project",
+        Handler::sync(|ctx| set_project(&ctx)),
+    )?;
     registry.set("subject deallocate", Handler::sync(|ctx| deallocate(&ctx)))?;
     registry.set("subject rm", Handler::sync(|ctx| rm(&ctx)))?;
     registry.set("subject list", Handler::sync(|ctx| list(&ctx)))?;

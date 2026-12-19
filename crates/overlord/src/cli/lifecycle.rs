@@ -168,6 +168,20 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
     json(dispatch(&k.swarm, ctx.exec.as_ref(), &k.key, &d).await?)
 }
 
+/// The project `projectKey` and `projectTitle` name; none without a key, and a title alone is refused.
+pub(super) fn project_pick(
+    ctx: &Ctx,
+) -> Result<Option<crate::store::projects::ProjectPick<'_>>, Error> {
+    let title = ctx.args.str("projectTitle");
+    match ctx.args.str("projectKey") {
+        Some(key) => Ok(Some(crate::store::projects::ProjectPick { key, title })),
+        None if title.is_some() => Err(Error::refused(
+            "--project-title names the project --project-key creates: give the key too",
+        )),
+        None => Ok(None),
+    }
+}
+
 async fn restart_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     require_main_or_user_at(&k.swarm.db, &k.key, &WORKSPACE_GATE, &k.caller)?;

@@ -474,6 +474,51 @@ async fn a_documentalist_ticket_has_a_scratch_directory_and_no_repository_worktr
 }
 
 #[tokio::test]
+async fn a_dispatch_records_follows_and_inherits_the_followed_tickets_project_unless_it_names_one()
+{
+    let fx = Fx::new();
+    let exec = overlord_core::exec::FakeExec::new();
+    let pick = |key, title| Some(crate::store::projects::ProjectPick { key, title });
+    let unknown = Dispatch {
+        project: pick("graph", None),
+        ..documentalist_dispatch("audit-graph", None)
+    };
+    let refused = dispatch(&fx.swarm, &exec, KEY, &unknown).await.unwrap_err();
+    assert!(refused.message().contains("no project graph "), "{refused}");
+    let first = Dispatch {
+        project: pick("graph", Some("Tasks graph")),
+        ..documentalist_dispatch("audit-graph", None)
+    };
+    dispatch(&fx.swarm, &exec, KEY, &first).await.unwrap();
+    let next = Dispatch {
+        follows: Some("audit-graph"),
+        ..documentalist_dispatch("audit-graph-2", None)
+    };
+    dispatch(&fx.swarm, &exec, KEY, &next).await.unwrap();
+    let other = Dispatch {
+        follows: Some("audit-graph"),
+        project: pick("other", Some("Other")),
+        ..documentalist_dispatch("audit-graph-3", None)
+    };
+    dispatch(&fx.swarm, &exec, KEY, &other).await.unwrap();
+    let read = |slug| {
+        let t = crate::store::tickets::get(&fx.db(), KEY, slug).unwrap();
+        (t.project, t.follows)
+    };
+    assert_eq!(read("audit-graph"), (Some("graph".to_owned()), None));
+    assert_eq!(
+        read("audit-graph-2"),
+        (Some("graph".to_owned()), Some("audit-graph".to_owned())),
+        "no project named: the followed ticket's"
+    );
+    assert_eq!(
+        read("audit-graph-3"),
+        (Some("other".to_owned()), Some("audit-graph".to_owned())),
+        "a named project wins"
+    );
+}
+
+#[tokio::test]
 async fn a_worker_ticket_needs_a_repository_and_a_documentalist_one_does_not() {
     let fx = Fx::new();
     let exec = overlord_core::exec::FakeExec::new();

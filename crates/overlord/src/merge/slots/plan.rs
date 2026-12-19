@@ -1,7 +1,7 @@
 //! The plan: the order the orchestrator calls slots in, and why a slot waits.
 
 use super::calls::{
-    approved, areas_meet, deploy_effect, shared_area, shared_change, slot_head_facts,
+    SharedChange, approved, areas_meet, deploy_effect, shared_area, shared_change, slot_head_facts,
     train_lands_together,
 };
 use super::rows::{Slot, SlotState, live_slots};
@@ -212,6 +212,20 @@ fn place_queue(
             .filter(|(p, _)| matches!(p.state, SlotState::Ready | SlotState::Called))
             .find_map(|(p, p_facts)| {
                 shared_change(p, p_facts.as_ref(), &slot, facts.as_ref()).map(|shared| (p, shared))
+            });
+        let after = blocker
+            .as_ref()
+            .filter(|_| slot.state == SlotState::Ready)
+            .map(|(earlier, shared)| {
+                let (file, area) = match shared {
+                    SharedChange::File(file) => (Some(file.clone()), None),
+                    SharedChange::Area(area) => (None, Some(area.clone())),
+                };
+                SlotAfter {
+                    slot: earlier.slot_no,
+                    file,
+                    area,
+                }
             });
         let waiting = match (slot.state, blocker) {
             (SlotState::Ordered, _) => String::from("no pull request attached yet"),

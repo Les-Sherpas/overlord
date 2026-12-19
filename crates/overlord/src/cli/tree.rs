@@ -19,6 +19,9 @@ use crate::jobs::actions::JOB_ACTIONS;
 const TICKET_SLUG: &str = "the ticket's slug, the [<slug>] opening its prompt, as `subject_list` shows it; e.g. main-session-tools";
 const SESSION_NAME: &str = "a session's name as `session_list` shows it, e.g. WobblyNoether-3f9a";
 const TICKET_TITLE_HELP: &str = include_str!("../../templates/ticket-title.md");
+const PROJECT_KEY_HELP: &str = "the ticket's project key (`project_list`), e.g. tasks-graph; an unknown key needs project_title";
+const PROJECT_TITLE_HELP: &str =
+    "a new project's title, creating it with its key, e.g. Tasks graph";
 const SLOT: &str = "the merge slot's number, as `merge_order` printed it (`#452` is 452)";
 const PR_NUMBER: &str = "the pull request's number, e.g. 971";
 const PIN_ID: &str = "the pin's id as `pin_list` shows it, e.g. EY";

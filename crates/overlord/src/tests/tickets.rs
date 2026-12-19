@@ -705,3 +705,138 @@ fn assign_refuses_a_session_retired_while_it_checks() {
     assert_eq!(refusal(result), "session 'Ann' is retired");
     assert_eq!(record_of(&a, KEY, "s1").unwrap().session, None);
 }
+
+#[test]
+fn set_project_round_trips_creates_only_with_a_title_and_refuses_a_closed_project() {
+    use crate::store::projects::{self, ProjectPick};
+    let db = base_db();
+    add(&db, "graph-api", Some("Ann"), T0);
+    let pick = |key, title| Some(ProjectPick { key, title });
+    assert!(
+        refusal(projects::set_ticket_project(
+            &db,
+            KEY,
+            "graph-api",
+            pick("graph", None),
+            T0
+        ))
+        .contains("no project graph ")
+    );
+    let t = projects::set_ticket_project(
+        &db,
+        KEY,
+        "graph-api",
+        pick("graph", Some("Tasks graph")),
+        T0,
+    )
+    .unwrap();
+    assert_eq!(t.project.as_deref(), Some("graph"));
+    assert_eq!(
+        tickets::get(&db, KEY, "graph-api")
+            .unwrap()
+            .project
+            .as_deref(),
+        Some("graph")
+    );
+    assert!(
+        refusal(projects::set_ticket_project(
+            &db,
+            KEY,
+            "graph-api",
+            pick("graph", Some("Else")),
+            T0
+        ))
+        .contains("is titled"),
+        "an existing key with another title"
+    );
+    assert!(
+        refusal(projects::set_ticket_project(
+            &db,
+            KEY,
+            "graph-api",
+            pick("Bad Key", Some("x")),
+            T0
+        ))
+        .contains("project key")
+    );
+    let listed = projects::list(&db, KEY).unwrap();
+    assert_eq!(
+        (
+            listed[0].key.as_str(),
+            listed[0].title.as_str(),
+            listed[0].open
+        ),
+        ("graph", "Tasks graph", 1)
+    );
+    assert_eq!(
+        projects::rename(&db, KEY, "graph", "Graph view")
+            .unwrap()
+            .title,
+        "Graph view"
+    );
+    let none = projects::set_ticket_project(&db, KEY, "graph-api", None, T0).unwrap();
+    assert_eq!(none.project, None);
+    projects::close(&db, KEY, "graph", T0 + 1.0).unwrap();
+    assert!(
+        refusal(projects::set_ticket_project(
+            &db,
+            KEY,
+            "graph-api",
+            pick("graph", None),
+            T0
+        ))
+        .contains("is closed")
+    );
+    assert!(refusal(projects::close(&db, KEY, "graph", T0 + 2.0)).contains("already closed"));
+}
+
+#[test]
+fn a_ticket_with_no_project_is_offered_its_chantier_then_its_slug_kins_never_a_closed_one() {
+    use crate::chantiers::{Chantier, ChantierStep, ChantierStepState};
+    use crate::store::projects::{self, ProjectPick, SuggestionWhy};
+    let db = base_db();
+    for slug in ["graph-api", "graph-api-web", "lens-frame", "plain"] {
+        add(&db, slug, None, T0);
+    }
+    projects::set_ticket_project(
+        &db,
+        KEY,
+        "graph-api",
+        Some(ProjectPick {
+            key: "graph",
+            title: Some("Tasks graph"),
+        }),
+        T0,
+    )
+    .unwrap();
+    let step = |slug: &str| ChantierStep {
+        text: format!("do it [ticket:{slug}]"),
+        ticket: Some(slug.to_owned()),
+        line: String::new(),
+        position: 0,
+        state: ChantierStepState::Todo,
+        percent: None,
+    };
+    let chantiers = [Chantier {
+        title: "Lens polish".to_owned(),
+        steps: vec![step("lens-frame")],
+    }];
+    let all = tickets::list(&db, KEY).unwrap();
+    let refs: Vec<&tickets::Ticket> = all.iter().collect();
+    let offered = projects::suggestions(&projects::list(&db, KEY).unwrap(), &refs, &chantiers);
+    let of = |slug: &str| offered.get(slug).map(|s| (s.key.as_str(), s.why));
+    assert_eq!(of("graph-api-web"), Some(("graph", SuggestionWhy::Slug)));
+    assert_eq!(
+        of("lens-frame"),
+        Some(("lens-polish", SuggestionWhy::Chantier)),
+        "a new project the confirm creates"
+    );
+    assert_eq!(of("plain"), None);
+    assert_eq!(of("graph-api"), None, "it has one");
+    projects::close(&db, KEY, "graph", T0).unwrap();
+    let offered = projects::suggestions(&projects::list(&db, KEY).unwrap(), &refs, &chantiers);
+    assert!(
+        !offered.contains_key("graph-api-web"),
+        "a closed project is never offered"
+    );
+}
