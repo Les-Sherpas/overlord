@@ -1094,6 +1094,17 @@
               "type": "null"
             }
           ]
+        },
+        "github": {
+          "description": "Why a GitHub read failed, when it is one (contract 1.10).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PluginGithubFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1116,7 +1127,7 @@
       ]
     },
     "PluginBridgeErrorReason": {
-      "description": "What a failure's code alone does not say, when the host knows it (contract 1.3).",
+      "description": "What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new\nvariant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].",
       "oneOf": [
         {
           "description": "GitHub refused a field because the account's token lacks a scope (`INSUFFICIENT_SCOPES`). GitHub names the\nmissing scope only in its prose, so the screen names the scope its own query needs.",
@@ -1132,26 +1143,6 @@
               "items": {
                 "type": "string"
               }
-            },
-            "needed": {
-              "description": "The scopes GitHub's errors name as needed, each once (contract 1.10); empty when its prose names none.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "default": []
-            },
-            "token": {
-              "description": "Whose token it was (contract 1.10).",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PluginGithubToken"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
             }
           },
           "additionalProperties": false,
@@ -1159,9 +1150,49 @@
             "kind",
             "granted"
           ]
+        }
+      ]
+    },
+    "PluginGithubFailure": {
+      "description": "Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.",
+      "oneOf": [
+        {
+          "description": "The token lacks a scope the query needs (`INSUFFICIENT_SCOPES`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing_scope"
+            },
+            "granted": {
+              "description": "The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "needed": {
+              "description": "The scopes GitHub's errors name as needed, each once; empty when its prose names none.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "token": {
+              "description": "Whose token it was.",
+              "$ref": "#/$defs/PluginGithubToken"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "granted",
+            "needed",
+            "token"
+          ]
         },
         {
-          "description": "GitHub refused the token itself (HTTP 401): revoked, expired or mistyped (contract 1.10).",
+          "description": "GitHub refused the token itself (HTTP 401): revoked, expired or mistyped.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1170,24 +1201,17 @@
             },
             "token": {
               "description": "Whose token it was.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/PluginGithubToken"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
+              "$ref": "#/$defs/PluginGithubToken"
             }
           },
           "additionalProperties": false,
           "required": [
-            "kind"
+            "kind",
+            "token"
           ]
         },
         {
-          "description": "Overlord holds no GitHub token for the owner: no App installation, no signed-in `gh` account, and the plugin\nhas none of its own (contract 1.10).",
+          "description": "Overlord holds no GitHub token for the owner: no App installation, no signed-in `gh` account, and the plugin\nhas none of its own.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1201,7 +1225,7 @@
           "additionalProperties": false
         },
         {
-          "description": "GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts` (contract 1.10).",
+          "description": "GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1214,8 +1238,7 @@
                 "integer",
                 "null"
               ],
-              "format": "int64",
-              "default": null
+              "format": "int64"
             }
           },
           "additionalProperties": false,
@@ -1224,7 +1247,7 @@
           ]
         },
         {
-          "description": "Overlord's GitHub App is installed on the owner but without permissions a plugin's read needs: an owner of the\norganisation grants them in the App's settings, or the user gives the plugin its own token (contract 1.10).",
+          "description": "Overlord's GitHub App is installed on the owner without permissions a plugin's read needs: an owner of the\norganisation grants them in the App's settings, or the user gives the plugin its own token.",
           "type": "object",
           "properties": {
             "kind": {

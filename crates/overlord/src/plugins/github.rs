@@ -15,7 +15,7 @@
 //!   go to the token's quota book (`github_quota`); below [`PLUGIN_RESERVE`] points left, or once spent, a call is
 //!   `rate_limited` until the reset without reaching GitHub: the last points are overlord's and the sessions'.
 //! - **Typed failures.** GitHub's error `type`s become the bridge's codes, with a reason a screen branches on without
-//!   reading prose: `INSUFFICIENT_SCOPES` is `upstream` with [`PluginBridgeErrorReason::MissingScope`] (the scopes
+//!   reading prose: `INSUFFICIENT_SCOPES` is `upstream` with [`PluginGithubFailure::MissingScope`] (the scopes
 //!   GitHub names, parsed from its words), a 401 `bad_credentials`, a spent quota `rate_limit`. GitHub repeats one
 //!   error per field it refused: the message says each thing once.
 
@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::api::{Caller, V1Failure};
-use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason, PluginGithubToken};
+use super::bridge::{PluginBridgeErrorCode, PluginGithubFailure, PluginGithubToken};
 use super::permission::{GithubOwners, Permission};
 use crate::api::http::Call;
 use crate::github_app::daemon::{GhAuth, GhKind, PluginReadAuth, account_auth};
@@ -189,7 +189,7 @@ fn active_token(exec: &dyn Exec) -> Result<String, V1Failure> {
                 js_trim(&ran.err)
             ),
         )
-        .with_reason(PluginBridgeErrorReason::NoToken));
+        .with_github(PluginGithubFailure::NoToken));
     }
     Ok(text.to_owned())
 }
@@ -261,7 +261,7 @@ fn rate_limited(message: String, reset_ts: Option<f64>) -> V1Failure {
         PluginBridgeErrorCode::RateLimited,
         message,
     )
-    .with_reason(PluginBridgeErrorReason::RateLimit {
+    .with_github(PluginGithubFailure::RateLimit {
         #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
         reset_ts: reset_ts.map(|at| at.ceil() as i64),
     })
@@ -305,8 +305,8 @@ fn envelope(
             "GitHub refused {} (HTTP 401: revoked, expired or mistyped): {again}",
             whose_token(token)
         ))
-        .with_reason(PluginBridgeErrorReason::BadCredentials {
-            token: Some(token.clone()),
+        .with_github(PluginGithubFailure::BadCredentials {
+            token: token.clone(),
         }));
     }
     if !(200..300).contains(&status) {
@@ -403,10 +403,10 @@ fn refusal(
             "{} lacks {lacks}{for_fields}{holds}",
             whose_token(token)
         ))
-        .with_reason(PluginBridgeErrorReason::MissingScope {
+        .with_github(PluginGithubFailure::MissingScope {
             granted,
             needed,
-            token: Some(token.clone()),
+            token: token.clone(),
         });
     }
     // GitHub names a spent hour `RATE_LIMIT` (code `graphql_rate_limit`), a query too costly `RATE_LIMITED`.
@@ -653,7 +653,7 @@ fn app_lacks(app: &str, owner: &str, missing: Vec<String>) -> V1Failure {
              in Settings → Plugins"
         ),
     )
-    .with_reason(PluginBridgeErrorReason::AppPermissions {
+    .with_github(PluginGithubFailure::AppPermissions {
         app: app.to_owned(),
         owner: owner.to_owned(),
         missing,
@@ -666,7 +666,7 @@ fn no_token(whom: &str, e: &Error) -> V1Failure {
         PluginBridgeErrorCode::Unavailable,
         format!("no GitHub token for {whom}: {}", e.message()),
     )
-    .with_reason(PluginBridgeErrorReason::NoToken)
+    .with_github(PluginGithubFailure::NoToken)
 }
 
 async fn token_of(exec: Arc<dyn Exec>, auth: &GhAuth) -> Result<String, V1Failure> {
@@ -826,13 +826,19 @@ mod tests {
             "the active gh account's token lacks the read:project scope (GitHub refused the fields number, title, \
              items, content, name); it holds gist, read:org, repo"
         );
+        let granted = vec!["gist".to_owned(), "read:org".to_owned(), "repo".to_owned()];
+        assert_eq!(
+            failure.body.github.as_deref(),
+            Some(&PluginGithubFailure::MissingScope {
+                granted: granted.clone(),
+                needed: vec!["read:project".to_owned()],
+                token: SERVER,
+            })
+        );
         assert_eq!(
             failure.body.reason,
-            Some(PluginBridgeErrorReason::MissingScope {
-                granted: vec!["gist".to_owned(), "read:org".to_owned(), "repo".to_owned()],
-                needed: vec!["read:project".to_owned()],
-                token: Some(SERVER),
-            })
+            Some(crate::plugins::bridge::PluginBridgeErrorReason::MissingScope { granted }),
+            "contract 1.3's reason still says it"
         );
         let own = read_reply(
             200,
@@ -847,9 +853,9 @@ mod tests {
                 .starts_with("the plugin's own token lacks the read:project scope")
         );
         assert!(matches!(
-            own.body.reason,
-            Some(PluginBridgeErrorReason::MissingScope {
-                token: Some(PluginGithubToken::Plugin),
+            own.body.github.as_deref(),
+            Some(&PluginGithubFailure::MissingScope {
+                token: PluginGithubToken::Plugin,
                 ..
             })
         ));
@@ -859,9 +865,9 @@ mod tests {
     fn a_refused_token_and_a_spent_quota_carry_their_reason() {
         let refused = read_reply(401, &[], b"{}", &PluginGithubToken::Plugin).unwrap_err();
         assert_eq!(
-            refused.body.reason,
-            Some(PluginBridgeErrorReason::BadCredentials {
-                token: Some(PluginGithubToken::Plugin)
+            refused.body.github.as_deref(),
+            Some(&PluginGithubFailure::BadCredentials {
+                token: PluginGithubToken::Plugin
             })
         );
         assert!(
@@ -880,8 +886,8 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(
-            spent.body.reason,
-            Some(PluginBridgeErrorReason::RateLimit {
+            spent.body.github.as_deref(),
+            Some(&PluginGithubFailure::RateLimit {
                 reset_ts: Some(1_797_660_000)
             })
         );

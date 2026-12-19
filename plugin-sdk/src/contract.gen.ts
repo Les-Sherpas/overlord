@@ -476,12 +476,26 @@ export type PluginBridgeErrorCode =
   | "rate_limited"
   | "unsupported";
 /**
- * What a failure's code alone does not say, when the host knows it (contract 1.3).
+ * What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new
+ * variant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].
  *
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginBridgeErrorReason".
  */
-export type PluginBridgeErrorReason =
+export type PluginBridgeErrorReason = {
+  kind: "missing_scope";
+  /**
+   * The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
+   */
+  granted: string[];
+};
+/**
+ * Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.
+ *
+ * This interface was referenced by `PluginBridge`'s JSON-Schema
+ * via the `definition` "PluginGithubFailure".
+ */
+export type PluginGithubFailure =
   | {
       kind: "missing_scope";
       /**
@@ -489,20 +503,42 @@ export type PluginBridgeErrorReason =
        */
       granted: string[];
       /**
-       * The scopes GitHub's errors name as needed, each once (contract 1.10); empty when its prose names none.
+       * The scopes GitHub's errors name as needed, each once; empty when its prose names none.
        */
-      needed?: string[];
+      needed: string[];
       /**
-       * Whose token it was (contract 1.10).
+       * Whose token it was.
        */
-      token?: PluginGithubToken | null;
+      token:
+        | {
+            kind: "app";
+            name: string;
+          }
+        | {
+            kind: "account";
+            name?: string | null;
+          }
+        | {
+            kind: "plugin";
+          };
     }
   | {
       kind: "bad_credentials";
       /**
        * Whose token it was.
        */
-      token?: PluginGithubToken | null;
+      token:
+        | {
+            kind: "app";
+            name: string;
+          }
+        | {
+            kind: "account";
+            name?: string | null;
+          }
+        | {
+            kind: "plugin";
+          };
     }
   | {
       kind: "no_token";
@@ -528,24 +564,6 @@ export type PluginBridgeErrorReason =
        * Each permission the installation lacks, as `name: level` (`issues: read`, `organization_projects: read`).
        */
       missing: string[];
-    };
-/**
- * Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
- *
- * This interface was referenced by `PluginBridge`'s JSON-Schema
- * via the `definition` "PluginGithubToken".
- */
-export type PluginGithubToken =
-  | {
-      kind: "app";
-      name: string;
-    }
-  | {
-      kind: "account";
-      name?: string | null;
-    }
-  | {
-      kind: "plugin";
     };
 /**
  * What the host relays of a followed session, in a `session-event` frame.
@@ -581,6 +599,24 @@ export type TranscriptRoleV1 =
  * via the `definition` "PluginSurface".
  */
 export type PluginSurface = "tab" | "card";
+/**
+ * Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
+ *
+ * This interface was referenced by `PluginBridge`'s JSON-Schema
+ * via the `definition` "PluginGithubToken".
+ */
+export type PluginGithubToken =
+  | {
+      kind: "app";
+      name: string;
+    }
+  | {
+      kind: "account";
+      name?: string | null;
+    }
+  | {
+      kind: "plugin";
+    };
 
 /**
  * Both directions, for the one schema document the contract commits.
@@ -689,6 +725,10 @@ export interface PluginBridgeError {
    * Why, beyond the code, when the host knows it (contract 1.3).
    */
   reason?: PluginBridgeErrorReason | null;
+  /**
+   * Why a GitHub read failed, when it is one (contract 1.10).
+   */
+  github?: PluginGithubFailure | null;
 }
 /**
  * One entry of a session's conversation.

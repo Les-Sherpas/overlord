@@ -17,7 +17,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::api::V1Failure;
-use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason, PluginGithubToken};
+use super::bridge::{PluginBridgeErrorCode, PluginGithubFailure, PluginGithubToken};
 use super::github::{self, covers_owner};
 use super::manifest::{SettingDecl, SettingSuggest};
 use super::permission::Permission;
@@ -60,7 +60,7 @@ pub struct SuggestionProblem {
     pub code: PluginBridgeErrorCode,
     /// Why, when it is known: a missing scope, a refused token, no token, a spent quota.
     #[schema(required = true)]
-    pub reason: Option<PluginBridgeErrorReason>,
+    pub github: Option<PluginGithubFailure>,
     /// GitHub's or overlordd's words, each thing once: the details behind the summary.
     pub message: String,
 }
@@ -199,7 +199,7 @@ impl Source {
             source: github::token_words(&token),
             token,
             code: failure.body.code,
-            reason: failure.body.reason,
+            github: failure.body.github.map(|g| *g),
             message: failure.body.error,
         }
     }

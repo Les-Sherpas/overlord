@@ -1877,7 +1877,7 @@ async fn a_scope_refusal_reaches_the_plugin_once_with_the_needed_scope() {
     assert_eq!(read.status, StatusCode::BAD_GATEWAY, "{}", read.text);
     let body = read.json();
     assert_eq!(
-        body["reason"],
+        body["github"],
         json!({ "kind": "missing_scope", "granted": ["repo"], "needed": ["read:project"],
                 "token": { "kind": "account", "name": null } })
     );
@@ -1974,9 +1974,9 @@ async fn under_the_reserve_a_plugin_waits_for_the_reset_without_reaching_github(
         "{}",
         held.text
     );
-    assert_eq!(held.json()["reason"]["kind"], "rate_limit");
+    assert_eq!(held.json()["github"]["kind"], "rate_limit");
     assert_eq!(
-        held.json()["reason"]["reset_ts"].as_f64(),
+        held.json()["github"]["reset_ts"].as_f64(),
         Some(reset),
         "the reset in the reason, for the screen to say when"
     );
@@ -2008,8 +2008,7 @@ async fn a_token_without_read_project_is_upstream_with_the_typed_missing_scope_r
     assert_eq!(answer.json()["code"], "upstream");
     assert_eq!(
         answer.json()["reason"],
-        json!({ "kind": "missing_scope", "granted": ["repo", "read:org"], "needed": [],
-                "token": { "kind": "account", "name": null } })
+        json!({ "kind": "missing_scope", "granted": ["repo", "read:org"] })
     );
 }
 

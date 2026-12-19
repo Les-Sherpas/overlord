@@ -17,8 +17,8 @@
 //! `ov-*` components the dashboard's own cards draw with).
 //! Contract 1.10: `net.fetch`, one HTTPS request through overlordd's egress proxy (no permission).
 //! Contract 1.11: the `openSettings` action (Settings → Plugins at the plugin's own settings); `github.graphql` says
-//! whose token read ([`PluginGithubToken`]), and its failures carry the reasons `bad_credentials`, `no_token`,
-//! `rate_limit`, `app_permissions` and `missing_scope`'s `needed` and `token`.
+//! whose token read ([`PluginGithubToken`]), and a failure's `github` says why a GitHub read failed
+//! ([`PluginGithubFailure`]).
 
 use std::collections::BTreeMap;
 
@@ -329,7 +329,8 @@ pub enum PluginBridgeErrorCode {
     Unsupported,
 }
 
-/// What a failure's code alone does not say, when the host knows it (contract 1.3).
+/// What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new
+/// variant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginBridgeErrorReason {
@@ -338,30 +339,37 @@ pub enum PluginBridgeErrorReason {
     MissingScope {
         /// The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
         granted: Vec<String>,
-        /// The scopes GitHub's errors name as needed, each once (contract 1.10); empty when its prose names none.
-        #[serde(default)]
-        needed: Vec<String>,
-        /// Whose token it was (contract 1.10).
-        #[serde(default)]
-        token: Option<PluginGithubToken>,
     },
-    /// GitHub refused the token itself (HTTP 401): revoked, expired or mistyped (contract 1.10).
+}
+
+/// Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginGithubFailure {
+    /// The token lacks a scope the query needs (`INSUFFICIENT_SCOPES`).
+    MissingScope {
+        /// The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
+        granted: Vec<String>,
+        /// The scopes GitHub's errors name as needed, each once; empty when its prose names none.
+        needed: Vec<String>,
+        /// Whose token it was.
+        token: PluginGithubToken,
+    },
+    /// GitHub refused the token itself (HTTP 401): revoked, expired or mistyped.
     BadCredentials {
         /// Whose token it was.
-        #[serde(default)]
-        token: Option<PluginGithubToken>,
+        token: PluginGithubToken,
     },
     /// Overlord holds no GitHub token for the owner: no App installation, no signed-in `gh` account, and the plugin
-    /// has none of its own (contract 1.10).
+    /// has none of its own.
     NoToken,
-    /// GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts` (contract 1.10).
+    /// GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts`.
     RateLimit {
         /// When it resets, whole epoch seconds; none when GitHub did not say.
-        #[serde(default)]
         reset_ts: Option<i64>,
     },
-    /// Overlord's GitHub App is installed on the owner but without permissions a plugin's read needs: an owner of the
-    /// organisation grants them in the App's settings, or the user gives the plugin its own token (contract 1.10).
+    /// Overlord's GitHub App is installed on the owner without permissions a plugin's read needs: an owner of the
+    /// organisation grants them in the App's settings, or the user gives the plugin its own token.
     AppPermissions {
         /// The App's slug, as its settings URL names it.
         app: String,
@@ -396,6 +404,9 @@ pub struct PluginBridgeError {
     /// Why, beyond the code, when the host knows it (contract 1.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<PluginBridgeErrorReason>,
+    /// Why a GitHub read failed, when it is one (contract 1.10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<PluginGithubFailure>,
 }
 
 /// A frame the host posts to the screen.
