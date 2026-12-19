@@ -312,8 +312,8 @@ The boundary in v1 is the sandbox plus the bridge host, and nothing else:
 | `sessions.read` | `sessions.list` (name, role, status, ticket) | `sessions`, `status:*` | Journal, Actions |
 | `transcript.read` `{sessions: "main" \| "any"}` | `sessions.transcript`, plus the `session-event` relay | per-session events | Journal |
 | `tickets.read` | `tickets.list`, `tickets.get` | `snapshot` | none of the five; the reference plugin |
-| `pins.read` | `pins.list` (open, and done in the last 7 days) | `snapshot` | Actions |
-| `pins.write` | `pins.done`, `pins.undone` | none | Actions |
+| `pins.read` | `pins.list`: deprecated, always `[]` (the Brief has no pins; removed in contract 2) | none | none |
+| `pins.write` | `pins.done`, `pins.undone`: deprecated, always 404 (removed in contract 2) | none | none |
 | `asks.read` | `asks.list` (questions sessions wait on) | `snapshot` | Actions |
 | `todos.read` | `todos.list` (`band`, `source[]`, `sort`, `limit`) | `todos` | Messages |
 | `artifacts.read` | `artifacts.list`, with `waiting_on_user: bool` and `waiting_since_ts` computed by the core from Overlord's lavish state (contract 1.4) | `artifacts` (new workspace topic; it also moves with Overlord's lavish state file) | Decisions, Actions |
