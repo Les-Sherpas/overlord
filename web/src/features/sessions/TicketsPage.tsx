@@ -119,8 +119,9 @@ export function TicketsPage({
         : "repo";
   const [lit, setLit] = useState<PulseClass | null>(null);
   const graphShown = mode === "graph" && rows.length > 0;
+  const projectTitles = new Map((snapshot.projects ?? []).map((p) => [p.key, p.title]));
   const list = useDataTable<PanelRow>({
-    columns: panelColumns({ asks, now, progress, ticketLink, vocab }),
+    columns: panelColumns({ asks, now, progress, projectTitles, ticketLink, vocab }),
     defaults: {
       folded: ["band:closed"],
       sort: TICKETS_VIEW.sort,

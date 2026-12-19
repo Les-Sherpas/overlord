@@ -11,6 +11,7 @@ pub mod message_pins;
 pub mod notes;
 pub mod nudges;
 pub mod overrides;
+pub mod projects;
 pub mod sessions;
 pub mod stored;
 pub mod task_deps;

@@ -42,6 +42,8 @@ function ticket(slug: string, id: string, title: string, facts: Row = {}): Row {
     tab: null,
     title,
     worktree: null,
+    project: null,
+    follows: null,
     links: [],
     ...facts,
   };

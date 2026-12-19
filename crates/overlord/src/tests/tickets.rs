@@ -104,7 +104,7 @@ fn add_prints_the_light_ticket_in_its_key_order() {
         keys,
         [
             "slug", "id", "title", "body", "session", "pane", "home", "tab", "level", "repo",
-            "worktree", "branch", "created", "closed"
+            "worktree", "branch", "created", "closed", "project", "follows"
         ]
     );
     assert_eq!(

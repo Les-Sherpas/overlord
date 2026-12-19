@@ -117,6 +117,11 @@ pub struct TableTicket {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub history_head: Option<i64>,
+    /// A project offered to a ticket with none (`store::projects::suggestions`), shown for the user to confirm, never
+    /// assigned by itself. Only the panel's read fills it; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub project_suggestion: Option<crate::store::projects::ProjectSuggestion>,
 }
 
 /// `table --json`: the workspace, its tickets (open ones, and closed with `include_closed`) with their pull requests
@@ -181,6 +186,7 @@ pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<
                     links,
                     all_merged,
                     history_head: heads.remove(&ticket.slug),
+                    project_suggestion: None,
                     ticket,
                 }
             })

@@ -421,6 +421,7 @@ fn documentalist_dispatch<'a>(slug: &'a str, to: Option<&'a str>) -> Dispatch<'a
         todos: &[],
         opened_by: None,
         follows: None,
+        project: None,
         profile: Profile::Documentalist,
         custom: None,
         model: None,

@@ -66,6 +66,8 @@ type PanelColumnsOpts = {
   readonly ticketLink: (slug: string) => InAppLink;
   /** Whether the `panel.section.progress` flag is on: off leaves the Progress column out of the table entirely. */
   readonly progress: boolean;
+  /** Each project's title by key (`PanelRead.projects`): the chip a ticket in one shows. */
+  readonly projectTitles: ReadonlyMap<string, string>;
 };
 
 /**
@@ -75,17 +77,21 @@ type PanelColumnsOpts = {
  * (`SubjectRow.held`) reads dimmed, led by what it waits on ("waiting on B12") or else its time "as of …", with when and
  * what stopped it on hover. A ticket's open alerts stay off
  * the table (the ticket's side panel and the logs keep them), but for a stalled one: a small chip after the title, its
- * reason on hover.
+ * reason on hover. A ticket in a project shows its title as an outline chip after the title, the word for project on
+ * hover.
  */
 function TitleCell({
   row,
   now,
   vocab,
+  projectTitles,
 }: {
   readonly row: SubjectRow;
   readonly now: number;
   readonly vocab: Vocab;
+  readonly projectTitles: ReadonlyMap<string, string>;
 }) {
+  const project = row.subject.project ?? null;
   const summary = plainLine(row.state?.summary ?? "");
   const at = summary === "" ? null : (row.subject.watcher?.last_ok ?? null);
   const stalled = stalledReason(row.subject);
@@ -103,6 +109,15 @@ function TitleCell({
           {stalled === null ? null : (
             <Badge data-slot="task-stalled" title={stalled} variant="secondary">
               Stalled
+            </Badge>
+          )}
+          {project === null ? null : (
+            <Badge
+              data-slot="task-project"
+              title={`${word(vocab, "ticket-project", { sentence: true })}: ${projectTitles.get(project) ?? project}`}
+              variant="outline"
+            >
+              {projectTitles.get(project) ?? project}
             </Badge>
           )}
           {row.node === null ? null : <NodeBadge node={row.node} />}
@@ -277,6 +292,7 @@ export function panelColumns({
   asks,
   ticketLink,
   progress,
+  projectTitles,
 }: PanelColumnsOpts): Col<PanelRow>[] {
   const bandRank = (v: unknown) => BANDS.findIndex((b) => b === v);
   const statusRank = (v: unknown) => {
@@ -319,7 +335,9 @@ export function panelColumns({
     },
     {
       accessorFn: (r) => r.subject.title,
-      cell: ({ row }) => <TitleCell now={now} row={row.original} vocab={vocab} />,
+      cell: ({ row }) => (
+        <TitleCell now={now} projectTitles={projectTitles} row={row.original} vocab={vocab} />
+      ),
       enableHiding: false,
       id: "name",
       meta: {

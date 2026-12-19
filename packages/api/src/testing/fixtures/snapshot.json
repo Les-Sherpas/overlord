@@ -345,7 +345,9 @@
             "trunk": []
           }
         ],
-        "all_merged": false
+        "all_merged": false,
+        "project": "auth",
+        "follows": null
       },
       {
         "slug": "docs-sweep",
@@ -368,7 +370,14 @@
           "detail": "Nobody holds it yet: it waits to be handed to a session."
         },
         "links": [],
-        "all_merged": false
+        "all_merged": false,
+        "project": null,
+        "follows": null,
+        "project_suggestion": {
+          "key": "auth",
+          "title": "Sign-in",
+          "why": "title"
+        }
       },
       {
         "slug": "cache-bust",
@@ -431,7 +440,9 @@
             "trunk": []
           }
         ],
-        "all_merged": false
+        "all_merged": false,
+        "project": "auth",
+        "follows": "fix-login"
       },
       {
         "slug": "tidy-logs",
@@ -578,7 +589,9 @@
             "trunk": []
           }
         ],
-        "all_merged": true
+        "all_merged": true,
+        "project": null,
+        "follows": null
       }
     ],
     "sessions": [
@@ -903,8 +916,21 @@
     "time.now": {
       "one": "now",
       "many": "now"
+    },
+    "ticket-project": {
+      "one": "project",
+      "many": "projects"
     }
   },
   "dismissed": [],
-  "host_alerts": []
+  "host_alerts": [],
+  "projects": [
+    {
+      "key": "auth",
+      "title": "Sign-in",
+      "open": 2,
+      "repos": ["acme/app"],
+      "closed": null
+    }
+  ]
 }

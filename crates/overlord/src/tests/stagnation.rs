@@ -119,6 +119,8 @@ impl Fixture {
                 worktree: None,
                 branch: None,
                 opened_by: None,
+                project: None,
+                follows: None,
             },
             t0(),
         )

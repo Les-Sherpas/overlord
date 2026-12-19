@@ -159,6 +159,7 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
         todos: &todos,
         opened_by: by.as_deref(),
         follows: ctx.args.str("follows"),
+        project: project_pick(&ctx)?,
         profile: role.profile,
         custom: role.custom.as_ref(),
         model: None,

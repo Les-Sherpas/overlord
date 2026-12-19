@@ -14,6 +14,7 @@ mod cells;
 mod followups;
 mod pins;
 mod processes;
+mod projects;
 mod ticket_from_message;
 mod tickets;
 mod todos;

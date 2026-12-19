@@ -32,6 +32,22 @@ pub struct Place {
     pub position: Option<usize>,
     /// One line on what it waits for, or why it is not callable.
     pub waiting: String,
+    /// The slot it waits behind, structured: a ready or called one ahead it shares a change with, or a dependency its
+    /// session named that has not merged; `None` when it waits behind no slot.
+    pub after: Option<SlotAfter>,
+}
+
+/// The slot a slot waits behind, and the change they share: a file both heads change, or an area both declared (neither
+/// for a dependency its session named).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SlotAfter {
+    pub slot: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub area: Option<String>,
 }
 
 /// Everything a plan read needs, once: the live slots with their drives, `merge.auto-merge` and the calls in flight.
@@ -61,9 +77,12 @@ pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
     let mut queues: BTreeMap<(String, String), Vec<Slot>> = BTreeMap::new();
     let mut out_of_order: Vec<Place> = Vec::new();
     for slot in slots {
-        if let Some(waiting) = out_of_order_reason(db, key, &slot, mode, &states, &depends_of)? {
+        if let Some((waiting, after)) =
+            out_of_order_reason(db, key, &slot, mode, &states, &depends_of)?
+        {
             out_of_order.push(Place {
                 waiting,
+                after,
                 ..base_place(&slot)
             });
             continue;
@@ -92,8 +111,8 @@ pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
     Ok(Plan { places, callable })
 }
 
-/// Why a live slot stays out of the order, as its plan line says it; None when it joins its queue. `states` and
-/// `depends_of` are the live slots' states and `depends`.
+/// Why a live slot stays out of the order, as its plan line says it, with the unmerged dependency it waits behind; None
+/// when it joins its queue. `states` and `depends_of` are the live slots' states and `depends`.
 fn out_of_order_reason(
     db: &Db,
     key: &str,
@@ -101,16 +120,20 @@ fn out_of_order_reason(
     mode: AutoMerge,
     states: &BTreeMap<i64, SlotState>,
     depends_of: &BTreeMap<i64, Vec<i64>>,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<(String, Option<SlotAfter>)>, Error> {
     if mode == AutoMerge::No {
-        return Ok(Some(format!(
-            "merge.auto-merge is no: the user sets it to yes or ask ({})",
-            deploy_effect(db, key, slot)?
+        return Ok(Some((
+            format!(
+                "merge.auto-merge is no: the user sets it to yes or ask ({})",
+                deploy_effect(db, key, slot)?
+            ),
+            None,
         )));
     }
     if crate::merge::train::carrying_slot(db, key, slot.slot_no)?.is_some() {
-        return Ok(Some(String::from(
-            "rides a merge train: the train's own slot is called",
+        return Ok(Some((
+            String::from("rides a merge train: the train's own slot is called"),
+            None,
         )));
     }
     // The plan reads live slots only: a dependency among them has not merged, one absent merged or was cancelled.
@@ -125,7 +148,12 @@ fn out_of_order_reason(
         return Ok(None);
     };
     let held = states.get(&unmet).map_or("live", |st| st.as_str());
-    Ok(Some(if depends_loop(depends_of, slot.slot_no) {
+    let after = SlotAfter {
+        slot: unmet,
+        file: None,
+        area: None,
+    };
+    let line = if depends_loop(depends_of, slot.slot_no) {
         format!(
             "must land after slot #{unmet} ({held}), which has not merged: its dependencies loop back to this \
              slot, so none can move until the orchestrator drops one (`merge waive`)"
@@ -134,7 +162,8 @@ fn out_of_order_reason(
         format!(
             "must land after slot #{unmet} ({held}), which has not merged: its session named it in depends"
         )
-    }))
+    };
+    Ok(Some((line, Some(after))))
 }
 
 /// The order of one queue: by [`order_rank`], called slots in the order they were called, then small before large,
@@ -209,6 +238,7 @@ fn place_queue(
         let place = Place {
             position: Some(ahead.len() + 1),
             waiting,
+            after,
             ..base_place(&slot)
         };
         ahead.push((slot, facts));
@@ -292,5 +322,6 @@ fn base_place(slot: &Slot) -> Place {
         depends: slot.depends.clone(),
         position: None,
         waiting: String::new(),
+        after: None,
     }
 }

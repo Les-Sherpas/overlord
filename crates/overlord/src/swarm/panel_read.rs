@@ -69,6 +69,8 @@ pub struct PanelRead {
     #[schema(required = true)]
     pub status: Option<SwarmStatus>,
     pub table: TableJson,
+    /// The workspace's projects (`store::projects`), open ones first: what the tickets' `project` keys name.
+    pub projects: Vec<crate::store::projects::ProjectView>,
     pub usage_reset: UsageReset,
     #[schema(value_type = BTreeMap<String, Term>)]
     pub vocab: Vocabulary,
@@ -130,6 +132,7 @@ pub async fn panel_read(s: &Swarm, key: &str, now: f64) -> Result<PanelRead, Err
         main_now,
         status,
         table,
+        projects,
         usage_reset,
         vocab: vocabulary(&db, key)?,
     })

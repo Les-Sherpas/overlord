@@ -267,6 +267,11 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("title").required().max_chars(crate::store::tickets::TITLE_MAX).help(TICKET_TITLE_HELP),
             ])),
+            ("set-project", keyed_verb("Put a ticket in a project (a grouping across repositories), or take it out with key `none`. Main session or user. Returns the ticket.", vec![
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("projectKey").required().help(PROJECT_KEY_HELP),
+                Opt::string("projectTitle").help(PROJECT_TITLE_HELP),
+            ])),
             ("set-level", keyed_verb("the ticket's criticity level: CRITICAL, HIGH, MEDIUM, LOW or NONE", vec![
                 Opt::string("slug").required(),
                 Opt::string("level").required().choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help("the emergency level: CRITICAL, HIGH, MEDIUM, LOW or NONE"),
@@ -474,7 +479,9 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
         ("dispatch", keyed_verb("Send a new ticket to a fresh session and record it, and that session ends with it.\n\n`profile` picks the session: `worker` (the default) is for code, fixes, features and anything that changes a repository: it gets its own worktree and branch `feat/<slug>` and delivers through a pull request. `documentalist` is for reports, documents, lavish artifacts, research, audits, design drafts and answers to \"show me\": it gets a scratch directory, no worktree, branch or pull request, iterates with the user and commits, pushes and merges nothing. To turn a documentalist's work into a change, dispatch a `worker` ticket with `follows` naming it. A custom role of the workspace (`role_list`, made with `role_set`) is named the same way: `generic` runs operational work (maintenance, cleanup, one-off commands, a skill) in a scratch directory, with no repository and no pull request.\n\n`body` is the ticket's Markdown: goal, files or links, what done means, what is not allowed. `follows` names the ticket this one continues: its summary, notes, pull request and session file are handed over. Main session or the user only. Refused for a slug already used, a `to` session of the other profile or one that holds another open ticket, a body with unrendered placeholders, and a worker ticket in a workspace with no repository unless `repo` names one. Returns the ticket and its session.", vec![
             Opt::string("to").help("an existing session of the same profile holding no open ticket; default none: a new session is spawned for the ticket"),
             Opt::string("profile").help("the role that works the ticket: worker (default) delivers a change to a repository through a pull request; documentalist produces a report, document, research, audit or artifact and never delivers; or one of the workspace's custom roles (`role_list`), e.g. generic for operational work with no repository and no pull request"),
-            Opt::string("follows").help("the slug of the ticket this one continues: its last watcher summary, notes, pull request and session file ride in the start prompt"),
+            Opt::string("follows").help("the slug of the ticket this one continues: its last watcher summary, notes, pull request and session file ride in the start prompt, and with no project_key the ticket joins its project"),
+            Opt::string("projectKey").help(PROJECT_KEY_HELP),
+            Opt::string("projectTitle").help(PROJECT_TITLE_HELP),
             Opt::string("slug").required().help("the new ticket's slug: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit; it names the branch feat/<slug> and the worktree directory, e.g. fix-panel-scroll"),
             Opt::string("title").required().max_chars(crate::store::tickets::TITLE_MAX).help(TICKET_TITLE_HELP),
             Opt::string("bodyFile").required().help(format!("the ticket's body in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
@@ -930,6 +937,16 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ])),
             ("remove", keyed_verb("Remove a custom role of this workspace.\n\nThe main session (on the user's approval in the panel) or the user. Refused for a built-in, and while a live session runs the role or a schedule dispatches to it.", vec![
                 Opt::string("name").required().help("the custom role's name"),
+            ])),
+        ])),
+        ("project", group("db: the workspace's projects, each a grouping of tickets across repositories (a ticket's own project is `dispatch --project-key` or `subject set-project`)", vec![
+            ("list", keyed_verb("List the projects, open first: key, title, open tickets, repositories, closed.", vec![])),
+            ("rename", keyed_verb("Retitle a project; its key stays. The main session or the user. Returns the project.", vec![
+                Opt::string("projectKey").required().help("the project's key, as `project_list` shows it"),
+                Opt::string("title").required().help("its new title, e.g. Tasks graph"),
+            ])),
+            ("close", keyed_verb("Close a project for good: its tickets keep it, and no new ticket can join it. The main session or the user. Returns the project.", vec![
+                Opt::string("projectKey").required().help("the project's key, as `project_list` shows it"),
             ])),
         ])),
         ("rule", group("db: the session rules, and the main session's amendments", vec![

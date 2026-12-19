@@ -271,6 +271,9 @@ const TABLE: &[Entry] = &[
     entry("rule show", MAIN),
     entry("rule set", MAIN),
     entry("rule clear", MAIN),
+    // Projects: the main session groups tickets across repositories; renaming and closing one stay the user's (panel, CLI).
+    entry("subject set-project", MAIN),
+    entry("project list", MAIN),
     // Roles: the main session makes the custom ticket roles; `role set` and `role remove` wait for the user's approval.
     entry("role list", MAIN),
     entry("role show", MAIN),
@@ -1283,9 +1286,10 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        // 80 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
-        // (about 1.2 KB), which parking moved out of `subject_block`.
-        assert!(size < 80_000, "the main session's tools are {size} bytes");
+        // 82 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
+        // (about 1.2 KB), which parking moved out of `subject_block`, then the project tools and dispatch options (about
+        // 1.3 KB).
+        assert!(size < 82_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

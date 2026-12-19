@@ -171,6 +171,7 @@ pub(super) async fn ticket_from_message(
         todos: &[],
         opened_by: None,
         follows: held.as_deref(),
+        project: None,
         profile,
         custom: None,
         model: None,
