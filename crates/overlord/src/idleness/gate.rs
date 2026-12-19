@@ -237,3 +237,92 @@ async fn gate_session(
     }
     Ok(())
 }
+
+/// A working session past its open `undeclared-stop` card: its newest activity (`last`: a turn, a tool call or its
+/// working status, as the reconcile pass read them) is later than the card's opening and its last rung, so the relaunch
+/// or the resumed turn took. The card ends with the reason, and the session is told once: a card ends only once.
+async fn recovered(
+    s: &Swarm,
+    ops: &dyn LadderOps,
+    key: &str,
+    slug: &str,
+    name: &str,
+    last: f64,
+    now: f64,
+) -> Result<(), Error> {
+    let Some(card) = blockers::open_of(&s.db(), key, slug)?
+        .into_iter()
+        .find(|c| c.kind == BlockerKind::BrokenAgent && c.name == UNDECLARED_STOP)
+    else {
+        return Ok(());
+    };
+    let since = card
+        .last_ts
+        .map_or(card.raised_ts, |ran| ran.max(card.raised_ts));
+    if last <= since {
+        return Ok(());
+    }
+    let reason = format!("{name} is working again");
+    let outcome = format!("{RECOVERED}{reason}");
+    if !blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)? {
+        return Ok(());
+    }
+    let body = format!(
+        "B{} ({}) ended: {reason}. When you stop, record what you wait on (`ask`, `subject_depend`, `subject_block`) \
+         or close the ticket: a stop without a record opens it again.",
+        card.id, card.prose
+    );
+    if let Err(e) = ops
+        .tell(name, slug, "Your broken-agent card ended", &body)
+        .await
+    {
+        tracing::info!(
+            "gate: {key} {name}: not told B{} ended: {}",
+            card.id,
+            e.message()
+        );
+    }
+    Ok(())
+}
+
+/// A freshly opened `undeclared-stop` card (`rung` 0, no rung run) whose ticket's previous one ended on a recovery
+/// starts on that card's rung, so the next rung is the one the ladder would have taken had the card stayed open. Capped
+/// below the last rung: a session that recovers after the user was told and stops again tells the user again.
+fn carry_rung(db: &Db, key: &str, card: BlockerRow) -> Result<BlockerRow, Error> {
+    if card.rung != 0 || card.last_ts.is_some() {
+        return Ok(card);
+    }
+    let previous: Option<(i64, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT rung, outcome FROM blockers WHERE workspace=?1 AND slug=?2 AND name=?3 AND id<?4
+             ORDER BY id DESC LIMIT 1",
+            rusqlite::params![key, card.slug, UNDECLARED_STOP, card.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((rung, _)) = previous
+        .filter(|(_, outcome)| outcome.as_deref().is_some_and(|o| o.starts_with(RECOVERED)))
+    else {
+        return Ok(card);
+    };
+    let rung = rung.min(LAST_RUNG - 1);
+    blockers::set_rung(db, key, card.id, rung)?;
+    Ok(BlockerRow { rung, ..card })
+}
+
+/// A declared stop: the recovered `undeclared-stop` cards of `slug` no longer carry their rung to the next one.
+fn forget_carried_rung(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE blockers SET outcome = ?4 || outcome
+          WHERE workspace=?1 AND slug=?2 AND name=?3 AND outcome LIKE ?5",
+        rusqlite::params![
+            key,
+            slug,
+            UNDECLARED_STOP,
+            DECLARED_AFTER,
+            format!("{RECOVERED}%")
+        ],
+    )?;
+    Ok(())
+}
