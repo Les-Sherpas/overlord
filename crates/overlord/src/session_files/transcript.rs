@@ -21,12 +21,10 @@ use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
 use crate::date_parse::date_parse;
-use crate::lenses::actions::chat_lens_call;
+use crate::lenses::rules::{LENS_SET, QUESTION, chat_lens_call};
 
 /// The main session's `ask` tool: its HTML form, drawn as an answerable card.
 pub const ASK: &str = "ask";
-/// The `lens_set` tool as MCP names it, and as a bare verb: a chat lens is drawn in the chat in place of its call.
-const LENS_SET: [&str; 2] = ["mcp__overlord_lens_set", "lens_set"];
 /// UTF-16 units an ask's form may hold.
 const MAX_FORM: usize = 65_536;
 
@@ -576,8 +574,12 @@ fn shown_of(block: &Entry, base: &Base) -> Option<TranscriptEntry> {
         e.call = Some(call(call_id, ASK));
         return Some(e);
     }
-    if let Some(name) = LENS_SET.into_iter().find(|name| is_call(block, name)) {
-        let (id, title) = chat_lens_call(&args_of(block)?)?;
+    if let Some(name) = LENS_SET
+        .into_iter()
+        .chain(QUESTION)
+        .find(|name| is_call(block, name))
+    {
+        let (id, title) = chat_lens_call(name, &args_of(block)?)?;
         let mut e = base.entry(Role::Lens, title.clone());
         e.call = Some(call(call_id, name));
         e.lens = Some(TranscriptLens { id, title });
@@ -608,7 +610,10 @@ fn result_entries(m: &Entry, base: &Base, blobs: &Path) -> Vec<TranscriptEntry> 
     let failed = m.get("isError") == Some(&Value::Bool(true));
     // A shown ask's, lens's or card's result says nothing the user needs: what it drew replaces it. A refused one stays,
     // as a failed call.
-    if tool.is_some_and(|t| t == ASK || t == TICKET_CARD || LENS_SET.contains(&t)) && !failed {
+    if tool.is_some_and(|t| {
+        t == ASK || t == TICKET_CARD || LENS_SET.contains(&t) || QUESTION.contains(&t)
+    }) && !failed
+    {
         return Vec::new();
     }
     let Some(call_id) = m.get("toolCallId").and_then(Value::as_str) else {

@@ -12,8 +12,8 @@ export type PendingAsk = {
   readonly created?: string | null;
   /** The main session's `ask` tool call it came from; none for a child's blocking form. */
   readonly call?: string | null;
-  /** The lens whose buttons this row holds; its `html` is then the buttons as a form. */
-  readonly lens?: AskJson["lens"];
+  /** The question this row asks; its `html` is then a read-only render. */
+  readonly question?: AskJson["question"];
 };
 
 /** True when `part` holds an answer the owner gave or kept: a preset select left untouched is no answer yet. */

@@ -276,8 +276,8 @@ pub fn alert_prefix(key: &str) -> String {
 
 /// Tell `session` to declare what it waits on or continue: the turn the next rung waits for. Whether it was told.
 async fn tell_to_declare(ops: &dyn LadderOps, key: &str, session: &str, slug: &str) -> bool {
-    let body = "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`, `subject_block`) or \
-                continue.";
+    let body = "You stopped without a record. Declare what you wait on (`question`, `subject_depend`, \
+                `subject_block`) or continue.";
     match ops
         .tell(session, slug, "You stopped without a record", body)
         .await

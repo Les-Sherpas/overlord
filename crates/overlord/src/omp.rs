@@ -36,14 +36,10 @@ use crate::mcp_auth::strip_legacy_token_headers;
 
 /// The extensions, as shipped in `extension/`: `(relative path, source)`. Top-level files load with `-e`; `lib/` is
 /// what they import.
-const EXTENSIONS: [(&str, &str); 7] = [
+const EXTENSIONS: [(&str, &str); 6] = [
     (
         "lib/overlord.ts",
         include_str!("../../../extension/lib/overlord.ts"),
-    ),
-    (
-        "overlord-ask.ts",
-        include_str!("../../../extension/overlord-ask.ts"),
     ),
     (
         "overlord-clean.ts",
@@ -84,7 +80,10 @@ const EXTENSIONS: [(&str, &str); 7] = [
 ///   a hang, but omp hard-aborts there with no report (`Subagent runtime limit exceeded`), so it must never fire first.
 /// - It runs omp's `slow` role at `medium` thinking (`@slow:medium`, the level overriding the role's own), not the
 ///   role's `high`: thinking was 97 to 99 % of those children's output.
-pub const OVERLAY: &str = "compaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ncontext:\n  applyToolChangesImmediately: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 1500000\n  agentSoftRequestBudget:\n    reviewer: 24\n  agentModelOverrides:\n    reviewer: \"@slow:medium\"\n";
+///
+/// omp's own `ask` tool is off (`ask.enabled`): under rpc-ui it blocks the turn on a dialog, and every question a
+/// session puts to the user goes through Overlord's `question` tool instead.
+pub const OVERLAY: &str = "ask:\n  enabled: false\ncompaction:\n  enabled: true\n  autoContinue: true\n  midTurnEnabled: true\ncontext:\n  applyToolChangesImmediately: true\ntools:\n  commands: true\nmcp:\n  shared: false\ntask:\n  maxRuntimeMs: 1500000\n  agentSoftRequestBudget:\n    reviewer: 24\n  agentModelOverrides:\n    reviewer: \"@slow:medium\"\n";
 
 /// Variables a named omp profile reads; a profile ignores `PI_CODING_AGENT_DIR`.
 const PROFILE_VARS: [&str; 3] = ["OMPCODE", "OMP_PROFILE", "PI_PROFILE"];
@@ -576,7 +575,7 @@ mod tests {
                 p[1].as_str()
             })
             .collect();
-        assert_eq!(exts.len(), 6);
+        assert_eq!(exts.len(), 5);
         for e in &exts {
             assert!(Path::new(e).is_file(), "{e}");
             assert!(
@@ -670,7 +669,7 @@ mod tests {
     }
 
     /// A `task` block with no keys omp does not read is one omp refuses, so the whole overlay: the values, and no
-    /// unknown key beside them.
+    /// unknown key beside them; omp's own `ask` is off.
     #[test]
     fn the_overlay_bounds_a_subagent_and_names_no_key_omp_does_not_read() {
         use yaml_rust2::YamlLoader;
@@ -688,8 +687,13 @@ mod tests {
         };
         assert_eq!(
             keys(root),
-            ["compaction", "context", "mcp", "task", "tools"],
+            ["ask", "compaction", "context", "mcp", "task", "tools"],
             "the overlay's top-level keys"
+        );
+        assert_eq!(
+            root["ask"]["enabled"].as_bool(),
+            Some(false),
+            "omp's own blocking ask is off: questions go through `question`"
         );
         assert_eq!(
             keys(&root["context"]),

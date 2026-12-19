@@ -165,7 +165,9 @@ const TABLE: &[Entry] = &[
     entry("blocker clear", MAIN),
     entry("subject set-title", TICKET_SESSIONS),
     entry("memory retain", TICKET_SESSIONS),
-    // Asks, read by the id their `[ask <id>]` message names.
+    // Questions: the one way a session asks the user; asks read by the id their `[ask <id>]` message names.
+    named("question ask", "question", TICKET_SESSIONS),
+    named("question withdraw", "question_withdraw", TICKET_SESSIONS),
     entry("ask show", MAIN),
     entry("ask list", MAIN),
     // A plugin's author, the main session writing one included: check, lint and look at a folder.
@@ -1288,8 +1290,8 @@ mod tests {
         let size = serde_json::to_string(&listed).unwrap().len();
         // 82 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
         // (about 1.2 KB), which parking moved out of `subject_block`, then the project tools and dispatch options (about
-        // 1.3 KB).
-        assert!(size < 82_000, "the main session's tools are {size} bytes");
+        // 1.3 KB). 85 KB: `question` (about 3 KB), which replaced the `ask` extension tool listed outside this table.
+        assert!(size < 85_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

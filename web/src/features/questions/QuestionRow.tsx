@@ -22,10 +22,11 @@ const BAR = { danger: "bg-destructive-core", warn: "bg-warn-core" } as const;
 
 /**
  * The content of one Questions entry in the dock's list, inside the row `ReaderPush` draws (its open button, cursor and
- * chevron): who asks and since when, the question on up to two lines, then what kind of answer it takes ("Form · 4
- * questions · urgent", "Triage · 3 of 7 answered"). A plain choice of two or three short options that is neither urgent
- * nor stale is answered in the row with the ask's own labels, under the 5 s Undo hold; an approval is never answered
- * here. A stale ask draws the amber bar and its age in warn, an urgent one the red bar; a failed send says so.
+ * chevron): who asks and since when, the question on up to two lines, then what kind of answer it takes ("Go · Not
+ * now", "Choice · 3 options", "Multi · 4 decisions", "Form · 4 questions", "Triage · 3 of 7 answered"). A question's go
+ * or choice of up to three options, or a plain form choice of two or three short options, that is neither urgent nor
+ * stale is answered in the row with its own labels, under the 5 s Undo hold; an approval is never answered here. A
+ * stale ask draws the amber bar and its age in warn, an urgent one the red bar; a failed send says so.
  */
 export function QuestionRow({
   entry,

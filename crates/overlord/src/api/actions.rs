@@ -14,8 +14,7 @@ use super::schema::{
 };
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, lens_answer_text, reopen_ask, settle_ask, tool_answer_text,
-    undelivered_ask,
+    AskKind, AskState, ask_of, reopen_ask, settle_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -276,15 +275,16 @@ pub async fn answer_ask(
         return Err(Error::NotFound(format!("no ask {}", repr(&id.to_string()))).into());
     };
     refuse_bearer_to_main(deps, &ask.session, caller)?;
-    // A lens ask's answer is checked before it settles: an unknown button or a long note leaves it open.
-    let lens_text = ask
-        .lens()
-        .map(|lens| {
+    // A question's answer is checked before it settles: one that does not fit it (an unknown option, a missing decision,
+    // a value of the wrong kind, a long note) leaves it open.
+    let question_text = ask
+        .question()
+        .map(|q| {
             let data = match reply {
                 AskReply::Data(data) => Some(data),
                 AskReply::Cancelled => None,
             };
-            lens_answer_text(&ask.request, &lens, data)
+            crate::lenses::questions::answer_text(&q, data)
         })
         .transpose()?;
     let (state, answered, answer) = match reply {
@@ -316,7 +316,7 @@ pub async fn answer_ask(
             AskReply::Cancelled => None,
         };
         let text =
-            lens_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
+            question_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
         if let Err(e) = deps.rpc.steer(&ask.session, &text, &[]).await {
             reopen_ask(&deps.db(), ask.id)?;
             return Err(e.into());

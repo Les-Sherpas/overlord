@@ -39,7 +39,7 @@ export function askItem(
     ),
     kind: "question",
     ref: askRef(ask),
-    title: ask.lens?.title ?? askProse(ask.html),
+    title: ask.question?.title ?? askProse(ask.html),
   };
 }
 

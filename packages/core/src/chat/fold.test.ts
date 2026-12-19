@@ -948,6 +948,50 @@ describe("chat lenses", () => {
   });
 });
 
+describe("a question call", () => {
+  const call = (id: string, args: string | Record<string, unknown>, name: string) => ({
+    arguments: args,
+    id,
+    name,
+    type: "toolCall" as const,
+  });
+
+  it("draws as a lens entry of its id and title, with no placement to check, and its result is not drawn", () => {
+    const message = {
+      content: [
+        call(
+          "q1",
+          { id: "release-13-2", template: "go", title: " Release? " },
+          "mcp__overlord_question",
+        ),
+        call("q2", { id: "pick", template: "choice", title: "Which?" }, "question"),
+        call("q3", { id: "Bad Id", template: "go", title: "Bad" }, "mcp__overlord_question"),
+        call("q4", '{"id":"rel', "mcp__overlord_question"),
+      ],
+      role: "assistant",
+      timestamp: AT,
+    };
+    expect(
+      messageEntries(message).map((e) => [e.role, e.call?.id ?? null, e.lens ?? null]),
+    ).toEqual([
+      ["lens", "q1", { id: "release-13-2", title: "Release?" }],
+      ["lens", "q2", { id: "pick", title: "Which?" }],
+      ["tool", "q3", null],
+      ["tool", "q4", null],
+    ]);
+    const result = (isError: boolean) => ({
+      content: [{ text: "r", type: "text" as const }],
+      isError,
+      role: "toolResult",
+      timestamp: AT + 1,
+      toolCallId: "q1",
+      toolName: "mcp__overlord_question",
+    });
+    expect(messageEntries(result(false))).toEqual([]);
+    expect(messageEntries(result(true)).map((e) => e.role)).toEqual(["result"]);
+  });
+});
+
 describe("ticket cards", () => {
   const call = (id: string, name: string, args: string | Record<string, unknown>) => ({
     arguments: args,

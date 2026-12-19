@@ -1,7 +1,7 @@
 import type { AskJson, Snapshot } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { type UserApprovalCard, userApprovalCards } from "../approvals/approvals";
-import { type AskPart, parseAsk } from "../asks/parseForm";
+import { type AskPart, askSummary, parseAsk } from "../asks/parseForm";
 import { type ApprovalCardView, approvalCards } from "../node/approval";
 import { word } from "../vocab";
 
@@ -40,6 +40,11 @@ export function askProse(html: string): string {
   }
   const [first] = parts;
   return first === undefined || first.kind === "prose" ? "" : first.label;
+}
+
+/** An ask in one line: a question's title, else the form's summary (`askSummary`). */
+export function askLine(ask: Pick<AskJson, "html" | "question">): string {
+  return ask.question?.title ?? askSummary(ask.html);
 }
 
 /** When an ask was asked, for sorting: an ask of unknown age after every dated one. */

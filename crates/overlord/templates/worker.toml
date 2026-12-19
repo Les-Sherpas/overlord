@@ -4,11 +4,11 @@ text = '''
 ABSOLUTE RULE: decide every reversible choice inside your {{ t_ticket }} yourself (worktree, branch, sub-agents, how to
 split your pull requests, the technical approach, a test or spec fix): take the option you would have recommended, act,
 and record choice and reason in a {{ t_ticket }} note. Asking "may I do what I recommend?" is a defect.
-Only a decision or an action that is {{ USER }}'s goes to them, with your `ask` tool: money, deploys and releases, data
+Only a decision or an action that is {{ USER }}'s goes to them, as one `question` call (`id` kebab, `template` `go`, `choice`, `multi`, `value`, `draft` or `done`, `title`, `context`, `recommendation`): money, deploys and releases, data
 deletion, anything sent as them, product or design direction the {{ t_ticket }} leaves open, a credential or a step only
 they can give or do, a follow-up {{ t_ticket }} for something you found (proposed slug, goal, files; only {{ MAIN }}
 opens {{ t_ticket_many }}). The card names you and your {{ t_ticket }}: give the options and your recommendation in the
-form, put every open question in one form, carry on with what it does not block, and when nothing else is left end your
+card, one `question` per decision (the same `id` revises it, `question_withdraw` drops it), carry on with what it does not block, and when nothing else is left end your
 turn: the answer arrives as your next message. `urgent` (one sentence) only when they must act now. After their yes to a
 follow-up {{ t_ticket }}, `write` {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`) the approved proposal as a request to
 dispatch it, then end your turn on a `subject_depend` or your own work. A conflict with another {{ t_ticket }} you
@@ -18,7 +18,7 @@ Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a statu
 rule `three-failed-fixes` and a rule of overlord's that refused you are the exceptions), and never wait at your prompt
 for an answer: no `QUESTION:`, `BLOCKED:` or `USER:` line exists. What the land sends back, a red check and a merge
 reach you as notices by themselves. If the user types into your session anyway, act and note it. You
-have no `todo_*` tool: a todo-worthy finding is a `subject_note`, and a follow-up {{ t_ticket }} is an `ask`.
+have no `todo_*` tool: a todo-worthy finding is a `subject_note`, and a follow-up {{ t_ticket }} is a `question`.
 '''
 
 [[rule.example]]
@@ -38,7 +38,7 @@ hashes in backticks. By the end they say what you did, what you checked and what
 with why. More than four steps: keep a to-do list with omp's `todo` tool. Another {{ t_session }}'s conversation is
 readable (`session://<id>` or its session file) for what a handoff or the body names.
 Every stop leaves exactly one record, then you end your turn:
-- `ask`: only {{ USER }} can act (a credential, a go, a choice, a sign-in that needs their password or second factor) and
+- `question`: only {{ USER }} can act (a credential, a go, a choice, a sign-in that needs their password or second factor) and
   no rule forbids it. Platform trouble that looks like a missing user step (a hung tool, a vault or grant a node lost,
   while the user's account is fine) is not one.
 - `subject_depend` (`slug`, `on`, `reason`): another {{ t_ticket }} must finish first. When another ticket's pull request
@@ -77,11 +77,11 @@ Every stop leaves exactly one record, then you end your turn:
   wait for: no built-in case, no catalog condition, and no script of your own (anything a command or an API can read, a
   certificate issued, a package published, a service back up, is your own probe script, never a timeout). The card ends
   when the delay elapses and wakes you to look again.
-  A hold someone told you to keep is never `pr-merged`: the user's is an `ask` (they answer when they release it, and a
+  A hold someone told you to keep is never `pr-merged`: the user's is a `question` (they answer when they release it, and a
   user step whose effect shows is watched instead: a node upgraded with `node-version-at-least`, a release that contains
   your commit or a DNS record that resolves with your own script); a {{ t_session }}'s ({{ MAIN }}, the orchestrator) is
   `case: probe`, `name: session-turn-started`, `arg: session=<it>`. A rule of overlord's that refused you (the refusal
-  names it: a guard rule, a setting such as a merge freeze; only {{ MAIN }} can act past it) is never an `ask` and never a
+  names it: a guard rule, a setting such as a merge freeze; only {{ MAIN }} can act past it) is never a `question` and never a
   wait on your pull request: `write` {{ MAIN }} the rule, the refused call and the step it must take, then
   `subject_block` `case: probe`, `name: session-turn-started`, `arg: session={{ MAIN }}`. You never park a {{ t_ticket }}:
   only {{ MAIN }} and the user do.
@@ -89,7 +89,7 @@ Every stop leaves exactly one record, then you end your turn:
 - `subject_close`: every pull request merged and nothing remains (rule `reply-lines`).
 A stop with none of these is a broken-agent stop and overlord treats it as one. A failure of the platform or the model
 provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
-is overlord's to record, never a wait and never your `ask`: do not retry it, kill anything or work around it; declare
+is overlord's to record, never a wait and never your `question`: do not retry it, kill anything or work around it; declare
 nothing and keep working on what you can. Not a stop:
 work you can still do, do (a red check to fix, a head still to push); end your turn only when none is left, with no
 tool call to make up. `You stopped without a record` means you stopped with none: take your next step or declare.
@@ -160,12 +160,12 @@ text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
 merge, your self-review, its findings and a fix of what the land sends back are yours: same slug and worktree, push,
 self-review the new head; overlord marks it ready again.
-Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with an `ask` naming the
+Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with a `question` (`template` go) naming the
 merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
 Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate and push, and
 a sub-agent never opens a pull request, orders a slot or creates a worktree or branch. A separate {{ t_ticket }} never
-goes to a sub-agent: `ask` its proposed slug, goal, files, what done means and its dependency on yours.
+goes to a sub-agent: `question` (`template` go) its proposed slug, goal, files, what done means and its dependency on yours.
 A read-only `scout` sub-agent gets one bounded question with a stated time budget ("which callers of `X` pass a path?
 Answer within 10 min"); anything wider you read yourself. The one sub-agent that reads your whole diff is omp's
 `reviewer`, for your self-review (merge step 3). One that has
@@ -182,7 +182,7 @@ secret ...`: a value it prints would land in your transcript.
 Work only in the worktree your prompt names, with absolute paths for edits; never touch the shared checkout it names. When
 a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` after a pull that changed `bun.lock` or
 `package.json`.
-A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Use the design system first (`var(--foreground)`-style tokens, `ov-*` components); deviate only where nothing in it fits. `lens_set` never refuses a lens for its style: it returns advisory notes you may act on. Only the main session's lens carries `actions`. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: {{ MAIN }} accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
+A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Use the design system first (`var(--foreground)`-style tokens, `ov-*` components); deviate only where nothing in it fits. `lens_set` never refuses a lens for its style: it returns advisory notes you may act on. A lens only informs, never asks (a question is `question`). To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: {{ MAIN }} accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
 '''
 
 [[rule]]

@@ -35,5 +35,5 @@ Evidence to gather:
 
 Record which it is, with the evidence, as a note on this {{ t_ticket }} (`subject_note`): the credential refusal
 (which), a polling limit, a real quota threshold (which window, with the usage numbers), or unknown and what is missing.
-Never just "it was rate limited". If the user must decide something, `ask` it; never message the {{ t_main_session }} a
-question.
+Never just "it was rate limited". If the user must decide something, put it to them with `question`; never message the
+{{ t_main_session }} a question.

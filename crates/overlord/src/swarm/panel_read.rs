@@ -157,7 +157,7 @@ pub enum MainState {
     Idle,
 }
 
-/// `MainNow`: working (mid-turn), asking (an `ask` call waits on the user) or idle (her last turn ended).
+/// `MainNow`: working (mid-turn), asking (a blocking `ask` call waits on the user) or idle (her last turn ended).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct MainNow {
     pub state: MainState,

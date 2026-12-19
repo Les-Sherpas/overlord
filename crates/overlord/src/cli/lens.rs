@@ -1,14 +1,14 @@
 //! `lens set|remove|list`: lenses ([`crate::lenses::store`]), HTML drawn by the dashboard or by one session's chat. The
 //! main session and the user set any; a worker or documentalist session sets a dashboard lens while its role's switch is
 //! on, and any session a lens in its own chat; any session reads them. A new or changed refresh script awaits the main
-//! session's review, exactly as a custom condition does (`conditions::review`).
+//! session's review, exactly as a custom condition does (`conditions::review`). A lens only shows: one that asks (an
+//! `actions` list, the retired `decision` template) is refused toward `question` ([`store::LENS_NEVER_ASKS`]).
 
 use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Gate, require_session};
-use crate::lenses::actions::parse_actions;
 use crate::lenses::store::{
     self, EVERY_DEFAULT_S, Filter, LensPlacement, NewLens, NewScript, check_writer, parse_every,
 };
@@ -67,10 +67,9 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             ));
         }
     };
-    let actions = match ctx.args.str("actions") {
-        None => Vec::new(),
-        Some(text) => parse_actions(text)?,
-    };
+    if ctx.args.str("actions").is_some() {
+        return Err(Error::refused(store::LENS_NEVER_ASKS));
+    }
     let script = ctx
         .args
         .str("script")
@@ -112,7 +111,6 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             every_s,
             shell: ctx_shell,
         }),
-        actions: &actions,
     };
     let pending = store::set(&k.db(), &k.key, &lens, &by, now)?;
     let shown = {

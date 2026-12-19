@@ -32,6 +32,7 @@ pub(crate) mod omp;
 mod plugin;
 mod project;
 mod prompt;
+mod question;
 mod restore_sync;
 mod review;
 mod role;
@@ -949,6 +950,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     jobs::register(&mut registry)?;
     cron::register(&mut registry)?;
     lens::register(&mut registry)?;
+    question::register(&mut registry)?;
     schedule::register(&mut registry)?;
     memory::register(&mut registry)?;
     backup::register(&mut registry)?;

@@ -1,7 +1,7 @@
 import type { AskJson, Snapshot } from "@overlord/api/client/types.gen";
-import type { LensAction } from "@overlord/api/lenses/query";
 import type { Vocab } from "@overlord/api/vocab";
 import { type AskReply, answerLines, formData, parseAsk } from "../asks/parseForm";
+import { questionTaps } from "../questions/question";
 import { type SessionState, sessionAttention, statusWord } from "../sessions/status";
 import { word } from "../vocab";
 import { listed } from "../workspace/alerts";
@@ -62,32 +62,15 @@ export function needsLine(needs: Needs, vocab: Vocab): string {
 export type QuickChoice = {
   readonly label: string;
   readonly data: AskReply;
-  /** The answer as the user reads it (`answerLines`), which the main session's own `ask` sends above the data. */
+  /** The answer as the user reads it (`answerLines`), which the main session's own `ask` sends above the data (a question's server words its own). */
   readonly lines: string;
-  /** A lens button's recommended action (`default`) or one that cannot be undone (`danger`); none for a form's choice. */
+  /** A question's recommended option (`default`) or a go that cannot be undone (`danger`); none for a form's choice. */
   readonly emphasis?: "default" | "danger";
 };
 
-/**
- * A lens's buttons as one-tap answers: each sends the action alone, its label as the words, as the lens's own click
- * without a note does (`card_answer_text` in `crates/overlord/src/store/asks.rs` reads `data.action`).
- */
-export function lensChoices(actions: readonly LensAction[]): readonly QuickChoice[] {
-  return actions.map((action) => ({
-    data: { action: action.id },
-    label: action.label,
-    lines: action.label,
-    ...(action.danger
-      ? { emphasis: "danger" as const }
-      : action.default
-        ? { emphasis: "default" as const }
-        : {}),
-  }));
-}
-
-/** An ask's one-tap answers: a lens's buttons, else a plain choice's options (`quickChoices`). */
-export function askChoices(ask: Pick<AskJson, "html" | "lens">): readonly QuickChoice[] | null {
-  return ask.lens === undefined ? quickChoices(ask.html) : lensChoices(ask.lens.actions);
+/** An ask's one-tap answers: a question's (`questionTaps`), else a plain choice's options (`quickChoices`). */
+export function askChoices(ask: Pick<AskJson, "html" | "question">): readonly QuickChoice[] | null {
+  return ask.question === undefined ? quickChoices(ask.html) : questionTaps(ask.question);
 }
 
 /** A choice label longer than this is a sentence, not a button: the ask opens in its dialog instead. */

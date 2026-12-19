@@ -908,7 +908,7 @@ pub fn move_home(db: &Db, key: &str, name: &str, pane: &str, home: &str) -> Resu
 }
 
 /// Record the session file a session runs. A main session moved to another one (a new one, a `/clear`) no
-/// longer holds the conversation its own `ask`s were put in: the user's answer would reach a main session that never
+/// longer holds the conversation its own questions were put in: the user's answer would reach a main session that never
 /// asked, so they are `gone` (`store::asks::gone_tool_asks`).
 pub fn set_session_file(db: &Db, key: &str, name: &str, path: Option<&str>) -> Result<(), Error> {
     let write = || {

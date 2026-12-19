@@ -21918,7 +21918,7 @@
       },
       "AskJson": {
         "type": "object",
-        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call\nit came from (a lens ask's, the lens id), so the chat draws it in place; a native form has none. A lens ask's `html`\nis a form of its buttons ([`lens_form_html`]), for the places that answer any ask as a form; the chat draws the\nlens itself.",
+        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the question's id (a retired `ask`\ntool form's, its tool call), so the chat draws it in place; a native form has none. A question's `html` is its\nread-only render ([`render_html`]); the panel draws its card from `question`.",
         "required": [
           "session",
           "call",
@@ -21950,8 +21950,8 @@
           "id": {
             "type": "integer"
           },
-          "lens": {
-            "$ref": "#/components/schemas/AskLens"
+          "question": {
+            "$ref": "#/components/schemas/Question"
           },
           "slug": {
             "type": [
@@ -21966,29 +21966,6 @@
               "null"
             ],
             "description": "Why the asker marked it urgent; null when it is not."
-          }
-        }
-      },
-      "AskLens": {
-        "type": "object",
-        "description": "What a `lens` ask holds: the lens it was raised for and its buttons. `id` is the lens's id.",
-        "required": [
-          "id",
-          "title",
-          "actions"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LensAction"
-            }
           }
         }
       },
@@ -26176,8 +26153,7 @@
           "template",
           "html",
           "script",
-          "actions",
-          "ask",
+          "question",
           "set_by",
           "set_ts",
           "created_ts"
@@ -26223,18 +26199,11 @@
               }
             ]
           },
-          "actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LensAction"
-            },
-            "description": "The buttons that answer the agent; `[]` for none."
-          },
-          "ask": {
+          "question": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/LensAsk",
-                "description": "The ask raised for its actions; none without actions."
+                "$ref": "#/components/schemas/LensQuestion",
+                "description": "The question it asks, for a question's lens (`question`); none for every other lens, which only shows."
               },
               {
                 "type": "null"
@@ -26251,32 +26220,6 @@
           "created_ts": {
             "type": "number",
             "description": "When it was first set (epoch s); setting it again keeps it. A chat draws a chat lens no `lens_set` call of its\ntranscript anchors (one set from a shell or a script) at this point of the conversation."
-          }
-        }
-      },
-      "LensAction": {
-        "type": "object",
-        "description": "One host-drawn button.",
-        "required": [
-          "id",
-          "label",
-          "default",
-          "danger"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "default": {
-            "type": "boolean",
-            "description": "The recommended action: drawn as the primary button."
-          },
-          "danger": {
-            "type": "boolean",
-            "description": "An action that destroys or cannot be undone: drawn as a destructive button."
           }
         }
       },
@@ -26299,53 +26242,6 @@
           }
         }
       },
-      "LensAsk": {
-        "type": "object",
-        "description": "Where the ask a lens's actions raised stands.",
-        "required": [
-          "id",
-          "row",
-          "state",
-          "choice",
-          "note"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "The `[ask <id>]` the agent's answer opens with: the lens's id."
-          },
-          "row": {
-            "type": "integer",
-            "description": "The asks row, which `POST /api/asks/{row}/answer` answers."
-          },
-          "state": {
-            "$ref": "#/components/schemas/LensAskState"
-          },
-          "choice": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The action the user chose, once answered."
-          },
-          "note": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The note they added to it."
-          }
-        }
-      },
-      "LensAskState": {
-        "type": "string",
-        "description": "How a lens's ask stands: waiting, answered, or closed unanswered (dismissed, or gone with its session).",
-        "enum": [
-          "open",
-          "answered",
-          "cancelled"
-        ]
-      },
       "LensPlacement": {
         "type": "string",
         "description": "Where a lens is drawn.",
@@ -26353,6 +26249,43 @@
           "dashboard",
           "chat"
         ]
+      },
+      "LensQuestion": {
+        "type": "object",
+        "description": "A question's lens: the question as its asker set it last, and where its ask stands.",
+        "required": [
+          "row",
+          "state",
+          "question",
+          "answer",
+          "urgent"
+        ],
+        "properties": {
+          "row": {
+            "type": "integer",
+            "description": "The asks row, which `POST /api/asks/{row}/answer` answers."
+          },
+          "state": {
+            "$ref": "#/components/schemas/QuestionState"
+          },
+          "question": {
+            "$ref": "#/components/schemas/Question"
+          },
+          "answer": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "What the user sent, once answered."
+          },
+          "urgent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its asker marked it urgent; none when it is not."
+          }
+        }
       },
       "LensRemoved": {
         "type": "object",
@@ -26559,7 +26492,7 @@
       },
       "MainNow": {
         "type": "object",
-        "description": "`MainNow`: working (mid-turn), asking (an `ask` call waits on the user) or idle (her last turn ended).",
+        "description": "`MainNow`: working (mid-turn), asking (a blocking `ask` call waits on the user) or idle (her last turn ended).",
         "required": [
           "state",
           "since",
@@ -31989,6 +31922,295 @@
             "description": "An Overlord page of the workspace was open and now shows the artifact: the link need not be opened."
           }
         }
+      },
+      "Question": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/QuestionKind"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "context",
+              "recommendation"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Its identity: kebab-case, the id `[ask <id>]` names; the same id again revises the open card."
+              },
+              "title": {
+                "type": "string",
+                "description": "The question itself, one line."
+              },
+              "context": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The facts the user needs, one line each, inline Markdown."
+              },
+              "recommendation": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the asker recommends and why."
+              }
+            }
+          }
+        ],
+        "description": "A question as its caller set it and the card draws it."
+      },
+      "QuestionAttachment": {
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An https link to it; none for a name alone."
+          }
+        }
+      },
+      "QuestionDecision": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "options",
+          "recommended"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionOption"
+            }
+          },
+          "recommended": {
+            "type": "string"
+          }
+        }
+      },
+      "QuestionInput": {
+        "type": "string",
+        "description": "The field a `value` question draws.",
+        "enum": [
+          "text",
+          "number",
+          "date"
+        ]
+      },
+      "QuestionKind": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An irreversible or external action: Go or Not now.",
+            "required": [
+              "sets_going",
+              "reversal",
+              "template"
+            ],
+            "properties": {
+              "sets_going": {
+                "type": "string",
+                "description": "What a yes sets going."
+              },
+              "reversal": {
+                "type": "string",
+                "description": "How it is undone, or that it cannot be."
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "go"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One of 2 to 5 options, one recommended.",
+            "required": [
+              "options",
+              "recommended",
+              "template"
+            ],
+            "properties": {
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionOption"
+                }
+              },
+              "recommended": {
+                "type": "string",
+                "description": "The id of the option the card preselects."
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "2 to 8 independent decisions in one card.",
+            "required": [
+              "decisions",
+              "template"
+            ],
+            "properties": {
+              "decisions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionDecision"
+                }
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "multi"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A text, number or date only the user has.",
+            "required": [
+              "label",
+              "input",
+              "default",
+              "template"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "input": {
+                "$ref": "#/components/schemas/QuestionInput"
+              },
+              "default": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the field holds before the user types."
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "value"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A text to send as the user: editable, then Send or Hold.",
+            "required": [
+              "to",
+              "text",
+              "attachments",
+              "template"
+            ],
+            "properties": {
+              "to": {
+                "type": "string",
+                "description": "Where it goes and as whom."
+              },
+              "text": {
+                "type": "string"
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionAttachment"
+                }
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "draft"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A step only the user can do: its command, and a Done button.",
+            "required": [
+              "command",
+              "template"
+            ],
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "done"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a question asks, by template."
+      },
+      "QuestionOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "why"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why one would pick it."
+          }
+        }
+      },
+      "QuestionState": {
+        "type": "string",
+        "description": "How a question stands: waiting, answered, dismissed by the user, withdrawn or replaced by its asker (`superseded`),\nor `gone` (its ticket closed, or its session moved on).",
+        "enum": [
+          "open",
+          "answered",
+          "dismissed",
+          "superseded",
+          "gone"
+        ]
       },
       "Queue": {
         "type": "object",

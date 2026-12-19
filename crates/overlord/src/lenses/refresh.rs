@@ -12,7 +12,7 @@ use futures_util::StreamExt as _;
 use overlord_core::{Clock, Env, Error};
 use overlord_db::Db;
 
-use super::actions::{MAX_BODY, js_len};
+use super::rules::{MAX_BODY, js_len};
 use super::store::{self, DueRun};
 use super::templates;
 use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};

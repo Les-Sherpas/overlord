@@ -1,7 +1,13 @@
 /** Asks and approvals waiting on the owner, for the Questions stories. */
-import type { AskJson, NodeApproval, UserApproval } from "@overlord/api/client/types.gen";
+import type {
+  AskJson,
+  Lens,
+  NodeApproval,
+  Question,
+  QuestionState,
+  UserApproval,
+} from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
-import { GRAPH_PNG } from "./graphPng";
 
 const PROJECT = "/test/workspace";
 const MINUTE = 60_000;
@@ -60,24 +66,175 @@ export const BREW: NodeApproval = {
   why: "Homebrew is not installed on this laptop.",
 };
 
-export const LENS_ASK: AskJson = {
-  call: "tasks-panel",
-  lens: {
-    actions: [
-      { danger: false, default: true, id: "install", label: "Install" },
-      { danger: false, default: false, id: "revise", label: "Revise" },
-      { danger: true, default: false, id: "drop", label: "Drop it" },
-    ],
-    id: "tasks-panel",
-    title: "Install the Tasks panel v2?",
-  },
-  created: ago(12),
-  html: "",
-  id: 5,
-  session: "Lead",
-  slug: null,
-  urgent: null,
+const option = (id: string, label: string, why: string | null = null) => ({ id, label, why });
+
+/** One question of every template, as the `question` tool stores them: invented release, billing and deploy facts. */
+export const GO_Q: Question = {
+  context: [
+    "PR #257 is merged and CI is green on `main`.",
+    "The 12 **billing** tasks are done; see [the release notes](https://example.com/acme/overlord/releases/13.2.0).",
+  ],
+  id: "release-13-2",
+  recommendation: "Go now: the window is quiet and the rollback is one command.",
+  reversal: "`overlord release rollback 13.2.0`, about two minutes",
+  sets_going: "Release 13.2.0 goes to production, API and web",
+  template: "go",
+  title: "Release 13.2.0 to production?",
 };
+
+export const CHOICE_Q: Question = {
+  context: [
+    "The staging copy measured all three last night.",
+    "*Downtime* is the search being down.",
+  ],
+  id: "reindex-plan",
+  options: [
+    option("shadow", "Shadow, then switch", "No downtime, twice the disk for 6 h"),
+    option("rolling", "Rolling by shard", "No downtime, mixed rankings for 9 h"),
+    option("stop", "Stop and rebuild", "38 min of downtime, 2 h in all"),
+  ],
+  recommendation: "Shadow: the only plan with no downtime and no mixed rankings.",
+  recommended: "shadow",
+  template: "choice",
+  title: "How should the catalogue search be re-indexed?",
+};
+
+/** A choice of five options: too many for a button row, so it opens in its reader. */
+export const CHOICE_FIVE_Q: Question = {
+  ...CHOICE_Q,
+  id: "reindex-window",
+  options: [
+    option("mon", "Monday night"),
+    option("tue", "Tuesday night"),
+    option("wed", "Wednesday night", "Matches the billing freeze"),
+    option("thu", "Thursday night"),
+    option("fri", "Friday night"),
+  ],
+  recommended: "wed",
+  title: "Which night should the re-index run?",
+};
+
+export const MULTI_Q: Question = {
+  context: ["Three settings decide how the new queue behaves; each has a safe default."],
+  decisions: [
+    {
+      id: "retries",
+      options: [
+        option("3", "3 retries"),
+        option("5", "5 retries", "Slower to fail"),
+        option("0", "None"),
+      ],
+      recommended: "3",
+      title: "How many retries?",
+    },
+    {
+      id: "backoff",
+      options: [option("linear", "Linear"), option("expo", "Exponential", "Kinder to the API")],
+      recommended: "expo",
+      title: "Which backoff?",
+    },
+    {
+      id: "dead",
+      options: [option("keep", "Keep dead jobs 7 days"), option("drop", "Drop at once")],
+      recommended: "keep",
+      title: "What happens to dead jobs?",
+    },
+  ],
+  id: "queue-settings",
+  recommendation: null,
+  template: "multi",
+  title: "Settle the new job queue's behaviour",
+};
+
+export const VALUE_Q: Question = {
+  context: ["The nightly export is capped; the current cap is 200."],
+  default: "250",
+  id: "export-cap",
+  input: "number",
+  label: "Rows per export",
+  recommendation: "250 covers the largest account with room to spare.",
+  template: "value",
+  title: "What cap should the nightly export use?",
+};
+
+export const VALUE_DATE_Q: Question = {
+  ...VALUE_Q,
+  default: null,
+  id: "freeze-end",
+  input: "date",
+  label: "Freeze ends on",
+  recommendation: null,
+  title: "When does the billing freeze end?",
+};
+
+export const DRAFT_Q: Question = {
+  attachments: [
+    { name: "release-13-2.png", url: "https://example.com/acme/overlord/release-13-2.png" },
+    { name: "changelog.md", url: null },
+  ],
+  context: ["Posted as you, so read it once."],
+  id: "release-post",
+  recommendation: "Send as drafted: it names no customer.",
+  template: "draft",
+  text: "Release 13.2.0 is live: billing v2, faster search, and the new job queue. Rollback is one command if you see anything odd.",
+  title: "Post the release note?",
+  to: "#releases on Slack, as Loup",
+};
+
+export const DONE_Q: Question = {
+  command: "op signin --account acme.1password.com",
+  context: ["The vault is locked; only you can unlock it."],
+  id: "unlock-vault",
+  recommendation: null,
+  template: "done",
+  title: "Unlock the vault so the deploy can read its keys",
+};
+
+/** An ask on `question`, as the snapshot carries it: `call` is the question id, `html` its read-only render. */
+export function questionAsk(question: Question, id: number, extra: Partial<AskJson> = {}): AskJson {
+  return {
+    call: question.id,
+    created: ago(12),
+    html: `<p>${question.title}</p>`,
+    id,
+    question,
+    session: "Lead",
+    slug: null,
+    urgent: null,
+    ...extra,
+  };
+}
+
+/** A go question, as the Questions tab and its button stories carry it. */
+export const GO_ASK: AskJson = questionAsk(GO_Q, 5);
+
+/** How a fixture question's ask stands: open, not urgent, unanswered unless named. */
+export type QuestionLensState = {
+  readonly state?: QuestionState;
+  readonly answer?: Record<string, unknown> | null;
+  readonly urgent?: string | null;
+};
+
+/** A question as `GET /api/lenses/<id>` answers it: a chat lens of template `question`, its ask on row `row`. */
+export function questionLens(
+  question: Question,
+  row: number,
+  { state = "open", answer = null, urgent = null }: QuestionLensState = {},
+): Lens {
+  return {
+    created_ts: 1,
+    html: `<p>${question.title}</p>`,
+    id: question.id,
+    placement: "chat",
+    question: { answer, question, row, state, urgent },
+    script: null,
+    session: "Lead",
+    set_by: "Lead",
+    set_ts: 1,
+    template: "question",
+    title: question.title,
+  };
+}
 
 const HOUR = 60 * MINUTE;
 
@@ -146,7 +303,10 @@ export const TAB_ASKS: readonly AskJson[] = [
     slug: "search-reindex",
     urgent: null,
   },
-  { ...LENS_ASK, id: 25, session: "Bob", slug: "billing-v2" },
+  { ...GO_ASK, id: 25, session: "Bob", slug: "billing-v2" },
+  questionAsk(CHOICE_Q, 31, { created: ago(20), session: "Ivo", slug: "search-reindex" }),
+  questionAsk(MULTI_Q, 32, { created: ago(40), session: "Cy", slug: "job-queue" }),
+  questionAsk(DRAFT_Q, 33, { created: ago(6), session: "Lead" }),
 ];
 
 /** Many asks for the 50+ case: the filter appears above 12 entries and the group head counts them all. */
@@ -165,95 +325,5 @@ export function manyAsks(count: number): readonly AskJson[] {
   );
 }
 
-/** A lens as `GET /api/lenses/<id>` answers it, with its open ask on row `row`. */
-function lensRead(id: string, title: string, row: number, html: string) {
-  return {
-    actions: LENS_ASK.lens?.actions ?? [],
-    ask: { choice: null, id, note: null, row, state: "open" },
-    html,
-    id,
-    placement: "chat",
-    script: null,
-    session: "Lead",
-    set_by: "Lead",
-    set_ts: 1,
-    created_ts: 1,
-    template: null,
-    title,
-  } as const;
-}
-
-/** An ask on lens `id`, as the snapshot carries it. */
-function lensAsk(id: string, title: string, row: number): AskJson {
-  return { ...LENS_ASK, id: row, lens: { actions: LENS_ASK.lens?.actions ?? [], id, title } };
-}
-
-/** The lens of Loup's report: one paragraph and one wide screenshot, the body the reader must give its room to. */
-export const SHOT_ASK = lensAsk("tasks-graph", "Tasks graph B2", 26);
-export const SHOT_READ = lensRead(
-  "tasks-graph",
-  "Tasks graph B2",
-  26,
-  `<p>The B2 layout: each task a box, its slot's order left to right, what waits on what below. Install it in the Tasks panel?</p><img class="ov-media" alt="Tasks graph B2" src="${GRAPH_PNG}">`,
-);
-
-/** Two screenshots one under the other. */
-export const SHOTS_ASK = lensAsk("tasks-graphs", "B1 or B2?", 27);
-export const SHOTS_READ = lensRead(
-  "tasks-graphs",
-  "B1 or B2?",
-  27,
-  `<p>B1 on top, B2 under it.</p><img class="ov-media" alt="B1" src="${GRAPH_PNG}"><img class="ov-media" alt="B2" src="${GRAPH_PNG}">`,
-);
-
-/** A long lens: a 24-row table, taller than any reader. */
-export const LONG_ASK = lensAsk("slot-table", "Requeue these 24 slots?", 28);
-export const LONG_READ = lensRead(
-  "slot-table",
-  "Requeue these 24 slots?",
-  28,
-  `<p>Every slot that expired overnight, oldest first.</p><table><tr><th>Slot</th><th>Task</th><th>Waited</th></tr>${Array.from(
-    { length: 24 },
-    (_, at) => `<tr><td>#${800 + at}</td><td>ticket-${at}</td><td>${at + 2} h</td></tr>`,
-  ).join("")}</table>`,
-);
-
-/** A one-line lens. */
-export const TINY_ASK = lensAsk("one-line", "Restart overlordd?", 29);
-export const TINY_READ = lensRead(
-  "one-line",
-  "Restart overlordd?",
-  29,
-  "<p>It restarts in 2 s.</p>",
-);
-
-/**
- * A lens whose content grows after it is drawn, as a refresh script's new HTML or a late image does: a second
- * paragraph appears 800 ms in.
- */
-export const GROWING_ASK = lensAsk("growing", "Deploy log", 30);
-export const GROWING_READ = lensRead(
-  "growing",
-  "Deploy log",
-  30,
-  `<p>Waiting for the log…</p><div id="more"></div><script>setTimeout(()=>{document.getElementById("more").innerHTML="${Array.from(
-    { length: 12 },
-    (_, at) => `<p>step ${at + 1}: done</p>`,
-  ).join("")}"},800)</script>`,
-);
-
-/** The lens `LENS_ASK` holds, as `GET /api/lenses/tasks-panel` answers it: its HTML and its open ask. */
-export const LENS_READ = {
-  actions: LENS_ASK.lens?.actions ?? [],
-  ask: { choice: null, id: "tasks-panel", note: null, row: LENS_ASK.id, state: "open" },
-  html: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
-  id: "tasks-panel",
-  placement: "chat",
-  script: null,
-  session: "Lead",
-  set_by: "Lead",
-  set_ts: 1,
-  created_ts: 1,
-  template: null,
-  title: "Install the Tasks panel v2?",
-} as const;
+/** The question `GO_ASK` holds, as `GET /api/lenses/release-13-2` answers it. */
+export const GO_READ = questionLens(GO_Q, GO_ASK.id);

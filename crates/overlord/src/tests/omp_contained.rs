@@ -61,7 +61,7 @@ async fn an_omp_child_is_contained_in_overlords_directories_and_loads_its_extens
         .copied()
         .take_while(|w| *w != "--mode")
         .collect();
-    assert_eq!(flags.len(), 12, "{argv:?}");
+    assert_eq!(flags.len(), 10, "{argv:?}");
     for pair in flags.chunks(2) {
         assert_eq!(pair[0], "-e");
         assert!(

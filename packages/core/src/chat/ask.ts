@@ -1,5 +1,5 @@
 /**
- * The one rule for the main session's `ask` form, shared by the `overlord-ask` extension (which refuses it) and both
+ * The one rule for a retired `ask` tool form an older transcript holds (sessions now ask with `question`), shared by both
  * transcript mappings (which draw only what it accepts): the web's own copy of `form_problem` in
  * `crates/overlord/src/api/transcript.rs`. `lead-rules.test.ts` holds the copies equal on the rows they all share,
  * `crates/overlord-core/tests/fixtures/lead-rules.json`.

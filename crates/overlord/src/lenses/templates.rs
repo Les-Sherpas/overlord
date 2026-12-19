@@ -55,19 +55,6 @@ pub const TEMPLATES: &[Template] = &[
         render: render_card,
     },
     Template {
-        name: "decision",
-        about: "a question to the user with its context and your recommendation; pass the choices as the lens's `actions` (chat, main session)",
-        fields: &[
-            ("question", "the question, one line"),
-            (
-                "context?",
-                "a list of strings: the facts the choice rests on",
-            ),
-            ("recommendation?", "what you advise and why, one line"),
-        ],
-        render: render_decision,
-    },
-    Template {
         name: "status",
         about: "a toned status with its lines and an optional link",
         fields: &[
@@ -229,7 +216,7 @@ fn link(label: &str, href: &str) -> String {
 
 /// `raw` as inline HTML: `code`, **bold**, *italic* and [label](https://…); every other character escaped. A link that is no
 /// https link is refused, never drawn.
-fn inline(raw: &str) -> Result<String, String> {
+pub(crate) fn inline(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(c) = rest.chars().next() {
@@ -325,27 +312,6 @@ fn render_card(fields: &Fields) -> Result<String, String> {
     }
     if let Some(note) = text(fields, "note")? {
         let _ = write!(html, "<p class=\"ov-label\">{}</p>", escape(&note));
-    }
-    html.push_str("</section>");
-    Ok(html)
-}
-
-fn render_decision(fields: &Fields) -> Result<String, String> {
-    let question = required(fields, "question")?;
-    let mut html = format!(
-        "<section class=\"ov-section\"><h2 class=\"ov-heading\">{}</h2>",
-        escape(&question)
-    );
-    let context = strings(fields, "context")?;
-    if !context.is_empty() {
-        html.push_str(&rows(&context)?);
-    }
-    if let Some(advice) = text(fields, "recommendation")? {
-        let _ = write!(
-            html,
-            "<p><span class=\"ov-badge\" data-tone=\"accent\">Recommended</span> {}</p>",
-            escape(&advice)
-        );
     }
     html.push_str("</section>");
     Ok(html)
@@ -504,23 +470,6 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_names_its_question_context_and_recommendation() {
-        let html = render(
-            "decision",
-            &fields(json!({"question": "Ship \"v2\"?", "context": ["CI green"], "recommendation": "Ship it"})),
-        )
-        .unwrap();
-        assert!(
-            html.contains("<h2 class=\"ov-heading\">Ship &quot;v2&quot;?</h2>"),
-            "{html}"
-        );
-        assert!(
-            html.contains("CI green") && html.contains("Recommended</span> Ship it"),
-            "{html}"
-        );
-    }
-
-    #[test]
     fn a_status_has_a_tone_lines_and_a_safe_link() {
         let html = render(
             "status",
@@ -550,11 +499,7 @@ mod tests {
             refused("card", json!({"text": "[x](javascript:alert(1))"})).contains("no https link")
         );
         assert!(refused("card", json!({"text": "[x](http://x.test)"})).contains("no https link"));
-        assert!(refused("decision", json!({"context": []})).contains("`question` is missing"));
-        assert!(
-            refused("decision", json!({"question": "q", "context": "no list"}))
-                .contains("no list of texts")
-        );
+        assert!(refused("decision", json!({})).contains("no lens template `decision`"));
         assert!(refused("status", json!({"lines": ["a"]})).contains("`tone` is missing"));
         assert!(
             refused("status", json!({"tone": "loud", "lines": ["a"]}))
@@ -582,10 +527,6 @@ mod tests {
             (
                 "card",
                 json!({"text": "Hi **you**\n\n- a\n- b", "items": ["x"], "note": "n"}),
-            ),
-            (
-                "decision",
-                json!({"question": "Go?", "context": ["a"], "recommendation": "yes"}),
             ),
             (
                 "status",

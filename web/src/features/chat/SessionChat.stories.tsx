@@ -1,7 +1,9 @@
 import type {
   AskJson,
   BlockerJson,
+  Lens,
   NodeApproval,
+  Question,
   Snapshot,
   UserApproval,
 } from "@overlord/api/client/types.gen";
@@ -10,6 +12,7 @@ import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 import { BLOCKERS } from "@/features/blockers/fixtures";
+import { questionLens } from "@/features/questions/fixtures";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { STORY_PROJECT as PROJECT, withDock } from "../../../.storybook/dock";
 import { withShell } from "../../../.storybook/shell";
@@ -741,69 +744,54 @@ export const HomeOnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
 /** At the desk with everything at once, the Questions list one tap away: rule one's case at the desk. */
 export const HomeAtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });
 
-const APT_LENS = {
-  actions: [
-    { danger: false, default: true, id: "fix", label: "Fix it" },
-    { danger: false, default: false, id: "later", label: "Later" },
+const APT_QUESTION: Question = {
+  context: [
+    "The apt publish step timed out twice this week, both times on the upload of the arm64 deb.",
+    "The fix raises the step's timeout from 10 to 20 minutes and retries the upload once before failing.",
   ],
-  html: "<p>The apt publish step timed out twice this week, both times on the upload of the arm64 deb.</p><ul><li>Raise the step's timeout from 10 to 20 minutes</li><li>Retry the upload once before failing</li></ul>",
   id: "apt-timeout",
+  recommendation: "Go: both failures were the same upload.",
+  reversal: "revert the one-line workflow change",
+  sets_going: "The publish step gets 20 minutes and one retry",
+  template: "go",
   title: "Fix the OMP apt publish timeout?",
 };
 
-const PANEL_LENS = {
-  actions: [
-    { danger: false, default: true, id: "install", label: "Install" },
-    { danger: false, default: false, id: "revise", label: "Revise" },
-    { danger: true, default: false, id: "drop", label: "Drop it" },
-  ],
-  html: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
+const PANEL_QUESTION: Question = {
+  context: ["One row per open task: its title, its slot and what it waits on, the oldest first."],
   id: "tasks-panel",
+  options: [
+    { id: "install", label: "Install", why: null },
+    { id: "revise", label: "Revise", why: "Tell me what to change in a note" },
+    { id: "drop", label: "Drop it", why: null },
+  ],
+  recommendation: "Install: it is what the review asked for.",
+  recommended: "install",
+  template: "choice",
   title: "Install the Tasks panel v2?",
 };
 
-/** A `lens_set` call as the transcript holds it. */
-function lensEntry(call: string, lens: typeof APT_LENS, at: number) {
+/** A `question` call as the transcript holds it: drawn as a lens entry in place of its tool line. */
+function lensEntry(call: string, question: Question, at: number) {
   return {
     at,
-    call: { id: call, name: "mcp__overlord_lens_set" },
+    call: { id: call, name: "mcp__overlord_question" },
     id: null,
     key: `lens:${call}`,
-    lens: { id: lens.id, title: lens.title },
+    lens: { id: question.id, title: question.title },
     role: "lens",
-    text: lens.title,
+    text: question.title,
     ts: null,
   };
 }
 
-/** A lens as `GET /api/lenses/{id}` answers: its HTML, its buttons and the ask raised for them. */
-function lensRead(
-  lens: typeof APT_LENS,
-  ask: { row: number; state: "open" | "answered"; choice: string | null },
-) {
-  return {
-    actions: lens.actions,
-    ask: { id: lens.id, note: null, ...ask },
-    html: lens.html,
-    id: lens.id,
-    placement: "chat",
-    script: null,
-    session: "Lead",
-    set_by: "Lead",
-    set_ts: 1,
-    created_ts: 1,
-    template: null,
-    title: lens.title,
-  };
-}
-
-/** The pending row of the Tasks panel lens, as the snapshot lists it: its buttons as a form, and the lens. */
+/** The pending row of the Tasks panel question, as the snapshot lists it. */
 const PANEL_ASK: AskJson = {
-  call: "tasks-panel",
+  call: PANEL_QUESTION.id,
   created: ASKED,
-  html: "",
+  html: `<p>${PANEL_QUESTION.title}</p>`,
   id: 5,
-  lens: { actions: PANEL_LENS.actions, id: PANEL_LENS.id, title: PANEL_LENS.title },
+  question: PANEL_QUESTION,
   session: "Lead",
   slug: null,
   urgent: null,
@@ -817,11 +805,11 @@ const LENS_ENTRIES = [
     "The OMP apt publish timed out again on the arm64 deb.",
     START + 400_000,
   ),
-  lensEntry("toolu_apt", APT_LENS, START + 401_000),
+  lensEntry("toolu_apt", APT_QUESTION, START + 401_000),
   say(
     "user",
     "user:3",
-    '[ask apt-timeout] Card "Fix the OMP apt publish timeout?": the user chose "Fix it" (fix).',
+    '[ask apt-timeout] the user answered "Fix the OMP apt publish timeout?":\nGo: The publish step gets 20 minutes and one retry\n\n```json\n{\n  "action": "go"\n}\n```',
     START + 460_000,
   ),
   say(
@@ -830,11 +818,11 @@ const LENS_ENTRIES = [
     "On it: the timeout goes to 20 minutes with one retry. Meanwhile the Tasks panel v2 is built.",
     START + 470_000,
   ),
-  lensEntry("toolu_panel", PANEL_LENS, START + 480_000),
+  lensEntry("toolu_panel", PANEL_QUESTION, START + 480_000),
 ];
 
-/** The main session's chat after two lenses with buttons: one answered, one open in the chat and in the Questions list. */
-function withLenses(phone: boolean): Story {
+/** The main session's chat after two questions: one answered, one open in the chat and in the Questions list. */
+function withQuestions(phone: boolean): Story {
   const base = homeWith({ asks: [PANEL_ASK], phone });
   return {
     ...base,
@@ -842,16 +830,11 @@ function withLenses(phone: boolean): Story {
       ...base.parameters,
       api: {
         ...base.parameters?.["api"],
-        "GET /api/lenses/apt-timeout": lensRead(APT_LENS, {
-          choice: "fix",
-          row: 4,
+        "GET /api/lenses/apt-timeout": questionLens(APT_QUESTION, 4, {
+          answer: { action: "go" },
           state: "answered",
         }),
-        "GET /api/lenses/tasks-panel": lensRead(PANEL_LENS, {
-          choice: null,
-          row: 5,
-          state: "open",
-        }),
+        "GET /api/lenses/tasks-panel": questionLens(PANEL_QUESTION, 5),
         "GET /api/sessions/Lead/transcript": {
           ...HOME_API["GET /api/sessions/Lead/transcript"],
           entries: LENS_ENTRIES,
@@ -861,11 +844,11 @@ function withLenses(phone: boolean): Story {
   };
 }
 
-/** At the desk, after two lenses: the chat draws both, the open one with live buttons, and the Questions list holds it too. */
-export const HomeAtTheDeskWithLenses: Story = withLenses(false);
+/** At the desk, after two questions: the chat draws both cards, the open one live, and the Questions list holds it too. */
+export const HomeAtTheDeskWithQuestions: Story = withQuestions(false);
 
-/** On a phone, after two lenses. */
-export const HomeOnAPhoneWithLenses: Story = withLenses(true);
+/** On a phone, after two questions. */
+export const HomeOnAPhoneWithQuestions: Story = withQuestions(true);
 
 /**
  * A lens set from a shell, whose `lens_set` call the transcript does not hold: the chat draws it where it was first set,
@@ -873,12 +856,12 @@ export const HomeOnAPhoneWithLenses: Story = withLenses(true);
  */
 export const HomeWithALensSetFromAShell: Story = (() => {
   const base = homeWith({ asks: [], phone: false });
-  const lens = {
-    ...lensRead(APT_LENS, { choice: null, row: 4, state: "open" }),
-    ask: null,
-    actions: [],
+  const stored: Lens = {
+    ...questionLens(APT_QUESTION, 4),
+    created_ts: (START + 401_000) / 1000,
+    question: null,
+    template: null,
   };
-  const stored = { ...lens, created_ts: (START + 401_000) / 1000 };
   return {
     ...base,
     parameters: {

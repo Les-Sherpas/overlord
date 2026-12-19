@@ -542,15 +542,15 @@ fn a_pane_counts_as_gone_after_gone_seconds_of_absent_reads() {
 /// The main session's own asks belong to her conversation: a new session leaves them gone, the same one keeps them.
 #[test]
 fn a_mains_new_session_leaves_her_own_asks_gone() {
-    use crate::store::asks::{AskState, ask_of, raise_tool_ask};
+    use crate::lenses::questions::Question;
+    use crate::store::asks::{AskState, ask_of, raise_question};
     let db = base_db();
     set_session_file(&db, KEY, "Lead", Some("/s/one.jsonl")).unwrap();
-    let id = raise_tool_ask(
+    let id = raise_question(
         &db,
         KEY,
         "Lead",
-        "toolu_1",
-        "<form><input name=\"a\"></form>",
+        &serde_json::from_value::<Question>(serde_json::json!({"id": "toolu-1", "title": "Go?", "context": [], "recommendation": null, "template": "done", "command": "true"})).unwrap(),
         None,
         T0,
     )

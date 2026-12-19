@@ -108,7 +108,7 @@ text = '''
    - a renumber the {{ t_orchestrator }} could not make: reset onto the head its revocation names, fix it and push;
    - a squash title that is no Conventional Commit: `gh pr edit <n> --repo <owner/name> --title …`;
    - a draft pull request: `gh pr ready <n> --repo <owner/name>`;
-   - a mass deletion: restore what the head deletes, or, if it is meant, `ask` the user to allow it and, on their yes,
+   - a mass deletion: restore what the head deletes, or, if it is meant, put a `question` (`template` go) to the user to allow it and, on their yes,
      `write` the main session so it allows it;
    - a push to the branch during the land: ready again once step 3 passes on the new head.
 '''

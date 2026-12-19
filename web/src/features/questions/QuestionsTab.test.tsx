@@ -231,61 +231,65 @@ describe("the Questions tab reader", () => {
     ).toBeTruthy();
   });
 
-  it("draws a lens ask as its live lens, its buttons in the action bar, and answers with the action pressed", async () => {
-    const actions = [
-      { danger: false, default: true, id: "ship", label: "Ship" },
-      { danger: true, default: false, id: "drop", label: "Drop it" },
-    ];
+  it("draws a question ask as the native card, no frame, and answers with the template's data after the hold", async () => {
     snapshot = {
       ...fixture,
       asks: [
         ...ASKS,
-        ask(16, "Lead", "", {
+        ask(16, "Lead", "<p>Ship 0.9.2?</p>", {
           call: "release",
-          lens: { actions, id: "release", title: "Ship 0.9.2?" },
+          question: {
+            context: ["Both reviews are in."],
+            id: "release",
+            recommendation: null,
+            reversal: "revert the tag",
+            sets_going: "0.9.2 goes out",
+            template: "go",
+            title: "Ship 0.9.2?",
+          },
         }),
       ],
     };
-    calls = serve({
-      "GET /api/approvals": () => ({ approvals }),
-      "GET /api/lenses/:id": () => ({
-        actions,
-        ask: { choice: null, id: "release", note: null, row: 16, state: "open" },
-        html: "<p>Both reviews are in.</p>",
-        id: "release",
-        placement: "chat",
-        script: null,
-        session: "Lead",
-        set_by: "Lead",
-        set_ts: 1,
-        created_ts: 1,
-        template: null,
-        title: "Ship 0.9.2?",
-      }),
-      "GET /api/node-approvals": () => ({ approvals: [] }),
-      "GET /api/snapshot": () => snapshot,
-      "POST /api/asks/:id/answer": ({ params }) => ({ id: Number(params.id), state: "answered" }),
-    });
     renderTab(askEntryId(16));
     const region = await screen.findByRole("region", { name: "Ship 0.9.2?" });
-    await waitFor(() =>
-      expect(region.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts"),
+    expect(region.querySelector("iframe")).toBeNull();
+    expect(within(region).getByText("Both reviews are in.")).toBeTruthy();
+    await user().type(
+      within(region).getByRole("textbox", { name: "Note (optional)" }),
+      "after lunch",
     );
-    expect(region.querySelector("[data-reader-primary]")?.textContent).toBe("Ship");
-    expect(within(region).getByRole("button", { name: "Drop it" })).toBeTruthy();
-    // The lens is the reader's content: its frame, then the note, in one column with nothing grown between them.
-    const frame = region.querySelector("iframe") as HTMLIFrameElement;
-    const body = (frame.parentElement as HTMLElement).parentElement as HTMLElement;
-    expect([...body.children].map((child) => child.tagName)).toEqual(["DIV", "TEXTAREA"]);
-    for (const child of body.children) {
-      expect(child.className).not.toMatch(/\b(flex-1|grow)\b/u);
-    }
-    expect(frame.className).not.toMatch(/max-h/u);
-    await user().click(within(region).getByRole("button", { name: "Ship" }));
+    await user().click(within(region).getByRole("button", { name: "Go" }));
     await passHold();
     expect(calls.find((c) => c.method === "POST")).toMatchObject({
-      body: { data: { action: "ship" } },
+      body: { data: { action: "go", note: "after lunch" } },
       path: "/api/asks/16/answer",
+    });
+  });
+
+  it("says a question's kind in its row and answers a go in the row with the action alone", async () => {
+    snapshot = {
+      ...fixture,
+      asks: [
+        ask(17, "Lead", "<p>Ship 0.9.2?</p>", {
+          call: "release",
+          question: {
+            context: [],
+            id: "release",
+            recommendation: null,
+            reversal: "revert the tag",
+            sets_going: "0.9.2 goes out",
+            template: "go",
+            title: "Ship 0.9.2?",
+          },
+        }),
+      ],
+    };
+    renderTab();
+    await user().click(await screen.findByRole("button", { name: /^Not now: / }));
+    await passHold();
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({
+      body: { data: { action: "hold" } },
+      path: "/api/asks/17/answer",
     });
   });
 

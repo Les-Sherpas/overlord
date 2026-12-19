@@ -239,15 +239,24 @@ async fn mcp_analytics_leaves_every_tool_answer_as_the_verb_gave_it() {
 /// open first then newest first. Another session reads none of them.
 #[tokio::test]
 async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_does() {
-    use crate::store::asks::{AskState, raise_tool_ask, settle_ask};
+    use crate::store::asks::{AskState, settle_ask};
+    // The retired `ask` tool's rows (kind `tool`) still read back: kept by hand, as they were.
+    let raise_tool_ask = |db: &overlord_db::Db, call: &str, html: &str, now: f64| -> i64 {
+        db.conn()
+            .execute(
+                "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES ('Lead', 0, ?, ?, ?, 'tool')",
+                rusqlite::params![call, html, now],
+            )
+            .unwrap();
+        db.conn().last_insert_rowid()
+    };
     let a = api();
     let db = a.f.open_db();
     let open =
         "<form><p>Privileged access for agents: proposed design.</p><input name=\"go\"></form>";
     let v2 = "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>";
     let deploy = "<form><p>Deploy &amp; tag?</p><input name=\"go\"></form>";
-    // Each settled before the next is raised: a newer ask supersedes an open one.
-    let b = raise_tool_ask(&db, KEY, "Lead", "toolu_b", v2, None, T0 + 600.0).unwrap();
+    let b = raise_tool_ask(&db, "toolu_b", v2, T0 + 600.0);
     settle_ask(
         &db,
         b,
@@ -257,7 +266,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1500.0,
     )
     .unwrap();
-    let c = raise_tool_ask(&db, KEY, "Lead", "toolu_c", deploy, None, T0 + 1200.0).unwrap();
+    let c = raise_tool_ask(&db, "toolu_c", deploy, T0 + 1200.0);
     settle_ask(
         &db,
         c,
@@ -267,7 +276,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1800.0,
     )
     .unwrap();
-    raise_tool_ask(&db, KEY, "Lead", "toolu_a", open, None, T0).unwrap();
+    raise_tool_ask(&db, "toolu_a", open, T0);
     let main = a.session("Lead");
     let shown = |texts: Vec<String>| serde_json::from_str::<Value>(&texts[0]).unwrap();
     let (texts, is_error) = a.call(&main, "ask_show", json!({"id": "toolu_b"})).await;
@@ -322,6 +331,71 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
     assert_eq!(
         (serde_json::from_str::<Value>(&stdout).unwrap(), code),
         (json!([]), 0)
+    );
+}
+
+/// A question is asked with `question` alone: a `lens_set` carrying `actions` is refused toward it, the main session's
+/// `question` shows a templated card in its chat (a chat lens holding the question), the same id revises that card in
+/// place, and a session holding no ticket is refused.
+#[tokio::test]
+async fn a_question_is_asked_with_question_and_a_lens_with_actions_is_refused() {
+    let a = api();
+    let main = a.session("Lead");
+    let (texts, is_error) = a
+        .call(
+            &main,
+            "lens_set",
+            json!({"id": "ship", "title": "Ship?", "placement": "chat", "body": "<p>Ship?</p>",
+                   "actions": "[{\"id\": \"go\", \"label\": \"Go\", \"default\": true}, {\"id\": \"no\", \"label\": \"No\"}]"}),
+        )
+        .await;
+    assert!(is_error, "{texts:?}");
+    assert!(
+        texts[0].contains("a lens never asks the user: ask with `question`"),
+        "{texts:?}"
+    );
+    let ask = json!({"id": "ship", "template": "go", "title": "Release 13.2.0?",
+                     "context": ["PR #257 is green"], "sets_going": "the release", "reversal": "none: a tag stays"});
+    let (texts, is_error) = a.call(&main, "question", ask.clone()).await;
+    assert!(!is_error, "{texts:?}");
+    let revised = json!({"id": "ship", "template": "go", "title": "Release 13.2.1?",
+                         "sets_going": "the release", "reversal": "none"});
+    let (texts, is_error) = a.call(&main, "question", revised).await;
+    assert!(!is_error, "{texts:?}");
+    let db = a.f.open_db();
+    let lens = crate::lenses::store::lens(
+        &db,
+        KEY,
+        crate::lenses::store::get(&db, KEY, "ship")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let q = lens.question.unwrap();
+    assert_eq!(
+        (q.question.title.as_str(), q.state),
+        ("Release 13.2.1?", crate::lenses::store::QuestionState::Open)
+    );
+    let open: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM asks WHERE kind='question' AND request='ship'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 1, "the same id revises its card, never a second one");
+    let (texts, is_error) = a.call(&a.session("Ann"), "question", ask.clone()).await;
+    assert!(
+        is_error && texts[0].contains("another session's question"),
+        "{texts:?}"
+    );
+    let mut own = ask;
+    own["id"] = json!("ann-ship");
+    let (texts, is_error) = a.call(&a.session("Ann"), "question", own).await;
+    assert!(
+        is_error && texts[0].contains("holds no open ticket"),
+        "{texts:?}"
     );
 }
 

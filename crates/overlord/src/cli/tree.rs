@@ -295,11 +295,36 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("text").help("steer only: what to tell the session"),
             ])),
         ])),
-        ("ask", group("the main session's asks to the user, by the id their [ask <id>] message names", vec![
-            ("show", keyed_verb("Read one of your asks to the user by its id: the whole form, its state (open, answered, dismissed, withdrawn, gone, superseded: you asked a newer one), when it was asked and settled and by whom, and the answer's form data.\n\nThe id is your `ask` tool call's `toolu_…` id, the one an `[ask <id>]` message names: when such a message leaves you unsure which question it settles, read the ask here before acting; the id, never which ask is newest, says which one it is. Readable by the session that asked, the main session and the user; refused for anyone else, and for an unknown id.", vec![
-                Opt::string("id").required().help("the ask's id: its `ask` tool call's id, as [ask <id>] names it, e.g. toolu_01AbC"),
+        ("question", group("questions: the one way a session asks the user anything, a templated card in its chat and the Questions dock", vec![
+            ("ask", keyed_verb("Ask the user something only they can decide, give or do: the ONE way to ask, on any turn. Pick a template and give its fields, never HTML; the card shows in your chat and the user's Questions, and returns at once.\n\nTemplates: `go` an irreversible or external action (`sets_going` what a yes sets going, `reversal` how it is undone or that it cannot be; buttons Go / Not now); `choice` one of 2 to 5 `options` with your `recommended` one preselected; `multi` 2 to 8 independent decisions in one card (`decisions`); `value` a text, number or date only they have (`label`, `input`, `default`); `draft` a text to send as them (`to`, `text` they may edit, `attachments`; Send / Hold); `done` a step only they can do (`command`; a Done button). Every template takes `context` (the facts, one line each) and `recommendation` (what you advise and why).\n\n`id` names the decision (`release-13-2`): asking the same id again revises the open card in place, never a second card; `question_withdraw` drops it. The answer arrives as your next message opening `[ask <id>]`, what they chose in words then its data as JSON; a dismissal opens the same way. Ask everything one decision needs in one card, then end your turn. `urgent` (one sentence why they must act now) draws the card red. Asked by the main session or a session holding an open ticket (the card names its ticket); refused for anyone else. Returns the id.", vec![
+                Opt::string("id").required().help("kebab-case, named after the decision, e.g. release-13-2; the same id revises the card"),
+                Opt::string("template").required().choices(crate::lenses::questions::TEMPLATES).help("go, choice, multi, value, draft or done"),
+                Opt::string("title").required().help("the question itself, one line, at most 120 characters"),
+                Opt::strings("context").help("the facts the user needs, one line each (at most 6, inline Markdown: `code`, **bold**, [label](https://…))"),
+                Opt::string("recommendation").help("what you recommend and why, one or two sentences"),
+                Opt::string("urgent").help("only when the user must act now: one sentence saying why; draws the card red"),
+                Opt::string("sets_going").help("go: what a yes sets going"),
+                Opt::string("reversal").help("go: how it is undone, or that it cannot be"),
+                Opt::strings("options").help("choice: 2 to 5 options, each `id: Label — why` (the why optional), e.g. `ship: Ship now — the fastest path`"),
+                Opt::string("recommended").help("choice: the id of the option you recommend; it is preselected"),
+                Opt::string("decisions").help("multi: a JSON list of 2 to 8 {id, title, options: [\"id: Label — why\", …], recommended}"),
+                Opt::string("label").help("value: what the field holds, e.g. Monthly budget (EUR)"),
+                Opt::string("input").choices(["text", "number", "date"]).help("value: the field's kind; default text; a date is YYYY-MM-DD"),
+                Opt::string("default").help("value: what the field holds before they type"),
+                Opt::string("to").help("draft: where it goes and as whom, e.g. #releases on Slack, as the user"),
+                Opt::string("text").help("draft: the text to send, which they may edit"),
+                Opt::strings("attachments").help("draft: what goes with it, each `name` or `name https://link`"),
+                Opt::string("command").help("done: the command or step only the user runs"),
             ])),
-            ("list", keyed_verb("List a session's asks to the user, open first, then newest first: each one's id, state, when it was asked and the start of its form's text.\n\nThe excerpt only helps you spot an ask: `ask_show` with its id says what it asked. Readable by the session that asked, the main session and the user.", vec![
+            ("withdraw", keyed_verb("Withdraw one of your open questions: you no longer need its answer. Its card stays in the chat, marked withdrawn, and no answer reaches you. Refused when you have no open question of that id.", vec![
+                Opt::string("id").required().help("the question's id"),
+            ])),
+        ])),
+        ("ask", group("asks to the user (questions, and older forms), by the id their [ask <id>] message names", vec![
+            ("show", keyed_verb("Read one of your asks to the user by its id: the whole question, its state (open, answered, dismissed, withdrawn, gone, superseded), when it was asked and settled and by whom, and the answer's data.\n\nThe id is the question's `id`, the one an `[ask <id>]` message names: when such a message leaves you unsure which question it settles, read the ask here before acting; the id, never which ask is newest, says which one it is. Readable by the session that asked, the main session and the user; refused for anyone else, and for an unknown id.", vec![
+                Opt::string("id").required().help("the ask's id: the question's id, as [ask <id>] names it, e.g. release-13-2"),
+            ])),
+            ("list", keyed_verb("List a session's asks to the user, open first, then newest first: each one's id, state, when it was asked and the start of its text.\n\nThe excerpt only helps you spot an ask: `ask_show` with its id says what it asked. Readable by the session that asked, the main session and the user.", vec![
                 Opt::string("session").help("whose asks: default the session this caller runs as (for the user, the main session); another only as the main session or the user"),
                 Opt::int("limit").default_int(20).help("at most this many asks; default 20"),
             ])),
@@ -648,7 +673,7 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ])),
         ])),
         ("lens", group("lens: HTML an agent shows the user, on the Dashboard or in a chat", vec![
-            ("set", keyed_verb("Show the user a lens: a title and sandboxed HTML (`body`, or a `template` and its `fields`), on the Dashboard or in a chat, kept live by an optional reviewed `script`. Use it for a card, table, status or question to the user; a plugin only for several screens, storage or settings.\n\nUse the design system first (tokens, `ov-*` components); deviate only where nothing in it fits. Style is never refused; the response notes what would fit. A question is a chat lens with the `decision` template and `actions`. The same `id` replaces it whole; with `actions`, the user's open question for it is replaced too. `script` (Python or Bun; shell only with `shell`) prints the HTML or the template's fields as JSON, every `every`, on a read-only token for the public API (OVERLORD_URL, OVERLORD_TOKEN), once the main session accepts it (`review_condition`). A chat lens shows in its chat whatever route set it (a direct call, a shell, a script): at its `lens_set` call, else where it was first set. The frame and the script reach external APIs only through overlordd (overlord.fetch, ovl_fetch), a key named by ref (secret:perso/NAME, op://, bw://), never written in. A dashboard lens needs the main session, the user, or Settings → Roles `sessions.lenses.<role>`; a chat lens is any session's own. Returns the lens.", vec![
+            ("set", keyed_verb("Show the user a lens: a title and sandboxed HTML (`body`, or a `template` and its `fields`), on the Dashboard or in a chat, kept live by an optional reviewed `script`. Use it for a card, table, status or plan the user reads; a plugin only for several screens, storage or settings.\n\nA lens never asks: a question is `question`. Use the design system first (tokens, `ov-*` components); deviate only where nothing in it fits. Style is never refused; the response notes what would fit. The same `id` replaces it whole. `script` (Python or Bun; shell only with `shell`) prints the HTML or the template's fields as JSON, every `every`, on a read-only token for the public API (OVERLORD_URL, OVERLORD_TOKEN), once the main session accepts it (`review_condition`). A chat lens shows in its chat whatever route set it (a direct call, a shell, a script): at its `lens_set` call, else where it was first set. The frame and the script reach external APIs only through overlordd (overlord.fetch, ovl_fetch), a key named by ref (secret:perso/NAME, op://, bw://), never written in. A dashboard lens needs the main session, the user, or Settings → Roles `sessions.lenses.<role>`; a chat lens is any session's own. Returns the lens.", vec![
                 Opt::string("id").required().help("kebab-case, at most 64 characters"),
                 Opt::string("title").required().help("one line, at most 120 characters"),
                 Opt::string("placement").choices(["dashboard", "chat"]).help("default dashboard"),
@@ -656,7 +681,7 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("body").help("HTML, at most 65536 characters"),
                 Opt::string("template").help("a template `lens_list` names, instead of `body`"),
                 Opt::string("fields").help("the template's fields as a JSON object"),
-                Opt::string("actions").help("chat, main session: 2 to 3 buttons that answer you, a JSON array of {id, label, default?, danger?} with exactly one default; the user's click reaches you as `[ask <id>]`"),
+                Opt::string("actions").help("refused: a lens never asks, `question` does"),
                 Opt::string("script").help("refresh script with its #! line"),
                 Opt::string("every").help("30s to 24h; default 5m"),
                 Opt::string("description").help("with `script`: what its output shows"),
