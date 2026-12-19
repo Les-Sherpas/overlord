@@ -1,7 +1,9 @@
 //! The loop that refreshes lenses: every few seconds, each lens whose accepted script is due runs once
 //! through the close conditions' runner ([`run_api_script`]) on a condition token minted for that run and revoked after
-//! it (GET on the public API of its workspace, nothing else), within `idleness.probe-timeout-seconds`. Exit 0 with at
-//! most 65536 characters on stdout is the lens's new HTML; anything else is its error, the last good HTML kept.
+//! it (GET on the public API of its workspace, and this lens's egress fetch, `ovl_fetch`, through which it calls
+//! external APIs with the lens's consented secrets), within `idleness.probe-timeout-seconds`. Its `OVERLORD_LENS` names
+//! the lens. Exit 0 with at most 65536 characters on stdout is the lens's new HTML; anything else is its error, the last
+//! good HTML kept.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +21,7 @@ use crate::daemon::Loop;
 use crate::idleness::probes::{ApiScriptCall, ScriptEnd, run_api_script, tail};
 use crate::locks::lock;
 use crate::store::stored::stored_int;
-use crate::store::tokens::{issue_condition_token, revoke_token};
+use crate::store::tokens::{issue_lens_token, revoke_token};
 use crate::store::workspaces::workspace_keys;
 
 /// How often the loop looks for due scripts: well under the shortest interval.
@@ -86,14 +88,15 @@ pub async fn refresh_one(
 ) -> Result<(), Error> {
     let (token, timeout_s) = {
         let db = lock(db);
-        let token = issue_condition_token(&db, key, now())?;
+        let token = issue_lens_token(&db, key, &run.id, now())?;
         let timeout = stored_int(&db, key, PROBE_TIMEOUT_SETTING, PROBE_TIMEOUT_SECONDS)?;
         (token, u32::try_from(timeout).unwrap_or(1))
     };
+    let vars = [("OVERLORD_LENS".to_owned(), run.id.clone())];
     let call = ApiScriptCall {
         key,
         token: &token,
-        vars: &[],
+        vars: &vars,
         timeout_s,
     };
     let html = html_of(

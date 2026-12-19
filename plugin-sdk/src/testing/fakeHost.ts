@@ -21,7 +21,13 @@ import type {
 import { PluginRequestError } from "../errors.ts";
 import { actionDenied, callDenied, subscribeDenied, transcriptDenied } from "../grants.ts";
 import { type PluginHost, pluginHost } from "../host.ts";
-import { type CiteRow, CONTRACT, type KitInit, type OverlordPlugin } from "../kit.ts";
+import {
+  type CiteRow,
+  CONTRACT,
+  type KitInit,
+  type OverlordPlugin,
+  type PluginFetchAnswer,
+} from "../kit.ts";
 
 /** The answer to one operation: its value, or a thrown PluginRequestError as the host's refusal. */
 export type FakeOp = (params: Readonly<Record<string, unknown>>) => unknown;
@@ -182,6 +188,8 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
         return answer(options.ops ?? {}, op, args);
       });
     },
+    fetch: (url, init = {}) =>
+      kit.call("net.fetch", { ...init, url }) as Promise<PluginFetchAnswer>,
     follow: (session, after) =>
       request(transcriptDenied(grants, session, main), () => {
         follows.push({ after, session });

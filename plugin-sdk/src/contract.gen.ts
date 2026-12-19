@@ -304,25 +304,28 @@ export type PluginTopic =
  * via the `definition` "PluginOperation".
  */
 export type PluginOperation =
-  | "workspace.get"
-  | "sessions.list"
-  | "tickets.list"
-  | "tickets.get"
-  | "pins.list"
-  | "pins.done"
-  | "pins.undone"
-  | "asks.list"
-  | "todos.list"
-  | "artifacts.list"
-  | "storage.get"
-  | "storage.set"
-  | "storage.delete"
-  | "storage.list"
-  | "settings.get"
-  | "sessions.transcript"
-  | "github.graphql"
-  | "files.read"
-  | "ecluse.queues";
+  | (
+      | "workspace.get"
+      | "sessions.list"
+      | "tickets.list"
+      | "tickets.get"
+      | "pins.list"
+      | "pins.done"
+      | "pins.undone"
+      | "asks.list"
+      | "todos.list"
+      | "artifacts.list"
+      | "storage.get"
+      | "storage.set"
+      | "storage.delete"
+      | "storage.list"
+      | "settings.get"
+      | "sessions.transcript"
+      | "github.graphql"
+      | "files.read"
+      | "ecluse.queues"
+    )
+  | "net.fetch";
 /**
  * A frame the host posts to the screen.
  *

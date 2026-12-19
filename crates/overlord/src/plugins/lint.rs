@@ -37,12 +37,13 @@ pub struct Finding {
 
 /// The permission each `/api/plugin/v1` operation needs; none for the implicit ones. Held equal to the `OpenAPI`
 /// document's `x-overlord-permission` by `tests/plugin_check_loop.rs`.
-pub const OPERATION_PERMISSIONS: [(&str, Option<&str>); 19] = [
+pub const OPERATION_PERMISSIONS: [(&str, Option<&str>); 20] = [
     ("artifacts.list", Some("artifacts.read")),
     ("asks.list", Some("asks.read")),
     ("ecluse.queues", Some("ecluse.read")),
     ("files.read", Some("files.read")),
     ("github.graphql", Some("github.read")),
+    ("net.fetch", None),
     ("pins.done", Some("pins.write")),
     ("pins.list", Some("pins.read")),
     ("pins.undone", Some("pins.write")),
@@ -120,6 +121,19 @@ static SRC_ATTR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\bsrc\s*="));
 fn is_emoji(c: char) -> bool {
     matches!(u32::from(c),
         0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B50 | 0x2B55 | 0xFE0F | 0x200D | 0x2300..=0x23FF | 0x2B05..=0x2B07)
+}
+
+/// Whether the `fetch(` at `start` is a method of some object (`overlordPlugin.fetch(`, `host.fetch(`: the kit's fetch
+/// through overlordd's egress proxy) rather than the global one (`fetch(`, `window.fetch(`), which needs the network.
+fn is_method_fetch(text: &str, start: usize) -> bool {
+    let Some(object) = text[..start].trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let object = object.trim_end();
+    let name = &object[object
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+        .len()..];
+    !matches!(name, "window" | "globalThis" | "self")
 }
 
 fn line_of(text: &str, offset: usize) -> usize {
@@ -304,12 +318,15 @@ impl Linter<'_> {
     fn code(&mut self, file: &str, text: &str) {
         if !self.has("network") {
             for m in NETWORK_API.find_iter(text) {
+                if m.as_str().starts_with("fetch") && is_method_fetch(text, m.start()) {
+                    continue;
+                }
                 self.error(
                     "network-api",
                     file,
                     (text, m.start()),
                     format!("`{}` needs the network, and the plugin has no `network` permission (the frame's CSP has connect-src 'none')", m.as_str().trim()),
-                    "read data through `host.call(\"<operation>\")` with the matching permission; to reach an https origin add a `network` permission naming it",
+                    "call an https API with `overlordPlugin.fetch(url, init)` (overlordd's egress proxy, no permission) or read data through `host.call(\"<operation>\")` with the matching permission; to load content from an https origin directly add a `network` permission naming it",
                 );
             }
         }

@@ -152,6 +152,47 @@ describe("callPluginOperation", () => {
     });
   });
 
+  it("sends an egress fetch as the body and keeps the words of a refusal waiting on the user", async () => {
+    const answer = {
+      body: '{"temp":3}',
+      headers: { "content-type": "application/json" },
+      status: 200,
+    };
+    const calls = serve({
+      "POST /api/plugin/v1/net/fetch": ({ body }) =>
+        typeof body === "object" &&
+        body !== null &&
+        "url" in body &&
+        String(body.url).startsWith("https://api.example.com/")
+          ? answer
+          : Response.json(
+              { error: "the secret op://Private/Weather/key waits for the user's approval #7" },
+              { status: 403 },
+            ),
+    });
+    const secret = { header: "Authorization", prefix: "Bearer ", ref: "op://Private/Weather/key" };
+    await expect(
+      call("net.fetch", { method: "GET", secret, url: "https://api.example.com/now" }),
+    ).resolves.toEqual({ ok: true, value: answer });
+    expect(calls[0]).toMatchObject({
+      body: { method: "GET", secret, url: "https://api.example.com/now" },
+      method: "POST",
+      query: { project: "/w/overlord" },
+    });
+    await expect(call("net.fetch", { secret, url: "https://other.example.com/" })).resolves.toEqual(
+      {
+        error: {
+          code: "upstream",
+          message: "the secret op://Private/Weather/key waits for the user's approval #7",
+        },
+        ok: false,
+      },
+    );
+    await expect(call("net.fetch", { method: "GET" })).resolves.toMatchObject({
+      error: { code: "invalid_params" },
+    });
+  });
+
   it("calls an untyped failure upstream, and a request that never arrived unavailable", async () => {
     serve({
       "GET /api/plugin/v1/asks": () => Response.json({ error: "boom" }, { status: 500 }),

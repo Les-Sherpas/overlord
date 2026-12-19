@@ -18,6 +18,7 @@ function renderPane(
   extra: Parameters<typeof serve>[0] = {},
 ): Call[] {
   const calls = serve({
+    "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/plugins": () => view,
     "GET /api/plugins/marketplaces": () => marketplaces,
     "GET /api/settings": () => ({ ...STORY_SETTINGS, rows: [] }),

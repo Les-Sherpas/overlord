@@ -31,6 +31,7 @@ const PROJECTS = [
 
 function routes(settings: SettingDecl[], values: Record<string, unknown>) {
   return {
+    "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/plugins/:id/settings/:key/suggestions": () => ({
       notes: [],
       suggestions: PROJECTS,

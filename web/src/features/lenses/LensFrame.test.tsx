@@ -48,6 +48,10 @@ const request = (call: number, method: string, path: string, body?: unknown) => 
 function mount() {
   const calls = serve({
     "GET /api/lenses/:id/read": ({ query }) => ({ body: `{"read":"${query.path}"}`, status: 200 }),
+    "POST /api/lenses/:id/fetch": ({ body }) =>
+      (body as { url: string }).url.includes("down")
+        ? Response.json({ error: "host revoked" }, { status: 403 })
+        : { body: '{"t":1}', headers: { "content-type": "application/json" }, status: 200 },
     "PUT /api/settings/:id": () => ({ ok: true }),
   });
   const view = render(<LensFrame host="dashboard" lens={LENS} project="/w" />);
@@ -103,5 +107,41 @@ describe("a lens frame's bridge", () => {
     expect(posted).toHaveBeenCalledTimes(1);
     expect(posted.mock.calls[0]?.[0]).toMatchObject({ call: 4, status: 403 });
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+  });
+
+  it("sends a fetch to the egress route at once, with no Allow, and answers with its headers", async () => {
+    const { calls, posted, target } = mount();
+    const init = { method: "POST", secret: { header: "Authorization", ref: "secret:perso/K" } };
+    fromFrame(request(5, "FETCH", "https://api.example.com/x", init), target);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(calls).toMatchObject([
+      {
+        body: { url: "https://api.example.com/x", ...init },
+        path: "/api/lenses/deploys/fetch",
+        query: { project: "/w" },
+      },
+    ]);
+    expect(posted).toHaveBeenCalledWith(
+      {
+        body: '{"t":1}',
+        call: 5,
+        headers: { "content-type": "application/json" },
+        kind: "overlord-lens-response",
+        status: 200,
+      },
+      "*",
+    );
+  });
+
+  it("answers a refused fetch with the refusal's status and message", async () => {
+    const { posted, target } = mount();
+    fromFrame(request(6, "FETCH", "https://down.example.com/", {}), target);
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[0]).toMatchObject({
+      body: "host revoked",
+      call: 6,
+      status: 403,
+    });
   });
 });

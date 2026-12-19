@@ -10,7 +10,9 @@ Rules:
 1. One folder per plugin at this folder's root, named in kebab-case, equal to the `name` in its `plugin.json`.
 2. A plugin is `plugin.json` plus static files under `web/`: plain HTML, CSS and JavaScript, no build step, no
    `node_modules`, no generated files.
-3. No network: no external script, style, font, image or request. Script only from files under `web/`, never inline.
+3. No direct network: no external script, style, font, image or request from the page. An external API is called with
+   `overlordPlugin.fetch(url, init)`, through overlordd; an API key is named by ref in `init.secret`, never written in a
+   file. Script only from files under `web/`, never inline.
 4. Strictly the design system: draw with the kit's `ov-*` classes and the tokens (`--foreground`, `--border`, `--text-xs`,
    `calc(var(--spacing) * 3)`, `var(--radius-sm)`, `--font-mono`), never a raw colour, `font-family`, font size, px or
    rem length, radius or `--*` property of your own: `overlord plugin lint` refuses them. The skill lists the kit.

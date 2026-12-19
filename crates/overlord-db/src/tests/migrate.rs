@@ -5372,6 +5372,34 @@ fn step_125_records_each_nudge_once_per_session_and_ticket() {
     assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
 }
 
+/// Step 130: an egress approval is asked by a lens or a plugin, and a condition token may name its lens.
+#[test]
+fn step_130_admits_egress_approvals_and_lens_tokens() {
+    let c = two_tickets(129);
+    migrate(&c, &MIGRATIONS[..130]).unwrap();
+    assert_eq!(version(&c), 130);
+    c.execute_batch(
+        "INSERT INTO user_approvals (workspace, requester_kind, requester, verb, argv, digest, why, state, requested_ts)
+           VALUES ('/w', 'lens', 'weather', 'egress secret', '[]', '', 'why', 'pending', 1);
+         INSERT INTO egress_secrets (workspace, owner, ref, host, placement, state, approval, requested_ts)
+           VALUES ('/w', 'lens:weather', 'secret:perso/KEY', 'api.example.com', 'header x-key', 'pending', 1, 1);
+         INSERT INTO client_tokens (hash, kind, workspace, lens, created_ts) VALUES ('h', 'condition', '/w', 'weather', 1);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT requester_kind FROM user_approvals"),
+        ["lens"]
+    );
+    assert!(
+        c.execute_batch(
+            "INSERT INTO user_approvals (workspace, requester_kind, requester, verb, argv, digest, why, state, requested_ts)
+               VALUES ('/w', 'robot', 'x', 'v', '[]', '', 'why', 'pending', 1);"
+        )
+        .is_err(),
+        "any other requester kind is still refused"
+    );
+}
+
 /// Step 128: a slot is held by nobody until its session holds it, with a reason.
 #[test]
 fn step_128_adds_a_slot_hold_reason() {

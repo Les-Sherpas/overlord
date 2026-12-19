@@ -7,6 +7,7 @@
 /**
  * `sandbox="allow-scripts"` alone gives the frame an opaque origin; this CSP closes the network (no `connect-src` and no
  * `font-src`, so `default-src 'none'` applies; images only inline). It comes first, ahead of every style and script.
+ * The frame never reaches the network itself: `overlord.fetch` posts to the host, which calls overlordd's egress proxy.
  */
 export const LENS_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:";

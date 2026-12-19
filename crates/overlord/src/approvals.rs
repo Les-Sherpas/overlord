@@ -319,6 +319,66 @@ fn ladder_gives_nothing(db: &Db, call: &Call<'_>) -> Result<bool, Error> {
     Ok(stance(ladder.level(db, key)?) != Stance::Ask)
 }
 
+/// A request for the user's yes that is no verb: a lens's or a plugin's first use of a secret for a host
+/// (`crate::egress::store`). Its requester is the lens or the plugin; no session is told the answer, and the asker reads
+/// it with [`state_of`].
+#[derive(Debug, Clone, Copy)]
+pub struct OtherRequest<'a> {
+    pub workspace: &'a str,
+    /// `lens` or `plugin`.
+    pub requester_kind: &'static str,
+    pub requester: &'a str,
+    pub verb: &'a str,
+    /// The words the card shows.
+    pub argv: &'a [String],
+    pub why: &'a str,
+    /// What the answer binds: the same request again finds this row.
+    pub digest: &'a str,
+}
+
+/// Record `request` pending at `now` and answer its number.
+pub fn record_other(db: &Db, request: &OtherRequest<'_>, now: f64) -> Result<i64, Error> {
+    let argv = serde_json::to_string(request.argv).map_err(Error::internal)?;
+    db.conn().execute(
+        "INSERT INTO user_approvals
+           (workspace, requester_kind, requester, verb, argv, digest, why, state, requested_ts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+        params![
+            request.workspace,
+            request.requester_kind,
+            request.requester,
+            request.verb,
+            argv,
+            request.digest,
+            request.why,
+            now
+        ],
+    )?;
+    Ok(db.conn().last_insert_rowid())
+}
+
+/// The state of approval `id` at `now` (`pending`, `approved`, `denied`, `used`, `expired`); none for no such row.
+pub fn state_of(db: &Db, id: i64, now: f64) -> Result<Option<String>, Error> {
+    expire(db, now)?;
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT state FROM user_approvals WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Approval `id`, approved, is used up at `now`: its yes holds for good where its asker keeps it.
+pub fn mark_used(db: &Db, id: i64, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE user_approvals SET state = 'used', used_ts = ?1 WHERE id = ?2 AND state = 'approved'",
+        params![now, id],
+    )?;
+    Ok(())
+}
+
 /// Every approval of the last [`PENDING_FOR_SECONDS`], newest first; the ones past their time read `expired`.
 pub fn list(db: &Db, now: f64) -> Result<Vec<Approval>, Error> {
     expire(db, now)?;

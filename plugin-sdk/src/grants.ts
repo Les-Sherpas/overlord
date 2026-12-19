@@ -13,13 +13,14 @@ import type {
 
 export type PermissionKind = Permission["kind"];
 
-/** The permission each operation needs; null for the implicit ones (`workspace.read`, `storage`, `settings`). Checked against `openapi.json` by a test. */
+/** The permission each operation needs; null for the implicit ones (`workspace.read`, `storage`, `settings`, `net.fetch`). Checked against `openapi.json` by a test. */
 export const OPERATION_PERMISSION: Readonly<Record<PluginOperation, PermissionKind | null>> = {
   "artifacts.list": "artifacts.read",
   "asks.list": "asks.read",
   "ecluse.queues": "ecluse.read",
   "files.read": "files.read",
   "github.graphql": "github.read",
+  "net.fetch": null,
   "pins.done": "pins.write",
   "pins.list": "pins.read",
   "pins.undone": "pins.write",

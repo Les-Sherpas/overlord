@@ -1,13 +1,13 @@
 import { client } from "@overlord/api/client/client.gen";
-import { getApiLensesByIdRead } from "@overlord/api/client/sdk.gen";
+import { getApiLensesByIdRead, postApiLensesByIdFetch } from "@overlord/api/client/sdk.gen";
 import { messageOf } from "@overlord/api/errors";
 import type { Lens } from "@overlord/api/lenses/query";
-import { type LensRequest, lensApiPath } from "@overlord/core/lenses/bridge";
+import { LENS_FETCH, type LensRequest, lensApiPath } from "@overlord/core/lenses/bridge";
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { LensBody, type LensHost } from "./LensBody";
 
-type Reply = (status: number, body: string) => void;
+type Reply = (status: number, body: string, headers?: Readonly<Record<string, string>>) => void;
 type Pending = { readonly request: LensRequest; readonly reply: Reply };
 
 const text = (value: unknown): string =>
@@ -36,9 +36,37 @@ async function perform(
 }
 
 /**
- * A lens's HTML in the sandboxed frame, with `overlord.get` and `overlord.call` in it. A GET goes through the lens's
- * read route (a token that reads the public API only). Any other method waits under the frame for the user's Allow: only
- * that click makes the request, and Deny answers the frame with a 403.
+ * An external call of the lens (`overlord.fetch`) through overlordd's egress proxy, which holds the lens's secrets and
+ * asks the user itself before one is first used. A refusal answers the frame with the error's own status and message.
+ */
+async function fetchExternal(
+  lens: Lens,
+  project: string,
+  request: LensRequest,
+  reply: Reply,
+): Promise<void> {
+  const init = typeof request.body === "object" && request.body !== null ? request.body : {};
+  try {
+    const answered = await postApiLensesByIdFetch({
+      body: { ...init, url: request.path },
+      path: { id: lens.id },
+      query: { project },
+    });
+    if (answered.data === undefined) {
+      reply(answered.response?.status ?? 502, messageOf(answered.error));
+      return;
+    }
+    reply(answered.data.status, answered.data.body, answered.data.headers);
+  } catch (thrown) {
+    reply(502, messageOf(thrown));
+  }
+}
+
+/**
+ * A lens's HTML in the sandboxed frame, with `overlord.get`, `overlord.call` and `overlord.fetch` in it. A GET goes
+ * through the lens's read route (a token that reads the public API only). Any other method waits under the frame for the
+ * user's Allow: only that click makes the request, and Deny answers the frame with a 403. A fetch of an external API
+ * asks nothing here: overlordd's egress proxy holds the user's consent (a host revoked, a secret first used).
  */
 export function LensFrame({
   lens,
@@ -53,6 +81,10 @@ export function LensFrame({
   const settle = (item: Pending) => setPending((all) => all.filter((p) => p !== item));
 
   const onRequest = (request: LensRequest, reply: Reply) => {
+    if (request.method === LENS_FETCH) {
+      void fetchExternal(lens, project, request, reply);
+      return;
+    }
     const path = lensApiPath(request.path, project);
     if (path === null) {
       reply(400, "a lens reaches the API only: the path starts with /api/");

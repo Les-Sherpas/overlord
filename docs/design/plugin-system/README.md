@@ -325,6 +325,7 @@ The boundary in v1 is the sandbox plus the bridge host, and nothing else:
 | `ecluse.read` | `ecluse.queues` (contract 1.7): `{configured, error, queues}`, each queue écluse's token sees with its health, its `mode` (`stack`, `batch`, or `unknown` for a mode this overlordd does not know), its `batch_size` and, in batch mode, its `batch` (`passed`, `building`, `carries`, `suspects`, `queued`, as pull request numbers; null in stack mode), its entries in order (each with its queue checks on its candidate; `state` in contract 1.0's five values, a batch-mode `batched` or `red` entry reading `building`, and `ecluse_state` in écluse's own words, `unknown` for a state this overlordd does not know; `mode` and `ecluse_state` are `x-extensible-enum`: a screen shows a value it does not know as is) and its last landings and ejections. overlordd reads écluse at `merge.ecluse-url` with the host's `ecluse-token`, which never reaches the frame; écluse unreachable is `error`, not a failure | none: the screen polls | écluse (in Les-Sherpas/overlord-plugins) |
 | `storage` (implicit, no consent) | `storage.get`, `storage.set`, `storage.delete`, `storage.list` (≤ 1 MiB per plugin per workspace) | `plugin:<id>` | Chantiers (cache), Actions (snooze) |
 | `settings` (implicit, read only) | `settings.get` | `plugin:<id>` | Chantiers |
+| `net.fetch` (implicit, contract 1.10) | `net.fetch {url, method?, headers?, body?, secret?}` → `{status, headers, body}`: one HTTPS request to any public host through overlordd's egress proxy (`overlordPlugin.fetch(url, init)`), logged per plugin, 60 calls a minute, answers up to 2 MiB. A secret is named by reference (`op://…`, `bw://…`, `secret:perso/NAME`) with its `header` or `query` placement and injected by overlordd; the first use of a secret for a host asks the user once on an approval card | `plugin:<id>` | none yet |
 
 `github.graphql`'s result shape is not fixed by the contract: `value` is `unknown` JSON, which the frame checks with its
 own schema (decisions D10). The host fixes everything it controls:
@@ -415,7 +416,7 @@ as soon as omp installs it, and Overlord does not gate omp.
 makes the call), settings of type `secret`, other plugins' data, and the app's DOM or storage.
 
 **No ambient network:** `connect-src 'none'` and `img-src` limited to `'self'`, `data:` and `blob:`, unless `network`
-origins were granted. Only https origins can be declared for `network`; a `links` origin may also be the host's own
+origins were granted. A plugin reaches an HTTPS API through `net.fetch` instead, which needs no `network` permission: overlordd makes the request and injects any secret server-side. `network` remains for loading content (images) and direct connect-src. Only https origins can be declared for `network`; a `links` origin may also be the host's own
 loopback over http with a port (`http://localhost:<port>`, `http://127.0.0.1:<port>`), where a tool of the user's serves
 its pages. A frame cannot open a window itself (no `allow-popups`). Links go through `openUrl`, which accepts only URLs
 on granted `links` origins and opens them with `noopener`.
@@ -819,7 +820,7 @@ no overlordd (a plugin repository's CI has none; `screenshot` needs a Chrome the
 (`Access::LocalOrTool`, `cli/access.rs`).
 
 **Cards.** The `card` tool shows the user a title, an HTML body drawn in a sandboxed frame (`allow-scripts` only, CSP
-`default-src 'none'`, no network) and, from the main session only, 2 or 3 buttons the host draws outside the frame.
+`default-src 'none'`, no direct network: `overlord.fetch` calls external APIs through overlordd's egress proxy, `crate::egress`) and, from the main session only, 2 or 3 buttons the host draws outside the frame.
 The body is drawn on the app's theme: a base sheet of the current scheme's resolved tokens and font stacks, every rule
 under `:where()`, comes before the card's HTML, so unstyled HTML looks native and the card's own `<style>` wins; a theme
 change is posted to the frame without reloading it, and the frame is as tall as its content (capped, then it scrolls).

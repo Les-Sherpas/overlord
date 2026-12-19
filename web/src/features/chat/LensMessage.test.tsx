@@ -53,6 +53,7 @@ beforeEach(() => {
   read = () => lensRead("open");
   calls = serve({
     "GET /api/approvals": () => ({ approvals: [] }),
+    "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/lenses/:id": () => read(),
     "GET /api/message-pins": () => [],
     "GET /api/node-approvals": () => ({ approvals: [] }),

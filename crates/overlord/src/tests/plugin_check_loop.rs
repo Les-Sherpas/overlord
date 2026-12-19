@@ -283,6 +283,23 @@ fn an_operation_name_that_is_a_string_variable_is_not_guessed_at_and_storage_nee
     assert_eq!(findings(&json!([]), CLEAN_HTML, js), vec![]);
 }
 
+#[test]
+fn the_kits_proxied_fetch_needs_no_network_permission_but_the_global_fetch_does() {
+    let proxied = "const url = pick();\nawait overlordPlugin.fetch(url, { method: 'POST' });\nhost.fetch(url);\nhost.call(\"net.fetch\", { url });";
+    assert_eq!(findings(&json!([]), CLEAN_HTML, proxied), vec![]);
+    for global in [
+        "const url = pick();\nawait fetch(url);",
+        "const url = pick();\nawait window.fetch(url);",
+        "const url = pick();\nawait globalThis . fetch(url);",
+    ] {
+        assert_eq!(
+            findings(&json!([]), CLEAN_HTML, global),
+            vec![(Severity::Error, "network-api")],
+            "{global}"
+        );
+    }
+}
+
 /// The lint findings of `css` as a `<style>` block whose first rule starts on line 7 of the page.
 fn style_findings(css: &str) -> Vec<Finding> {
     let html = with_head(&format!("<style>\n{css}\n</style>"));

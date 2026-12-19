@@ -9,7 +9,13 @@ import type {
   PluginTopic,
 } from "./contract.gen.ts";
 import { refusals } from "./errors.ts";
-import type { CiteRow, KitInit, OverlordPlugin } from "./kit.ts";
+import type {
+  CiteRow,
+  KitInit,
+  OverlordPlugin,
+  PluginFetchAnswer,
+  PluginFetchInit,
+} from "./kit.ts";
 
 /**
  * What a screen's script works with: the host's init frame and the calls the kit offers. Every request rejects with this
@@ -30,6 +36,8 @@ export type PluginHost = {
     op: PluginOperation,
     params?: Readonly<Record<string, unknown>>,
   ) => Promise<unknown>;
+  /** One HTTPS request through overlordd's egress proxy, a secret injected by reference; needs no permission (contract 1.10). */
+  readonly fetch: (url: string, init?: PluginFetchInit) => Promise<PluginFetchAnswer>;
   /** Asks for `topics` to reach `onChanged`, replacing any earlier set; refused whole when one is not granted (contract 1.1). */
   readonly subscribe: (topics: readonly PluginTopic[]) => Promise<void>;
   /** Calls `callback` with the subscribed topics that moved; returns the function that stops it (contract 1.1). */
@@ -60,6 +68,7 @@ export function pluginHost(kit: OverlordPlugin, init: KitInit): PluginHost {
     call: (op, params) => refusals(kit.call(op, params)),
     cite: (row) => refusals(kit.cite(row)),
     citeButton: kit.citeButton,
+    fetch: (url, init) => refusals(kit.fetch(url, init)),
     follow: (session, after) => refusals(kit.follow(session, after)),
     grants: init.grants,
     host: init.host,

@@ -32,8 +32,12 @@ pub enum Principal {
     User { name: String },
     /// A session, by its client token (`store::tokens`): its verbs, and the allowlisted reads, as that session.
     Child { session: String, workspace: String },
-    /// A condition script's token (`store::tokens`): GET on the public API of its workspace, nothing else.
-    Condition { workspace: String },
+    /// A condition script's token (`store::tokens`): GET on the public API of its workspace; a lens's refresh script's
+    /// (`lens` set) also its lens's egress fetch.
+    Condition {
+        workspace: String,
+        lens: Option<String>,
+    },
     /// A web session, opened by a Google sign-in.
     Session {
         subject: String,
@@ -363,7 +367,14 @@ impl Call {
             Some(Principal::Session { subject, .. }) => format!("web:{subject}"),
             Some(Principal::User { name }) => format!("{USER_PRINCIPAL}:{name}"),
             Some(Principal::Child { session, .. }) => format!("session:{session}"),
-            Some(Principal::Condition { workspace }) => format!("condition:{workspace}"),
+            Some(Principal::Condition {
+                workspace,
+                lens: None,
+            }) => format!("condition:{workspace}"),
+            Some(Principal::Condition {
+                workspace,
+                lens: Some(lens),
+            }) => format!("condition:{workspace}:lens:{lens}"),
             _ => "api".to_owned(),
         }
     }

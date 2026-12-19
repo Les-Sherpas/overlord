@@ -45,6 +45,7 @@ async function renderDashboard(stored: unknown[], routes: Routes = {}): Promise<
     ...routes,
     ...pluginRoutes({ overlord_version: "10.1.0", plugins: [], plugins_enabled: true }),
     "GET /api/dashboard/layout": () => layout,
+    "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/snapshot": () => SNAPSHOT,
     "PUT /api/dashboard/layout": ({ body }) => {
       layout = body as typeof layout;

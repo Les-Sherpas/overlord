@@ -184,7 +184,7 @@ fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
 
 /// The nodes a grant may go to: every node linked since overlordd started (a revoked one is unlinked), and every
 /// enrolled node that has not linked, offline.
-fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
+pub fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
     let mut nodes = links.live();
     let unlinked: Vec<LiveNode> = registry::list(db)?
         .into_iter()

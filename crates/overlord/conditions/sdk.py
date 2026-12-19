@@ -50,3 +50,47 @@ def ovl_get(path, **query):
     except (_ovl_error.URLError, OSError) as e:
         print(f"cannot reach overlordd at {_ovl_os.environ['OVERLORD_URL']}: {e}", file=_ovl_sys.stderr)
         _ovl_sys.exit(2)
+
+
+def ovl_fetch(url, method="GET", headers=None, body=None, secret=None):
+    """A lens's refresh script calls an external HTTPS API through overlordd's egress proxy: `secret` names a secret by
+    reference, `{"ref": "secret:perso/NAME", "header": "Authorization", "prefix": "Bearer "}` or `{"ref": ..., "query":
+    "appid"}`, and overlordd adds its value once the user allowed this lens to send it to that host. Returns
+    `{"status", "headers", "body"}` (the body as text); a refusal (no consent yet, a revoked host) ends the script with
+    2, saying why."""
+    request = {"url": url, "method": method}
+    if headers:
+        request["headers"] = headers
+    if body is not None:
+        request["body"] = body
+    if secret:
+        request["secret"] = secret
+    lens = _ovl_os.environ.get("OVERLORD_LENS", "")
+    if not lens:
+        print("ovl_fetch runs in a lens's refresh script only", file=_ovl_sys.stderr)
+        _ovl_sys.exit(2)
+    query = _ovl_parse.urlencode({"project": _ovl_os.environ["OVERLORD_KEY"]})
+    target = f"{_ovl_os.environ['OVERLORD_URL']}/api/lenses/{ovl_seg(lens)}/fetch?{query}"
+    sent = _ovl_request.Request(
+        target,
+        data=_ovl_json.dumps(request).encode(),
+        method="POST",
+        headers={
+            "authorization": f"Bearer {_ovl_os.environ['OVERLORD_TOKEN']}",
+            "content-type": "application/json",
+        },
+    )
+    try:
+        with _ovl_request.urlopen(sent, timeout=45) as answer:
+            return _ovl_json.loads(answer.read())
+    except _ovl_error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        try:
+            why = _ovl_json.loads(text).get("error") or text[:300]
+        except ValueError:
+            why = text[:300]
+        print(f"fetch {url}: {why}", file=_ovl_sys.stderr)
+        _ovl_sys.exit(2)
+    except (_ovl_error.URLError, OSError) as e:
+        print(f"cannot reach overlordd at {_ovl_os.environ['OVERLORD_URL']}: {e}", file=_ovl_sys.stderr)
+        _ovl_sys.exit(2)

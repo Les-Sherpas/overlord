@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { memo } from "react";
 import { Button } from "@/components/atoms/Button";
+import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { LensGone } from "@/features/lenses/LiveLensFrame";
 import { FLASH } from "./flash";
@@ -138,6 +139,7 @@ export const LensMessage = memo(function LensMessage({
           {lens.ask === null ? null : (
             <LensButtons lens={{ ...lens, ask: lens.ask }} project={project} />
           )}
+          <EgressAccess owner={`lens:${id}`} project={project} />
         </>
       )}
       <MessageActions
