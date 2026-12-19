@@ -25,9 +25,5 @@ export function LiveLensFrame({
   if (lens === undefined) {
     return null;
   }
-  return lens === null ? (
-    <LensGone />
-  ) : (
-    <LensFrame className={className} lens={lens} project={project} />
-  );
+  return lens === null ? <LensGone /> : <LensFrame host={host} lens={lens} project={project} />;
 }
