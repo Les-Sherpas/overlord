@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { expect, waitFor } from "storybook/test";
 import { DOCK_API, DockHost, withDock } from "../../../.storybook/dock";
 import { BREW, MERGE, TAB_ASKS } from "../questions/fixtures";
+import { useDock } from "./DockProvider";
 
 /** The dock with its Questions tab opened beside the Dashboard, as the head's ? button opens it. */
 function WithQuestions() {

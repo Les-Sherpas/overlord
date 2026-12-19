@@ -181,17 +181,119 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
   });
 
   return (
-    <OpenReader
-      {...props}
-      advance={advance}
-      back={back}
-      entry={open}
-      headingRef={refs.heading}
-      move={move}
-      repeating={refs.repeating}
-      regionRef={refs.region}
-      said={said}
-      sequence={sequence}
+    // The box both surfaces share while one pushes over the other: the one leaving sits over it, clipped to it.
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <AnimatePresence initial={false}>
+        {open === null ? (
+          <Surface key="list" view="list">
+            <PresentList
+              {...props}
+              cursorId={sequence.cursorId}
+              filter={place.filter}
+              filterRef={refs.filter}
+              motion={motion}
+              onFilter={(filter) => go({ filter })}
+              onLeave={() => readers.close(tab)}
+              onOpen={openEntry}
+              restoreFocus={refs.restoreFocus}
+              scroll={place.scroll}
+              scrollRef={refs.scroll}
+              shown={shown}
+              total={sequence.visible.length}
+            />
+          </Surface>
+        ) : (
+          <Surface key="reader" view="reader">
+            <OpenReader
+              {...props}
+              advance={advance}
+              back={back}
+              entry={open}
+              headingRef={refs.heading}
+              move={move}
+              repeating={refs.repeating}
+              regionRef={refs.region}
+              said={said}
+              sequence={sequence}
+            />
+          </Surface>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** Which way ↑ ↓ last travelled (1 down the list, -1 up) and whether a held key drove it (no animation then). */
+type Travel = { readonly direction: 1 | -1; readonly instant: boolean };
+
+/**
+ * One entry's region, on the shared Y axis: the next one comes up from below while the one left goes up and out, the
+ * previous one the other way (`MOTION_NUDGE_PX`), a fade-through: the one left fades out (`--motion-fast`), then the one
+ * coming fades in (`--motion-duration`), so their text never overlaps; a held key swaps at once.
+ * The one leaving is out of the flow, under the one coming, inert and hidden from assistive tech. Reduced motion keeps
+ * the fade-through alone.
+ */
+function ReaderItem({
+  travel,
+  children,
+}: {
+  readonly travel: Travel;
+  readonly children: ReactNode;
+}) {
+  const present = useIsPresent();
+  const still = useReducedMotion();
+  const nudge = still ? 0 : MOTION_NUDGE_PX;
+  return (
+    <m.div
+      animate="shown"
+      aria-hidden={present ? undefined : true}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col",
+        present ? "relative z-10" : "pointer-events-none absolute inset-0",
+      )}
+      custom={travel}
+      exit="left"
+      inert={!present}
+      initial="coming"
+      variants={{
+        coming: ({ direction }: Travel) => ({ opacity: 0, y: direction * nudge }),
+        left: ({ direction, instant }: Travel) => ({
+          opacity: 0,
+          transition: { duration: instant ? 0 : MOTION_FAST_S, ease: MOTION_EASE_MOVE },
+          y: -direction * nudge,
+        }),
+        shown: ({ instant }: Travel) => ({
+          opacity: 1,
+          transition: instant
+            ? { duration: 0 }
+            : {
+                opacity: { delay: MOTION_FAST_S, duration: MOTION_DURATION_S, ease: MOTION_EASE },
+                y: { duration: MOTION_SLOW_S, ease: MOTION_EASE },
+              },
+          y: 0,
+        }),
+      }}
+    >
+      {children}
+    </m.div>
+  );
+}
+
+/**
+ * The region of the open entry, holding the frame's heading and region nodes only while it is the entry shown; its
+ * heading's id is its own, so the entry leaving and the one coming never share one.
+ */
+function PresentRegion({
+  headingRef,
+  regionRef,
+  ...rest
+}: Omit<Parameters<typeof ReaderRegion>[0], "headingId">) {
+  return (
+    <ReaderRegion
+      {...rest}
+      headingId={useId()}
+      headingRef={usePresentRef(headingRef)}
+      regionRef={usePresentRef(regionRef)}
     />
   );
 }

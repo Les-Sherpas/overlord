@@ -11,6 +11,12 @@ import {
   type Tab,
   terminalOf,
 } from "@overlord/core/dock/state";
+import {
+  LAYOUT_SPRING,
+  MOTION_DURATION_S,
+  MOTION_EASE,
+  MOTION_FAST_S,
+} from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import {
   CalendarClockIcon,

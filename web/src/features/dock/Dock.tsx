@@ -198,6 +198,70 @@ function BodyOf({ tab }: { readonly tab: Tab }) {
   );
 }
 
+/**
+ * Fades the dock's bodies through as the shown tab changes: the one going stays drawn over the same place, out of the
+ * flow and inert, and fades out away from the tab picked (`--motion-fast`); then the one coming fades in from
+ * `MOTION_NUDGE_PX` on the side of its tab in the strip's order (`--motion-duration`), so their text never overlaps.
+ * Returns the tab going while it fades, else null. A tab
+ * that closed goes at once; a reader who asked for less motion gets the fades alone. Bodies are never unmounted: a
+ * hidden tab keeps its scroll, its file and its frame.
+ */
+function useTabSwitch(
+  tabs: readonly Tab[],
+  active: Tab,
+  panels: RefObject<Map<Tab, HTMLDivElement>>,
+): Tab | null {
+  const still = useReducedMotion();
+  const [shown, setShown] = useState({ active, leaving: null as Tab | null });
+  if (shown.active !== active) {
+    setShown({ active, leaving: tabs.includes(shown.active) ? shown.active : null });
+  }
+  const { leaving } = shown;
+  const from = useRef(active);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per switch; the tab going is read as of that switch.
+  useLayoutEffect(() => {
+    const was = from.current;
+    from.current = active;
+    const into = panels.current.get(active);
+    if (was === active || into === undefined || typeof into.animate !== "function") {
+      setShown((now) => (now.leaving === null ? now : { ...now, leaving: null }));
+      return;
+    }
+    const nudge =
+      (still ? 0 : MOTION_NUDGE_PX) * (tabs.indexOf(active) < tabs.indexOf(was) ? -1 : 1);
+    into.animate(
+      [
+        { opacity: 0, transform: shiftX(nudge) },
+        { opacity: 1, transform: "none" },
+      ],
+      {
+        // Starts as the one going has faded; held at its first frame until then.
+        delay: leaving === null ? 0 : MOTION_FAST_MS,
+        duration: MOTION_DURATION_MS,
+        easing: cubic(MOTION_EASE),
+        fill: "backwards",
+      },
+    );
+    const out = leaving === null ? undefined : panels.current.get(leaving);
+    const fade = out?.animate(
+      [
+        { opacity: 1, transform: "none" },
+        { opacity: 0, transform: shiftX(-nudge) },
+      ],
+      { duration: MOTION_FAST_MS, easing: cubic(MOTION_EASE_MOVE), fill: "forwards" },
+    );
+    const gone = () =>
+      setShown((now) => (now.leaving === leaving ? { ...now, leaving: null } : now));
+    if (fade === undefined) {
+      gone();
+      return;
+    }
+    fade.finished.then(gone, () => undefined);
+    return () => fade.cancel();
+  }, [active]);
+  return leaving;
+}
+
 /** The strip and one body per open tab, all mounted: a hidden tab keeps its scroll, its file and its frame. */
 function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
   const dock = useDock();

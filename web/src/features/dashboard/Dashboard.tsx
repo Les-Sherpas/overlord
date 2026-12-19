@@ -9,6 +9,12 @@ import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
 import type { ScreenEntry } from "@overlord/core/plugins/registry";
+import {
+  LAYOUT_SPRING,
+  MOTION_DURATION_S,
+  MOTION_EASE,
+  MOTION_FAST_S,
+} from "@overlord/core/tokens/motion";
 import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -455,13 +461,13 @@ export function Dashboard() {
                   layout={travels ? "position" : false}
                   layoutDependency={placement}
                   style={
-                  narrow
-                    ? { gridColumn: "1", gridRow: `auto / span ${cell.h}` }
-                    : {
-                        gridColumn: `${cell.col + 1} / span ${cell.w}`,
-                        gridRow: `${cell.row + 1} / span ${cell.h}`,
-                      }
-                }
+                    narrow
+                      ? { gridColumn: "1", gridRow: `auto / span ${cell.h}` }
+                      : {
+                          gridColumn: `${cell.col + 1} / span ${cell.w}`,
+                          gridRow: `${cell.row + 1} / span ${cell.h}`,
+                        }
+                  }
                   transition={{ layout: LAYOUT_SPRING }}
                 >
                   <ChromeContext.Provider value={narrow ? null : chromeOf(ref, cell)}>

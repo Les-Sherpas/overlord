@@ -315,7 +315,27 @@ function useLastFocused(node: RefObject<HTMLElement | null>): RefObject<Element 
   return last;
 }
 
-/** A restored row opens its gap, fades in and holds a tint, once, as it arrives. */
+/**
+ * Draws `el`'s background from the accent back to its own over 1.2s: the row a reader comes back to, or one restored.
+ * A colour, so it stays for a reader who asked for less motion.
+ */
+export function tintRow(el: HTMLElement): void {
+  if (typeof el.animate !== "function") {
+    return;
+  }
+  el.animate(
+    [
+      { backgroundColor: "var(--accent)" },
+      { backgroundColor: getComputedStyle(el).backgroundColor },
+    ],
+    { duration: TINT_MS, easing: cubic(MOTION_EASE) },
+  );
+}
+
+/** How a row enters: restored (opens, fades in, tinted), arrived (opens, fades in) or already there. */
+type Entrance = "restored" | "arrived" | null;
+
+/** A restored or arrived row opens its gap and fades in, once, as it mounts; a restored one also holds a tint. */
 function useEnterAnimation(
   node: RefObject<HTMLElement | null>,
   {
