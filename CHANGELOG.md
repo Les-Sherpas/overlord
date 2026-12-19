@@ -2,6 +2,19 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.4.0](https://github.com/Les-Sherpas/overlord/compare/v15.3.0...v15.4.0) (2026-12-19)
+
+
+### Features
+
+* **tasks:** put the Graph view behind an experimental flag ([#374](https://github.com/Les-Sherpas/overlord/issues/374)) ([fba5d80](https://github.com/Les-Sherpas/overlord/commit/fba5d805ea1e1d106f11d65ff20bc5f6a89e8b6c))
+
+
+### Bug Fixes
+
+* **lenses:** lens frames grow to their content, card rows wrap with Markdown ([#376](https://github.com/Les-Sherpas/overlord/issues/376)) ([841379e](https://github.com/Les-Sherpas/overlord/commit/841379e569dcae0ebeaef80d728807f9413237a9))
+* **tasks:** graph draws only open tasks, borderless, centred empty state ([#373](https://github.com/Les-Sherpas/overlord/issues/373)) ([ac2def1](https://github.com/Les-Sherpas/overlord/commit/ac2def1141c8b751e0221d4a460d7e1d460de661))
+
 ## [15.3.0](https://github.com/Les-Sherpas/overlord/compare/v15.2.0...v15.3.0) (2026-12-19)
 
 
