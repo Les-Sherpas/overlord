@@ -71,7 +71,10 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
         None => Vec::new(),
         Some(text) => parse_actions(text)?,
     };
-    let script = ctx.args.str("script").map(str::to_owned);
+    let script = ctx
+        .args
+        .str("script")
+        .map(|s| store::with_interpreter_line(s).into_owned());
     let description = ctx.args.str("description").unwrap_or("").to_owned();
     let every_s = match ctx
         .args
@@ -118,12 +121,18 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             .ok_or_else(|| Error::internal(format!("lens {id} vanished after it was set")))?;
         store::lens(&db, &k.key, row)?
     };
+    let notes = shown
+        .html
+        .as_deref()
+        .map_or_else(Vec::new, store::lint_notes);
     let note = if pending {
         "the lens shows its body until the main session accepts its script; `lens_list` shows the verdict"
     } else {
         "the lens is shown"
     };
-    Ok(Output::Json(json!({ "lens": shown, "note": note })))
+    Ok(Output::Json(
+        json!({ "lens": shown, "note": note, "style_notes": notes }),
+    ))
 }
 
 async fn lens_remove(mut ctx: Ctx) -> Result<Output, Error> {

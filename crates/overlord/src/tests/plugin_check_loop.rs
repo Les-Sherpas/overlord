@@ -148,12 +148,6 @@ fn every_error_rule_fires_on_its_fixture_and_names_a_fix() {
             "const m = await import('https://x.example/m.js');",
         ),
         (
-            "emoji",
-            none.clone(),
-            with_body("<main id=\"app\">done \u{2705}</main>"),
-            CLEAN_JS,
-        ),
-        (
             "window-open",
             none.clone(),
             CLEAN_HTML.to_owned(),
@@ -313,7 +307,7 @@ fn style_findings(css: &str) -> Vec<Finding> {
 }
 
 #[test]
-fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_an_error_naming_the_token() {
+fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_a_warning_naming_the_token() {
     let cases: [(&str, &str, &str); 11] = [
         ("p { color: #161a21; }", "raw-colour", "var(--"),
         (
@@ -354,7 +348,7 @@ fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_an_error_n
     for (css, rule, token) in cases {
         let hits: Vec<_> = style_findings(css)
             .into_iter()
-            .filter(|f| f.severity == Severity::Error)
+            .filter(|f| f.severity == Severity::Warning)
             .collect();
         assert_eq!(hits.len(), 1, "{css}: {hits:#?}");
         let hit = &hits[0];
@@ -377,7 +371,7 @@ fn css_that_only_reads_tokens_has_no_finding() {
 }
 
 #[test]
-fn style_attributes_and_stylesheets_are_linted_too_and_a_missing_viewport_or_lang_is_a_warning() {
+fn style_attributes_and_stylesheets_are_noted_and_a_missing_viewport_or_lang_is_a_warning() {
     let html = with_body("<p style=\"margin: 4px\">x</p>")
         .replace(
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
@@ -403,7 +397,7 @@ fn style_attributes_and_stylesheets_are_linted_too_and_a_missing_viewport_or_lan
     assert_eq!(
         got,
         vec![
-            (Severity::Error, "raw-colour", "web/app.css", Some(2)),
+            (Severity::Warning, "raw-colour", "web/app.css", Some(2)),
             (
                 Severity::Warning,
                 "missing-viewport",
@@ -411,10 +405,10 @@ fn style_attributes_and_stylesheets_are_linted_too_and_a_missing_viewport_or_lan
                 None
             ),
             (Severity::Warning, "missing-lang", "web/index.html", None),
-            (Severity::Error, "raw-length", "web/index.html", Some(9)),
+            (Severity::Warning, "raw-length", "web/index.html", Some(9)),
         ]
     );
-    assert!(!report.ok);
+    assert!(report.ok, "style never refuses a plugin");
 }
 
 #[test]
@@ -1156,4 +1150,37 @@ async fn real_chrome_renders_the_sdk_template_in_both_schemes() {
         std::fs::copy(&shot.path, format!("/tmp/shot-{}.png", shot.scheme.name())).unwrap();
     }
     assert!(report.rendered && report.errors.is_empty(), "{report:#?}");
+}
+
+#[test]
+fn raw_style_and_emoji_only_note_while_an_undeclared_permission_still_refuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let styled = with_body("<p style=\"padding: 13px; color: #ff0000\">done \u{2705}</p>");
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", &styled), ("main.js", CLEAN_JS)],
+    );
+    let report = lint_folder(&root);
+    assert!(report.ok, "{:#?}", report.findings);
+    let rules: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
+    for rule in ["raw-length", "raw-colour", "emoji"] {
+        assert!(rules.contains(&rule), "{rule}: {rules:?}");
+    }
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.severity == Severity::Warning)
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[
+            ("index.html", CLEAN_HTML),
+            ("main.js", "host.call(\"tickets.list\");"),
+        ],
+    );
+    assert!(!lint_folder(&root).ok, "an undeclared permission refuses");
 }

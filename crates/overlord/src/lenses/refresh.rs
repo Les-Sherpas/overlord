@@ -13,7 +13,6 @@ use overlord_core::{Clock, Env, Error};
 use overlord_db::Db;
 
 use super::actions::{MAX_BODY, js_len};
-use super::store::lint_problem;
 use super::store::{self, DueRun};
 use super::templates;
 use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
@@ -56,8 +55,6 @@ pub fn html_of(end: ScriptEnd, template: Option<&str>) -> Result<String, String>
                 Err(format!(
                     "its output is {units} characters, over {MAX_BODY}: print less"
                 ))
-            } else if let Some(problem) = lint_problem(&html) {
-                Err(format!("its output is refused: {problem}"))
             } else {
                 Ok(html)
             }
