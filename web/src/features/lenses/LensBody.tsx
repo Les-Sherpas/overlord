@@ -117,6 +117,9 @@ export function LensBody({
   /** Annotate is on: the frame's picker reports clicks, and `annotation` is the element picked and awaiting its comment. */
   const [annotating, setAnnotating] = useState(false);
   const [annotation, setAnnotation] = useState<MockupPick | null>(null);
+  /** The picker script shares the lens's document: a pick counts only while the user has Annotate on. */
+  const annotatingNow = useRef(false);
+  annotatingNow.current = annotating;
   if (drawn.html !== html || drawn.bridged !== bridged || drawn.annotatable !== annotatable) {
     setDrawn({ annotatable, bridged, generation: drawn.generation + 1, html });
     setAnnotating(false);
@@ -186,7 +189,7 @@ export function LensBody({
       }
       const picked = lensElementOf(event.data);
       const box = frame.current?.getBoundingClientRect();
-      if (picked !== null && box !== undefined) {
+      if (picked !== null && box !== undefined && annotatingNow.current) {
         setAnnotation({
           frameRect: { height: box.height, width: box.width, x: box.x, y: box.y },
           picked,
