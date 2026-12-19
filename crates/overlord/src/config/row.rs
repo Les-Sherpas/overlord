@@ -249,7 +249,8 @@ impl PanelFlag {
     pub const SECTIONS: [PanelFlag; 3] = [PanelFlag::Roles, PanelFlag::Pins, PanelFlag::Todos];
 
     /// The experimental flags, the progress flag first: `Section::Experimental` rows, off by default.
-    pub const EXPERIMENTAL: [PanelFlag; 2] = [PanelFlag::Progress, PanelFlag::Graph];
+    pub const EXPERIMENTAL: [PanelFlag; 3] =
+        [PanelFlag::Progress, PanelFlag::Graph, PanelFlag::Agentation];
 
     pub const fn name(self) -> &'static str {
         match self {

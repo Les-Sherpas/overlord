@@ -156,7 +156,15 @@ const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(
  * tokens and classes), the theme's base sheet and the frame's script ahead of the lens's HTML, which the parser puts
  * after them, so a `<style>` of the lens's comes later and wins any tie.
  */
-export function lensDocument(html: string, sheet: string, kit: string, bridge?: string): string {
+export function lensDocument(
+  html: string,
+  sheet: string,
+  kit: string,
+  {
+    bridge,
+    annotate = false,
+  }: { readonly bridge?: string | undefined; readonly annotate?: boolean } = {},
+): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
   const picker = annotate ? `<script>${PICKER_SCRIPT}</script>` : "";
   return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${picker}${html}`;

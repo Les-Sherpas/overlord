@@ -20,9 +20,11 @@ import { Button } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Toggle } from "@/components/atoms/Toggle";
 import { CiteActions } from "@/components/molecules/CiteActions";
+import { artifactPage } from "@/features/agentation/agentationClient";
 import {
   AnnotateToggle,
   LazyMockupAnnotationPopup,
+  type MockupPick,
 } from "@/features/agentation/MockupAnnotator";
 import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
