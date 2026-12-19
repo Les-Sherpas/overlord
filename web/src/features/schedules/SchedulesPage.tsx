@@ -7,7 +7,6 @@ import {
   scheduleRows,
 } from "@overlord/core/schedules/rows";
 import type { View } from "@overlord/core/table/view";
-import { cn } from "cn";
 import { CalendarClockIcon, PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
@@ -16,7 +15,7 @@ import { Callout } from "@/components/molecules/Callout";
 import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
-import { COMPACT_ICON } from "@/features/table/compact";
+import { HeaderToolButton } from "@/features/table/HeaderToolButton";
 import { usePanelFocus } from "@/features/table/panelParts";
 import { useDataTable } from "@/features/table/useDataTable";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
@@ -56,17 +55,7 @@ export type SchedulePanelRoute = {
  * the row; elsewhere (the empty block) the full button.
  */
 function AddSchedule({ onAdd }: { readonly onAdd: () => void }) {
-  return (
-    <Button
-      className={cn(COMPACT_ICON, "@max-3xl/toolbar:text-primary @max-3xl/toolbar:hover:bg-accent")}
-      onClick={onAdd}
-      size="header"
-      title="Add schedule"
-    >
-      <PlusIcon className="@3xl/toolbar:hidden" />
-      <span className="@max-3xl/toolbar:sr-only">Add schedule</span>
-    </Button>
-  );
+  return <HeaderToolButton icon={<PlusIcon />} label="Add schedule" onClick={onAdd} primary />;
 }
 
 /** The same action as the View menu's first row, where a phone reaches it; the plus keeps the primary tone. */

@@ -5,15 +5,10 @@ import { SUMMARY_SPLIT_KEY } from "@overlord/core/sessions/summarySplit";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useEffect, useState } from "react";
 import { expect, fn, userEvent, within } from "storybook/test";
-import { HeaderEdgeContext } from "@/components/organisms/PageHeader";
-import { BlockersButton } from "@/features/blockers/BlockersButton";
 import { BLOCKERS } from "@/features/blockers/fixtures";
-import { DockToggle } from "@/features/dock/DockToggle";
-import { NotifyBell } from "@/features/notify/Bell";
-import { MessagePinsButton } from "@/features/pins/MessagePinsButton";
-import { QuestionsButton } from "@/features/questions/QuestionsButton";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { HEADER_EDGE_API, withHeaderEdge } from "../../../.storybook/shell";
 import { HISTORY, LINKS_BY_SLUG, LONG_HISTORY, taskLink, withRuns } from "./fixtures";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
@@ -135,30 +130,18 @@ export const ClosedShown: Story = {
 
 /** The header bar as the shell draws it: the toolbar, then Questions, Blockers and the dock's button at its edge. */
 export const WithHeaderEdge: Story = {
-  decorators: [
-    (Story) => (
-      <HeaderEdgeContext
-        value={{
-          bell: <NotifyBell variant="header" />,
-          blockers: <BlockersButton />,
-          dockToggle: <DockToggle />,
-          messagePins: <MessagePinsButton />,
-          questions: <QuestionsButton />,
-        }}
-      >
-        <Story />
-      </HeaderEdgeContext>
-    ),
-  ],
+  decorators: [withHeaderEdge],
   parameters: {
     api: {
       ...meta.parameters.api,
-      "GET /api/approvals": { approvals: [] },
-      "GET /api/node-approvals": { approvals: [] },
+      ...HEADER_EDGE_API,
       "GET /api/snapshot": { ...fixture, blockers: BLOCKERS },
     },
   },
 };
+
+/** The header bar with its edge in the dark theme. */
+export const WithHeaderEdgeDark: Story = { ...WithHeaderEdge, globals: { theme: "dark" } };
 
 /** A watcher's last state on a ticket no session is on: held, so nothing updates it. */
 function held(progress: number) {

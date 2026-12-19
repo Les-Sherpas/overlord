@@ -352,7 +352,7 @@ export function ViewMenu<T extends RowData>({
             className={cn(
               COMPACT_ICON,
               // A sort that holds tints the trigger, as a filter does: the menu closed, the order still says it is not the page's.
-              holds && "bg-accent text-accent-foreground",
+              holds && "bg-accent text-accent-foreground @max-3xl/toolbar:text-accent-foreground",
             )}
             size="header"
             variant="outline"

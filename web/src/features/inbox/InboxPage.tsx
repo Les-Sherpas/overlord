@@ -13,7 +13,6 @@ import { cn } from "cn";
 import { CheckCheckIcon, InboxIcon, MailCheckIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
 import { useListMotion } from "@/components/atoms/AnimatedList";
-import { Button } from "@/components/atoms/Button";
 import { DropdownMenuItem } from "@/components/atoms/DropdownMenu";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { InlineCode } from "@/components/atoms/InlineCode";
@@ -22,7 +21,7 @@ import { useDockLayoutOrNull } from "@/features/dock/DockProvider";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import type { AttentionTone } from "@/features/table/BodyRow";
-import { COMPACT_ICON } from "@/features/table/compact";
+import { HeaderToolButton } from "@/features/table/HeaderToolButton";
 import { Pager } from "@/features/table/Pager";
 import { usePanelFocus, usePanelSteps } from "@/features/table/panelParts";
 import { useDataTable } from "@/features/table/useDataTable";
@@ -51,15 +50,12 @@ function NewTodo() {
   const { vocab, project, prompt } = usePanel();
   const noun = word(vocab, "todo");
   return (
-    <Button
-      className={cn(COMPACT_ICON, "@max-3xl/toolbar:text-primary @max-3xl/toolbar:hover:bg-accent")}
+    <HeaderToolButton
+      icon={<PlusIcon />}
+      label={`New ${noun}…`}
       onClick={() => prompt(newTodoPrompt(vocab, project))}
-      size="header"
-      title={`New ${noun}…`}
-    >
-      <PlusIcon className="@3xl/toolbar:hidden" />
-      <span className="@max-3xl/toolbar:sr-only">New {noun}…</span>
-    </Button>
+      primary
+    />
   );
 }
 

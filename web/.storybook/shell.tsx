@@ -114,6 +114,19 @@ export function ShellWorld({
   );
 }
 
+/** What the header edge's buttons read beside the snapshot: no approval waiting. */
+export const HEADER_EDGE_API = {
+  "GET /api/approvals": { approvals: [] },
+  "GET /api/node-approvals": { approvals: [] },
+};
+
+/** The page's header bar with the shell's edge buttons (Questions, Blockers, Pins, the dock's), and nothing else of it. */
+export const withHeaderEdge: Decorator = (Story) => (
+  <ShellWorld>
+    <Story />
+  </ShellWorld>
+);
+
 /** Posts what would pop up: a decision from a session and a failure the owner caused. */
 function Notices() {
   useEffect(() => {
