@@ -26,7 +26,18 @@ export const Route = createFileRoute("/_authed/tasks")({
 
 /** The tasks' table over the snapshot the shell polls, under the key the actions invalidate. */
 function Tasks() {
-  const { project, ...search } = Route.useSearch();
+  const { project, view: viewParam, ...search } = Route.useSearch();
+  const navigate = useNavigate();
+  // The view the URL names, else the one this workspace last used.
+  const mode: TasksMode = viewParam ?? readMode(project);
+  const onMode = (next: TasksMode) => {
+    writeMode(project, next);
+    void navigate({
+      replace: true,
+      search: (prev) => ({ ...prev, view: next === "graph" ? "graph" : undefined }),
+      to: ".",
+    });
+  };
   const table = useTableRoute(search, TICKETS_VIEW);
   const panel = usePanelSearch("task");
   const now = useNowEvery(AGE_STEP_MS);

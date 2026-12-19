@@ -1,5 +1,6 @@
 import type { Vocab } from "@overlord/api/vocab";
 import type { TaskGraph, TaskGraphTask } from "@overlord/core/sessions/taskGraph";
+import { taskStatusOf } from "@overlord/core/sessions/taskStatus";
 import type { Ref } from "react";
 import { ProgressBar } from "../ProgressBar";
 import { TaskStatusChip } from "../TaskStatusChip";

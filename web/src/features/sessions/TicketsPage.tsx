@@ -11,6 +11,7 @@ import { word } from "@overlord/core/vocab";
 import { ListTodoIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";

@@ -1,5 +1,5 @@
 import type { Vocab } from "@overlord/api/vocab";
-import type { Pulse as PulseTally } from "@overlord/core/sessions/attention";
+import type { PulseClass, Pulse as PulseTally } from "@overlord/core/sessions/attention";
 import { word } from "@overlord/core/vocab";
 import { StatStrip } from "@/components/molecules/StatStrip";
 
