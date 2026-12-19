@@ -7,6 +7,8 @@ import {
   DiffParseError,
   diskTree,
   type HeadTree,
+  MARKER_PLACEHOLDER,
+  markerCommand,
   needsSyntheticMarker,
   parseNameStatus,
   SIDECAR_SUFFIX,
@@ -82,6 +84,15 @@ describe("syntheticMarkerProblems", () => {
     );
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain(`${fixture}: an image or fixture without ${fixture}.synthetic`);
+    expect(problems[0]).toEndWith(
+      `printf '%s\\n' '<how it was made: generator, seed, invented names>' > '${fixture}.synthetic'`,
+    );
+  });
+
+  it("quotes the marker command's path so it runs as printed", () => {
+    expect(markerCommand("docs/reports/it's/a b.png.synthetic")).toEndWith(
+      `> 'docs/reports/it'\\''s/a b.png.synthetic'`,
+    );
   });
 
   it("passes a marked fixture and a marked screenshot", () => {
@@ -118,8 +129,18 @@ describe("syntheticMarkerProblems", () => {
         tree({ [shot]: "png", [`${shot}.synthetic`]: " \n" }),
       ),
     ).toEqual([
-      `${shot}.synthetic: empty; write how ${shot} was made (seed, generator, invented names)`,
+      `${shot}.synthetic: empty or still the placeholder; write how ${shot} was made (seed, generator, invented names)`,
     ]);
+  });
+
+  it("fails a marker still holding the printed command's placeholder", () => {
+    const shot = "docs/reports/x/a.png";
+    expect(
+      syntheticMarkerProblems(
+        [changed(shot), changed(`${shot}.synthetic`)],
+        tree({ [shot]: "png", [`${shot}.synthetic`]: `${MARKER_PLACEHOLDER}\n` }),
+      ),
+    ).toHaveLength(1);
   });
 
   it("fails a marker left behind by a deleted or renamed file", () => {

@@ -1,3 +1,8 @@
+Test data, screenshots and fixtures are synthetic: every image, recording, capture or fixture a pull request adds (a
+`docs/reports/**/*.png` included) carries a sibling `<file>.synthetic` saying how it was made, written by you only after
+confirming the data is invented; `just synthetic-data` (run by `just check-light`) names each file missing one and the
+command that adds it, as `pr / leaks` (`scripts/synthetic-data.ts`) would after a push.
+
 CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pull request (`pr / rust`,
 `pr / web`, `pr / leaks`), `main.yml` gates main (`main / rust`, `main / web`); each `rust` check aggregates the
 parallel jobs of `rust.yml` (lint, declare-eval, one instrumented build, partitioned tests, the coverage floor), and `release.yml`

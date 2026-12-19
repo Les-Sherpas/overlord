@@ -81,8 +81,10 @@ plugin-sdk-gen:
 check: check-light
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
-[doc("check without the workspace clippy: clippy on overlord-core and overlord-db alone, cargo fmt --check, overlord-db's test-only `unsynced` kept out of the shipped binary's graph, then biome over scripts/ and extension/, tsc over scripts/ and extension/")]
+[doc("check without the workspace clippy: `synthetic-data` (off on GitHub Actions, where `pr / leaks` runs it), clippy on overlord-core and overlord-db alone, cargo fmt --check, overlord-db's test-only `unsynced` kept out of the shipped binary's graph, then biome over scripts/ and extension/, tsc over scripts/ and extension/")]
 check-light:
+    # First, so a missing `.synthetic` marker fails in seconds, before the push that would cost a CI round.
+    if [ -z "${GITHUB_ACTIONS:-}" ]; then just --justfile "{{justfile()}}" synthetic-data; fi
     # overlord-core and overlord-db alone, without the `rt` feature the overlord crate turns on: they must build, and
     # lint clean, with no async runtime (overlord-guard runs on them).
     cargo clippy --locked -p overlord-core -p overlord-db --all-targets -- -D warnings
@@ -103,6 +105,17 @@ leaks base="origin/main":
       echo "leaks: gitleaks is not on PATH, only the synthetic-data check runs (CI runs both)" >&2
     fi
     git diff --name-status --no-renames -z "$merge_base" HEAD | bun scripts/synthetic-data.ts -
+
+[doc("`pr / leaks`' synthetic-data check (scripts/synthetic-data.ts) before you push: the files changed since the merge base of HEAD and BASE, committed or not (the working tree, untracked files included), each image or fixture needing its `<file>.synthetic` marker")]
+synthetic-data base="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    merge_base="$(git merge-base HEAD {{ quote(base) }})"
+    # The working tree against the merge base, then every untracked file as an added one: the same
+    # `--name-status -z` pairs the CI diff gives, so the same parser and verdicts apply.
+    { git diff --name-status --no-renames -z "$merge_base"
+      git ls-files --others --exclude-standard -z | while IFS= read -r -d '' path; do printf 'A\0%s\0' "$path"; done
+    } | bun scripts/synthetic-data.ts -
 
 [doc("Write the root openapi.json the routes generate (utoipa, crates/overlord/src/api/openapi.rs); `just test` fails on drift")]
 openapi:
