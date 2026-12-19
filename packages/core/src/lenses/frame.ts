@@ -1,5 +1,5 @@
 /**
- * The document an action card's HTML body is drawn in (`ActionCardBody`): the CSP, the base sheet that makes an
+ * The document a lens's HTML is drawn in (`LensBody`): the CSP, the base sheet that makes an
  * unstyled body look like the chat around it, and the script that reports its height to the host. The frame has an
  * opaque origin and reads nothing of the page, so the theme reaches it as literal values written into the sheet.
  */
@@ -8,18 +8,18 @@
  * `sandbox="allow-scripts"` alone gives the frame an opaque origin; this CSP closes the network (no `connect-src` and no
  * `font-src`, so `default-src 'none'` applies; images only inline). It comes first, ahead of every style and script.
  */
-export const CARD_CSP =
+export const LENS_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:";
 
 /** The message the frame posts each time its content changes height. */
-export const CARD_HEIGHT = "overlord-card-height";
+export const LENS_HEIGHT = "overlord-card-height";
 /** The message the host posts to the frame when the theme changes: `sheet` replaces the base sheet. */
-export const CARD_THEME = "overlord-card-theme";
+export const LENS_THEME = "overlord-card-theme";
 /** The id of the base sheet's `<style>` in the frame. */
 const SHEET_ID = "overlord-card-base";
 
-/** The theme a card body is drawn with, as the host reads it at the frame's place in the page. */
-export type CardTheme = {
+/** The theme a lens is drawn with, as the host reads it at the frame's place in the page. */
+export type LensTheme = {
   readonly scheme: "light" | "dark";
   /** Every colour token by name (`card-foreground`), its resolved value; the sheet sets each as `--<name>`. */
   readonly colours: Readonly<Record<string, string>>;
@@ -41,7 +41,7 @@ const safe = (value: string): string | null => {
   return trimmed === "" || trimmed.includes("<") ? null : trimmed;
 };
 
-function declarations(theme: CardTheme): string {
+function declarations(theme: LensTheme): string {
   const lines = [`color-scheme:${theme.scheme}`];
   for (const [name, value] of Object.entries(theme.colours)) {
     const kept = safe(value);
@@ -64,10 +64,11 @@ function declarations(theme: CardTheme): string {
 }
 
 /**
- * The element rules, every one under `:where()` so it weighs nothing: any rule of the card's own sheet wins. Colours
- * read the tokens (`var(--card-foreground)`), which a card may use as well.
+ * The element rules, every one under `:where()` and in the `lens-base` layer, under the kit's `components` layer
+ * (`LENS_KIT_SHEET` orders them): a kit class and any rule of the lens's own sheet win. Colours read the tokens
+ * (`var(--card-foreground)`), which a lens may use as well.
  */
-const RULES = `
+const RULES = `@layer lens-base{
 :where(html){font-family:var(--card-font,ui-monospace,monospace);font-size:var(--card-text,14px);line-height:var(--card-leading,1.6);color:var(--card-foreground);background:transparent;-webkit-text-size-adjust:100%;overflow-wrap:break-word}
 :where(body){margin:0}
 :where(body>:first-child){margin-top:0}
@@ -95,36 +96,37 @@ const RULES = `
 :where(img,svg,video,canvas){max-width:100%;height:auto}
 :where(button,input,select,textarea){font:inherit;color:inherit}
 ::selection{background:var(--selection)}
-`;
+}`;
 
 /** The base sheet for `theme`: its values on `:root`, then the element rules. */
-export function cardBaseSheet(theme: CardTheme): string {
+export function lensBaseSheet(theme: LensTheme): string {
   return `:root{${declarations(theme)}}${RULES}`;
 }
 
 /**
  * The frame's own script: posts the document's height at each change of its size (the `<html>` box is as tall as the
  * content, never the frame, so the frame can shrink as well as grow), and takes a new base sheet from its parent only,
- * as text, so a theme change restyles the card without reloading it.
+ * as text, so a theme change restyles the lens without reloading it.
  */
-const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${CARD_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${CARD_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
+const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
 
 /**
- * The frame's `srcdoc`: the CSP, the base sheet and the frame's script ahead of the card's HTML, which the parser puts
- * after them, so a `<style>` of the card's comes later and wins any tie.
+ * The frame's `srcdoc`: the CSP, the design-system kit (`kit`: its layer order, tokens and classes), the theme's base
+ * sheet and the frame's script ahead of the lens's HTML, which the parser puts after them, so a `<style>` of the lens's
+ * comes later and wins any tie.
  */
-export function cardSrcDoc(html: string, sheet: string, bridge?: string): string {
+export function lensSrcDoc(html: string, sheet: string, kit: string, bridge?: string): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
-  return `<meta http-equiv="Content-Security-Policy" content="${CARD_CSP}"><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
+  return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
 }
 
 /** The height a frame's message reports, or null for any other message. */
-export function cardHeightOf(data: unknown): number | null {
+export function lensHeightOf(data: unknown): number | null {
   if (typeof data !== "object" || data === null) {
     return null;
   }
   const { kind, height } = data as { kind?: unknown; height?: unknown };
-  return kind === CARD_HEIGHT &&
+  return kind === LENS_HEIGHT &&
     typeof height === "number" &&
     Number.isFinite(height) &&
     height >= 0

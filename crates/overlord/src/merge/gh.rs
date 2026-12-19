@@ -549,6 +549,111 @@ pub(crate) fn required_checks(
     Ok(names)
 }
 
+/// How many of a base branch's last commits [`base_ci_evidence`] reads for a check run or a commit status.
+pub const NO_CI_HISTORY: u32 = 10;
+
+/// The CI configurations [`base_ci_evidence`] looks for at the root of a base branch: GitHub Actions' workflows and
+/// Woodpecker's pipelines (Les Sherpas' two CI systems), as `(alias, path)`.
+const CI_PATHS: [(&str, &str); 4] = [
+    ("actions", ".github/workflows"),
+    ("woodpecker", ".woodpecker"),
+    ("woodpeckerYml", ".woodpecker.yml"),
+    ("woodpeckerYaml", ".woodpecker.yaml"),
+];
+
+/// Why `repo`'s `base` runs CI, read off GitHub now in one GraphQL read: a CI configuration on it ([`CI_PATHS`]), or a
+/// check run or commit status on one of its last [`NO_CI_HISTORY`] commits. `None` when it shows neither: the
+/// repository runs no CI on that branch, so a head no check ran on is not a head whose checks never started. The
+/// checks the base requires are the caller's to read ([`required_checks`]).
+pub(crate) fn base_ci_evidence(
+    exec: &dyn Exec,
+    env: &Env,
+    repo: &str,
+    base: &str,
+) -> Result<Option<String>, Error> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Err(Error::internal(format!("{repo} is no owner/name")));
+    };
+    // `object(expression:)` answers null for a missing path, where `Commit.file` fails the whole read. The base travels
+    // only in variables (`$<alias>` is `<base>:<path>`), never spliced into the query.
+    let (mut params, mut objects) = (String::new(), String::new());
+    for (alias, _) in CI_PATHS {
+        use std::fmt::Write as _;
+        let _ = write!(params, ", ${alias}: String!");
+        let _ = write!(objects, "{alias}: object(expression: ${alias}) {{ oid }} ");
+    }
+    let query = format!(
+        "query($owner: String!, $name: String!, $ref: String!, $n: Int!{params}) {{ repository(owner: $owner, name: \
+         $name) {{ {objects}ref(qualifiedName: $ref) {{ target {{ ... on Commit {{ history(first: $n) {{ nodes {{ oid \
+         statusCheckRollup {{ state }} }} }} }} }} }} }} }}"
+    );
+    let mut fields: Vec<String> = vec![
+        format!("query={query}"),
+        format!("owner={owner}"),
+        format!("name={name}"),
+        format!("ref=refs/heads/{base}"),
+    ];
+    fields.extend(
+        CI_PATHS
+            .iter()
+            .map(|(alias, path)| format!("{alias}={base}:{path}")),
+    );
+    let history = format!("n={NO_CI_HISTORY}");
+    let mut call = vec!["gh", "api", "graphql"];
+    for field in &fields {
+        call.extend(["-f", field.as_str()]);
+    }
+    call.extend(["-F", history.as_str()]);
+    let read = exec.run(&call_with(&call, env));
+    if read.code != 0 {
+        return Err(gh_failed(
+            &format!("gh api graphql (CI of {repo}@{base})"),
+            &read.err,
+        ));
+    }
+    let reply: serde_json::Value = serde_json::from_str(&read.out).map_err(|e| {
+        Error::internal(format!("CI of {repo}@{base}: {e}: {}", js_trim(&read.out)))
+    })?;
+    ci_evidence_of(&reply, repo, base)
+}
+
+/// [`base_ci_evidence`]'s reading of GitHub's `reply`.
+fn ci_evidence_of(
+    reply: &serde_json::Value,
+    repo: &str,
+    base: &str,
+) -> Result<Option<String>, Error> {
+    let Some(repository) = reply.pointer("/data/repository").filter(|r| !r.is_null()) else {
+        return Err(Error::internal(format!(
+            "CI of {repo}@{base}: GitHub returned no repository: {reply}"
+        )));
+    };
+    if let Some((_, path)) = CI_PATHS
+        .iter()
+        .find(|(alias, _)| repository.get(*alias).is_some_and(|o| !o.is_null()))
+    {
+        return Ok(Some(format!("{base} holds `{path}`")));
+    }
+    let Some(commits) = repository
+        .pointer("/ref/target/history/nodes")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Err(Error::internal(format!(
+            "CI of {repo}@{base}: GitHub shows no history of {base}: {reply}"
+        )));
+    };
+    Ok(commits
+        .iter()
+        .find(|c| c.get("statusCheckRollup").is_some_and(|r| !r.is_null()))
+        .map(|c| {
+            let oid = c
+                .get("oid")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            format!("checks ran on {base}'s commit {}", crate::sha::short(oid))
+        }))
+}
+
 /// What GitHub answered an update-branch or a merge the land asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Asked {
@@ -1128,6 +1233,59 @@ mod tests {
             exec.calls()[0].argv.iter().any(|a| a == "--include"),
             "without --include gh hides the status of a reply it cannot parse"
         );
+    }
+
+    fn ci_reply(objects: &[&str], commits: &Value) -> Value {
+        let mut repository = json!({ "ref": { "target": { "history": { "nodes": commits } } } });
+        for (alias, _) in CI_PATHS {
+            repository[alias] = if objects.contains(&alias) {
+                json!({ "oid": "abc" })
+            } else {
+                Value::Null
+            };
+        }
+        json!({ "data": { "repository": repository } })
+    }
+
+    #[test]
+    fn a_base_with_no_ci_file_and_no_check_on_its_last_commits_runs_no_ci() {
+        let quiet = json!([{ "oid": "a1", "statusCheckRollup": null }, { "oid": "b2", "statusCheckRollup": null }]);
+        assert_eq!(
+            ci_evidence_of(&ci_reply(&[], &quiet), "o/r", "main").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_workflow_or_a_woodpecker_pipeline_on_the_base_shows_it_runs_ci_before_any_check_ran() {
+        let quiet = json!([{ "oid": "a1", "statusCheckRollup": null }]);
+        assert_eq!(
+            ci_evidence_of(&ci_reply(&["actions"], &quiet), "o/r", "main").unwrap(),
+            Some("main holds `.github/workflows`".to_owned())
+        );
+        assert_eq!(
+            ci_evidence_of(&ci_reply(&["woodpeckerYml"], &quiet), "o/r", "main").unwrap(),
+            Some("main holds `.woodpecker.yml`".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_check_on_one_of_the_bases_last_commits_shows_it_runs_ci_without_a_config_file() {
+        let checked = json!([
+            { "oid": "a1", "statusCheckRollup": null },
+            { "oid": "b2c3d4e5f6a7", "statusCheckRollup": { "state": "SUCCESS" } },
+        ]);
+        assert_eq!(
+            ci_evidence_of(&ci_reply(&[], &checked), "o/r", "main").unwrap(),
+            Some("checks ran on main's commit b2c3d4e".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_unreadable_repository_or_base_is_an_error_never_no_ci() {
+        assert!(ci_evidence_of(&json!({ "data": { "repository": null } }), "o/r", "main").is_err());
+        let no_ref = json!({ "data": { "repository": { "ref": null } } });
+        assert!(ci_evidence_of(&no_ref, "o/r", "main").is_err());
     }
 
     #[test]

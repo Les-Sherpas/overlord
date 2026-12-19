@@ -741,54 +741,74 @@ export const HomeOnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
 /** At the desk with everything at once, the Questions list one tap away: rule one's case at the desk. */
 export const HomeAtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });
 
-const APT_CARD = {
+const APT_LENS = {
   actions: [
     { danger: false, default: true, id: "fix", label: "Fix it" },
     { danger: false, default: false, id: "later", label: "Later" },
   ],
-  body: "<p>The apt publish step timed out twice this week, both times on the upload of the arm64 deb.</p><ul><li>Raise the step's timeout from 10 to 20 minutes</li><li>Retry the upload once before failing</li></ul>",
+  html: "<p>The apt publish step timed out twice this week, both times on the upload of the arm64 deb.</p><ul><li>Raise the step's timeout from 10 to 20 minutes</li><li>Retry the upload once before failing</li></ul>",
   id: "apt-timeout",
   title: "Fix the OMP apt publish timeout?",
 };
 
-const PANEL_CARD = {
+const PANEL_LENS = {
   actions: [
     { danger: false, default: true, id: "install", label: "Install" },
     { danger: false, default: false, id: "revise", label: "Revise" },
     { danger: true, default: false, id: "drop", label: "Drop it" },
   ],
-  body: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
+  html: "<h3>Tasks panel v2</h3><p>One row per open task: its title, its slot and what it waits on, the oldest first.</p><table><tr><th>Task</th><th>Waits on</th></tr><tr><td>apt-timeout</td><td>review</td></tr><tr><td>card-body-theme</td><td>CI</td></tr></table>",
   id: "tasks-panel",
   title: "Install the Tasks panel v2?",
 };
 
-/** A `card` call as the transcript holds it. */
-function cardEntry(call: string, card: typeof APT_CARD, at: number) {
+/** A `lens_set` call as the transcript holds it. */
+function lensEntry(call: string, lens: typeof APT_LENS, at: number) {
   return {
-    action_card: card,
     at,
-    call: { id: call, name: "card" },
+    call: { id: call, name: "mcp__overlord_lens_set" },
     id: null,
-    key: `card:${call}`,
-    role: "card",
-    text: card.title,
+    key: `lens:${call}`,
+    lens: { id: lens.id, title: lens.title },
+    role: "lens",
+    text: lens.title,
     ts: null,
   };
 }
 
-/** The pending row of the Tasks panel card, as the snapshot lists it: its buttons as a form, and the card. */
+/** A lens as `GET /api/lenses/{id}` answers: its HTML, its buttons and the ask raised for them. */
+function lensRead(
+  lens: typeof APT_LENS,
+  ask: { row: number; state: "open" | "answered"; choice: string | null },
+) {
+  return {
+    actions: lens.actions,
+    ask: { id: lens.id, note: null, ...ask },
+    html: lens.html,
+    id: lens.id,
+    placement: "chat",
+    script: null,
+    session: "Lead",
+    set_by: "Lead",
+    set_ts: 1,
+    template: null,
+    title: lens.title,
+  };
+}
+
+/** The pending row of the Tasks panel lens, as the snapshot lists it: its buttons as a form, and the lens. */
 const PANEL_ASK: AskJson = {
-  call: "toolu_panel",
-  card: PANEL_CARD,
+  call: "tasks-panel",
   created: ASKED,
-  html: '<form><fieldset><legend>Install the Tasks panel v2?</legend><label><input type="radio" name="action" value="install" checked> Install</label><label><input type="radio" name="action" value="revise"> Revise</label><label><input type="radio" name="action" value="drop"> Drop it</label></fieldset><label>Note (optional) <textarea name="note"></textarea></label></form>',
+  html: "",
   id: 5,
+  lens: { actions: PANEL_LENS.actions, id: PANEL_LENS.id, title: PANEL_LENS.title },
   session: "Lead",
   slug: null,
   urgent: null,
 };
 
-const CARD_ENTRIES = [
+const LENS_ENTRIES = [
   ...ENTRIES,
   say(
     "assistant",
@@ -796,11 +816,11 @@ const CARD_ENTRIES = [
     "The OMP apt publish timed out again on the arm64 deb.",
     START + 400_000,
   ),
-  cardEntry("toolu_apt", APT_CARD, START + 401_000),
+  lensEntry("toolu_apt", APT_LENS, START + 401_000),
   say(
     "user",
     "user:3",
-    '[ask toolu_apt] Card "Fix the OMP apt publish timeout?": the user chose "Fix it" (fix).',
+    '[ask apt-timeout] Card "Fix the OMP apt publish timeout?": the user chose "Fix it" (fix).',
     START + 460_000,
   ),
   say(
@@ -809,11 +829,11 @@ const CARD_ENTRIES = [
     "On it: the timeout goes to 20 minutes with one retry. Meanwhile the Tasks panel v2 is built.",
     START + 470_000,
   ),
-  cardEntry("toolu_panel", PANEL_CARD, START + 480_000),
+  lensEntry("toolu_panel", PANEL_LENS, START + 480_000),
 ];
 
-/** The main session's chat after two cards with buttons: one answered, one waiting in the Questions list. */
-function withCards(phone: boolean): Story {
+/** The main session's chat after two lenses with buttons: one answered, one open in the chat and in the Questions list. */
+function withLenses(phone: boolean): Story {
   const base = homeWith({ asks: [PANEL_ASK], phone });
   return {
     ...base,
@@ -821,20 +841,30 @@ function withCards(phone: boolean): Story {
       ...base.parameters,
       api: {
         ...base.parameters?.["api"],
+        "GET /api/lenses/apt-timeout": lensRead(APT_LENS, {
+          choice: "fix",
+          row: 4,
+          state: "answered",
+        }),
+        "GET /api/lenses/tasks-panel": lensRead(PANEL_LENS, {
+          choice: null,
+          row: 5,
+          state: "open",
+        }),
         "GET /api/sessions/Lead/transcript": {
           ...HOME_API["GET /api/sessions/Lead/transcript"],
-          entries: CARD_ENTRIES,
+          entries: LENS_ENTRIES,
         },
       },
     },
   };
 }
 
-/** At the desk, after two cards: the chat shows the conversation, the cards wait in the Questions list. */
-export const HomeAtTheDeskWithCards: Story = withCards(false);
+/** At the desk, after two lenses: the chat draws both, the open one with live buttons, and the Questions list holds it too. */
+export const HomeAtTheDeskWithLenses: Story = withLenses(false);
 
-/** On a phone, after two cards. */
-export const HomeOnAPhoneWithCards: Story = withCards(true);
+/** On a phone, after two lenses. */
+export const HomeOnAPhoneWithLenses: Story = withLenses(true);
 
 /** A node session whose node went silent: `laptop-work`, then `node asleep`, in the head. */
 export const NodeAsleep: Story = { parameters: { api: ASLEEP_API } };

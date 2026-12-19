@@ -294,6 +294,7 @@ function useTableModel<T extends RowData>({
 }: DataTableOptions<T>) {
   const { folded: defaultFolded = [], hidden: defaultHidden = [] } = defaults;
   const [folded, setFolded] = useStoredList(`workspace.table.${name}.folded`, defaultFolded);
+  const stored = useStoredWidths(name);
   const {
     aside,
     empty: blankColumns,
@@ -301,8 +302,10 @@ function useTableModel<T extends RowData>({
     onVisibilityChange,
     phone,
     visibility,
-  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, rows, defaultHidden);
-  const stored = useStoredWidths(name);
+  } = useColumnVisibility(`workspace.table.${name}.hidden`, columns, rows, {
+    defaultHidden,
+    room: stored.room,
+  });
   const { sizes, setSizes, dragging } = stored;
   const viewed = viewTableOptions(view, onView);
   const table = useTable({

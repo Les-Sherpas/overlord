@@ -1,25 +1,26 @@
 import {
-  CARD_THEME,
-  type CardTheme,
-  cardBaseSheet,
-  cardHeightOf,
-  cardSrcDoc,
-} from "@overlord/core/chat/cardFrame";
-import {
   LENS_BRIDGE,
   LENS_RESPONSE,
   type LensRequest,
   lensRequestOf,
 } from "@overlord/core/lenses/bridge";
+import {
+  LENS_THEME,
+  type LensTheme,
+  lensBaseSheet,
+  lensHeightOf,
+  lensSrcDoc,
+} from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LENS_KIT_SHEET } from "./lensKit";
 
-/** Before the frame reports its height: about four lines of text, so a card does not jump from nothing. */
+/** Before the frame reports its height: about four lines of text, so a lens does not jump from nothing. */
 const FIRST_HEIGHT = 96;
 
 /** The theme as the page resolves it where the frame sits: inside `.reading`, the chat's own tokens apply. */
-function themeAt(element: Element): CardTheme {
+function themeAt(element: Element): LensTheme {
   const style = getComputedStyle(element);
   const read = (property: string) => style.getPropertyValue(property).trim();
   return {
@@ -35,13 +36,13 @@ function themeAt(element: Element): CardTheme {
 }
 
 /**
- * The only way a card's HTML is drawn: in a frame that runs its scripts and nothing else. `sandbox="allow-scripts"`
+ * The only way a lens's HTML is drawn: in a frame that runs its scripts and nothing else. `sandbox="allow-scripts"`
  * alone gives it an opaque origin, so it reads none of this app's storage or cookies and cannot reach its DOM or submit
- * forms, and the CSP closes the network (`CARD_CSP`). The buttons are never in the body: the host draws them outside
- * the frame (`ActionCard`). The body is drawn on the chat's theme (`cardBaseSheet`), a change of theme is posted to the
+ * forms, and the CSP closes the network (`LENS_CSP`). The buttons are never in the body: the host draws them outside
+ * the frame (`LensMessage`). The body is drawn on the chat's theme (`lensBaseSheet`), a change of theme is posted to the
  * frame without reloading it, and the frame is as tall as its content, up to a cap past which it scrolls.
  */
-export function ActionCardBody({
+export function LensBody({
   html,
   title,
   className,
@@ -68,8 +69,8 @@ export function ActionCardBody({
     if (frame.current === null) {
       return;
     }
-    sheet.current = cardBaseSheet(themeAt(frame.current));
-    setSrcDoc(cardSrcDoc(html, sheet.current, bridged ? LENS_BRIDGE : undefined));
+    sheet.current = lensBaseSheet(themeAt(frame.current));
+    setSrcDoc(lensSrcDoc(html, sheet.current, LENS_KIT_SHEET, bridged ? LENS_BRIDGE : undefined));
   }, [html, bridged]);
 
   useEffect(() => {
@@ -78,10 +79,10 @@ export function ActionCardBody({
       if (el === null) {
         return;
       }
-      const next = cardBaseSheet(themeAt(el));
+      const next = lensBaseSheet(themeAt(el));
       if (next !== sheet.current) {
         sheet.current = next;
-        el.contentWindow?.postMessage({ kind: CARD_THEME, sheet: next }, "*");
+        el.contentWindow?.postMessage({ kind: LENS_THEME, sheet: next }, "*");
       }
     };
     // The scheme is `<html>`'s class, a colour theme its inline style, the Reading settings its data attributes.
@@ -92,7 +93,7 @@ export function ActionCardBody({
       if (target === undefined || target === null || event.source !== target) {
         return;
       }
-      const reported = cardHeightOf(event.data);
+      const reported = lensHeightOf(event.data);
       if (reported !== null) {
         setHeight(reported);
       }

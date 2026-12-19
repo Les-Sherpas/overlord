@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 127, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 128, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 126;
+const BEFORE_POOL_GONE: usize = 127;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -4838,7 +4838,7 @@ fn step_109_admits_card_asks() {
     .unwrap();
     let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (2, 'Lead', 0, 'b', '{}', 2, 'card')";
     assert!(c.execute(card, []).is_err(), "the kind is the step's");
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..109]).unwrap();
     c.execute(card, []).unwrap();
     assert_eq!(
         rows_of(
@@ -4851,6 +4851,35 @@ fn step_109_admits_card_asks() {
         c.execute("UPDATE asks SET kind = 'note' WHERE id = 2", [])
             .is_err()
     );
+}
+
+/// Step 127: `lenses.actions` is `[]` for a lens kept before it, `asks.kind` admits `lens` instead of `card`, an open
+/// card ask ends `gone` and a settled one reads as a `lens` ask.
+#[test]
+fn step_127_moves_card_asks_to_lens_asks_and_adds_lens_actions() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..126]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'plan', 'chat', 'Lead', 'Plan', 'Lead', 1, 1);
+         INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'a', '{}', 1, 'pending', 'card'),
+           (2, 'Lead', 0, 'b', '{}', 2, 'answered', 'card'),
+           (3, 'Lead', 0, 'c', '<form></form>', 3, 'pending', 'tool');",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || kind || ' ' || state FROM asks ORDER BY id"
+        ),
+        ["1 lens gone", "2 lens answered", "3 tool pending"]
+    );
+    assert_eq!(rows_of(&c, "SELECT actions FROM lenses"), ["[]"]);
+    let card = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (9, 'Lead', 0, 'z', '{}', 9, 'card')";
+    assert!(c.execute(card, []).is_err(), "`card` is no kind any more");
 }
 
 /// Step 110: the sweeper's rows, tables, settings and pin columns go; a note it closed reads as marked done, its own
@@ -5450,11 +5479,11 @@ fn step_125_records_each_nudge_once_per_session_and_ticket() {
     assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
 }
 
-/// Step 127: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 128: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_127_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(126);
+fn step_128_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(127);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5481,8 +5510,8 @@ fn step_127_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..127]).unwrap();
-    assert_eq!(version(&c), 127);
+    migrate(&c, &MIGRATIONS[..128]).unwrap();
+    assert_eq!(version(&c), 128);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(

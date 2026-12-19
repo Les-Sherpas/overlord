@@ -84,6 +84,9 @@ struct FakeGh {
     /// `gh api repos/<repo>/contents/<path>?ref=<ref>` replies, by that path lowercased: the file's text, or the error
     /// `gh` says (none: not found, HTTP 404).
     contents: Mutex<BTreeMap<String, Result<String, String>>>,
+    /// The repositories, lowercased `owner/repo`, that run no CI: `gh api graphql`'s CI read (`gh::base_ci_evidence`)
+    /// shows no CI configuration and no check on their base. Any other holds `.github/workflows`.
+    no_ci: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -228,6 +231,33 @@ impl Exec for FakeGh {
                         "GraphQL: Could not resolve to a PullRequest with the number of {number}."
                     )),
                 }
+            }
+            ["gh", "api", "graphql", rest @ ..]
+                if rest.iter().any(|a| a.contains("history(first:")) =>
+            {
+                let field = |name: &str| {
+                    rest.iter()
+                        .find_map(|a| a.strip_prefix(&format!("{name}=")))
+                        .unwrap_or_default()
+                };
+                let repo = format!("{}/{}", field("owner"), field("name")).to_lowercase();
+                let workflows = if lock(&self.no_ci).contains(&repo) {
+                    Value::Null
+                } else {
+                    json!({ "oid": "w1" })
+                };
+                Program::ok(
+                    json!({ "data": { "repository": {
+                        "actions": workflows,
+                        "woodpecker": null,
+                        "woodpeckerYml": null,
+                        "woodpeckerYaml": null,
+                        "ref": { "target": { "history": { "nodes": [
+                            { "oid": "b1", "statusCheckRollup": null }
+                        ] } } }
+                    } } })
+                    .to_string(),
+                )
             }
             ["gh", "api", path, "--jq", _] if path.contains("/rules/branches/") => {
                 let repo = path

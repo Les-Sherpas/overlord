@@ -12,12 +12,14 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
+use super::actions::{LensAction, MAX_BODY, MAX_TITLE, is_lens_id, js_len};
 use super::templates;
 use crate::caller::profile_in;
 use crate::config::stored::stored_value;
 use crate::idleness::cases::{Interpreter, interpreter_of};
+use crate::plugins::lint::lint_lens_html;
 use crate::profile::Profile;
-use crate::session_files::action_card::{MAX_BODY, MAX_TITLE, is_card_id, js_len};
+use crate::store::asks::{self, AskState};
 use crate::store::blockers::{self, NewProbe, ProbePurpose, ProbeState};
 use crate::store::sessions::main_name;
 
@@ -165,12 +167,24 @@ pub struct NewLens<'a> {
     pub template: Option<&'a str>,
     pub fields: Option<&'a Map<String, Value>>,
     pub script: Option<NewScript<'a>>,
+    /// The buttons that answer the agent: none, or 2 to 3 with one default; a chat lens's only.
+    pub actions: &'a [LensAction],
 }
 
-/// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the `card` tool's rule;
-/// a template's rendered HTML is held to the body's.
+/// The first kit-lint error of `html`, as its message and fix; `None` when it passes ([`lint_lens_html`]).
+pub fn lint_problem(html: &str) -> Option<String> {
+    lint_lens_html(html).into_iter().next().map(|f| {
+        format!(
+            "the HTML breaks the design-system kit: {}; {}",
+            f.message, f.fix
+        )
+    })
+}
+
+/// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the lens rule; a body
+/// and a template's rendered HTML must pass the kit lint, and only a chat lens carries actions.
 pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
-    if !is_card_id(lens.id) {
+    if !is_lens_id(lens.id) {
         return Some(format!(
             "the id `{}` is not kebab-case: use lowercase words joined by dashes, at most 64 characters",
             lens.id
@@ -212,6 +226,15 @@ pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
             "the body is over {MAX_BODY} characters: cut it, and inline no large image"
         ));
     }
+    if let Some(problem) = lens.body.and_then(lint_problem) {
+        return Some(problem);
+    }
+    if !lens.actions.is_empty() && lens.placement != LensPlacement::Chat {
+        return Some(
+            "actions answer the agent from a chat: set `placement` chat, or drop `actions` from a dashboard lens"
+                .to_owned(),
+        );
+    }
     match lens.script {
         None if lens.template.is_none() && lens.body.is_none_or(|b| js_trim(b).is_empty()) => Some(
             "a lens shows a `body`, a `template` with its `fields`, or a `script`'s output: give one".to_owned(),
@@ -250,6 +273,8 @@ pub struct LensRow {
     pub title: String,
     pub template: Option<String>,
     pub body: Option<String>,
+    /// Its buttons, none for `[]`.
+    pub actions: Vec<LensAction>,
     /// Its script's interval; none for a lens without a script.
     pub every_s: Option<i64>,
     /// Its script's last good output, rendered.
@@ -263,7 +288,7 @@ pub struct LensRow {
     pub set_ts: f64,
 }
 
-const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts";
+const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts, actions";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
     let placement: String = r.get(1)?;
@@ -285,6 +310,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
         run_ts: r.get(10)?,
         set_by: r.get(11)?,
         set_ts: r.get(12)?,
+        actions: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or_default(),
     })
 }
 
@@ -346,10 +372,14 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
                     "template `{name}` renders over {MAX_BODY} characters: pass fewer fields"
                 )));
             }
+            if let Some(problem) = lint_problem(&html) {
+                return Err(Error::refused(format!("template `{name}`: {problem}")));
+            }
             Some(html)
         }
         _ => lens.body.map(str::to_owned),
     };
+    let actions_json = serde_json::to_string(lens.actions).map_err(Error::internal)?;
     let probe = probe_name(lens.id);
     db.atomically(|| -> Result<bool, Error> {
         let old = get(db, key, lens.id)?;
@@ -405,10 +435,10 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
             .is_some_and(|s| old_script.as_deref() == Some(s.script))
             && old.as_ref().is_some_and(|o| o.template.as_deref() == lens.template);
         db.conn().execute(
-            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts, actions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?12)
              ON CONFLICT (workspace, id) DO UPDATE SET title=excluded.title, template=excluded.template,
-               body=excluded.body, every_s=excluded.every_s, set_by=excluded.set_by, set_ts=excluded.set_ts,
+               body=excluded.body, actions=excluded.actions, every_s=excluded.every_s, set_by=excluded.set_by, set_ts=excluded.set_ts,
                shown=CASE WHEN ?11 THEN shown END, shown_ts=CASE WHEN ?11 THEN shown_ts END,
                error=CASE WHEN ?11 THEN error END, run_ts=CASE WHEN ?11 THEN run_ts END",
             params![
@@ -422,17 +452,27 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
                 lens.script.map(|s| s.every_s),
                 by,
                 now,
-                kept
+                kept,
+                actions_json
             ],
         )?;
+        if let Some(session) = lens.session {
+            asks::raise_lens_ask(db, session, lens.id, js_trim(lens.title), lens.actions, now)?;
+        }
         Ok(pending)
     })
 }
 
-/// Remove lens `id` and its script; false when workspace `key` has no such lens. Its open review closes by itself.
-pub fn remove(db: &Db, key: &str, id: &str) -> Result<bool, Error> {
+/// Remove lens `id` and its script; false when workspace `key` has no such lens. Its open review closes by itself, and
+/// so does its open ask.
+pub fn remove(db: &Db, key: &str, id: &str, now: f64) -> Result<bool, Error> {
     db.atomically(|| -> Result<bool, Error> {
         blockers::remove_probe(db, key, &probe_name(id))?;
+        if let Some(old) = get(db, key, id)?
+            && let Some(session) = old.session
+        {
+            asks::close_lens_ask(db, &session, id, now)?;
+        }
         let gone = db.conn().execute(
             "DELETE FROM lenses WHERE workspace=?1 AND id=?2",
             params![key, id],
@@ -527,9 +567,40 @@ pub struct Lens {
     pub html: Option<String>,
     #[schema(required = true)]
     pub script: Option<LensScript>,
+    /// The buttons that answer the agent; `[]` for none.
+    #[schema(required = true)]
+    pub actions: Vec<LensAction>,
+    /// The ask raised for its actions; none without actions.
+    #[schema(required = true)]
+    pub ask: Option<LensAsk>,
     /// Who set it: a session's name, or the user.
     pub set_by: String,
     pub set_ts: f64,
+}
+
+/// Where the ask a lens's actions raised stands.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct LensAsk {
+    /// The `[ask <id>]` the agent's answer opens with: the lens's id.
+    pub id: String,
+    /// The asks row, which `POST /api/asks/{row}/answer` answers.
+    pub row: i64,
+    pub state: LensAskState,
+    /// The action the user chose, once answered.
+    #[schema(required = true)]
+    pub choice: Option<String>,
+    /// The note they added to it.
+    #[schema(required = true)]
+    pub note: Option<String>,
+}
+
+/// How a lens's ask stands: waiting, answered, or closed unanswered (dismissed, or gone with its session).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LensAskState {
+    Open,
+    Answered,
+    Cancelled,
 }
 
 /// Lenses of a workspace.
@@ -557,7 +628,37 @@ pub fn lens(db: &Db, key: &str, row: LensRow) -> Result<Lens, Error> {
             })
         }
     };
+    let ask = match row.session.as_deref() {
+        Some(session) if !row.actions.is_empty() => {
+            asks::lens_ask_of(db, session, &row.id)?.map(|a| {
+                let data: Option<Value> = a
+                    .answer
+                    .as_deref()
+                    .and_then(|t| serde_json::from_str(t).ok());
+                let field = |name: &str| {
+                    data.as_ref()
+                        .and_then(|d| d.get(name))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                LensAsk {
+                    id: row.id.clone(),
+                    row: a.id,
+                    state: match a.state {
+                        AskState::Pending => LensAskState::Open,
+                        AskState::Answered => LensAskState::Answered,
+                        _ => LensAskState::Cancelled,
+                    },
+                    choice: field("action"),
+                    note: field("note").filter(|n| !n.is_empty()),
+                }
+            })
+        }
+        _ => None,
+    };
     Ok(Lens {
+        actions: row.actions,
+        ask,
         html: row.shown.or(row.body),
         id: row.id,
         placement: row.placement,
@@ -607,6 +708,7 @@ mod tests {
             template: None,
             fields: None,
             script: None,
+            actions: &[],
         }
     }
 
@@ -654,8 +756,8 @@ mod tests {
             ],
             "a set by id replaces the lens in its place"
         );
-        assert!(remove(&db, KEY, "deploys").unwrap());
-        assert!(!remove(&db, KEY, "deploys").unwrap());
+        assert!(remove(&db, KEY, "deploys", T0).unwrap());
+        assert!(!remove(&db, KEY, "deploys", T0).unwrap());
         assert_eq!(dashboard(&db).len(), 1);
     }
 
@@ -775,7 +877,7 @@ mod tests {
         assert_eq!(v.script.as_ref().unwrap().review, "pending");
         assert_eq!(v.script.unwrap().error, None);
 
-        assert!(remove(&db, KEY, "deploys").unwrap());
+        assert!(remove(&db, KEY, "deploys", T0).unwrap());
         assert!(
             blockers::probe(&db, KEY, &probe).unwrap().is_none(),
             "the script goes with its lens"
@@ -793,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn what_the_card_tool_refuses_a_lens_refuses_too() {
+    fn a_lens_is_refused_for_what_the_lens_rule_refuses() {
         let refused = |lens: NewLens<'_>| lens_problem(&lens).unwrap();
         assert!(refused(plain("Not Kebab", "<p/>")).contains("kebab-case"));
         assert!(
@@ -901,5 +1003,202 @@ mod tests {
         let e = set(&db, KEY, &plain("one-more", "<p/>"), "Ann", T0).unwrap_err();
         assert!(e.message().contains("remove one"), "{}", e.message());
         set(&db, KEY, &plain("i0", "<p>again</p>"), "Ann", T0).unwrap();
+    }
+
+    #[test]
+    fn a_body_that_breaks_the_kit_is_refused_naming_the_token_fix() {
+        let refused = |body: &str| lens_problem(&plain("a", body)).unwrap();
+        let colour = refused("<p style=\"color:#ff0000\">x</p>");
+        assert!(
+            colour.contains("design-system kit") && colour.contains("var(--"),
+            "{colour}"
+        );
+        let length = refused("<div style=\"padding: 13px\">x</div>");
+        assert!(
+            length.contains("13px") && length.contains("calc(var(--spacing)"),
+            "{length}"
+        );
+        let block = refused("<style>p { color: #fff }</style><p>x</p>");
+        assert!(block.contains("var(--"), "{block}");
+        assert_eq!(
+            lens_problem(&plain(
+                "a",
+                "<p style=\"color: var(--foreground); padding: calc(var(--spacing) * 3)\">x</p>"
+            )),
+            None
+        );
+        let e = set(
+            &world(),
+            KEY,
+            &plain("a", "<p style=\"color:#ff0000\">x</p>"),
+            "Ann",
+            T0,
+        )
+        .unwrap_err();
+        assert!(e.message().contains("var(--"), "{}", e.message());
+    }
+
+    #[test]
+    fn a_script_output_that_breaks_the_kit_is_not_shown() {
+        let bad = "<p style=\"color:#ff0000\">x</p>";
+        assert!(
+            lint_problem(bad)
+                .unwrap()
+                .starts_with("the HTML breaks the design-system kit")
+        );
+        let ended = |stdout: &str| {
+            crate::lenses::refresh::html_of(
+                crate::idleness::probes::ScriptEnd::Exited {
+                    code: Some(0),
+                    stdout: stdout.to_owned(),
+                    stderr: String::new(),
+                },
+                None,
+            )
+        };
+        let why = ended(bad).unwrap_err();
+        assert!(
+            why.starts_with("its output is refused: the HTML breaks"),
+            "{why}"
+        );
+        assert_eq!(ended("<p>ok</p>").unwrap(), "<p>ok</p>");
+    }
+
+    fn chat<'a>(id: &'a str, session: &'a str, actions: &'a [LensAction]) -> NewLens<'a> {
+        NewLens {
+            placement: LensPlacement::Chat,
+            session: Some(session),
+            actions,
+            ..plain(id, "<p>Ship?</p>")
+        }
+    }
+
+    fn action(id: &str, default: bool) -> LensAction {
+        LensAction {
+            id: id.to_owned(),
+            label: id.to_uppercase(),
+            default,
+            danger: false,
+        }
+    }
+
+    fn ask_of_lens(db: &Db, id: &str) -> Option<LensAsk> {
+        lenses(db, KEY, Filter::default())
+            .unwrap()
+            .lenses
+            .into_iter()
+            .find(|l| l.id == id)
+            .unwrap()
+            .ask
+    }
+
+    #[test]
+    fn a_chat_lens_with_actions_raises_one_open_ask_and_new_actions_replace_it() {
+        let db = world();
+        let go = [action("go", true), action("stop", false)];
+        set(&db, KEY, &chat("ship", "Lead", &go), "Lead", T0).unwrap();
+        let first = ask_of_lens(&db, "ship").unwrap();
+        assert_eq!(
+            (first.id.as_str(), first.state, first.choice.clone()),
+            ("ship", LensAskState::Open, None)
+        );
+        let shown = lenses(&db, KEY, Filter::default())
+            .unwrap()
+            .lenses
+            .remove(0);
+        assert_eq!(shown.actions, go);
+        // The same actions again keep the one open ask.
+        set(&db, KEY, &chat("ship", "Lead", &go), "Lead", T0 + 1.0).unwrap();
+        assert_eq!(ask_of_lens(&db, "ship").unwrap().row, first.row);
+        assert_eq!(
+            crate::store::asks::pending_asks(&db, &["Lead".to_owned()])
+                .unwrap()
+                .len(),
+            1
+        );
+        // Other actions supersede it.
+        let other = [action("later", true), action("never", false)];
+        set(&db, KEY, &chat("ship", "Lead", &other), "Lead", T0 + 2.0).unwrap();
+        let second = ask_of_lens(&db, "ship").unwrap();
+        assert_ne!(second.row, first.row);
+        let old = crate::store::asks::ask_of(&db, first.row).unwrap().unwrap();
+        assert_eq!(old.state, AskState::Superseded);
+        assert_eq!(
+            crate::store::asks::pending_asks(&db, &["Lead".to_owned()])
+                .unwrap()
+                .len(),
+            1
+        );
+        // The answer shows on the lens.
+        crate::store::asks::settle_ask(
+            &db,
+            second.row,
+            AskState::Answered,
+            Some(r#"{"action":"later","note":"after lunch"}"#),
+            Some("user"),
+            T0 + 3.0,
+        )
+        .unwrap();
+        let answered = ask_of_lens(&db, "ship").unwrap();
+        assert_eq!(
+            (
+                answered.state,
+                answered.choice.as_deref(),
+                answered.note.as_deref()
+            ),
+            (LensAskState::Answered, Some("later"), Some("after lunch"))
+        );
+        // Without actions the lens shows no ask; removing it closes an open one.
+        set(&db, KEY, &chat("ship", "Lead", &go), "Lead", T0 + 4.0).unwrap();
+        let reopened = ask_of_lens(&db, "ship").unwrap();
+        assert_eq!(reopened.state, LensAskState::Open);
+        set(&db, KEY, &chat("ship", "Lead", &[]), "Lead", T0 + 5.0).unwrap();
+        assert_eq!(ask_of_lens(&db, "ship"), None);
+        assert_eq!(
+            crate::store::asks::ask_of(&db, reopened.row)
+                .unwrap()
+                .unwrap()
+                .state,
+            AskState::Superseded
+        );
+        set(&db, KEY, &chat("ship", "Lead", &go), "Lead", T0 + 6.0).unwrap();
+        assert!(remove(&db, KEY, "ship", T0 + 7.0).unwrap());
+        assert_eq!(
+            crate::store::asks::pending_asks(&db, &["Lead".to_owned()])
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn actions_are_refused_on_the_dashboard_off_the_main_session_and_when_they_break_the_rule() {
+        let db = world();
+        let go = [action("go", true), action("stop", false)];
+        let on_dashboard = NewLens {
+            actions: &go,
+            ..plain("board", "<p/>")
+        };
+        assert!(
+            lens_problem(&on_dashboard)
+                .unwrap()
+                .contains("set `placement` chat")
+        );
+        let e = set(&db, KEY, &chat("ship", "Ann", &go), "Ann", T0).unwrap_err();
+        assert!(
+            e.message().contains("only the main session asks"),
+            "{}",
+            e.message()
+        );
+        assert_eq!(
+            get(&db, KEY, "ship").unwrap(),
+            None,
+            "a refused set stores nothing"
+        );
+        let none_default = [action("go", false), action("stop", false)];
+        let lone = [action("go", true)];
+        // The rule itself is `lenses::actions`'s; a lens carries only actions it let through.
+        assert!(crate::lenses::actions::actions_of(&json!(none_default)).is_err());
+        assert!(crate::lenses::actions::actions_of(&json!(lone)).is_err());
     }
 }

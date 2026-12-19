@@ -4,7 +4,8 @@
 use axum::http::{Method, StatusCode};
 use serde_json::json;
 
-use super::api_support::{As, Fixture, KEY, T0, app, send};
+use super::api_support::{As, Fixture, KEY, T0, app, send, sign_in};
+use crate::lenses::actions::{LensAction, parse_actions};
 use crate::lenses::refresh::refresh_one;
 use crate::lenses::store::{self, LensPlacement, NewLens, NewScript};
 use crate::store::blockers::review_probe;
@@ -23,6 +24,7 @@ fn plain<'a>(id: &'a str, body: &'a str) -> NewLens<'a> {
         template: None,
         fields: None,
         script: None,
+        actions: &[],
     }
 }
 
@@ -238,4 +240,125 @@ async fn a_template_renders_each_run_and_a_failing_run_keeps_the_last_good_outpu
     let lens = store::lens(&db, KEY, store::get(&db, KEY, "flaky").unwrap().unwrap()).unwrap();
     assert_eq!(lens.html.as_deref(), Some("<p>body</p>"));
     assert!(lens.script.unwrap().error.unwrap().starts_with("exit 2"));
+}
+
+fn go_or_wait() -> Vec<LensAction> {
+    parse_actions(
+        r#"[{"id": "go", "label": "Go", "default": true}, {"id": "wait", "label": "Wait", "danger": true}]"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_chat_lens_with_actions_is_read_with_its_ask_and_a_click_reaches_the_agent() {
+    let f = Fixture::new();
+    let now = T0 + 5.0;
+    let go = go_or_wait();
+    let lens = NewLens {
+        placement: LensPlacement::Chat,
+        session: Some("Lead"),
+        actions: &go,
+        ..plain("ship", "<p>Ship v2?</p>")
+    };
+    store::set(&f.open_db(), KEY, &lens, "Lead", T0).unwrap();
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let shown = send(
+        &api,
+        Method::GET,
+        &format!("/api/lenses/ship?{}", q()),
+        &As::Bearer,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(
+        shown["actions"],
+        json!([
+            {"id": "go", "label": "Go", "default": true, "danger": false},
+            {"id": "wait", "label": "Wait", "default": false, "danger": true}
+        ])
+    );
+    let row = shown["ask"]["row"].as_i64().unwrap();
+    assert_eq!(
+        (
+            shown["ask"]["id"].clone(),
+            shown["ask"]["state"].clone(),
+            shown["ask"]["choice"].clone()
+        ),
+        (json!("ship"), json!("open"), json!(null))
+    );
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    let click = json!({ "data": { "action": "wait", "note": "after the demo" }, "lines": "Wait" });
+    let res = send(
+        &api,
+        Method::POST,
+        &format!("/api/asks/{row}/answer"),
+        &browser,
+        Some(&click.to_string()),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(
+        f.rpc.calls().last().cloned(),
+        Some(json!([
+            "steer",
+            "Lead",
+            "[ask ship] Card \"Deploys\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
+            []
+        ]))
+    );
+    let after = send(
+        &api,
+        Method::GET,
+        &format!("/api/lenses/ship?{}", q()),
+        &As::Bearer,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(
+        after["ask"],
+        json!({"id": "ship", "row": row, "state": "answered", "choice": "wait", "note": "after the demo"})
+    );
+}
+
+#[test]
+fn a_dashboard_lens_with_actions_and_actions_that_break_the_rule_are_refused() {
+    let f = Fixture::new();
+    let go = go_or_wait();
+    let on_dashboard = NewLens {
+        actions: &go,
+        ..plain("board", "<p>x</p>")
+    };
+    let e = store::set(&f.open_db(), KEY, &on_dashboard, "Lead", T0).unwrap_err();
+    assert!(
+        e.message().contains("set `placement` chat"),
+        "{}",
+        e.message()
+    );
+    for (text, why) in [
+        (
+            r#"[{"id": "go", "label": "Go", "default": true}]"#,
+            "2 to 3 actions, not 1",
+        ),
+        (
+            r#"[{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]"#,
+            "exactly one default, not 0",
+        ),
+        (
+            r#"[{"id": "a", "label": "A", "default": true}, {"id": "a", "label": "B"}]"#,
+            "named twice",
+        ),
+        (
+            r#"[{"id": "A", "label": "A", "default": true}, {"id": "b", "label": "B"}]"#,
+            "not kebab-case",
+        ),
+        (r#"{"id": "a"}"#, "no list"),
+        ("not json", "JSON array"),
+    ] {
+        let e = parse_actions(text).unwrap_err();
+        assert!(e.message().contains(why), "{text}: {}", e.message());
+    }
 }

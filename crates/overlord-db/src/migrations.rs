@@ -1434,7 +1434,24 @@ END;",
     // runs, written before its brief so the brief is the role's prompt. A session's `sessions.profile` stays the
     // built-in its placement runs on (`documentalist` for scratch, `worker` for worktree).
     &|c: &Connection| c.execute_batch(ROLES),
-    // 127: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // 127: a chat lens carries the buttons of the retired `card` tool (`overlord::lenses::store`): `lenses.actions` is
+    // their JSON array (`[]` for none), and the asks they raise are kind `lens` (`overlord::store::asks::raise_lens_ask`),
+    // not `card`. A card still open when this ran can no longer be answered: it ends `gone`; the rest keep their rows.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';
+             UPDATE asks SET state = 'gone' WHERE kind = 'card' AND state = 'pending';",
+        )?;
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (kind IN ('form','tool','card'))",
+            "CHECK (kind IN ('form','tool','lens'))",
+            127,
+        )?;
+        c.execute_batch("UPDATE asks SET kind = 'lens' WHERE kind = 'card';")
+    },
+    // 128: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
     // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
     // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
     // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
@@ -1448,7 +1465,7 @@ END;",
             "sessions",
             "'triager','reviewer','orchestrator'",
             "'triager','orchestrator'",
-            127,
+            128,
         )
     },
 ];
@@ -1548,7 +1565,7 @@ const DROP_WATCHER_STATUS: &str = "
        AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
             OR json_type(state, '$.waiting_on') IS NOT NULL);";
 
-/// Step 127's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// Step 128's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
 /// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
 const REVIEWER_POOL_GONE: &str = "
     CREATE TABLE merge_self_reviews (

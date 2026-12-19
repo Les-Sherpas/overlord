@@ -10,7 +10,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -266,6 +266,47 @@ describe("a log that holds only the latest part of the conversation", () => {
     await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
     expect(log.scrollTop).toBe(300);
     rect.mockRestore();
+  });
+});
+
+describe("a session's chat lenses", () => {
+  const lensEntry = (call: string, at: number) =>
+    entry({
+      at,
+      call: { id: call, name: "mcp__overlord_lens_set" },
+      lens: { id: "release", title: "Ship the release?" },
+      role: "lens",
+      text: "Ship the release?",
+    });
+
+  it("draw the lens live in the flow, and an earlier entry of the same id as replaced", async () => {
+    serve({
+      "GET /api/lenses/:id": () => ({
+        actions: [],
+        ask: null,
+        html: "<p>Ready to ship</p>",
+        id: "release",
+        placement: "chat",
+        script: null,
+        session: SESSION,
+        set_by: SESSION,
+        set_ts: 1,
+        template: null,
+        title: "Ship the release?",
+      }),
+      "GET /api/sessions": () => [],
+    });
+    const log = await renderTranscript([lensEntry("l1", AT), lensEntry("l2", AT + 1_000)]);
+    const lenses = await within(log).findAllByRole("article", { name: "Lens: Ship the release?" });
+    expect(lenses).toHaveLength(2);
+    expect(within(lenses[0] as HTMLElement).getByText("Replaced")).toBeTruthy();
+    expect(within(lenses[1] as HTMLElement).queryByText("Replaced")).toBeNull();
+    await waitFor(() =>
+      expect(lenses[1]?.querySelector("iframe")?.getAttribute("srcdoc")).toContain(
+        "<p>Ready to ship</p>",
+      ),
+    );
+    expect(lenses[0]?.querySelector("iframe")).toBeNull();
   });
 });
 

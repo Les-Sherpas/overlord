@@ -61,9 +61,10 @@ text = '''
      findings still open on that head after your fixes, `summary` what the reviews found, what you fixed and what you
      dismissed and why).
    - `merge_update` (`slot`, `ready: true`). It refuses a head with no self-review with 0 open findings recorded on
-     it (one on an older head does not count), a red or running check, a missing required one, a head no check ran on,
-     and a head that conflicts with its base; `ci_override` with a reason covers only red checks, the rare exception for a
-     CI outage or a check the pull request cannot affect.
+     it (one on an older head does not count), a red or running check, a missing required one, a head no check ran on
+     (unless its repository runs no CI at all: no workflow, no required check and no check on its base; the board then
+     says "no CI on this repository"), and a head that conflicts with its base; `ci_override` with a reason covers only
+     red checks or a head no check ran on, the rare exception for a CI outage or a check the pull request cannot affect.
    A ready slot whose head turns red goes back to `preparing` and you are told; a red head is never called. Message nobody
    and end your turn: the {{ t_orchestrator }} calls ready slots in the order that lands work fastest, and you are not
    told when yours is called. From then on you push only to fix what is sent back to you (step 5).

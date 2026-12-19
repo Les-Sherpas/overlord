@@ -14,19 +14,19 @@ const DAY_MS = 24 * HOUR_MS;
  * while the ask is neither urgent nor stale. An urgent or stale ask, and any card, is answered in its reader.
  */
 export function inlineChoices(ask: AskJson, now: number): readonly QuickChoice[] | null {
-  if (ask.card !== undefined || ask.urgent !== null || askIsStale(ask, now)) {
+  if (ask.lens !== undefined || ask.urgent !== null || askIsStale(ask, now)) {
     return null;
   }
   return askChoices(ask);
 }
 
 /**
- * What kind of answer an ask takes, as its row says it: "Card · Install · Revise", "Triage · 3 of 7 answered" (from the
+ * What kind of answer an ask takes, as its row says it: "Lens · Install · Revise", "Triage · 3 of 7 answered" (from the
  * owner's draft), "Form · 4 questions", or the options of a plain choice ("Keep · Remove"). Never the ask's text.
  */
 export function askKindLine(ask: AskJson, project: string): string {
-  if (ask.card !== undefined) {
-    return ["Card", ...ask.card.actions.map((action) => action.label)].join(" · ");
+  if (ask.lens !== undefined) {
+    return ["Lens", ...ask.lens.actions.map((action) => action.label)].join(" · ");
   }
   const parts = peekAskDraft(project, ask.id) ?? parseAsk(ask.html, { other: ask.call != null });
   const controls = parts.filter((part) => part.kind !== "prose" && part.kind !== "hidden");

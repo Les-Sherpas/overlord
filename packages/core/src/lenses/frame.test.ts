@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
-  CARD_CSP,
-  CARD_HEIGHT,
-  type CardTheme,
-  cardBaseSheet,
-  cardHeightOf,
-  cardSrcDoc,
-} from "./cardFrame";
+  LENS_CSP,
+  LENS_HEIGHT,
+  type LensTheme,
+  lensBaseSheet,
+  lensHeightOf,
+  lensSrcDoc,
+} from "./frame";
 
 const TEXT = { family: "Geist, sans-serif", leading: "1.6", mono: "monospace", size: "13px" };
-const DARK: CardTheme = {
+const DARK: LensTheme = {
   colours: { "card-foreground": "rgb(236 238 242)", border: "rgb(40 44 52)" },
   scheme: "dark",
   text: TEXT,
 };
-const LIGHT: CardTheme = {
+const LIGHT: LensTheme = {
   colours: { "card-foreground": "rgb(26 29 36)", border: "rgb(220 223 230)" },
   scheme: "light",
   text: TEXT,
@@ -22,8 +22,8 @@ const LIGHT: CardTheme = {
 
 describe("the card base sheet", () => {
   it("switches its colours and color-scheme with the theme", () => {
-    const dark = cardBaseSheet(DARK);
-    const light = cardBaseSheet(LIGHT);
+    const dark = lensBaseSheet(DARK);
+    const light = lensBaseSheet(LIGHT);
     expect(dark).toContain("color-scheme:dark");
     expect(dark).toContain("--card-foreground:rgb(236 238 242)");
     expect(light).toContain("color-scheme:light");
@@ -32,7 +32,7 @@ describe("the card base sheet", () => {
   });
 
   it("styles elements only under :where(), so a card's own rule always wins", () => {
-    const rules = cardBaseSheet(DARK)
+    const rules = lensBaseSheet(DARK)
       .split("\n")
       .filter((line) => /^[a-z:]/u.test(line));
     const weighted = rules.filter(
@@ -42,7 +42,7 @@ describe("the card base sheet", () => {
   });
 
   it("drops a value that could close the style element it is written into", () => {
-    const sheet = cardBaseSheet({
+    const sheet = lensBaseSheet({
       ...DARK,
       colours: { ...DARK.colours, primary: "red</style><script>alert(1)</script>" },
     });
@@ -52,13 +52,17 @@ describe("the card base sheet", () => {
 });
 
 describe("the card srcdoc", () => {
-  const doc = cardSrcDoc("<p>Body</p><style>p{color:red}</style>", cardBaseSheet(DARK));
+  const doc = lensSrcDoc(
+    "<p>Body</p><style>p{color:red}</style>",
+    lensBaseSheet(DARK),
+    "@layer lens-base, components;.ov-row{display:flex}",
+  );
 
   it("opens with the CSP, which is as strict as before", () => {
     expect(
-      doc.startsWith(`<meta http-equiv="Content-Security-Policy" content="${CARD_CSP}">`),
+      doc.startsWith(`<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}">`),
     ).toBe(true);
-    expect(CARD_CSP).toBe(
+    expect(LENS_CSP).toBe(
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:",
     );
   });
@@ -71,6 +75,14 @@ describe("the card srcdoc", () => {
     expect(doc.indexOf("--card-foreground")).toBeLessThan(doc.indexOf("p{color:red}"));
   });
 
+  it("puts the element rules in the lens-base layer, so a kit class or the lens's own style wins over them", () => {
+    const sheet = lensBaseSheet(DARK);
+    expect(sheet).toContain("@layer lens-base{");
+    expect(doc.indexOf("@layer lens-base, components;")).toBeLessThan(
+      doc.indexOf("@layer lens-base{"),
+    );
+  });
+
   it("uses no network: no link, import, url() or font face of its own", () => {
     const own = doc.slice(0, doc.indexOf("<p>Body</p>"));
     expect(own).not.toMatch(/<link|@import|url\(|@font-face|https?:/u);
@@ -79,11 +91,11 @@ describe("the card srcdoc", () => {
 
 describe("the height a frame reports", () => {
   it("reads only its own message with a finite, non-negative number", () => {
-    expect(cardHeightOf({ height: 120, kind: CARD_HEIGHT })).toBe(120);
-    expect(cardHeightOf({ height: 120, kind: "other" })).toBeNull();
-    expect(cardHeightOf({ height: -1, kind: CARD_HEIGHT })).toBeNull();
-    expect(cardHeightOf({ height: Number.NaN, kind: CARD_HEIGHT })).toBeNull();
-    expect(cardHeightOf({ height: "9", kind: CARD_HEIGHT })).toBeNull();
-    expect(cardHeightOf(null)).toBeNull();
+    expect(lensHeightOf({ height: 120, kind: LENS_HEIGHT })).toBe(120);
+    expect(lensHeightOf({ height: 120, kind: "other" })).toBeNull();
+    expect(lensHeightOf({ height: -1, kind: LENS_HEIGHT })).toBeNull();
+    expect(lensHeightOf({ height: Number.NaN, kind: LENS_HEIGHT })).toBeNull();
+    expect(lensHeightOf({ height: "9", kind: LENS_HEIGHT })).toBeNull();
+    expect(lensHeightOf(null)).toBeNull();
   });
 });

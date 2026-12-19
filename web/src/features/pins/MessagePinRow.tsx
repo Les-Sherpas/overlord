@@ -16,10 +16,10 @@ export function MessagePinRow({
   readonly pin: MessagePin;
   readonly project: string;
   readonly onUnpin: (id: string) => void;
-  readonly renderLens?: ((lensId: string) => ReactNode) | undefined;
+  readonly renderLens?: ((lensId: string, project: string) => ReactNode) | undefined;
 }) {
   const { open } = usePanel();
-  const lens = pin.lens_id === null ? null : renderLens?.(pin.lens_id);
+  const lens = pin.lens_id === null ? null : renderLens?.(pin.lens_id, project);
   return (
     <li
       className="flex min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0"

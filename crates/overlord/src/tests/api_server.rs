@@ -16,7 +16,8 @@ use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::watch::WatchCursor;
 use crate::store::asks::{
-    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_card, raise_tool_ask, withdraw_ask,
+    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_lens_ask, raise_tool_ask,
+    withdraw_ask,
 };
 use crate::store::overrides::{ModelOverride, override_of, put_override};
 use crate::store::sessions::{NewSession, add_worker, session_load};
@@ -1553,28 +1554,27 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
     );
 }
 
-/// The main session's action card: the snapshot lists it with its card, a bearer or client token cannot click it
-/// (`user_only`, 409), an unknown button leaves it open, and the user's click reaches the main session as a message
-/// naming the button and their note; a click that never reached her leaves the card open, to click again.
+/// The main session's chat lens with buttons: the snapshot lists its ask with the lens, a bearer or client token cannot
+/// click it (`user_only`, 409), an unknown button leaves it open, and the user's click reaches the main session as a
+/// message naming the button and their note; a click that never reached her leaves the ask open, to click again.
 #[tokio::test]
-async fn the_users_click_on_the_main_sessions_card_reaches_it_as_a_message() {
+async fn the_users_click_on_the_main_sessions_lens_reaches_it_as_a_message() {
     let f = Fixture::new();
     let now = T0 + 10.0;
-    let args = json!({
-        "id": "tasks-panel",
-        "title": "Tasks panel v2",
-        "body": "<p>Ready</p>",
-        "actions": [{"id": "ship", "label": "Ship it", "default": true}, {"id": "wait", "label": "Wait"}]
-    });
-    let id = raise_card(
+    let buttons: Vec<crate::lenses::actions::LensAction> = serde_json::from_value(json!([
+        {"id": "ship", "label": "Ship it", "default": true, "danger": false},
+        {"id": "wait", "label": "Wait", "default": false, "danger": false}
+    ]))
+    .unwrap();
+    let id = raise_lens_ask(
         &f.open_db(),
         "Lead",
-        "toolu_c",
-        args.as_object().unwrap(),
+        "tasks-panel",
+        "Tasks panel v2",
+        &buttons,
         T0,
     )
     .unwrap()
-    .id
     .unwrap();
     let mut deps = f.deps_at(now);
     deps.web = Some(Fixture::web());
@@ -1582,10 +1582,11 @@ async fn the_users_click_on_the_main_sessions_card_reaches_it_as_a_message() {
     let snap = get(&api, &format!("/api/snapshot?{}", project()))
         .await
         .json();
-    assert_eq!(snap["asks"][0]["call"], json!("toolu_c"));
-    assert_eq!(snap["asks"][0]["card"]["id"], json!("tasks-panel"));
+    assert_eq!(snap["asks"][0]["call"], json!("tasks-panel"));
+    assert_eq!(snap["asks"][0]["lens"]["id"], json!("tasks-panel"));
+    assert_eq!(snap["asks"][0].get("card"), None);
     assert_eq!(
-        snap["asks"][0]["card"]["actions"][0],
+        snap["asks"][0]["lens"]["actions"][0],
         json!({"id": "ship", "label": "Ship it", "default": true, "danger": false})
     );
     let path = format!("/api/asks/{id}/answer");
@@ -1626,7 +1627,7 @@ async fn the_users_click_on_the_main_sessions_card_reaches_it_as_a_message() {
         Some(json!([
             "steer",
             "Lead",
-            "[ask toolu_c] Card \"Tasks panel v2\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
+            "[ask tasks-panel] Card \"Tasks panel v2\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
             []
         ]))
     );

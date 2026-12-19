@@ -310,7 +310,7 @@ pub(crate) fn push_lines(lines: &mut Vec<String>, entry: &ReadEntry, blobs: &Pat
             Role::User | Role::Assistant | Role::Irc => USER_MAX,
             Role::Tool => TOOL_MAX,
             Role::Result => RESULT_MAX,
-            Role::Thinking | Role::Ask | Role::Card | Role::Notice => continue,
+            Role::Thinking | Role::Ask | Role::Card | Role::Lens | Role::Notice => continue,
         };
         let text = item.text.trim();
         if text.is_empty() {

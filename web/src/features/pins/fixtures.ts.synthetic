@@ -1,1 +1,1 @@
-Fixture MESSAGE_PINS: three invented pinned messages (a user question, an assistant reply, one with a pinned lens id), authored by hand for the MessagePinsButton story and tests; no real data.
+Fixtures MESSAGE_PINS and COST_LENS: three invented pinned messages (a user question, an assistant reply, one with a pinned lens id) and the invented provider-cost lens it carried, authored by hand for the MessagePinsButton story and tests; no real data.

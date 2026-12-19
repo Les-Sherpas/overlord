@@ -30,7 +30,7 @@ use crate::merge::attach::{
 use crate::merge::gh::ignored_checks;
 use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
-use crate::merge::ready_gate::{NotReady, ReadyFacts, not_ready, read_ready};
+use crate::merge::ready_gate::{Checkless, NotReady, ReadyFacts, not_ready, read_ready};
 use crate::merge::slots::{
     Call, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, SlotState, Update,
     approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
@@ -401,22 +401,23 @@ async fn default_branch(
     .map_err(Error::internal)
 }
 
-/// The ready gate of `--ready` (`merge::ready_gate`): the slot's pull request on GitHub now. `None` when its head is
-/// ready, or the slot is not about to become ready; refused when it is not and no `--ci-override` stands in; the
-/// override's reason, the names of the red checks it covers and the refusal it bypassed when one does. An override
-/// covers red checks only: never a running or missing one, a head no check ran on, nor a conflict.
+/// The ready gate of `--ready` (`merge::ready_gate`): the slot's pull request on GitHub now. [`GatePassed::Green`] when
+/// its head is ready, or the slot is not about to become ready; [`GatePassed::NoCi`] when no check ran on it because
+/// its repository runs no CI; refused when it is not ready and no `--ci-override` stands in; the override's reason, the
+/// names of the red checks it covers and the refusal it bypassed when one does. An override covers red checks, or a
+/// head no check ran on (it then names no check); never a running or missing required one, nor a conflict.
 async fn ci_gate(
     k: &Keyed,
     exec: &Arc<dyn Exec>,
     github: &DaemonGithub,
     slot: &Slot,
     ci_override: Option<&str>,
-) -> Result<Option<CiOverride>, Error> {
+) -> Result<GatePassed, Error> {
     let Some(pr) = slot
         .pr
         .filter(|_| matches!(slot.state, SlotState::Preparing | SlotState::Expired))
     else {
-        return Ok(None);
+        return Ok(GatePassed::Green);
     };
     let read = read_ready(&k.db, exec, github, &k.key, &slot.repo, pr)
         .await
@@ -430,7 +431,7 @@ async fn ci_gate(
         })?;
     let ignored = ignored_checks(&k.db(), &k.key)?;
     let head = read.view.head.as_str();
-    let verdict = |covered: &[String]| {
+    let verdict = |covered: &[String], checkless: Checkless| {
         not_ready(&ReadyFacts {
             mergeable: &read.view.mergeable,
             rollup: &read.view.rollup,
@@ -438,31 +439,53 @@ async fn ci_gate(
             required: &read.required,
             covered,
             admission: None,
+            checkless,
         })
     };
-    let Some(problem) = verdict(&[]) else {
-        return Ok(None);
+    let Some(problem) = verdict(&[], Checkless::of(read.no_ci, false)) else {
+        return Ok(if read.no_ci {
+            GatePassed::NoCi
+        } else {
+            GatePassed::Green
+        });
     };
     let refusal = problem.refusal(&slot.label(), &slot.base, head);
-    let (Some(reason), NotReady::Red(red_checks)) = (ci_override, &problem) else {
+    let Some(reason) = ci_override else {
         return Err(Error::refused(refusal));
     };
-    let covered: Vec<String> = red_checks.iter().map(|c| c.name.clone()).collect();
-    if let Some(other) = verdict(&covered) {
+    // What the override covers: the checks red now, or "no check ran" (no check named).
+    let covered: Vec<String> = match &problem {
+        NotReady::Red(red_checks) => red_checks.iter().map(|c| c.name.clone()).collect(),
+        NotReady::NoChecks => Vec::new(),
+        _ => return Err(Error::refused(refusal)),
+    };
+    let checkless = Checkless::of(false, matches!(problem, NotReady::NoChecks));
+    if let Some(other) = verdict(&covered, checkless) {
         return Err(Error::refused(other.refusal(
             &slot.label(),
             &slot.base,
             head,
         )));
     }
-    Ok(Some(CiOverride {
+    Ok(GatePassed::Override(CiOverride {
         reason: reason.to_owned(),
         covered,
         refusal,
     }))
 }
 
-/// A `--ci-override` that stands: why, which red checks it covers, and what the gate would have said.
+/// How a `--ready` head passed the ready gate.
+enum GatePassed {
+    /// Its checks are green, or the slot is not about to become ready.
+    Green,
+    /// No check ran on it, and its repository runs no CI on its base (`ready_gate::NO_CI`).
+    NoCi,
+    /// A `--ci-override` stands in.
+    Override(CiOverride),
+}
+
+/// A `--ci-override` that stands: why, which red checks it covers (none for a head no check ran on), and what the gate
+/// would have said.
 struct CiOverride {
     reason: String,
     covered: Vec<String>,
@@ -519,10 +542,15 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
         edits.head = Some(full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?);
     }
-    let bypassed = if edits.ready {
+    let passed = if edits.ready {
         ci_gate(&k, &ctx.exec, &github, &slot, ci_override.as_deref()).await?
     } else {
-        None
+        GatePassed::Green
+    };
+    edits.no_ci = matches!(passed, GatePassed::NoCi);
+    let bypassed = match passed {
+        GatePassed::Override(o) => Some(o),
+        GatePassed::Green | GatePassed::NoCi => None,
     };
     if edits.ready
         && matches!(slot.state, SlotState::Preparing | SlotState::Expired)

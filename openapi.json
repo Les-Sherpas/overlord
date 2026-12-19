@@ -20609,32 +20609,6 @@
           }
         }
       },
-      "ActionCard": {
-        "type": "object",
-        "description": "What a `card` call shows. `id` is the card's own when the call named one, else the tool call's: a card raised again\nwith the same id revises the open one.",
-        "required": [
-          "id",
-          "title",
-          "actions"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "body": {
-            "type": "string"
-          },
-          "actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CardAction"
-            }
-          }
-        }
-      },
       "AgentCounts": {
         "type": "object",
         "description": "Every workspace's sessions, how many of their omp agents run, and how many subagents (`task` children) those agents\nrun now; `subagents` is null when omp's agent mesh cannot say.",
@@ -21008,7 +20982,7 @@
       },
       "AskJson": {
         "type": "object",
-        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` or `card`\ntool call it came from, so the chat draws it in place; a native form has none. A card's `html` is a form of its\nbuttons ([`card_form_html`]), for the places that answer any ask as a form; the chat draws `card` itself.",
+        "description": "A pending ask as the API and the panel show it: what to ask, and whose. `call` is the main session's `ask` tool call\nit came from (a lens ask's, the lens id), so the chat draws it in place; a native form has none. A lens ask's `html`\nis a form of its buttons ([`lens_form_html`]), for the places that answer any ask as a form; the chat draws the\nlens itself.",
         "required": [
           "session",
           "call",
@@ -21040,8 +21014,8 @@
           "id": {
             "type": "integer"
           },
-          "card": {
-            "$ref": "#/components/schemas/ActionCard"
+          "lens": {
+            "$ref": "#/components/schemas/AskLens"
           },
           "slug": {
             "type": [
@@ -21056,6 +21030,29 @@
               "null"
             ],
             "description": "Why the asker marked it urgent; null when it is not."
+          }
+        }
+      },
+      "AskLens": {
+        "type": "object",
+        "description": "What a `lens` ask holds: the lens it was raised for and its buttons. `id` is the lens's id.",
+        "required": [
+          "id",
+          "title",
+          "actions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LensAction"
+            }
           }
         }
       },
@@ -21635,32 +21632,6 @@
             "items": {
               "type": "string"
             }
-          }
-        }
-      },
-      "CardAction": {
-        "type": "object",
-        "description": "One host-drawn button.",
-        "required": [
-          "id",
-          "label",
-          "default",
-          "danger"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "default": {
-            "type": "boolean",
-            "description": "The recommended action: drawn as the primary button."
-          },
-          "danger": {
-            "type": "boolean",
-            "description": "An action that destroys or cannot be undone: drawn as a destructive button."
           }
         }
       },
@@ -25050,6 +25021,8 @@
           "template",
           "html",
           "script",
+          "actions",
+          "ask",
           "set_by",
           "set_ts"
         ],
@@ -25094,12 +25067,56 @@
               }
             ]
           },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LensAction"
+            },
+            "description": "The buttons that answer the agent; `[]` for none."
+          },
+          "ask": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LensAsk",
+                "description": "The ask raised for its actions; none without actions."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "set_by": {
             "type": "string",
             "description": "Who set it: a session's name, or the user."
           },
           "set_ts": {
             "type": "number"
+          }
+        }
+      },
+      "LensAction": {
+        "type": "object",
+        "description": "One host-drawn button.",
+        "required": [
+          "id",
+          "label",
+          "default",
+          "danger"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "The recommended action: drawn as the primary button."
+          },
+          "danger": {
+            "type": "boolean",
+            "description": "An action that destroys or cannot be undone: drawn as a destructive button."
           }
         }
       },
@@ -25121,6 +25138,53 @@
             "description": "Its body as text."
           }
         }
+      },
+      "LensAsk": {
+        "type": "object",
+        "description": "Where the ask a lens's actions raised stands.",
+        "required": [
+          "id",
+          "row",
+          "state",
+          "choice",
+          "note"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The `[ask <id>]` the agent's answer opens with: the lens's id."
+          },
+          "row": {
+            "type": "integer",
+            "description": "The asks row, which `POST /api/asks/{row}/answer` answers."
+          },
+          "state": {
+            "$ref": "#/components/schemas/LensAskState"
+          },
+          "choice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The action the user chose, once answered."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The note they added to it."
+          }
+        }
+      },
+      "LensAskState": {
+        "type": "string",
+        "description": "How a lens's ask stands: waiting, answered, or closed unanswered (dismissed, or gone with its session).",
+        "enum": [
+          "open",
+          "answered",
+          "cancelled"
+        ]
       },
       "LensPlacement": {
         "type": "string",
@@ -30749,6 +30813,7 @@
           "notice",
           "ask",
           "card",
+          "lens",
           "irc"
         ]
       },
@@ -32013,9 +32078,9 @@
                     "$ref": "#/components/schemas/Card",
                     "description": "What a ticket card names."
                   },
-                  "action_card": {
-                    "$ref": "#/components/schemas/ActionCard",
-                    "description": "What a `card` call's action card shows: its title, HTML body and buttons."
+                  "lens": {
+                    "$ref": "#/components/schemas/TranscriptLens",
+                    "description": "The chat lens a [`Role::Lens`] entry draws: its id and title; the lens itself is read from `GET /api/lenses`."
                   },
                   "error": {
                     "type": "boolean",
@@ -36510,9 +36575,9 @@
             "$ref": "#/components/schemas/Card",
             "description": "What a ticket card names."
           },
-          "action_card": {
-            "$ref": "#/components/schemas/ActionCard",
-            "description": "What a `card` call's action card shows: its title, HTML body and buttons."
+          "lens": {
+            "$ref": "#/components/schemas/TranscriptLens",
+            "description": "The chat lens a [`Role::Lens`] entry draws: its id and title; the lens itself is read from `GET /api/lenses`."
           },
           "error": {
             "type": "boolean",
@@ -36611,6 +36676,22 @@
             "type": "string"
           },
           "mimeType": {
+            "type": "string"
+          }
+        }
+      },
+      "TranscriptLens": {
+        "type": "object",
+        "description": "The chat lens a `lens_set` call sets.",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
             "type": "string"
           }
         }

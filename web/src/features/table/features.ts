@@ -44,6 +44,11 @@ type ListColumnMeta = {
   /** The narrowest page width it still shows at; a priority column has none. */
   readonly from?: "sm" | "md" | "lg";
   /**
+   * The least table width (px, as measured: beside an open panel it is less than the window) it still shows at, off a
+   * phone. A column that would not fit its floor leaves, so the primary column keeps its own.
+   */
+  readonly fromRoom?: number;
+  /**
    * On a phone (below `sm`) its cell leaves its column for the row's second line, under the primary cell's text, with
    * the row's other such cells: the table reads as a list there. A cell with no value is left out of the line.
    */

@@ -404,6 +404,9 @@ pub struct Update {
     /// The reason the session marks the slot ready although checks on its head are red (`ready_gate::not_ready`), and
     /// their names: logged as a `ci-override` event when `ready` takes effect, and recorded as the checks it covers.
     pub ci_override: Option<(String, Vec<String>)>,
+    /// The head passed the ready gate with no check because its repository runs no CI (`ready_gate::NO_CI`): logged as
+    /// a `no-ci` event when `ready` takes effect.
+    pub no_ci: bool,
 }
 
 /// Refresh a slot: a new attached head (which sends it back to `preparing`, a landing one included), the edits the plan
@@ -486,6 +489,16 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
                 if let Some((reason, checks)) = &u.ci_override {
                     super::rows::set_ci_override(db, key, slot_no, checks)?;
                     event(db, key, slot_no, now, event_kind::CI_OVERRIDE, reason)?;
+                }
+                if u.no_ci {
+                    event(
+                        db,
+                        key,
+                        slot_no,
+                        now,
+                        event_kind::NO_CI,
+                        crate::merge::ready_gate::NO_CI,
+                    )?;
                 }
                 event(db, key, slot_no, now, event_kind::READY, &s.head_sha)?;
                 return Ok(s);

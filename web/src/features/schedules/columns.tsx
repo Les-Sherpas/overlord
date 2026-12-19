@@ -11,6 +11,15 @@ import { ScheduleStateTag, stateWord } from "./ScheduleStateTag";
 
 const KINDS: readonly ScheduleKind[] = ["user", "system"];
 
+/**
+ * The table widths (px) each optional column needs besides the ones before it, in the order they leave as the table
+ * narrows (beside an open panel it is narrower than the window): Name, Runs, State and the menu always keep their
+ * floors, then Last run, Next and Does join, so Name is never squeezed under `COL.TITLE_FLOOR`.
+ */
+const ROOM_LAST = COL.TITLE_FLOOR + COL.TEXT_FLOOR + COL.BADGE + COL.MENU + COL.TIME;
+const ROOM_NEXT = ROOM_LAST + COL.COMPACT;
+const ROOM_DOES = ROOM_NEXT + COL.NAME;
+
 /** A group row's name for whose rows it holds. */
 export function kindLabel(kind: string): string {
   return kind === "user" ? "Yours" : "System";
@@ -104,7 +113,7 @@ export function scheduleColumns({
       accessorFn: (r) => r.label,
       cell: ({ row }) =>
         row.original.kind === "user" ? (
-          <span className="[overflow-wrap:anywhere]">{row.original.label}</span>
+          <span className="[overflow-wrap:break-word]">{row.original.label}</span>
         ) : (
           <span className="font-mono text-xs [overflow-wrap:anywhere]">{row.original.label}</span>
         ),
@@ -127,7 +136,7 @@ export function scheduleColumns({
       accessorFn: (r) => (r.kind === "user" ? r.schedule.profile : `queues ${r.cron.action}`),
       cell: ({ row }) => <Does row={row.original} />,
       id: "does",
-      meta: { from: "lg", label: "Does" },
+      meta: { from: "lg", fromRoom: ROOM_DOES, label: "Does" },
       minSize: COL.NAME,
       size: COL.STATUS,
       sortFn: "text",
@@ -159,7 +168,7 @@ export function scheduleColumns({
         );
       },
       id: "next",
-      meta: { aside: true, foldLabel: "next", label: "Next" },
+      meta: { aside: true, foldLabel: "next", fromRoom: ROOM_NEXT, label: "Next" },
       minSize: COL.COMPACT,
       size: COL.TIME,
       sortFn: "basic",
@@ -174,6 +183,7 @@ export function scheduleColumns({
         aside: true,
         filter: true,
         foldLabel: "last run",
+        fromRoom: ROOM_LAST,
         label: "Last run",
         valueLabel: (v) => (v === "" ? "never run" : v),
       },

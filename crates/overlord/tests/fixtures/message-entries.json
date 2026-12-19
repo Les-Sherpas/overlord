@@ -327,6 +327,71 @@
     ]
   },
   {
+    "name": "an assistant's chat lens shown as its lens",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1764223920000,
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "l1",
+          "name": "mcp__overlord_lens_set",
+          "arguments": {
+            "id": "deploy-plan",
+            "title": " Deploy plan ",
+            "placement": "chat",
+            "template": "decision"
+          }
+        }
+      ]
+    },
+    "entries": [
+      {
+        "call": {
+          "id": "l1",
+          "name": "mcp__overlord_lens_set"
+        },
+        "key": "assistant:1764223920000",
+        "lens": {
+          "id": "deploy-plan",
+          "title": "Deploy plan"
+        },
+        "role": "lens",
+        "text": "Deploy plan"
+      }
+    ]
+  },
+  {
+    "name": "a dashboard lens stays its tool line",
+    "message": {
+      "role": "assistant",
+      "timestamp": 1764223920000,
+      "content": [
+        {
+          "type": "toolCall",
+          "id": "l2",
+          "name": "lens_set",
+          "arguments": {
+            "id": "deploys",
+            "title": "Deploys",
+            "body": "<p>3</p>"
+          }
+        }
+      ]
+    },
+    "entries": [
+      {
+        "call": {
+          "id": "l2",
+          "name": "lens_set"
+        },
+        "key": "assistant:1764223920000",
+        "role": "tool",
+        "text": "lens_set"
+      }
+    ]
+  },
+  {
     "name": "an assistant's web search and its result",
     "message": {
       "role": "assistant",
