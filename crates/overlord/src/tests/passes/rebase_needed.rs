@@ -115,7 +115,8 @@ async fn a_merge_that_makes_a_slot_conflict_tells_its_session_once_and_ends_its_
         .unwrap()
         .unwrap();
     assert_eq!(waiting.text, "Rebase needed: src/a.rs");
-    let line = crate::merge::slots::slot_line(&fx.db(), &merge_slot_now(&fx), T0 + 3.0).unwrap();
+    let slot = merge_slot_now(&fx);
+    let line = crate::merge::slots::slot_line(&fx.db(), &slot, T0 + 3.0).unwrap();
     assert!(line.contains("rebase needed: src/a.rs"), "{line}");
     assert!(
         rebase_notices(&fx, "Lead").is_empty(),
