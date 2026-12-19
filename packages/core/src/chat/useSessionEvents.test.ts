@@ -3,12 +3,13 @@ import { setPlatform } from "@overlord/api/platform";
 import { fakeEventStreams } from "@overlord/api/testing/fakeEventStream";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { testPlatform } from "@overlord/api/testing/platform";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StringStore } from "../stringStore";
 import { type ConversationCache, createConversationCache } from "./conversationCache";
 import { createTranscriptDepths, type TranscriptDepths } from "./transcriptDepth";
-import { useSessionEvents } from "./useSessionEvents";
+import { type SessionEvents, useSessionEvents } from "./useSessionEvents";
 
 /** A transcript read of a session file the page holds whole. */
 const PAGE = {
@@ -73,6 +74,15 @@ function servePages(pages: () => number) {
       return page(before === undefined ? pages() : Number(before.split(":")[1]) / 10, pages());
     },
   });
+}
+
+/** What the last `AnnChat` drew. */
+const chat: { current: SessionEvents | null } = { current: null };
+
+/** Ann's chat as a page mounts it: a component whose key a route change replaces. */
+function AnnChat() {
+  chat.current = useSessionEvents("Ann", "workspace", { conversations, depths });
+  return null;
 }
 
 let streams = fakeEventStreams();
@@ -669,6 +679,36 @@ describe("useSessionEvents", () => {
       "310:31:e4",
     ]);
     expect(streams.all[1]?.url).toContain("after=320%3A32%3Ae5");
+  });
+
+  it("keeps the conversation when a route change mounts the session's chat anew before the old one leaves", async () => {
+    servePages(() => 3);
+    const view = render(createElement(AnnChat, { key: "home" }));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    act(() => streams.last().emit("entry", JSON.stringify(said(4)), "310:31:e4"));
+    await waitFor(() => expect(chat.current?.state.entries).toHaveLength(2));
+    const reads = serve({
+      "GET /api/sessions/:id/transcript": ({ query }) =>
+        query["after"] === undefined
+          ? page(3, 3)
+          : { ...PAGE, above: 31, entries: [], lines: 31, next: query["after"] },
+    });
+    // The router renders the page anew while it navigates: the new chat renders while the old one still holds the
+    // conversation, then in one commit the old one leaves (keeping it) and the new one mounts.
+    view.rerender(createElement(AnnChat, { key: "remounted" }));
+    expect(texts(chat.current?.state.entries ?? [])).toEqual(["message 3", "message 4"]);
+    expect(chat.current?.loaded).toBe(true);
+    // The new chat leaves at once, before its first read answers: the conversation stays kept.
+    view.unmount();
+    const back = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    expect(texts(back.result.current.state.entries)).toEqual(["message 3", "message 4"]);
+    expect(back.result.current.loaded).toBe(true);
+    await waitFor(() => expect(streams.all).toHaveLength(2));
+    // Every read is of what came after the conversation drawn; none reads the latest page whole.
+    expect(reads.map((c) => c.query["after"] ?? c.query["before"] ?? "latest")).toEqual(
+      reads.map(() => "310:31:e4"),
+    );
+    expect(reads.length).toBeGreaterThan(0);
   });
 
   it("reads the conversation whole on return after a reload left it unsettled", async () => {

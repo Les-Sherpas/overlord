@@ -173,7 +173,7 @@ export const HELD_WHOLE: History = {
   more: false,
 };
 
-type SessionEvents = {
+export type SessionEvents = {
   readonly state: ChatState;
   readonly history: History;
   /** Reads the page above what the page holds and draws it first. */
@@ -287,10 +287,21 @@ export function useSessionEvents(
     let source: EventStream | null = null;
     /**
      * The cursor after the last entry the page holds: the last `entry` frame's id, else the last read's `next`; null
-     * until a read, and after a rewind, when the next read is the latest page again. A conversation the page held when it
-     * left starts at its cursor: the first read is only what came after it.
+     * until a read, and after a rewind, when the next read is the latest page again. It is always the cursor of the
+     * conversation drawn, so a read `after` it appends to what is on screen. A conversation the page held when it left
+     * starts at its cursor: the first read is only what came after it.
      */
-    let held: string | null = conversations.conversation(project, session)?.cursor ?? null;
+    const kept = conversations.conversation(project, session);
+    let held: string | null = kept?.cursor ?? null;
+    if (kept !== null && committed.current.cursor === null) {
+      // Drawn empty, yet the cache holds the conversation: another chat of this session left it in the very commit
+      // that mounted this one, after this one rendered (a route change that remounts the page renders the new chat
+      // before the old one's cleanup keeps). Draw what it kept and read on from its cursor.
+      dispatch({ held: kept, shows: showsKey(project, session), type: "open" });
+      setLoaded(true);
+    }
+    /** A rewind's read of the latest page is pending: what the page held no longer stands, and leaving forgets it. */
+    let rewound = false;
     /** Reads that replaced what the page held: a page above read before the latest one no longer fits it. */
     let replaced = 0;
     /** The `replaced` count of the page above being read; null when none is. */
@@ -356,6 +367,7 @@ export function useSessionEvents(
       if (stale()) {
         return;
       }
+      rewound = false;
       setError(null);
       setUnrecorded(false);
       setLoaded(true);
@@ -406,6 +418,7 @@ export function useSessionEvents(
       parked = false;
       resets = 0;
       held = null;
+      rewound = true;
       rejoin(0);
     };
     /** Reads the page above `cursor`, draws it first and hands it to `then`; one read at a time for the page held. */
@@ -459,11 +472,12 @@ export function useSessionEvents(
       readAbove(cursor, (read) => depths.keep(project, session, read.above));
     void join();
     return () => {
-      // A rewind's read of the latest page is pending (`held` null): what the page holds no longer stands.
+      // A chat that drew nothing yet (its first read pending) leaves the cache as it is: it may hold the conversation
+      // another chat of this session kept, which a remount during a route change must not lose.
       const kept = committed.current;
-      if (held === null || kept.cursor === null) {
+      if (rewound) {
         conversations.forget(project, session);
-      } else {
+      } else if (kept.cursor !== null) {
         conversations.keep(project, session, {
           chat: kept.chat,
           cursor: kept.cursor,
