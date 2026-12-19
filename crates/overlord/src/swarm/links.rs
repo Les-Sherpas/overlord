@@ -470,6 +470,7 @@ mod tests {
             "the branch line counts the head's jobs, not écluse's own check"
         );
         let queue = &link.trunk[0];
+        assert_eq!((queue.kind, queue.sha.as_str()), (TrunkCiKind::Queue, "c4"));
         assert_eq!(
             (queue.checks.pass, queue.checks.pending, jobs(&queue.checks)),
             (1, 1, expected),

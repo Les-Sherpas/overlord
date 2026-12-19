@@ -913,21 +913,65 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
     for ((repo, pr), build) in queue_builds(&queues) {
         let link = i64::try_from(pr)
             .map_err(Error::internal)
-            .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
-            .and_then(|link| {
-                let Some(link_id) = link else { return Ok(()) };
-                let reads: Vec<CheckRead> =
-                    build.checks.iter().map(|c| c.read(build.started)).collect();
-                crate::store::task_link_checks::record_trunk(
-                    &db,
-                    key,
-                    link_id,
-                    TrunkCiKind::Queue,
-                    build.candidate,
-                    &reads,
-                    now,
-                )
-            });
+            .and_then(|pr| crate::store::task_links::link_of_pr(&s.db(), key, &repo, pr, None));
+        let link_id = match link {
+            Ok(Some(link_id)) => link_id,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(
+                    "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
+                    e.message()
+                );
+                continue;
+            }
+        };
+        if !auths.contains_key(&repo) {
+            let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
+                Ok(auth) => Some(auth),
+                Err(e) => {
+                    tracing::info!(
+                        "overlordd: slots {key}: écluse queue builds: {repo}: {}",
+                        e.message()
+                    );
+                    None
+                }
+            };
+            auths.insert(repo.clone(), auth);
+        }
+        let on_github = match auths.get(&repo).cloned().flatten() {
+            Some(auth) => {
+                let (reader, of, sha) =
+                    (Arc::clone(exec), repo.clone(), build.candidate.to_owned());
+                let read = tokio::task::spawn_blocking(move || {
+                    super::gh_rest::checks(reader.as_ref(), &auth, &of, &sha, now)
+                })
+                .await
+                .map_err(Error::internal)
+                .flatten();
+                match read {
+                    Ok(rollup) => overlord_core::github::check_reads(&rollup),
+                    Err(e) => {
+                        tracing::info!(
+                            "overlordd: slots {key}: écluse queue build of {repo}#{pr}: candidate checks: {}",
+                            e.message()
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+        let reads = candidate_reads(on_github, &build);
+        let db = s.db();
+        let recorded = crate::store::task_link_checks::record_trunk(
+            &db,
+            key,
+            link_id,
+            TrunkCiKind::Queue,
+            build.candidate,
+            &reads,
+            now,
+        );
         if let Err(e) = recorded {
             tracing::warn!(
                 "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
