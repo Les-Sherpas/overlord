@@ -1,4 +1,4 @@
-//! A workspace's projects: a grouping of tickets across repositories (`projects`, step 130), the user's word for it
+//! A workspace's projects: a grouping of tickets across repositories (`projects`, step 131), the user's word for it
 //! the vocabulary's `ticket-project` term. A ticket names at most one (`subjects.project`): set at its dispatch
 //! (`dispatch --project-key`, else inherited from the ticket it follows), changed by `subject set-project` or the panel.
 //! A project is created only by a pick that carries its title, so a mistyped key is refused, never a new project; it is
