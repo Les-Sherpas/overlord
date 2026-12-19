@@ -2,6 +2,38 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [14.0.0](https://github.com/Les-Sherpas/overlord/compare/v13.10.0...v14.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **merge:** the `merge.ecluse-repos` setting is gone; a repository joins écluse with `.github/ecluse.toml` on its default branch. The `overlord-ecluse` image is no longer published: run Les-Sherpas/ecluse's `ecluse` image.
+
+### Features
+
+* **blockers:** a session waiting on its own sub-agents or background jobs declares `local-jobs-done`; the card clears when they settle and alerts past 2 h or when they die ([#336](https://github.com/Les-Sherpas/overlord/issues/336)) ([2f57d56](https://github.com/Les-Sherpas/overlord/commit/2f57d56658b096b67c0e36cf5aa7c88004ec87b1))
+* **blockers:** parking a ticket on the user is nudged once ([#331](https://github.com/Les-Sherpas/overlord/issues/331)) ([a8b24b1](https://github.com/Les-Sherpas/overlord/commit/a8b24b10dbacbcb23320330145efcae6b067e902))
+* **blockers:** wait-local-jobs-done, a wait on a session's own sub-agents and background jobs ([#336](https://github.com/Les-Sherpas/overlord/issues/336)) ([2f57d56](https://github.com/Les-Sherpas/overlord/commit/2f57d56658b096b67c0e36cf5aa7c88004ec87b1))
+* **chat:** lenses in the chat flow replace the card tool ([#341](https://github.com/Les-Sherpas/overlord/issues/341)) ([82c3e33](https://github.com/Les-Sherpas/overlord/commit/82c3e3379e4498f774e13f8592861532f233966c))
+* **merge:** auto-merge deploys-ask asks only where the merge deploys ([#296](https://github.com/Les-Sherpas/overlord/issues/296)) ([2faec13](https://github.com/Les-Sherpas/overlord/commit/2faec131b92001b9fd621a1a6c4a7d3d9bcda6ef))
+* **merge:** écluse's label lane is its only lane ([#345](https://github.com/Les-Sherpas/overlord/issues/345)) ([a3e5db2](https://github.com/Les-Sherpas/overlord/commit/a3e5db274b34005dc8eec6748766353be4caba3b))
+* **merge:** read pull requests over REST with ETags and wait out a spent GitHub quota ([#299](https://github.com/Les-Sherpas/overlord/issues/299)) ([ef369d7](https://github.com/Les-Sherpas/overlord/commit/ef369d7d1ec891dc8f1496132d8a18fe91b8b795))
+* **prompts:** park nudge names local-jobs-done ([#349](https://github.com/Les-Sherpas/overlord/issues/349)) ([512a596](https://github.com/Les-Sherpas/overlord/commit/512a596f1b0ab962e45a4a614062cacfd628e537))
+* **prompts:** sessions are nudged away from parking tickets on the user ([#331](https://github.com/Les-Sherpas/overlord/issues/331)) ([a8b24b1](https://github.com/Les-Sherpas/overlord/commit/a8b24b10dbacbcb23320330145efcae6b067e902))
+* **questions:** Questions and Blockers open as dock tabs with a push reader ([#346](https://github.com/Les-Sherpas/overlord/issues/346)) ([182da3f](https://github.com/Les-Sherpas/overlord/commit/182da3fe42e592a04dcdb378552ec988f57901b6))
+* **roles:** custom ticket roles made at runtime, generic the first ([#342](https://github.com/Les-Sherpas/overlord/issues/342)) ([d329cc4](https://github.com/Les-Sherpas/overlord/commit/d329cc43782a9c39ed545859538351ed572e5397))
+* **server:** Mimic's hub 1.17.1 ([#327](https://github.com/Les-Sherpas/overlord/issues/327)) ([51dfbca](https://github.com/Les-Sherpas/overlord/commit/51dfbca62f038c1e8a8b0c09070ec1a468233c18))
+
+
+### Bug Fixes
+
+* **env:** a built Env never falls back to the process's home ([#323](https://github.com/Les-Sherpas/overlord/issues/323)) ([1e74a5b](https://github.com/Les-Sherpas/overlord/commit/1e74a5b4be0581308280dc63f48f2ef360e84dcf))
+* **mac-node:** relay-forward starts under Docker ([#343](https://github.com/Les-Sherpas/overlord/issues/343)) ([e9124df](https://github.com/Les-Sherpas/overlord/commit/e9124df2dea954c07a17ed91d311c5adf2c21381))
+* **merge:** land private repos without rulesets, and report a failed land step ([#333](https://github.com/Les-Sherpas/overlord/issues/333)) ([7f3bd78](https://github.com/Les-Sherpas/overlord/commit/7f3bd78565b2d965f12729794b2bf9332bfe32f0))
+* **merge:** ready accepts a head with no check on a repository that runs no CI ([#347](https://github.com/Les-Sherpas/overlord/issues/347)) ([8d0da9f](https://github.com/Les-Sherpas/overlord/commit/8d0da9f150c4b28ea5aa79536b1ef39643eda21a))
+* **schedules:** keep the Name column readable beside a panel ([#348](https://github.com/Les-Sherpas/overlord/issues/348)) ([8ec7aa3](https://github.com/Les-Sherpas/overlord/commit/8ec7aa334b1e6cfba91155ce9a66041f68069cf5))
+* **watchers:** keep progress live while a session works under a wait card ([#351](https://github.com/Les-Sherpas/overlord/issues/351)) ([3477f57](https://github.com/Les-Sherpas/overlord/commit/3477f573ae9b0c80d840f9523fa60414ed68b092))
+
 ## [13.10.0](https://github.com/Les-Sherpas/overlord/compare/v13.9.0...v13.10.0) (2026-12-18)
 
 
