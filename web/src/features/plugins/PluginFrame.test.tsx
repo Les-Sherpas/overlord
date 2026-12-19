@@ -18,8 +18,9 @@ import {
   createRootRoute,
   createRouter,
   RouterProvider,
+  useRouterState,
 } from "@tanstack/react-router";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -45,6 +46,7 @@ function Status({ entry }: { readonly entry: ScreenEntry }) {
         {JSON.stringify(dock.state.screenStatus[entry.key] ?? null)}
       </output>
       <output data-testid="opened">{`${dock.state.active} ${dock.state.artifact ?? ""}`}</output>
+      <output data-testid="location">{useRouterState({ select: (s) => s.location.href })}</output>
     </>
   );
 }
@@ -148,7 +150,7 @@ describe("PluginFrame", () => {
     expect(sent).toHaveBeenCalledWith(
       expect.objectContaining({
         grants: [],
-        host: { contract: { major: 1, minor: 10 }, overlord_version: "10.1.0" },
+        host: { contract: { major: 1, minor: 11 }, overlord_version: "10.1.0" },
         kind: "init",
         plugin: {
           id: "reference@overlord",
@@ -492,6 +494,25 @@ describe("PluginFrame", () => {
       },
       "*",
     );
+  });
+
+  it("opens Settings → Integrations at the plugin's own settings for any screen, with no permission", async () => {
+    serve(pluginRoutes());
+    await renderFrame();
+    const frame = await frameEl();
+    fireEvent.load(frame);
+    const sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fromFrame(frame, action(15, { a: "openSettings" }));
+    expect(sent).toHaveBeenCalledWith({ id: 15, kind: "result", ok: true, v: 1, value: null }, "*");
+    await waitFor(() => {
+      const url = new URL(screen.getByTestId("location").textContent ?? "", "http://host");
+      expect(url.pathname).toBe("/settings");
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        project: "/test/workspace",
+        section: "integrations",
+      });
+      expect(decodeURIComponent(url.hash)).toBe("#plugin-settings-reference@overlord");
+    });
   });
 
   it("refuses openArtifact to a screen not allowed artifacts.read, and leaves the dock as it was", async () => {

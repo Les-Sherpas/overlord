@@ -159,12 +159,18 @@ describe("the plugin kit", () => {
     );
   });
 
-  it("rejects a call with the reason the host gave beside the code", async () => {
+  it("rejects a call with the reason and GitHub failure the host gave beside the code", async () => {
     const done = plugin().call("github.graphql", { owner: "acme", query: "{ viewer { login } }" });
     const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    const github = {
+      granted: ["repo"],
+      kind: "missing_scope",
+      needed: ["read:project"],
+      token: { kind: "account", name: null },
+    } as const;
     const reason = { granted: ["repo"], kind: "missing_scope" } as const;
     fromHost({
-      error: { code: "upstream", message: "lacks a scope", reason },
+      error: { code: "upstream", message: "lacks a scope", reason, github },
       id: sent.id,
       kind: "result",
       ok: false,
@@ -173,6 +179,7 @@ describe("the plugin kit", () => {
     const refused = await done.catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(PluginRequestError);
     expect((refused as PluginRequestError).reason).toEqual(reason);
+    expect((refused as PluginRequestError).github).toEqual(github);
   });
 
   it("subscribes to topics and settles with the host's answer, a refusal rejecting", async () => {
@@ -225,6 +232,14 @@ describe("the plugin kit", () => {
       v: 1,
     });
     await expect(done).rejects.toMatchObject({ code: "permission_denied" });
+  });
+
+  it("asks the host to open the plugin's settings, and resolves once it acknowledged", async () => {
+    const done = plugin().openSettings();
+    const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    expect(sent).toMatchObject({ action: { a: "openSettings" }, kind: "action" });
+    fromHost({ id: sent.id, kind: "result", ok: true, v: 1, value: null });
+    await expect(done).resolves.toBeUndefined();
   });
 
   it("cite posts the row as a cite action, and settles with the host's answer", async () => {
@@ -399,6 +414,7 @@ describe("the plugin kit following a session", () => {
       code: "unavailable",
       message: "The host refused.",
       reason: null,
+      github: null,
     });
   });
 });

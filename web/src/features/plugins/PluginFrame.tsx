@@ -25,9 +25,12 @@ import {
   subtitleOf,
   themeTokensOf,
 } from "@overlord/core/plugins/bridge";
+import { pluginSettingsAnchor } from "@overlord/core/plugins/githubProblem";
 import type { ScreenEntry } from "@overlord/core/plugins/registry";
 import { type Follow, followSession } from "@overlord/core/plugins/sessionRelay";
 import { relayedTopics } from "@overlord/core/plugins/topics";
+import { INTEGRATIONS } from "@overlord/core/settings/rows";
+import { sectionId } from "@overlord/core/settings/sections";
 import {
   actionDenied,
   callDenied,
@@ -35,6 +38,7 @@ import {
   transcriptDenied,
 } from "@overlord/plugin-sdk/grants";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { type FrameKey, SandboxFrame } from "@/components/atoms/SandboxFrame";
@@ -88,6 +92,8 @@ type Host = Target & {
   readonly setBadge: (badge: ScreenBadge | null) => void;
   readonly setSubtitle: (subtitle: string | null) => void;
   readonly openArtifact: (id: string) => void;
+  /** Opens Settings → Plugins at this plugin's own settings. */
+  readonly openSettings: () => void;
   /** The main session's cite; null while the workspace has none. */
   readonly citeInMain: CiteInMain | null;
 };
@@ -105,6 +111,8 @@ function answerAction(host: Host, id: number, action: ActionOf): void {
     host.setSubtitle(subtitleOf(action.text ?? null));
   } else if (action.a === "openArtifact") {
     host.openArtifact(action.id);
+  } else if (action.a === "openSettings") {
+    host.openSettings();
   } else if (action.a === "cite") {
     if (host.citeInMain === null) {
       post(
@@ -208,6 +216,7 @@ function Screen({
 }) {
   const dock = useDock();
   const citeInMain = useCiteInMain();
+  const navigate = useNavigate();
   const plugins = useQuery(pluginsQuery(dock.project));
   const granted = screen.grant === "granted";
   const minted = useQuery({
@@ -300,6 +309,13 @@ function Screen({
             setBadge: (badge) => dock.screens.setBadge(screen.key, badge),
             setSubtitle: (subtitle) => dock.screens.setSubtitle(screen.key, subtitle),
             openArtifact: dock.openArtifact,
+            // Settings → Integrations, scrolled to the plugin's own settings (PluginsPane reads the hash).
+            openSettings: () =>
+              void navigate({
+                hash: pluginSettingsAnchor(screen.pluginId),
+                search: { project: dock.project, section: sectionId(INTEGRATIONS) },
+                to: "/settings",
+              }),
             citeInMain,
           },
           message.id,

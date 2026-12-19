@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use overlord_github_app_key::AppKey;
 
-use super::{GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse};
+use super::{
+    GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, ORG_PROJECTS, OwnerToken, TokenUse,
+};
 use crate::rpc::backend::BoxFuture;
 
 const NOW: f64 = 1_800_000_000.0;
@@ -518,7 +520,11 @@ fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administrat
     ))
     .unwrap();
     let granted = manifest["default_permissions"].as_object().unwrap();
-    for tier in [TokenUse::Overlordd, TokenUse::OverlorddRead] {
+    for tier in [
+        TokenUse::Overlordd,
+        TokenUse::OverlorddRead,
+        TokenUse::PluginRead,
+    ] {
         for (name, level) in tier.permissions() {
             let has = granted.get(name).and_then(Value::as_str);
             assert!(
@@ -542,21 +548,91 @@ fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administrat
         Some(&Value::Bool(false)),
         "overlordd's App takes no webhook"
     );
-    assert!(
-        TokenUse::OverlorddRead
-            .permissions()
-            .values()
-            .all(|level| *level == "read"),
-        "a plugin's read token writes nothing"
-    );
+    for tier in [TokenUse::OverlorddRead, TokenUse::PluginRead] {
+        assert!(
+            tier.permissions().values().all(|level| *level == "read"),
+            "{tier:?} writes nothing"
+        );
+    }
     for tier in [
         TokenUse::Session,
         TokenUse::SessionWithWorkflows,
         TokenUse::Overlordd,
         TokenUse::OverlorddRead,
+        TokenUse::PluginRead,
     ] {
         assert_ne!(tier.permissions().get("administration"), Some(&"write"));
     }
+}
+
+/// The installation an organisation's admins set up before plugins read projects: it holds only the merge-slot reads.
+fn without_issues_or_projects(_: FakeClock) -> Answer {
+    Box::new(|request| match (request.post, request.path.as_str()) {
+        (false, "/app/installations/77") => GithubResponse {
+            status: 200,
+            body: json!({ "id": 77, "permissions": {
+                "contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read",
+                "actions": "write", "metadata": "read" } }),
+        },
+        (false, _) => GithubResponse {
+            status: 200,
+            body: json!({"id": 77}),
+        },
+        (true, _) => GithubResponse {
+            status: 422,
+            body: json!({ "message": "The permissions requested are not granted to this installation." }),
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_plugin_read_on_an_installation_without_issues_or_projects_names_what_it_lacks() {
+    let rig = rig_with(without_issues_or_projects);
+    let lacks = rig
+        .minter
+        .owner_token("acme", TokenUse::PluginRead)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&lacks, OwnerToken::Lacks(missing)
+            if missing == &["issues: read".to_owned(), "organization_projects: read".to_owned()]),
+        "{lacks:?}"
+    );
+    let refused = rig
+        .minter
+        .owner_token_if_installed("acme", TokenUse::PluginRead)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message().contains("issues: read"),
+        "{}",
+        refused.message()
+    );
+}
+
+#[tokio::test]
+async fn a_users_installation_is_never_asked_for_organisation_projects() {
+    let rig = rig_with(|clock| {
+        let honest = honest(clock);
+        Box::new(move |request| {
+            if request.path.starts_with("/orgs/") {
+                return GithubResponse {
+                    status: 404,
+                    body: json!({ "message": "Not Found" }),
+                };
+            }
+            honest(request)
+        })
+    });
+    let token = rig
+        .minter
+        .owner_token("someone", TokenUse::PluginRead)
+        .await
+        .unwrap();
+    assert!(matches!(token, OwnerToken::Token(_)), "{token:?}");
+    let asked = rig.github.requests().last().unwrap().body.clone().unwrap();
+    assert_eq!(asked["permissions"]["issues"], "read");
+    assert!(asked["permissions"].get(ORG_PROJECTS).is_none(), "{asked}");
 }
 
 #[tokio::test]

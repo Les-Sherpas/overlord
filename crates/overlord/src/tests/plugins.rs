@@ -1028,9 +1028,36 @@ fn consent_rig_with(
     block_rig(&blocks, script)
 }
 
+/// An age key pair for `f`'s secrets store, so a secret can be sealed and opened.
+fn with_age_key(f: &mut Fixture) {
+    #[expect(
+        deprecated,
+        reason = "the code under test opens X25519 identities only, so test keys are X25519"
+    )]
+    let identity = age::x25519::Identity::generate();
+    let keys = f.world.root().join("keys.txt");
+    std::fs::write(
+        &keys,
+        format!(
+            "{}\n",
+            age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
+        ),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .clone()
+        .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
+        .with(
+            "OVERLORD_BACKUP_RECIPIENT",
+            identity.to_public().to_string(),
+        );
+}
+
 /// [`consent_rig_with`] for plugins given their whole Overlord block.
 fn block_rig(plugins: &[(&str, Value)], script: impl FnOnce(FakeExec) -> FakeExec) -> Consent {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    with_age_key(&mut fixture);
     let tmp = tempfile::tempdir().unwrap();
     let mut listed = Vec::new();
     for (name, block) in plugins {
@@ -1707,7 +1734,9 @@ async fn a_query_reads_as_the_owners_account_and_a_mutation_or_an_owner_not_gran
     assert_eq!(read.status, StatusCode::OK, "{}", read.text);
     assert_eq!(
         read.json(),
-        json!({ "data": { "viewer": { "login": "octo-bot" } } })
+        json!({ "data": { "viewer": { "login": "octo-bot" } },
+                "token": { "kind": "account", "name": "octo-bot" } }),
+        "the answer says whose token read"
     );
     assert_eq!(
         seen.lock().unwrap().clone(),
@@ -1748,6 +1777,112 @@ async fn a_query_reads_as_the_owners_account_and_a_mutation_or_an_owner_not_gran
         1,
         "neither refusal reached GitHub"
     );
+}
+
+#[tokio::test]
+async fn a_plugins_own_github_token_is_sent_instead_of_the_servers_accounts_until_removed() {
+    let c = allowed_github_rig(json!("any")).await;
+    store_value(
+        &c.fixture.open_db(),
+        KEY,
+        "github.accounts",
+        "acme=octo-bot",
+        T0,
+    )
+    .unwrap();
+    let seen = fake_github(
+        &c,
+        200,
+        &[("x-oauth-scopes", "repo, read:org")],
+        &json!({ "data": { "viewer": { "login": "own-bot" } } }),
+    );
+    let token = "/api/plugins/gh@m/github-token";
+    let unset = send(&c.app, Method::GET, token, &c.web, None).await;
+    assert_eq!(unset.status, StatusCode::OK, "{}", unset.text);
+    assert_eq!(unset.json()["set"], false);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        0,
+        "an unset token asks GitHub nothing"
+    );
+
+    let set = send(
+        &c.app,
+        Method::PUT,
+        token,
+        &c.web,
+        Some(&json!({ "token": "own-tok-0123456789abcdefWXYZ" }).to_string()),
+    )
+    .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.text);
+    let view = set.json();
+    assert_eq!(view["set"], true);
+    assert_eq!(view["login"], "own-bot");
+    assert_eq!(view["scopes"], json!(["repo", "read:org"]));
+    assert_eq!(
+        view["missing"],
+        json!(["read:project"]),
+        "a board read needs read:project"
+    );
+    assert_eq!(view["hint"], "WXYZ");
+    assert!(
+        !set.text.contains("own-tok-0123"),
+        "the value never comes back: {}",
+        set.text
+    );
+
+    let read = graphql(
+        &c,
+        json!({ "owner": "acme", "query": "{ viewer { login } }" }),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.text);
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().0,
+        "bearer own-tok-0123456789abcdefWXYZ",
+        "the plugin's own token goes before the owner's gh account"
+    );
+
+    let gone = send(&c.app, Method::DELETE, token, &c.web, None).await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.text);
+    assert_eq!(gone.json()["set"], false);
+    let again = graphql(&c, json!({ "owner": "acme", "query": "{ viewer { id } }" })).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text);
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().0,
+        "bearer tok-bot",
+        "removed, the owner's gh account reads again"
+    );
+}
+
+#[tokio::test]
+async fn a_scope_refusal_reaches_the_plugin_once_with_the_needed_scope() {
+    let c = allowed_github_rig(json!("any")).await;
+    let field = |name: &str| {
+        json!({ "type": "INSUFFICIENT_SCOPES", "message": format!(
+        "The '{name}' field requires one of the following scopes: ['read:project'], but your token has only been \
+         granted the: ['repo'] scopes." ) })
+    };
+    fake_github(
+        &c,
+        200,
+        &[("x-oauth-scopes", "repo")],
+        &json!({ "data": null, "errors": [field("number"), field("title"), field("number")] }),
+    );
+    let read = graphql(
+        &c,
+        json!({ "owner": "acme", "query": "{ viewer { login } }" }),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::BAD_GATEWAY, "{}", read.text);
+    let body = read.json();
+    assert_eq!(
+        body["github"],
+        json!({ "kind": "missing_scope", "granted": ["repo"], "needed": ["read:project"],
+                "token": { "kind": "account", "name": null } })
+    );
+    let words = body["error"].as_str().unwrap();
+    assert_eq!(words.matches("read:project").count(), 1, "{words}");
 }
 
 #[tokio::test]
@@ -1792,7 +1927,7 @@ async fn the_same_query_within_a_minute_answers_from_its_kept_reply_without_reac
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
         assert_eq!(
             answer.json(),
-            json!({ "data": { "viewer": { "login": "me" } } })
+            json!({ "data": { "viewer": { "login": "me" } }, "token": { "kind": "account", "name": null } })
         );
     }
     assert_eq!(seen.lock().unwrap().len(), 1, "one read reached GitHub");
@@ -1835,10 +1970,15 @@ async fn under_the_reserve_a_plugin_waits_for_the_reset_without_reaching_github(
     assert_eq!(held.status, StatusCode::TOO_MANY_REQUESTS, "{}", held.text);
     assert_eq!(held.json()["code"], "rate_limited");
     assert!(
-        held.error().contains("has 999 points left until")
-            && held.error().contains(&format!("(epoch {reset})")),
+        held.error().contains("has 999 points left until"),
         "{}",
         held.text
+    );
+    assert_eq!(held.json()["github"]["kind"], "rate_limit");
+    assert_eq!(
+        held.json()["github"]["reset_ts"].as_f64(),
+        Some(reset),
+        "the reset in the reason, for the screen to say when"
     );
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -3984,28 +4124,7 @@ mod marketplace_token {
 
     fn rig() -> Rig {
         let mut f = Fixture::new();
-        #[expect(
-            deprecated,
-            reason = "the code under test opens X25519 identities only, so test keys are X25519"
-        )]
-        let identity = age::x25519::Identity::generate();
-        let keys = f.world.root().join("keys.txt");
-        std::fs::write(
-            &keys,
-            format!(
-                "{}\n",
-                age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
-            ),
-        )
-        .unwrap();
-        f.env = f
-            .env
-            .clone()
-            .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
-            .with(
-                "OVERLORD_BACKUP_RECIPIENT",
-                identity.to_public().to_string(),
-            );
+        super::with_age_key(&mut f);
         SecretStore::new(&f.open_db(), &f.env)
             .put(Scope::Perso, SECRET, TOKEN, T0, PutKind::Set, false)
             .unwrap();

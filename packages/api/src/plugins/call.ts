@@ -26,7 +26,7 @@ import {
   postApiPluginV1PinsByIdUndone,
   putApiPluginV1StorageValue,
 } from "../client/sdk.gen";
-import type { PluginBridgeError, PluginOperation } from "../client/types.gen";
+import type { PluginBridgeError, PluginGithubFailure, PluginOperation } from "../client/types.gen";
 import {
   zDeleteApiPluginV1StorageValueQuery,
   zGetApiPluginV1ArtifactsQuery,
@@ -46,6 +46,7 @@ import {
   zGetApiPluginV1TodosQuery,
   zPluginBridgeErrorCode,
   zPluginBridgeErrorReason,
+  zPluginGithubFailure,
   zPostApiPluginV1GithubGraphqlBody,
   zPostApiPluginV1GithubGraphqlQuery,
   zPostApiPluginV1NetFetchBody,
@@ -225,9 +226,14 @@ function failure(thrown: unknown): PluginBridgeError {
   const code = zPluginBridgeErrorCode.safeParse(body["code"]);
   if (code.success) {
     const reason = zPluginBridgeErrorReason.safeParse(body["reason"]);
-    return reason.success
-      ? { code: code.data, message, reason: reason.data }
-      : { code: code.data, message };
+    const github = zPluginGithubFailure.safeParse(body["github"]);
+    return {
+      code: code.data,
+      message,
+      ...(reason.success ? { reason: reason.data } : {}),
+      // zod types an optional field as `T | undefined`; parsed from JSON, it is absent instead, as the type says.
+      ...(github.success ? { github: github.data as PluginGithubFailure } : {}),
+    };
   }
   if (thrown instanceof TypeError) {
     return { code: "unavailable", message: "Overlord could not be reached." };

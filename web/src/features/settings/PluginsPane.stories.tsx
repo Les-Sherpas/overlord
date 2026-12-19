@@ -2,10 +2,14 @@ import type { Settings } from "@overlord/api/client/types.gen";
 import {
   type MarketplacesView,
   marketplacesQuery,
+  type PluginGithubTokenView,
   type PluginsView,
+  pluginGithubTokenQuery,
   pluginSettingSuggestionsQuery,
   pluginSettingsQuery,
   pluginsQuery,
+  type SettingSuggestionsView,
+  type SuggestionProblem,
 } from "@overlord/api/plugins/query";
 import { settingsQuery } from "@overlord/api/settings/query";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
@@ -183,9 +187,46 @@ export const Phone: Story = {
   globals: { viewport: { isRotated: false, value: "mobile1" } },
 };
 
-/** Chantiers' Board setting, `suggest: "github-projects"`: a combobox of the projects the user can read, narrowed as they type. */
-export const BoardPicker: Story = {
-  decorators: [
+const ACME_PROJECTS = [
+  { detail: "acme/4", label: "Product roadmap", value: "acme/4" },
+  { detail: "acme/12", label: "Platform reliability", value: "acme/12" },
+  { detail: "acme/7", label: "Design system", value: "acme/7" },
+  { detail: "octo-bot/2", label: "Personal tasks", value: "octo-bot/2" },
+];
+
+/** What GitHub says when a classic token without read:project asks for a board, once per projects field. */
+const SCOPE_MESSAGE =
+  "Your token has not been granted the required scopes to execute this query. The 'projectsV2' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['repo', 'read:org'] scopes.";
+
+const NO_TOKEN: PluginGithubTokenView = {
+  classic: false,
+  hint: null,
+  login: null,
+  missing: [],
+  problem: null,
+  scopes: [],
+  secret: "perso/PLUGIN_CHANTIERS_OVERLORD_GITHUB_TOKEN",
+  set: false,
+};
+
+const OK_TOKEN: PluginGithubTokenView = {
+  ...NO_TOKEN,
+  classic: true,
+  hint: "WXYZ",
+  login: "octo-bot",
+  scopes: ["read:org", "read:project", "repo"],
+  set: true,
+};
+
+/**
+ * Chantiers, which reads GitHub (`github.read`) and declares a Board setting with `suggest: "github-projects"`, its
+ * suggestions and its own GitHub token as overlordd answers them.
+ */
+function chantiersStory(
+  suggestions: SettingSuggestionsView,
+  token: PluginGithubTokenView,
+): NonNullable<Story["decorators"]> {
+  return [
     (Story) => {
       const chantiers: PluginsView = {
         ...REFERENCE_VIEW,
@@ -197,6 +238,7 @@ export const BoardPicker: Story = {
                   ...reference,
                   id: "chantiers@overlord",
                   name: "chantiers",
+                  permissions: [{ kind: "github.read", owners: ["acme"] }],
                   settings: [
                     {
                       default: "",
@@ -213,20 +255,13 @@ export const BoardPicker: Story = {
       };
       const queryClient = seeded(chantiers, { marketplaces: [OVERLORD], offered: null });
       queryClient.setQueryData(pluginSettingsQuery(PROJECT, "chantiers@overlord").queryKey, {
-        values: { board: "acme-co/4" },
+        values: { board: "acme/4" },
       });
       queryClient.setQueryData(
         pluginSettingSuggestionsQuery(PROJECT, "chantiers@overlord", "board").queryKey,
-        {
-          notes: [],
-          suggestions: [
-            { detail: "acme-co/4", label: "Product roadmap", value: "acme-co/4" },
-            { detail: "acme-co/12", label: "Platform reliability", value: "acme-co/12" },
-            { detail: "acme-co/7", label: "Design system", value: "acme-co/7" },
-            { detail: "jdoe/2", label: "Personal tasks", value: "jdoe/2" },
-          ],
-        },
+        suggestions,
       );
+      queryClient.setQueryData(pluginGithubTokenQuery("chantiers@overlord").queryKey, token);
       return (
         <QueryClientProvider client={queryClient}>
           <div className="min-h-80 w-full max-w-[52rem] bg-popover p-6 max-md:p-4">
@@ -235,5 +270,69 @@ export const BoardPicker: Story = {
         </QueryClientProvider>
       );
     },
-  ],
+  ];
+}
+
+/** Chantiers' Board setting, `suggest: "github-projects"`: a combobox of the projects the user can read, narrowed as they type. */
+export const BoardPicker: Story = {
+  decorators: chantiersStory({ notes: [], problems: [], suggestions: ACME_PROJECTS }, NO_TOKEN),
+};
+
+/** No token of its own: the plugin reads GitHub with Overlord's accounts, and Set token offers one. */
+export const GithubTokenUnset: Story = { ...BoardPicker };
+
+/** A token of its own that reads as @octo-bot with every scope a board read needs. */
+export const GithubTokenSet: Story = {
+  decorators: chantiersStory({ notes: [], problems: [], suggestions: ACME_PROJECTS }, OK_TOKEN),
+};
+
+/** A token of its own without read:project: the row says what breaks and links the page that creates the right one. */
+export const GithubTokenMissingScope: Story = {
+  decorators: chantiersStory(
+    { notes: [], problems: [], suggestions: ACME_PROJECTS },
+    { ...OK_TOKEN, missing: ["read:project"], scopes: ["read:org", "repo"] },
+  ),
+};
+
+/**
+ * The board's projects could not be listed: the gh account octo-bot lacks read:project (GitHub said so once per
+ * projects field: shown once, with the command that grants it), and Overlord's GitHub App lacks the Issues and
+ * Projects read on acme (with its installation page).
+ */
+export const SuggestionProblems: Story = {
+  decorators: chantiersStory(
+    {
+      notes: [],
+      problems: [
+        ...[1, 2].map(
+          (): SuggestionProblem => ({
+            code: "permission_denied",
+            message: SCOPE_MESSAGE,
+            github: {
+              granted: ["repo", "read:org"],
+              kind: "missing_scope",
+              needed: ["read:project"],
+              token: { kind: "account", name: "octo-bot" },
+            },
+            source: "gh account octo-bot",
+            token: { kind: "account", name: "octo-bot" },
+          }),
+        ),
+        {
+          code: "permission_denied",
+          message: "Resource not accessible by integration",
+          github: {
+            app: "overlord-acme",
+            kind: "app_permissions",
+            missing: ["issues: read", "organization_projects: read"],
+            owner: "acme",
+          },
+          source: "Overlord's GitHub App overlord-acme",
+          token: { kind: "app", name: "overlord-acme" },
+        },
+      ],
+      suggestions: [],
+    },
+    NO_TOKEN,
+  ),
 };

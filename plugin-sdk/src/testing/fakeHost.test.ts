@@ -1,5 +1,10 @@
 import { expect, test as it } from "bun:test";
-import type { PluginBridgeErrorReason, PluginSessionEvent, PluginTopic } from "../contract.gen.ts";
+import type {
+  PluginBridgeErrorReason,
+  PluginGithubFailure,
+  PluginSessionEvent,
+  PluginTopic,
+} from "../contract.gen.ts";
 import { PluginRequestError } from "../errors.ts";
 import { CONTRACT } from "../kit.ts";
 import { DEFAULT_THEME, fakeHost } from "./fakeHost.ts";
@@ -30,15 +35,18 @@ it("fakeHost records the last badge and subtitle the screen set", async () => {
   expect(host.subtitle).toBeNull();
 });
 
-it("refuseNext rejects one request with its code and reason, and then recovers", async () => {
+it("refuseNext rejects one request with its code, reason and GitHub failure, and then recovers", async () => {
   const host = fakeHost({ ops: { "workspace.get": () => ({ name: "Lab" }) } });
   host.refuseNext("rate_limited", "slow down");
   expect((await refusalOf(host.setBadge(1, "x"))).code).toBe("rate_limited");
   await host.setBadge(1, "x");
   expect(host.badge).toEqual({ count: 1, label: "x" });
   const reason: PluginBridgeErrorReason = { granted: [], kind: "missing_scope" };
-  host.refuseNext("upstream", "GitHub said no", reason);
-  expect((await refusalOf(host.call("workspace.get"))).reason).toEqual(reason);
+  const github: PluginGithubFailure = { kind: "bad_credentials", token: { kind: "plugin" } };
+  host.refuseNext("upstream", "GitHub said no", reason, github);
+  const refused = await refusalOf(host.call("workspace.get"));
+  expect(refused.reason).toEqual(reason);
+  expect(refused.github).toEqual(github);
   expect(host.calls).toEqual([]);
   expect(await host.call("workspace.get")).toEqual({ name: "Lab" });
 });

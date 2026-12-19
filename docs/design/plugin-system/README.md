@@ -339,10 +339,21 @@ own schema (decisions D10). The host fixes everything it controls:
   is cheap. The host notes GitHub's `x-ratelimit-*` headers of every reply; once fewer than 1000 points remain in the
   account's hour, or none, a call is `rate_limited` until GitHub's reset, named in its message, without reaching GitHub:
   the last points are overlord's and the sessions'.
-- **Typed failures.** A missing token scope comes back as `upstream` with a typed `reason: {kind: "missing_scope",
-  granted}` (the token's scopes, from GitHub's `X-OAuth-Scopes`), so Chantiers can show its `read:project` note without
-  parsing text. GitHub names the missing scope only in its error's prose, so the reason does not repeat it: the screen
-  names the scope its own query needs.
+- **Which token (contract 1.11).** The plugin's own token when the user gave it one (Settings → Plugins → GitHub
+  token, section 7), else Overlord's GitHub App's read-only installation token on the owner, else the `gh` account
+  `github.accounts` names for it. The answer says whose token read: `token` is `{kind: "plugin"}`, `{kind: "app",
+  name}` (the App's slug) or `{kind: "account", name}` (null: the active `gh` account).
+- **Typed failures.** A missing token scope comes back as `upstream` with the typed `reason: {kind: "missing_scope",
+  granted}` of contract 1.3, which keeps that one kind (a new `reason` kind would break every client of contract 1).
+  Every GitHub detail goes in the optional `github` beside `code`, `message` and `reason` (contract 1.11), tagged by
+  `kind`: `missing_scope {granted, needed, token}` (the token's scopes, GitHub's `X-OAuth-Scopes`; the scopes GitHub's
+  error names, each once, empty when its prose names none; and whose token it was, so Chantiers can show its
+  `read:project` note without parsing text), `bad_credentials {token}` (GitHub refused the token: revoked or expired),
+  `no_token` (no App installation, no signed-in `gh` account, no token of the plugin's), `rate_limit {reset_ts}` (the
+  token's quota is spent, or kept for overlord and the sessions, until that epoch second) and `app_permissions {app,
+  owner, missing}` (the App is installed on `owner` without the `missing` permissions, as `issues: read`,
+  `organization_projects: read`: an owner grants them in the App's settings, or the user gives the plugin a token of its
+  own). GitHub repeats one error per field it refused; the message says each thing once.
 - **Shape (contract 1.3).** `POST /api/plugin/v1/github/graphql` with `{owner, query, variables?}`: `owner` is the
   GitHub owner whose account reads (the grant's `owners` must cover it; an owner `github.accounts` does not list reads as
   the active `gh` account), and the answer is `{data}`. The bridge's error gains the optional `reason` beside `code`.
@@ -355,6 +366,7 @@ own schema (decisions D10). The host fixes everything it controls:
 type HostAction =
   | { a: "openUrl"; url: string }                     // needs links; https (or http on the loopback) to a granted origin only; new tab, noopener
   | { a: "openArtifact"; id: string }                 // needs artifacts.read; opens the Artifacts tab (contract 1.4)
+  | { a: "openSettings" }                            // no permission; opens Settings → Plugins at the sending plugin's own settings (contract 1.11)
   | { a: "openSession"; name: string }                // needs sessions.read
   | { a: "openFile"; path: string; line?: number }    // opens the core Files tab; the frame gets nothing back
   | { a: "setBadge"; count: number | null; label: string }  // label: the screen-reader words, e.g. "pages wait on you"
@@ -568,6 +580,25 @@ Two sections of the "MCP, skills & plugins" tab, `Section::Plugins` and `Section
   refused.
 - **Plugin settings:** each plugin's `settings[]`, drawn with the existing controls (text, number, switch, choice) and
   stored per workspace in the `settings` table (`store/stored.rs`) under `plugin.<id>.<key>`.
+- **GitHub token (contract 1.11):** a plugin whose permissions hold a `github.read` gets a GitHub token row after its
+  declared settings. Unset, its reads use Overlord's GitHub App and `gh` accounts; set, its `github.graphql` calls and
+  its setting suggestions send it instead. The token is one of Overlord's secrets, sealed in `perso` as
+  `PLUGIN_<ID>_<digest of the id>_GITHUB_TOKEN`, one per plugin id (Settings → Security lists, rotates and deletes it); its value never comes back.
+  `GET/PUT/DELETE /api/plugins/{id}/github-token` (PUT `{token}`, from the user's web session only) answer `{set,
+  secret, hint, login, scopes, classic, missing, problem}`: who it reads as and the scopes GitHub lists, read back from
+  GitHub at each look; `classic` false for a fine-grained token, which lists none; `missing` the scopes a board read
+  needs that it lacks (`read:project`); `problem` why GitHub could not say who it is. The row shows `Reads as @login`,
+  the scopes and the last four characters, a callout when `missing` is not empty with a link that creates a token with
+  `repo`, `read:org` and `read:project`, and Set token, Replace and Remove (confirmed); the dialog's field is a password
+  field. Each plugin's settings carry the anchor `plugin-settings-<id>` (`openSettings` lands there) and the row
+  `plugin-github-token-<id>`.
+- **Suggestion problems (contract 1.11):** beside its `notes`, a setting's suggestions answer `problems[]`, one per
+  source that could not be read: `{source, token, code, github, message}`. Settings shows each distinct one once
+  (`packages/core/src/plugins/githubProblem.ts`): the title names whose token failed (`Can't list projects for
+  octocat`), the cause is the `github` failure in words, and the fix is an action: for a `gh` account's missing scope the
+  `gh auth refresh -h github.com -s read:project` command to copy (behind `gh auth switch -u <name> &&` for a named
+  account), for `app_permissions` the App's installation page, and Use another token, which opens the plugin's GitHub
+  token dialog. GitHub's own words stay under Details.
 - **Dock order:** drag resident screens to reorder them; the order is stored per workspace.
 - **Dev folders:** the `plugins.dev_dirs` setting (section 8).
 - **Kill switch:** `plugins.enabled`.
@@ -604,6 +635,16 @@ Les-Sherpas omp that has it (`plugins=` of omp's row in `packaging/pins.lock`).
 - Contract major 2 is a breaking change and ships only in an Overlord major release (a `feat!` commit with a
   `BREAKING CHANGE:` line). The host keeps serving major 1 for one more Overlord major.
 
+**Contract 1.11** (a GitHub token of the plugin's own):
+
+- `github.graphql`'s answer gains `token`, whose token read (section 4); its failures gain the optional
+  `github` (`missing_scope`, `bad_credentials`, `no_token`, `rate_limit`, `app_permissions`), on the HTTP error body and
+  on the bridge's error; `reason` stays contract 1.3's `missing_scope {granted}`. The kit's and the SDK's
+  `PluginRequestError` gain `github`.
+- The kit gains `openSettings()` (the action `{a: "openSettings"}`, open to every screen): Settings → Integrations
+  opens, scrolled to the plugin's own settings, where a screen whose read failed sends the user to set its token.
+- Settings → Plugins gains the GitHub token row and the typed suggestion problems (section 7).
+
 **Gate checks:**
 
 - The manifest and bridge JSON Schemas are generated from Rust. Their committed copies under `contract/plugin/v1/` are
@@ -619,7 +660,7 @@ Les-Sherpas omp that has it (`plugins=` of omp's row in `packaging/pins.lock`).
 
 - `@overlord/plugin-sdk`: the generated types, plus a promise client
   (`const host = await connect(); await host.call("pins.list", {})`) covering the whole kit of the contract it names
-  (`CONTRACT`): `call`, `subscribe`/`onChanged`, `openUrl`, `openArtifact`, `follow`/`onSessionEvent`, badge, subtitle
+  (`CONTRACT`): `call`, `subscribe`/`onChanged`, `openUrl`, `openArtifact`, `openSettings`, `follow`/`onSessionEvent`, badge, subtitle
   and theme. The kit (`web/src/features/plugins/kit/bridgeCore.ts`) builds `window.overlordPlugin` as the SDK's
   `OverlordPlugin`, so the two cannot drift.
 - `@overlord/plugin-sdk/grants`: what a grant allows (each operation's and topic's permission, `files.read` paths,

@@ -9,6 +9,8 @@
 import type {
   PluginBridgeAction,
   PluginBridgeErrorReason,
+  PluginGithubFailure,
+  PluginGithubToken,
   PluginSessionEvent,
   PluginThemeTokens,
   PluginTopic,
@@ -22,16 +24,26 @@ import {
 } from "@overlord/plugin-sdk";
 import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../lib/frameKit";
 
-/** A request the host refused or could not do: its code, and its reason when the host knows more (contract 1.3). */
+/**
+ * A request the host refused or could not do: its code, its reason when the host knows more (contract 1.3), and why
+ * GitHub refused when a GitHub read failed (contract 1.11).
+ */
 export class PluginRequestError extends Error {
   readonly code: string;
   readonly reason: PluginBridgeErrorReason | null;
+  readonly github: PluginGithubFailure | null;
 
-  constructor(code: string, message: string, reason: PluginBridgeErrorReason | null = null) {
+  constructor(
+    code: string,
+    message: string,
+    reason: PluginBridgeErrorReason | null = null,
+    github: PluginGithubFailure | null = null,
+  ) {
     super(message);
     this.name = "PluginRequestError";
     this.code = code;
     this.reason = reason;
+    this.github = github;
   }
 }
 
@@ -130,6 +142,71 @@ function reasonOf(value: unknown): PluginBridgeErrorReason | null {
   return null;
 }
 
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/** Whose token a GitHub failure names, as contract 1.11 types it; null when it is not one. */
+function tokenOf(value: unknown): PluginGithubToken | null {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return null;
+  }
+  const name = "name" in value ? value.name : undefined;
+  switch (value.kind) {
+    case "app":
+      return typeof name === "string" ? { kind: "app", name } : null;
+    case "account":
+      return name == null || typeof name === "string"
+        ? { kind: "account", name: name ?? null }
+        : null;
+    case "plugin":
+      return { kind: "plugin" };
+    default:
+      return null;
+  }
+}
+
+/** Why GitHub refused, beside a refusal's code (contract 1.11); null when the host gave none it could read. */
+function githubOf(value: unknown): PluginGithubFailure | null {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return null;
+  }
+  const field = (name: string): unknown =>
+    name in value ? (value as Record<string, unknown>)[name] : undefined;
+  switch (value.kind) {
+    case "missing_scope": {
+      const granted = field("granted");
+      const needed = field("needed");
+      const token = tokenOf(field("token"));
+      return isStrings(granted) && isStrings(needed) && token !== null
+        ? { granted, kind: "missing_scope", needed, token }
+        : null;
+    }
+    case "bad_credentials": {
+      const token = tokenOf(field("token"));
+      return token === null ? null : { kind: "bad_credentials", token };
+    }
+    case "no_token":
+      return { kind: "no_token" };
+    case "rate_limit": {
+      const reset = field("reset_ts");
+      return typeof reset === "number" || reset == null
+        ? { kind: "rate_limit", reset_ts: reset ?? null }
+        : null;
+    }
+    case "app_permissions": {
+      const app = field("app");
+      const owner = field("owner");
+      const missing = field("missing");
+      return typeof app === "string" && typeof owner === "string" && isStrings(missing)
+        ? { app, kind: "app_permissions", missing, owner }
+        : null;
+    }
+    default:
+      return null;
+  }
+}
+
 function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   const root = doc.documentElement;
   for (const [name, value] of Object.entries(theme.colours)) {
@@ -154,6 +231,7 @@ function settle(request: Pending | undefined, frame: Record<string, unknown>): v
       "code" in error && typeof error.code === "string" ? error.code : "unavailable",
       "message" in error && typeof error.message === "string" ? error.message : "The host refused.",
       "reason" in error ? reasonOf(error.reason) : null,
+      "github" in error ? githubOf(error.github) : null,
     ),
   );
 }
@@ -213,6 +291,7 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       return () => sessionListeners.delete(callback);
     },
     openArtifact: (id) => done(act({ a: "openArtifact", id })),
+    openSettings: () => done(act({ a: "openSettings" })),
     openUrl: (url) => done(act({ a: "openUrl", url })),
     ready,
     subscribe: (topics) => done(request({ kind: "subscribe", topics })),

@@ -18,7 +18,7 @@ use overlord_core::github::account_token;
 use overlord_core::state::{GITHUB_DAEMON_APP_FILE, GITHUB_DAEMON_APP_KEY_FILE, StateDir};
 use overlord_core::{Clock, Env, Error};
 
-use super::{EnvGithub, GithubAppMinter, GithubHttp, TokenUse};
+use super::{EnvGithub, GithubAppMinter, GithubHttp, OwnerToken, TokenUse};
 
 /// What every read made as one [`DaemonGithub`]'s tokens shares: what GitHub said of each token's rate limits, and the
 /// REST replies kept for their freshness and their `ETags`.
@@ -28,10 +28,24 @@ pub struct GhLedger {
     pub rest: crate::merge::gh_rest::RestCache,
 }
 
+/// Whose token a [`GhAuth`] carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GhKind {
+    /// An installation token of overlordd's GitHub App: its slug.
+    App(String),
+    /// A named `gh` account's token.
+    Account(String),
+    /// The active `gh` account, named by no one.
+    Active,
+    /// A plugin's own token: the plugin's id.
+    Plugin(String),
+}
+
 /// What one `gh` call runs as: the `GH_TOKEN` it carries (none: the active `gh` account) and who that is, for a
 /// message, with the [`GhLedger`] its reads share. Its `Debug` never shows the token.
 #[derive(Clone)]
 pub struct GhAuth {
+    kind: GhKind,
     who: String,
     env: Vec<(String, String)>,
     ledger: Arc<GhLedger>,
@@ -57,6 +71,7 @@ impl GhAuth {
     /// An installation token of the GitHub App `slug`.
     pub fn app(slug: &str, token: String) -> GhAuth {
         GhAuth {
+            kind: GhKind::App(slug.to_owned()),
             who: format!("the GitHub App {slug}"),
             env: vec![("GH_TOKEN".to_owned(), token)],
             ledger: Arc::default(),
@@ -66,7 +81,19 @@ impl GhAuth {
     /// The token of `gh` account `account`.
     pub fn account(account: &str, token: String) -> GhAuth {
         GhAuth {
+            kind: GhKind::Account(account.to_owned()),
             who: format!("gh account {account}"),
+            env: vec![("GH_TOKEN".to_owned(), token)],
+            ledger: Arc::default(),
+        }
+    }
+
+    /// A plugin's own token (Settings → Plugins → GitHub token), which its `github.graphql` calls send instead of the
+    /// App's or a `gh` account's.
+    pub fn plugin(plugin: &str, token: String) -> GhAuth {
+        GhAuth {
+            kind: GhKind::Plugin(plugin.to_owned()),
+            who: format!("plugin {plugin}'s own token"),
             env: vec![("GH_TOKEN".to_owned(), token)],
             ledger: Arc::default(),
         }
@@ -75,6 +102,7 @@ impl GhAuth {
     /// The active `gh` account: no `GH_TOKEN`.
     pub fn active() -> GhAuth {
         GhAuth {
+            kind: GhKind::Active,
             who: "the active gh account".to_owned(),
             env: Vec::new(),
             ledger: Arc::default(),
@@ -108,6 +136,11 @@ impl GhAuth {
         &self.who
     }
 
+    /// Whose token it is.
+    pub fn kind(&self) -> &GhKind {
+        &self.kind
+    }
+
     /// Whether this is the active `gh` account, named by no one.
     pub fn is_active(&self) -> bool {
         self.env.is_empty()
@@ -117,6 +150,17 @@ impl GhAuth {
 /// The `gh auth token` of `account`, refused naming the account when it is not signed in here.
 pub fn account_auth(exec: &dyn Exec, account: &str) -> Result<GhAuth, Error> {
     account_token(exec, account).map(|token| GhAuth::account(account, token))
+}
+
+/// What a plugin's read of an owner runs as ([`DaemonGithub::plugin_read_auth`]).
+#[derive(Debug)]
+pub enum PluginReadAuth {
+    Auth(GhAuth),
+    /// overlordd's App `app` is installed on the owner without `missing` (`name: level`).
+    AppLacks {
+        app: String,
+        missing: Vec<String>,
+    },
 }
 
 /// overlordd's GitHub identity: overlordd's own GitHub App when it is registered here, with the fallback to `gh` accounts.
@@ -236,6 +280,38 @@ impl DaemonGithub {
         Ok(account_or_active(exec, account)
             .await?
             .sharing(&self.ledger))
+    }
+
+    /// Who a plugin's GraphQL read of `owner` runs as: the App when it is installed on `owner` with the permissions a
+    /// plugin read needs ([`TokenUse::PluginRead`]), else `account`, else the active `gh` account. An installation
+    /// that lacks some of them is [`PluginReadAuth::AppLacks`], never a fall back to a person's token.
+    pub async fn plugin_read_auth(
+        &self,
+        exec: &Arc<dyn Exec>,
+        owner: &str,
+        account: Option<String>,
+    ) -> Result<PluginReadAuth, Error> {
+        if let Some(minter) = self.minter()? {
+            match minter.owner_token(owner, TokenUse::PluginRead).await? {
+                OwnerToken::Token(token) => {
+                    return Ok(PluginReadAuth::Auth(
+                        GhAuth::app(minter.slug(), token.token).sharing(&self.ledger),
+                    ));
+                }
+                OwnerToken::Lacks(missing) => {
+                    return Ok(PluginReadAuth::AppLacks {
+                        app: minter.slug().to_owned(),
+                        missing,
+                    });
+                }
+                OwnerToken::NotInstalled => {}
+            }
+        }
+        Ok(PluginReadAuth::Auth(
+            account_or_active(exec, account)
+                .await?
+                .sharing(&self.ledger),
+        ))
     }
 
     /// The pull request at `url` (a waits or pins target): read as the App when it is installed on its repository,

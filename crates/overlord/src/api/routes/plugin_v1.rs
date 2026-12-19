@@ -1456,6 +1456,8 @@ pub struct GithubGraphqlV1 {
     /// GraphQL's `data` as GitHub sent it: its shape is the query's, which the plugin checks itself.
     #[schema(required = true)]
     pub data: serde_json::Value,
+    /// Whose token read it: Overlord's GitHub App, a `gh` account, or the plugin's own (contract 1.10).
+    pub token: crate::plugins::bridge::PluginGithubToken,
 }
 
 /// One read-only GraphQL query to GitHub, as the account of the owner it names
@@ -1485,7 +1487,7 @@ async fn github_graphql(
     workspace_checked(&call, &project)?;
     let body: GithubGraphqlBody =
         extract::decode(&bytes).map_err(|e| V1Failure::invalid(e.message()))?;
-    let data = github::read(
+    let read = github::read(
         &call,
         &project,
         &caller,
@@ -1494,7 +1496,10 @@ async fn github_graphql(
         body.variables.as_ref(),
     )
     .await?;
-    Ok(ok(GithubGraphqlV1 { data })?)
+    Ok(ok(GithubGraphqlV1 {
+        data: read.data,
+        token: read.token,
+    })?)
 }
 
 /// One HTTPS request to an external API through overlordd's egress proxy (`crate::egress`): any public host, the

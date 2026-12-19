@@ -46,6 +46,8 @@ export type PluginHost = {
   readonly openUrl: (url: string) => Promise<void>;
   /** Opens the workspace's artifact `id` in the dock's Artifacts tab; needs `artifacts.read` (contract 1.4). */
   readonly openArtifact: (id: string) => Promise<void>;
+  /** Opens Settings → Plugins at this plugin's own settings; needs no permission (contract 1.11). */
+  readonly openSettings: () => Promise<void>;
   /** Cites `row` in the main session's composer as `%<plugin>/<screen>#<ref>`, never sending it; needs `chat.cite` (contract 1.6). */
   readonly cite: (row: CiteRow) => Promise<void>;
   /** The kit's ready-made Cite button for `row`, styled like the host's own; a click calls `cite` (contract 1.6). */
@@ -76,6 +78,7 @@ export function pluginHost(kit: OverlordPlugin, init: KitInit): PluginHost {
     onSessionEvent: kit.onSessionEvent,
     onTheme: kit.onTheme,
     openArtifact: (id) => refusals(kit.openArtifact(id)),
+    openSettings: () => refusals(kit.openSettings()),
     openUrl: (url) => refusals(kit.openUrl(url)),
     permissions: init.permissions ?? [],
     plugin: init.plugin,

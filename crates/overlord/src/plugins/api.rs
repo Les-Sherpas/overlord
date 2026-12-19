@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason};
+use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason, PluginGithubFailure};
 use super::grants::{self, Components};
 use super::loader::{LoadedPlugin, Loader, PluginState};
 use super::manifest::PluginManifestV1;
@@ -65,6 +65,10 @@ pub struct PluginV1Error {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<PluginBridgeErrorReason>,
+    /// Why a GitHub read failed, when it is one (contract 1.11).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, value_type = Option<PluginGithubFailure>)]
+    pub github: Option<Box<PluginGithubFailure>>,
 }
 
 /// A failure of a plugin-v1 route.
@@ -86,13 +90,20 @@ impl V1Failure {
                 error: message.into(),
                 code,
                 reason: None,
+                github: None,
             },
         }
     }
 
+    /// The failure of a GitHub read, said as `failure`; a missing scope also as contract 1.3's `reason`.
     #[must_use]
-    pub fn with_reason(mut self, reason: PluginBridgeErrorReason) -> V1Failure {
-        self.body.reason = Some(reason);
+    pub fn with_github(mut self, failure: PluginGithubFailure) -> V1Failure {
+        if let PluginGithubFailure::MissingScope { granted, .. } = &failure {
+            self.body.reason = Some(PluginBridgeErrorReason::MissingScope {
+                granted: granted.clone(),
+            });
+        }
+        self.body.github = Some(Box::new(failure));
         self
     }
 

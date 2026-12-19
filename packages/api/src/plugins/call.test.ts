@@ -116,15 +116,21 @@ describe("callPluginOperation", () => {
     });
   });
 
-  it("sends a GitHub query as the body and keeps the typed reason of a refusal", async () => {
+  it("sends a GitHub query as the body and keeps the typed reason and GitHub failure of a refusal", async () => {
     const calls = serve({
       "POST /api/plugin/v1/github/graphql": ({ body }) =>
         (body as { owner: string }).owner === "acme"
-          ? { data: { viewer: { login: "octocat" } } }
+          ? { data: { viewer: { login: "octocat" } }, token: { kind: "plugin" } }
           : Response.json(
               {
                 code: "upstream",
                 error: "the account's token lacks a scope",
+                github: {
+                  granted: ["repo"],
+                  kind: "missing_scope",
+                  needed: ["read:project"],
+                  token: { kind: "account", name: null },
+                },
                 reason: { granted: ["repo"], kind: "missing_scope" },
               },
               { status: 502 },
@@ -133,10 +139,19 @@ describe("callPluginOperation", () => {
     const query = "{ viewer { login } }";
     await expect(
       call("github.graphql", { owner: "acme", query, variables: { n: 1 } }),
-    ).resolves.toEqual({ ok: true, value: { data: { viewer: { login: "octocat" } } } });
+    ).resolves.toEqual({
+      ok: true,
+      value: { data: { viewer: { login: "octocat" } }, token: { kind: "plugin" } },
+    });
     await expect(call("github.graphql", { owner: "Les-Sherpas", query })).resolves.toEqual({
       error: {
         code: "upstream",
+        github: {
+          granted: ["repo"],
+          kind: "missing_scope",
+          needed: ["read:project"],
+          token: { kind: "account", name: null },
+        },
         message: "the account's token lacks a scope",
         reason: { granted: ["repo"], kind: "missing_scope" },
       },

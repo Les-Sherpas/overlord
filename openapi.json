@@ -16024,6 +16024,255 @@
         }
       }
     },
+    "/api/plugins/{id}/github-token": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "A plugin's own GitHub token, never its value: whether it is set, the login it reads as and its scopes, read from GitHub",
+        "responses": {
+          "200": {
+            "description": "The token as GitHub sees it; `set` false when the plugin has none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginGithubTokenView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plugin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plugin does not read GitHub, its block is not valid, its token's secret cannot be opened, or omp cannot be run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Gives a plugin its own GitHub token, which its GitHub reads send instead of the server's accounts; replaces any",
+        "responses": {
+          "200": {
+            "description": "The token as GitHub sees it now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginGithubTokenView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plugin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, the plugin does not read GitHub, or the token is no single word",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginGithubTokenBody"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Removes a plugin's own GitHub token: its GitHub reads go back to the server's accounts",
+        "responses": {
+          "200": {
+            "description": "The plugin has no token of its own now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginGithubTokenView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such plugin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller is not the user's web session, or the plugin does not read GitHub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/plugins/marketplaces": {
       "get": {
         "tags": [
@@ -24799,11 +25048,16 @@
         "type": "object",
         "description": "GitHub's answer to a query.",
         "required": [
-          "data"
+          "data",
+          "token"
         ],
         "properties": {
           "data": {
             "description": "GraphQL's `data` as GitHub sent it: its shape is the query's, which the plugin checks itself."
+          },
+          "token": {
+            "$ref": "#/components/schemas/PluginGithubToken",
+            "description": "Whose token read it: Overlord's GitHub App, a `gh` account, or the plugin's own (contract 1.10)."
           }
         }
       },
@@ -29177,6 +29431,21 @@
           },
           {
             "type": "object",
+            "description": "Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.11).",
+            "required": [
+              "a"
+            ],
+            "properties": {
+              "a": {
+                "type": "string",
+                "enum": [
+                  "openSettings"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,\nnever sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).",
             "required": [
               "ref",
@@ -29239,6 +29508,17 @@
                 "type": "null"
               }
             ]
+          },
+          "github": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginGithubFailure",
+                "description": "Why a GitHub read failed, when it is one (contract 1.11)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -29282,7 +29562,7 @@
             }
           }
         ],
-        "description": "What a failure's code alone does not say, when the host knows it (contract 1.3)."
+        "description": "What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new\nvariant would break every client of contract 1, so contract 1.11's GitHub details go in [`PluginGithubFailure`]."
       },
       "PluginBridgeToFrame": {
         "oneOf": [
@@ -29759,6 +30039,275 @@
           }
         }
       },
+      "PluginGithubFailure": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The token lacks a scope the query needs (`INSUFFICIENT_SCOPES`).",
+            "required": [
+              "granted",
+              "needed",
+              "token",
+              "kind"
+            ],
+            "properties": {
+              "granted": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none."
+              },
+              "needed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The scopes GitHub's errors name as needed, each once; empty when its prose names none."
+              },
+              "token": {
+                "$ref": "#/components/schemas/PluginGithubToken",
+                "description": "Whose token it was."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "missing_scope"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "GitHub refused the token itself (HTTP 401): revoked, expired or mistyped.",
+            "required": [
+              "token",
+              "kind"
+            ],
+            "properties": {
+              "token": {
+                "$ref": "#/components/schemas/PluginGithubToken",
+                "description": "Whose token it was."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "bad_credentials"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Overlord holds no GitHub token for the owner: no App installation, no signed-in `gh` account, and the plugin\nhas none of its own.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "no_token"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts`.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "reset_ts": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "When it resets, whole epoch seconds; none when GitHub did not say."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rate_limit"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Overlord's GitHub App is installed on the owner without permissions a plugin's read needs: an owner of the\norganisation grants them in the App's settings, or the user gives the plugin its own token.",
+            "required": [
+              "app",
+              "owner",
+              "missing",
+              "kind"
+            ],
+            "properties": {
+              "app": {
+                "type": "string",
+                "description": "The App's slug, as its settings URL names it."
+              },
+              "owner": {
+                "type": "string",
+                "description": "The organisation or user the App is installed on."
+              },
+              "missing": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Each permission the installation lacks, as `name: level` (`issues: read`, `organization_projects: read`)."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "app_permissions"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Why a GitHub read failed, beside the code (contract 1.11): what a screen needs to say what failed, why and what to do."
+      },
+      "PluginGithubToken": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Overlord's own GitHub App, installed on the owner: `name` is its slug.",
+            "required": [
+              "name",
+              "kind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "app"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A `gh` account signed in on Overlord's machine; `name` none for the active account, which nothing names.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "account"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The plugin's own token, from Settings → Plugins.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "plugin"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Whose GitHub token a plugin's `github.graphql` call sent (contract 1.11)."
+      },
+      "PluginGithubTokenBody": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token, as GitHub shows it once created; sealed in Overlord's secrets, never shown again.",
+            "maxLength": 4096,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "PluginGithubTokenView": {
+        "type": "object",
+        "description": "A plugin's own GitHub token as Settings shows it: never its value.",
+        "required": [
+          "set",
+          "secret",
+          "hint",
+          "login",
+          "scopes",
+          "classic",
+          "missing",
+          "problem"
+        ],
+        "properties": {
+          "set": {
+            "type": "boolean",
+            "description": "Whether the plugin has a token of its own; false: its calls run as the server's accounts."
+          },
+          "secret": {
+            "type": "string",
+            "description": "The Overlord secret it is sealed in (Settings → Security), as `perso/NAME`."
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value's last 4 characters, as Settings → Security shows them; none for a short or unset value."
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The GitHub login the token reads as; none when unset or GitHub could not be asked."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes GitHub lists for the token (`X-OAuth-Scopes`); empty for a fine-grained token, which lists none."
+          },
+          "classic": {
+            "type": "boolean",
+            "description": "Whether GitHub lists scopes for it at all: false for a fine-grained token, whose rights only GitHub's page shows."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes a board read needs that the token lacks; empty when it has them or lists none."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why GitHub could not tell who the token is, in words; none when it could or the token is unset."
+          }
+        }
+      },
       "PluginHostInfo": {
         "type": "object",
         "description": "What the host says of itself.",
@@ -30153,6 +30702,10 @@
           },
           "reason": {
             "$ref": "#/components/schemas/PluginBridgeErrorReason"
+          },
+          "github": {
+            "$ref": "#/components/schemas/PluginGithubFailure",
+            "description": "Why a GitHub read failed, when it is one (contract 1.11)."
           }
         }
       },
@@ -34181,7 +34734,8 @@
         "description": "What Settings offers for one setting, and why some could not be read.",
         "required": [
           "suggestions",
-          "notes"
+          "notes",
+          "problems"
         ],
         "properties": {
           "suggestions": {
@@ -34197,6 +34751,13 @@
               "type": "string"
             },
             "description": "Each source that could not be read, in words; empty when every one was."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionProblem"
+            },
+            "description": "The same sources, typed, for Settings to say what failed, why and what to do (`problems[i]` is `notes[i]`)."
           }
         }
       },
@@ -35241,6 +35802,45 @@
               "type": "string"
             },
             "description": "`snapshot`, `sessions`, `todos`, `processes`, `usage`, `upgrade`, `preflight`, `mcp-auth`, `skills`, `mimic`; per session `status:<session>` and `titles:<session>`; per framed open artifact `artifact:<id>`"
+          }
+        }
+      },
+      "SuggestionProblem": {
+        "type": "object",
+        "description": "One source of suggestions that could not be read, or only in part.",
+        "required": [
+          "source",
+          "token",
+          "code",
+          "github",
+          "message"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Whose projects could not be listed, in words: `gh account octocat`, `the active gh account`, `the plugin's own\ntoken`."
+          },
+          "token": {
+            "$ref": "#/components/schemas/PluginGithubToken",
+            "description": "The same, typed."
+          },
+          "code": {
+            "$ref": "#/components/schemas/PluginBridgeErrorCode"
+          },
+          "github": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginGithubFailure",
+                "description": "Why, when it is known: a missing scope, a refused token, no token, a spent quota."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "GitHub's or overlordd's words, each thing once: the details behind the summary."
           }
         }
       },
