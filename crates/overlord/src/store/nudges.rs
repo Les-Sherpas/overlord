@@ -11,15 +11,12 @@ use rusqlite::params;
 pub enum Nudge {
     /// Proposing a condition written in shell instead of Python or TypeScript.
     ShellCondition,
-    /// Parking a ticket on the user with no condition watching the step.
-    ParkOnUser,
 }
 
 impl Nudge {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ShellCondition => "shell-condition",
-            Self::ParkOnUser => "park-on-user",
         }
     }
 }
@@ -55,30 +52,26 @@ mod tests {
         let nudge = |session: &str, slug: &str, what: Nudge| {
             nudge_once(&db, "/w", session, slug, what, || "advice".to_owned(), 1.0)
         };
-        let first = nudge("Ann", "a", Nudge::ParkOnUser);
+        let first = nudge("Ann", "a", Nudge::ShellCondition);
         assert_eq!(
             first.as_ref().map_err(overlord_core::Error::message),
             Err("advice")
         );
         assert!(
-            nudge("Ann", "a", Nudge::ParkOnUser).is_ok(),
-            "the second park by Ann on a goes through"
+            nudge("Ann", "a", Nudge::ShellCondition).is_ok(),
+            "the second proposal by Ann on a goes through"
         );
         assert!(
-            nudge("Ann", "a", Nudge::ParkOnUser).is_ok(),
+            nudge("Ann", "a", Nudge::ShellCondition).is_ok(),
             "and every later one"
         );
         assert!(
-            nudge("Ann", "b", Nudge::ParkOnUser).is_err(),
+            nudge("Ann", "b", Nudge::ShellCondition).is_err(),
             "another ticket is nudged again"
         );
         assert!(
-            nudge("Bob", "a", Nudge::ParkOnUser).is_err(),
+            nudge("Bob", "a", Nudge::ShellCondition).is_err(),
             "another session is nudged again"
-        );
-        assert!(
-            nudge("Ann", "a", Nudge::ShellCondition).is_err(),
-            "another nudge is its own"
         );
     }
 }

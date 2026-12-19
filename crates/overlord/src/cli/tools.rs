@@ -145,7 +145,7 @@ const fn shaped(
 /// The options a call fills with the caller's own name: a session speaks and reads as itself.
 const CALLER: [&str; 2] = ["from", "session"];
 /// The verbs whose `CALLER` option is the caller's own.
-const CALLER_FILLED: [&str; 2] = ["subject depend", "subject block"];
+const CALLER_FILLED: [&str; 3] = ["subject depend", "subject block", "subject park"];
 /// How a file option's help ends: the CLI reads a path or stdin, the tool takes the text itself, so the schema drops it.
 pub const FILE_HELP_SUFFIX: &str = " (the CLI reads it from a file path, or - for stdin)";
 
@@ -158,6 +158,8 @@ const TABLE: &[Entry] = &[
     entry("subject close", TICKET_SESSIONS),
     entry("subject depend", TICKET_SESSIONS),
     entry("subject block", TICKET_SESSIONS),
+    // Parking is the main session's (and the user's): a ticket session waits on a condition or a `timeout` instead.
+    entry("subject park", MAIN),
     entry("subject list", MAIN),
     entry("subject reassign", MAIN),
     entry("blocker clear", MAIN),
@@ -1230,6 +1232,49 @@ mod tests {
         );
     }
 
+    /// Parking is the main session's: a ticket session's tools carry no park, neither as a tool nor as a case or an
+    /// option of `subject_block`; the main session holds `subject_park`.
+    #[test]
+    fn only_the_main_session_holds_a_park() {
+        let tools = all();
+        for role in [Role::Builder, Role::Documentalist] {
+            let held: Vec<&Tool> = for_role(&tools, role, true).collect();
+            assert!(
+                held.iter().all(|t| t.name != "subject_park"),
+                "{role:?} holds subject_park"
+            );
+            let block = held.iter().find(|t| t.name == "subject_block").unwrap();
+            let listed = serde_json::to_string(&block.listed()).unwrap();
+            for park in ["parked", "\"owner\"", "\"watch\"", "\"condition\""] {
+                assert!(
+                    !listed.contains(park),
+                    "{role:?}'s subject_block offers {park}: {listed}"
+                );
+            }
+            assert!(listed.contains("timeout"), "{listed}");
+        }
+        let park = for_role(&tools, Role::Main, true)
+            .find(|t| t.name == "subject_park")
+            .unwrap();
+        let built = park
+            .build(
+                &args(&json!({"slug": "s", "owner": "user", "condition": "Loup signs the DPA"})),
+                "Lead",
+            )
+            .unwrap();
+        assert_eq!(
+            built.argv,
+            [
+                "subject",
+                "park",
+                "--session=Lead",
+                "--slug=s",
+                "--owner=user",
+                "--condition=Loup signs the DPA"
+            ]
+        );
+    }
+
     /// Every tool lands in the model's context on each turn: the main session's whole list stays small.
     #[test]
     fn the_main_session_s_tool_list_fits_in_context() {
@@ -1238,8 +1283,9 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        // 78 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them.
-        assert!(size < 78_000, "the main session's tools are {size} bytes");
+        // 80 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
+        // (about 1.2 KB), which parking moved out of `subject_block`.
+        assert!(size < 80_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

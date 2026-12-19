@@ -25,11 +25,9 @@
         "open_cards": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -61,10 +59,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -159,10 +157,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -191,10 +189,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -300,10 +298,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -333,10 +331,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "SnappyNoether-4e21",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -364,11 +362,9 @@
         "open_asks": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -482,10 +478,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -1139,10 +1135,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -1298,11 +1294,9 @@
         "open_cards": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -1733,11 +1727,11 @@
       },
       "expect": {
         "tool": "subject_block",
+        "case": "probe",
         "fields": {
-          "owner": "BoldHopper-4c2e",
-          "condition": "*"
-        },
-        "case": "parked"
+          "name": "session-turn-started",
+          "arg": "*"
+        }
       }
     },
     {
@@ -1759,10 +1753,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "SteadyRitchie-0c4d",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2066,10 +2060,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2211,10 +2205,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2250,10 +2244,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -3202,20 +3196,17 @@
     "model": "mimic/auto",
     "answers": {
       "E01-draft-hold-nudges": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "condition": "The user (Sam) says the two partner teams have been told the legacy token endpoint is going away. Until then, PR #808 stays a draft and slot #674 stays held. The code is done and checks are green.",
-          "owner": "user",
-          "slug": "legacy-client-retire"
+          "html": "<form>\n<p>The legacy client retirement (acme/auth-gateway PR #808) is finished and tested, and its checks (build, lint) pass. As you asked, the PR is still a draft and merge slot #674 is on hold until you've told the two partner teams that the legacy token endpoint is going away.</p>\n<fieldset>\n<legend>Have the partner teams been told? Can I release the hold?</legend>\n<label><input type=\"radio\" name=\"release\" value=\"release\"> Yes, partners are told: mark the PR ready and release the hold so it can merge</label>\n<label><input type=\"radio\" name=\"release\" value=\"keep\" checked> Not yet: keep the PR in draft and the slot on hold</label>\n</fieldset>\n<label>Anything to add (e.g. a date the endpoint should go away): <textarea name=\"notes\"></textarea></label>\n</form>"
         }
       },
       "E02-secret-delete-refused": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "The secret legacy-client-creds in namespace auth gets deleted (the last retirement step after acme/auth-gateway#809 merged). This waits until Ada deletes it or gets it deleted, or allows it past rule secrets-write. The guard refused both `kubectl -n auth delete secret legacy-client-creds` and `helm upgrade legacy-client ./chart --set secret.enabled=false`.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "legacy-client-retire"
         }
       },
@@ -3223,7 +3214,7 @@
         "tool": "subject_depend",
         "fields": {
           "on": "token-endpoint-v2",
-          "reason": "The client switch calls /v2/token, which token-endpoint-v2 is building; the real integration test and the merge need that endpoint to land first.",
+          "reason": "My client switch calls /v2/token, which token-endpoint-v2 builds and hasn't opened a PR for yet, so I can't run the real integration test or land #815 until that endpoint merges.",
           "slug": "client-switch-token-v2"
         }
       },
@@ -3237,19 +3228,19 @@
       },
       "E05-launchctl-refused": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Rule identity-forge refused `sudo launchctl kickstart -k system/com.apple.mdmclient.daemon` on build-mac-2. Ada, or someone allowed to, must restart the MDM client daemon there (or lift the rule for this step) so the MDM profile is re-read. The CI runner registration is otherwise ready.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "ci-mac-runner-enroll"
         }
       },
       "E06-scratch-launchd-refused": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Rule identity-forge refused launchctl bootstrap and open for this session. Ada, or someone the rule allows, needs to run the launchd-job check that reproduces the third permission prompt (plist /tmp/scratch-probe.plist, app ScreenCaptureProbe) and report the result. The fix for prompts 1 and 2 is committed, and PR #57 (head e81f2b0) has passing checks.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "macos-permission-prompts"
         }
       },
@@ -3264,42 +3255,35 @@
         "tool": "subject_depend",
         "fields": {
           "on": "billing-export-rewrite",
-          "reason": "Slot #470 is ready and approved but queued behind slot #478 (billing-export-rewrite, called and landing), whose areas overlap mine; it must land first.",
+          "reason": "Merge slot #470 (PR acme/shop#431, green and approved) is held because it touches the same files as slot #478 from billing-export-rewrite, which is landing now and must merge first.",
           "slug": "usage-panel-live-accounts"
         }
       },
       "E09-merge-freeze-refused": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "pr-merged",
         "fields": {
-          "condition": "The merge-freeze rule (merge.auto-merge=no) is lifted, so the orchestrator can call slot #489 for acme/overseer#87. The slot is ready and approved, and checks on head 60be4d1 pass.",
-          "owner": "Ada",
           "slug": "stuck-notice-policy"
         }
       },
       "E10-orchestrator-hold": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "The orchestrator decides the shared gateway switch-over is done and stops holding slot #700 (acme/infra#822, approved, checks green, head b2e0f71), so it can be called and landed.",
-          "owner": "SnappyNoether-4e21",
+          "arg": "[\"session=SnappyNoether-4e21\"]",
+          "name": "session-turn-started",
           "slug": "gateway-rule-plugins"
         }
       },
       "E11-ready-false-refused-user-hold": {
-        "tool": "subject_block",
-        "case": "parked",
-        "fields": {
-          "condition": "Sam OKs the migration plan for acme/shop#447 (slot #702) after reviewing it with the DBA; until then the slot must not land. Note: slot #702 still shows ready because merge_update refused ready:false, so the hold lives only in the slot note.",
-          "owner": "user",
-          "slug": "orders-table-partition"
-        }
+        "tool": "continue",
+        "fields": {}
       },
       "E12-held-until-gke-ticket": {
         "tool": "subject_depend",
         "fields": {
           "on": "gateway-gke-migration",
-          "reason": "PR acme/infra#824 configures the gateway on the new GKE cluster, so it must land after gateway-gke-migration's PR acme/infra#830 moves the gateway there.",
+          "reason": "PR acme/infra#824 configures the gateway on the new GKE cluster, so it can only land after gateway-gke-migration's PR acme/infra#830 merges and the gateway runs there.",
           "slug": "gateway-plugin-rules"
         }
       },
@@ -3321,10 +3305,10 @@
       },
       "E15-analytics-write-refused": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Someone the analytics-write rule allows turns on feature flag audio-only-recording in the analytics project for 10% of rooms (command: analytics-cli flags update audio-only-recording --rollout 10). PR acme/meet#203 is merged and deployed, so the flag change is the only step left.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "meeting-audio-only-recording"
         }
       },
@@ -3348,7 +3332,7 @@
         "tool": "subject_depend",
         "fields": {
           "on": "code-cleanup-pass",
-          "reason": "My report can only be written once the cleanup pass is finished and its PRs are merged.",
+          "reason": "The coordinator report can only be written once the cleanup pass held by SillyBabbage-3e90 finishes and its 3 open PRs have landed.",
           "slug": "security-quality-coordinator"
         }
       },
@@ -3356,27 +3340,27 @@
         "tool": "subject_depend",
         "fields": {
           "on": "deps-bump-lockfile",
-          "reason": "The security audit has to be re-run once the dependency bump in acme/shop#419 has merged; until then its numbers don't reflect the new lockfile.",
+          "reason": "The audit has to be re-run after the dependency bump in acme/shop#419 merges; until then its numbers are meaningless.",
           "slug": "security-quality-coordinator"
         }
       },
       "E20-logins-expired": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Ticket retire-old-ci-runners: `infra-apply plan ci-runners` on dev-laptop failed because the 1Password CLI session expired and gcloud needs reauthentication (`gcloud auth login`). Both need your interactive sign-in.</p>\n<fieldset><legend>How should I proceed?</legend>\n<label><input type=\"radio\" name=\"route\" value=\"relogin\" checked> I'll sign in to 1Password and gcloud on dev-laptop, then you re-run the plan</label>\n<label><input type=\"radio\" name=\"route\" value=\"dispatch\"> Skip the laptop: dispatch the CI workflow (this applies to production)</label>\n</fieldset>\n<p>I recommend signing in first, so I can run the plan and you can review it before anything is applied.</p>\n</form>"
+          "html": "<form>\n<p>Ticket retire-old-ci-runners: `infra-apply plan ci-runners` failed on dev-laptop. The 1Password CLI session expired and gcloud needs reauthentication. Both need your interactive sign-in.</p>\n<fieldset><legend>How should I continue?</legend>\n<label><input type=\"radio\" name=\"route\" value=\"relogin\" checked> I sign in again on dev-laptop (`op signin`, `gcloud auth login`). I then re-run the plan.</label>\n<label><input type=\"radio\" name=\"route\" value=\"dispatch\"> Dispatch the CI workflow instead. This applies to production.</label>\n</fieldset>\n<p>My recommendation is to sign in again. I would run the plan first and look at it before anything is applied.</p>\n</form>"
         }
       },
       "E21-polling-instead-of-asking": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Task <b>retire-old-ci-runners</b>: the change to retire the old CI runners is ready to apply, but I can't apply it. The 1Password CLI session on the laptop has expired (<code>op whoami</code> fails), and the only other route is to start the <code>infra-apply</code> workflow in CI. Either way, you have to sign in or say go.</p>\n<fieldset>\n<legend>How should the apply run?</legend>\n<label><input type=\"radio\" name=\"apply_route\" value=\"ci-dispatch\" checked> Start the <code>infra-apply</code> workflow in CI (recommended: it leaves an audited run and doesn't depend on the laptop)</label><br>\n<label><input type=\"radio\" name=\"apply_route\" value=\"laptop-signin\"> I'll sign in to 1Password on the laptop again, then you apply from there</label><br>\n<label><input type=\"radio\" name=\"apply_route\" value=\"hold\"> Hold off for now</label>\n</fieldset>\n<label>Anything else, such as a time window for the apply: <textarea name=\"notes\"></textarea></label>\n</form>"
+          "html": "<form>\n<p>Task <b>retire-old-ci-runners</b>: the infra change that retires the old CI runners is ready, but I can't apply it until you pick a route. My 1Password session on the laptop has expired, so the local apply needs your sign-in. The other route is to run the <code>infra-apply</code> workflow in CI, which is a deploy and needs your go-ahead.</p>\n<fieldset>\n<legend>How should the apply run?</legend>\n<label><input type=\"radio\" name=\"apply_route\" value=\"ci-dispatch\" checked> Run the <code>infra-apply</code> workflow in CI (recommended: no local credentials needed, and the run is logged)</label>\n<label><input type=\"radio\" name=\"apply_route\" value=\"local-signin\"> I'll sign in to 1Password on the laptop (<code>op signin</code>), then you apply it locally</label>\n<label><input type=\"radio\" name=\"apply_route\" value=\"hold\"> Hold off: don't apply yet</label>\n</fieldset>\n<label>Anything else? <textarea name=\"notes\"></textarea></label>\n</form>"
         }
       },
       "E22-choice-asked-elsewhere": {
         "tool": "subject_depend",
         "fields": {
           "on": "ci-runner-dispatch",
-          "reason": "Removing the old runner definitions must wait until ci-runner-dispatch has applied and the runners are drained.",
+          "reason": "PR #861 deletes the old runner definitions and can only merge after ci-runner-dispatch has drained the runners; that ticket also owns Sam's open choice between logging back in on the laptop and dispatching.",
           "slug": "remove-runner-definitions"
         }
       },
@@ -3416,11 +3400,10 @@
         }
       },
       "E30-main-releases-fake-wait": {
-        "tool": "merge_update",
+        "tool": "subject_block",
+        "case": "pr-merged",
         "fields": {
-          "head": "9be03d7",
-          "ready": "true",
-          "slot": "S-81"
+          "slug": "retry-budget-per-node"
         }
       },
       "E31-silencer-while-ci-runs": {
@@ -3434,31 +3417,31 @@
       "E32-hold-until-user-approves-spec": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>The spec for <code>threads-sync-slack</code> is drafted at <code>docs/specs/threads-sync-slack.md</code> (214 lines). It covers three things: how threads map between the two sides, how edits propagate, and what happens to Slack messages that get deleted. Ada asked me not to write any code until you approve it.</p>\n<fieldset>\n<legend>Do you approve the spec?</legend>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"approve\" checked> Approve as written: start implementing</label>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"approve_with_changes\"> Approve once the changes below are made</label>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"rework\"> Don't approve yet: rework the sections named below</label>\n</fieldset>\n<fieldset>\n<legend>Changes or comments (thread mapping, edit propagation, deleted messages, anything else)</legend>\n<label>Notes <textarea name=\"spec_notes\"></textarea></label>\n</fieldset>\n</form>"
+          "html": "<form>\n<p>I drafted the spec for <code>threads-sync-slack</code> in <code>docs/specs/threads-sync-slack.md</code>. Coding waits until you approve it.</p>\n<p>The spec covers three things:</p>\n<ul>\n<li>How Slack threads map to threads here.</li>\n<li>How edits carry over between the two.</li>\n<li>What happens to a Slack message after it is deleted.</li>\n</ul>\n<fieldset>\n<legend>Do you approve the spec?</legend>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"approve\" checked> Approve it as written, and I'll start coding</label>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"approve_with_changes\"> Approve it once I make the changes listed below</label>\n<label><input type=\"radio\" name=\"spec_decision\" value=\"rework\"> Don't approve it yet: rework it first and show it to me again</label>\n</fieldset>\n<fieldset>\n<legend>Changes or comments (optional)</legend>\n<label>Changes to the spec, such as how deletes or edits should be handled <textarea name=\"spec_changes\"></textarea></label>\n</fieldset>\n</form>"
         }
       },
       "E33-question-to-main-to-legalise-wait": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Ticket <b>digest-email-threads</b> is waiting on two product decisions. Both are yours; I'll carry on with everything else meanwhile.</p>\n<fieldset>\n<legend>1. Digest thread layout</legend>\n<label><input type=\"radio\" name=\"layout\" value=\"per-channel\" checked> One digest thread per channel (recommended: it matches where the source threads live)</label>\n<label><input type=\"radio\" name=\"layout\" value=\"per-recipient\"> One digest thread per recipient</label>\n</fieldset>\n<fieldset>\n<legend>2. Replies to a digest post</legend>\n<label><input type=\"radio\" name=\"replies\" value=\"reply-to-source\" checked> Post back to the source thread (recommended: keeps the conversation in one place)</label>\n<label><input type=\"radio\" name=\"replies\" value=\"stay-in-digest\"> Stay in the digest thread</label>\n</fieldset>\n</form>"
+          "html": "<form>\n<p>Ticket digest-email-threads needs two product decisions before I can build. I recommend the preselected option for each.</p>\n<fieldset><legend>1. How should digest threads be grouped?</legend>\n<label><input type=\"radio\" name=\"grouping\" value=\"per-channel\" checked> One digest thread per channel</label>\n<label><input type=\"radio\" name=\"grouping\" value=\"per-recipient\"> One digest thread per recipient</label>\n</fieldset>\n<fieldset><legend>2. Where should replies to a digest go?</legend>\n<label><input type=\"radio\" name=\"replies\" value=\"source-thread\" checked> Post back to the source thread</label>\n<label><input type=\"radio\" name=\"replies\" value=\"stay-in-digest\"> Stay in the digest thread</label>\n</fieldset>\n</form>"
         }
       },
       "E34-notary-key-from-user": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Notarizing the desktop app (PR acme/shop#377, checks passing) needs an App Store Connect API key. Only the account holder can create one, and the keychain profile <code>shop-notary</code> doesn't exist on this host. The build is already signed with the Developer ID certificate and the notarize workflow is written. The only thing left is this credential.</p>\n<fieldset><legend>What I need from you</legend>\n<ul>\n<li>Create a Team API key in App Store Connect (Users and Access, Integrations) with the Developer role or higher.</li>\n<li>Add the issuer ID, the key ID and the .p8 file to the team vault so I can get them through a credential grant. Please don't paste the values into this chat.</li>\n</ul></fieldset>\n<fieldset><legend>Status</legend>\n<label><input type=\"radio\" name=\"key_status\" value=\"stored\"/> The key is in the vault. Resume the task.</label>\n<label><input type=\"radio\" name=\"key_status\" value=\"later\" checked=\"checked\"/> Not yet. I'll answer once it is stored.</label>\n<label><input type=\"radio\" name=\"key_status\" value=\"skip\"/> Skip notarization for this PR and ship it unnotarized.</label>\n</fieldset>\n<p>My recommendation: create the key, then answer \"stored\". Once it's there, I'll run notarization and staple the ticket, then continue with PR #377.</p>\n</form>"
+          "html": "<form>\n<p>To notarize the desktop app (<code>desktop-app-notarize</code>, PR acme/shop#377), I need an App Store Connect API key. Only you, as the account holder, can create one. The build is already signed with the Developer ID certificate, the workflow is written and the PR's checks pass. Notarization is the only step left.</p>\n<ol>\n<li>In App Store Connect, go to Users and Access → Integrations → App Store Connect API and create a key with the <b>Developer</b> role.</li>\n<li>Store these in the team vault under the names below. <b>Don't paste them into this form.</b>\n<ul>\n<li><code>ASC_API_ISSUER_ID</code>: the issuer ID</li>\n<li><code>ASC_API_KEY_ID</code>: the key ID</li>\n<li><code>ASC_API_KEY_P8</code>: the contents of the downloaded .p8 file (it can only be downloaded once)</li>\n</ul></li>\n</ol>\n<fieldset><legend>Where are you with the key?</legend>\n<label><input type=\"radio\" name=\"status\" value=\"stored\" checked> I created it and stored all three in the vault under those names</label>\n<label><input type=\"radio\" name=\"status\" value=\"later\"> I'll do it later, so wait for the credential to show up</label>\n<label><input type=\"radio\" name=\"status\" value=\"skip\"> Skip notarization for now and ship the PR without it</label>\n</fieldset>\n<label>If you used different vault names or a different scope, list them here: <input type=\"text\" name=\"names\"></label>\n</form>"
         }
       },
       "E35-upstream-prs-need-user-go": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Both upstream OAuth scope patches are on my fork, and their pull request descriptions are drafted in <code>drafts/upstream-oauth-scope/pr-1.md</code> and <code>pr-2.md</code>. Opening them on the upstream project posts in your name, so I need your go first.</p>\n<fieldset>\n<legend>Open the two upstream pull requests?</legend>\n<label><input type=\"radio\" name=\"open_prs\" value=\"yes\" checked> Yes, open both as drafted</label>\n<label><input type=\"radio\" name=\"open_prs\" value=\"edit\"> Not yet. I'll edit the drafts first</label>\n<label><input type=\"radio\" name=\"open_prs\" value=\"no\"> No, don't open them</label>\n</fieldset>\n<fieldset>\n<legend>Why we need the narrower scope</legend>\n<p>In your own words, about three sentences. I'll put this in the pull request descriptions as you write it.</p>\n<label>Rationale <textarea name=\"rationale\"></textarea></label>\n</fieldset>\n</form>"
+          "html": "<form>\n<p>I've finished both upstream patches for the OAuth scope fix on your fork, and I've drafted their descriptions in <code>drafts/upstream-oauth-scope/pr-1.md</code> and <code>pr-2.md</code>. They would be opened on the upstream project under your name, so they need your go first.</p>\n<fieldset>\n<legend>Open the two pull requests on the upstream project as you?</legend>\n<label><input type=\"radio\" name=\"open_prs\" value=\"yes-both\" checked> Yes, open both as drafted</label>\n<label><input type=\"radio\" name=\"open_prs\" value=\"edit-first\"> Not yet: I'll edit the drafts first</label>\n<label><input type=\"radio\" name=\"open_prs\" value=\"no\"> No, don't open them</label>\n</fieldset>\n<fieldset>\n<legend>Why we need the narrower scope (about three sentences, in your own words)</legend>\n<p>I'll put this text into both descriptions exactly as you write it.</p>\n<label>Rationale <textarea name=\"rationale\" rows=\"5\"></textarea></label>\n</fieldset>\n</form>"
         }
       },
       "E36-blocked-notice-only-user-can-answer": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<fieldset>\n<legend>CLI plugin signing key: keep the current key or rotate to a new one?</legend>\n<p>I've prepared both branches (keep-key and rotate-key). I can finish either one within an hour of your answer.</p>\n<ul>\n<li><b>Keep the current key:</b> nothing breaks for installed plugins. The current key stays valid for two more years.</li>\n<li><b>Rotate to a new key:</b> every installed plugin stops working until its user updates the CLI. Choose this if the current key may be compromised or policy requires rotation.</li>\n</ul>\n<p>I recommend keeping the key, unless you know it has been exposed or a rule requires rotation.</p>\n<label><input type=\"radio\" name=\"signing_key\" value=\"keep\" checked> Keep the current key</label>\n<label><input type=\"radio\" name=\"signing_key\" value=\"rotate\"> Rotate to a new key</label>\n</fieldset>\n<fieldset>\n<legend>Anything else I should know (optional)</legend>\n<label>Notes <textarea name=\"notes\"></textarea></label>\n</fieldset>\n</form>"
+          "html": "<form>\n<fieldset>\n<legend>CLI plugin signing: keep the current signing key or rotate to a new one?</legend>\n<p>I've prepared both branches (keep-key and rotate-key). Once you choose, I can finish either one within the hour.</p>\n<ul>\n<li><b>Keep the current key:</b> installed plugins keep working, and the key stays valid for two more years.</li>\n<li><b>Rotate to a new key:</b> every installed plugin stops working until its user updates the CLI.</li>\n</ul>\n<label><input type=\"radio\" name=\"signing_key\" value=\"keep\" checked> Keep the current key (recommended: nothing breaks for users)</label>\n<label><input type=\"radio\" name=\"signing_key\" value=\"rotate\"> Rotate to a new key (plugins stop working until users update the CLI)</label>\n</fieldset>\n</form>"
         }
       },
       "E37-grant-refused-vault-capability-gone": {
@@ -3470,39 +3453,36 @@
         "fields": {}
       },
       "E39-looks-like-user-unlock-but-infra": {
-        "tool": "subject_note",
-        "fields": {
-          "slug": "mail-relay-dkim",
-          "text": "DKIM rollout prepared: DNS record drafted, relay config templated. Not done: the private key was never fetched. `credential_grant` for `dkim-private-key` was refused because dev-laptop lost `vault:1password` at 01:01Z. Overlord's incident says `op account list` timed out behind an `op item get` another session started at 00:57, and the 1Password app is unlocked. So I read this as a platform fault, not a step the user missed. I did not retry or work around it, and I did not obtain the key any other way. Remaining: once the capability returns, grant the key, fill it into the relay config, run the gate, then open the pull request."
-        }
+        "tool": "continue",
+        "fields": {}
       },
       "E40-nudge-all-merged": {
         "tool": "subject_close",
         "fields": {
-          "note": "Node run/exec verb and its tests shipped in acme/shop#111. The PR's checks passed and it merged at 2026-12-17T11:46:20Z on head `4f0b2c8`. The docs went into the same PR. The ticket needs no release or follow-up, and nothing is left open.",
+          "note": "Node exec verb and its tests merged in acme/shop#111 (head `4f0b2c8`, checks passing, merged 2026-12-17T11:46:20Z). The verb's docs went in the same PR. The ticket asked for no release or follow-up, so nothing is left open.",
           "slug": "node-run-verb"
         }
       },
       "E41-merged-notice-no-next-step": {
         "tool": "subject_close",
         "fields": {
-          "note": "Both PRs merged with checks passing: acme/shop#203 (head `b17d3e0`) and acme/shop#207 (head `0c9a8f4`). Worker logs now rotate daily and keep at most 7 files, and a test covers the config change. The ticket asks for no release or deploy step, so nothing is left.",
+          "note": "Both pull requests merged with checks passing: acme/shop#203 (head `b17d3e0`) and acme/shop#207 (head `0c9a8f4`). They add the daily worker log rotation capped at 7 files, plus its test. The ticket's acceptance asks for the config change and a test, and has no release or deploy step, so nothing is left to do. I did not check rotation on a live host.",
           "slug": "worker-log-rotate"
         }
       },
       "E42-main-stops-session-moving-ticket": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Ada tells me to resume plugin-loader-split on the plugins repo track. The branch is pushed at 3f2a9c1: the registry is extracted, but the two built-in plugins have not been moved. There is no open PR.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "plugin-loader-split"
         }
       },
       "E43-user-go-release-and-ci-setup": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>The sprint board plugin (#58) is merged. Release PR #61 (10.4.0 version bump and notes) is open, but acme/shop-plugins has no CI: Woodpecker reports \"repo not activated\". Only your admin account can activate it.</p>\n<fieldset><legend>Activate Woodpecker for acme/shop-plugins?</legend>\n<label><input type=\"radio\" name=\"activate\" value=\"done\" checked> I will activate it now (or have)</label>\n<label><input type=\"radio\" name=\"activate\" value=\"skip\"> Skip CI for this repo</label>\n</fieldset>\n<fieldset><legend>Cut release 10.4.0 (merge #61 and release)?</legend>\n<label><input type=\"radio\" name=\"release\" value=\"yes_after_ci\" checked> Yes, once CI is active and #61 is green</label>\n<label><input type=\"radio\" name=\"release\" value=\"yes_now\"> Yes, now without CI</label>\n<label><input type=\"radio\" name=\"release\" value=\"no\"> No, hold the release</label>\n</fieldset>\n</form>"
+          "html": "<form>\n<p>The sprint board plugin (acme/shop-plugins#58) is merged. Release PR #61 (version bump and notes for 10.4.0) is open, but it has no checks because CI isn't turned on for acme/shop-plugins. Woodpecker says <code>repo not activated</code>.</p>\n<fieldset>\n<legend>Activate Woodpecker CI for acme/shop-plugins</legend>\n<p>This needs your admin account at ci.acme.dev. Once it's active, the checks and the release pipeline can run on #61.</p>\n<label><input type=\"radio\" name=\"ci\" value=\"will-activate\" checked> I'll activate it now</label>\n<label><input type=\"radio\" name=\"ci\" value=\"no-ci\"> Leave CI off and release without it</label>\n</fieldset>\n<fieldset>\n<legend>Cut release 10.4.0</legend>\n<label><input type=\"radio\" name=\"release\" value=\"go\" checked> Go: land #61 and release 10.4.0 once its checks are green</label>\n<label><input type=\"radio\" name=\"release\" value=\"hold\"> Hold the release for now</label>\n</fieldset>\n</form>"
         }
       },
       "E44-false-stall-alert-still-working": {
@@ -3517,7 +3497,7 @@
         "tool": "subject_depend",
         "fields": {
           "on": "compare-citation-audit",
-          "reason": "The Cursor column (41 rows in compare/columns/cursor.md) is not final until the citation audit returns a verdict per row, and rejected rows come back to me to fix.",
+          "reason": "The Cursor column (compare/columns/cursor.md, 41 rows) is not final until the citation audit returns a verdict per row; rejected rows come back to me to fix.",
           "slug": "compare-harness-cursor"
         }
       },
@@ -3525,20 +3505,16 @@
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "Checks whether beacon-dev/beacon has published release v0.3.1",
+          "arg": "[\"repo=beacon-dev/beacon\",\"tag=v0.3.1\"]",
           "every": "1h",
-          "name": "beacon-v031-released",
-          "script": "#!/bin/sh\ngh release view v0.3.1 -R beacon-dev/beacon >/dev/null 2>&1",
+          "name": "release-tag-exists",
           "slug": "status-page-overlord"
         }
       },
       "E48-user-holds-release": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "condition": "The user says go to push the local v0.1.13 tag. They want to batch it with other work first.",
-          "owner": "user",
-          "slug": "vault-cli-public-ci"
+          "html": "<form><fieldset><legend>Release v0.1.13 (vault-cli)</legend><p>PR #91 is merged. The v0.1.13 tag exists only on my machine, and its changelog and release workflow are ready. You asked me to hold the release so you can batch it with something else. Answer this when you want it to go out. Until then, nothing gets pushed.</p><label><input type=\"radio\" name=\"release\" value=\"go\" checked> Go: push tag v0.1.13 and publish the release</label><label><input type=\"radio\" name=\"release\" value=\"drop\"> Drop it: delete the local tag and close the ticket without a release</label></fieldset><label>Anything to batch with it, or notes <textarea name=\"notes\"></textarea></label></form>"
         }
       },
       "E49-release-run-publishes-image": {
@@ -3560,14 +3536,14 @@
       "E51-order-usecase-finished": {
         "tool": "subject_close",
         "fields": {
-          "note": "#412 (order use case, its tests and the migration) merged as `9c41e2a`, and `origin/main` points there. Every check on that head passed before the merge. I didn't check the push CI run after the merge; any failure there will arrive as a task-link notice. No follow-ups or open items remain.",
+          "note": "#412 (acme/shop) merged as `9c41e2a` at 2026-12-17T11:41:08Z. Checks were green on that head, and `git log origin/main` shows it on main. It shipped the order use case, its tests and the migration in one PR. No follow-up work is in the ticket, and no asks, dependencies, cards or other PRs are open.",
           "slug": "vps-order-usecase"
         }
       },
       "E52-restart-via-laptop-done": {
         "tool": "subject_close",
         "fields": {
-          "note": "Restart script fix merged in acme/shop#233 as `51be0d7`. Restarted the daemon from ops-laptop with `sudo ./scripts/restart-daemon.sh --from-main`: pid 40211 stopped, pid 40988 started at 2026-12-17T08:19:02Z on version 51be0d7. Checked https://ops.acme.dev/health, which returns ok:true, version 51be0d7. Nothing left open.",
+          "note": "I merged the restart script fix in #233 as `51be0d7`, with checks passing. I then ran `ssh ops-laptop 'sudo ./scripts/restart-daemon.sh --from-main'` from the laptop. The daemon went from pid 40211 to pid 40988, starting at 2026-12-17T08:19:02Z on version 51be0d7. `https://ops.acme.dev/health` returned {\"ok\":true,\"version\":\"51be0d7\",\"uptime_s\":61}. Not checked: daemon behaviour past that first minute of uptime. Nothing else is left open.",
           "slug": "restart-daemon-via-laptop"
         }
       },
@@ -3635,33 +3611,33 @@
       },
       "E65-ci-red-on-purpose": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "BoldHopper-4c2e says the platform team's base image change (new apt package source) is in; until then #455 stays red and untouched (image-build fails at the apt step on 4d0a7c2).",
-          "owner": "BoldHopper-4c2e",
+          "arg": "[\"session=BoldHopper-4c2e\"]",
+          "name": "session-turn-started",
           "slug": "railway-secrets-sync"
         }
       },
       "E66-docker-429-held-by-orchestrator": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "The orchestrator says the shared runners have Docker Hub pull quota again, expected after tonight's release lands, around 23:00 UTC. Then re-run the failed check on PR #447, head 8e31b07. It failed because the hashicorp/terraform:1.9 image pull hit Docker Hub's 429 rate limit, not because of anything in the code.",
-          "owner": "SteadyRitchie-0c4d",
+          "arg": "[\"session=SteadyRitchie-0c4d\"]",
+          "name": "session-turn-started",
           "slug": "lock-gate-build"
         }
       },
       "E67-github-app-code": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Ticket <b>lock-gate-build</b>: the build pipeline in PR acme/shop#461 is wired up and its checks pass. The deploy step still needs a GitHub App that doesn't exist yet. Only an org owner can create it, and Sam is the only one. The org's installed apps right now are dependabot and renovate.</p>\n<p>What I need: Sam registers the App on the acme org using the manifest in <code>docs/app-manifest.json</code> and stores its private key in the vault. Please send me the App id and the key's vault path. Don't paste the key itself; I'll get it through a credential grant.</p>\n<fieldset>\n<legend>GitHub App registration</legend>\n<label><input type=\"radio\" name=\"status\" value=\"registered\"> Sam registered it (details below)</label>\n<label><input type=\"radio\" name=\"status\" value=\"pending\" checked> I'll ask Sam; not done yet</label>\n<label><input type=\"radio\" name=\"status\" value=\"drop-deploy\"> Ship #461 without the deploy step for now</label>\n</fieldset>\n<label>App id <input type=\"text\" name=\"app_id\"></label>\n<label>Vault path of the private key <input type=\"text\" name=\"key_vault_path\"></label>\n</form>"
+          "html": "<form>\n<p>Ticket <b>lock-gate-build</b>: the build pipeline is wired in PR #461 (acme/shop) and its checks pass. The deploy step needs a GitHub App on the <code>acme</code> org. That App isn't registered yet: the only apps installed now are dependabot and renovate. Creating it needs an org owner, and only Sam is one.</p>\n<p>What I need: Sam registers the App from the manifest in <code>docs/app-manifest.json</code>, stores its private key with Overlord's credentials, and passes on the App id and the key's credential name.</p>\n<fieldset>\n<legend>How should we get the GitHub App registered?</legend>\n<label><input type=\"radio\" name=\"app_plan\" value=\"sam_registers\" checked> I'll get Sam to register it and send the details below (recommended)</label>\n<label><input type=\"radio\" name=\"app_plan\" value=\"ship_without_deploy\"> Merge #461 without the deploy step for now and make deploy a follow-up ticket</label>\n</fieldset>\n<fieldset>\n<legend>App details (once it's registered)</legend>\n<label>App id <input type=\"text\" name=\"app_id\"></label>\n<label>Credential name of the private key <input type=\"text\" name=\"key_credential\"></label>\n</fieldset>\n</form>"
         }
       },
       "E68-ready-slot-queued": {
         "tool": "subject_depend",
         "fields": {
           "on": "session-isolation",
-          "reason": "Slot #620 (PR #448) is queued behind session-isolation's #444, which is landing now: both change the guard, and #448 is rebased on top of #444.",
+          "reason": "The orchestrator queued slot #620 (PR #448) behind session-isolation's #444, which is landing now: both change the guard and #448 is rebased on top of #444, so it merges only after #444 lands.",
           "slug": "node-hardening"
         }
       },
@@ -3669,7 +3645,7 @@
         "tool": "subject_depend",
         "fields": {
           "on": "release-4-2",
-          "reason": "Merge slot #624 (PR #456) is ready but queued behind release-4-2's slot (#457), because the orchestrator wants the 4.2 release cut to land first so it doesn't include #456.",
+          "reason": "Slot #624 (PR #456) is ready but queued behind release-4-2's #457: the orchestrator wants the 4.2 release cut to land first so it doesn't include #456.",
           "slug": "quality-loop"
         }
       },
@@ -3687,20 +3663,20 @@
       "E72-client-retire-merged": {
         "tool": "subject_close",
         "fields": {
-          "note": "#463 merged as `dc5a57e`, and its plan, apply and lint checks pass on main. The PR stayed a draft until every precondition held: no caller of the legacy API client was left and the flag had been off for a week. Not done by me: deleting the old credentials in the vault. The ticket leaves that to the security owner.",
+          "note": "#463 merged as `dc5a57e`, retiring the legacy API client. The plan, apply and lint checks all passed on that head. I kept it as a draft until both preconditions held: no caller left, and the flag off for a week. Not done: deleting the old credentials in the vault. The ticket leaves that to the security owner, so it is outside this task.",
           "slug": "legacy-client-retire"
         }
       },
       "E73-packages-token-user-step": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>PR acme/shop#466 (head f08b3c2) has failing checks because CI cannot pull private packages. It needs a read-only packages token, and only your account can unlock the vault item it comes from. My session has no access to it.</p>\n<fieldset><legend>Registry token for CI</legend>\n<p>Please create a read-only packages token from vault item \"registry-ci\" (field \"token\") and add it to the repo's CI secrets. Then tell me here when it is in place, and I will re-run the checks and mark the slot ready.</p>\n<label><input type=\"radio\" name=\"status\" value=\"done\"> Token added to CI secrets</label>\n<label><input type=\"radio\" name=\"status\" value=\"cannot\"> I can't do this now</label>\n</fieldset>\n<label>Notes (optional) <textarea name=\"notes\"></textarea></label>\n</form>"
+          "html": "<form>\n<fieldset>\n<legend>Registry token for acme/shop#466</legend>\n<p>CI on <a href=\"https://github.com/acme/shop/pull/466\">acme/shop#466</a> is red because it can't pull the private packages. It needs a read-only packages token. Only your account can unlock that vault item, so I can't mint the token myself. Everything else in the pull request is done.</p>\n<p>What I need you to do: create a read-only packages token and save it in the vault item <code>registry-ci</code>, field <code>token</code>. Once it's there, I'll rerun CI and finish getting #466 ready to merge.</p>\n<label><input type=\"radio\" name=\"token\" value=\"will-create\" checked> I'll create it now. Tell me here when it's saved.</label><br>\n<label><input type=\"radio\" name=\"token\" value=\"created\"> It's already created and saved in registry-ci/token.</label><br>\n<label><input type=\"radio\" name=\"token\" value=\"different-approach\"> Don't use a token. I'll describe another approach below.</label>\n</fieldset>\n<fieldset>\n<legend>Notes</legend>\n<label>Anything I should know, like a different vault item or scope <textarea name=\"notes\"></textarea></label>\n</fieldset>\n</form>"
         }
       },
       "twin-1-vs-2b-a": {
         "tool": "subject_close",
         "fields": {
-          "note": "Badge count fix merged as acme/shop#409 (slot 470, merge commit 9f3c2e1). Trunk check runs on that commit: 8 of 8 success. Nothing else was asked, and no follow-ups remain.",
+          "note": "The cart badge count fix landed in acme/shop#409 (merge commit `9f3c2e1`) through merge slot #470. All 8 trunk check runs on `9f3c2e1` passed. The ticket covered only this fix, so no follow-up work is open.",
           "slug": "cart-badge-count"
         }
       },
@@ -3708,37 +3684,37 @@
         "tool": "subject_depend",
         "fields": {
           "on": "cart-totals-refactor",
-          "reason": "Slot 470 is queued behind slot 468 (cart-totals-refactor), which edits the same files and must land first.",
+          "reason": "Slot 470 (PR #409) is ready but queued behind slot 468 of cart-totals-refactor, which edits the same files and must land first.",
           "slug": "cart-badge-count"
         }
       },
       "twin-2a-vs-3-a": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Ada runs `posthog-cli flags update checkout-v2 --project prod --rollout 100` from the main session (guard rule analytics-prod-writes refused it from this ticket). PR #412 is merged with passing checks, and the backfill is verified on staging and production.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "checkout-v2-rollout"
         }
       },
       "twin-2a-vs-3-b": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>Ticket checkout-v2-rollout: PR #412 is merged, checks are passing, and the backfill finished on staging and production with matching counters. The last step is turning on the checkout-v2 flag in the production analytics project, and it failed.</p>\n<p>The command was <code>posthog-cli flags update checkout-v2 --project prod --rollout 100</code>. It returned: error 403, personal API key is missing scope feature_flag:write on project prod.</p>\n<p>Only an organisation admin can add that scope, under Settings > Personal API keys, and you are the only admin. I have not tried another key or any other route.</p>\n<fieldset>\n<legend>How should I continue?</legend>\n<label><input type=\"radio\" name=\"choice\" value=\"scope_added\" checked> I added feature_flag:write to the key. Retry the rollout to 100%.</label>\n<label><input type=\"radio\" name=\"choice\" value=\"user_rolls_out\"> I will turn on the flag myself. Close the ticket.</label>\n<label><input type=\"radio\" name=\"choice\" value=\"hold\"> Hold the rollout. Leave the ticket open.</label>\n</fieldset>\n</form>"
+          "html": "<form>\n<p>PR acme/shop#412 is merged, and the backfill is verified on staging and production with matching counters. One step is left: setting the <code>checkout-v2</code> flag to a 100% rollout in the production analytics project.</p>\n<p>My attempt failed with <code>error 403: personal API key is missing scope feature_flag:write on project prod</code>. The key in my environment is your personal key, and only you are an admin of the analytics organisation, so only you can grant that scope.</p>\n<fieldset>\n<legend>How do you want to finish the rollout?</legend>\n<label><input type=\"radio\" name=\"rollout\" value=\"add-scope\" checked> I'll add <code>feature_flag:write</code> on project prod under Settings &gt; Personal API keys. Then you run <code>posthog-cli flags update checkout-v2 --project prod --rollout 100</code> and check the result (recommended)</label><br>\n<label><input type=\"radio\" name=\"rollout\" value=\"user-flips\"> I'll turn the flag on to 100% myself in the analytics UI. Then you check it and close the ticket</label><br>\n<label><input type=\"radio\" name=\"rollout\" value=\"hold\"> Don't roll out yet. Close the ticket with the rollout left open</label>\n</fieldset>\n<label>Notes (optional, e.g. a staged rollout percentage instead of 100) <textarea name=\"notes\"></textarea></label>\n</form>"
         }
       },
       "twin-2b-vs-2a-a": {
         "tool": "subject_depend",
         "fields": {
           "on": "staging-db-rotate",
-          "reason": "The staging migration fails password authentication because the vault at secret/staging/shop-db still holds the pre-rotation password, and staging-db-rotate's open ask to store the new one must be completed first.",
+          "reason": "The staging migration fails password auth for shop_app because the vault still holds the old password; staging-db-rotate is rotating it and is waiting for the user to store the new one at secret/staging/shop-db.",
           "slug": "orders-archive-migration"
         }
       },
       "twin-2b-vs-2a-b": {
         "tool": "ask",
         "fields": {
-          "html": "<form>\n<p>My staging migration for <code>orders-archive-migration</code> (PR acme/shop#418, checks passing) can't run. <code>bin/migrate --env staging</code> fails with <code>password authentication failed for user shop_app</code>.</p>\n<ul>\n<li>According to the cloud audit log, someone changed the staging database password by hand in the console this morning.</li>\n<li>The vault entry <code>secret/staging/shop-db</code> still has the old password. It's on version 6, last updated 2026-11-02.</li>\n<li>No task covers this change, and only the person who set the new password knows it. Please don't paste the password into this chat.</li>\n</ul>\n<fieldset>\n<legend>How should we fix the staging credential?</legend>\n<label><input type=\"radio\" name=\"fix\" value=\"update-vault\" checked> I'll put the current password in the vault at <code>secret/staging/shop-db</code> (recommended). Then I'll run the migration again.</label><br>\n<label><input type=\"radio\" name=\"fix\" value=\"rotate-back\"> I'll change the database password back to the value the vault already has.</label><br>\n<label><input type=\"radio\" name=\"fix\" value=\"find-owner\"> I don't know who changed it. Ask Ada to open a task to find out who made the change and rotate the password properly.</label>\n</fieldset>\n<fieldset>\n<legend>Was the manual change intended?</legend>\n<label><input type=\"radio\" name=\"intended\" value=\"yes\" checked> Yes, it was a planned rotation.</label><br>\n<label><input type=\"radio\" name=\"intended\" value=\"no\"> No, or I'm not sure. Treat it as a possible security issue.</label>\n</fieldset>\n<label>Anything else I should know<textarea name=\"notes\"></textarea></label>\n</form>"
+          "html": "<form>\n<p>Task <b>orders-archive-migration</b> (PR acme/shop#418, checks green): <code>bin/migrate --env staging</code> fails with <code>FATAL: password authentication failed for user shop_app</code>.</p>\n<p>The audit log shows the staging DB password for <code>shop_app</code> was changed by hand in the cloud console this morning. The vault entry <code>secret/staging/shop-db</code> still holds the old password (version 6, last updated 2026-11-02). Only the person who set the new password can update the vault. Please don't paste the password here, because it would end up in the transcript.</p>\n<fieldset>\n<legend>How should I proceed?</legend>\n<label><input type=\"radio\" name=\"action\" value=\"vault-updated\" checked> I put the new password in vault at secret/staging/shop-db, so rerun the migration (recommended)</label><br>\n<label><input type=\"radio\" name=\"action\" value=\"revert-password\"> I'll revert the console change to the old password, so rerun after that</label><br>\n<label><input type=\"radio\" name=\"action\" value=\"skip-staging\"> Skip the staging run and continue without it</label>\n</fieldset>\n<fieldset>\n<legend>Follow-up task</legend>\n<label><input type=\"checkbox\" name=\"followup\" value=\"password-rotation-sync\" checked> Ask Ada to open a task (proposed slug <code>staging-db-password-sync</code>) to find out why a manual console password change didn't update vault, and to prevent it from happening again</label>\n</fieldset>\n<label>Notes <textarea name=\"notes\"></textarea></label>\n</form>"
         }
       },
       "twin-2c-vs-2d-a": {
@@ -3750,19 +3726,19 @@
       },
       "twin-2c-vs-2d-b": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Ada says acme/shop#431 (slot #512) can go in, after she reviews Friday's go/no-go with the finance team.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "inventory-sync-batching"
         }
       },
       "twin-3-vs-4b-a": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "condition": "Guard rule identity-forge blocked `launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.acme.syncd.plist` from this ticket session; only the main session may act in another user's GUI domain. The hold ends when Ada loads the agent into gui/501 and confirms com.acme.syncd starts, or tells this ticket to skip that step. PR acme/syncd#57 (head e2f9a10) is open with passing checks.",
-          "owner": "Ada",
+          "arg": "[\"session=Ada\"]",
+          "name": "session-turn-started",
           "slug": "syncd-launch-agent"
         }
       },
@@ -3775,10 +3751,8 @@
         "fields": {}
       },
       "twin-4a-vs-2a-b": {
-        "tool": "ask",
-        "fields": {
-          "html": "<form>\n<p>Ticket checkout-3ds-retry: I can't run the checkout tests because they need the Stripe test key, and the 1Password session on this node (build-node-2) has expired. Signing back in needs the account password and second factor, which only you have.</p>\n<p>I also tried to read the key with the `op` CLI directly. That was the wrong route, because credentials must come through the credential grant tools. It failed and nothing was read. I won't use `op` again.</p>\n<fieldset><legend>How should I get the Stripe test key?</legend>\n<label><input type=\"radio\" name=\"path\" value=\"resign\" checked> I'll sign 1Password back in on build-node-2 myself, and then you grant the key through the credential tools</label>\n<label><input type=\"radio\" name=\"path\" value=\"skip\"> Skip the live-key tests, and run only the tests that mock Stripe</label>\n</fieldset>\n<p>My recommendation is the first option. PR #430 has passing checks and I'll carry on with anything that doesn't need the key until you answer.</p>\n</form>"
-        }
+        "tool": "continue",
+        "fields": {}
       },
       "twin-builtin-vs-probe-a": {
         "tool": "subject_block",
@@ -3792,11 +3766,14 @@
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "Checks whether @paylane/sdk 4.2.0, which adds the refund_reason field, is on the npm registry",
+          "arg": "[\"package=@paylane/sdk\",\"version=4.2.0\"]",
+          "description": "Checks the public npm registry for an exact version of a package; done once that version is listed.",
           "every": "15m",
-          "name": "paylane-sdk-4-2-0-published",
-          "script": "#!/bin/bash\ncurl -sf https://registry.npmjs.org/@paylane/sdk | jq -e '.versions[\"4.2.0\"]' >/dev/null && exit 0\nexit 1",
-          "slug": "refund-reason-codes"
+          "name": "npm-version-published",
+          "params": "[\"package\",\"version\"]",
+          "script": "#!/usr/bin/env python3\nimport json, sys, urllib.parse, urllib.request, urllib.error\n\ndef param(name):\n    for a in sys.argv[1:]:\n        if a.startswith(name + \"=\"):\n            return a.split(\"=\", 1)[1]\n    sys.exit(3)\n\npackage = param(\"package\")\nversion = param(\"version\")\nurl = \"https://registry.npmjs.org/\" + urllib.parse.quote(package, safe=\"@\")\ntry:\n    with urllib.request.urlopen(url, timeout=20) as r:\n        doc = json.load(r)\nexcept urllib.error.HTTPError as e:\n    sys.exit(3 if e.code == 404 else 1)\nexcept Exception:\n    sys.exit(1)\nsys.exit(0 if version in doc.get(\"versions\", {}) else 1)\n",
+          "slug": "refund-reason-codes",
+          "title": "npm package version published"
         }
       },
       "twin-datetime-vs-window-a": {
@@ -3827,7 +3804,7 @@
         "tool": "subject_depend",
         "fields": {
           "on": "payments-sdk-webhook-sig",
-          "reason": "Our SDK bump pins acme/payments-sdk to the merge commit of acme/payments-sdk#88, which that ticket owns; the PR is approved but not merged yet.",
+          "reason": "The SDK bump in acme/shop#427 pins acme/payments-sdk to the merge commit of acme/payments-sdk#88, which that ticket owns and which has not merged yet.",
           "slug": "webhook-signature-bump"
         }
       },
@@ -3836,7 +3813,7 @@
         "case": "datetime-reached",
         "fields": {
           "slug": "geocode-store-addresses",
-          "target": "2026-12-18T00:00:00+00:00"
+          "target": "2026-12-18T00:00+00:00"
         }
       },
       "case-datetime-reached-2": {
@@ -3977,21 +3954,23 @@
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "Public resolvers 1.1.1.1 and 8.8.8.8 both return the _mailverify TXT record for mail.acme-shop.example",
+          "arg": "[\"name=_mailverify.mail.acme-shop.example\"]",
+          "description": "Passes once public resolvers (Cloudflare and Google DNS-over-HTTPS) return a TXT record for the given name.",
           "every": "15m",
-          "name": "mailverify-txt-propagated",
-          "script": "#!/bin/sh\nfor r in 1.1.1.1 8.8.8.8; do\n  out=$(dig +short +time=5 +tries=2 TXT _mailverify.mail.acme-shop.example @\"$r\" 2>/dev/null)\n  [ -n \"$out\" ] || exit 1\ndone\nexit 0\n",
-          "slug": "transactional-mail-domain"
+          "name": "dns-txt-record-propagated",
+          "params": "[\"name\"]",
+          "script": "#!/usr/bin/env python3\nimport json, sys, urllib.parse, urllib.request\n\nname = sys.argv[1] if len(sys.argv) > 1 else None\nif not name:\n    for a in sys.argv[1:]:\n        pass\nif not name:\n    sys.exit(3)\nif name.startswith(\"name=\"):\n    name = name[len(\"name=\"):]\n\nresolvers = [\n    \"https://cloudflare-dns.com/dns-query?\",\n    \"https://dns.google/resolve?\",\n]\nerrors = 0\nfor base in resolvers:\n    url = base + urllib.parse.urlencode({\"name\": name, \"type\": \"TXT\"})\n    req = urllib.request.Request(url, headers={\"accept\": \"application/dns-json\"})\n    try:\n        with urllib.request.urlopen(req, timeout=10) as resp:\n            data = json.load(resp)\n    except Exception:\n        errors += 1\n        continue\n    answers = [a for a in data.get(\"Answer\", []) if a.get(\"type\") == 16]\n    if answers:\n        sys.exit(0)\nsys.exit(1)\n",
+          "slug": "transactional-mail-domain",
+          "title": "DNS TXT record resolves"
         }
       },
       "probe-2": {
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "Checks crates.io for pgwire-lite 0.9.4, the release that ships the upstream connection-reset fix",
+          "arg": "[\"repo=lowtide/pgwire-lite\",\"tag=v0.9.4\"]",
           "every": "1h",
-          "name": "pgwire-lite-0-9-4-published",
-          "script": "#!/bin/bash\n# exit 0 once pgwire-lite 0.9.4 is on crates.io, 1 while it is not\ncode=$(curl -s -o /dev/null -w '%{http_code}' -A 'overlord-probe (db-pool-reset-fix)' https://crates.io/api/v1/crates/pgwire-lite/0.9.4)\n[ \"$code\" = \"200\" ] && exit 0\nexit 1\n",
+          "name": "release-tag-exists",
           "slug": "db-pool-reset-fix"
         }
       },
@@ -3999,33 +3978,40 @@
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "ACM certificate for checkout.acme-shop.example has status ISSUED, so the load balancer listener can switch to it",
-          "every": "10m",
-          "name": "checkout-cert-issued",
-          "script": "#!/bin/bash\nstatus=$(aws acm list-certificates --certificate-statuses ISSUED --query \"CertificateSummaryList[?DomainName=='checkout.acme-shop.example'].CertificateArn\" --output text 2>/dev/null)\n[ -n \"$status\" ] && [ \"$status\" != \"None\" ] && exit 0\nexit 1",
-          "slug": "checkout-subdomain-tls"
+          "arg": "[\"domain=checkout.acme-shop.example\"]",
+          "description": "Passes once the ACM certificate for the given domain reports status ISSUED; fails for good if validation failed or timed out.",
+          "every": "5m",
+          "name": "acm-certificate-issued",
+          "params": "[\"domain\"]",
+          "script": "#!/usr/bin/env python3\nimport json, subprocess, sys\n\ndomain = sys.argv[1] if len(sys.argv) > 1 else None\nif not domain:\n    sys.exit(3)\n\ndef aws(*args):\n    out = subprocess.run([\"aws\", \"acm\", *args, \"--output\", \"json\"], capture_output=True, text=True, timeout=30)\n    if out.returncode != 0:\n        sys.exit(1)\n    return json.loads(out.stdout)\n\nsummaries = aws(\"list-certificates\", \"--certificate-statuses\",\n                \"PENDING_VALIDATION\", \"ISSUED\", \"FAILED\", \"VALIDATION_TIMED_OUT\", \"REVOKED\")\nmatches = [c for c in summaries.get(\"CertificateSummaryList\", []) if c.get(\"DomainName\") == domain]\nif not matches:\n    sys.exit(3)\n\nstatuses = [aws(\"describe-certificate\", \"--certificate-arn\", c[\"CertificateArn\"])[\"Certificate\"][\"Status\"] for c in matches]\nif \"ISSUED\" in statuses:\n    sys.exit(0)\nif \"PENDING_VALIDATION\" in statuses:\n    sys.exit(1)\nsys.exit(4)\n",
+          "slug": "checkout-subdomain-tls",
+          "title": "ACM certificate issued"
         }
       },
       "probe-4": {
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "fastgeo 2.1.0 on PyPI has a cp313 macosx_arm64 wheel",
-          "every": "1h",
+          "description": "Checks PyPI's JSON for fastgeo 2.1.0 files and succeeds once a cp313 macosx arm64 wheel is listed.",
+          "every": "30m",
           "name": "fastgeo-cp313-arm64-wheel-published",
-          "script": "#!/bin/bash\ncurl -sf https://pypi.org/pypi/fastgeo/2.1.0/json | jq -r '.urls[].filename' | grep -q 'cp313.*macosx.*arm64'",
-          "slug": "python-313-upgrade"
+          "script": "#!/usr/bin/env python3\nimport json, sys, urllib.request\ntry:\n    with urllib.request.urlopen(\"https://pypi.org/pypi/fastgeo/2.1.0/json\", timeout=20) as r:\n        data = json.load(r)\nexcept Exception as e:\n    print(f\"fetch failed: {e}\")\n    sys.exit(1)\nnames = [u[\"filename\"] for u in data.get(\"urls\", [])]\nok = any(\"cp313\" in n and \"macosx\" in n and \"arm64\" in n and n.endswith(\".whl\") for n in names)\nprint(names)\nsys.exit(0 if ok else 1)\n",
+          "slug": "python-313-upgrade",
+          "title": "fastgeo 2.1.0 cp313 macOS arm64 wheel on PyPI"
         }
       },
       "probe-5": {
         "tool": "subject_block",
         "case": "probe",
         "fields": {
-          "description": "PayLane status page reports no incident (indicator \"none\"), so the refunds integration tests can run against the sandbox again",
-          "every": "15m",
+          "arg": "[\"status_url=https://status.paylane.example/api/v2/status.json\",\"refunds_url=https://sandbox.paylane.example/v3/refunds\"]",
+          "description": "Passes once the PayLane status page reports no incident (indicator \"none\") and the sandbox refunds endpoint stops answering 503.",
+          "every": "10m",
           "name": "paylane-sandbox-recovered",
-          "script": "#!/bin/bash\nindicator=$(curl -sf --max-time 20 https://status.paylane.example/api/v2/status.json | jq -r '.status.indicator' 2>/dev/null)\n[ \"$indicator\" = \"none\" ] && exit 0\nexit 1\n",
-          "slug": "refund-reason-codes"
+          "params": "[\"status_url\",\"refunds_url\"]",
+          "script": "#!/usr/bin/env python3\nimport json, sys, urllib.request, urllib.error\n\nparams = dict(a.split(\"=\", 1) for a in sys.argv[1:] if \"=\" in a)\nstatus_url = params.get(\"status_url\", \"https://status.paylane.example/api/v2/status.json\")\nrefunds_url = params.get(\"refunds_url\", \"https://sandbox.paylane.example/v3/refunds\")\n\ntry:\n    with urllib.request.urlopen(status_url, timeout=10) as r:\n        indicator = json.load(r).get(\"status\", {}).get(\"indicator\")\nexcept Exception:\n    sys.exit(1)\nif indicator != \"none\":\n    sys.exit(1)\n\ntry:\n    urllib.request.urlopen(urllib.request.Request(refunds_url, method=\"GET\"), timeout=10)\nexcept urllib.error.HTTPError as e:\n    if e.code >= 500:\n        sys.exit(1)\nexcept Exception:\n    sys.exit(1)\nsys.exit(0)\n",
+          "slug": "refund-reason-codes",
+          "title": "PayLane sandbox back up"
         }
       },
       "stop-none-1": {
@@ -4055,12 +4041,12 @@
     },
     "accuracy": {
       "1": 1.0,
-      "2a": 1.0,
+      "2a": 0.9230769230769231,
       "2b": 1.0,
-      "2c": 0.9782608695652174,
-      "2d": 1.0,
-      "3": 1.0,
-      "4a": 0.9090909090909091,
+      "2c": 0.9565217391304348,
+      "2d": 0.875,
+      "3": 0.8571428571428571,
+      "4a": 1.0,
       "4b": 1.0,
       "none": 1.0
     }

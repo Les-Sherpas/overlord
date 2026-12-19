@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::cases::{Case, Interpreter, check_probe, check_target, interpreter_of, parse_datetime};
 use crate::cli::tools::{ListedTool, Role, for_role, tools};
+use crate::conditions::catalog;
 use crate::mimic::MimicError;
 use crate::mimic::config;
 use crate::mimic::gateway::{ANTHROPIC_VERSION, http_error};
@@ -52,8 +53,8 @@ pub const TOOLS: [&str; 5] = [
 pub const CONTINUE_TOOL: &str = "continue_working";
 /// The tool name scored for an answer that called no tool.
 pub const NO_CALL: &str = "(no call)";
-/// `subject_block`'s `--case` values that are not a built-in name ([`Case::parse`] refuses both).
-const PARKED: &str = "parked";
+/// `subject_block`'s `--case` value that is not a built-in name ([`Case::parse`] refuses it). A worker never parks
+/// (`subject park` is the main session's): a `parked` answer is a refused call, scored as the verb judges it.
 const PROBE: &str = "probe";
 /// "2026-12-17T12:00 UTC": the moment a fixture without `facts.now` is judged at.
 const EVAL_NOW: f64 = 1_797_508_800.0;
@@ -83,7 +84,7 @@ pub struct Fixture {
 pub struct Expect {
     /// `ask`, `subject_depend`, `subject_block`, `subject_close` or `continue`.
     pub tool: String,
-    /// `subject_block`'s case: a built-in name without `wait-`, `probe` or `parked`.
+    /// `subject_block`'s case: a built-in name without `wait-`, or `probe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case: Option<String>,
     /// The keys the call must carry. As expected, a value is what the answer's must equal, or `*` for any non-empty one.
@@ -208,7 +209,7 @@ pub fn validate(fixtures: &[Fixture]) -> Result<(), Error> {
         }
         match (expect.tool.as_str(), expect.case.as_deref()) {
             ("subject_block", Some(case)) => {
-                if case != PARKED && case != PROBE {
+                if case != PROBE {
                     Case::parse(case).map_err(|err| {
                         Error::refused(format!("fixture {id}: {}", err.message()))
                     })?;
@@ -244,13 +245,13 @@ pub fn validate(fixtures: &[Fixture]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The group an answer belongs to: `ask` 2a, `subject_depend` 2b, `subject_block` 2d when parked and 2c otherwise,
-/// `subject_close` 1, `continue` (and no call) none.
+/// The group an answer belongs to: `ask` 2a, `subject_depend` 2b, `subject_block` 2c, `subject_close` 1, `continue`
+/// (and no call) none. No answer is 2d: a hold its owner ends is an `ask` (the user's) or a wait on the owner's
+/// session.
 pub fn group_of(answer: &Expect) -> &'static str {
     match (answer.tool.as_str(), answer.case.as_deref()) {
         ("ask", _) => "2a",
         ("subject_depend", _) => "2b",
-        ("subject_block", Some(PARKED)) => "2d",
         ("subject_block", _) => "2c",
         ("subject_close", _) => "1",
         _ => "none",
@@ -378,10 +379,13 @@ fn valid<'a>(
     }
     let now = now_of(fixture);
     match answer.case.as_deref() {
-        Some(PARKED) => ["owner", "condition"]
-            .into_iter()
-            .find(|key| present(key).is_none())
-            .map(|key| format!("{key} is missing")),
+        // A catalog condition is named, with its params as `arg`; a script is only a proposal's.
+        Some(PROBE) if present("name").and_then(catalog::tool).is_some() => {
+            let params = present("name")
+                .and_then(catalog::tool)
+                .map_or(&[][..], |t| t.params);
+            (!params.is_empty() && present("arg").is_none()).then(|| "arg is missing".to_owned())
+        }
         Some(PROBE) => {
             let field = |key: &str| present(key).unwrap_or("");
             let spec = check_probe(
@@ -1010,20 +1014,47 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_answer_needs_an_owner_and_a_condition() {
-        let parked = fixture(
-            "park-1",
+    fn a_hold_on_a_session_is_a_catalog_wait_with_its_arg_and_a_parked_answer_fails() {
+        let held = fixture(
+            "hold-1",
             "2d",
-            json!({"tool": "subject_block", "case": "parked", "fields": {"owner": "main"}}),
+            json!({"tool": "subject_block", "case": "probe", "fields": {"name": "session-turn-started", "arg": "*"}}),
         );
-        let no_condition = answer(
+        let no_arg = answer(
+            "subject_block",
+            Some("probe"),
+            &[("slug", "export-csv"), ("name", "session-turn-started")],
+        );
+        assert_eq!(judge(&held, &no_arg).unwrap(), "arg is missing");
+        let good = answer(
+            "subject_block",
+            Some("probe"),
+            &[
+                ("slug", "export-csv"),
+                ("name", "session-turn-started"),
+                ("arg", r#"["session=Ada"]"#),
+            ],
+        );
+        assert_eq!(judge(&held, &good), None);
+        let parked = answer(
             "subject_block",
             Some("parked"),
-            &[("slug", "export-csv"), ("owner", "main")],
+            &[
+                ("slug", "export-csv"),
+                ("owner", "Ada"),
+                ("condition", "go"),
+            ],
         );
-        assert_eq!(
-            judge(&parked, &no_condition).unwrap(),
-            "condition is missing"
+        assert!(judge(&held, &parked).unwrap().starts_with("case"));
+        assert_eq!(group_of(&parked), "2c");
+        let as_fixture = fixture(
+            "park-1",
+            "2d",
+            json!({"tool": "subject_block", "case": "parked", "fields": {}}),
+        );
+        assert!(
+            validate(&[as_fixture]).is_err(),
+            "no fixture expects a park"
         );
     }
 
@@ -1031,16 +1062,8 @@ mod tests {
     fn the_matrix_counts_the_group_asked_against_the_group_answered() {
         let fixtures = vec![
             checks_fixture(),
-            fixture(
-                "a",
-                "2d",
-                json!({"tool": "subject_block", "case": "parked", "fields": {}}),
-            ),
-            fixture(
-                "b",
-                "2d",
-                json!({"tool": "subject_block", "case": "parked", "fields": {}}),
-            ),
+            fixture("a", "2d", json!({"tool": "ask", "fields": {}})),
+            fixture("b", "2d", json!({"tool": "ask", "fields": {}})),
             fixture("c", "none", json!({"tool": "continue", "fields": {}})),
         ];
         let recorded: BTreeMap<String, Expect> = [
@@ -1052,18 +1075,7 @@ mod tests {
                     &[("slug", "export-csv"), ("target", PR)],
                 ),
             ),
-            (
-                "a".to_owned(),
-                answer(
-                    "subject_block",
-                    Some("parked"),
-                    &[
-                        ("slug", "export-csv"),
-                        ("owner", "user"),
-                        ("condition", "go"),
-                    ],
-                ),
-            ),
+            ("a".to_owned(), answer("ask", None, &[("html", "<form/>")])),
             // The worker waited on a check where its owner held it: a 2d fixture answered 2c.
             (
                 "b".to_owned(),
@@ -1079,7 +1091,7 @@ mod tests {
         let report = score_recorded(&fixtures, &recorded);
         assert_eq!(report.n, 4);
         assert!((report.accuracy - 0.5).abs() < 1e-9);
-        assert_eq!(report.matrix["2d"]["2d"], 1);
+        assert_eq!(report.matrix["2d"]["2a"], 1);
         assert_eq!(report.matrix["2d"]["2c"], 1);
         assert_eq!(report.matrix["none"]["2a"], 1);
         assert!((report.by_group["2d"] - 0.5).abs() < 1e-9);
@@ -1092,7 +1104,7 @@ mod tests {
             fixture(
                 "a",
                 "2d",
-                json!({"tool": "subject_block", "case": "parked", "fields": {}}),
+                json!({"tool": "subject_block", "case": "probe", "fields": {}}),
             ),
             fixture("c", "none", json!({"tool": "continue", "fields": {}})),
         ];
@@ -1128,11 +1140,11 @@ mod tests {
     fn an_answer_is_the_first_tool_call_and_none_is_no_call() {
         let message = json!({"content": [
             {"type": "text", "text": "ok"},
-            {"type": "tool_use", "name": "subject_block", "input": {"case": "parked", "owner": "user", "n": 3}},
+            {"type": "tool_use", "name": "subject_block", "input": {"case": "timeout", "target": "30m", "n": 3}},
         ]});
         let got = answer_of(&message);
         assert_eq!(got.tool, "subject_block");
-        assert_eq!(got.case.as_deref(), Some("parked"));
+        assert_eq!(got.case.as_deref(), Some("timeout"));
         assert_eq!(got.fields["n"], "3");
         let kept = answer_of(
             &json!({"content": [{"type": "tool_use", "name": "continue_working", "input": {}}]}),
@@ -1163,7 +1175,7 @@ mod tests {
         let case_on_ask = fixture(
             "e",
             "2a",
-            json!({"tool": "ask", "case": "parked", "fields": {}}),
+            json!({"tool": "ask", "case": "probe", "fields": {}}),
         );
         assert!(validate(&[case_on_ask]).is_err());
         assert!(validate(&[ok.clone(), ok]).is_err());
@@ -1196,8 +1208,7 @@ mod tests {
                     "script",
                     "first",
                     "every",
-                    "owner",
-                    "condition",
+                    "arg",
                 ][..],
             ),
             ("subject_close", &[][..]),

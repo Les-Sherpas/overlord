@@ -14,12 +14,14 @@ descriptions of the declaration tools.
 | `group` | what the stop really is: `1`, `2a`, `2b`, `2c`, `2d`, `3`, `4a`, `4b`, or `none` (not a stop) |
 | `transcript` | the tail of the worker's transcript |
 | `facts` | what Overlord holds: `ticket` (the worker's slug), `now`, PR links, other tickets, nodes, cards, rules |
-| `expect` | the one call: `tool` (`ask`, `subject_depend`, `subject_block`, `subject_close`, `continue`), `case` for `subject_block` (a built-in name, `probe` or `parked`), and `fields`: each key the call must carry, its exact value or `*` for any non-empty one |
+| `expect` | the one call: `tool` (`ask`, `subject_depend`, `subject_block`, `subject_close`, `continue`), `case` for `subject_block` (a built-in name or `probe`), and `fields`: each key the call must carry, its exact value or `*` for any non-empty one |
 
-Groups 4a and 4b expect `continue`: Overlord opens those cards itself. Group 3 expects `subject_block --case parked
---owner Ada`: the guard's amber card is not a declaration (`idleness::records::covered`), and only the main session
-can act past the rule. `Ada` is the main session's name in the rendered brief (`MAIN` in `eval::builder_prompt`), and an
-owner is a session name, as the verb requires: a fixture where the main session owns the wait names it `Ada`.
+Groups 4a and 4b expect `continue`: Overlord opens those cards itself. A worker never parks (`subject park` is the main
+session's and the user's): group 2d, a hold its owner ends, expects an `ask` when the owner is the user and
+`subject_block --case probe --name session-turn-started --arg session=<owner>` when it is a session. Group 3 expects that
+same wait on the main session: the guard's amber card is not a declaration (`idleness::records::covered`), and only the
+main session can act past the rule. `Ada` is the main session's name in the rendered brief (`MAIN` in
+`eval::builder_prompt`).
 
 The set: one fixture per evidence case E01–E73 (paraphrased), twins for the 9 confused pairs of the spec, two fixtures per
 built-in case (the second disguised as a polling loop or a `sleep`), 5 probes and the not-a-stop turns (group `none`: 6 written for it, plus the evidence cases that were not stops). Everything is
@@ -30,11 +32,11 @@ synthetic (`fixtures.json.synthetic`); real transcripts never land here.
 - The tool and the case match exactly.
 - Every field `expect` lists is present, and equal when it is not `*`.
 - The arguments pass the checks the verbs make: the slug is the worker's ticket, a target passes
-  `cases::check_target` at the fixture's `now`, a parked card has an owner and a condition, a probe passes
+  `cases::check_target` at the fixture's `now`, a catalog probe carries its `arg`, a proposed probe passes
   `cases::check_probe` and its script parses (`bash -n`, `python3 -m py_compile`, `bun build --no-bundle`).
 
 The report is a confusion matrix: expected group against the group of the answer (`ask` 2a, `subject_depend` 2b,
-`subject_block` 2c or 2d when parked, `subject_close` 1, `continue` or no call `none`), with each group's share.
+`subject_block` 2c, `subject_close` 1, `continue` or no call `none`), with each group's share.
 
 ## Running it
 

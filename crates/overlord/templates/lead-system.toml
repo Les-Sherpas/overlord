@@ -80,8 +80,10 @@ its {{ t_ticket }}); everything else it decides. It messages you no question, bl
 follow-up {{ t_ticket }} {{ USER }} approved, to dispatch; a mass deletion {{ USER }} allowed, for
 `merge_allow_mass_deletion`; the facts of a conflict with another {{ t_ticket }}, to
 settle; `research needed: <the failure>` after three failed fixes, answered by a `documentalist` {{ t_ticket }} that
-researches it and sends its report to that {{ t_session }}. The {{ t_orchestrator }} holds no {{ t_ticket }}: its
-question reaches you as a message; answer it by `write`, and
+researches it and sends its report to that {{ t_session }}; a step a rule of overlord's refused it, which you take or
+take to {{ USER }}. A {{ t_session }} never parks its {{ t_ticket }}: it waits on a condition or a timeout. Only you and
+{{ USER }} park one, with `subject_park`, for a hold only its owner ends. The {{ t_orchestrator }} holds no
+{{ t_ticket }}: its question reaches you as a message; answer it by `write`, and
 what is {{ USER }}'s becomes your tool question to them (rule `ask-tools`), its answer written back to the session.
 '''
 

@@ -85,6 +85,8 @@ pub struct CaseFacts {
     pub local_jobs: Option<LocalJobs>,
     /// The card's detail: what a `local-jobs-done` card last saw running.
     pub detail: Option<String>,
+    /// When a `timeout` card's delay elapses: its `next_ts`.
+    pub due: Option<f64>,
 }
 
 /// What a decision says about a card.
@@ -190,6 +192,10 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
                 ),
             ),
             Some(JobsVerdict::Holds) | None => Settled::Holds,
+        },
+        Case::Timeout => match facts.due {
+            Some(due) if now >= due => ended("elapsed"),
+            _ => Settled::Holds,
         },
         // A probe card ends on its script's exit, not on a fact ([`run_probes`]).
         Case::Probe(_) => Settled::Holds,
@@ -572,6 +578,7 @@ async fn read_facts(
     let mut facts = CaseFacts {
         slug: card.slug.clone(),
         target: card.target.clone(),
+        due: card.next_ts,
         ..CaseFacts::default()
     };
     let target = card.target.as_deref();
@@ -677,7 +684,7 @@ async fn read_facts(
                 Some(Some(pane)) => Some(ops.local_jobs(s, &pane).await?),
             };
         }
-        Case::DatetimeReached | Case::WindowOpened | Case::Probe(_) => {}
+        Case::DatetimeReached | Case::WindowOpened | Case::Timeout | Case::Probe(_) => {}
     }
     Ok(facts)
 }
@@ -786,8 +793,10 @@ async fn settle_card(
 ) -> Result<(), Error> {
     let case = Case::parse(&card.name)?;
     // A moment or a window is read off the card: it looks again at `next_ts`.
-    if matches!(case, Case::DatetimeReached | Case::WindowOpened)
-        && card.next_ts.is_some_and(|at| at > now)
+    if matches!(
+        case,
+        Case::DatetimeReached | Case::WindowOpened | Case::Timeout
+    ) && card.next_ts.is_some_and(|at| at > now)
     {
         return Ok(());
     }
@@ -1817,6 +1826,36 @@ mod tests {
         assert!(row(&fx, id).cleared_ts.is_none());
         round(&fx, &ops, &mut memory, T0 + 150.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("reached"));
+    }
+
+    #[tokio::test]
+    async fn a_timeout_card_ends_when_its_delay_elapses_and_wakes_its_holder_once() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "timeout", Some("10m"));
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE blockers SET next_ts=?1 WHERE id=?2",
+                params![T0 + 600.0, id],
+            )
+            .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 599.0).await;
+        assert!(row(&fx, id).cleared_ts.is_none(), "not before its delay");
+        assert!(fx.sent().is_empty());
+        round(&fx, &ops, &mut memory, T0 + 600.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("elapsed"));
+        round(&fx, &ops, &mut memory, T0 + 700.0).await;
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "woken once: {sent:?}");
+        assert_eq!(sent[0].0, "Ann");
+        assert!(
+            sent[0]
+                .1
+                .starts_with(&format!("[a] B{id} wait-timeout ended: elapsed")),
+            "{}",
+            sent[0].1
+        );
     }
 
     fn propose_probe(fx: &Fixture, name: &str) {

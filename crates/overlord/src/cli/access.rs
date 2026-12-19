@@ -170,6 +170,8 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "subject assign"
         | "subject reassign"
         | "blocker clear"
+        // A parked card is a hold only its owner ends: the main session or the user parks; a ticket session waits.
+        | "subject park"
         | "subject set-level"
         | "subject deallocate"
         | "subject rm"
