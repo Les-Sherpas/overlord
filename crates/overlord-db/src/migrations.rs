@@ -1425,7 +1425,40 @@ END;",
              ) WITHOUT ROWID;",
         )
     },
+    // 125: the nudges a session was given once on a ticket (`overlord::store::nudges`): the first call a nudge applies
+    // to is refused with its advice and recorded here; every later one by that session on that ticket goes through.
+    &|c: &Connection| c.execute_batch(NUDGES),
+    // 126: custom roles (`overlord::roles`): a ticket role the main session creates at runtime with `role set`, on the
+    // user's approval. `roles` holds each workspace's (its placement, `scratch` or `worktree`, its tool groups as a JSON
+    // array, whether it uses the vault, its model and prompt); `session_roles` names the custom role a ticket session
+    // runs, written before its brief so the brief is the role's prompt. A session's `sessions.profile` stays the
+    // built-in its placement runs on (`documentalist` for scratch, `worker` for worktree).
+    &|c: &Connection| c.execute_batch(ROLES),
 ];
+
+/// Step 126's tables: the custom roles, and the custom role each session runs.
+const ROLES: &str = "
+    CREATE TABLE roles (
+      workspace   TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      name        TEXT NOT NULL,
+      description TEXT NOT NULL,
+      icon        TEXT NOT NULL,
+      placement   TEXT NOT NULL CHECK (placement IN ('scratch','worktree')),
+      tools       TEXT NOT NULL,
+      vault       INTEGER NOT NULL CHECK (vault IN (0,1)),
+      model       TEXT,
+      prompt      TEXT NOT NULL,
+      created_by  TEXT NOT NULL,
+      created_ts  REAL NOT NULL,
+      updated_ts  REAL NOT NULL,
+      PRIMARY KEY (workspace, name)
+    ) WITHOUT ROWID;
+    CREATE TABLE session_roles (
+      workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      session   TEXT NOT NULL,
+      role      TEXT NOT NULL,
+      PRIMARY KEY (workspace, session)
+    ) WITHOUT ROWID;";
 
 /// Step 122: number every task link in the `blockers` id sequence.
 fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
@@ -1458,6 +1491,17 @@ fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
     }
     Ok(())
 }
+
+/// Step 125: one row per (workspace, session, ticket, nudge) a session was nudged on.
+const NUDGES: &str = "
+    CREATE TABLE nudges (
+        workspace TEXT NOT NULL,
+        session TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        nudge TEXT NOT NULL,
+        nudged_ts REAL NOT NULL,
+        PRIMARY KEY (workspace, session, slug, nudge)
+    );";
 
 /// Step 121: `task_link_trunk_checks`.
 const TRUNK_CHECKS: &str = "

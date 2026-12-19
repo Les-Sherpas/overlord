@@ -297,7 +297,7 @@ jobs:
 
   # What the servers and Mac nodes install: the amd64 deb publish attached, in the apt repository, and the server images
   # built from the debs (scripts/ci/linux-server-image.sh): overlord-server for linux/amd64 and linux/arm64, each built
-  # natively, assembled into one index; overlord-chrome and overlord-ecluse for linux/amd64 alone.
+  # natively, assembled into one index; overlord-chrome for linux/amd64 alone.
   #   servers       (amd64) publishes apt, builds the amd64 images and pushes them under vX.Y.Z-amd64, their digests
   #                 its outputs
   #   server-arm64  (arm64, the deb's arm64 runner) builds the arm64 server image and pushes it under vX.Y.Z-arm64, its
@@ -330,7 +330,6 @@ jobs:
       # The amd64 images' digests, pushed under vX.Y.Z-amd64; empty on a dry run.
       server_amd64: ${{ steps.push.outputs.server_amd64 }}
       chrome_amd64: ${{ steps.push.outputs.chrome_amd64 }}
-      ecluse_amd64: ${{ steps.push.outputs.ecluse_amd64 }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -424,7 +423,6 @@ jobs:
       SERVER_AMD64: ${{ needs.servers.outputs.server_amd64 }}
       SERVER_ARM64: ${{ needs.server-arm64.outputs.server_arm64 }}
       CHROME_AMD64: ${{ needs.servers.outputs.chrome_amd64 }}
-      ECLUSE_AMD64: ${{ needs.servers.outputs.ecluse_amd64 }}
     outputs:
       # IMAGES' lines, `<image>@sha256:…` each; empty on a dry run.
       images: ${{ steps.publish.outputs.images }}
@@ -465,7 +463,7 @@ jobs:
           set -eu
           mkdir -p dist
           printf '%s\n' "$IMAGES" >dist/IMAGES
-          grep -qvxE 'overlord-(server|chrome|ecluse)@sha256:[0-9a-f]{64}' dist/IMAGES \
+          grep -qvxE 'overlord-(server|chrome)@sha256:[0-9a-f]{64}' dist/IMAGES \
             && { echo "FATAL: IMAGES holds a line that is no <image>@sha256:<digest>:" >&2; cat dist/IMAGES >&2; exit 1; }
           cat dist/IMAGES
       - name: attest the build provenance

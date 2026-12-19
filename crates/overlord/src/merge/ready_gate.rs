@@ -1,5 +1,5 @@
 //! The ready gate: what a slot's pull request must show on its head before the slot may be ready, and again before
-//! écluse queues it ([`super::ecluse::enqueue`]). Every check on the head finished green (`merge.ignored-checks` and a
+//! écluse gets it ([`super::ecluse::label`]). Every check on the head finished green (`merge.ignored-checks` and a
 //! `ci_override`'s red checks left out), every check the base requires (`gh::required_checks`) reported on it, at
 //! least one check ran at all, and GitHub says it merges: a head no CI built is never ready, however quiet its rollup.
 //! écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's CI: it counts only once
@@ -175,7 +175,7 @@ pub async fn read_ready(
 ) -> Result<ReadyRead, Error> {
     let auth = repo_auth(db, exec, github, key, repo).await?;
     let read = |exec: Arc<dyn Exec>, auth: crate::github_app::daemon::GhAuth, repo: String| {
-        tokio::task::spawn_blocking(move || read_land_view(exec.as_ref(), auth.env(), &repo, pr))
+        tokio::task::spawn_blocking(move || read_land_view(exec.as_ref(), &auth, &repo, pr))
     };
     let mut view = read(Arc::clone(exec), auth.clone(), repo.to_owned())
         .await

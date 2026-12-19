@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# `build-deb.sh <tag> <commit> <binary> <ecluse-binary> <web-dist> <out-dir>`: packs a built overlord (the release
-# binary, écluse's, and the web bundle's dist/) into <out-dir>/overlord_X.Y.Z_<arch>.deb with nfpm
+# `build-deb.sh <tag> <commit> <binary> <web-dist> <out-dir>`: packs a built overlord (the release
+# binary and the web bundle's dist/) into <out-dir>/overlord_X.Y.Z_<arch>.deb with nfpm
 # (packaging/linux/nfpm.yaml), <arch> the binary's
 # own (amd64 or arm64, read from its ELF header). The version is the
 # tag's, and /opt/overlord/version.json says it with the tag and the commit. nfpm is a
 # pinned, checksummed download into a temporary directory unless the pinned version is on PATH. The archive's
 # timestamps follow SOURCE_DATE_EPOCH when it is set.
 set -euo pipefail
-[ $# -eq 6 ] || { echo "usage: build-deb.sh <vX.Y.Z> <commit> <binary> <ecluse-binary> <web-dist> <out-dir>" >&2; exit 2; }
-tag=$1 commit=$2 binary=$3 ecluse=$4 web=$5 out=$6
+[ $# -eq 5 ] || { echo "usage: build-deb.sh <vX.Y.Z> <commit> <binary> <web-dist> <out-dir>" >&2; exit 2; }
+tag=$1 commit=$2 binary=$3 web=$4 out=$5
 version=${tag#v}
 [[ $tag == v* && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: $tag is not a vX.Y.Z tag" >&2; exit 1; }
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: $commit is not a 40-hex commit" >&2; exit 1; }
-[ -x "$binary" ] && [ -x "$ecluse" ] && [ -d "$web" ] || { echo "FATAL: $binary, $ecluse or $web is missing" >&2; exit 1; }
+[ -x "$binary" ] && [ -d "$web" ] || { echo "FATAL: $binary or $web is missing" >&2; exit 1; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # e_machine, the ELF header's little-endian u16 at offset 18: 62 x86-64, 183 AArch64.
 case "$(od -An -tu2 -j18 -N2 "$binary" | tr -d ' ')" in
@@ -44,7 +44,6 @@ mkdir -p "$out"
 sed -e "s|\${OVERLORD_VERSION}|$version|" \
   -e "s|\${OVERLORD_ARCH}|$deb_arch|" \
   -e "s|\${OVERLORD_BIN}|$(realpath "$binary")|" \
-  -e "s|\${ECLUSE_BIN}|$(realpath "$ecluse")|" \
   -e "s|\${OVERLORD_WEB}|$(realpath "$web")|" \
   -e "s|\${OVERLORD_VERSION_JSON}|$tmp/version.json|" \
   -e "s|\${OVERLORD_UNIT}|$here/overlord.service|" \

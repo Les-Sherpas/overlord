@@ -815,8 +815,11 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
         .filter(|t| matches_repo(repo_filter, &t.repo))
         .collect();
     let live = live_slots(db, key)?;
+    let quota = crate::github_quota::status_lines(db, ctx.now)?;
     if live.is_empty() && declared.is_empty() {
-        return Ok(Output::Text("no merge slot is live".to_owned()));
+        let mut out = quota;
+        out.push("no merge slot is live".to_owned());
+        return Ok(Output::Text(out.join("\n")));
     }
     let mut queues: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for t in &declared {
@@ -831,7 +834,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
             .or_default()
             .push(place_line(db, key, p, ctx.now)?);
     }
-    let mut out = Vec::new();
+    let mut out = quota;
     for (queue, lines) in queues {
         out.push(queue);
         out.extend(lines);
@@ -939,7 +942,6 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
             "`{}` on its default branch",
             crate::merge::ecluse::LANE_FILE
         )),
-        crate::merge::ecluse::Lane::Post => Some("`merge.ecluse-repos`".to_owned()),
         crate::merge::ecluse::Lane::Land => None,
     };
     if let Some(by) = by {
@@ -1065,7 +1067,7 @@ async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 /// `merge approve`: the main session, on the user's word, or the user approves the call of a ready slot under
-/// `merge.auto-merge: ask`. The orchestrator is told it may call it.
+/// `merge.auto-merge: ask` (or `deploys-ask` on a repository that deploys). The orchestrator is told it may call it.
 async fn approve(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let notify = RpcNotify::new(ctx.rpc()?);

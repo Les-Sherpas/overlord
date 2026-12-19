@@ -160,8 +160,60 @@ impl FakeGh {
     }
 }
 
+/// The REST reads (`merge::gh_rest`) answered from the pull requests and repositories a test wrote.
+impl crate::tests::rest_fake::PrSource for FakeGh {
+    fn view(&self, repo: &str, number: i64) -> Option<Value> {
+        lock(&self.views)
+            .get(&format!("{}#{number}", repo.to_lowercase()))
+            .cloned()
+    }
+    fn on_branch(&self, repo: &str, branch: &str) -> Vec<Value> {
+        let prefix = format!("{}#", repo.to_lowercase());
+        let mut found: Vec<(i64, Value)> = lock(&self.views)
+            .iter()
+            .filter_map(|(k, v)| {
+                let n = k.strip_prefix(&prefix)?.parse::<i64>().ok()?;
+                (v["headRefName"].as_str() == Some(branch)).then(|| {
+                    let mut v = v.clone();
+                    v["number"] = json!(n);
+                    (n, v)
+                })
+            })
+            .collect();
+        found.sort_by_key(|(n, _)| -n);
+        found.into_iter().map(|(_, v)| v).collect()
+    }
+    fn open(&self, repo: &str) -> Option<Vec<Value>> {
+        let prefix = format!("{}#", repo.to_lowercase());
+        Some(
+            lock(&self.views)
+                .iter()
+                .filter_map(|(k, v)| {
+                    let n = k.strip_prefix(&prefix)?.parse::<i64>().ok()?;
+                    (v["state"].as_str() == Some("OPEN")).then(|| {
+                        let mut v = v.clone();
+                        v["number"] = json!(n);
+                        v
+                    })
+                })
+                .collect(),
+        )
+    }
+    fn every_view(&self) -> Vec<Value> {
+        lock(&self.views).values().cloned().collect()
+    }
+    fn repo(&self, repo: &str) -> Option<Value> {
+        lock(&self.repos).get(&repo.to_lowercase()).cloned()
+    }
+}
+
 impl Exec for FakeGh {
     fn run(&self, call: &Call) -> Program {
+        if let Some(path) = crate::tests::rest_fake::rest_get_path(&call.argv)
+            && let Some(ran) = crate::tests::rest_fake::rest_answer(path, self)
+        {
+            return ran;
+        }
         let argv: Vec<&str> = call.argv.iter().map(String::as_str).collect();
         match argv.as_slice() {
             ["gh", "auth", "token", "-u", account] => Program::ok(format!("token-of-{account}\n")),

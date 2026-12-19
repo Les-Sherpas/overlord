@@ -129,3 +129,25 @@ export const BLOCKERS: readonly BlockerJson[] = [
     tone: "danger",
   },
 ];
+
+/** A session that handed work to its own sub-agents and a background job, then ended its turn. */
+export const LOCAL_JOBS_WAIT: BlockerJson = {
+  clears: { kind: "local-jobs", ref: "Ann" },
+  detail:
+    "sub-agent 0-Scout (scout, running, started 2026-12-18T18:40:00Z): Find the callers of settle_card\nsub-agent 1-Fix (task, running, started 2026-12-18T18:41:00Z): Patch the parser\nbackground jobs pending (omp names none)",
+  done_button: false,
+  id: "B31",
+  kind: "wait",
+  name: "wait-local-jobs-done",
+  owner: null,
+  probe: null,
+  prose: "Waits for its 2 sub-agents and background jobs to settle",
+  raised: ago(25),
+  raised_by: "Ann",
+  rule: null,
+  rung: 0,
+  session: "Ann",
+  slug: "billing-v2",
+  target: "48213",
+  tone: "info",
+};

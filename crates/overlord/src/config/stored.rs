@@ -256,8 +256,13 @@ const AUTO_MERGE_OPTIONS: &[StoredOption] = &[
         label: "Ask",
         description: "The orchestrator asks you before calling each slot, with its pull request, base and whether it deploys, and calls it only on your yes.",
     },
+    StoredOption {
+        value: "deploys-ask",
+        label: "Ask for deploys",
+        description: "The orchestrator calls a ready slot on its own, except on a repository whose merge deploys (below): there it asks you first, as under Ask.",
+    },
 ];
-const AUTO_MERGE_CHOICES: [&str; 3] = ["yes", "no", "ask"];
+const AUTO_MERGE_CHOICES: [&str; 4] = ["yes", "no", "ask", "deploys-ask"];
 pub const FALLBACK_SETTING: &str = "model.fallback";
 pub const PANEL_INTERVAL: &str = "panel.interval";
 pub const USAGE_RESET: &str = "panel.usage-reset";
@@ -333,6 +338,10 @@ pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
 /// Consecutive broken runs after which a probe's card shows broken.
 pub const PROBE_BROKEN_RUNS_SETTING: &str = "idleness.probe-broken-runs";
 pub const PROBE_BROKEN_RUNS: i64 = 2;
+/// A `wait-local-jobs-done` card still waiting this long opens an alert naming the sub-agents and background jobs that
+/// still run.
+pub const LOCAL_JOBS_BOUND_SETTING: &str = "idleness.local-jobs-bound-minutes";
+pub const LOCAL_JOBS_BOUND_MINUTES: i64 = 120;
 /// The model patterns a broken-agent ladder's second rung moves a session to, first available first: the newest live
 /// catalog model matching one. Empty skips the rung.
 pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
@@ -1016,7 +1025,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Auto-merge".to_owned(),
         note: |_| {
-            "Whether the orchestrator calls a ready merge slot: yes, for any repository and base; no, never (each slot waits for you); ask, only after you approved that slot. Applies from the next call.".to_owned()
+            "Whether the orchestrator calls a ready merge slot: yes, for any repository and base; no, never (each slot waits for you); ask, only after you approved that slot; deploys-ask, as yes except on the repositories whose merge deploys, where it asks as under ask. Applies from the next call.".to_owned()
         },
         options: AUTO_MERGE_OPTIONS,
         ..plain(
@@ -1217,16 +1226,9 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "Repos écluse lands".to_owned(),
-        note: |_| {
-            "Repos whose pull requests land through écluse, the merge queue (`owner/repo`, comma separated; empty for none). A callable slot of one is queued in écluse instead of called; `merge_call` refuses it and the land never merges it. Name a repo here only once écluse serves it and its ruleset lets only écluse update the base.".to_owned()
-        },
-        ..plain(crate::merge::ecluse::REPOS, Section::Merge, list_text(""))
-    },
-    StoredSpec {
         label: |_| "écluse's address".to_owned(),
         note: |_| {
-            "Where écluse's API answers; its token is the state dir's `ecluse-token`.".to_owned()
+            "Where écluse's API answers, for reading its queues (a repository joins écluse with `.github/ecluse.toml` on its default branch); its token is the state dir's `ecluse-token`.".to_owned()
         },
         ..plain(
             crate::merge::ecluse::URL,
@@ -1671,6 +1673,19 @@ pub const STORED: &[StoredSpec] = &[
             PROBE_BROKEN_RUNS_SETTING,
             Section::Supervision,
             int(PROBE_BROKEN_RUNS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Own jobs: minutes a session may wait on its sub-agents and background jobs".to_owned()
+        },
+        note: |_| {
+            "A wait-local-jobs-done card still waiting this long turns into an alert naming the sub-agents and background jobs still running. 120 min.".to_owned()
+        },
+        ..plain(
+            LOCAL_JOBS_BOUND_SETTING,
+            Section::Supervision,
+            int(LOCAL_JOBS_BOUND_MINUTES, 1),
         )
     },
     flag_spec!(PanelFlag::Roles),

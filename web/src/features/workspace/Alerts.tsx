@@ -56,7 +56,16 @@ export function sessionNames(
  * full ("Ask the main session to restart Gus…") and the confirm says who is asked. The Sessions panel's banner, the home's Needs you strip
  * and a stopped session's chat all offer it through this.
  */
-export function AskMain({ main, remedy }: { readonly main: string; readonly remedy: Remedy }) {
+export function AskMain({
+  main,
+  remedy,
+  primary = false,
+}: {
+  readonly main: string;
+  readonly remedy: Remedy;
+  /** The remedy is the primary action of a reader's action bar: solid, and the one ⌘↵ presses (`data-reader-primary`). */
+  readonly primary?: boolean;
+}) {
   const { project, prompt, vocab } = usePanel();
   const role = word(vocab, "main-session");
   return (
@@ -78,8 +87,9 @@ export function AskMain({ main, remedy }: { readonly main: string; readonly reme
           title: `Ask the ${role} to ${remedy.verb}?`,
         })
       }
+      data-reader-primary={primary ? "" : undefined}
       size="sm"
-      variant="outline"
+      variant={primary ? "default" : "outline"}
     >
       {capitalise(remedy.verb)}
     </Button>

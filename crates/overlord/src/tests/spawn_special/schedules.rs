@@ -5,16 +5,14 @@
 use super::*;
 use crate::cron::dispatch::dispatch_schedule;
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{
-    self, Author, SCHEDULE_ACTION, ScheduleDraft, ScheduleProfile, ScheduleRunStatus,
-};
+use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus};
 use crate::jobs::JobPayload;
 use overlord_core::FakeClock;
 use overlord_core::exec::FakeExec;
 
 const SCHEDULE_MODEL: &str = "openrouter/other/schedule-model";
 
-fn add(fx: &Fx, name: &str, profile: ScheduleProfile) {
+fn add(fx: &Fx, name: &str, profile: &str) {
     user::add(
         &fx.db(),
         KEY,
@@ -22,7 +20,7 @@ fn add(fx: &Fx, name: &str, profile: ScheduleProfile) {
             title: "Summarise yesterday's merged PRs".to_owned(),
             name: Some(name.to_owned()),
             schedule: "0 9 * * 1-5".to_owned(),
-            profile,
+            profile: profile.to_owned(),
             model: Some(SCHEDULE_MODEL.to_owned()),
             prompt: "Read yesterday's merged pull requests and write a one-page summary."
                 .to_owned(),
@@ -58,7 +56,7 @@ async fn run_now(fx: &Fx, name: &str) -> JobPayload {
 #[tokio::test]
 async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_records_it() {
     let fx = Fx::new();
-    add(&fx, "digest", ScheduleProfile::Documentalist);
+    add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
         .await
@@ -125,7 +123,7 @@ async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() 
 #[tokio::test]
 async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the_queue() {
     let fx = Fx::new();
-    add(&fx, "fixes", ScheduleProfile::Worker);
+    add(&fx, "fixes", "worker");
     let payload = run_now(&fx, "fixes").await;
     let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
         .await
@@ -143,10 +141,58 @@ async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the
     );
 }
 
+#[tokio::test]
+async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refused() {
+    let fx = Fx::new();
+    let refused = user::add(
+        &fx.db(),
+        KEY,
+        &ScheduleDraft {
+            title: "Free disk space".to_owned(),
+            name: Some("free-disk".to_owned()),
+            schedule: "0 3 * * *".to_owned(),
+            profile: "generic".to_owned(),
+            model: None,
+            prompt: "Free disk space.".to_owned(),
+            enabled: true,
+        },
+        &Author::User,
+        T,
+    )
+    .unwrap_err();
+    assert!(
+        refused.message().contains("no ticket role") && refused.message().contains("generic"),
+        "{refused}"
+    );
+    make_generic(&fx);
+    add(&fx, "free-disk", "generic");
+    let roles = user::roles(&fx.db(), KEY).unwrap();
+    let generic = roles.iter().find(|r| r.id == "generic").unwrap();
+    assert_eq!(generic.about, "runs a task: no repository, no pull request");
+    let payload = run_now(&fx, "free-disk").await;
+    let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
+        .await
+        .unwrap();
+    let session = out["session"].as_str().unwrap();
+    assert_eq!(
+        crate::roles::session_role_name(&fx.db(), KEY, session)
+            .unwrap()
+            .as_deref(),
+        Some("generic"),
+        "{out}"
+    );
+    let row = crate::store::sessions::read_session(&fx.db(), KEY, session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.model.as_deref(), Some(SCHEDULE_MODEL));
+    let removed = crate::roles::remove(&fx.db(), KEY, "generic").unwrap_err();
+    assert!(removed.message().contains(session), "{removed}");
+}
+
 #[test]
 fn a_schedule_keeps_its_newest_fifty_runs() {
     let fx = Fx::new();
-    add(&fx, "digest", ScheduleProfile::Documentalist);
+    add(&fx, "digest", "documentalist");
     for i in 0..55_u32 {
         user::record_run(
             &fx.db(),

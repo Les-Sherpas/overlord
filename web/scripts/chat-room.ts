@@ -6,13 +6,14 @@
  * `*EverythingAtOnce` stories), at two phone and two desk sizes, the thread keeps at least MIN_LOG_SHARE of the window's
  * height and MIN_LOG_WIDTH px of width, nothing else is drawn on its centre, nothing but the queue sits between it and
  * the message box, and the message box stays inside the window, uncovered, and takes the focus. What waits is behind the head's
- * Questions button, one tap to open its list and one back to the whole chat. On a phone, with an iOS keyboard up, Send
+ * Questions button, one tap to open the dock's Questions tab (beside the chat at the desk, measured again there) and one
+ * back to the whole chat, which gets its width back. On a phone, with an iOS keyboard up, Send
  * stays above it, uncovered, with no tab bar, and one tap sends.
  * Exits non-zero naming every case and measure that failed.
  */
 import { join } from "node:path";
 import process from "node:process";
-import { chromium, type Page } from "playwright";
+import { chromium, type Locator, type Page } from "playwright";
 import { serveStorybook } from "./serveStorybook";
 
 /**
@@ -227,32 +228,74 @@ function failuresOf(room: Room, size: Size): string[] {
 }
 
 /**
- * What waits on the owner is behind the head's Questions button: one tap opens its list (a dropdown at the desk, a sheet
- * on a phone), which names every ask and approval waiting; a tap outside (Escape at the desk) closes it, and the whole chat is back in one tap. The
- * button reads the count of everything pending.
+ * What waits on the owner is behind the head's Questions button: one tap opens the dock's Questions tab (a column beside
+ * the chat at the desk, the dock's sheet on a phone), whose list names every ask and approval waiting; an approval is
+ * answered from its reader (Approve in the pinned action bar), reached by opening its row. At the desk the dock is a
+ * column beside the chat, so rule one is measured again with the tab open; a phone's sheet is the rule's one exception.
+ * One tap closes the tab: Escape on the list at the desk, the sheet's Close on a phone. The button reads the count of
+ * everything pending. Returns every failure, as lines.
  */
-async function questionsHoldWhatWaits(page: Page, touch: boolean): Promise<string | null> {
+async function questionsHoldWhatWaits(page: Page, touch: boolean, size: Size): Promise<string[]> {
   // A finger taps (a mouse click would blur the box mid-press on a phone, as no finger does: `steadyTaps`).
+  const press = (target: Locator) => (touch ? target.tap() : target.click());
   const button = page.getByRole("button", { name: /waiting on you$/u });
   if (!(await button.isVisible())) {
-    return "the head shows no Questions button";
+    return ["the head shows no Questions button"];
   }
-  await (touch ? button.tap() : button.click());
-  const list = page.getByRole("dialog", { name: "Questions" });
-  await list.waitFor({ state: "visible", timeout: 5_000 });
-  if ((await list.getByRole("listitem").count()) < QUESTIONS_WAITING) {
-    return `the Questions list names fewer than ${QUESTIONS_WAITING} items`;
+  await press(button);
+  const tab = page.getByRole("tabpanel", { name: "Questions" });
+  await tab.waitFor({ state: "visible", timeout: 5_000 });
+  const out: string[] = [];
+  if (!touch) {
+    // Let the dock's at-rest reflow (the sidebar folding at 1024) settle before measuring.
+    await page.waitForTimeout(400);
+    out.push(
+      ...failuresOf(await measure(page), size).map((p) => `with the Questions tab open: ${p}`),
+    );
+    // `measure` focuses the message box, a field, where the dock's keys never act; the list's Escape needs it left.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   }
-  if ((await list.getByRole("button", { name: /^Approve/u }).count()) === 0) {
-    return "the Questions list shows no approval to answer";
+  const rows = tab.getByRole("listitem");
+  const waiting = await rows.count();
+  if (waiting < QUESTIONS_WAITING) {
+    return [...out, `the Questions list names ${waiting} items, fewer than ${QUESTIONS_WAITING}`];
   }
-  // A tap outside the sheet, on the dimmed page above it, on a phone; Escape at the desk.
-  await (touch ? page.touchscreen.tap(20, 20) : page.keyboard.press("Escape"));
-  await list.waitFor({ state: "detached", timeout: 5_000 });
+  // Approvals answer only in their reader: open the rows in turn until one shows Approve, coming back each time.
+  const approve = tab.getByRole("button", { name: /^Approve/u });
+  // The reader is the first region; an approval's reader holds its own ("Exact call") inside it.
+  const reader = tab.getByRole("region").first();
+  const back = tab.getByRole("button", { name: /^(‹|Back)/u });
+  let answerable = false;
+  try {
+    for (let row = 0; row < waiting && !answerable; row += 1) {
+      await press(rows.nth(row).getByRole("button").first());
+      await reader.waitFor({ state: "visible", timeout: 5_000 });
+      answerable = (await approve.count()) > 0;
+      await press(back);
+      await rows.first().waitFor({ state: "visible", timeout: 5_000 });
+    }
+  } catch (thrown: unknown) {
+    // Reported, and the tab is still closed below: a sheet left open would cover the next steps' message box.
+    out.push(`reading the Questions rows: ${String(thrown)}`);
+  }
+  if (!answerable) {
+    out.push("no row of the Questions list opens to an Approve button");
+  }
+  if (touch) {
+    await press(page.getByRole("button", { name: "Close", exact: true }));
+  } else {
+    await page.keyboard.press("Escape");
+  }
+  await tab.waitFor({ state: "detached", timeout: 5_000 });
+  // The phone's sheet leaves with its exit animation: the composer is tapped only once it is gone.
+  await page
+    .locator('[data-slot="sheet-portal"]')
+    .waitFor({ state: "detached", timeout: 5_000 })
+    .catch(() => out.push("the dock sheet is still drawn after the Questions tab closed"));
   if ((await page.getByRole("dialog").count()) > 0) {
-    return "a dialog is still open after the Questions list closed";
+    out.push("a dialog is still open after the Questions tab closed");
   }
-  return null;
+  return out;
 }
 
 /**
@@ -328,11 +371,11 @@ async function main(dir: string): Promise<number> {
         const name = `${story} at ${size.name}`;
         const before = await measure(page);
         const problems = failuresOf(before, size);
-        const brief = await questionsHoldWhatWaits(page, touch).catch((thrown: unknown) =>
+        const brief = await questionsHoldWhatWaits(page, touch, size).catch((thrown: unknown) => [
           String(thrown),
-        );
-        if (brief !== null) {
-          problems.push(brief);
+        ]);
+        if (brief.length > 0) {
+          problems.push(...brief);
           const shot = process.env.CHAT_ROOM_SHOTS;
           if (shot !== undefined) {
             await page.screenshot({ path: join(shot, `${story}-${size.name}.png`) });

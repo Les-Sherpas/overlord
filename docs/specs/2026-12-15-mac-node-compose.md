@@ -119,7 +119,7 @@ one, and the Dockerfile pins every input for both architectures. The arm64 serve
 sesame tokens (the sesame v0.1.13 client image is multi-arch) and pushes by digest itself: Les-Sherpas/overlord is
 public, so no private file or image ever travels as a run artifact. The job `server-index` then assembles the
 `v<X.Y.Z>`/`latest` index and signs and attests its digest (and each platform manifest's); the release's IMAGES asset
-lists the index digest. The chrome and ecluse images stay amd64.
+lists the index digest. The chrome image stays amd64.
 
 ## 5. Migration (per Mac, the native node untouched until the switch)
 

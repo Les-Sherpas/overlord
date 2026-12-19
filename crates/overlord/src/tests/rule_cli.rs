@@ -692,8 +692,19 @@ impl Cli {
     }
 
     fn run_with(&self, session: &str, verb: &str, args: &[&str], approved: bool) -> Ran {
+        self.run_group("rule", session, verb, args, approved)
+    }
+
+    fn run_group(
+        &self,
+        group: &str,
+        session: &str,
+        verb: &str,
+        args: &[&str],
+        approved: bool,
+    ) -> Ran {
         let mut cli = verb_support::Cli::new(&self.world);
-        cli.args(["rule", verb, "--project", KEY])
+        cli.args([group, verb, "--project", KEY])
             .args(args)
             .env("OVERLORD_SESSION", session);
         if approved {
@@ -793,6 +804,75 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     let cleared = c.run(MAIN, "clear", &["--id", "merge"]).json();
     assert_eq!(cleared["written"], json!({ "cleared": true }));
     assert_eq!(cleared["version"], json!(3));
+}
+
+/// The custom roles are the main session's to make, each write on the user's approval; a built-in's name and shape stay
+/// out of reach, and a session running none of them keeps its brief.
+#[test]
+fn role_set_is_the_mains_on_the_users_approval_and_a_builtin_stays_out_of_reach() {
+    let c = Cli::new();
+    let generic = [
+        "--name",
+        "generic",
+        "--description",
+        "runs a task: no repository, no pull request",
+        "--placement",
+        "scratch",
+        "--tools",
+        "memory",
+        "--prompt",
+        "Do the task, {{ W }}; report in your ticket note and close it with `subject_close`.",
+    ];
+    let refused = c.run_group("role", "Ann", "set", &generic, true);
+    assert_ne!(refused.code, 0);
+    let waiting = c.run_group("role", MAIN, "set", &generic, false);
+    assert_eq!(waiting.code, 2, "{} {}", waiting.out, waiting.err);
+    assert!(waiting.json()["approval"].is_i64(), "{}", waiting.out);
+    assert_eq!(
+        c.run_group("role", MAIN, "list", &[], true).json()["custom"],
+        json!([])
+    );
+
+    let set = c.run_group("role", MAIN, "set", &generic, true);
+    assert_eq!(set.code, 0, "{} {}", set.out, set.err);
+    let out = set.json();
+    assert_eq!(out["role"]["placement"], json!("scratch"));
+    assert_eq!(out["role"]["tools"], json!(["memory"]));
+    assert_eq!(out["role"]["vault"], json!(false));
+    assert_eq!(out["role"]["created_by"], json!(MAIN));
+    assert_eq!(
+        out["changed"],
+        json!(false),
+        "no session runs it: no brief changes"
+    );
+    let listed = c.run_group("role", MAIN, "list", &[], true).json();
+    assert_eq!(listed["custom"][0]["name"], json!("generic"));
+    assert!(
+        listed["builtin"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["name"] == "worker" && b["ticket"] == true),
+        "{listed}"
+    );
+
+    let mut worker = generic;
+    worker[1] = "worker";
+    let builtin = c.run_group("role", MAIN, "set", &worker, true);
+    assert_ne!(builtin.code, 0);
+    assert!(
+        format!("{}{}", builtin.out, builtin.err).contains("a built-in's or a reserved name"),
+        "{}",
+        builtin.out
+    );
+    let kept = c.run_group("role", MAIN, "remove", &["--name", "worker"], true);
+    assert_ne!(kept.code, 0);
+    let removed = c.run_group("role", MAIN, "remove", &["--name", "generic"], true);
+    assert_eq!(removed.code, 0, "{} {}", removed.out, removed.err);
+    assert_eq!(
+        c.run_group("role", MAIN, "list", &[], true).json()["custom"],
+        json!([])
+    );
 }
 
 /// `rule set` writes through the same guard as Settings: the peers rule is overlord's and read-only (part `peers`, which

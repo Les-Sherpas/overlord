@@ -49,66 +49,15 @@ impl Author {
     }
 }
 
-/// The profile of the session a schedule's ticket is dispatched to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ScheduleProfile {
-    Worker,
-    Documentalist,
-}
-
-impl ScheduleProfile {
-    pub const ALL: [ScheduleProfile; 2] = [ScheduleProfile::Worker, ScheduleProfile::Documentalist];
-
-    pub const fn profile(self) -> Profile {
-        match self {
-            ScheduleProfile::Worker => Profile::Worker,
-            ScheduleProfile::Documentalist => Profile::Documentalist,
-        }
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            ScheduleProfile::Worker => "worker",
-            ScheduleProfile::Documentalist => "documentalist",
-        }
-    }
-
-    /// `worker` or `documentalist`; refused otherwise.
-    pub fn parse(text: &str) -> Result<ScheduleProfile, Error> {
-        ScheduleProfile::ALL
-            .into_iter()
-            .find(|p| p.name() == text)
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "no schedule profile {}: worker (changes code, through a pull request) or documentalist (reports, research, no pull request)",
-                    repr(text)
-                ))
-            })
-    }
-
-    const fn about(self) -> &'static str {
-        match self {
-            ScheduleProfile::Worker => {
-                "Changes code: a worktree, a branch and a pull request through the merge queue."
-            }
-            ScheduleProfile::Documentalist => "Reports, research, documents: no pull request.",
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            ScheduleProfile::Worker => "Worker",
-            ScheduleProfile::Documentalist => "Documentalist",
-        }
-    }
-}
+/// The role a schedule dispatches to when none is given.
+pub const DEFAULT_PROFILE: &str = "worker";
 
 /// A user schedule's `args`: what each firing dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleArgs {
     pub title: String,
-    pub profile: ScheduleProfile,
+    /// The ticket role (`crate::roles::ticket_role`): `worker`, `documentalist` or a custom role of the workspace.
+    pub profile: String,
     /// `None`: the role's model at run time (the workspace's default).
     pub model: Option<String>,
     pub prompt: String,
@@ -153,7 +102,8 @@ pub struct UserSchedule {
     pub title: String,
     /// The crontab expression, Europe/Paris.
     pub schedule: String,
-    pub profile: ScheduleProfile,
+    /// The ticket role it dispatches to: `worker`, `documentalist` or a custom role (`role_list`).
+    pub profile: String,
     /// `null`: the role's model at run time.
     #[schema(required = true)]
     pub model: Option<String>,
@@ -176,7 +126,8 @@ pub struct UserSchedule {
 /// A role a schedule can dispatch to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ScheduleRole {
-    pub id: ScheduleProfile,
+    /// The name a schedule's `profile` holds.
+    pub id: String,
     pub label: String,
     pub about: String,
     /// The model a schedule with no model of its own runs on now.
@@ -190,7 +141,7 @@ pub struct ScheduleDraft {
     /// `None`: slugified from the title.
     pub name: Option<String>,
     pub schedule: String,
-    pub profile: ScheduleProfile,
+    pub profile: String,
     pub model: Option<String>,
     pub prompt: String,
     /// The user's choice; an agent's schedule is paused whatever it says.
@@ -202,7 +153,7 @@ pub struct ScheduleDraft {
 pub struct ScheduleChange {
     pub title: Option<String>,
     pub schedule: Option<String>,
-    pub profile: Option<ScheduleProfile>,
+    pub profile: Option<String>,
     pub model: Option<Option<String>>,
     pub prompt: Option<String>,
     /// The user's choice; `None` keeps the row's state. Ignored for an agent, whose edit pauses the row.
@@ -477,17 +428,40 @@ pub fn list(db: &Db, key: &str) -> Result<Vec<UserSchedule>, Error> {
         .collect()
 }
 
-/// The roles a schedule can dispatch to, each with the model a schedule without its own runs on now.
+/// A built-in ticket profile's label and description in the schedules picker.
+fn builtin_label_about(p: Profile) -> (String, String) {
+    let about = crate::roles::builtin_description(p);
+    let mut label = p.name().to_owned();
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let mut about = format!("{about}.");
+    if let Some(first) = about.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    (label, about)
+}
+
+/// The roles a schedule can dispatch to (the built-in ticket profiles, then the workspace's custom roles), each with
+/// the model a schedule without its own runs on now.
 pub fn roles(db: &Db, key: &str) -> Result<Vec<ScheduleRole>, Error> {
-    ScheduleProfile::ALL
+    crate::roles::ticket_role_names(db, key)?
         .into_iter()
-        .map(|p| {
+        .map(|name| {
+            let role = crate::roles::ticket_role(db, key, &name)?;
+            let (label, about) = match &role.custom {
+                Some(c) => (c.name.clone(), c.description.clone()),
+                None => builtin_label_about(role.profile),
+            };
+            let default_model = match role.model() {
+                Some(model) => Some(model.to_owned()),
+                None => crate::role_models::launch_model(db, key, role.profile)?,
+            };
             Ok(ScheduleRole {
-                id: p,
-                label: p.label().to_owned(),
-                about: p.about().to_owned(),
-                default_model: crate::role_models::launch_model(db, key, p.profile())?
-                    .unwrap_or_else(|| "the agent's default".to_owned()),
+                id: name,
+                label,
+                about,
+                default_model: default_model.unwrap_or_else(|| "the agent's default".to_owned()),
             })
         })
         .collect()
@@ -541,9 +515,10 @@ pub fn add(
         )));
     }
     trigger(&draft.schedule)?;
+    crate::roles::ticket_role(db, key, &draft.profile)?;
     let args = ScheduleArgs {
         title: title.to_owned(),
-        profile: draft.profile,
+        profile: draft.profile.clone(),
         model: check_model(draft.model.as_deref())?,
         prompt: draft.prompt.clone(),
     };
@@ -593,8 +568,9 @@ pub fn edit(
         }
         None => row.schedule.clone(),
     };
-    if let Some(profile) = change.profile {
-        args.profile = profile;
+    if let Some(profile) = &change.profile {
+        crate::roles::ticket_role(db, key, profile)?;
+        args.profile.clone_from(profile);
     }
     if let Some(model) = &change.model {
         args.model = check_model(model.as_deref())?;

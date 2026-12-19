@@ -20,13 +20,30 @@ use overlord_core::{Clock, Env, Error};
 
 use super::{EnvGithub, GithubAppMinter, GithubHttp, TokenUse};
 
+/// What every read made as one [`DaemonGithub`]'s tokens shares: what GitHub said of each token's rate limits, and the
+/// REST replies kept for their freshness and their `ETags`.
+#[derive(Debug, Default)]
+pub struct GhLedger {
+    pub quota: crate::github_quota::QuotaBook,
+    pub rest: crate::merge::gh_rest::RestCache,
+}
+
 /// What one `gh` call runs as: the `GH_TOKEN` it carries (none: the active `gh` account) and who that is, for a
-/// message. Its `Debug` never shows the token.
-#[derive(Clone, PartialEq, Eq)]
+/// message, with the [`GhLedger`] its reads share. Its `Debug` never shows the token.
+#[derive(Clone)]
 pub struct GhAuth {
     who: String,
     env: Vec<(String, String)>,
+    ledger: Arc<GhLedger>,
 }
+
+impl PartialEq for GhAuth {
+    fn eq(&self, other: &GhAuth) -> bool {
+        self.who == other.who && self.env == other.env
+    }
+}
+
+impl Eq for GhAuth {}
 
 impl std::fmt::Debug for GhAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,6 +59,7 @@ impl GhAuth {
         GhAuth {
             who: format!("the GitHub App {slug}"),
             env: vec![("GH_TOKEN".to_owned(), token)],
+            ledger: Arc::default(),
         }
     }
 
@@ -50,6 +68,7 @@ impl GhAuth {
         GhAuth {
             who: format!("gh account {account}"),
             env: vec![("GH_TOKEN".to_owned(), token)],
+            ledger: Arc::default(),
         }
     }
 
@@ -58,7 +77,20 @@ impl GhAuth {
         GhAuth {
             who: "the active gh account".to_owned(),
             env: Vec::new(),
+            ledger: Arc::default(),
         }
+    }
+
+    /// The same token, its reads sharing `ledger`.
+    #[must_use]
+    pub fn sharing(mut self, ledger: &Arc<GhLedger>) -> GhAuth {
+        self.ledger = Arc::clone(ledger);
+        self
+    }
+
+    /// The ledger this token's reads share.
+    pub fn ledger(&self) -> &GhLedger {
+        &self.ledger
     }
 
     /// The environment a `gh` call adds: `GH_TOKEN`, or nothing for the active account.
@@ -93,6 +125,8 @@ pub struct DaemonGithub {
     /// `Ok(None)`: the App is not registered here. `Err`: its files are there and unusable, said at every call so a
     /// broken key never falls back to a person's token unnoticed.
     app: Result<Option<GithubAppMinter>, String>,
+    /// What every [`GhAuth`] it gives shares.
+    ledger: Arc<GhLedger>,
 }
 
 /// The [`DaemonGithub`] of each state dir this process opened.
@@ -114,12 +148,21 @@ impl DaemonGithub {
                     e.message()
                 )
             }),
+            ledger: Arc::default(),
         }
     }
 
     /// No App: every call runs as a `gh` account.
     pub fn none() -> DaemonGithub {
-        DaemonGithub { app: Ok(None) }
+        DaemonGithub {
+            app: Ok(None),
+            ledger: Arc::default(),
+        }
+    }
+
+    /// What every [`GhAuth`] it gives shares: the quota book and the REST cache.
+    pub fn ledger(&self) -> &Arc<GhLedger> {
+        &self.ledger
     }
 
     /// The one [`DaemonGithub`] of `env`'s state dir in this process, read from its files the first time it is
@@ -142,6 +185,7 @@ impl DaemonGithub {
             ),
             (Err(e), _) | (_, Err(e)) => DaemonGithub {
                 app: Err(format!("overlordd's GitHub App: {}", e.message())),
+                ledger: Arc::default(),
             },
         });
         shared.insert(dir.path().to_path_buf(), Arc::clone(&github));
@@ -167,9 +211,11 @@ impl DaemonGithub {
         if let Some(minter) = self.minter()?
             && let Some(token) = minter.token_if_installed(repo, TokenUse::Overlordd).await?
         {
-            return Ok(GhAuth::app(minter.slug(), token.token));
+            return Ok(GhAuth::app(minter.slug(), token.token).sharing(&self.ledger));
         }
-        account_or_active(exec, account).await
+        Ok(account_or_active(exec, account)
+            .await?
+            .sharing(&self.ledger))
     }
 
     /// Who overlordd reads every repository of `owner` as, read-only (a plugin's GraphQL read): the App when it is
@@ -185,9 +231,11 @@ impl DaemonGithub {
                 .owner_token_if_installed(owner, TokenUse::OverlorddRead)
                 .await?
         {
-            return Ok(GhAuth::app(minter.slug(), token.token));
+            return Ok(GhAuth::app(minter.slug(), token.token).sharing(&self.ledger));
         }
-        account_or_active(exec, account).await
+        Ok(account_or_active(exec, account)
+            .await?
+            .sharing(&self.ledger))
     }
 
     /// The pull request at `url` (a waits or pins target): read as the App when it is installed on its repository,
@@ -219,7 +267,7 @@ impl DaemonGithub {
         Ok(minter
             .token_if_installed(repo, TokenUse::Overlordd)
             .await?
-            .map(|token| GhAuth::app(minter.slug(), token.token)))
+            .map(|token| GhAuth::app(minter.slug(), token.token).sharing(&self.ledger)))
     }
 }
 

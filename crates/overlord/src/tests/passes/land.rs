@@ -157,6 +157,64 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
     assert_eq!(merges(&fx).len(), 1, "merged once");
 }
 
+/// GitHub's refusal of a REST read once the account's hour is spent, resetting at `reset`.
+fn rest_quota_spent(reset: f64) -> Ran {
+    Ran {
+        code: 1,
+        out: format!(
+            "HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {reset}\r\n\
+             X-Ratelimit-Resource: core\r\n\r\n{{\"message\":\"API rate limit exceeded\"}}"
+        ),
+        err: "gh: API rate limit exceeded (HTTP 403)".to_owned(),
+        ..Ran::default()
+    }
+}
+
+#[tokio::test]
+async fn a_spent_rest_quota_holds_the_land_until_its_reset_says_so_and_asks_github_nothing_more() {
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let reset = (crate::github_quota::wall_now() + 1800.0).ceil();
+    fx.exec.on("--include repos/", rest_quota_spent(reset));
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    let asked = fx.exec.calls("gh api --include repos/").len();
+    assert_eq!(asked, 1, "the first refusal is the last read");
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.state, SlotState::Called, "the call stands");
+    let note = slot.note.unwrap_or_default();
+    assert_eq!(
+        note,
+        format!(
+            "landing: waiting for GitHub's REST quota of the active gh account to reset at {}",
+            overlord_core::time::hhmm(reset)
+        )
+    );
+    let alerts =
+        crate::github_quota::status_lines(&fx.db(), crate::github_quota::wall_now()).unwrap();
+    assert_eq!(
+        alerts,
+        [format!(
+            "GitHub REST quota of the active gh account spent until {}",
+            overlord_core::time::hhmm(reset)
+        )]
+    );
+    round(&fx, &mut pass, T0 + 60.0).await;
+    assert_eq!(
+        fx.exec.calls("gh api --include repos/").len(),
+        asked,
+        "nothing is asked again before the reset"
+    );
+}
+
 #[tokio::test]
 async fn a_private_repository_whose_plan_has_no_rulesets_lands_on_its_classic_protection_alone() {
     let fx = Fx::new();
@@ -234,28 +292,6 @@ async fn a_land_that_fails_says_why_on_the_slot_and_tells_the_orchestrator_once_
     fx.exec.on("rules/branches/main", Ran::ok(String::new()));
     round(&fx, &mut pass, T0 + 120.0).await;
     assert_eq!(merges(&fx).len(), 1);
-}
-
-#[tokio::test]
-async fn a_called_slot_of_a_repository_that_joined_the_ecluse_lane_is_never_merged_by_overlord() {
-    let fx = Fx::new();
-    called(&fx);
-    open(
-        &fx,
-        HEAD_A,
-        "MERGEABLE",
-        "CLEAN",
-        &[("pr / rust", Some("SUCCESS"))],
-    );
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::REPOS, MERGE_REPO, T0)
-        .unwrap();
-    let mut pass = SlotsPass::new(fx.exec());
-    round(&fx, &mut pass, T0 + 1.0).await;
-    assert_eq!(merges(&fx), Vec::<String>::new());
-    assert_eq!(
-        merge_slot_now(&fx).note.as_deref(),
-        Some("landing: écluse lands this repository: this call ends unmerged")
-    );
 }
 
 #[tokio::test]
@@ -688,7 +724,9 @@ async fn under_merge_admin_off_a_policy_blocked_merge_lands_as_the_hosts_own_use
         "another person's account is never read for it"
     );
     assert_eq!(
-        fx.exec.tokens("gh pr view").first(),
+        fx.exec
+            .tokens(&format!("--include repos/{MERGE_REPO}/pulls/5"))
+            .first(),
         Some(&Some("ghs_app".to_owned())),
         "the reads stay the App's"
     );

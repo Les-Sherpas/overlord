@@ -77,17 +77,20 @@ pub struct TicketPlacing<'a> {
 /// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
 /// default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
-    spawn_ticket_session(s, key, model, Profile::Worker, None).await
+    spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
 }
 
 /// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist), placed first: on the central,
 /// or on the node placement picks from what `ticket` asks, among the enrolled nodes. A session with no ticket asks
 /// nothing, so it runs on the central.
+/// `custom` is the custom role it runs (`crate::roles`), on `profile`, its placement's built-in: recorded before its
+/// brief is written, which then is the role's prompt.
 pub async fn spawn_ticket_session(
     s: &Swarm,
     key: &str,
     model: Option<&str>,
     profile: Profile,
+    custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
     let workspace = spawnable(s, key, profile)?;
@@ -111,10 +114,24 @@ pub async fn spawn_ticket_session(
         s,
         |name| LaunchOptions {
             profile: LaunchProfile::Session(profile),
+            role: custom.map(|c| c.name.clone()),
             instance: None,
             key: key.to_owned(),
             name: name.to_owned(),
-            label: session_label(profile, &workspace.workspace, name),
+            label: custom.map_or_else(
+                || session_label(profile, &workspace.workspace, name),
+                |c| {
+                    format!(
+                        "{} {} · {}",
+                        c.icon,
+                        workspace_label(
+                            &workspace.workspace.key,
+                            workspace.workspace.name.as_deref()
+                        ),
+                        kebab(name)
+                    )
+                },
+            ),
             model: Some(chosen.clone()),
             cwd: None,
             workspace: Some(workspace.workspace.clone()),

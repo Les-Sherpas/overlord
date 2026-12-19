@@ -90,6 +90,18 @@ const compiles = (): number =>
     ? readFileSync(join(home, "compiles"), "utf8").split("\n").length - 1
     : 0;
 
+describe("compose.yml", () => {
+  it("no service sets extra_hosts while sharing another service's network namespace (Docker refuses the pair)", () => {
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { network_mode?: string; extra_hosts?: unknown }>;
+    };
+    const offenders = Object.entries(compose.services)
+      .filter(([, s]) => s.network_mode?.startsWith("service:") && s.extra_hosts !== undefined)
+      .map(([name]) => name);
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe("overlord-mac-helper", () => {
   it("passes arguments, stdin, stdout, stderr and the exit code through", () => {
     const args = ["confirm", "--title", "two  spaces and\nnewline\n\n", "--timeout", "", "é ü"];

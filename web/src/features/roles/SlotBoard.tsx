@@ -1,4 +1,4 @@
-import type { SlotRow } from "@overlord/api/client/types.gen";
+import type { AutoMerge, SlotRow } from "@overlord/api/client/types.gen";
 import { autoMergeLine, type SlotEntry, slotEntry, slotQueues } from "@overlord/core/roles/board";
 import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
@@ -96,7 +96,7 @@ export function SlotBoard({
 }: {
   readonly slots: readonly SlotRow[];
   readonly now: number;
-  readonly autoMerge: "yes" | "no" | "ask";
+  readonly autoMerge: AutoMerge;
   readonly change: string | null;
 }) {
   if (slots.length === 0 && change === null) {

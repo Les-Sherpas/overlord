@@ -20,6 +20,7 @@ pub mod facts;
 pub mod followup;
 pub mod gh;
 pub mod gh_batch;
+pub mod gh_rest;
 pub mod ladder;
 pub mod land;
 pub mod link_notice;

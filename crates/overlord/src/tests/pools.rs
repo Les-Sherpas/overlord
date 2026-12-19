@@ -937,6 +937,35 @@ async fn a_relaunch_opens_a_hung_card_on_the_head_ticket_that_clears_when_the_se
 }
 
 #[tokio::test]
+async fn a_silent_session_waiting_on_its_own_jobs_is_not_stalled_but_a_stuck_call_still_hangs() {
+    let mut fx = HungFx::new();
+    fx.session("BeeOne", "working");
+    ticket(&fx.db.lock().unwrap(), HUNG_KEY, "s1", Some("BeeOne"), "s1");
+    crate::store::blockers::raise(
+        &fx.db.lock().unwrap(),
+        HUNG_KEY,
+        &crate::store::blockers::NewBlocker {
+            slug: "s1",
+            kind: crate::store::blockers::BlockerKind::Wait,
+            name: "local-jobs-done",
+            target: Some("4242"),
+            prose: "Waits for its 1 sub-agent to settle",
+            detail: None,
+            owner: None,
+            raised_by: "BeeOne",
+            next_ts: None,
+            every_s: None,
+        },
+        T0,
+    )
+    .unwrap();
+    let silent = fx.session_file(&said(T0 - STALL_SECONDS - 60.0));
+    assert_eq!(fx.pass(&silent, T0).await, outcome(&[], &[]));
+    let stuck = fx.session_file(&call(T0 - 700.0, "a", "bash", Some(300.0)));
+    assert_eq!(fx.pass(&stuck, T0).await.restarted, ["BeeOne"]);
+}
+
+#[tokio::test]
 async fn tells_the_main_when_the_relaunched_agent_hangs_on_a_turn_of_its_own() {
     let mut fx = HungFx::new();
     fx.session("BeeOne", "working");

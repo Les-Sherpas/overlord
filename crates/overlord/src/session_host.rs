@@ -11,6 +11,7 @@ use overlord_db::Db;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::idleness::local_jobs::LocalJobs;
 use crate::locks::lock;
 use crate::node::link::LiveNode;
 use crate::node::offline::{ParkReason, Parked};
@@ -168,6 +169,15 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
         let _ = pane;
         Box::pin(async move { Ok(None) })
+    }
+    /// What the agent of `pane` runs of its own now, as omp says: its sub-agents and whether a background job is
+    /// pending (`wait-local-jobs-done`). Refused by a host that cannot ask the agent.
+    fn local_jobs<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: this host cannot read a session's sub-agents and jobs"
+            )))
+        })
     }
     /// Compact the agent of `pane`'s session (the agent's `compact`, with `instructions` as its custom instructions),
     /// once the compaction ended. Refused by a host that cannot.
@@ -394,6 +404,13 @@ impl SessionHost for RpcHost {
 
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
         self.backend.homes()
+    }
+
+    /// The agent's `get_subagents` and `get_state.hasPendingAsyncWork`.
+    fn local_jobs<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
+        Box::pin(
+            async move { crate::idleness::local_jobs::read(self.backend.as_ref(), pane).await },
+        )
     }
 
     /// The agent's `get_state`: the model the child runs, `provider/id`.

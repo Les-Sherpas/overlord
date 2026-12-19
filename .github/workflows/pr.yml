@@ -11,7 +11,7 @@
 name: pr
 on:
   pull_request:
-  # écluse's queue branches (mq/<base>/<entry>, crates/ecluse): the same gates run on the cumulative build it will
+  # écluse's queue branches (mq/<base>/<entry>, Les-Sherpas/ecluse): the same gates run on the cumulative build it will
   # merge. The App's pushes start workflows, unlike the workflow token's. `changes` and `leaks` fall back to main.
   push:
     branches:

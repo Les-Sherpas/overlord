@@ -58,6 +58,11 @@ function useSidebar() {
   return context;
 }
 
+/** The sidebar's state, or null outside a `SidebarProvider` (a story of one control). */
+function useSidebarOrNull() {
+  return React.useContext(SidebarContext);
+}
+
 /** The rail's width in pixels and its setter: `persist: false` draws a drag in progress, `true` keeps it for reloads. */
 type RailWidth = {
   width: number;
@@ -717,4 +722,5 @@ export {
   SidebarProvider,
   SidebarRail,
   useSidebar,
+  useSidebarOrNull,
 };

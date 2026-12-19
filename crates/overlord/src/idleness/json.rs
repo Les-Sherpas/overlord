@@ -74,6 +74,7 @@ pub struct BlockerJson {
 /// - `node` (the node): it is online. `live` (the sha): the commit runs where it ships.
 /// - `time` (ISO 8601): the moment passes. `window` (the window): it opens.
 /// - `probe` (the probe's name): its script exits 0.
+/// - `local-jobs` (the session): no sub-agent of its agent runs and omp reports no background job pending.
 /// - `task` (the slug waited on): that task closes.
 /// - `moved-on` (the session that was refused): its next call passes or its turn ends.
 /// - `declared` (the session): it records what it waits on.
@@ -114,6 +115,8 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
         Case::OverlordLive => ClearsJson::new("live", target_owned),
         Case::DatetimeReached => ClearsJson::new("time", target_owned),
         Case::WindowOpened => ClearsJson::new("window", target_owned),
+        // Its target is the omp child's pid, which no reader needs: the card names the session ([`card_clears`]).
+        Case::LocalJobsDone => ClearsJson::new("local-jobs", None),
         Case::Probe(name) => ClearsJson::new("probe", Some(name.clone())),
     }
 }
@@ -126,6 +129,8 @@ fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
         "stalled" | "lost-wake" | "no-turn" => "moves",
         "hung" | "pane-gone" | "host-failed" => "recovers",
         "provider-incident" => "provider",
+        super::local_jobs::CAUSE_OVERRAN => "local-jobs",
+        super::local_jobs::CAUSE_DIED => "declared",
         _ => return ClearsJson::new("hand", None),
     };
     ClearsJson::new(kind, session.map(str::to_owned))
@@ -141,6 +146,9 @@ fn card_clears(
     Ok(match (row.kind, case) {
         (BlockerKind::Parked, Some(Case::Probe(name))) => {
             ClearsJson::new("probe", Some(name.clone()))
+        }
+        (BlockerKind::Wait, Some(Case::LocalJobsDone)) => {
+            ClearsJson::new("local-jobs", session.map(str::to_owned))
         }
         (BlockerKind::Wait, Some(case)) => {
             let uses_primary = matches!(case, Case::PrMerged)
@@ -380,6 +388,14 @@ mod tests {
         assert_eq!(
             broken_clears("provider-incident", ann),
             clears("provider", ann)
+        );
+        assert_eq!(
+            broken_clears("local-jobs-overran", ann),
+            clears("local-jobs", ann)
+        );
+        assert_eq!(
+            broken_clears("local-jobs-died", ann),
+            clears("declared", ann)
         );
         assert_eq!(broken_clears("review-stale", ann), clears("hand", None));
         assert_eq!(broken_clears("dep-unmerged", ann), clears("hand", None));

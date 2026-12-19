@@ -892,6 +892,34 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
 }
 
 #[test]
+fn deploys_ask_lists_both_callable_and_only_the_slot_of_a_repo_that_deploys_awaits_the_user() {
+    let s = Suite::new();
+    let db = s.db();
+    let first = ready(&db, Want::default(), 10, 1.0);
+    let deploying = ready(
+        &db,
+        Want {
+            repo: "acme/dotfiles",
+            ..Want::default()
+        },
+        11,
+        2.0,
+    );
+    crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "deploys-ask", T0).unwrap();
+    let planned = plan(&db, KEY, T0 + 1000.0).unwrap();
+    assert_eq!(
+        positions(&planned),
+        [(deploying, Some(1)), (first, Some(1))]
+    );
+    assert_eq!(
+        waiting(&planned, deploying),
+        "ready; merge.auto-merge is deploys-ask and merge.deploys lists its repository: the orchestrator asks the \
+         user first (a merge there deploys)"
+    );
+    assert_eq!(waiting(&planned, first), "ready to call");
+}
+
+#[test]
 fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it() {
     let s = Suite::new();
     let db = s.db();

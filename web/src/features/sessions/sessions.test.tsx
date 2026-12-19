@@ -10,15 +10,13 @@ import { createMemoryHistory, createRouter } from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
-import { getQuestionsMenu, setQuestionsOpen } from "@/features/questions/questionsMenu";
+import { getReaderRequest } from "@/features/dock/readerRequests";
 import { setSingleKeys } from "@/lib/keys";
 import { routeTree } from "@/routeTree.gen";
 import { lastNotice } from "@/test/notices";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
-
-afterEach(() => setQuestionsOpen(false));
 
 const PROJECT = "/test/workspace";
 /** The fixture's own clock (`T0 + 20` of the suite it was captured from), so every "ago" is stable. */
@@ -852,17 +850,19 @@ describe("the Tasks page", () => {
   });
 
   it("opens the main session's oldest ask on A, but not while the reader types", async () => {
+    const before = getReaderRequest()?.seq ?? 0;
     renderPanel(MAIN_ASKS);
     await userEvent.click(screen.getByRole("textbox", { name: "Search" }));
     await userEvent.keyboard("a");
-    expect(getQuestionsMenu().open).toBe(false);
+    expect(getReaderRequest()?.seq ?? 0).toBe(before);
     await userEvent.keyboard("{Escape}{Escape}");
     await userEvent.keyboard("a");
-    expect(getQuestionsMenu()).toMatchObject({ ask: expect.any(Number), open: true });
+    expect(getReaderRequest()?.seq).toBeGreaterThan(before);
   });
 
   it("with the one-key shortcuts off, A opens nothing and no control names A or /", async () => {
     setSingleKeys(false);
+    const before = getReaderRequest()?.seq ?? 0;
     try {
       renderPanel(MAIN_ASKS);
       const [answer] = await screen.findAllByRole("button", { name: /^Open .*ask/u });
@@ -872,7 +872,7 @@ describe("the Tasks page", () => {
       expect(search.getAttribute("aria-keyshortcuts")).toBeNull();
       expect(search.getAttribute("placeholder")).not.toMatch(/^\//u);
       await userEvent.keyboard("a");
-      expect(getQuestionsMenu().open).toBe(false);
+      expect(getReaderRequest()?.seq ?? 0).toBe(before);
     } finally {
       setSingleKeys(true);
     }
@@ -977,14 +977,17 @@ describe("the Tasks page", () => {
   });
 
   it("answers a worker's leftover ask from its ticket's menu, though the page lists only the main session's", async () => {
+    const before = getReaderRequest()?.seq ?? 0;
     renderPanel();
     await userEvent.click(screen.getByRole("button", { name: "Actions for fix-login" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Open Ann's ask" }));
-    expect(getQuestionsMenu()).toMatchObject({ ask: 1, open: true });
+    expect(getReaderRequest()?.seq).toBeGreaterThan(before);
+    expect(getReaderRequest()).toMatchObject({ item: "ask:1", tab: "questions" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("marks a working ticket whose session asks the owner, counts it, and opens that ask from its chip, naming the task", async () => {
+    const before = getReaderRequest()?.seq ?? 0;
     renderPanel();
     const pulse = screen.getByRole("region", { name: "Task pulse" });
     expect(within(pulse).getByText("asking you").closest("li")?.textContent).toBe("1asking you");
@@ -995,7 +998,8 @@ describe("the Tasks page", () => {
       within(rowOf("Sweep the README")).queryByRole("button", { name: /^Asks you/u }),
     ).toBeNull();
     await userEvent.click(chip);
-    expect(getQuestionsMenu()).toMatchObject({ ask: 1, open: true });
+    expect(getReaderRequest()?.seq).toBeGreaterThan(before);
+    expect(getReaderRequest()).toMatchObject({ item: "ask:1", tab: "questions" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

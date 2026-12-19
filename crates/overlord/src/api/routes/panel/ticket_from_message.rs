@@ -172,6 +172,7 @@ pub(super) async fn ticket_from_message(
         opened_by: None,
         follows: held.as_deref(),
         profile,
+        custom: None,
         model: None,
         placement: &NO_PLACEMENT_INPUTS,
     };

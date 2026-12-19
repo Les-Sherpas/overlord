@@ -1385,12 +1385,14 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "{order:?} at {positions:?}"
     );
     assert_eq!(all.last(), Some(&"OVERLORD_WEB_DIST"));
-    // `merge.auto-merge` is `no` until set, takes yes, no or ask, and its unset gives `no` back.
+    // `merge.auto-merge` is `no` until set, takes yes, no, ask or deploys-ask, and its unset gives `no` back.
     assert_eq!(ws.row(AUTO_MERGE).value.as_deref(), Some("no"));
-    assert_eq!(
-        ws.set(AUTO_MERGE, "ask").unwrap().value.as_deref(),
-        Some("ask")
-    );
+    for option in ["yes", "ask", "deploys-ask", "no"] {
+        assert_eq!(
+            ws.set(AUTO_MERGE, option).unwrap().value.as_deref(),
+            Some(option)
+        );
+    }
     assert!(ws.set(AUTO_MERGE, "maybe").is_err());
     assert_eq!(ws.unset(AUTO_MERGE).unwrap().value.as_deref(), Some("no"));
     let mut sections: Vec<Section> = Vec::new();
@@ -1789,13 +1791,14 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 
 /// The idleness rows (docs/specs/2026-12-17-agent-idleness.md): counts and a list beside durations, so they are not
 /// timeout-policy rows (`TIMEOUT_STORED`), and have their own table.
-const IDLENESS_ROWS: [(&str, &str); 7] = [
+const IDLENESS_ROWS: [(&str, &str); 8] = [
     ("idleness.gate-grace-seconds", "20"),
     ("idleness.review-check-minutes", "15"),
     ("idleness.review-nudges", "3"),
     ("idleness.review-stuck-minutes", "15"),
     ("idleness.probe-timeout-seconds", "60"),
     ("idleness.probe-broken-runs", "2"),
+    ("idleness.local-jobs-bound-minutes", "120"),
     ("idleness.rescue-models", "deepseek*flash, glm*flash"),
 ];
 
