@@ -64,7 +64,7 @@ export type FakeHost = PluginHost & {
   readonly emitChanged: (topics: readonly PluginTopic[]) => void;
   /** Relays `event` to onSessionEvent when the screen follows `session`, as the host does; nothing otherwise. */
   readonly emitSessionEvent: (session: string, event: PluginSessionEvent) => void;
-  /** Makes the next request (call, subscribe, follow, openUrl, openArtifact, cite, setBadge, setSubtitle) reject with this error. */
+  /** Makes the next request (call, subscribe, follow, openUrl, openArtifact, openSettings, cite, setBadge, setSubtitle) reject with this error. */
   readonly refuseNext: (
     code: PluginBridgeErrorCode,
     message: string,
@@ -80,6 +80,8 @@ export type FakeHost = PluginHost & {
   readonly openedUrls: readonly string[];
   /** Each artifact the screen opened, in order. */
   readonly openedArtifacts: readonly string[];
+  /** How many times the screen opened its settings (contract 1.10). */
+  readonly openedSettings: number;
   /** Each row the screen cited, in order: refused ones are left out. */
   readonly cited: readonly CiteRow[];
   /** The last badge the screen set, or null before any. */
@@ -146,6 +148,7 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
   let theme = init.theme;
   let badge: FakeBadge | null = null;
   let subtitle: string | null = null;
+  let openedSettings = 0;
   let subscribed: readonly PluginTopic[] = [];
   let refusal: PluginRequestError | null = null;
   const calls: FakeCall[] = [];
@@ -200,6 +203,10 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
     openArtifact: (id) =>
       request(actionDenied(grants, { a: "openArtifact" }), () => {
         openedArtifacts.push(id);
+      }),
+    openSettings: () =>
+      request(actionDenied(grants, { a: "openSettings" }), () => {
+        openedSettings += 1;
       }),
     cite: (row) =>
       request(actionDenied(grants, { a: "cite" }), () => {
@@ -263,6 +270,9 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
     follows,
     kit,
     openedArtifacts,
+    get openedSettings() {
+      return openedSettings;
+    },
     openedUrls,
     refuseNext: (code, message, reason) => {
       refusal = new PluginRequestError(code, message, reason ?? null);

@@ -1,10 +1,15 @@
 import { configureApi } from "@overlord/api/client";
-import type { PluginsView, SettingDecl } from "@overlord/api/plugins/query";
+import type {
+  PluginGithubTokenView,
+  PluginsView,
+  SettingDecl,
+  SuggestionProblem,
+} from "@overlord/api/plugins/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW, REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { webPlatform } from "@/platform";
@@ -34,6 +39,7 @@ function routes(settings: SettingDecl[], values: Record<string, unknown>) {
     "GET /api/egress": () => ({ hosts: [], secrets: [] }),
     "GET /api/plugins/:id/settings/:key/suggestions": () => ({
       notes: [],
+      problems: [],
       suggestions: PROJECTS,
     }),
     "GET /api/plugins": () => view(settings),
@@ -138,5 +144,126 @@ describe("Settings → Plugins' settings of each plugin", () => {
     expect(screen.getByText(/Must match/u)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     expect(writes(calls)).toEqual([]);
+  });
+
+  describe("a plugin that reads GitHub", () => {
+    const BOARD: SettingDecl = {
+      key: "board",
+      pattern: "^$|^[^/]+/[1-9][0-9]*$",
+      suggest: "github-projects",
+      title: "Board",
+      type: "text",
+    };
+    const githubView: PluginsView = {
+      ...REFERENCE_VIEW,
+      plugins: REFERENCE_VIEW.plugins.map((plugin) => ({
+        ...plugin,
+        permissions: [{ kind: "github.read", owners: ["acme"] }],
+        settings: [BOARD],
+      })),
+    };
+    const UNSET: PluginGithubTokenView = {
+      classic: false,
+      hint: null,
+      login: null,
+      missing: [],
+      problem: null,
+      scopes: [],
+      secret: "perso/PLUGIN_REFERENCE_OVERLORD_GITHUB_TOKEN",
+      set: false,
+    };
+    const SCOPE: SuggestionProblem = {
+      code: "permission_denied",
+      message: "The 'projectsV2' field requires one of the following scopes: ['read:project']",
+      reason: {
+        granted: ["repo"],
+        kind: "missing_scope",
+        needed: ["read:project"],
+        token: { kind: "account", name: "octo-bot" },
+      },
+      source: "gh account octo-bot",
+      token: { kind: "account", name: "octo-bot" },
+    };
+
+    function githubRoutes(token: PluginGithubTokenView, problems: SuggestionProblem[] = []) {
+      let current = token;
+      return {
+        ...routes([BOARD], { board: null }),
+        "GET /api/plugins": () => githubView,
+        "GET /api/plugins/:id/settings/:key/suggestions": () => ({
+          notes: problems.map((p) => p.message),
+          problems,
+          suggestions: [],
+        }),
+        "GET /api/plugins/:id/github-token": () => current,
+        "PUT /api/plugins/:id/github-token": () => {
+          current = { ...token, classic: true, hint: "WXYZ", login: "octo-bot", set: true };
+          return current;
+        },
+        "DELETE /api/plugins/:id/github-token": () => {
+          current = UNSET;
+          return current;
+        },
+      };
+    }
+
+    it("sets the plugin's own token from a password field, and shows who it reads as, never the value", async () => {
+      const calls = serve(githubRoutes(UNSET));
+      mount();
+      expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Set token" }));
+      const field = await screen.findByLabelText(/Token/u, { selector: "input" });
+      expect((field as HTMLInputElement).type).toBe("password");
+      await userEvent.type(field, "ghp_secretWXYZ");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(calls.filter((c) => c.method === "PUT")).toEqual([
+          expect.objectContaining({
+            body: { token: "ghp_secretWXYZ" },
+            path: "/api/plugins/reference%40overlord/github-token",
+          }),
+        ]),
+      );
+      expect(await screen.findByText(/Reads as @octo-bot/u)).toBeTruthy();
+      expect(screen.queryByText(/ghp_secret/u)).toBeNull();
+      expect(screen.getByText("…WXYZ")).toBeTruthy();
+    });
+
+    it("says a set token lacks read:project and removes it only once confirmed", async () => {
+      const calls = serve(
+        githubRoutes({
+          ...UNSET,
+          classic: true,
+          hint: "WXYZ",
+          login: "octo-bot",
+          missing: ["read:project"],
+          scopes: ["repo"],
+          set: true,
+        }),
+      );
+      mount();
+      expect(await screen.findByText(/This token lacks read:project/u)).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+      const confirm = await screen.findByRole("alertdialog");
+      await userEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1));
+      expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
+    });
+
+    it("shows a scope failure repeated per field once, with its command, and opens the token dialog from it", async () => {
+      serve(githubRoutes(UNSET, [SCOPE, SCOPE]));
+      mount();
+      const titles = await screen.findAllByText("Can't list projects for octo-bot");
+      expect(titles).toHaveLength(1);
+      expect(
+        screen.getByText(
+          "gh auth switch -u octo-bot && gh auth refresh -h github.com -s read:project",
+        ),
+      ).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Use another token" }));
+      expect(await screen.findByRole("dialog")).toBeTruthy();
+      expect(screen.getByLabelText(/Token/u, { selector: "input" })).toBeTruthy();
+    });
   });
 });

@@ -213,6 +213,7 @@ export function install(win: Window, parent: Window = win.parent): () => void {
       return () => sessionListeners.delete(callback);
     },
     openArtifact: (id) => done(act({ a: "openArtifact", id })),
+    openSettings: () => done(act({ a: "openSettings" })),
     openUrl: (url) => done(act({ a: "openUrl", url })),
     ready,
     subscribe: (topics) => done(request({ kind: "subscribe", topics })),

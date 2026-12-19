@@ -8,13 +8,23 @@
 import { messageOf } from "@overlord/api/errors";
 import type { PluginView } from "@overlord/api/plugins/query";
 import {
+  type PluginGithubTokenView,
+  pluginGithubTokenQuery,
   pluginSettingSuggestionsQuery,
   pluginSettingsQuery,
   pluginsQuery,
   type SettingDecl,
   type SettingSuggestion,
+  useSetPluginGithubToken,
   useSetPluginSetting,
 } from "@overlord/api/plugins/query";
+import {
+  type GithubProblemView,
+  githubProblems,
+  githubTokenAnchor,
+  NEW_TOKEN_URL,
+  pluginSettingsAnchor,
+} from "@overlord/core/plugins/githubProblem";
 import {
   draftOf,
   parseDraft,
@@ -33,7 +43,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { EllipsisIcon, Trash2Icon } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import {
@@ -43,6 +53,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
+import { InlineCode } from "@/components/atoms/InlineCode";
 import { Input } from "@/components/atoms/Input";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
 import {
@@ -54,6 +65,16 @@ import {
 } from "@/components/atoms/Select";
 import { Switch } from "@/components/atoms/Switch";
 import { Callout } from "@/components/molecules/Callout";
+import { CopyButton } from "@/components/molecules/CopyButton";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/molecules/Dialog";
+import { Field } from "@/components/molecules/Field";
 import {
   Combobox,
   ComboboxContent,
@@ -443,6 +464,7 @@ function SuggestField({
   onChange,
   project,
   pluginId,
+  onUseToken,
 }: {
   readonly decl: SettingDecl;
   readonly value: unknown;
@@ -450,6 +472,7 @@ function SuggestField({
   readonly onChange: Change;
   readonly project: string;
   readonly pluginId: string;
+  readonly onUseToken: (() => void) | null;
 }) {
   const stored = draftOf(decl, value);
   const [typed, setTyped] = useState<string | null>(null);
@@ -468,82 +491,132 @@ function SuggestField({
     : read.isError
       ? `Projects not read: ${messageOf(read.error)}`
       : "No project matches.";
+  const problems = githubProblems(read.data?.problems ?? []);
   return (
-    <form
-      className="flex flex-col gap-1"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (parsed.ok && dirty) {
-          onChange(decl.key, parsed.value);
-          setTyped(null);
-        }
-      }}
-    >
-      <div className="flex items-center gap-2">
-        <Combobox
-          filter={null}
-          inputValue={draft}
-          items={ranked}
-          itemToStringLabel={(s) => s.value}
-          onInputValueChange={(next, details) => {
-            // Closing the list resets the input to the picked item (here none): only typing edits the draft.
-            if (details.reason === "input-change") {
-              setTyped(next);
-            }
-          }}
-          onValueChange={(picked) => {
-            if (picked !== null) {
-              setTyped(null);
-              onChange(decl.key, picked.value);
-            }
-          }}
-          value={suggestionOf(offered, stored) ?? null}
-        >
-          <ComboboxInput
-            aria-describedby={invalid ? errorId : undefined}
-            aria-invalid={invalid}
-            aria-label={decl.title}
-            autoCapitalize="none"
-            autoCorrect="off"
-            className="w-56 max-w-full"
-            disabled={busy}
-            placeholder="Search the projects"
-            spellCheck={false}
-          />
-          <ComboboxContent className="min-w-72">
-            <ComboboxEmpty>{noMatch}</ComboboxEmpty>
-            <ComboboxList aria-label={`${decl.title} suggestions`}>
-              {(s: SettingSuggestion) => (
-                <ComboboxItem key={s.value} value={s}>
-                  <span className="flex min-w-0 flex-col">
-                    <span>{s.label}</span>
-                    <span className="font-mono text-muted-foreground text-xs [overflow-wrap:anywhere]">
-                      {s.detail}
+    <>
+      <form
+        className="flex flex-col gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (parsed.ok && dirty) {
+            onChange(decl.key, parsed.value);
+            setTyped(null);
+          }
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <Combobox
+            filter={null}
+            inputValue={draft}
+            items={ranked}
+            itemToStringLabel={(s) => s.value}
+            onInputValueChange={(next, details) => {
+              // Closing the list resets the input to the picked item (here none): only typing edits the draft.
+              if (details.reason === "input-change") {
+                setTyped(next);
+              }
+            }}
+            onValueChange={(picked) => {
+              if (picked !== null) {
+                setTyped(null);
+                onChange(decl.key, picked.value);
+              }
+            }}
+            value={suggestionOf(offered, stored) ?? null}
+          >
+            <ComboboxInput
+              aria-describedby={invalid ? errorId : undefined}
+              aria-invalid={invalid}
+              aria-label={decl.title}
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="w-56 max-w-full"
+              disabled={busy}
+              placeholder="Search the projects"
+              spellCheck={false}
+            />
+            <ComboboxContent className="min-w-72">
+              <ComboboxEmpty>{noMatch}</ComboboxEmpty>
+              <ComboboxList aria-label={`${decl.title} suggestions`}>
+                {(s: SettingSuggestion) => (
+                  <ComboboxItem key={s.value} value={s}>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{s.label}</span>
+                      <span className="font-mono text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                        {s.detail}
+                      </span>
                     </span>
-                  </span>
-                </ComboboxItem>
-              )}
-            </ComboboxList>
-          </ComboboxContent>
-        </Combobox>
-        <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
-          Save
-        </Button>
-      </div>
-      {invalid && !parsed.ok ? (
-        <p className="text-muted-foreground text-xs" id={errorId}>
-          {parsed.message}
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxContent>
+          </Combobox>
+          <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+            Save
+          </Button>
+        </div>
+        {invalid && !parsed.ok ? (
+          <p className="text-muted-foreground text-xs" id={errorId}>
+            {parsed.message}
+          </p>
+        ) : null}
+        {parsed.ok && named !== undefined ? (
+          <p className="text-muted-foreground text-xs">{named.label}</p>
+        ) : null}
+      </form>
+      {problems.length === 0 ? null : (
+        <div className="flex basis-full flex-col gap-2">
+          {problems.map((problem) => (
+            <GithubProblem key={problem.key} onUseToken={onUseToken} problem={problem} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** One GitHub read that failed: whose token, why in plain words, then the fix (a command, a page, another token). */
+function GithubProblem({
+  problem,
+  onUseToken,
+}: {
+  readonly problem: GithubProblemView;
+  readonly onUseToken: (() => void) | null;
+}) {
+  return (
+    <Callout title={problem.title} tone="fault">
+      <p>{`${problem.cause.charAt(0).toUpperCase()}${problem.cause.slice(1)}.`}</p>
+      {problem.command === null ? null : (
+        <p className="flex items-start gap-2">
+          <InlineCode className="min-w-0 flex-1 select-all py-1">{problem.command}</InlineCode>
+          <CopyButton label="the command" size="icon-xs" text={problem.command} />
+        </p>
+      )}
+      {problem.link === null ? null : (
+        <p>
+          <a
+            className="underline"
+            href={problem.link.href}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            Open the App's installation
+          </a>
+          , then {problem.link.steps}.
+        </p>
+      )}
+      {problem.tokenHelps && onUseToken !== null ? (
+        <p>
+          <Button onClick={onUseToken} size="sm" variant="outline">
+            Use another token
+          </Button>
         </p>
       ) : null}
-      {parsed.ok && named !== undefined ? (
-        <p className="text-muted-foreground text-xs">{named.label}</p>
-      ) : null}
-      {read.data?.notes.map((note) => (
-        <p className="text-muted-foreground text-xs" key={note}>
-          {note}
-        </p>
-      ))}
-    </form>
+      <details className="text-muted-foreground text-xs">
+        <summary className="w-fit cursor-pointer py-1">Details</summary>
+        <p className="whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{problem.message}</p>
+      </details>
+    </Callout>
   );
 }
 
@@ -554,6 +627,7 @@ function SettingRow({
   onChange,
   project,
   pluginId,
+  onUseToken,
 }: {
   readonly decl: SettingDecl;
   readonly value: unknown;
@@ -561,9 +635,10 @@ function SettingRow({
   readonly onChange: Change;
   readonly project: string;
   readonly pluginId: string;
+  readonly onUseToken: (() => void) | null;
 }) {
   return (
-    <li className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+    <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
       <span className="min-w-0 flex-1 truncate font-medium">{decl.title}</span>
       {decl.type === "switch" ? (
         <Switch
@@ -594,6 +669,7 @@ function SettingRow({
           busy={busy}
           decl={decl}
           onChange={onChange}
+          onUseToken={onUseToken}
           pluginId={pluginId}
           project={project}
           value={value}
@@ -601,6 +677,196 @@ function SettingRow({
       ) : (
         <TextField busy={busy} decl={decl} onChange={onChange} value={value} />
       )}
+    </li>
+  );
+}
+
+/** Whether `plugin` reads GitHub: its settings then carry a GitHub token of its own. */
+function readsGithub(plugin: PluginView): boolean {
+  return plugin.permissions.some((permission) => permission.kind === "github.read");
+}
+
+/**
+ * The dialog that sets or replaces a plugin's own GitHub token. The value goes to overlordd, which seals it in the
+ * secrets and never shows it again: the field is a password field and is emptied on close.
+ */
+function GithubTokenDialog({
+  plugin,
+  replacing,
+  open,
+  onOpenChange,
+  saving,
+  failure,
+  onSave,
+}: {
+  readonly plugin: PluginView;
+  readonly replacing: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly saving: boolean;
+  readonly failure: string | null;
+  readonly onSave: (token: string) => void;
+}) {
+  const [token, setToken] = useState("");
+  const formId = useId();
+  return (
+    <Dialog
+      onOpenChange={(next) => {
+        if (!next) {
+          setToken("");
+        }
+        onOpenChange(next);
+      }}
+      open={open}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {replacing ? "Replace" : "Set"} {plugin.name}'s GitHub token
+          </DialogTitle>
+          <DialogDescription>
+            {plugin.name} reads GitHub with this token instead of Overlord's accounts. Overlord
+            keeps it in its secrets and never shows it again.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-3"
+          id={formId}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (token.trim() !== "") {
+              onSave(token.trim());
+            }
+          }}
+        >
+          <Field
+            hint={
+              <>
+                A classic token with repo, read:org and read:project.{" "}
+                <a
+                  className="underline"
+                  href={NEW_TOKEN_URL}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  Create one on GitHub
+                </a>
+                .
+              </>
+            }
+            label="Token"
+          >
+            {(attrs) => (
+              <Input
+                autoComplete="off"
+                {...attrs}
+                disabled={saving}
+                onChange={(e) => setToken(e.target.value)}
+                spellCheck={false}
+                type="password"
+                value={token}
+              />
+            )}
+          </Field>
+          {failure === null ? null : <ErrorLine>Not saved: {failure}</ErrorLine>}
+          <DialogFooter>
+            <Button onClick={() => onOpenChange(false)} type="button" variant="outline">
+              Cancel
+            </Button>
+            <Button disabled={saving || token.trim() === ""} type="submit">
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** What a set token reads as, in words: who it is, then its scopes (none listed for a fine-grained token). */
+function tokenFacts(view: PluginGithubTokenView): string {
+  const scopes = view.classic
+    ? view.scopes.length === 0
+      ? "no scope"
+      : view.scopes.join(", ")
+    : "fine-grained token";
+  return [view.login === null ? null : `Reads as @${view.login}`, scopes]
+    .filter((fact) => fact !== null)
+    .join(" · ");
+}
+
+/** A plugin's own GitHub token: unset (its reads use Overlord's accounts), or who it reads as and what it lacks. */
+function GithubTokenRow({
+  plugin,
+  busy,
+  onSet,
+  onRemove,
+}: {
+  readonly plugin: PluginView;
+  readonly busy: boolean;
+  readonly onSet: () => void;
+  readonly onRemove: () => void;
+}) {
+  const read = useQuery(pluginGithubTokenQuery(plugin.id));
+  const view = read.data;
+  return (
+    <li
+      className="flex scroll-mt-4 flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+      id={githubTokenAnchor(plugin.id)}
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="font-medium">GitHub token</span>
+        <span className="text-muted-foreground text-xs">
+          {read.isError
+            ? `Token not read: ${messageOf(read.error)}`
+            : view === undefined
+              ? "Reading the token…"
+              : view.set
+                ? tokenFacts(view)
+                : "Uses Overlord's GitHub accounts"}
+        </span>
+        {view?.set && view.hint !== null ? (
+          <span className="font-mono text-muted-foreground text-xs">…{view.hint}</span>
+        ) : null}
+        {view?.set && view.problem !== null ? (
+          <span className="text-muted-foreground text-xs">
+            GitHub couldn't tell who it is: {view.problem}
+          </span>
+        ) : null}
+      </div>
+      {view?.set ? (
+        <span className="flex items-center gap-2">
+          <Button disabled={busy} onClick={onSet} size="sm" variant="outline">
+            Replace
+          </Button>
+          <Button disabled={busy} onClick={onRemove} size="sm" variant="outline">
+            Remove
+          </Button>
+        </span>
+      ) : (
+        <Button disabled={busy || read.isPending} onClick={onSet} size="sm" variant="outline">
+          Set token
+        </Button>
+      )}
+      {view?.set && view.missing.length > 0 ? (
+        // Its own line under the row: the callout's width cap would otherwise keep it beside the facts.
+        <div className="basis-full">
+          <Callout title={`Token lacks ${view.missing.join(", ")}`} tone="fault">
+            <p>
+              This token lacks {view.missing.join(", ")}: the board's columns can't be read.{" "}
+              <a
+                className="underline"
+                href={NEW_TOKEN_URL}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                Create a token with {view.missing.join(", ")}
+              </a>
+              .
+            </p>
+          </Callout>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -614,37 +880,100 @@ function PluginSettings({
 }) {
   const read = useQuery(pluginSettingsQuery(project, plugin.id));
   const write = useSetPluginSetting(project, plugin.id);
+  const github = readsGithub(plugin);
+  const token = useQuery({ ...pluginGithubTokenQuery(plugin.id), enabled: github });
+  const setToken = useSetPluginGithubToken(project, plugin.id);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const values: Readonly<Record<string, unknown>> = read.data?.values ?? {};
+  const anchor = pluginSettingsAnchor(plugin.id);
+  // openSettings (contract 1.10) lands here with the plugin's anchor in the URL: its section is drawn once the plugin
+  // list arrived, after the router's own scroll to the hash, so it scrolls itself into view.
+  useEffect(() => {
+    if (decodeURIComponent(window.location.hash.slice(1)) === anchor) {
+      document.getElementById(anchor)?.scrollIntoView({ block: "start" });
+    }
+  }, [anchor]);
+  const openToken = () => {
+    setToken.reset();
+    setTokenOpen(true);
+  };
   return (
-    <section aria-label={`${plugin.name} settings`} className="flex flex-col gap-2">
+    <section
+      aria-label={`${plugin.name} settings`}
+      className="flex scroll-mt-4 flex-col gap-2"
+      id={anchor}
+    >
       <h4 className="px-1 font-medium text-sm">{plugin.name}</h4>
       {read.isError ? (
         <p className="text-muted-foreground text-sm">Settings not read: {messageOf(read.error)}</p>
-      ) : (
-        <ul aria-label={`${plugin.name} settings`} className={ROW_LIST}>
-          {plugin.settings.map((decl) => (
-            <SettingRow
-              busy={write.isPending || read.data === undefined}
-              decl={decl}
-              key={decl.key}
-              onChange={(key, value) => write.mutate({ key, value })}
-              pluginId={plugin.id}
-              project={project}
-              value={values[decl.key]}
-            />
-          ))}
-        </ul>
-      )}
+      ) : null}
+      <ul aria-label={`${plugin.name} settings`} className={ROW_LIST}>
+        {read.isError
+          ? null
+          : plugin.settings.map((decl) => (
+              <SettingRow
+                busy={write.isPending || read.data === undefined}
+                decl={decl}
+                key={decl.key}
+                onChange={(key, value) => write.mutate({ key, value })}
+                onUseToken={github ? openToken : null}
+                pluginId={plugin.id}
+                project={project}
+                value={values[decl.key]}
+              />
+            ))}
+        {github ? (
+          <GithubTokenRow
+            busy={setToken.isPending}
+            onRemove={() => {
+              setToken.reset();
+              setRemoving(true);
+            }}
+            onSet={openToken}
+            plugin={plugin}
+          />
+        ) : null}
+      </ul>
       {write.isError ? <ErrorLine muted>Not saved: {messageOf(write.error)}</ErrorLine> : null}
+      {setToken.isError && !tokenOpen ? (
+        <ErrorLine muted>Token not removed: {messageOf(setToken.error)}</ErrorLine>
+      ) : null}
+      {github ? (
+        <>
+          <GithubTokenDialog
+            failure={setToken.isError ? messageOf(setToken.error) : null}
+            onOpenChange={setTokenOpen}
+            onSave={(value) => setToken.mutate(value, { onSuccess: () => setTokenOpen(false) })}
+            open={tokenOpen}
+            plugin={plugin}
+            replacing={token.data?.set === true}
+            saving={setToken.isPending}
+          />
+          <ConfirmDialog
+            cancelLabel="Keep it"
+            confirmLabel="Remove"
+            description={`${plugin.name} reads GitHub with Overlord's accounts again, and the token is deleted from Overlord's secrets.`}
+            destructive
+            onConfirm={() => {
+              setRemoving(false);
+              setToken.mutate(null);
+            }}
+            onOpenChange={setRemoving}
+            open={removing}
+            title={`Remove ${plugin.name}'s GitHub token?`}
+          />
+        </>
+      ) : null}
     </section>
   );
 }
 
-/** The settings of each installed plugin that declares some; nothing when none does. */
+/** The settings of each installed plugin that declares some or reads GitHub; nothing when none does. */
 function PluginSettingsPane({ project }: { readonly project: string }) {
   const plugins = useQuery(pluginsQuery(project));
   const declaring = (plugins.data?.plugins ?? []).filter(
-    (plugin) => plugin.state.kind === "ok" && plugin.settings.length > 0,
+    (plugin) => plugin.state.kind === "ok" && (plugin.settings.length > 0 || readsGithub(plugin)),
   );
   if (declaring.length === 0) {
     return null;

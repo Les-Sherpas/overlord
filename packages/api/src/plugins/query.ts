@@ -6,7 +6,9 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   deleteApiPluginsById,
+  deleteApiPluginsByIdGithubToken,
   getApiPlugins,
+  getApiPluginsByIdGithubToken,
   getApiPluginsByIdSettings,
   getApiPluginsByIdSettingsByKeySuggestions,
   getApiPluginsMarketplaces,
@@ -18,6 +20,7 @@ import {
   postApiPluginsInstall,
   postApiPluginsMarketplaces,
   postApiPluginsMarketplacesByNameRefresh,
+  putApiPluginsByIdGithubToken,
   putApiPluginsByIdSettingsByKey,
   putApiPluginsMarketplacesByNameToken,
 } from "../client/sdk.gen";
@@ -28,6 +31,9 @@ import type {
   MarketplaceTokenView,
   MarketplaceView,
   PluginActionOutcome,
+  PluginBridgeErrorReason,
+  PluginGithubToken,
+  PluginGithubTokenView,
   PluginSettingsView,
   PluginsView,
   PluginView,
@@ -35,6 +41,7 @@ import type {
   SettingDecl,
   SettingSuggestion,
   SettingSuggestionsView,
+  SuggestionProblem,
   TokenSecret,
   TokenView,
 } from "../client/types.gen";
@@ -47,6 +54,9 @@ export type {
   MarketplaceTokenView,
   MarketplaceView,
   PluginActionOutcome,
+  PluginBridgeErrorReason,
+  PluginGithubToken,
+  PluginGithubTokenView,
   PluginSettingsView,
   PluginsView,
   PluginView,
@@ -54,6 +64,7 @@ export type {
   SettingDecl,
   SettingSuggestion,
   SettingSuggestionsView,
+  SuggestionProblem,
   TokenSecret,
   TokenView,
 };
@@ -239,8 +250,58 @@ export function pluginSettingSuggestionsQuery(project: string, id: string, key: 
       });
       return data;
     },
-    queryKey: ["plugin-setting-suggestions", project, id, key] as const,
+    queryKey: [...pluginSuggestionsKey(id), project, key] as const,
     staleTime: SUGGESTIONS_FRESH_MS,
+  });
+}
+
+/** Every suggestion list of plugin `id`, whatever its workspace or setting: what a change of its GitHub token makes stale. */
+export function pluginSuggestionsKey(id: string) {
+  return ["plugin-setting-suggestions", id] as const;
+}
+
+/** The key of plugin `id`'s own GitHub token. */
+export function pluginGithubTokenKey(id: string) {
+  return ["plugin-github-token", id] as const;
+}
+
+/**
+ * Plugin `id`'s own GitHub token as Settings shows it, never its value: whether it is set, who it reads as and the
+ * scopes a board read needs that it lacks. overlordd asks GitHub at each read, so it stays fresh as long as suggestions.
+ */
+export function pluginGithubTokenQuery(id: string) {
+  return queryOptions({
+    queryFn: async () =>
+      (await getApiPluginsByIdGithubToken({ path: { id }, throwOnError: true })).data,
+    queryKey: pluginGithubTokenKey(id),
+    staleTime: SUGGESTIONS_FRESH_MS,
+  });
+}
+
+/**
+ * Sets (`token`) or removes (null) plugin `id`'s own GitHub token. Once answered, refused or failed, the token, the
+ * plugin's suggestions (read with it) and Settings → Security (which lists the secret it is sealed in) are read again.
+ */
+export function useSetPluginGithubToken(project: string, id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (token: string | null) =>
+      token === null
+        ? (await deleteApiPluginsByIdGithubToken({ path: { id }, throwOnError: true })).data
+        : (
+            await putApiPluginsByIdGithubToken({
+              body: { token },
+              path: { id },
+              throwOnError: true,
+            })
+          ).data,
+    onSuccess: (view) => queryClient.setQueryData(pluginGithubTokenKey(id), view),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: pluginGithubTokenKey(id) }),
+        queryClient.invalidateQueries({ queryKey: pluginSuggestionsKey(id) }),
+        invalidateSettings(queryClient, project),
+      ]),
   });
 }
 

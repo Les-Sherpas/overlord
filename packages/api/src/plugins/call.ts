@@ -26,7 +26,11 @@ import {
   postApiPluginV1PinsByIdUndone,
   putApiPluginV1StorageValue,
 } from "../client/sdk.gen";
-import type { PluginBridgeError, PluginOperation } from "../client/types.gen";
+import type {
+  PluginBridgeError,
+  PluginBridgeErrorReason,
+  PluginOperation,
+} from "../client/types.gen";
 import {
   zDeleteApiPluginV1StorageValueQuery,
   zGetApiPluginV1ArtifactsQuery,
@@ -225,8 +229,9 @@ function failure(thrown: unknown): PluginBridgeError {
   const code = zPluginBridgeErrorCode.safeParse(body["code"]);
   if (code.success) {
     const reason = zPluginBridgeErrorReason.safeParse(body["reason"]);
+    // zod types an optional field as `T | undefined`; parsed from JSON, it is absent instead, as the type says.
     return reason.success
-      ? { code: code.data, message, reason: reason.data }
+      ? { code: code.data, message, reason: reason.data as PluginBridgeErrorReason }
       : { code: code.data, message };
   }
   if (thrown instanceof TypeError) {

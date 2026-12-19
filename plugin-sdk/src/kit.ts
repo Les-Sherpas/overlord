@@ -8,7 +8,7 @@ import type {
 } from "./contract.gen.ts";
 
 /** The contract version this SDK describes, and the one `fakeHost` serves by default. */
-export const CONTRACT: { readonly major: 1; readonly minor: 10 } = { major: 1, minor: 10 };
+export const CONTRACT: { readonly major: 1; readonly minor: 11 } = { major: 1, minor: 11 };
 
 /** Where `fetch` puts a secret the host holds by reference; exactly one of `header` and `query` (contract 1.10). */
 export type PluginFetchSecret = {
@@ -87,6 +87,11 @@ export type OverlordPlugin = {
   readonly openUrl: (url: string) => Promise<void>;
   /** Opens the workspace's artifact `id` in the dock's Artifacts tab; needs `artifacts.read` (contract 1.4). */
   readonly openArtifact: (id: string) => Promise<void>;
+  /**
+   * Opens Settings → Plugins at this plugin's own settings, where the user sets its values and its GitHub token. Needs
+   * no permission (contract 1.10).
+   */
+  readonly openSettings: () => Promise<void>;
   /**
    * Puts a citation of `row` in the main session's composer, as the dashboard's Cite does, never sending it; its handle
    * is `%<plugin>/<screen>#<ref>`. Needs `chat.cite` (contract 1.6).
