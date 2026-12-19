@@ -41,7 +41,6 @@ import {
   PauseIcon,
   PlayIcon,
   SendIcon,
-  ShieldCheckIcon,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -81,7 +80,6 @@ const KIND_ICON: Readonly<Record<string, LucideIcon>> = {
   pr_merged: GitMergeIcon,
   pr_opened: GitPullRequestIcon,
   reassigned: SendIcon,
-  review: ShieldCheckIcon,
   summary: CircleDotIcon,
   unblocked: PlayIcon,
 };

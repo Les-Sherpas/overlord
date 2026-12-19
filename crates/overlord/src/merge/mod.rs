@@ -6,9 +6,9 @@
 //! uncalled (`callable`) or that a check failed (`ci_red`), the check of the paths a repository declares sequenced
 //! (`sequenced`: a head whose base changed one since its branch point is renumbered by the orchestrator at its call),
 //! what a slot lands by (`policy`: `merge.auto-merge`, the `gh` account per
-//! owner, the merge method and review gate), what a slot reads off GitHub (`gh`), the merge trains that carry several
+//! owner, the merge method), what a slot reads off GitHub (`gh`), the merge trains that carry several
 //! slots in one pull request (`train`, settled by `train_pass`), and the gate that refuses a head whose tree deletes the
-//! repository (`mass_deletion`). A slot approved and green on its head is marked ready by overlordd itself
+//! repository (`mass_deletion`). A slot self-reviewed clean and green on its head is marked ready by overlordd itself
 //! (`auto_ready`) unless its session holds it.
 
 pub mod admin_grants;
@@ -19,7 +19,6 @@ pub mod ci;
 pub mod ci_red;
 pub mod ecluse;
 pub mod facts;
-pub mod followup;
 pub mod gh;
 pub mod gh_batch;
 pub mod gh_rest;

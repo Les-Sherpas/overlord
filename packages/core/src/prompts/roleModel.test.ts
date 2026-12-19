@@ -36,7 +36,7 @@ describe("roleModelView", () => {
   });
 
   it("offers a role's own model first when the catalog does not list it, and none twice", () => {
-    const own = role("reviewer", {
+    const own = role("orchestrator", {
       effort: "auto",
       model: "custom/model",
       startsOn: "custom/model:auto",
@@ -51,7 +51,7 @@ describe("roleModelView", () => {
     const listed = roleModelView({
       listed: LISTED,
       main: "main session",
-      role: role("reviewer"),
+      role: role("orchestrator"),
     });
     expect(listed.groups.flatMap((g) => g.items)).toEqual(LISTED);
   });

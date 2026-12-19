@@ -46,8 +46,8 @@ describe("a row as the owner reads it", () => {
     expect([
       plainRow(row({ id: "vocab.role.lead" })).label,
       plainRow(row({ id: "vocab.role.lead.short" })).label,
-      plainRow(row({ id: "vocab.role.review-pool" })).label,
-    ]).toEqual(["Roles · Lead", "Roles · Lead, short form", "Roles · Review pool"]);
+      plainRow(row({ id: "vocab.role.special-roles" })).label,
+    ]).toEqual(["Roles · Lead", "Roles · Lead, short form", "Roles · Special roles"]);
   });
 
   it("names the other terms by their kind, a plain word under no kind", () => {

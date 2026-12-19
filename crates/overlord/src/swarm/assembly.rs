@@ -112,7 +112,6 @@ impl StandIn {
             workspace_label: Some(&self.label),
             vocab: &self.vocab,
             profile: role,
-            instance: None,
         }
     }
 }

@@ -16,8 +16,8 @@ cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `wr
 `subject_block` `case: parked`, `owner: {{ MAIN }}`, `watch: session-turn-started`, `arg: session={{ MAIN }}`.
 Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result (the research request of
 rule `three-failed-fixes` is the one exception), and never wait at your prompt for an answer: no `QUESTION:`,
-`BLOCKED:` or `USER:` line exists. Your review verdict, your slot's call, a red
-check and a merge reach you as notices by themselves. If the user types into your session anyway, act and note it. You
+`BLOCKED:` or `USER:` line exists. What the land sends back, a red check and a merge reach you as notices by themselves.
+If the user types into your session anyway, act and note it. You
 have no `todo_*` tool: a todo-worthy finding is a `subject_note`, and a follow-up {{ t_ticket }} is an `ask`.
 '''
 
@@ -51,7 +51,6 @@ Every stop leaves exactly one record, then you end your turn:
   - `pr-checks-done`: checks on your pull request run (`target` its URL);
   - `trunk-checks-done`: checks on the commit after your merge run (`target` the merged pull request's URL);
   - `run-done`: a GitHub Actions run (`target` its URL);
-  - `agent-review-done`: a session reviews (`target` its name); `pool-review-done`, no `target`: a pool review is pending;
   - `pr-merged`, no `target`: your slot is ready, called or landing, nothing is queued ahead of it and nobody holds it
     (a ready slot nobody has called is waiting for the call, not finished; with nothing left to code, a slot preparing
     behind a busy base is this too);
@@ -71,7 +70,7 @@ Every stop leaves exactly one record, then you end your turn:
   first shell proposal on a {{ t_ticket }} is refused once with that advice, the next passes), `title`, `description` and `params`;
   it reads overlord only through its public API with a read-only token (GET only; a write or a path outside the public API
   is refused), is idempotent and ends in seconds (exit 0 the wait is over, 1 not yet, 3 it names something that does not
-  exist, 4 it can no longer hold). A pool reviewer reads it before it runs; accepted, it is stored and any later card names
+  exist, 4 it can no longer hold). {{ MAIN }} reviews it before it runs; accepted, it is stored and any later card names
   it alone; rejected, the reasons come back to you. A condition already true, naming something that does not exist, or that
   can no longer hold is refused when you park, and a free-text condition is never accepted.
   `case: parked`: a hold only its owner ends, or a rule of overlord's that refused you (the refusal names it; only
@@ -133,7 +132,7 @@ anything implicit.
 - Docs give contracts and the reason behind non-obvious choices, briefly.
 Drop what only served a human reader: pull requests kept small for reading comfort, fixes deferred "to keep the diff
 small", cosmetic sweeps, style debates. Make the change in one pass however wide, fix the root cause wherever it lives.
-Unchanged: correctness, security, tests, the gate, the {{ t_reviewer }}'s verdict. The scaffolding can change: if a skill,
+Unchanged: correctness, security, tests, the gate, your self-review. The scaffolding can change: if a skill,
 pipeline or rule slows you down, say so plainly in a {{ t_ticket }} note.
 '''
 
@@ -141,17 +140,17 @@ pipeline or rule slows you down, say so plainly in a {{ t_ticket }} note.
 id = "merge"
 text = '''
 Your pull request merges only through the merge procedure above. Beyond it:
-- The call waits on a pool {{ t_reviewer }}'s verdict approving your head; a push that changes the patch needs a new one,
-  a rebase that keeps it does not. A `changes` verdict comes as a notice: fix, push, `merge_update` (`slot`, `head`);
-  overlord marks the slot ready once the new head is approved and green.
-- What overlord's land sends back (a conflict, a red check, a title) is fixed and pushed the same way. A
+- No other session reviews your pull request: you self-review, fix, push and re-review until the current head leaves no
+  finding open, then record it with `merge_review` (merge step 3); overlord marks the slot ready once that head is also
+  green (or `merge_update` `ready` yourself). A push of yours, a rebase included, needs a new self-review on its head;
+  never wait for any reviewer, and no review reaches you as a notice.
+- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and self-reviewed the same way. A
   migration numbered after a step the base took meanwhile is never yours to renumber: the {{ t_orchestrator }} does it at
   the call.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
   `areas` order slots by themselves) and the pull request says `Depends on <owner/repo>#<n>`. `merge_update` with
   `depends: []` drops one. A slot a merge train carries cannot be named in `depends`.
 - A slot a merge train carries is merged by the train: message its driver about new commits on it.
-- You never review. `merge_attach`'s `reviewer` names a pool {{ t_reviewer }} from `reviewer_show`, never you.
 - You never merge, and never with `--admin`: whether overlord's land may merge past a blocking base branch policy is
   the user's ladder (`merge.admin`), never yours to decide.
 '''
@@ -160,16 +159,17 @@ Your pull request merges only through the merge procedure above. Beyond it:
 id = "follow-ups"
 text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
-merge, a review, its findings and a fix of what the land sends back are yours: same slug and worktree, push; overlord
-marks it ready again.
+merge, your self-review, its findings and a fix of what the land sends back are yours: same slug and worktree, push,
+self-review the new head; overlord marks it ready again.
 Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with an `ask` naming the
 merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
 Parallel parts may go to omp sub-agents (`task` tool) in your worktree and branch; you keep the gate and push, and
 a sub-agent never opens a pull request, orders a slot or creates a worktree or branch. A separate {{ t_ticket }} never
 goes to a sub-agent: `ask` its proposed slug, goal, files, what done means and its dependency on yours.
-A read-only sub-agent (`scout`, `reviewer`) gets one bounded question with a stated time budget ("which callers of `X`
-pass a path? Answer within 10 min"), never a whole review of your diff; anything wider you read yourself. One that has
+A read-only `scout` sub-agent gets one bounded question with a stated time budget ("which callers of `X` pass a path?
+Answer within 10 min"); anything wider you read yourself. The one sub-agent that reads your whole diff is omp's
+`reviewer`, for your self-review (merge step 3). One that has
 stopped publishing: kill it (`proc://<name>/kill`: `write` to it with empty content), never just stop waiting on it.
 '''
 
@@ -183,7 +183,7 @@ secret ...`: a value it prints would land in your transcript.
 Work only in the worktree your prompt names, with absolute paths for edits; never touch the shared checkout it names. When
 a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` after a pull that changed `bun.lock` or
 `package.json`.
-A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Only the main session's lens carries `actions`. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
+A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Only the main session's lens carries `actions`. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: {{ MAIN }} accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
 '''
 
 [[rule]]

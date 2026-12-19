@@ -275,7 +275,7 @@ describe("what a save reaches", () => {
     const blast = blastOf("merge", "slot-ready");
     expect(ruleChanges(blast)).toEqual({ added: [], changed: ["slot-ready"], removed: [] });
     expect(sessionsText(blast)).toBe(
-      "2 told now · 4 at their next dispatch · all 6 at their next start",
+      "2 told now · 2 at their next dispatch · all 4 at their next start",
     );
     expect(sessionsText(blastOf("retired-part", "x"))).toBe(
       "No session runs one of these roles now.",
@@ -298,7 +298,10 @@ describe("the Roles section's settings rows", () => {
   });
 
   it("puts each access row in its role's Access tab", () => {
-    expect(roleOfSetting("sessions.skills.reviewer")).toEqual({ role: "reviewer", view: "access" });
+    expect(roleOfSetting("sessions.skills.orchestrator")).toEqual({
+      role: "orchestrator",
+      view: "access",
+    });
     expect(roleOfSetting("sessions.browser.worker")).toEqual({ role: "worker", view: "access" });
     expect(roleOfSetting("sessions.mcp.nobody")).toBeNull();
     expect(roleOfSetting("model.fallback")).toBeNull();

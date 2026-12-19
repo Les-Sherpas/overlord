@@ -91,10 +91,6 @@ impl StoredSpec {
 
 // The ids later layers read.
 pub const CAPACITY_SCALE_IN: &str = "capacity.scale-in";
-pub const POOL_SIZE: &str = "reviewers.pool_size";
-/// Minutes a review request may wait for a reviewer before the main session is told.
-pub const QUEUE_SETTING: &str = "reviewers.queue-minutes";
-pub const QUEUE_MINUTES: i64 = 5;
 pub const FOOTPRINT_MODEL: &str = "footprint.model";
 /// The ticket watchers: one structured call every ~30 s per open ticket a session is on.
 pub const WATCHERS_ENABLED: &str = "watchers.enabled";
@@ -276,8 +272,6 @@ pub const CHANTIERS_WEEK_START: &str = "chantiers.week-start";
 /// The workspace's kill switch for plugin screens (`crate::plugins::shown`).
 pub const PLUGINS_ENABLED: &str = "plugins.enabled";
 
-/// The reviewer pool's size when the workspace stores none.
-pub const POOL_SIZE_DEFAULT: i64 = 3;
 /// The footprint model when the workspace stores none.
 pub const FOOTPRINT_DEFAULT: &str = "mimic/claude-haiku-5-5";
 /// Minutes a change may wait to merge with no progress before the main session hears.
@@ -322,16 +316,6 @@ pub const RESUME_SETTLE_POLL_MS: i64 = 250;
 /// A turn that ended with nothing declared opens its broken-agent card only after this long, so a wake in flight lands.
 pub const GATE_GRACE_SETTING: &str = "idleness.gate-grace-seconds";
 pub const GATE_GRACE_SECONDS: i64 = 20;
-/// A reviewer holding a `wait-agent-review-done` or `wait-pool-review-done` review is checked for staleness this often.
-pub const REVIEW_CHECK_SETTING: &str = "idleness.review-check-minutes";
-pub const REVIEW_CHECK_MINUTES: i64 = 15;
-/// Nudges a stale reviewer gets before its review becomes a broken-agent card.
-pub const REVIEW_NUDGES_SETTING: &str = "idleness.review-nudges";
-pub const REVIEW_NUDGES: i64 = 3;
-/// A held pool review no card checks (its ticket waits on `pr-merged`, or nothing) goes to another reviewer once its
-/// reviewer has been idle, or made no tool call, this long.
-pub const REVIEW_STUCK_SETTING: &str = "idleness.review-stuck-minutes";
-pub const REVIEW_STUCK_MINUTES: i64 = 15;
 /// A probe script's run is killed, and counts as broken, past this long.
 pub const PROBE_TIMEOUT_SETTING: &str = "idleness.probe-timeout-seconds";
 pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
@@ -346,12 +330,9 @@ pub const LOCAL_JOBS_BOUND_MINUTES: i64 = 120;
 /// catalog model matching one. Empty skips the rung.
 pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
 pub const RESCUE_MODELS: &str = "deepseek*flash, glm*flash";
-/// A reviewer slot whose spawn failed waits this long before the next try.
-pub const SPAWN_BACKOFF_SETTING: &str = "reviewers.spawn-backoff-seconds";
+/// An orchestrator whose spawn failed waits this long before the next try.
+pub const SPAWN_BACKOFF_SETTING: &str = "orchestrator.spawn-backoff-seconds";
 pub const SPAWN_BACKOFF_SECONDS: i64 = 600;
-/// Retry spacing after a failed spawn while a review is already waiting past queue-minutes.
-pub const STARVED_BACKOFF_SETTING: &str = "reviewers.starved-backoff-seconds";
-pub const STARVED_BACKOFF_SECONDS: i64 = 60;
 /// Watcher history older than this is pruned.
 pub const WATCHER_HISTORY_SETTING: &str = "watchers.history-days";
 pub const WATCHER_HISTORY_DAYS: i64 = 30;
@@ -467,7 +448,7 @@ const fn lens_spec(id: &'static str) -> StoredSpec {
 
 /// What a `sessions.lenses.<role>` switch says: the main session always may, the role only while it is on.
 fn lens_note() -> String {
-    "On: its sessions set, change and remove lenses on the dashboard (`lens_set`): a title, sandboxed HTML or a template, and an optional refresh script a pool reviewer reads before it runs. Off: they are refused there; the main session always may, and every session may set a lens in its own chat. Applies at once."
+    "On: its sessions set, change and remove lenses on the dashboard (`lens_set`): a title, sandboxed HTML or a template, and an optional refresh script the main session reads before it runs. Off: they are refused there; the main session always may, and every session may set a lens in its own chat. Applies at once."
         .to_owned()
 }
 
@@ -483,7 +464,6 @@ fn role_word(v: &Vocabulary, profile: Profile) -> String {
     match profile {
         Profile::Lead => word(v, TermId::MainSession, Say::ONE),
         Profile::Orchestrator => word(v, TermId::Orchestrator, Say::ONE),
-        Profile::Reviewer => word(v, TermId::Reviewer, Say::MANY),
         Profile::Worker => word(v, TermId::Session, Say::MANY),
         Profile::Documentalist => word(v, TermId::Documentalist, Say::MANY),
     }
@@ -690,38 +670,6 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |v| {
-            format!(
-                "{} in the pool",
-                word(v, TermId::Reviewer, Say::many_case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "{} are started or retired to keep this many; a busy one finishes its review first. Each review goes to the least busy one.",
-                word(v, TermId::Reviewer, Say::many_case(WordCase::Sentence))
-            )
-        },
-        ..plain(POOL_SIZE, Section::Sessions, int(POOL_SIZE_DEFAULT, 1))
-    },
-    StoredSpec {
-        label: |v| {
-            format!(
-                "{} queue: minutes before the report",
-                word(v, TermId::Reviewer, Say::case(WordCase::Title))
-            )
-        },
-        note: |v| {
-            format!(
-                "A review waiting this long for a {} is reported to the {} once. A review pinned to a {} goes to that one and never waits for an idle one.",
-                word(v, TermId::Reviewer, Say::ONE),
-                word(v, TermId::MainSession, Say::ONE),
-                word(v, TermId::Reviewer, Say::ONE)
-            )
-        },
-        ..plain(QUEUE_SETTING, Section::Sessions, int(QUEUE_MINUTES, 1))
-    },
-    StoredSpec {
         label: |_| "Model that orders build and test commands".to_owned(),
         note: |v| {
             format!(
@@ -746,14 +694,6 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| format!("Skills of the {}", role_word(v, Profile::Orchestrator)),
         ..skills_spec(Profile::Orchestrator)
-    },
-    StoredSpec {
-        label: |v| format!("MCP servers of the {}", role_word(v, Profile::Reviewer)),
-        ..mcp_servers_spec(Profile::Reviewer)
-    },
-    StoredSpec {
-        label: |v| format!("Skills of the {}", role_word(v, Profile::Reviewer)),
-        ..skills_spec(Profile::Reviewer)
     },
     StoredSpec {
         label: |v| format!("MCP servers of the {}", role_word(v, Profile::Worker)),
@@ -800,14 +740,6 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..browser_spec(Profile::Orchestrator)
-    },
-    StoredSpec {
-        label: |v| format!("Server browser of the {}", role_word(v, Profile::Reviewer)),
-        note: |_| {
-            "On: its sessions drive the server's Chrome, which stays signed in between sessions, through omp's browser tool; you watch and take over its tabs in the Browser page. Off: they do not get it. Takes effect when a session starts."
-                .to_owned()
-        },
-        ..browser_spec(Profile::Reviewer)
     },
     StoredSpec {
         label: |v| format!("Server browser of the {}", role_word(v, Profile::Worker)),
@@ -1198,7 +1130,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Repositories whose merge deploys".to_owned(),
         note: |_| {
-            "The repositories (`owner/repo`, or `owner/*` for every repository of an owner), comma separated, whose merge deploys or applies to machines: such a merge never goes ahead of its review, and the question under `ask` says it deploys. Empty: none.".to_owned()
+            "The repositories (`owner/repo`, or `owner/*` for every repository of an owner), comma separated, whose merge deploys or applies to machines: the question under `ask` says it deploys. Empty: none.".to_owned()
         },
         ..plain(
             crate::merge::policy::DEPLOYS,
@@ -1234,50 +1166,6 @@ pub const STORED: &[StoredSpec] = &[
             crate::merge::ecluse::URL,
             Section::Merge,
             text(crate::merge::ecluse::URL_DEFAULT),
-        )
-    },
-    StoredSpec {
-        label: |_| "Merge before the review: repos".to_owned(),
-        note: |_| {
-            "Repos whose low-risk pull requests may merge before their review verdict (`owner/repo`, comma separated; `*` for every repository that deploys nothing; empty for none). The review still runs, and a later `changes` verdict opens a follow-up task.".to_owned()
-        },
-        ..plain(
-            crate::merge::facts::ASYNC_REPOS,
-            Section::Merge,
-            list_text(""),
-        )
-    },
-    StoredSpec {
-        label: |_| "Merge before the review: allowed paths".to_owned(),
-        note: |_| {
-            "Globs of paths with no risk by themselves (docs, tests, styling), comma separated: a pull request touching only these is low-risk at any size. `*` stays in a directory, `**` crosses them, and a pattern without `/` matches a file name anywhere.".to_owned()
-        },
-        ..plain(
-            crate::merge::facts::ASYNC_ALLOW,
-            Section::Merge,
-            list_text(crate::merge::facts::ASYNC_ALLOW_DEFAULT),
-        )
-    },
-    StoredSpec {
-        label: |_| "Merge before the review: protected paths".to_owned(),
-        note: |_| {
-            "Globs of sensitive paths (auth, guards, merge, review, secrets, migrations, packaging…), comma separated, that keep a pull request waiting for its verdict whatever else it changes. A pattern without `/` matches a file name anywhere.".to_owned()
-        },
-        ..plain(
-            crate::merge::facts::ASYNC_PROTECTED,
-            Section::Merge,
-            text(crate::merge::facts::ASYNC_PROTECTED_DEFAULT),
-        )
-    },
-    StoredSpec {
-        label: |_| "Merge before the review: changed lines".to_owned(),
-        note: |_| {
-            "A pull request outside the allowed paths is still low-risk when it changes at most this many lines and touches no protected path. 0 leaves only the allowed paths.".to_owned()
-        },
-        ..plain(
-            crate::merge::facts::ASYNC_MAX_LINES,
-            Section::Merge,
-            int(crate::merge::facts::ASYNC_MAX_LINES_DEFAULT, 0),
         )
     },
     StoredSpec {
@@ -1499,26 +1387,15 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "Spawn backoff: seconds a reviewer slot waits after a failed spawn".to_owned(),
+        label: |_| "Spawn backoff: seconds an orchestrator waits after a failed spawn".to_owned(),
         note: |_| {
-            "A reviewer slot whose spawn failed waits this long before the next try. 10 min (keep)"
+            "An orchestrator whose spawn failed waits this long before the next try. 10 min (keep)"
                 .to_owned()
         },
         ..plain(
             SPAWN_BACKOFF_SETTING,
             Section::Sessions,
             int(SPAWN_BACKOFF_SECONDS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Starved backoff: seconds between retries while a review waits".to_owned(),
-        note: |_| {
-            "Retry spacing after a failed spawn while a review is already waiting past queue-minutes. 60 s (keep)".to_owned()
-        },
-        ..plain(
-            STARVED_BACKOFF_SETTING,
-            Section::Sessions,
-            int(STARVED_BACKOFF_SECONDS, 1),
         )
     },
     StoredSpec {
@@ -1617,39 +1494,6 @@ pub const STORED: &[StoredSpec] = &[
             GATE_GRACE_SETTING,
             Section::Supervision,
             int(GATE_GRACE_SECONDS, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Held review: minutes between two staleness checks".to_owned(),
-        note: |_| {
-            "A reviewer holding a review is checked this often; one idle, or with no tool call since the last check, is nudged. 15 min.".to_owned()
-        },
-        ..plain(
-            REVIEW_CHECK_SETTING,
-            Section::Supervision,
-            int(REVIEW_CHECK_MINUTES, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Held review: nudges before a broken-agent card".to_owned(),
-        note: |_| {
-            "A stale reviewer is nudged this many times; then its review becomes a broken-agent card on its ticket, or a host alert when it holds none. 3.".to_owned()
-        },
-        ..plain(
-            REVIEW_NUDGES_SETTING,
-            Section::Supervision,
-            int(REVIEW_NUDGES, 1),
-        )
-    },
-    StoredSpec {
-        label: |_| "Held review: minutes quiet before it goes to another reviewer".to_owned(),
-        note: |_| {
-            "A review whose ticket has no review card is taken back from a reviewer idle, or with no tool call, this long, handed to another reviewer, and the main session told. 15 min.".to_owned()
-        },
-        ..plain(
-            REVIEW_STUCK_SETTING,
-            Section::Supervision,
-            int(REVIEW_STUCK_MINUTES, 1),
         )
     },
     StoredSpec {

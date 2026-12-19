@@ -366,17 +366,7 @@ async fn session_model(
         Some(level) => format!("{picked}:{level}"),
         None => picked,
     };
-    let profile = rec.profile.filter(|p| p.is_standing());
-    let now = call.deps.now();
-    persist_model(
-        &call.deps.db(),
-        &rec.workspace,
-        &rec.name,
-        &stored,
-        profile,
-        false,
-        now,
-    )?;
+    persist_model(&call.deps.db(), &rec.workspace, &rec.name, &stored)?;
     // A model picked by hand is permanent: the provider fallback's temporary override is over.
     drop_override(&call.deps.db(), &rec.workspace, &rec.name)?;
     Ok(ok(schema::ModelSet {

@@ -7,7 +7,7 @@ import { withReading } from "../../../.storybook/frame";
 import { IrcLine } from "./IrcLine";
 
 const LONG =
-  "QUESTION: [privileged-access] the vault tool needs a second reviewer before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?";
+  "QUESTION: [privileged-access] the vault tool needs a second approver before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?";
 
 const meta = {
   args: { peer: "FlimsyCarson", text: LONG, time: <When at={NOW} /> },

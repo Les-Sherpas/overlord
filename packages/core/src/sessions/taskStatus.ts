@@ -17,11 +17,9 @@ export const TASK_STATUSES = [
   "you",
   "guard",
   "checks-red",
-  "changes",
   "idle",
   "working",
   "checks",
-  "review",
   "merge",
   "task",
   "condition",
@@ -57,7 +55,6 @@ export type TaskStatus = {
 };
 
 export const TASK_STATUS_TONE: Readonly<Record<TaskStatusKey, TaskStatusTone>> = {
-  changes: "purple",
   checks: "accent",
   "checks-red": "destructive",
   condition: "accent",
@@ -67,7 +64,6 @@ export const TASK_STATUS_TONE: Readonly<Record<TaskStatusKey, TaskStatusTone>> =
   merge: "accent",
   "not-started": "outline",
   parked: "outline",
-  review: "purple",
   stuck: "destructive",
   task: "outline",
   working: "ok",
@@ -81,10 +77,6 @@ export function taskStatusShort(key: TaskStatusKey, vocab: Vocab): string {
       return "Checks";
     case "checks-red":
       return "Failing";
-    case "review":
-      return "Review";
-    case "changes":
-      return "Changes";
     case "merge":
       return "Merge";
     case "you":
@@ -109,10 +101,6 @@ export function taskStatusWord(key: TaskStatusKey, vocab: Vocab): string {
       return "Waiting on checks";
     case "checks-red":
       return "Checks failing";
-    case "review":
-      return "Waiting on review";
-    case "changes":
-      return "Changes requested";
     case "merge":
       return "Waiting on merge";
     case "you":
@@ -161,9 +149,6 @@ function cardKey(card: BlockerJson): TaskStatusKey {
     case "trunk-checks":
     case "run":
       return "checks";
-    case "review":
-    case "pool-review":
-      return "review";
     case "merged":
     case "outside-pr":
       return "merge";
@@ -223,11 +208,6 @@ function waitingKey(waiting: WaitingOn): TaskStatusKey {
       return "checks-red";
     case "ci_running":
       return "checks";
-    case "review_changes":
-      return "changes";
-    case "review_waiting":
-    case "in_review":
-      return "review";
     case "merge_preparing":
     case "merge_call":
     case "merge_called":

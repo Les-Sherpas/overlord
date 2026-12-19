@@ -14,7 +14,7 @@ describe("the agent counts' words", () => {
 
   it("spells out what each count holds in the tooltip", () => {
     expect(agentCountWords({ agents: 2, sessions: 1, subagents: 1 }).details).toEqual([
-      "1 session in every workspace: main, workers, reviewers, orchestrators",
+      "1 session in every workspace: main, workers, orchestrators",
       "2 agents running: one omp per live session",
       "1 subagent running: the task children of those agents",
     ]);

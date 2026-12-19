@@ -1,7 +1,7 @@
 //! `overlord credential grant|search|run` through a verb server (`verb_support`), across a linked fake node holding a
 //! vault (`link_fake_vault_node`: a real node vault on the fake `op` and `bw`): a builder opens a grant, finds refs,
 //! runs a command with values in env, a file and stdin; the output is cleaned, the file gone, no value in an argv, a
-//! tool result or an audit row; a reviewer is refused; another session never uses the grant, and nothing outside its
+//! tool result or an audit row; a documentalist is refused; another session never uses the grant, and nothing outside its
 //! items is found or read.
 
 use std::sync::{Arc, Mutex};
@@ -58,7 +58,7 @@ impl Suite {
             s.run("", &["init", "--project", KEY, "--main", "Lead"]).0,
             0
         );
-        for (name, profile) in [("Ann", "worker"), ("Rex", "reviewer")] {
+        for (name, profile) in [("Ann", "worker"), ("Rex", "documentalist")] {
             let add = [
                 "session",
                 "add",
@@ -222,7 +222,7 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
     );
 
     let (code, out) = s.run("Rex", &["credential", "search", "GitHub"]);
-    assert_ne!(code, 0, "a reviewer never uses the vault: {out}");
+    assert_ne!(code, 0, "a documentalist never uses the vault: {out}");
 
     for verb in ["vault.grant", "vault.search", "vault.use"] {
         let rows = s.audit(verb);

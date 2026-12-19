@@ -100,7 +100,7 @@ impl Section {
                 "What a session of each role may use (MCP servers, skills, browser), the model it starts on, and what it is told."
             }
             Section::Sessions => {
-                "How many sessions run, how long they idle, and how reviewers and watchers are scheduled."
+                "How many sessions run, how long they idle, and how watchers are scheduled."
             }
             Section::Supervision => {
                 "When Overlord decides a ticket or session is stuck, and when it nudges or tells the main session."

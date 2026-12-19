@@ -199,19 +199,11 @@ export const STORY_SETTINGS: Settings = {
       section: "Models",
       value: "openrouter/deepseek/deepseek-v4-pro",
     }),
-    row({
-      control: { k: "number", min: 1 },
-      id: "reviewers.pool_size",
-      label: "Reviewers in the pool",
-      section: "Sessions",
-      value: "3",
-    }),
     ...(
       [
         ["lead", "main session"],
         ["worker", "workers"],
         ["documentalist", "documentalists"],
-        ["reviewer", "reviewers"],
         ["orchestrator", "orchestrator"],
       ] as const
     ).flatMap(([role, who]) =>

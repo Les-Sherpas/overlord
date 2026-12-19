@@ -49,16 +49,16 @@ const DONE = withTask({ closed: "2027-01-15T09:00:00Z" });
 /** Ann's task waits on CI: the reason the status's tap gives. */
 const WAITING_ON_CI = withTask({ waiting: CI_RUNNING });
 
-const LONG = "reviewer-fix-login";
-/** A reviewer with a long name, on the review of Ann's task. */
-const REVIEWER = snapshotOf({
+const LONG = "worker-fix-login-redirect";
+/** A worker with a long name, on a copy of Ann's task. */
+const LONG_NAMED = snapshotOf({
   ...RAW,
   asks: [],
   status: {
     ...RAW.status,
     sessions: [
       ...RAW.status.sessions,
-      { ...RAW.status.sessions[0], name: LONG, profile: "reviewer", status: "idle" },
+      { ...RAW.status.sessions[0], name: LONG, profile: "worker", status: "idle" },
     ],
   },
   table: {
@@ -69,8 +69,8 @@ const REVIEWER = snapshotOf({
         ...RAW.table.subjects[0],
         id: "H",
         session: LONG,
-        slug: "review-login-redirect",
-        title: "Review the login redirect fix",
+        slug: "long-name-login-redirect",
+        title: "Fix the login redirect again",
         waiting: CI_RUNNING,
       },
     ],
@@ -248,20 +248,20 @@ const HOME_ENTRIES = [
     id: null,
     key: "result:c1",
     role: "result",
-    text: "#741 gate green, waiting on its reviewer",
+    text: "#741 gate green, self-review recorded",
     ts: null,
   },
   say(
     "assistant",
     "assistant:1",
-    "The queue is moving. **#741** has a green gate and waits on its reviewer, who picked it up four minutes ago; nothing to rebase.\n\nBehind it, **#742** and **#745** are queued on their heads. Once #741 merges the queue rebases both, and the next merge should land within the hour.",
+    "The queue is moving. **#741** has a green gate and a self-review on its head, and was called four minutes ago; nothing to rebase.\n\nBehind it, **#742** and **#745** are queued on their heads. Once #741 merges the queue rebases both, and the next merge should land within the hour.",
     START + 74_000,
   ),
-  say("user", "user:2", "And the review on #742?", START + 300_000),
+  say("user", "user:2", "And #742?", START + 300_000),
   say(
     "assistant",
     "assistant:2",
-    "Approved at `b62e750`; it merges once #741 lands. To watch it:\n\n```sh\noverlord merge status --repo Les-Sherpas/overlord | grep -E '#74[125]'\n```",
+    "Self-reviewed at `b62e750`; it merges once #741 lands. To watch it:\n\n```sh\noverlord merge status --repo Les-Sherpas/overlord | grep -E '#74[125]'\n```",
     START + 310_000,
   ),
 ];
@@ -516,7 +516,7 @@ export const LongName: Story = {
   globals: PHONE,
   args: { session: LONG },
   parameters: {
-    api: apiOf(LONG, REVIEWER, { profile: "reviewer" }),
+    api: apiOf(LONG, LONG_NAMED, { profile: "worker" }),
     shell: { pathname: `/sessions/${LONG}` },
   },
 };

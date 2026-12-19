@@ -228,7 +228,7 @@ fn set_column(
     Ok(())
 }
 
-/// Set slot `slot_no`'s head to `head`, its state, reviewer and review untouched: the same commit named in full, or the
+/// Set slot `slot_no`'s head to `head`, its state untouched: the same commit named in full, or the
 /// head a merge train's branch holds of a carried slot. No event.
 pub(crate) fn set_head(
     db: &Db,
@@ -240,10 +240,11 @@ pub(crate) fn set_head(
     set_column(db, key, slot_no, Column::HeadSha, &head, now)
 }
 
-/// A new commit on slot `s`'s pull request: the slot is `preparing` again on `head`, its reviewer and note dropped.
+/// A new commit on slot `s`'s pull request: the slot is `preparing` again on `head`, its note dropped; the new head
+/// needs its own self-review.
 fn move_head(db: &Db, key: &str, s: &Slot, head: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, state=?5, note=NULL, phase_ts=?2, \
+        "UPDATE merge_slot SET head_sha=?1, state=?5, note=NULL, phase_ts=?2, \
          updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
         params![head, now, key, s.slot_no, SlotState::Preparing.as_str()],
     )?;
@@ -312,8 +313,7 @@ pub fn move_live_slots(
 }
 
 /// Attach pull request `read.pr` of `read.repo` to a slot: its base and head (`read.sha`) read off GitHub, the slot
-/// `preparing`. The caller asks the review once it knows the reviewer and what the pull request carries
-/// ([`ask_review`]). Refused for a slot that is called (merge it or wait), merged, cancelled, or one that already holds
+/// `preparing`. Refused for a slot that is called (merge it or wait), merged, cancelled, or one that already holds
 /// another pull request.
 pub fn attach(
     db: &Db,
@@ -365,7 +365,7 @@ pub fn attach(
         }
         db.conn().execute(
             "UPDATE merge_slot SET pr=?1, head_sha=?2, base=?6, state=?7, note=NULL, phase_ts=?3, updated_ts=?3,
-                    called_ts=NULL, expires_ts=NULL, async_review=0, async_settled_ts=NULL
+                    called_ts=NULL, expires_ts=NULL
              WHERE workspace=?4 AND slot_no=?5",
             params![
                 pr,
@@ -392,7 +392,8 @@ pub fn attach(
     })
 }
 
-/// What `merge update` changes: the head it read off GitHub, the edits the plan reads, and whether its gate is green.
+/// What `merge update` changes: the head it read off GitHub, the edits the plan reads, and whether its gate and CI are
+/// green and its head self-reviewed.
 #[derive(Debug, Clone, Default)]
 pub struct Update {
     pub head: Option<String>,
@@ -421,10 +422,11 @@ pub enum HoldEdit {
     Release,
 }
 
-/// Refresh a slot: a new attached head (which sends it back to its review, a landing one included), the edits the plan
-/// reads, its hold, and `ready` when the session's gate is green. A `ready` on an expired slot requeues it, keeping its
-/// age and place; a `ready` on a held slot is refused. A called slot refuses every change but a new head, which ends its
-/// land; a terminal one refuses all.
+/// Refresh a slot: a new attached head (which sends it back to `preparing`, a landing one included), the edits the plan
+/// reads, its hold, and `ready` when the gate is green. `ready` is refused unless the head it lands on holds a
+/// self-review that left no finding open ([`super::self_review_refusal`]); the caller checked its CI
+/// (`crate::merge::ready_gate`). A `ready` on an expired slot requeues it, keeping its age and place; a `ready` on a held
+/// slot is refused. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
 pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
     db.tx(|_| refresh_in(db, key, slot_no, u, now))
 }
@@ -570,6 +572,9 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
         ) {
+            if let Some(refusal) = super::self_review_refusal(db, key, &s)? {
+                return Err(refusal);
+            }
             let s = set_state(db, &s, SlotState::Ready, None, now)?;
             if let Some((reason, checks)) = &u.ci_override {
                 super::rows::set_ci_override(db, key, slot_no, checks)?;

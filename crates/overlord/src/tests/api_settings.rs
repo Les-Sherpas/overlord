@@ -420,16 +420,20 @@ async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a
     let cases = [
         ("processes.enabled", "on", "on"),
         ("memory.backend", "hindsight", "hindsight"),
-        ("reviewers.pool_size", "2", "2"),
+        ("supervisor.no-turn-seconds", "700", "700"),
         (
             "navigator.model",
             "mimic/claude-opus-5-5",
             "mimic/claude-opus-5-5",
         ),
         ("vocab.session", "knight", "knight"),
-        ("merge.async_review.repos", " a/b, c/d ", "a/b, c/d"),
+        (
+            "merge.conventional-owners",
+            " acme, globex ",
+            "acme, globex",
+        ),
         ("sessions.mcp.lead", "hindsight", "hindsight"),
-        ("sessions.mcp.reviewer", "-slack", "-slack"),
+        ("sessions.mcp.orchestrator", "-slack", "-slack"),
         ("sessions.skills.worker", "git-*,-lavish", "git-*,-lavish"),
     ];
     for (id, value, read) in cases {
@@ -453,7 +457,7 @@ async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a
     }
 }
 
-/// A fresh config shows, unchanged, each role's default: every server for the Lead, `lsp` alone for a reviewer and an
+/// A fresh config shows, unchanged, each role's default: every server for the Lead, `lsp` alone for an
 /// orchestrator, every server but those acting in the user's name for a worker and a documentalist; every skill but the
 /// two only the documentalist loads for the others. A narrowed list reads back changed, and its reset gives that back.
 fn fresh(id: &str) -> &'static str {
@@ -461,7 +465,7 @@ fn fresh(id: &str) -> &'static str {
     if id.starts_with("sessions.mcp.") {
         return match role {
             Some("lead") => "",
-            Some("reviewer" | "orchestrator") => "lsp",
+            Some("orchestrator") => "lsp",
             _ => crate::session_access::MCP_DENIED_TO_TICKET_SESSIONS,
         };
     }
@@ -477,13 +481,7 @@ async fn every_role_starts_with_its_default_servers_and_skills_and_a_narrowed_li
 {
     let a = api(Setup::default());
     let list = a.list().await;
-    for role in [
-        "lead",
-        "orchestrator",
-        "reviewer",
-        "worker",
-        "documentalist",
-    ] {
+    for role in ["lead", "orchestrator", "worker", "documentalist"] {
         for kind in ["mcp", "skills"] {
             let id = format!("sessions.{kind}.{role}");
             let row = row_of(&list, &id);
@@ -494,7 +492,7 @@ async fn every_role_starts_with_its_default_servers_and_skills_and_a_narrowed_li
             );
         }
     }
-    for id in ["sessions.mcp.lead", "sessions.skills.reviewer"] {
+    for id in ["sessions.mcp.lead", "sessions.skills.orchestrator"] {
         let set = a
             .call(
                 Method::PUT,
@@ -1341,8 +1339,8 @@ async fn role_access_lists_the_installed_names_and_says_which_running_session_aw
     assert!(verbs_of("worker").contains(&"merge_order"));
     assert!(verbs_of("worker").contains(&"subject_note"));
     assert!(
-        !verbs_of("reviewer").contains(&"merge_order"),
-        "a reviewer never orders"
+        !verbs_of("orchestrator").contains(&"merge_order"),
+        "an orchestrator never orders"
     );
     assert!(!verbs_of("documentalist").contains(&"merge_order"));
     assert!(verbs_of("orchestrator").contains(&"merge_plan"));

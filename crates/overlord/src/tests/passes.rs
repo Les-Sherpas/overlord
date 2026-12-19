@@ -842,7 +842,7 @@ async fn a_host_that_cannot_compact_only_relaunches() {
     assert!(log[0] == "restart Ann" && log.len() == 2, "{log:?}");
 }
 
-/// A ready or called slot waits on its review, its call and overlord's land, others' work: its idle session opens no card
+/// A ready or called slot waits on its call and overlord's land, others' work: its idle session opens no card
 /// (the slot is a derived wait).
 #[tokio::test]
 async fn an_idle_session_on_a_ready_or_called_slot_opens_no_card() {
@@ -1056,23 +1056,18 @@ async fn a_session_file_written_recently_has_its_activity_recorded() {
 #[tokio::test]
 async fn a_standing_role_that_works_has_its_activity_recorded_like_a_worker() {
     let fx = Fx::new();
-    for (name, profile, instance) in [
-        ("Orca", Profile::Orchestrator, None),
-        ("Rev", Profile::Reviewer, Some("1")),
-    ] {
-        fx.host.child(name);
-        fx.host.set_status(name, "working");
-        let db = fx.db();
-        db.tx(|conn| {
+    let name = "Orca";
+    fx.host.child(name);
+    fx.host.set_status(name, "working");
+    fx.db()
+        .tx(|conn| {
             record_standing(
                 conn,
                 KEY,
-                profile,
-                instance,
+                Profile::Orchestrator,
                 &NewSession {
                     name,
-                    profile: Some(profile),
-                    instance,
+                    profile: Some(Profile::Orchestrator),
                     pane: Some(name),
                     home: Some(name),
                     ..NewSession::default()
@@ -1081,20 +1076,17 @@ async fn a_standing_role_that_works_has_its_activity_recorded_like_a_worker() {
             )
         })
         .unwrap();
-    }
     fx.reconcile(T0 + 100.0).await;
-    for name in ["Orca", "Rev"] {
-        let (joined, active): (Option<f64>, Option<f64>) = fx
-            .db()
-            .conn()
-            .query_row(
-                "SELECT joined_ts, last_activity_ts FROM sessions WHERE workspace=? AND name=?",
-                [KEY, name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((joined, active), (Some(T0), Some(T0 + 100.0)), "{name}");
-    }
+    let (joined, active): (Option<f64>, Option<f64>) = fx
+        .db()
+        .conn()
+        .query_row(
+            "SELECT joined_ts, last_activity_ts FROM sessions WHERE workspace=? AND name=?",
+            [KEY, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((joined, active), (Some(T0), Some(T0 + 100.0)));
 }
 
 #[tokio::test]
@@ -2589,52 +2581,6 @@ async fn a_merged_slot_whose_orchestrator_refuses_is_told_to_the_main_session() 
     );
 }
 
-#[tokio::test]
-async fn a_head_that_moved_is_recorded_and_its_review_asked_though_its_notice_is_refused() {
-    let fx = Fx::new();
-    merge_slot(&fx, "ready");
-    fx.exec.on("gh auth token", Ran::ok("token"));
-    fx.exec.on(
-        "gh pr view",
-        Ran::ok(
-            json!({
-                "state": "OPEN",
-                "title": "fix: x",
-                "headRefOid": HEAD_B,
-                "headRefName": "fix",
-                "baseRefName": "main",
-            })
-            .to_string(),
-        ),
-    );
-    let asked = |sha: &str| -> i64 {
-        fx.db()
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM review_requests WHERE pr=5 AND sha=?1",
-                [sha],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    let mut pass = SlotsPass::new(fx.exec());
-    fx.told.fail_next("rpc Lead is not running");
-    pass.run(&fx.swarm).await.unwrap();
-    assert_eq!(merge_slot_now(&fx).head_sha, HEAD_B);
-    assert_eq!(asked(HEAD_B), 1);
-    // Asked once: the next round finds it asked, and tells nothing more.
-    pass.run(&fx.swarm).await.unwrap();
-    assert_eq!(asked(HEAD_B), 1);
-    none(&fx.told.sent());
-}
-
-/// A unified diff of one changed line in `src/a.rs`, at `hunk`, reading `line`.
-fn one_line_diff(hunk: &str, line: &str) -> String {
-    format!(
-        "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n{hunk}\n ctx\n-old\n+{line}\n"
-    )
-}
-
 /// `gh pr view` of an open `#5` on `head` whose checks are `checks`, `(name, state)` each; a `PENDING` state is a
 /// running check. Every `detailsUrl` links off Actions, so no log is read.
 fn open_with_checks(head: &str, checks: &[(&str, &str)]) -> Ran {
@@ -2726,13 +2672,15 @@ async fn a_cancelled_run_beside_its_passing_replacement_on_the_head_tells_nothin
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
-    assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
+    let sent = fx.told.sent();
+    assert_eq!(
+        sent.len(),
+        1,
+        "only the green notice, no check-red: {sent:?}"
+    );
     assert!(
-        matches!(
-            crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
-            crate::merge::ci::HeadChecks::Green { .. }
-        ),
-        "the replacement run answers for the head"
+        body(&sent[0]).contains("is ready to call: green on aaaaaaa"),
+        "{sent:?}"
     );
 }
 
@@ -2753,10 +2701,6 @@ async fn a_head_whose_only_run_was_cancelled_is_running_not_red() {
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
     assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
-    assert_eq!(
-        crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
-        crate::merge::ci::HeadChecks::Running
-    );
 }
 
 #[tokio::test]
@@ -2780,13 +2724,6 @@ async fn a_slot_marked_ready_over_its_red_checks_stays_ready_on_that_head() {
         count_events(&fx.db(), KEY, 1, crate::merge::ci_red::TOLD).unwrap(),
         0,
         "a check the override covers wakes nobody"
-    );
-    assert!(
-        matches!(
-            crate::merge::ci::head_checks(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, T0).unwrap(),
-            crate::merge::ci::HeadChecks::Green { .. }
-        ),
-        "its review is not held back"
     );
 }
 
@@ -2991,249 +2928,6 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
     let recorded = slot_ci(&fx.db(), KEY, 1).unwrap().unwrap();
     assert_eq!(recorded.red_on(HEAD_A), []);
     assert_eq!(recorded.red_since, None);
-}
-
-/// The commit `HEAD_B` sits on: the base moved from `HEAD_A`'s base point to it.
-const ONTO: &str = "0000000000000000000000000000000000000001";
-
-/// `#5` ready on `HEAD_A`, its diff read, approved by Rev; GitHub now reads its head as `HEAD_B` with `new_diff`, based
-/// on `ONTO`, which changed `base_change` since `HEAD_A`'s base point.
-fn rebased(fx: &Fx, new_diff: &str, base_change: &str) {
-    merge_slot(fx, "ready");
-    orchestrator(fx);
-    fx.exec.on("gh auth token", Ran::ok("token"));
-    let old_diff = one_line_diff("@@ -1,2 +1,2 @@", "new");
-    let read = crate::merge::facts::parse_diff(&old_diff);
-    crate::merge::facts::save_head_facts(&fx.db(), KEY, MERGE_REPO, 5, HEAD_A, &read, &[], T0)
-        .unwrap();
-    fx.exec
-        .on(&format!("compare/{ONTO}...{HEAD_A}"), Ran::ok(old_diff));
-    fx.exec.on(
-        &format!("compare/{HEAD_A}...{ONTO}"),
-        Ran::ok(base_change.to_owned()),
-    );
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{HEAD_A}', 'Rev', 'approved', 'ok', {T0});"
-    ));
-    fx.exec.on(
-        &format!("compare/main...{HEAD_B}"),
-        Ran::ok(new_diff.to_owned()),
-    );
-    fx.exec.on(
-        &format!("compare/main...{HEAD_B} --jq .merge_base_commit.sha"),
-        Ran::ok(format!("{ONTO}\n")),
-    );
-    fx.exec.on(
-        "gh pr view",
-        open_with_checks(HEAD_B, &[("pr / rust", "SUCCESS")]),
-    );
-}
-
-/// What the base changed far from the PR's line: another file.
-fn elsewhere() -> String {
-    "diff --git a/src/b.rs b/src/b.rs\n--- a/src/b.rs\n+++ b/src/b.rs\n@@ -1 +1 @@\n-x\n+y\n"
-        .to_owned()
-}
-
-fn asked_on(fx: &Fx, sha: &str) -> i64 {
-    fx.db()
-        .conn()
-        .query_row(
-            "SELECT COUNT(*) FROM review_requests WHERE pr=5 AND sha=?1",
-            [sha],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-#[tokio::test]
-async fn a_rebase_that_leaves_the_patch_alone_keeps_the_verdict_and_tells_the_orchestrator_so() {
-    let fx = Fx::new();
-    // The base moved under the PR: the hunk sits elsewhere, the change is the same.
-    let base_change = format!(
-        "{}{}",
-        elsewhere(),
-        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,0 +11 @@\n+added\n"
-    );
-    rebased(
-        &fx,
-        &one_line_diff("@@ -40,2 +40,2 @@ fn moved()", "new"),
-        &base_change,
-    );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(merge_slot_now(&fx).head_sha, HEAD_B);
-    assert_eq!(asked_on(&fx, HEAD_B), 0, "no new review is asked");
-    let sent = fx.told.sent();
-    let moved = sent.iter().find(|s| s.1.contains("head moved")).unwrap();
-    assert!(
-        moved.1.contains("its approving verdict stands"),
-        "{moved:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_push_that_changes_the_patch_asks_a_new_review() {
-    let fx = Fx::new();
-    rebased(
-        &fx,
-        &one_line_diff("@@ -1,2 +1,2 @@", "newer"),
-        &elsewhere(),
-    );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(asked_on(&fx, HEAD_B), 1);
-    let sent = fx.told.sent();
-    let moved = sent.iter().find(|s| s.1.contains("head moved")).unwrap();
-    assert!(moved.1.contains("its review is asked again"), "{moved:?}");
-}
-
-#[tokio::test]
-async fn a_rebase_that_met_the_bases_change_asks_a_new_review_though_the_patch_is_the_same() {
-    let fx = Fx::new();
-    // The base changed the line just above the PR's: git stops on that conflict, and the hand that resolved it left
-    // the PR's own lines as they were.
-    let adjacent = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-ctx\n+context\n old\n";
-    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "new"), adjacent);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(asked_on(&fx, HEAD_B), 1);
-    let sent = fx.told.sent();
-    let moved = sent.iter().find(|s| s.1.contains("head moved")).unwrap();
-    assert!(moved.1.contains("its review is asked again"), "{moved:?}");
-}
-
-#[tokio::test]
-async fn a_same_patch_whose_base_cannot_be_diffed_asks_a_new_review() {
-    let fx = Fx::new();
-    rebased(&fx, &one_line_diff("@@ -1,2 +1,2 @@", "new"), &elsewhere());
-    fx.exec
-        .on(&format!("compare/{HEAD_A}...{ONTO}"), Ran::code(1));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(asked_on(&fx, HEAD_B), 1);
-    assert!(
-        crate::merge::facts::head_facts(&fx.db(), KEY, MERGE_REPO, 5, HEAD_B)
-            .unwrap()
-            .is_some(),
-        "its files and lines are kept all the same"
-    );
-}
-
-#[tokio::test]
-async fn an_approved_head_pushed_with_a_new_patch_is_asked_and_handed_to_an_idle_reviewer_in_the_same_pass()
- {
-    let fx = Fx::new();
-    rebased(
-        &fx,
-        &one_line_diff("@@ -1,2 +1,2 @@", "newer"),
-        &elsewhere(),
-    );
-    fx.sql(&format!(
-        "INSERT INTO sessions (profile, workspace, instance, name, pane, created_ts, idle_ts)
-         VALUES ('reviewer', '{KEY}', '1', 'Pool', 'pane-1', {T0}, {T0})"
-    ));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    let (state, reviewer, delta_from): (String, Option<String>, Option<String>) = fx
-        .db()
-        .conn()
-        .query_row(
-            "SELECT state, reviewer, delta_from FROM review_requests WHERE pr=5 AND sha=?1",
-            [HEAD_B],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        (state.as_str(), reviewer.as_deref()),
-        ("assigned", Some("Pool"))
-    );
-    assert_eq!(
-        delta_from.as_deref(),
-        Some(HEAD_A),
-        "a new patch after an approval is reviewed from the approved head"
-    );
-    assert!(
-        fx.told.sent().iter().any(|(to, _)| to == "Pool"),
-        "{:?}",
-        fx.told.sent()
-    );
-}
-
-/// `#5` merged ahead of its review, then Rev's verdict on its head: `changes`, `severe` or not.
-fn merged_before_review(fx: &Fx, severe: bool) {
-    merge_slot(fx, "merged");
-    fx.sql(&format!(
-        "UPDATE merge_slot SET async_review=1, reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts, severe)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{HEAD_A}', 'Rev', 'changes', 'drops a row at a.rs:3', {T0}, {});",
-        i32::from(severe)
-    ));
-    fx.exec.on("gh auth token", Ran::ok("token"));
-}
-
-#[tokio::test]
-async fn a_changes_verdict_after_a_merge_ahead_of_review_opens_a_follow_up_ticket_for_its_session()
-{
-    let fx = Fx::new();
-    merged_before_review(&fx, false);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    let follow = tickets::get(&fx.db(), KEY, "fix-review-pr5").unwrap();
-    assert_eq!(follow.session.as_deref(), Some("Ann"));
-    assert!(
-        follow.body.contains("drops a row at a.rs:3"),
-        "{}",
-        follow.body
-    );
-    assert!(merge_slot_now(&fx).async_settled_ts.is_some());
-    let sent = fx.told.sent();
-    assert!(
-        sent.iter()
-            .any(|(to, text)| to == "Ann" && text.contains("task `fix-review-pr5`")),
-        "{sent:?}"
-    );
-    none(&fx.exec.calls("graphql"));
-    // Acted on once.
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(fx.told.sent().len(), sent.len());
-}
-
-#[tokio::test]
-async fn a_severe_late_verdict_also_opens_a_revert_and_goes_to_the_main_session_when_the_session_is_gone()
- {
-    let fx = Fx::new();
-    merged_before_review(&fx, true);
-    fx.sql(&format!(
-        "UPDATE sessions SET retired_ts={T0} WHERE workspace='{KEY}' AND name='Ann'"
-    ));
-    fx.exec.on(
-        &format!("gh pr view 5 --repo {MERGE_REPO}"),
-        Ran::ok(json!({ "id": "PR_node5", "state": "MERGED", "headRefOid": HEAD_A }).to_string()),
-    );
-    fx.exec.on(
-        "graphql",
-        Ran::ok(
-            json!({"data": {"revertPullRequest": {"revertPullRequest": {"number": 6, "url": "https://github.com/alice-dev/minutier/pull/6"}}}})
-                .to_string(),
-        ),
-    );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    let follow = tickets::get(&fx.db(), KEY, "fix-review-pr5").unwrap();
-    assert_eq!(follow.session, None, "the main session assigns it");
-    assert!(
-        follow
-            .body
-            .contains("https://github.com/alice-dev/minutier/pull/6"),
-        "{}",
-        follow.body
-    );
-    let sent = fx.told.sent();
-    assert!(
-        sent.iter().any(|(to, text)| to == "Lead"
-            && text.contains("needs a follow-up")
-            && text.contains("(severe)")),
-        "{sent:?}"
-    );
-    let reverts = fx.exec.calls("graphql");
-    assert_eq!(reverts.len(), 1);
-    assert!(reverts[0].contains("-f id=PR_node5"), "{}", reverts[0]);
 }
 
 // ── merge trains: the pass settles what a train carried ───────────────────────────────────────────────────────────

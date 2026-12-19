@@ -399,15 +399,12 @@ impl Train {
             eta_minutes: None,
             depends: Vec::new(),
             note: self.note.clone(),
-            reviewer: None,
             called_ts: None,
             expires_ts: None,
             call_ttl_minutes: None,
             ordered_ts: self.created_ts,
             updated_ts: self.updated_ts,
-            async_review: false,
             default_base: String::new(),
-            async_settled_ts: None,
             hold: None,
         }
     }

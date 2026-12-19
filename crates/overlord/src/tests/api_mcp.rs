@@ -44,7 +44,7 @@ fn api_reporting(mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>) -> Api 
     let db = f.open_db();
     db.conn()
         .execute(
-            "INSERT INTO sessions (profile, workspace, instance, name, created_ts, idle_ts) VALUES ('reviewer', ?, 1, 'Rev', ?, ?)",
+            "INSERT INTO sessions (profile, workspace, name, created_ts, idle_ts) VALUES ('orchestrator', ?, 'Orc', ?, ?)",
             rusqlite::params![KEY, T0, T0],
         )
         .unwrap();
@@ -126,7 +126,7 @@ impl Api {
 const SESSIONS: [(&str, Role); 3] = [
     ("Lead", Role::Main),
     ("Ann", Role::Builder),
-    ("Rev", Role::Reviewer),
+    ("Orc", Role::Orchestrator),
 ];
 
 #[tokio::test]

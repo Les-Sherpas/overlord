@@ -26,7 +26,8 @@ pub enum Settled {
     Closed,
     /// A call past its deadline.
     Expired,
-    /// A slot whose PR's head moved (a push, also while it was landing): it now waits on the new head's review.
+    /// A slot whose PR's head moved (a push, also while it was landing): `preparing` on the new head, which needs its
+    /// own self-review before the slot is ready again.
     HeadMoved {
         from: String,
         to: String,
@@ -38,14 +39,14 @@ pub enum Settled {
         checks: Vec<overlord_core::github::CiCheck>,
     },
     /// A slot whose stored head named GitHub's head short (`725db9c`) or named no commit (`placeholder`): it now holds
-    /// the full sha, its state, reviewer and review untouched, as the commit did not change.
+    /// the full sha, its state untouched, as the commit did not change.
     HeadCompleted {
         to: String,
     },
 }
 
 /// Whether a stored head that differs from GitHub's full `head` names it all the same: an abbreviation of it, or a
-/// value that is no commit at all (a session once stored `placeholder`). Completing it is no move: the review stands.
+/// value that is no commit at all (a session once stored `placeholder`). Completing it is no move: the state stands.
 pub(super) fn completes_head(stored: &str, head: &str) -> bool {
     stored != head && (crate::sha::same_commit(stored, head) || !crate::sha::is_sha_abbrev(stored))
 }
@@ -180,10 +181,7 @@ impl Settled {
             Settled::HeadMoved { to, .. } => Decision {
                 kind: event_kind::HEAD_MOVED,
                 detail: to,
-                set: format!(
-                    "head_sha=?1, reviewer=NULL, state='{}'",
-                    SlotState::Preparing.as_str()
-                ),
+                set: format!("head_sha=?1, state='{}'", SlotState::Preparing.as_str()),
                 value: Some(Cow::Borrowed(to)),
                 link: None,
             },
@@ -198,8 +196,8 @@ impl Settled {
     }
 }
 
-/// Record a slot's settlement, its event logged: a head that moved drops the old head's reviewer, a completed one keeps
-/// it. Written only while the row is still the one `slot` read (its state and `updated_ts`): false, nothing written, when a
+/// Record a slot's settlement, its event logged. Written only while the row is still the one `slot` read (its state and
+/// `updated_ts`): false, nothing written, when a
 /// call, an extension or a refresh landed since.
 pub fn settle(db: &Db, key: &str, slot: &Slot, settled: &Settled, now: f64) -> Result<bool, Error> {
     let d = settled.decision(slot);

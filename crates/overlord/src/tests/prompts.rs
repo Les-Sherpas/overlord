@@ -107,8 +107,8 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     let e = prompts::set(
         &db,
         KEY,
-        "reviewer",
-        &header("You review. Nothing else."),
+        "orchestrator",
+        &header("You call slots. Nothing else."),
         T0,
     )
     .unwrap_err();
@@ -125,7 +125,7 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     assert!(e.message().contains("{{ PEERS_START }}"), "{}", e.message());
 
     let unknown = header("{{ KEY }} {{ MAIN }} {{ nope }}");
-    let e = prompts::set(&db, KEY, "reviewer", &unknown, T0).unwrap_err();
+    let e = prompts::set(&db, KEY, "orchestrator", &unknown, T0).unwrap_err();
     assert!(e.message().contains("nope"), "{}", e.message());
 
     // A name read in a branch the check's sample does not take is refused all the same: a run taking that branch
@@ -154,7 +154,7 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
     // The peers text is overlord's and read-only: an override keeps the shipped rule placing it, and places it nowhere
     // else.
     let moved = header("{{ KEY }} {{ MAIN }} {{ PEERS_START }} for {{ t_main_session }}");
-    let e = prompts::set(&db, KEY, "reviewer", &moved, T0).unwrap_err();
+    let e = prompts::set(&db, KEY, "orchestrator", &moved, T0).unwrap_err();
     assert!(
         e.message().contains("overlord's generated peers text"),
         "{}",
@@ -183,10 +183,10 @@ fn a_template_override_must_keep_its_required_placeholders_and_read_only_known_o
 
     // A ruled prompt must read as its TOML document: the main session's amendments name its rules by id.
     let free = "{{ KEY }} {{ MAIN }} {{ PEERS_START }}, free text as before";
-    let e = prompts::set(&db, KEY, "reviewer", free, T0).unwrap_err();
+    let e = prompts::set(&db, KEY, "orchestrator", free, T0).unwrap_err();
     assert!(
         e.message()
-            .starts_with("the Reviewer prompt does not parse: "),
+            .starts_with("the Orchestrator prompt does not parse: "),
         "{}",
         e.message()
     );
@@ -727,7 +727,6 @@ fn an_override_from_before_the_toml_prompts_still_reads_the_same_after_migration
                     workspace_label: None,
                     vocab: &crate::vocab::Vocabulary::default(),
                     profile: crate::profile::Profile::Worker,
-                    instance: None,
                 });
             values.insert("user_named".to_owned(), TemplateValue::Flag(named));
             let was = render(old, &values, id).unwrap();

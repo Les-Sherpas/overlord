@@ -75,9 +75,9 @@ describe("what a role is allowed, name by name", () => {
     const verbs: RoleAccess["verbs"] = [
       { role: "worker", verbs: [{ name: "subject_note", summary: "Add a note." }] },
       {
-        role: "reviewer",
+        role: "documentalist",
         verbs: [
-          { name: "review_verdict", summary: "Give a verdict." },
+          { name: "doc_read", summary: "Read a document." },
           { name: "subject_note", summary: "Add a note." },
         ],
       },
@@ -85,11 +85,11 @@ describe("what a role is allowed, name by name", () => {
     ];
     expect(verbAllowance(verbs, "worker")).toEqual({
       allowed: [{ name: "subject_note", summary: "Add a note." }],
-      notAllowed: ["merge_call", "review_verdict"],
+      notAllowed: ["doc_read", "merge_call"],
     });
     expect(verbAllowance(verbs, "lead")).toEqual({
       allowed: [],
-      notAllowed: ["merge_call", "review_verdict", "subject_note"],
+      notAllowed: ["doc_read", "merge_call", "subject_note"],
     });
   });
 

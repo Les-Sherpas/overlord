@@ -23,7 +23,7 @@ const SOURCES: Record<string, string> = import.meta.glob(
   { eager: true, import: "default", query: "?raw" },
 );
 
-// `agent` stays out: the chat and asks speak to any agent (the main session, a scout, a reviewer), not the `agent` term.
+// `agent` stays out: the chat and asks speak to any agent (the main session, a scout, the orchestrator), not the `agent` term.
 const TERMS =
   /\b(workspaces?|leads?|tickets?|tasks?|subjects?|todos?|scouts?|supervisor|supervisors|janitors?|special roles?|main sessions?|idle|builders?|debuggers?|coordinators?)\b/iu;
 /** A CLI command names a verb, which stays stable whatever the words (`overlord merge request`): it is cut out first. */

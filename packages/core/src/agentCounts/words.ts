@@ -27,7 +27,7 @@ export function agentCountWords({ sessions, agents, subagents }: AgentCounts): A
   const said = parts.map((p) => `${p.figure} ${p.noun}`);
   return {
     details: [
-      `${said[0]} in every workspace: main, workers, reviewers, orchestrators`,
+      `${said[0]} in every workspace: main, workers, orchestrators`,
       `${said[1]} running: one omp per live session`,
       subagents === null
         ? "Subagents unknown: omp's agent mesh does not answer"

@@ -1,16 +1,10 @@
 //! What a head of a pull request changes, read once per head off GitHub's three-dot diff and kept in
 //! `merge_head_facts`: its patch id, its changed files and its changed lines.
 //!
-//! Three readers: a verdict keeps its value across a clean rebase that leaves the patch unchanged (`verdict_heads`); a
-//! base calls two slots at once only when their files are disjoint (`slots::shared_change`); and a low-risk head
-//! merges before its verdict lands (`AsyncReview::low_risk`).
+//! Its reader: a base calls two slots at once only when their files are disjoint (`slots::shared_change`).
 //!
 //! The patch id hashes what the PR changes (file names, modes, each added or removed line) and nothing around it: hunk
 //! positions and context lines move when the base moves, and a rebase is expected to move them.
-//!
-//! A rebase is clean when the patch replays onto the new head's base point without meeting what the base changed
-//! meanwhile (`rebase_conflicts`, git's 3-way rule: changed spans that overlap or touch conflict). A same patch reached
-//! through a conflict was resolved by hand next to the base's changes, so its review is asked again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,29 +18,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::policy::gh_account;
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
-use crate::store::stored::{stored_int, stored_text};
-
-/// `merge.async_review.repos`: the repos whose low-risk heads merge before their review (`owner/repo`, comma
-/// separated; `*` for every repository that does not deploy; empty for none).
-pub const ASYNC_REPOS: &str = "merge.async_review.repos";
-/// `merge.async_review.allow`: globs of paths that carry no risk by themselves (docs, tests, styling).
-pub const ASYNC_ALLOW: &str = "merge.async_review.allow";
-/// `merge.async_review.protected`: globs of paths no head touches and merges before its review (auth, guard, merge,
-/// secrets, migrations, packaging).
-pub const ASYNC_PROTECTED: &str = "merge.async_review.protected";
-/// `merge.async_review.max_lines`: the changed lines under which a head outside the allowed paths is still low-risk.
-pub const ASYNC_MAX_LINES: &str = "merge.async_review.max_lines";
-
-pub const ASYNC_ALLOW_DEFAULT: &str =
-    "docs/**, **/*.md, **/tests/**, **/*.test.ts, **/*.spec.ts, web/**/*.css";
-/// Directories, then file names anywhere (a pattern without `/`): a gate file is protected by what it is named after
-/// (`cli/merge.rs`, `overlord-merge-guard.ts`, `cli/review.rs`), not only by the directory it sits in.
-pub const ASYNC_PROTECTED_DEFAULT: &str = "**/guard/**, **/merge/**, **/reviewer/**, **/secrets/**, **/auth/**, \
-     **/mcp_auth/**, **/api/**, **/rpc/**, **/mimic/**, **/templates/**, skills/**, packaging/**, .github/**, \
-     scripts/**, *merge*, *guard*, *review*, *auth*, *secret*, *token*, *allowlist*, *gate*, *verbs*, mcp*.rs, \
-     caller.rs, access.rs, tools.rs, migrations.rs, schema.sql, Cargo.toml, Cargo.lock, package.json, bun.lock, \
-     justfile";
-pub const ASYNC_MAX_LINES_DEFAULT: i64 = 100;
 
 /// What one head changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,82 +154,6 @@ pub fn holds_patch(outer: &str, inner: &str) -> bool {
     true
 }
 
-/// A span of a file's lines in its old side's numbering, `[start, end)`: removed lines are a run, an insertion before
-/// line `n` is `[n, n)`.
-type Span = (i64, i64);
-
-/// A file a diff changes with no hunk to place it (a rename, a mode change, a binary, an empty file): every line.
-const WHOLE_FILE: Span = (0, i64::MAX);
-
-/// The spans a diff changes, by the file's old-side name (the header's `a/` side, which a new file shares with its new
-/// side): what a 3-way merge compares two changes of one ancestor by.
-pub fn changed_spans(diff: &str) -> HashMap<String, Vec<Span>> {
-    fn close(out: &mut HashMap<String, Vec<Span>>, file: &str, run: &mut Option<i64>, at: i64) {
-        if let Some(start) = run.take() {
-            out.entry(file.to_owned()).or_default().push((start, at));
-        }
-    }
-    let mut out: HashMap<String, Vec<Span>> = HashMap::new();
-    let mut file = String::new();
-    let mut placed = true;
-    let mut in_hunk = false;
-    let mut run: Option<i64> = None;
-    let mut at = 0_i64;
-    for line in diff.lines() {
-        if let Some(names) = line.strip_prefix("diff --git ") {
-            close(&mut out, &file, &mut run, at);
-            if !placed {
-                out.entry(file.clone()).or_default().push(WHOLE_FILE);
-            }
-            file = header_names(names).first().cloned().unwrap_or_default();
-            placed = false;
-            in_hunk = false;
-        } else if let Some(header) = line.strip_prefix("@@ -") {
-            close(&mut out, &file, &mut run, at);
-            // `@@ -start,count +…`: an empty old side (`count` 0) inserts after `start`, so before `start + 1`.
-            let old = header.split(' ').next().unwrap_or_default();
-            let (start, count) = old.split_once(',').unwrap_or((old, "1"));
-            let start = start.parse::<i64>().unwrap_or(0);
-            at = if count == "0" { start + 1 } else { start };
-            placed = true;
-            in_hunk = true;
-        } else if in_hunk {
-            match line.as_bytes().first() {
-                Some(b'-') => {
-                    run.get_or_insert(at);
-                    at += 1;
-                }
-                Some(b'+') => {
-                    run.get_or_insert(at);
-                }
-                Some(b'\\') => {}
-                _ => {
-                    close(&mut out, &file, &mut run, at);
-                    at += 1;
-                }
-            }
-        }
-    }
-    close(&mut out, &file, &mut run, at);
-    if !placed {
-        out.entry(file).or_default().push(WHOLE_FILE);
-    }
-    out
-}
-
-/// Whether replaying `patch` onto a base whose changes since their common ancestor are `base` conflicts: both diffs
-/// read from that one ancestor, a file both change with spans that overlap or touch (no unchanged line between them),
-/// as git's merge refuses them.
-pub fn rebase_conflicts(patch: &str, base: &str) -> bool {
-    let base = changed_spans(base);
-    changed_spans(patch).into_iter().any(|(file, ours)| {
-        base.get(&file).is_some_and(|theirs| {
-            ours.iter()
-                .any(|&(a, b)| theirs.iter().any(|&(c, d)| a <= d && c <= b))
-        })
-    })
-}
-
 /// The paths a `diff --git` header names: `a/<x> b/<y>`, either side quoted when its name needs it. An unquoted name
 /// with spaces is split where both halves name the same file (every header but a rename's), else at the last ` b/`.
 fn header_names(names: &str) -> Vec<String> {
@@ -353,25 +248,6 @@ fn compare_diff(
     )
 }
 
-/// The merge base of `base` and `sha`: the commit `sha`'s diff is read from.
-fn merge_base(
-    exec: &dyn Exec,
-    env: &[(String, String)],
-    repo: &str,
-    base: &str,
-    sha: &str,
-) -> Result<String, Error> {
-    let range = format!("repos/{repo}/compare/{base}...{sha}");
-    let out = gh_api(exec, env, &[&range, "--jq", ".merge_base_commit.sha"])?;
-    let mb = js_trim(&out);
-    if !crate::sha::is_sha40(mb) {
-        return Err(Error::internal(format!(
-            "gh api {range}: merge base {mb:?} is no full sha"
-        )));
-    }
-    Ok(mb.to_owned())
-}
-
 fn gh_api(exec: &dyn Exec, env: &[(String, String)], args: &[&str]) -> Result<String, Error> {
     let call = env.iter().fold(
         Call::new(["gh", "api"].iter().chain(args).copied()),
@@ -388,30 +264,7 @@ fn gh_api(exec: &dyn Exec, env: &[(String, String)], args: &[&str]) -> Result<St
     Ok(read.out)
 }
 
-/// The heads of `from` whose patch replays onto `sha`'s base point without a conflict (`rebase_conflicts`): `from`
-/// diffed against that point, and that point against `from`, share one ancestor, so their spans compare as git's merge
-/// compares them.
-pub fn clean_rebases_onto(
-    exec: &dyn Exec,
-    auth: &GhAuth,
-    t: &HeadOf<'_>,
-    from: &[String],
-) -> Result<Vec<String>, Error> {
-    let env = auth.env();
-    let onto = merge_base(exec, env, t.repo, t.base, t.sha)?;
-    let mut clean = Vec::new();
-    for earlier in from {
-        let patch = compare_diff(exec, env, t.repo, &onto, earlier)?;
-        let base = compare_diff(exec, env, t.repo, earlier, &onto)?;
-        if !rebase_conflicts(&patch, &base) {
-            clean.push(earlier.clone());
-        }
-    }
-    Ok(clean)
-}
-
-/// Read and keep what `sha` of the PR changes unless it is kept already, with the earlier heads of the same patch it
-/// is a clean rebase of: the `gh` reads a verdict's carry, a parallel call and the low-risk rule all rest on. A diff
+/// Read and keep what `sha` of the PR changes unless it is kept already: the `gh` read a parallel call rests on. A diff
 /// that cannot be read keeps nothing, so the next round tries again.
 pub async fn ensure_head_facts(
     db: &Arc<Mutex<Db>>,
@@ -437,41 +290,8 @@ pub async fn ensure_head_facts(
     })
     .await
     .map_err(Error::internal)??;
-    let same_patch = {
-        let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-        heads_of_patch(&db, key, t.repo, t.pr, &facts.patch_id)?
-    };
-    let clean_rebase_of = if same_patch.is_empty() {
-        Vec::new()
-    } else {
-        let reader = Arc::clone(exec);
-        let (repo, base, sha, pr) = (t.repo.to_owned(), t.base.to_owned(), t.sha.to_owned(), t.pr);
-        let read = tokio::task::spawn_blocking(move || {
-            let head = HeadOf {
-                repo: &repo,
-                pr,
-                base: &base,
-                sha: &sha,
-            };
-            clean_rebases_onto(reader.as_ref(), &auth, &head, &same_patch)
-        })
-        .await
-        .map_err(Error::internal)?;
-        // The files and lines stand on their own: a base GitHub cannot diff (too large, unreadable) carries no
-        // verdict, and the head's review is asked again, which is the safe side.
-        read.unwrap_or_else(|e| {
-            tracing::info!(
-                "merge facts {key}: {}#{} {}: clean rebase not read, no verdict carried: {}",
-                t.repo,
-                t.pr,
-                crate::sha::short(t.sha),
-                e.message()
-            );
-            Vec::new()
-        })
-    };
     let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-    save_head_facts(&db, key, t.repo, t.pr, t.sha, &facts, &clean_rebase_of, now)
+    save_head_facts(&db, key, t.repo, t.pr, t.sha, &facts, now)
 }
 
 /// A head of a PR, with the base its diff is read against.
@@ -483,11 +303,7 @@ pub struct HeadOf<'a> {
     pub sha: &'a str,
 }
 
-/// Keep what a head changes and the earlier heads it is a clean rebase of; the same head read again is the same row.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the head's key (repository, pull request, sha), what it changes and the heads it rebases: one row"
-)]
+/// Keep what a head changes; the same head read again is the same row.
 pub fn save_head_facts(
     db: &Db,
     key: &str,
@@ -495,14 +311,12 @@ pub fn save_head_facts(
     pr: i64,
     sha: &str,
     facts: &HeadFacts,
-    clean_rebase_of: &[String],
     now: f64,
 ) -> Result<(), Error> {
     let files = serde_json::to_string(&facts.files).map_err(Error::internal)?;
-    let clean = serde_json::to_string(clean_rebase_of).map_err(Error::internal)?;
     db.conn().execute(
-        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, clean_rebase_of, ts)
-         VALUES (?1, lower(?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
+         VALUES (?1, lower(?2), ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (workspace, repo, pr, sha) DO NOTHING",
         params![
             key,
@@ -512,28 +326,10 @@ pub fn save_head_facts(
             facts.patch_id,
             files,
             facts.changed_lines,
-            clean,
             now
         ],
     )?;
     Ok(())
-}
-
-/// The heads of the PR whose facts are kept with `patch_id`.
-fn heads_of_patch(
-    db: &Db,
-    key: &str,
-    repo: &str,
-    pr: i64,
-    patch_id: &str,
-) -> Result<Vec<String>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT sha FROM merge_head_facts WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND patch_id=?4",
-    )?;
-    let heads = stmt
-        .query_map(params![key, repo, pr, patch_id], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(heads)
 }
 
 /// What `sha` of the PR changes, when it was read.
@@ -570,87 +366,13 @@ pub fn head_facts(
     .transpose()
 }
 
-/// The heads of the PR whose verdict counts on `sha`: `sha` itself, then each earlier head it was read as a clean
-/// rebase of (same patch, no conflict); just `[sha]` while `sha` has no facts or was read before step 103.
-pub fn verdict_heads(
-    db: &Db,
-    key: &str,
-    repo: &str,
-    pr: i64,
-    sha: &str,
-) -> Result<Vec<String>, Error> {
-    let clean: Option<String> = db
-        .conn()
-        .query_row(
-            "SELECT clean_rebase_of FROM merge_head_facts
-             WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4",
-            params![key, repo, pr, sha],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let clean: Vec<String> = match clean {
-        Some(text) => serde_json::from_str(&text).map_err(Error::internal)?,
-        None => Vec::new(),
-    };
-    Ok(std::iter::once(sha.to_owned()).chain(clean).collect())
-}
-
-// ---- low risk ----
-
-/// `merge.async_review.*`, read from the workspace's settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AsyncReview {
-    repos: Vec<String>,
-    allow: Vec<String>,
-    protected: Vec<String>,
-    max_lines: i64,
-}
-
+/// A comma- or newline-separated stored list, its items trimmed, empty ones left out.
 pub(crate) fn list(text: &str) -> Vec<String> {
     text.split([',', '\n'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-impl AsyncReview {
-    pub fn load(db: &Db, key: &str) -> Result<AsyncReview, Error> {
-        Ok(AsyncReview {
-            repos: list(&stored_text(db, key, ASYNC_REPOS, "")?),
-            allow: list(&stored_text(db, key, ASYNC_ALLOW, ASYNC_ALLOW_DEFAULT)?),
-            protected: list(&stored_text(
-                db,
-                key,
-                ASYNC_PROTECTED,
-                ASYNC_PROTECTED_DEFAULT,
-            )?),
-            max_lines: stored_int(db, key, ASYNC_MAX_LINES, ASYNC_MAX_LINES_DEFAULT)?,
-        })
-    }
-
-    /// Whether `repo` may merge before its review: named in `repos` (or `*`), and its merges deploy nothing.
-    pub fn covers(&self, repo: &str, deploys: bool) -> bool {
-        !deploys
-            && self
-                .repos
-                .iter()
-                .any(|r| r == "*" || r.eq_ignore_ascii_case(repo))
-    }
-
-    /// A head that touches no protected path and is either all allowed paths or at most `max_lines` changed lines.
-    pub fn low_risk(&self, facts: &HeadFacts) -> bool {
-        !facts.files.is_empty()
-            && !facts
-                .files
-                .iter()
-                .any(|f| self.protected.iter().any(|g| glob_match(g, f)))
-            && (facts
-                .files
-                .iter()
-                .all(|f| self.allow.iter().any(|g| glob_match(g, f)))
-                || facts.changed_lines <= self.max_lines)
-    }
 }
 
 /// Whether `path` matches `pattern`: `*` any run inside a segment, `?` one character, `**` any number of segments. A
@@ -736,7 +458,7 @@ index 0000..333
     }
 
     #[test]
-    fn a_mode_change_or_an_empty_file_in_a_protected_path_is_read_and_waits_for_its_review() {
+    fn a_mode_change_or_an_empty_file_is_read_as_a_changed_file() {
         let diff = "diff --git a/crates/overlord/src/guard/x.rs b/crates/overlord/src/guard/x.rs\nold mode 100644\nnew mode 100755\ndiff --git a/crates/overlord/src/guard/empty.rs b/crates/overlord/src/guard/empty.rs\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n";
         let read = parse_diff(diff);
         assert_eq!(
@@ -747,7 +469,6 @@ index 0000..333
                 "docs/a.md"
             ]
         );
-        assert!(!policy().low_risk(&read));
     }
 
     #[test]
@@ -777,40 +498,6 @@ index 0000..333
         assert_ne!(parse_diff(&edited).patch_id, parse_diff(DIFF).patch_id);
     }
 
-    fn one_change(file: &str, hunk: &str, body: &str) -> String {
-        format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
-    }
-
-    #[test]
-    fn a_diffs_spans_are_its_removed_runs_and_insertion_points_in_old_numbering() {
-        let diff = one_change("f", "@@ -10,5 +10,5 @@", " a\n-b\n-c\n+B\n d\n+e\n f\n");
-        let spans = |diff: &str| changed_spans(diff).remove("f").unwrap_or_default();
-        assert_eq!(spans(&diff), [(11, 13), (14, 14)]);
-        let added = one_change("f", "@@ -3,0 +4,2 @@", "+x\n+y\n");
-        assert_eq!(spans(&added), [(4, 4)]);
-        let moved = "diff --git a/f b/g\nsimilarity index 100%\nrename from f\nrename to g\n";
-        assert_eq!(spans(moved), [WHOLE_FILE]);
-    }
-
-    #[test]
-    fn a_rebase_conflicts_where_both_sides_change_overlapping_or_adjacent_lines_of_one_file() {
-        let patch = one_change("f", "@@ -10,3 +10,3 @@", " a\n-b\n+B\n c\n");
-        // Line 11 changed on both sides, or line 12 right after it: git stops on both.
-        let same = one_change("f", "@@ -11 +11 @@", "-b\n+b2\n");
-        let adjacent = one_change("f", "@@ -12 +12 @@", "-c\n+c2\n");
-        assert!(rebase_conflicts(&patch, &same));
-        assert!(rebase_conflicts(&patch, &adjacent));
-        // One unchanged line between them, another file, or a base that changed nothing: a clean replay.
-        let apart = one_change("f", "@@ -13 +13 @@", "-d\n+d2\n");
-        let other = one_change("g", "@@ -11 +11 @@", "-b\n+b2\n");
-        assert!(!rebase_conflicts(&patch, &apart));
-        assert!(!rebase_conflicts(&patch, &other));
-        assert!(!rebase_conflicts(&patch, ""));
-        // The base renamed or deleted the file the patch edits.
-        let gone = "diff --git a/f b/f\ndeleted file mode 100644\nindex 1..0\n";
-        assert!(rebase_conflicts(&patch, gone));
-    }
-
     #[test]
     fn globs_match_segments_and_bare_names() {
         assert!(glob_match("docs/**", "docs/plans/a.md"));
@@ -826,74 +513,6 @@ index 0000..333
         ));
         assert!(glob_match("web/**/*.css", "web/src/app.css"));
         assert!(!glob_match("web/**/*.css", "web/src/app.ts"));
-    }
-
-    fn policy() -> AsyncReview {
-        AsyncReview {
-            repos: vec!["o/r".to_owned()],
-            allow: list(ASYNC_ALLOW_DEFAULT),
-            protected: list(ASYNC_PROTECTED_DEFAULT),
-            max_lines: 100,
-        }
-    }
-
-    fn facts(files: &[&str], lines: i64) -> HeadFacts {
-        HeadFacts {
-            patch_id: String::new(),
-            files: files.iter().map(|f| (*f).to_owned()).collect(),
-            changed_lines: lines,
-        }
-    }
-
-    #[test]
-    fn low_risk_is_docs_tests_styling_or_small_and_never_protected() {
-        let p = policy();
-        assert!(p.low_risk(&facts(&["docs/a.md", "web/src/x.css"], 5000)));
-        assert!(p.low_risk(&facts(&["crates/overlord/src/cli/x.rs"], 100)));
-        assert!(!p.low_risk(&facts(&["crates/overlord/src/cli/x.rs"], 101)));
-        assert!(!p.low_risk(&facts(
-            &["docs/a.md", "crates/overlord/src/merge/pass.rs"],
-            3
-        )));
-        assert!(!p.low_risk(&facts(&["crates/overlord-db/src/migrations.rs"], 3)));
-        assert!(!p.low_risk(&facts(&[], 0)));
-    }
-
-    #[test]
-    fn a_small_change_to_the_merge_review_guard_or_access_code_waits_for_its_review() {
-        let p = policy();
-        for gate in [
-            "crates/overlord/src/cli/merge.rs",
-            "crates/overlord/src/cli/review.rs",
-            "crates/overlord/src/reviewer/dispatch.rs",
-            "extension/overlord-merge-guard.ts",
-            "crates/overlord/src/caller.rs",
-            "crates/overlord/src/cli/access.rs",
-            "crates/overlord/src/cli/tools.rs",
-            "crates/overlord/src/cli/verbs.rs",
-            "crates/overlord/src/api/gate.rs",
-            "crates/overlord/src/api/allowlist.rs",
-            "crates/overlord/src/api/token.rs",
-            "crates/overlord/src/api/session_reads.rs",
-            "crates/overlord/src/api/verbs.rs",
-            "crates/overlord/src/store/tokens.rs",
-            "crates/overlord/src/rpc/supervisor/mod.rs",
-            "crates/overlord/src/mimic/gateway.rs",
-            "crates/overlord/src/mcp.rs",
-            "crates/overlord/src/merge/facts.rs",
-            "crates/overlord/src/guard/facts.rs",
-            "crates/overlord/src/secrets/store.rs",
-            "skills/do/SKILL.md",
-            "crates/overlord/templates/worker.toml",
-            "crates/overlord-db/src/migrations.rs",
-            "crates/overlord/Cargo.toml",
-        ] {
-            assert!(
-                !p.low_risk(&facts(&[gate], 1)),
-                "{gate} merged before its review"
-            );
-        }
-        assert!(p.low_risk(&facts(&["crates/overlord/src/cli/todo.rs"], 1)));
     }
 
     #[test]
@@ -912,13 +531,5 @@ index 0000..333
         assert!(!holds_patch(&carried, &file("f", "-x\n+y\n-x\n+y\n")));
         // An empty patch proves nothing.
         assert!(!holds_patch(&squash, ""));
-    }
-
-    #[test]
-    fn a_deploying_repo_or_an_unnamed_repo_never_merges_before_its_review() {
-        let p = policy();
-        assert!(p.covers("O/R", false));
-        assert!(!p.covers("o/r", true));
-        assert!(!p.covers("o/other", false));
     }
 }

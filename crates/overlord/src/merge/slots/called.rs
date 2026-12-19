@@ -23,7 +23,7 @@ pub(crate) enum CalledChange<'a> {
         expires: f64,
         note: &'a str,
     },
-    /// The orchestrator's renumber fix-up becomes the head; the old head's reviewer goes.
+    /// The orchestrator's renumber fix-up becomes the head: the land merges it once its checks are green.
     AdoptRenumber {
         head: &'a str,
         expires: f64,
@@ -74,7 +74,7 @@ pub(crate) fn change_called(
             expires,
             note,
         } => db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, reviewer=NULL, expires_ts=?2, updated_ts=?3, note=?7
+            "UPDATE merge_slot SET head_sha=?1, expires_ts=?2, updated_ts=?3, note=?7
               WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
             params![new_head, expires, now, ws, no, head, note],
         )?,

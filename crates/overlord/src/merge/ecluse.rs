@@ -1,24 +1,23 @@
-//! The écluse lane: a repository écluse, the merge queue (Les-Sherpas/ecluse), lands is never landed by a call. Its lane
-//! is decided per slot, each slots pass reading it once per repository ([`Lanes`]):
+//! The écluse lane: a repository écluse, the merge queue (Les-Sherpas/ecluse), lands is never landed by a call.
+//! Everything up to `ready` is unchanged (order, attach, checks, self-review). Its lane is decided per slot, each slots
+//! pass reading it once per repository ([`Lanes`]):
 //!
 //! - **label lane**: [`LANE_FILE`] exists on the repository's default branch and the slot's base is that branch. The
-//!   round a slot is callable, overlordd runs the mass-deletion gate and the ready gate (`super::ready_gate`; a head
-//!   that fails it goes back to `preparing`, [`NOT_READY`], one whose checks still run waits a round), approves its
-//!   head as its own GitHub App and adds the file's label ([`label`]); écluse admits the labelled, green pull request
-//!   and merges it. Whether the head is green is judged as écluse admits it: on the file's `admission_checks`
-//!   ([`LaneFile`], `ci::admission_ci`), never on écluse's own check run, a red one left by an ejection or a queue-run
-//!   outage included;
+//!   round a slot is callable (ready, green; [`super::callable`]), overlordd runs the mass-deletion gate and the ready
+//!   gate (`super::ready_gate`; a head that fails it goes back to `preparing`, [`NOT_READY`], one whose checks still
+//!   run waits a round) and adds the file's label as its own GitHub App ([`label`]); écluse admits the labelled, green
+//!   pull request and merges it. Whether the head is green is judged as écluse admits it: on the file's
+//!   `admission_checks` ([`LaneFile`], `ci::admission_ci`), never on écluse's own check run, a red one left by an
+//!   ejection or a queue-run outage included;
 //! - else Overlord's own land.
 //!
-//! In the label lane only an approving verdict lets a slot through (no low-risk merge before its review), `merge_call`
-//! refuses the slot, and the land does nothing for one (a call made before the repository joined the lane waits for
-//! its call to end): only écluse merges there. When [`LANE_FILE`] cannot be read the lane is unknown and nothing is
-//! called, landed or labelled for the repository that pass. A `changes` verdict is posted to GitHub as the App's
-//! request for changes on the head. The slot settles `merged` from GitHub as any merged pull request does, and an
-//! ejection (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes
-//! a fix, or marks it ready again on the same head with a `ci_override` covering `écluse`, and it is labelled again,
-//! since the lane does not read écluse's check. A `ci_override` on the head covers, there too, only the checks it
-//! names.
+//! Overlord posts no GitHub review. `merge_call` refuses a slot of the label lane, and the land does nothing for one (a
+//! call made before the repository joined the lane waits for its call to end): only écluse merges there. When
+//! [`LANE_FILE`] cannot be read the lane is unknown and nothing is called, landed or labelled for the repository that
+//! pass. The slot settles `merged` from GitHub as any merged pull request does, and an ejection (écluse's check run
+//! `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes a fix, or marks it ready
+//! again on the same head with a `ci_override` covering `écluse`, and it is labelled again, since the lane does not
+//! read écluse's check. A `ci_override` on the head covers, there too, only the checks it names.
 //!
 //! écluse's API answers at `merge.ecluse-url` ([`URL_DEFAULT`], the shared GKE cluster), with the bearer token in the
 //! state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
@@ -64,11 +63,6 @@ pub const REFUSED: &str = "ecluse-refused";
 /// `<head> <why>`. Labelled once its session marks it ready again, on that head too.
 pub const NOT_READY: &str = "ecluse-not-ready";
 
-/// overlordd's App posted its approving review on the slot's head: detail, the head.
-pub const APPROVED: &str = "ecluse-approved";
-/// overlordd's App posted its request for changes on the slot's head, after a `changes` verdict: detail, the head.
-pub const CHANGES_REQUESTED: &str = "ecluse-changes-requested";
-
 /// The file whose presence on a repository's default branch puts the repository in the label lane: écluse reads its
 /// queue's settings there.
 pub const LANE_FILE: &str = ".github/ecluse.toml";
@@ -88,15 +82,14 @@ pub struct LaneFile {
 /// How a slot's pull request lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lane {
-    /// écluse admits it once it carries the file's label and overlordd's approval, on the file's admission checks
-    /// ([`label`]).
+    /// écluse admits it once it carries the file's label, on the file's admission checks ([`label`]).
     Label(LaneFile),
     /// Overlord's own land, after the orchestrator's call.
     Land,
 }
 
 impl Lane {
-    /// Whether écluse merges it: no call, no land, no merge before its review.
+    /// Whether écluse merges it: no call, no land.
     pub fn is_ecluse(&self) -> bool {
         !matches!(self, Lane::Land)
     }
@@ -235,134 +228,6 @@ async fn app_of(
     }))
 }
 
-/// GitHub's `reviewDecision` of `repo#pr`: `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
-async fn review_decision(
-    exec: &Arc<dyn Exec>,
-    auth: &GhAuth,
-    repo: &str,
-    pr: i64,
-) -> Result<String, Error> {
-    let number = pr.to_string();
-    let ran = gh(
-        exec,
-        auth,
-        &[
-            "gh",
-            "pr",
-            "view",
-            &number,
-            "--repo",
-            repo,
-            "--json",
-            "reviewDecision",
-        ],
-    )
-    .await;
-    if ran.code != 0 {
-        return Err(gh_error(
-            &format!("gh pr view {repo}#{pr} reviewDecision"),
-            &ran,
-        ));
-    }
-    let read: Value = serde_json::from_str(&ran.out)
-        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))?;
-    Ok(read
-        .get("reviewDecision")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned())
-}
-
-/// Post a review `event` (`APPROVE`, `REQUEST_CHANGES`) on `head` of `repo#pr`, as `auth`.
-async fn post_review(
-    exec: &Arc<dyn Exec>,
-    auth: &GhAuth,
-    repo: &str,
-    pr: i64,
-    head: &str,
-    event: &str,
-    body: &str,
-) -> Result<(), Error> {
-    let path = format!("repos/{repo}/pulls/{pr}/reviews");
-    let (event, commit, body) = (
-        format!("event={event}"),
-        format!("commit_id={head}"),
-        format!("body={body}"),
-    );
-    let ran = gh(
-        exec,
-        auth,
-        &[
-            "gh", "api", "-X", "POST", &path, "-f", &event, "-f", &commit, "-f", &body,
-        ],
-    )
-    .await;
-    if ran.code != 0 {
-        return Err(gh_error(&format!("gh api {path} ({event})"), &ran));
-    }
-    Ok(())
-}
-
-/// Make sure `slot`'s head carries an approving review by overlordd's App, once per head ([`APPROVED`]): posted unless
-/// GitHub already counts the pull request approved. The caller checked that Overlord's verdict approves this head.
-/// `Ok(Err(why))` when the App cannot approve there.
-pub(super) async fn ensure_approved(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    slot: &Slot,
-    pr: i64,
-) -> Result<Result<(), String>, Error> {
-    let (key, head) = (slot.workspace.as_str(), slot.head_sha.as_str());
-    if event_logged(&s.db(), key, slot.slot_no, APPROVED, head)? {
-        return Ok(Ok(()));
-    }
-    let auth = match app_of(&s.github, &slot.repo, "approve its head").await? {
-        Ok(auth) => auth,
-        Err(why) => return Ok(Err(why)),
-    };
-    if review_decision(exec, &auth, &slot.repo, pr).await? == "APPROVED" {
-        return Ok(Ok(()));
-    }
-    let body = format!(
-        "Overlord's review approved {} (merge slot {}).",
-        short(head),
-        slot.label()
-    );
-    post_review(exec, &auth, &slot.repo, pr, head, "APPROVE", &body).await?;
-    event(&s.db(), key, slot.slot_no, s.now(), APPROVED, head)?;
-    Ok(Ok(()))
-}
-
-/// Post `note`, a `changes` verdict on `slot`'s head, as the App's request for changes on that head, once per head
-/// ([`CHANGES_REQUESTED`]). `Ok(Err(why))` when the App cannot review there.
-pub(super) async fn request_changes(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    slot: &Slot,
-    pr: i64,
-    note: &str,
-) -> Result<Result<(), String>, Error> {
-    let (key, head) = (slot.workspace.as_str(), slot.head_sha.as_str());
-    if event_logged(&s.db(), key, slot.slot_no, CHANGES_REQUESTED, head)? {
-        return Ok(Ok(()));
-    }
-    let auth = match app_of(&s.github, &slot.repo, "request changes on its head").await? {
-        Ok(auth) => auth,
-        Err(why) => return Ok(Err(why)),
-    };
-    let body = if note.trim().is_empty() {
-        format!("Overlord's review asked for changes on {}.", short(head))
-    } else {
-        format!(
-            "Overlord's review asked for changes on {}: {note}",
-            short(head)
-        )
-    };
-    post_review(exec, &auth, &slot.repo, pr, head, "REQUEST_CHANGES", &body).await?;
-    event(&s.db(), key, slot.slot_no, s.now(), CHANGES_REQUESTED, head)?;
-    Ok(Ok(()))
-}
-
 /// Add `label` to `repo#pr`, as overlordd's App.
 pub(super) async fn add_label(
     exec: &Arc<dyn Exec>,
@@ -402,7 +267,7 @@ pub(super) async fn remove_label(
     Ok(())
 }
 
-/// Who writes labels on `repo`: overlordd's App, which also approved the head.
+/// Who writes labels on `repo`: overlordd's App.
 pub(super) async fn label_auth(
     github: &DaemonGithub,
     repo: &str,
@@ -506,9 +371,8 @@ fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
 
 /// Label callable `slot`'s head for écluse, once per head: what the land runs before a merge runs first (a sequenced
 /// entry that collides is renumbered by the orchestrator, one another labelled slot claims waits for it to land, then
-/// the mass-deletion and ready gates, on `lane`'s admission checks), then overlordd's App approves the head and adds
-/// `lane`'s label. The caller checked the plan lists it callable, Overlord's verdict approves its head, its admission
-/// checks pass and `merge.auto-merge` lets it go.
+/// the mass-deletion and ready gates, on `lane`'s admission checks), then overlordd's App adds `lane`'s label. The
+/// caller checked the plan lists it callable, its admission checks pass and `merge.auto-merge` lets it go.
 pub async fn label(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -556,9 +420,6 @@ pub async fn label(
         .is_none()
     {
         return Ok(());
-    }
-    if let Err(why) = ensure_approved(s, exec, slot, pr).await? {
-        return refuse(s, slot, &why, now).await;
     }
     let auth = match label_auth(&s.github, &slot.repo).await? {
         Ok(auth) => auth,
@@ -659,26 +520,6 @@ async fn withdraw(
         slot.state.as_str(),
         short(&slot.head_sha)
     );
-    Ok(())
-}
-
-/// Post a `changes` verdict counted on `slot`'s head to GitHub as overlordd's App's request for changes, once per head,
-/// when écluse lands its repository: GitHub then shows the pull request blocked, and écluse admits none of its heads
-/// until a new one is approved. The caller read its lane.
-pub async fn post_changes(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    slot: &Slot,
-    note: &str,
-) -> Result<(), Error> {
-    let Some(pr) = slot.pr else { return Ok(()) };
-    if let Err(why) = request_changes(s, exec, slot, pr, note).await? {
-        tracing::info!(
-            "overlordd: slots {}: {}: changes not posted to GitHub: {why}",
-            slot.workspace,
-            slot.label()
-        );
-    }
     Ok(())
 }
 

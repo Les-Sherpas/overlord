@@ -751,31 +751,6 @@ pub fn merged_links(db: &Db, key: &str, slug: &str) -> Result<Vec<(String, i64)>
     Ok(rows)
 }
 
-/// Give merge slot `slot_no`'s pull request its open link in place of its pending one, as an attach does, for tests
-/// that build slot rows by hand.
-#[cfg(test)]
-#[allow(
-    clippy::panic,
-    reason = "test support: a slot that cannot be linked is the test's failure"
-)]
-pub(crate) fn link_slot(db: &Db, key: &str, slot_no: i64) {
-    drop_pending(db, key, slot_no)
-        .unwrap_or_else(|e| panic!("link slot {slot_no}: {}", e.message()));
-    db.conn()
-        .execute(
-            "INSERT OR IGNORE INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-             SELECT workspace, slug, repo, base, '', pr, ?3, ?4, slot_no, 0
-               FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND pr IS NOT NULL",
-            params![
-                key,
-                slot_no,
-                LinkState::Open.as_str(),
-                How::MergeSlot.as_str()
-            ],
-        )
-        .unwrap_or_else(|e| panic!("link slot {slot_no}: {e}"));
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

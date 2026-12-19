@@ -1,5 +1,5 @@
 //! What a merge slot lands by: the workspace's `merge.auto-merge` option (`yes`, `no`, `ask`, `deploys-ask`), the `gh` account that reads
-//! and merges each owner's repositories (`github.accounts`), the merge method and review gate, and the repositories
+//! and merges each owner's repositories (`github.accounts`), the merge method, and the repositories
 //! whose merge deploys (`merge.deploys`).
 
 use overlord_core::Error;
@@ -20,7 +20,7 @@ pub const GITHUB_USER: &str = "github.user";
 /// comma separated; empty for none.
 pub const CONVENTIONAL_OWNERS: &str = "merge.conventional-owners";
 /// `merge.deploys`: `owner/repo` or `owner/*` patterns, comma separated, of the repositories whose merge deploys or
-/// applies to machines; empty for none. A merge there never goes ahead of its review.
+/// applies to machines; empty for none.
 pub const DEPLOYS: &str = "merge.deploys";
 /// `merge.auto-merge`: whether the orchestrator calls a ready merge slot (`yes`), never does (`no`), asks the user
 /// before each call (`ask`), or asks only for a slot whose repository deploys (`deploys-ask`). Read live, so a change
@@ -238,13 +238,6 @@ impl MergeMethod {
     }
 }
 
-/// `required`: a call waits for an `approved` verdict on the slot's head. The only gate: no setting turns review off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ReviewGate {
-    Required,
-}
-
 /// Whether a merge into `repo` deploys or applies to machines: `merge.deploys` lists it (GitHub names ignore case).
 /// GitHub cannot say so itself. `deploys-ask` reads it to decide whether a slot's call asks the user
 /// ([`AutoMerge::for_repo`]).
@@ -431,13 +424,5 @@ mod tests {
                 format!("\"{}\"", option.as_str())
             );
         }
-        assert_eq!(
-            serde_json::to_string(&ReviewGate::Required).unwrap(),
-            "\"required\""
-        );
-        assert_eq!(
-            serde_json::from_str::<ReviewGate>("\"required\"").unwrap(),
-            ReviewGate::Required
-        );
     }
 }

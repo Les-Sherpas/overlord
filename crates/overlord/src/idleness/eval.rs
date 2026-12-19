@@ -598,7 +598,6 @@ pub fn builder_prompt() -> Result<String, Error> {
             workspace_label: Some(&label),
             vocab: &vocab,
             profile: Profile::Worker,
-            instance: None,
         },
     )?;
     render_session_prompt(&db, KEY, WORKER, false, Some(Profile::Worker), Some(&brief))
@@ -1177,7 +1176,7 @@ mod tests {
         ))
         .unwrap();
         let fixtures = load_fixtures(&document).unwrap();
-        assert!(fixtures.len() >= 73 + 18 + 22 + 5 + 6, "{}", fixtures.len());
+        assert!(fixtures.len() >= 73 + 18 + 18 + 5 + 6, "{}", fixtures.len());
         for n in 1..=73 {
             let id = format!("E{n:02}");
             assert!(

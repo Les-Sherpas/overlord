@@ -4,10 +4,8 @@
 use super::*;
 
 use crate::merge::facts::{HeadFacts, save_head_facts};
-use crate::merge::slots::{PrNow, Settled, count_events, settle, settlement};
+use crate::merge::slots::{PrNow, Settled, count_events, self_review_on, settle, settlement};
 use overlord_core::github::PrState;
-
-const LOW_RISK_REPO: &str = "Les-Sherpas/overlord";
 
 impl Suite {
     /// What `head` of `REPO#pr` changes, as overlordd would have read it off GitHub.
@@ -17,15 +15,13 @@ impl Suite {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             changed_lines: 10,
         };
-        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, &[], T0).unwrap();
+        save_head_facts(&self.db(), KEY, repo, pr, head, &facts, T0).unwrap();
     }
 
-    /// `REPO#pr` ready on `head`, its files known, and approved: a slot the orchestrator may call.
+    /// `REPO#pr` ready on `head`, its files known, and self-reviewed: a slot the orchestrator may call.
     fn callable(&self, slug: &str, pr: i64, head: &str, files: &[&str], order: &[&str]) -> i64 {
         self.touches(REPO, pr, head, files);
-        let slot = self.ready(slug, pr, head, order);
-        assert_eq!(self.approve_pr(MAIN, pr, head).code, 0);
-        slot
+        self.ready(slug, pr, head, order)
     }
 }
 
@@ -49,7 +45,6 @@ fn a_pull_request_whose_title_is_no_conventional_commit_is_neither_attached_nor_
     s.retitle(REPO, 10, "feat(merge): order early");
     assert_eq!(s.attach(slot, 10).code, 0);
     assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     // Retitled after the attach: the call reads the title again and calls nothing.
     s.retitle(REPO, 10, "Order early");
     let refused = s.call(slot);
@@ -91,7 +86,6 @@ fn conventional_owners_unset_refuses_and_empty_means_none() {
     crate::store::stored::store_value(&s.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
     assert_eq!(s.attach(slot, 10).code, 0);
     assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     crate::store::stored::forget_value(&s.db(), KEY, "merge.conventional-owners").unwrap();
     let refused = s.call(slot);
     assert_eq!(refused.code, 1, "{}", refused.out);
@@ -106,13 +100,12 @@ fn conventional_owners_unset_refuses_and_empty_means_none() {
     assert_eq!(s.call(slot).code, 0);
 }
 
-/// A slot ready and approved, its repository's lane read from `.github/ecluse.toml` on `main` as `answer` says.
+/// A ready slot, its repository's lane read from `.github/ecluse.toml` on `main` as `answer` says.
 fn ready_slot_with_lane_file(s: &Suite, answer: Result<&str, &str>) -> i64 {
     s.pr(REPO, 10, "OPEN", "main", SHA);
     let slot = s.order("fix-one", &[]).slot();
     assert_eq!(s.attach(slot, 10).code, 0);
     assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     s.gh.set_file(REPO, crate::merge::ecluse::LANE_FILE, "main", answer);
     slot
 }
@@ -171,7 +164,6 @@ fn a_slot_on_an_owner_without_a_gh_account_is_refused_naming_github_accounts() {
     let slot = s.order("fix-one", &[]).slot();
     assert_eq!(s.attach(slot, 10).code, 0);
     assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     crate::store::stored::forget_value(&s.db(), KEY, "github.accounts").unwrap();
     let refused = s.call(slot);
     assert_eq!(refused.code, 1, "{}", refused.out);
@@ -194,7 +186,6 @@ fn a_slot_goes_from_ordered_to_merged_through_attach_ready_and_a_call() {
     assert_eq!(attached.code, 0, "{}", attached.err);
     assert_eq!(s.slot(slot).state.as_str(), "preparing");
     // The gate is the session's to run: a slot that is not marked ready is not called.
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let early = s.call(slot);
     assert_eq!(early.code, 1, "{}", early.err);
     assert_eq!(
@@ -240,7 +231,17 @@ fn a_slot_goes_from_ordered_to_merged_through_attach_ready_and_a_call() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(kinds, ["ordered", "attached", "ready", "called", "merged"]);
+    assert_eq!(
+        kinds,
+        [
+            "ordered",
+            "attached",
+            "self-review",
+            "ready",
+            "called",
+            "merged"
+        ]
+    );
 }
 
 #[test]
@@ -352,7 +353,7 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
 }
 
 #[test]
-fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
+fn only_the_orchestrator_calls_a_ready_slot_on_its_current_head_once() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
     let at = ["--slot", "1"];
@@ -368,15 +369,6 @@ fn only_the_orchestrator_calls_a_ready_slot_on_an_approved_current_head_once() {
             refused.out
         );
     }
-    let unreviewed = s.call(slot);
-    assert!(
-        unreviewed.error().contains("no approving verdict"),
-        "{}",
-        unreviewed.out
-    );
-
-    let approved = s.approve(MAIN, SHA);
-    assert_eq!(approved.code, 0, "{}", approved.err);
     // GitHub's head moved since the slot was marked ready: the call waits for the session to refresh it.
     s.pr(REPO, 10, "OPEN", "main", HEAD2);
     let stale = s.call(slot);
@@ -455,7 +447,6 @@ fn an_ordered_slot_is_not_called_and_neither_is_one_whose_pull_request_is_not_re
         ordered.out
     );
     assert_eq!(s.attach(slot, 10).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     assert_eq!(
         s.call(slot).error(),
         "slot #1 is preparing: only a ready slot is called"
@@ -463,103 +454,10 @@ fn an_ordered_slot_is_not_called_and_neither_is_one_whose_pull_request_is_not_re
     assert_eq!(s.states(), [(1, "preparing".to_owned())]);
 }
 
-/// The base point `HEAD2` was rebased onto.
-const ONTO: &str = "0000000000000000000000000000000000000001";
-
-fn diff_of(file: &str, hunk: &str, body: &str) -> String {
-    format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{hunk}\n{body}")
-}
-
-impl Suite {
-    /// `#10` ready on `SHA`, what it changes read, approved by the main session; then pushed as `HEAD2`, the same
-    /// patch rebased onto `ONTO`, whose base changed `base_change` since `SHA`'s base point. The push's
-    /// `merge update --head`.
-    fn rebase_pushed(&self, new_patch: &str, base_change: &str) -> (i64, Ran) {
-        let patch = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
-        self.gh.set_diff("main", SHA, &patch);
-        let slot = self.ready("fix-one", 10, SHA, &[]);
-        assert_eq!(self.approve(MAIN, SHA).code, 0);
-        self.gh.set_diff("main", HEAD2, new_patch);
-        self.gh.set_merge_base("main", HEAD2, ONTO);
-        self.gh.set_diff(ONTO, SHA, &patch);
-        self.gh.set_diff(SHA, ONTO, base_change);
-        self.pr(REPO, 10, "OPEN", "main", HEAD2);
-        let pushed = self.update(slot, &["--head", HEAD2]);
-        assert_eq!(pushed.code, 0, "{}", pushed.err);
-        (slot, pushed)
-    }
-
-    fn asks_on(&self, sha: &str) -> i64 {
-        self.db()
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM review_requests WHERE pr=10 AND sha=?1",
-                [sha],
-                |r| r.get(0),
-            )
-            .unwrap()
-    }
-}
-
-#[test]
-fn a_clean_rebase_pushed_keeps_the_approval_and_asks_the_pool_nothing() {
-    let s = Suite::new();
-    // The base gained lines at the top of the file, one unchanged line above the PR's: the patch replays, its hunk
-    // merely moved down.
-    let moved = diff_of("src/a.rs", "@@ -7,3 +7,3 @@", " a\n-b\n+B\n c\n");
-    let above = diff_of("src/a.rs", "@@ -0,0 +1,6 @@", "+1\n+2\n+3\n+4\n+5\n+6\n");
-    let (slot, pushed) = s.rebase_pushed(&moved, &above);
-    assert_eq!(
-        pushed.json()["review"],
-        json!(format!("approved ({}, as {})", &HEAD2[..7], &SHA[..7]))
-    );
-    assert_eq!(s.asks_on(HEAD2), 0, "no review is asked of the pool");
-    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
-    assert_eq!(
-        s.call(slot).code,
-        0,
-        "the approval carried over is the call's"
-    );
-}
-
-#[test]
-fn a_push_whose_patch_changed_asks_the_pool_again() {
-    let s = Suite::new();
-    let edited = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B2\n c\n");
-    let below = diff_of("src/a.rs", "@@ -20 +20,2 @@", " z\n+1\n");
-    let (slot, pushed) = s.rebase_pushed(&edited, &below);
-    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
-    assert_eq!(s.asks_on(HEAD2), 1);
-    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
-    assert!(
-        s.call(slot)
-            .error()
-            .contains("no approving verdict on 2222222")
-    );
-}
-
-#[test]
-fn a_rebase_that_conflicted_asks_the_pool_again_though_the_patch_is_the_same() {
-    let s = Suite::new();
-    // The base changed the line right after the PR's: git stopped there, and the resolution kept the PR's lines.
-    let same = diff_of("src/a.rs", "@@ -1,3 +1,3 @@", " a\n-b\n+B\n c\n");
-    let next_line = diff_of("src/a.rs", "@@ -3 +3 @@", "-c\n+c2\n");
-    let (slot, pushed) = s.rebase_pushed(&same, &next_line);
-    assert_eq!(pushed.json()["review"], json!("waiting for a reviewer"));
-    assert_eq!(s.asks_on(HEAD2), 1);
-    assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
-    assert!(
-        s.call(slot)
-            .error()
-            .contains("no approving verdict on 2222222")
-    );
-}
-
 #[test]
 fn a_push_sends_a_ready_slot_back_to_preparing_on_its_new_head() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     s.pr(REPO, 10, "OPEN", "main", HEAD2);
     let pushed = s.update(slot, &["--head", HEAD2]);
     assert_eq!(pushed.code, 0, "{}", pushed.err);
@@ -571,14 +469,9 @@ fn a_push_sends_a_ready_slot_back_to_preparing_on_its_new_head() {
         s.call(slot).error(),
         "slot #1 is preparing: only a ready slot is called"
     );
-    // Its gate green on the new head, the slot is ready; the review of that head is still to come.
+    // Its gate green and the new head self-reviewed, the slot is ready again and callable.
     assert_eq!(s.update(slot, &["--ready"]).json()["state"], "ready");
-    assert!(
-        s.call(slot)
-            .error()
-            .contains("no approving verdict on 2222222"),
-        "the old head's verdict is not the new head's"
-    );
+    assert_eq!(s.call(slot).code, 0);
     let unattached = s.order("fix-two", &[]).slot();
     let early = s.update(unattached, &["--head", HEAD3]);
     assert!(
@@ -589,7 +482,7 @@ fn a_push_sends_a_ready_slot_back_to_preparing_on_its_new_head() {
 }
 
 #[test]
-fn a_short_head_of_the_same_commit_is_completed_and_keeps_the_slot_ready_and_its_review() {
+fn a_short_head_of_the_same_commit_is_completed_and_keeps_the_slot_ready() {
     let s = Suite::new();
     let slot = s.callable("fix-one", 10, SHA, &["src/a.rs"], &[]);
     let short = s.update(slot, &["--head", &SHA[..7]]);
@@ -641,11 +534,10 @@ fn a_head_that_is_no_sha_or_not_the_pull_requests_is_refused() {
 }
 
 #[test]
-fn a_stored_short_or_placeholder_head_is_completed_without_a_new_review() {
+fn a_stored_short_or_placeholder_head_is_completed_and_the_slot_stays_ready() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
     let db = s.db();
-    reassign_reviewer(&db, KEY, slot, Some(REV), T0).unwrap();
     let open = PrNow {
         state: PrState::Open,
         head: Some(SHA),
@@ -668,12 +560,8 @@ fn a_stored_short_or_placeholder_head_is_completed_without_a_new_review() {
         assert!(settle(&db, KEY, &live, &settled, T0 + 60.0).unwrap());
         let after = slot_of_no(&db, KEY, slot).unwrap().unwrap();
         assert_eq!(
-            (
-                after.head_sha.as_str(),
-                after.state.as_str(),
-                after.reviewer.as_deref()
-            ),
-            (SHA, "ready", Some(REV)),
+            (after.head_sha.as_str(), after.state.as_str()),
+            (SHA, "ready"),
             "{stored:?}"
         );
     }
@@ -682,11 +570,10 @@ fn a_stored_short_or_placeholder_head_is_completed_without_a_new_review() {
 }
 
 #[test]
-fn a_real_move_settles_head_moved_drops_the_reviewer_and_asks_the_review_again() {
+fn a_real_move_settles_head_moved_and_the_new_head_needs_its_own_self_review() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
     let db = s.db();
-    reassign_reviewer(&db, KEY, slot, Some(REV), T0).unwrap();
     let live = slot_of_no(&db, KEY, slot).unwrap().unwrap();
     let moved = PrNow {
         state: PrState::Open,
@@ -704,15 +591,10 @@ fn a_real_move_settles_head_moved_drops_the_reviewer_and_asks_the_review_again()
     assert!(settle(&db, KEY, &live, &settled, T0 + 60.0).unwrap());
     let after = slot_of_no(&db, KEY, slot).unwrap().unwrap();
     assert_eq!(
-        (
-            after.head_sha.as_str(),
-            after.state.as_str(),
-            after.reviewer.as_deref()
-        ),
-        (HEAD2, "preparing", None)
+        (after.head_sha.as_str(), after.state.as_str()),
+        (HEAD2, "preparing")
     );
-    let gate = crate::merge::slots::review_gate(&db, KEY, REPO).unwrap();
-    assert!(crate::merge::slots::ask_review(&db, KEY, &after, gate, T0 + 61.0).unwrap());
+    assert_eq!(self_review_on(&db, KEY, &after).unwrap(), None);
     // GitHub showing no full sha settles nothing.
     let blank = PrNow {
         state: PrState::Open,
@@ -848,7 +730,6 @@ fn the_orchestrator_never_calls_its_own_slot() {
         T0,
     );
     s.pr(REPO, 10, "OPEN", "main", SHA);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let own = s.call(1);
     assert_eq!(own.code, 1, "{}", own.err);
     assert!(own.error().contains("orchestrator's own"), "{}", own.out);
@@ -859,7 +740,6 @@ fn revoke_is_the_orchestrator_s_the_main_session_s_or_the_user_s_and_a_revoked_s
  {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let not_called = s.merge(Some(ORCH), "revoke", &["--slot", "1", "--reason", "x"]);
     assert!(
         not_called.error().contains("only a called slot is revoked"),
@@ -904,7 +784,6 @@ fn two_slots_of_a_lane_are_called_together_only_when_they_change_disjoint_files(
         let slot = s.order("fix-two", &[]).slot();
         assert_eq!(s.attach(slot, 13).code, 0);
         assert_eq!(s.update(slot, &["--ready"]).code, 0);
-        assert_eq!(s.approve_pr(MAIN, 13, &head(13)).code, 0);
         slot
     };
     assert_eq!(
@@ -999,7 +878,6 @@ fn ready_under(mode: &str) -> (Suite, i64) {
         T0,
     );
     s.pr(REPO, 5, "OPEN", "main", SHA);
-    assert_eq!(s.approve_pr(MAIN, 5, SHA).code, 0);
     (s, slot.slot_no)
 }
 
@@ -1059,6 +937,7 @@ fn auto_merge_ask_calls_a_slot_only_once_the_user_approved_it_and_asks_again_aft
     // The approval was spent by the call: a call that ran out needs a new one.
     let db = s.db();
     crate::merge::slots::revoke(&db, KEY, slot, "stuck", T0 + 10.0).unwrap();
+    s.self_reviewed(slot, SHA);
     crate::merge::slots::refresh(
         &db,
         KEY,
@@ -1186,7 +1065,6 @@ fn a_call_past_its_deadline_expires_and_the_session_marking_it_ready_again_keeps
     let s = Suite::new();
     let early = s.ready("fix-one", 10, SHA, &[]);
     let later = s.ready("fix-two", 11, HEAD2, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let called = s.merge(
         Some(ORCH),
         "call",
@@ -1249,43 +1127,6 @@ fn a_call_past_its_deadline_expires_and_the_session_marking_it_ready_again_keeps
 }
 
 #[test]
-fn a_low_risk_head_is_called_before_its_review() {
-    let s = Suite::new();
-    crate::store::stored::store_value(&s.db(), KEY, "merge.async_review.repos", LOW_RISK_REPO, T0)
-        .unwrap();
-    let call = |s: &Suite, pr: i64, head: &str, files: &[&str]| {
-        s.touches(LOW_RISK_REPO, pr, head, files);
-        s.pr_body(LOW_RISK_REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
-        let ordered = s.merge(
-            Some(ANN),
-            "order",
-            &["--slug", "fix-one", "--repo", LOW_RISK_REPO],
-        );
-        let slot = ordered.slot();
-        let pr_arg = pr.to_string();
-        let attached = s.merge(
-            Some(ANN),
-            "attach",
-            &["--slot", &slot.to_string(), "--pr", &pr_arg],
-        );
-        assert_eq!(attached.code, 0, "{}{}", attached.out, attached.err);
-        assert_eq!(s.update(slot, &["--ready"]).code, 0);
-        s.call(slot)
-    };
-    let guarded = call(&s, 5, SHA, &["crates/overlord/src/merge/slots.rs"]);
-    assert_eq!(guarded.code, 1, "{}", guarded.err);
-    assert!(
-        guarded.error().contains("no approving verdict"),
-        "{}",
-        guarded.out
-    );
-    let docs = call(&s, 6, HEAD2, &["docs/design/note.md"]);
-    assert_eq!(docs.code, 0, "{}{}", docs.out, docs.err);
-    assert_eq!(docs.json()["async_review"], json!(true));
-    assert_eq!(docs.json()["state"], "called");
-}
-
-#[test]
 fn a_call_is_not_held_back_by_an_overlapping_slot_that_holds_no_pull_request() {
     let s = Suite::new();
     let idle = s
@@ -1301,7 +1142,6 @@ fn a_call_is_not_held_back_by_an_overlapping_slot_that_holds_no_pull_request() {
         SHA,
         &["--areas", "crates/overlord/src/prompts", "--size", "small"],
     );
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
 
     let called = s.call(ready);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
@@ -1315,7 +1155,6 @@ fn update_depends_with_no_value_clears_them_and_the_slot_is_called() {
     let first = s.order("fix-one", &[]).slot();
     s.touches(REPO, 10, SHA, &["a.rs"]);
     let second = s.ready("fix-two", 10, SHA, &["--depends", &first.to_string()]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     assert_eq!(s.slot(second).depends, [first]);
     assert!(
         s.call(second)
@@ -1364,7 +1203,6 @@ fn the_orchestrator_waives_a_dependency_with_a_reason_that_is_logged_and_told_to
     let holder = s.order("fix-one", &[]).slot();
     s.touches(REPO, 10, SHA, &["a.rs"]);
     let waiting = s.ready("fix-two", 10, SHA, &["--depends", &holder.to_string()]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
 
     let args = [
         "--slot",

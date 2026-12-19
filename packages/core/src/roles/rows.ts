@@ -1,30 +1,22 @@
 import type {
-  ReviewerSession,
   RunView,
   SlotRow,
   Snapshot,
-  StandingSession,
   TrainView,
   WatcherOut,
 } from "@overlord/api/client/types.gen";
-import { isReviewer, standingSessions } from "@overlord/api/snapshot";
+import { standingSessions } from "@overlord/api/snapshot";
 import type { Vocab } from "@overlord/api/vocab";
 import { type SessionStatusKey, sessionState } from "../sessions/status";
 import { clockTime, DAY_MS, instant, spanShort } from "../time";
 import { stateWord, word } from "../vocab";
 
 /**
- * Which standing role a row is: the orchestrator and the review pool (sessions that stay up), a source's scans, the
- * ticket watchers, or a job the overlord runs on a timer; in the order the table groups them.
+ * Which standing role a row is: the orchestrator (a session that stays up), a source's scans, the ticket watchers, or
+ * a job the overlord runs on a timer; in the order the table groups them.
  */
-export type RoleKind = "orchestrator" | "reviewer" | "scout" | "watcher" | "job";
-export const ROLE_KINDS: readonly RoleKind[] = [
-  "orchestrator",
-  "reviewer",
-  "scout",
-  "watcher",
-  "job",
-];
+export type RoleKind = "orchestrator" | "scout" | "watcher" | "job";
+export const ROLE_KINDS: readonly RoleKind[] = ["orchestrator", "scout", "watcher", "job"];
 
 /**
  * Where one ticket's watcher stands: `held`, no session is on its ticket so nothing updates it; `failing`, its last
@@ -169,8 +161,7 @@ export type RoleRow = {
   /** The watchers' facts; null for every other row. */
   readonly watchers: WatchersFacts | null;
   /**
-   * Whether it is at work now: a scout's or a job's run running, the orchestrator in a turn, a reviewer reviewing
-   * with its session up.
+   * Whether it is at work now: a scout's or a job's run running, the orchestrator in a turn.
    */
   readonly running: boolean;
 };
@@ -217,16 +208,6 @@ export function trainLine(t: TrainView): string {
   return `${t.repo}#${t.base} ${name} · ${t.driver}${stale}`;
 }
 
-/** What a reviewer is doing: the request it reviews while it reviews one, else that it is idle. */
-function reviewerDoing(s: StandingSession | ReviewerSession, idle: string): string {
-  if (!isReviewer(s) || s.state !== "reviewing" || (s.reviewing ?? "") === "") {
-    return `${idle}, no review`;
-  }
-  return s.held_minutes === null
-    ? `reviewing ${s.reviewing}`
-    : `reviewing ${s.reviewing} for ${s.held_minutes} min`;
-}
-
 /** The merge slots the board lists: every live one that rides no train and is not a train's own pull request. */
 export function boardSlots(status: Snapshot["status"]): SlotRow[] {
   if (status === null) {
@@ -240,7 +221,7 @@ export function boardSlots(status: Snapshot["status"]): SlotRow[] {
 }
 
 /**
- * The workspace's standing roles as the table's rows: the orchestrator and each reviewer with its live state, model,
+ * The workspace's standing roles as the table's rows: the orchestrator with its live state, model,
  * last activity and what it does; each source switched on with its next scan and last run; the ticket watchers, one
  * row with their model and a line per open ticket; then each job with its run and its cron row's next firing.
  */
@@ -262,31 +243,26 @@ export function roleRows(panel: Snapshot): RoleRow[] {
   };
   return [
     ...standingSessions(status).map((s): RoleRow => {
-      const kind: RoleKind = s.profile === "orchestrator" ? "orchestrator" : "reviewer";
       const own = s.model ?? null;
       const live = sessionState(panel, s.name).status;
-      const doing =
-        kind === "orchestrator" ? orchestratorDoing(slots, trains, idle) : reviewerDoing(s, idle);
+      const doing = orchestratorDoing(slots, trains, idle);
       return {
         detail: "",
-        id: `${kind}:${s.name}`,
-        kind,
+        id: `orchestrator:${s.name}`,
+        kind: "orchestrator",
         name: s.name,
         next: null,
         run: null,
-        running:
-          kind === "orchestrator"
-            ? live === "working"
-            : live !== "stopped" && isReviewer(s) && s.state === "reviewing",
+        running: live === "working",
         session: {
           active: instant(s.last_activity),
           doing,
           inherited: own === null && workspaceModel !== null,
           model: own ?? workspaceModel,
           status: live,
-          slots: kind === "orchestrator" ? slots : [],
-          trains: kind === "orchestrator" ? trains : [],
-          carried: kind === "orchestrator" ? carried : [],
+          slots,
+          trains,
+          carried,
         },
         source: "",
         watchers: null,

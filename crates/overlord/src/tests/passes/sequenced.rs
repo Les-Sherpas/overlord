@@ -1,13 +1,12 @@
 //! Sequenced paths: a repository declares them in `.overlord/merge.toml`; a slot whose head changes one its base changed
 //! since the branch point is never sent back to its session: the orchestrator renumbers it at its call, with the one push
-//! the guard lets it make, and the land merges the fix-up head once its review approved it.
+//! the guard lets it make, and the land merges the fix-up head once its checks are green.
 
 use super::*;
 use crate::merge::land::MERGED;
 use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED, renumber_push_allowed};
 use crate::merge::sequenced::{CLAIMED, COLLISION};
 use crate::merge::slots::slot_json;
-use crate::reviewer::requests::open_merge_request;
 use crate::sha::short;
 
 const MIGRATIONS: &str = "crates/db/src/migrations.rs";
@@ -47,6 +46,10 @@ fn base_step(fx: &Fx, head: &str, status: &str) {
 
 /// `#5` open on `head`, green and up to date with `main`, as both the round's read and the land read it.
 fn open_green(fx: &Fx, head: &str, mergeable: &str) {
+    open_run(fx, head, mergeable, "COMPLETED", "SUCCESS");
+}
+
+fn open_run(fx: &Fx, head: &str, mergeable: &str, status: &str, conclusion: &str) {
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on(
         "gh pr view",
@@ -57,7 +60,7 @@ fn open_green(fx: &Fx, head: &str, mergeable: &str) {
                 "additions": 1, "deletions": 0, "changedFiles": 1, "isDraft": false, "mergeable": mergeable,
                 "mergeStateStatus": if mergeable == "CONFLICTING" { "DIRTY" } else { "CLEAN" },
                 "statusCheckRollup": [{
-                    "name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS",
+                    "name": "pr / rust", "status": status, "conclusion": conclusion,
                     "detailsUrl": "https://ci.example/run/9",
                 }],
             })
@@ -66,15 +69,6 @@ fn open_green(fx: &Fx, head: &str, mergeable: &str) {
     );
     fx.exec.on("--jq .behind_by", Ran::ok("0"));
     fx.exec.on("branches/main --jq", Ran::ok(""));
-}
-
-/// `#5` approved on `head` by its reviewer `Rev`.
-fn approve(fx: &Fx, head: &str, at: f64) {
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{head}', 'Rev', 'approved', 'ok', {at});"
-    ));
 }
 
 fn told(fx: &Fx, who: &str) -> Vec<String> {
@@ -93,7 +87,7 @@ async fn round(fx: &Fx, pass: &mut SlotsPass, at: f64) {
 
 fn ready_to_call() -> String {
     format!(
-        "slot #1 ({MERGE_REPO}#5) is ready to call: approved, green on {}. Call it (`merge_call` with `slot`: 1).",
+        "slot #1 ({MERGE_REPO}#5) is ready to call: green on {}. Call it (`merge_call` with `slot`: 1).",
         short(HEAD_A)
     )
 }
@@ -105,7 +99,6 @@ async fn a_repository_that_declares_nothing_has_no_path_checked_and_its_slot_is_
     orchestrator(&fx);
     open_green(&fx, HEAD_A, "MERGEABLE");
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
-    approve(&fx, HEAD_A, T0);
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
@@ -125,7 +118,6 @@ async fn a_declared_path_the_base_changed_since_the_branch_point_is_logged_and_n
     declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
     base_step(&fx, HEAD_A, "diverged");
-    approve(&fx, HEAD_A, T0);
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
@@ -165,7 +157,6 @@ async fn a_declared_path_whose_base_change_the_branch_holds_is_clear() {
         &format!("compare/{BASE_STEP}...{HEAD_A} --jq .status"),
         Ran::ok("ahead"),
     );
-    approve(&fx, HEAD_A, T0);
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
@@ -206,10 +197,10 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
 }
 
 /// The renumber, end to end: the land asks the orchestrator once, the guard opens the slot's branch to it alone, the
-/// fix-up head it pushes is adopted and reviewed, and only an approved, green fix-up merges.
+/// fix-up head it pushes is adopted, and a green fix-up merges with no review.
 #[tokio::test]
-async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchestrator_then_reviewed_then_landed()
- {
+async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchestrator_then_landed()
+{
     let fx = Fx::new();
     merge_slot(&fx, "called");
     orchestrator(&fx);
@@ -247,7 +238,6 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
     base_step(&fx, HEAD_A, "diverged");
-    approve(&fx, HEAD_A, T0);
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
@@ -298,7 +288,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     assert_eq!(told(&fx, "Orch").len(), 1, "asked once per head");
 
     // The orchestrator rebased on main, renumbered and pushed one fix-up commit.
-    open_green(&fx, HEAD_B, "MERGEABLE");
+    open_run(&fx, HEAD_B, "MERGEABLE", "IN_PROGRESS", "");
     diff(&fx, HEAD_B, MIGRATIONS, "step 62");
     base_step(&fx, HEAD_B, "ahead");
     round(&fx, &mut pass, T0 + 3.0).await;
@@ -311,15 +301,9 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     );
     assert_eq!(slot.head_sha, HEAD_B);
     assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
-    assert!(
-        open_merge_request(&fx.db(), KEY, MERGE_REPO, 5, HEAD_B)
-            .unwrap()
-            .is_some(),
-        "the fix-up's review is asked while it is called"
-    );
     assert_eq!(
         slot.note.as_deref(),
-        Some("landing: waiting for the review of the renumber bbbbbbb")
+        Some("landing: waiting for 1 check on bbbbbbb")
     );
     none(&fx.exec.calls("pulls/5/merge"));
     assert!(
@@ -327,8 +311,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
         "the push closes once its head is adopted"
     );
     none(&told(&fx, "Ann"));
-
-    approve(&fx, HEAD_B, T0 + 4.0);
+    open_green(&fx, HEAD_B, "MERGEABLE");
     round(&fx, &mut pass, T0 + 5.0).await;
     assert_eq!(
         merge_slot_now(&fx).note,

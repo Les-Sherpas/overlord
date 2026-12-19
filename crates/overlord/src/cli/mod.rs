@@ -33,7 +33,6 @@ mod plugin;
 mod prompt;
 mod restore_sync;
 mod review;
-mod reviewer;
 mod role;
 mod rule;
 mod schedule;
@@ -969,7 +968,6 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     role::register(&mut registry)?;
     supervisor::register(&mut registry)?;
     lifecycle::register(&mut registry)?;
-    reviewer::register(&mut registry)?;
     mcp_auth::register(&mut registry)?;
     vigie::register(&mut registry)?;
     let leaves = leaf_paths(registry.root(), "");

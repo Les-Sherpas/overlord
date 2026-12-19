@@ -123,7 +123,7 @@ pub async fn tell_moved_holders(
         let shown_from = if from.is_empty() { "nobody" } else { from };
         let new = format!(
             "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update it and fix what comes \
-             back; overlord marks it ready once approved and green, and lands it once it is called.{yours}",
+             back; overlord marks it ready once its head is self-reviewed clean (`merge_review`) and green, and lands it once it is called.{yours}",
             slot.label(),
             slot.slug,
         );

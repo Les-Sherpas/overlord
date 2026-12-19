@@ -114,7 +114,7 @@ pub const COMMON: &str = "common";
 pub const MERGE: &str = "merge";
 /// The peers rule: how a session reaches its verbs and the other sessions. Every stack but the main session's.
 pub const PEERS: &str = "peers";
-/// What every pull request is held to: the worker's, reviewer's and orchestrator's stacks.
+/// What every pull request is held to: the worker's and orchestrator's stacks.
 pub const DELIVERY_BASICS: &str = "delivery-basics";
 /// What Overlord leaves to omp: the main session's and the worker's stacks.
 pub const DELEGATE_TO_OMP: &str = "delegate-to-omp";
@@ -851,11 +851,6 @@ mod tests {
                     Kind::Ruled
                 ),
                 (
-                    "reviewer".into(),
-                    Scope::Local(Profile::Reviewer),
-                    Kind::Ruled
-                ),
-                (
                     "orchestrator".into(),
                     Scope::Local(Profile::Orchestrator),
                     Kind::Ruled
@@ -958,12 +953,12 @@ mod tests {
         assert!(e.is_refusal() && e.message().contains("`nope`"), "{e:?}");
         db.conn()
             .execute(
-                "INSERT INTO parts (workspace, id, title, scope, role, kind, created_ts) VALUES (?, 'mine', 'Mine', 'local', 'reviewer', 'ruled', 0)",
+                "INSERT INTO parts (workspace, id, title, scope, role, kind, created_ts) VALUES (?, 'mine', 'Mine', 'local', 'documentalist', 'ruled', 0)",
                 [KEY],
             )
             .unwrap();
         let mine = part(&db, KEY, "mine").unwrap();
-        assert_eq!(mine.scope, Scope::Local(Profile::Reviewer));
+        assert_eq!(mine.scope, Scope::Local(Profile::Documentalist));
         assert!(mine.shipped.is_none() && mine.shipped_doc().unwrap().rules.is_empty());
         assert!(part(&db, "/other", "mine").is_err());
     }

@@ -1454,6 +1454,23 @@ END;",
     // 128: a slot its session holds back (`merge update --hold`, `overlord::merge::auto_ready`): `hold_reason` is why,
     // null when not held. A held slot is never marked ready by overlordd and refuses `ready` until released.
     &|c: &Connection| c.execute_batch("ALTER TABLE merge_slot ADD COLUMN hold_reason TEXT;"),
+    // 129: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
+    // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
+    // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
+    // session per workspace, which `sessions_standing` keeps and `sessions_live_standing` looks up. The orchestrator's
+    // spawn backoff, once `reviewers.spawn-backoff-seconds`, keeps its value under its own id; the review rule's
+    // `blockers.nudges` goes.
+    &|c: &Connection| {
+        c.execute_batch(REVIEWER_POOL_GONE)?;
+        edit_table_sql(
+            c,
+            "sessions",
+            "'triager','reviewer','orchestrator'",
+            "'triager','orchestrator'",
+            129,
+        )
+    },
 ];
 
 /// Step 126's tables: the custom roles, and the custom role each session runs.
@@ -1550,6 +1567,58 @@ const DROP_WATCHER_STATUS: &str = "
      WHERE json_valid(state) AND json_type(state) = 'object'
        AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
             OR json_type(state, '$.waiting_on') IS NOT NULL);";
+
+/// Step 129's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
+const REVIEWER_POOL_GONE: &str = "
+    CREATE TABLE merge_self_reviews (
+      id INTEGER PRIMARY KEY,
+      workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+      repo TEXT NOT NULL, pr INTEGER NOT NULL, sha TEXT NOT NULL,
+      tool TEXT NOT NULL CHECK (tool IN ('omp-review','ocr')),
+      findings INTEGER NOT NULL CHECK (findings >= 0),
+      summary TEXT NOT NULL,
+      session TEXT NOT NULL,
+      ts REAL NOT NULL
+    );
+    CREATE INDEX merge_self_reviews_head ON merge_self_reviews (workspace, repo, pr, sha, ts);
+    DROP TABLE merge_reviews;
+    DROP TABLE review_requests;
+    ALTER TABLE merge_slot DROP COLUMN reviewer;
+    ALTER TABLE merge_slot DROP COLUMN async_review;
+    ALTER TABLE merge_slot DROP COLUMN async_settled_ts;
+    ALTER TABLE merge_head_facts DROP COLUMN clean_rebase_of;
+    UPDATE subjects SET session = NULL WHERE EXISTS (SELECT 1 FROM sessions s
+      WHERE s.workspace = subjects.workspace AND s.name = subjects.session AND s.profile = 'reviewer');
+    DELETE FROM sessions WHERE profile = 'reviewer';
+    ALTER TABLE probes ADD COLUMN asked_ts REAL;
+    DROP INDEX sessions_instance;
+    DROP INDEX sessions_live_instance;
+    ALTER TABLE sessions DROP COLUMN instance;
+    CREATE UNIQUE INDEX sessions_standing ON sessions (workspace, profile)
+      WHERE retired_ts IS NULL AND profile IN ('orchestrator','sweeper');
+    CREATE INDEX sessions_live_standing ON sessions (workspace, profile) WHERE retired_ts IS NULL;
+    ALTER TABLE blockers DROP COLUMN nudges;
+    UPDATE OR IGNORE settings SET id = 'orchestrator.spawn-backoff-seconds'
+     WHERE id = 'reviewers.spawn-backoff-seconds';
+    DELETE FROM blockers WHERE name IN ('agent-review-done', 'pool-review-done');
+    DELETE FROM settings
+     WHERE id LIKE 'reviewers.%'
+        OR id LIKE 'merge.async_review.%'
+        OR id LIKE 'idleness.review-%'
+        OR id IN ('sessions.mcp.reviewer', 'sessions.skills.reviewer', 'sessions.browser.reviewer');
+    DELETE FROM skill_entry_drops WHERE setting = 'sessions.skills.reviewer';
+    DELETE FROM role_models WHERE role = 'reviewer';
+    DELETE FROM role_stacks WHERE role = 'reviewer';
+    DELETE FROM role_stack_revisions WHERE role = 'reviewer';
+    DELETE FROM part_blocks WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_blocks.workspace
+                                            AND p.id = part_blocks.part AND p.role = 'reviewer') OR part = 'reviewer';
+    DELETE FROM part_rules WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_rules.workspace
+                                           AND p.id = part_rules.part AND p.role = 'reviewer') OR part = 'reviewer';
+    DELETE FROM part_revisions WHERE EXISTS (SELECT 1 FROM parts p WHERE p.workspace = part_revisions.workspace
+                                               AND p.id = part_revisions.part AND p.role = 'reviewer') OR part = 'reviewer';
+    DELETE FROM parts WHERE role = 'reviewer' OR id = 'reviewer';
+    DELETE FROM prompt_overrides WHERE id = 'reviewer';";
 
 /// Step 118's table.
 const GUARD_RULE_GRANT: &str = "
@@ -4641,9 +4710,9 @@ const PROMPT_LAYER_TABLES: &str = "
     );";
 
 /// The ruled parts step 87 reads a layer over, and the text the binary running it ships for each: the layer is a
-/// delta over that text, so it is the running binary's whatever release runs the step. The sweeper's part is gone:
-/// its override stays in `prompt_overrides` until step 110 deletes it.
-const SHIPPED_RULED: [(&str, &str); 7] = [
+/// delta over that text, so it is the running binary's whatever release runs the step. The sweeper's and the
+/// reviewer's parts are gone: their overrides stay in `prompt_overrides` until steps 110 and 123 delete them.
+const SHIPPED_RULED: [(&str, &str); 6] = [
     (
         "common",
         include_str!("../../overlord/templates/common.toml"),
@@ -4660,10 +4729,6 @@ const SHIPPED_RULED: [(&str, &str); 7] = [
     (
         "documentalist",
         include_str!("../../overlord/templates/documentalist.toml"),
-    ),
-    (
-        "reviewer",
-        include_str!("../../overlord/templates/reviewer.toml"),
     ),
     (
         "orchestrator",

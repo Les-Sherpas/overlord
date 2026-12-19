@@ -696,11 +696,15 @@ async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orches
         "`merge.admin` is `on`: overlord never lands past it"
     );
     let orch = told(&fx, "Orch");
-    assert_eq!(orch.len(), 1, "{orch:?}");
+    assert_eq!(orch.len(), 2, "{orch:?}");
     assert!(
         orch[0].contains("GitHub's branch policy on main blocks its merge")
             && orch[0].contains("`BLOCKED:`"),
         "{orch:?}"
+    );
+    assert!(
+        orch[1].contains("is ready to call: green on aaaaaaa"),
+        "the ready slot is callable again: {orch:?}"
     );
     assert_eq!(told(&fx, "Ann"), Vec::<String>::new());
 }

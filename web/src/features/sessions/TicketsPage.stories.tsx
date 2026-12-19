@@ -452,7 +452,7 @@ function cardWait(
 }
 
 /**
- * The Status column's every kind of row: waiting on a review, CI running 3/6, CI failed, working, idle between turns,
+ * The Status column's every kind of row: ready for its merge call, CI running 3/6, CI failed, working, idle between turns,
  * one nobody holds yet, and the card waits (a merge, a custom probe, the guard, a park), an ask and a dependency.
  */
 const STATUS_SNAPSHOT: Snapshot = snapshotOf({
@@ -464,12 +464,11 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
       s.name === "Ann" ? { ...s, open_subjects: "research-cache" } : s,
     ),
     subjects: [
-      statusRow("R1", "review-117", "Guard the merge slot on a force push", {
+      statusRow("R1", "ready-117", "Guard the merge slot on a force push", {
         links: [
           taskLink(31, "les-sherpas/overlord", {
             checks: withRuns({ fail: [], pass: 6, pending: 0 }),
             pr: 117,
-            review: "waiting for a reviewer",
             slot: 117,
             slot_state: "ready",
           }),
@@ -477,9 +476,9 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         progress: 0.85,
         summary: "Pushed the guard; the gate is green on the head.",
         waiting: {
-          detail: "#117's review waits for a free pool reviewer.",
-          kind: "review_waiting",
-          text: "Waiting for a reviewer · #117",
+          detail: "#117 is ready and waits for the orchestrator to call it.",
+          kind: "merge_call",
+          text: "Ready to call · #117",
         },
       }),
       statusRow("R2", "ci-118", "Retry the webhook on a 502", {
@@ -600,8 +599,8 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
         waiting: {
           detail: "Needs the billing API live first.",
           kind: "dep",
-          text: "Waits on review-117",
-          ticket: "review-117",
+          text: "Waits on ready-117",
+          ticket: "ready-117",
         },
       }),
     ],

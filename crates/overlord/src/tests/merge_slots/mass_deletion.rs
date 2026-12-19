@@ -31,7 +31,6 @@ fn an_empty_head_tree_is_refused_at_ready_and_at_call() {
     // A slot already ready whose head GitHub now lists empty: the call reads the tree again and calls nothing.
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     s.gh.set_tree(SHA, empty_tree());
     let refused = s.call(slot);
     assert_eq!(refused.code, 1, "{}", refused.out);
@@ -63,7 +62,6 @@ fn a_normal_pull_request_and_an_images_only_cleanup_are_marked_ready_called_and_
         ]),
     );
     let slot = s.ready("fix-one", 10, SHA, &[]);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
     assert_eq!(s.slot(slot).state.as_str(), "called");
@@ -116,7 +114,6 @@ fn a_mass_deletion_the_main_session_allows_is_marked_ready_called_and_merged() {
     );
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
-    assert_eq!(s.approve(MAIN, HEAD2).code, 0);
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
 }

@@ -35,7 +35,7 @@ export function clearsIcon(blocker: Pick<BlockerJson, "clears">): LucideIcon {
 /** The kind chip's variant for each tone of a card. */
 export const CHIP_VARIANT = { danger: "destructive", info: "info", warn: "warn" } as const;
 
-/** Whether a probe the card waits on cannot run: its script is broken, or its reviewer rejected it. */
+/** Whether a probe the card waits on cannot run: its script is broken, or its review rejected it. */
 export function probeCannotRun(blocker: Pick<BlockerJson, "probe">): boolean {
   return blocker.probe?.broken === true || blocker.probe?.review === "rejected";
 }

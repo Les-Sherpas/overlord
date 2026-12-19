@@ -1,5 +1,5 @@
 //! A worker session lives as long as its ticket: when the ticket closes, the session is retired (home closed, brief
-//! deleted), by whoever closed it. The main session, the orchestrator and the reviewers hold no ticket of theirs and
+//! deleted), by whoever closed it. The main session and the orchestrator hold no ticket of theirs and
 //! are never touched; a worker still holding another open ticket (one from before this rule) goes when its last one
 //! closes.
 //!

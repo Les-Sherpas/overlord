@@ -337,10 +337,10 @@ fn identity_needs_a_profile_or_a_session_name() {
         })
     );
     assert_eq!(
-        identity(&env_with(&[("OVERLORD_PROFILE", "reviewer")])),
+        identity(&env_with(&[("OVERLORD_PROFILE", "documentalist")])),
         Some(Identity {
             session: None,
-            standing: Some(Standing::new(Some("reviewer"), false)),
+            standing: Some(Standing::new(Some("documentalist"), false)),
             key: None,
         })
     );
@@ -610,12 +610,12 @@ fn the_standing_is_resolved_once_from_whoami_when_the_env_names_none() {
     );
 
     let from_env = RefCell::new(None);
-    let env2 = env_with(&[("OVERLORD_PROFILE", "reviewer")]);
+    let env2 = env_with(&[("OVERLORD_PROFILE", "documentalist")]);
     let quiet = FakeExec::new();
-    let reviewer = Standing::new(Some("reviewer"), false);
-    let id2 = ident(ANN, Some(reviewer.clone()));
+    let documentalist = Standing::new(Some("documentalist"), false);
+    let id2 = ident(ANN, Some(documentalist.clone()));
     let g2 = Guard::new(&id2, &env2, &quiet, &Fixed, &defs, &from_env);
-    assert_eq!(g2.standing(), Some(reviewer));
+    assert_eq!(g2.standing(), Some(documentalist));
     assert!(quiet.calls().is_empty());
 }
 
@@ -886,9 +886,12 @@ fn a_spinoff_s_guard_refuses_read_grep_and_glob_of_the_state_dir_s_secrets_and_l
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let env = env_with(&borrowed);
-    let id = identity(&env).expect("a reviewer profile names a guarded session");
+    let id = identity(&env).expect("a documentalist profile names a guarded session");
     assert_eq!(id.session, None);
-    assert_eq!(id.standing, Some(Standing::new(Some("reviewer"), false)));
+    assert_eq!(
+        id.standing,
+        Some(Standing::new(Some("documentalist"), false))
+    );
 
     let defs = RefCell::new(Defs::empty());
     let memo = RefCell::new(None);

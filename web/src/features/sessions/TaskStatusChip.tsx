@@ -16,14 +16,12 @@ import {
   CircleIcon,
   CircleXIcon,
   ClockIcon,
-  EyeIcon,
   FlagIcon,
   GitMergeIcon,
   type LucideIcon,
   MessageCircleQuestionIcon,
   OctagonXIcon,
   PauseIcon,
-  PencilLineIcon,
   ShieldAlertIcon,
 } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
@@ -32,7 +30,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tool
 import { followInApp, type InAppLink } from "@/lib/links";
 
 const ICONS: Readonly<Record<TaskStatusKey, LucideIcon>> = {
-  changes: PencilLineIcon,
   checks: CircleDotIcon,
   "checks-red": CircleXIcon,
   condition: ClockIcon,
@@ -42,7 +39,6 @@ const ICONS: Readonly<Record<TaskStatusKey, LucideIcon>> = {
   merge: GitMergeIcon,
   "not-started": CircleIcon,
   parked: PauseIcon,
-  review: EyeIcon,
   stuck: OctagonXIcon,
   task: FlagIcon,
   working: ActivityIcon,

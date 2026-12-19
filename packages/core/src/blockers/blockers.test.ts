@@ -52,13 +52,11 @@ describe("clearsLabel", () => {
   const VOCAB = { ticket: { many: "jobs", one: "job" } };
   const label = (kind: string, ref: string | null) => clearsLabel({ kind, ref }, VOCAB);
 
-  it("names the pull request, run, review or moment a wait card ends on", () => {
+  it("names the pull request, run or moment a wait card ends on", () => {
     expect(label("checks", "acme/app#304")).toBe("checks on #304 finish");
     expect(label("checks", null)).toBe("the PR's checks finish");
     expect(label("trunk-checks", "acme/app#304")).toBe("checks on #304's merge commit finish");
     expect(label("run", "https://github.com/acme/app/actions/runs/991")).toBe("run 991 finishes");
-    expect(label("review", "Rex")).toBe("Rex finishes the review");
-    expect(label("pool-review", null)).toBe("the review comes back");
     expect(label("merged", "acme/app#795")).toBe("#795 merges");
     expect(label("merged", null)).toBe("the PRs merge");
     expect(label("outside-pr", "other/lib#12")).toBe("other/lib#12 merges or closes");

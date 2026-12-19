@@ -1937,7 +1937,7 @@ async fn stopping_a_spinoff_removes_its_tmpdir_and_its_entry() {
 }
 
 #[tokio::test]
-async fn a_spinoff_runs_as_a_reviewer_with_nothing_that_names_a_session_or_opens_the_api() {
+async fn a_spinoff_runs_as_a_documentalist_with_nothing_that_names_a_session_or_opens_the_api() {
     let fake = Fake::new()
         .with("OVERLORD_TOKEN", "t0ken")
         .with("OVERLORD_URL", "http://127.0.0.1:1")
@@ -1956,7 +1956,7 @@ async fn a_spinoff_runs_as_a_reviewer_with_nothing_that_names_a_session_or_opens
     for name in ["OVERLORD_TOKEN", "OVERLORD_URL", "OVERLORD_KEY"] {
         assert_eq!(env[name], Value::Null, "{name}");
     }
-    assert_eq!(env["OVERLORD_PROFILE"], "reviewer");
+    assert_eq!(env["OVERLORD_PROFILE"], "documentalist");
     assert_eq!(env["OVERLORD_MAIN"], "0");
     sup.stop(SPINOFF).await.unwrap();
 }

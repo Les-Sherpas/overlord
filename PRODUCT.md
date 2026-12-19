@@ -26,7 +26,7 @@ The merge queue (`/merge`) is a destination, but not a reason the owner opens th
 
 ## Positioning
 
-The owner talks to one main session, which plans, delegates to sessions, routes reviews to a reviewer pool and merges, while the daemon keeps every session alive on the owner's server. The web app is a supervisor's console for that hierarchy, not a chat client for a single session.
+The owner talks to one main session, which plans and delegates to sessions; each session reviews its own pull request before overlord merges it, while the daemon keeps every session alive on the owner's server. The web app is a supervisor's console for that hierarchy, not a chat client for a single session.
 
 ## Operating Context
 

@@ -31,22 +31,22 @@ const ENTRIES: TranscriptEntry[] = [
     at: START + 9_000,
     call: { id: "c1", name: "bash" },
     role: "result",
-    text: "#741 gate green, waiting on its reviewer",
+    text: "#741 gate green, self-review recorded",
   }),
   entry({
     at: START + 74_000,
     role: "assistant",
     text: [
-      "The queue is moving. **#741** has a green gate and waits on its reviewer, who picked it up four minutes ago; nothing to rebase.",
+      "The queue is moving. **#741** has a green gate and a self-review on its head, and was called four minutes ago; nothing to rebase.",
       "",
       "Behind it, **#742** and **#745** are queued on their heads. Once #741 merges the queue rebases both, and the next merge should land within the hour.",
     ].join("\n"),
   }),
-  entry({ at: START + 300_000, role: "user", text: "And the review on #742?" }),
+  entry({ at: START + 300_000, role: "user", text: "And #742?" }),
   entry({
     at: START + 310_000,
     role: "assistant",
-    text: "Approved at `b62e750`; it merges once #741 lands.",
+    text: "Self-reviewed at `b62e750`; it merges once #741 lands.",
   }),
 ];
 
@@ -466,29 +466,29 @@ const META: TranscriptEntry[] = [
     at: START,
     from: "FlimsyCarson",
     role: "irc",
-    text: "QUESTION: [privileged-access] the vault tool needs a second reviewer before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?",
+    text: "QUESTION: [privileged-access] the vault tool needs a second approver before it can read the deploy keys; should I ask RubberyElion to assign one, or wait for the user's call on D4?",
   }),
   entry({
     at: START + 2_000,
     role: "thinking",
-    text: "FlimsyCarson needs a reviewer: ask the main session.",
+    text: "FlimsyCarson needs an approver: ask the main session.",
   }),
   entry({
     at: START + 4_000,
     call: { id: "m1", name: "bash" },
     role: "tool",
-    text: "bash: overlord reviewer show --project /perso/overlord",
+    text: "bash: overlord merge status --project /perso/overlord",
   }),
   entry({
     at: START + 9_000,
     call: { id: "m1", name: "bash" },
     role: "result",
-    text: "slot 1 idle, slot 2 reviewing #921",
+    text: "slot 1 ready, slot 2 preparing #921",
   }),
   entry({
     at: START + 68_000,
     role: "assistant",
-    text: "Slot 1 is idle: I asked RubberyElion to give FlimsyCarson's review to it.",
+    text: "Slot 1 is ready: I asked RubberyElion to give FlimsyCarson's approval to it.",
   }),
   entry({
     at: START + 120_000,

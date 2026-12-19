@@ -71,9 +71,10 @@ pub fn access_of(path: &str) -> Option<Access> {
         // The ticket's own session retitles it when the panel asks (`swarm/aside.rs`); its handler refuses any other.
         | "subject set-title"
         // `merge call|extend` check the orchestrator in the verb, `merge approve|allow-mass-deletion` the main session or the user, `merge revoke|waive` the orchestrator, the main session
-        // or the user; `merge order|attach|update|cancel` the slot's own session or the main session.
+        // or the user; `merge order|attach|review|update|cancel` the slot's own session or the main session.
         | "merge order"
         | "merge attach"
+        | "merge review"
         | "merge update"
         | "merge cancel"
         | "merge status"
@@ -100,9 +101,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "merge train end"
         | "merge train add"
         | "merge train drop"
-        | "review verdict"
         | "review condition"
-        | "reviewer show"
         | "supervisor show"
         | "supervisor tickets"
         | "table"
@@ -143,7 +142,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
         | "node ask-approval"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
-        // session (reviewers, the orchestrator, documentalists).
+        // session (the orchestrator, documentalists).
         | "credential grant"
         | "credential search"
         | "credential run" => Access::Any,
@@ -395,7 +394,7 @@ mod tests {
 
     #[test]
     fn the_brief_verbs_are_any_sessions_and_the_admin_verbs_never_go_through_overlordd() {
-        for path in ["subject note", "merge order", "review verdict"] {
+        for path in ["subject note", "merge order", "merge review"] {
             assert_eq!((path, access_of(path)), (path, Some(Access::Any)));
         }
         for path in ["daemon", "backup run", "secret get", "guard check"] {

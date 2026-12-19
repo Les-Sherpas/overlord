@@ -29,14 +29,12 @@ use crate::future::BoxFuture;
 use crate::idleness::records::{clear_broken, open_broken};
 use crate::locks::lock;
 use crate::notice::{Notice, OVERLORD};
-use crate::profile::Profile;
-use crate::reviewer::requests::{held_requests, take_back_from};
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{PROGRAM, SessionPane, pane_session};
 use crate::store::blockers::BlockerKind;
+use crate::store::sessions::Session;
 use crate::store::sessions::session_file_of;
 use crate::store::sessions::{ListOptions, list_sessions};
-use crate::store::sessions::{Session, standing_sessions};
 use crate::store::stored::stored_seconds;
 use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
@@ -359,7 +357,7 @@ impl HungRun<'_> {
 }
 
 /// The 4b card a relaunch leaves on the ticket `name` holds (its head): `hung`, cleared when the session recovers or
-/// next declares. A session holding no ticket (a reviewer) has none.
+/// next declares. A session holding no ticket has none.
 fn hung_card(
     db: &Mutex<Db>,
     key: &str,
@@ -488,16 +486,12 @@ pub async fn hung_idle(
     let clocks = HungClocks::read(&lock(db), key)?;
     let watched: Vec<Watched> = {
         let db = lock(db);
-        let sessions = list_sessions(&db, key, now, ListOptions::default())?
+        list_sessions(&db, key, now, ListOptions::default())?
             .into_iter()
-            .map(|a| a.session);
-        // The pool's reviewers too: a hung one is relaunched like a session, and its relaunch takes its review back.
-        let reviewers = standing_sessions(&db, key)?
-            .into_iter()
-            .filter(|a| a.profile == Some(Profile::Reviewer));
-        sessions.chain(reviewers).map(Watched::from).collect()
+            .map(|a| Watched::from(a.session))
+            .collect()
     };
-    forget_unwatched(&lock(db), key, &watched, episodes);
+    forget_unwatched(key, &watched, episodes);
     for w in watched {
         let Some(pane_id) = w.pane.filter(|p| !p.is_empty()) else {
             continue;
@@ -560,22 +554,17 @@ pub async fn hung_idle(
 }
 
 /// Drops the episodes of workspace `key`'s sessions this pass no longer watches (retired or gone), so the map does not
-/// outlive them. A told one stays while its reviewer still holds a review: [`hung_all`] takes it back on every pass
-/// its episode stands (and one whose holdings cannot be read stays until they can).
-fn forget_unwatched(db: &Db, key: &str, watched: &[Watched], episodes: &mut HungEpisodes) {
+/// outlive them.
+fn forget_unwatched(key: &str, watched: &[Watched], episodes: &mut HungEpisodes) {
     let prefix = format!("{key}:");
     let names: HashSet<&str> = watched.iter().map(|w| w.name.as_str()).collect();
-    episodes.retain(|id, episode| {
-        let Some(name) = id.strip_prefix(&prefix).filter(|n| !names.contains(n)) else {
-            return true;
-        };
-        episode.told && !held_requests(db, key, name).is_ok_and(|held| held.is_empty())
+    episodes.retain(|id, _| {
+        id.strip_prefix(&prefix)
+            .is_none_or(|name| names.contains(name))
     });
 }
 
-/// Every workspace's turn, in `wake_all`'s order: overlordd runs it after its wake pass. A reviewer overlordd could
-/// not bring back (its episode told) holds no review: it goes back to the pool's queue, on every pass its episode
-/// stands, so a take-back that failed is tried again and never stops the next reviewer or workspace.
+/// Every workspace's turn, in `wake_all`'s order: overlordd runs it after its wake pass.
 pub async fn hung_all(
     db: &Mutex<Db>,
     now: &(dyn Fn() -> f64 + Send + Sync),
@@ -590,26 +579,12 @@ pub async fn hung_all(
             .extend(out.restarted.iter().map(|n| format!("{key}:{n}")));
         all.told
             .extend(out.told.iter().map(|n| format!("{key}:{n}")));
-        let prefix = format!("{key}:");
-        let mut told: Vec<&str> = episodes
-            .iter()
-            .filter(|(_, episode)| episode.told)
-            .filter_map(|(id, _)| id.strip_prefix(&prefix))
-            .collect();
-        told.sort_unstable();
-        for name in told {
-            if let Err(e) = take_back_from(&lock(db), &key, name, now(), &format!("{name} is hung"))
-            {
-                tracing::info!("hung: {key} {name}: review not taken back: {}", e.message());
-            }
-        }
     }
     Ok(all)
 }
 
 /// The production ops: the swarm's host, the recorded sessions, and a forced relaunch on the model the running agent
-/// was started with (`keep`): a hung reviewer's relaunch cuts its review, which goes back to the head of the pool's
-/// queue.
+/// was started with (`keep`).
 #[derive(Debug, Clone, Copy)]
 pub struct SwarmHung<'s>(pub &'s Swarm);
 
@@ -627,7 +602,6 @@ impl HungOps for SwarmHung<'_> {
     fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {
-                force: true,
                 keep: true,
                 ..SetModelOptions::default()
             };

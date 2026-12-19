@@ -34,7 +34,7 @@ export function roleNames(roles: readonly RoleV1[]): Readonly<Partial<Record<Pro
   return Object.fromEntries(roles.map((r) => [r.role, roleName(r)]));
 }
 
-/** `roles` named in reading order: `Main session · Session · Reviewer`. */
+/** `roles` named in reading order: `Main session · Session · Orchestrator`. */
 export function namedRoles(
   roles: readonly Profile[],
   titles: Readonly<Partial<Record<Profile, string>>>,
@@ -223,13 +223,7 @@ export function includeWords(part: string, role: string, include: boolean): Conf
 /** A role's tabs beside its prompt: its access (settings rows) and its model (`roleModel`, no row). */
 export type RoleView = "access" | "model";
 
-const PROFILES: readonly Profile[] = [
-  "lead",
-  "worker",
-  "documentalist",
-  "reviewer",
-  "orchestrator",
-];
+const PROFILES: readonly Profile[] = ["lead", "worker", "documentalist", "orchestrator"];
 
 /** The role and the tab a Roles row belongs to: `sessions.mcp.worker` is the worker's access. Null for another row. */
 export function roleOfSetting(

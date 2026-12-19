@@ -102,7 +102,7 @@ describe("overlord-ask", () => {
     );
   });
 
-  it.each(["reviewer"])("%s gets the shadowed `ask` too, and the status command", (profile) => {
+  it.each(["orchestrator"])("%s gets the shadowed `ask` too, and the status command", (profile) => {
     const { commands, tools } = loaded(profile);
     expect(commands).toEqual(["overlord-ask"]);
     expect(tools.map((t) => t.name)).toEqual(["ask"]);

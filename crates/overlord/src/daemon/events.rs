@@ -38,7 +38,7 @@ pub const EVENTS_POLL_SECONDS: u64 = 1;
 /// A fact one part of overlordd saw happen, published so the passes that weigh it run before their next round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DaemonEvent {
-    /// A session's turn ended (omp's `session_settled`): its agent is idle, so its reviewer slot frees up, its nudge
+    /// A session's turn ended (omp's `session_settled`): its agent is idle, so its nudge
     /// clock starts and a stall clock that was running stops.
     TurnEnded,
     /// A tool call's result arrived (`tool_execution_end`): the call is no longer in flight.
@@ -47,8 +47,6 @@ pub enum DaemonEvent {
     Progress,
     /// A merge slot's pull request moved: a merge, a push, a check run read, or a close.
     SlotMoved,
-    /// A review request was assigned, settled or taken back.
-    ReviewMoved,
     /// A node linked, unlinked or was seen silent.
     NodeMoved,
     /// A merge call's lease was spent by its merge.
@@ -67,7 +65,6 @@ impl DaemonEvent {
             DaemonEvent::ToolResult => "tool_result",
             DaemonEvent::Progress => "progress",
             DaemonEvent::SlotMoved => "slot_moved",
-            DaemonEvent::ReviewMoved => "review_moved",
             DaemonEvent::NodeMoved => "node_moved",
             DaemonEvent::CallSpent => "call_spent",
             DaemonEvent::UpgradeMoved => "upgrade_moved",
@@ -82,7 +79,6 @@ impl DaemonEvent {
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,
-            DaemonEvent::ReviewMoved,
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,
             DaemonEvent::UpgradeMoved,
@@ -100,7 +96,6 @@ impl DaemonEvent {
                 PassName::Wake,
                 PassName::Hung,
                 PassName::Reconcile,
-                PassName::Reviewers,
                 PassName::Tickets,
             ],
             DaemonEvent::ToolResult => &[PassName::Hung],
@@ -108,13 +103,7 @@ impl DaemonEvent {
             DaemonEvent::BlockerMoved => {
                 &[PassName::Blockers, PassName::Reconcile, PassName::Tickets]
             }
-            DaemonEvent::SlotMoved => &[
-                PassName::Prs,
-                PassName::Reviewers,
-                PassName::Orchestrator,
-                PassName::Tickets,
-            ],
-            DaemonEvent::ReviewMoved => &[PassName::Reviewers, PassName::Tickets],
+            DaemonEvent::SlotMoved => &[PassName::Prs, PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::NodeMoved => &[PassName::Nodes, PassName::Blockers],
             DaemonEvent::CallSpent => &[PassName::Orchestrator, PassName::Tickets],
             DaemonEvent::UpgradeMoved => &[],
@@ -122,14 +111,13 @@ impl DaemonEvent {
     }
 
     /// Whether the supervisor's own pass (`supervisor.pass`, a job) is due: the rows it weighs — the idle nudges, the
-    /// no-turn tickets, the stuck merges, the held reviews — are all ages over a fact this event just moved.
+    /// no-turn tickets, the stuck merges — are all ages over a fact this event just moved.
     pub const fn supervisor(self) -> bool {
         matches!(
             self,
             DaemonEvent::TurnEnded
                 | DaemonEvent::Progress
                 | DaemonEvent::SlotMoved
-                | DaemonEvent::ReviewMoved
                 | DaemonEvent::CallSpent
                 | DaemonEvent::BlockerMoved
         )
@@ -246,7 +234,7 @@ tokio::task_local! {
 /// within [`EVENTS_POLL_SECONDS`]. The row is the transport, as `cron_changes` is the cron listener's.
 ///
 /// **A publish from inside a round is dropped**, and that is the invariant that keeps this from spinning: the passes
-/// write the very facts they weigh (a `prs` pass records slot events, a `reviewers` pass settles requests), so an
+/// write the very facts they weigh (a `prs` pass records slot events), so an
 /// event published by a round would make that round due again a second later, forever. It is not a loss: the round
 /// already ran every pass that weighs what it just wrote, and a fact another process published meanwhile reaches the
 /// next round, exactly as it did before this bus existed. [`in_round`] is how a round says so.
@@ -355,7 +343,6 @@ mod tests {
             DaemonEvent::ToolResult,
             DaemonEvent::Progress,
             DaemonEvent::SlotMoved,
-            DaemonEvent::ReviewMoved,
             DaemonEvent::NodeMoved,
             DaemonEvent::CallSpent,
             DaemonEvent::UpgradeMoved,

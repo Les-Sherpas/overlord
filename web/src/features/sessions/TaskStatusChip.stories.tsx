@@ -7,7 +7,7 @@ const meta = {
   title: "Molecules/Sessions/TaskStatusChip",
   component: TaskStatusChip,
   args: {
-    status: { condition: null, detail: "Waiting on the review of #306.", key: "review" },
+    status: { condition: null, detail: "Waiting on the merge of #306.", key: "merge" },
     vocab: NO_VOCAB,
   },
 } satisfies Meta<typeof TaskStatusChip>;

@@ -192,10 +192,7 @@ async fn stop_verb(mut ctx: Ctx) -> Result<Output, Error> {
 async fn session_set_model(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     require_main_or_user(&k.swarm.db, &k.key, &SET_MODEL_GATE, &k.caller)?;
-    let options = SetModelOptions {
-        force: ctx.args.flag("force"),
-        ..catalog(&ctx)
-    };
+    let options = catalog(&ctx);
     json(
         set_model(
             &k.swarm,

@@ -47,7 +47,7 @@ impl Covered {
 }
 
 /// What records `slug`'s stop. `session` is the asker whose open ask counts (the ticket's holder). `derived` is true
-/// when `waiting_on` gives `CiRunning`, `ReviewWaiting`, `InReview`, `MergePreparing`, `MergeCalled` or `BaseBusy`.
+/// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`.
 pub fn covered(
     db: &Db,
     key: &str,
@@ -67,9 +67,8 @@ pub fn covered(
         matches!(
             w.kind,
             WaitingKind::CiRunning
-                | WaitingKind::ReviewWaiting
-                | WaitingKind::InReview
                 | WaitingKind::MergePreparing
+                | WaitingKind::MergeCall
                 | WaitingKind::MergeCalled
                 | WaitingKind::BaseBusy
         )

@@ -37,7 +37,7 @@ describe("quickChoices", () => {
     expect(quickChoices(`<form>${four}</form>`)).toBeNull();
     expect(
       quickChoices(
-        '<form><label><input type="radio" name="a" value="1"> Merge it now and tell the reviewers afterwards</label><label><input type="radio" name="a" value="2"> No</label></form>',
+        '<form><label><input type="radio" name="a" value="1"> Merge it now and tell the team afterwards</label><label><input type="radio" name="a" value="2"> No</label></form>',
       ),
     ).toBeNull();
   });

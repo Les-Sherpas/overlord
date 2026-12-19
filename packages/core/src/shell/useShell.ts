@@ -54,7 +54,7 @@ function attentionLabel(count: number, vocab: Vocab): string {
 
 /** What the Roles & jobs count counts, in the workspace's words, said in its tooltip. */
 function rolesRunningLabel(vocab: Vocab): string {
-  return `scheduled runs in progress (${word(vocab, "scout")} ${word(vocab, "scan", { many: true })}, jobs), the ${word(vocab, "orchestrator")} in a turn, ${word(vocab, "reviewer", { many: true })} reviewing`;
+  return `scheduled runs in progress (${word(vocab, "scout")} ${word(vocab, "scan", { many: true })}, jobs), the ${word(vocab, "orchestrator")} in a turn`;
 }
 
 /** The non-zero counts' words, joined: "3 running · 1 session needs attention"; null when none is said. */

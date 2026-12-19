@@ -56,16 +56,15 @@ fn uses(plan: &[String], index: &str) -> bool {
 }
 
 /// A db with one workspace and one row of each kind the cases read: a slot, its events, its link, its train and its
-/// reviews, plus the standing sessions `standing_sessions` walks.
+/// self-reviews, plus the standing sessions `standing_sessions` walks.
 fn world() -> Db {
     let db = testdb();
     db.conn()
         .execute_batch(
             "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
-             INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
-               ('/w', 'Rev1', 'reviewer', '1', 0), ('/w', 'Rev2', 'reviewer', '2', 0),
-               ('/w', 'Orch', 'orchestrator', NULL, 0), ('/w', 'Retired', 'reviewer', '3', 0);
-             UPDATE sessions SET retired_ts=1 WHERE name='Retired';
+             INSERT INTO sessions (workspace, name, profile, created_ts, retired_ts) VALUES
+               ('/w', 'Scout1', 'scout', 0, NULL), ('/w', 'Scout2', 'scout', 0, NULL),
+               ('/w', 'Orch', 'orchestrator', 0, NULL), ('/w', 'Retired', 'orchestrator', 0, 1);
              -- A slot and a link are their ticket's work (`merge_slot`/`task_links` name its slug, step 102).
              INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 't', 0);
              INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
@@ -78,8 +77,8 @@ fn world() -> Db {
                VALUES (1, '/w', 'acme/one', 'main', 'Ann', 'live', 10, 0, 0);
              INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
                VALUES ('/w', 'acme/one', 1, 1, 1, 'h', 0);
-             INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
-               VALUES ('/w', 'acme/one', 10, 'h', 'Rev1', 'approved', 0);
+             INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+               VALUES ('/w', 'acme/one', 10, 'h', 'omp-review', 0, 'clean', 'Ann', 0);
              INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
                VALUES ('/w', 'acme/one', 10, 'h', 'p', '[]', 3, 0);",
         )
@@ -129,52 +128,49 @@ fn the_event_readers_search_by_their_slots_index_and_the_id_folds_need_no_sort()
     );
 }
 
-/// F6(b): `sessions_instance` guards a uniqueness nothing can look up through (its predicate names literal profiles a
-/// bound `profile=?` cannot be proven to belong to), so the live-instance lookup has its own index.
+/// F6(b): `sessions_standing` guards a uniqueness nothing can look up through (its predicate names literal profiles a
+/// bound `profile=?` cannot be proven to belong to), so the live-standing lookup has its own index.
 #[test]
-fn the_standing_session_lookups_use_the_live_instance_index() {
+fn the_standing_session_lookups_use_the_live_standing_index() {
     let db = world();
-    // `store/sessions.rs:295` and its `record_standing` update: `(workspace, profile, instance)` over the live rows.
+    // `store/sessions.rs`'s `live_standing` and `record_standing`'s read of the names it renames: `(workspace,
+    // profile)` over the live rows.
+    let live = plan_of(
+        &db,
+        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL",
+        &[&"/w", &"orchestrator"],
+    );
+    assert!(
+        uses(&live, "USING INDEX sessions_live_standing"),
+        "{live:#?}"
+    );
+    // `standing_sessions`: the same lookup, its order on top.
     let standing = plan_of(
         &db,
-        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL ORDER BY instance",
-        &[&"/w", &"reviewer"],
+        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL ORDER BY created_ts, name",
+        &[&"/w", &"scout"],
     );
     assert!(
-        uses(&standing, "USING INDEX sessions_live_instance"),
+        uses(&standing, "USING INDEX sessions_live_standing"),
         "{standing:#?}"
     );
-    assert!(
-        !uses(&standing, "TEMP B-TREE"),
-        "the index is on `instance`, so the order is free: {standing:#?}"
-    );
-    // `store/sessions.rs:437`: `by_instance` binds `instance IS ?`, a NULL one included.
-    let by_instance = plan_of(
-        &db,
-        "SELECT * FROM sessions WHERE workspace=?1 AND profile=?2 AND instance IS ? AND retired_ts IS NULL",
-        &[&"/w", &"orchestrator", &None::<String>],
-    );
-    assert!(
-        uses(&by_instance, "USING INDEX sessions_live_instance"),
-        "{by_instance:#?}"
-    );
-    // The unique index cannot serve it: its predicate is a literal `profile IN (…)` list (three profiles at step 24,
-    // five since `one-live-singleton-session`'s step 97), so forcing it onto the same statement is refused outright
-    // (`no query solution`) rather than answered — the reason this lookup index exists beside it.
+    // The unique index cannot serve it: its predicate is a literal `profile IN (…)` list, so forcing it onto the same
+    // statement is refused outright (`no query solution`) rather than answered — the reason this lookup index exists
+    // beside it.
     let refused = db.conn().prepare(
-        "EXPLAIN QUERY PLAN SELECT 1 FROM sessions INDEXED BY sessions_instance
+        "EXPLAIN QUERY PLAN SELECT 1 FROM sessions INDEXED BY sessions_standing
           WHERE workspace=?1 AND profile=?2 AND retired_ts IS NULL",
     );
     let err = match refused {
         Err(e) => e.to_string(),
         Ok(mut s) => s
-            .query_map(["/w", "reviewer"], |r| r.get::<_, String>(3))
+            .query_map(["/w", "scout"], |r| r.get::<_, String>(3))
             .err()
             .map_or_else(String::new, |e| e.to_string()),
     };
     assert!(
         err.contains("no query solution"),
-        "sessions_instance must not serve a bound profile, but it did: {err:?}"
+        "sessions_standing must not serve a bound profile, but it did: {err:?}"
     );
 }
 
@@ -228,10 +224,11 @@ fn a_lowercased_repo_reaches_the_indexes_built_on_the_column() {
     let db = world();
     let cases: [(&str, Params, &str); 5] = [
         (
-            // `merge/slots.rs:749`, `reviewer/requests.rs:214`.
-            "SELECT sha FROM merge_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4",
+            // `merge/slots/self_review.rs`: the newest self-review on a head.
+            "SELECT sha FROM merge_self_reviews WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4
+               ORDER BY ts DESC, id DESC LIMIT 1",
             sql!("/w", "acme/one", 10, "h"),
-            "merge_reviews_head",
+            "merge_self_reviews_head",
         ),
         (
             // `store/task_links.rs:262`, `:605`, `merge/slots.rs:150`.

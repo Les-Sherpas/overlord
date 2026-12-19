@@ -3,8 +3,7 @@
 //!
 //! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken; so do the cards of a
 //!    ticket whose session is retired or gone, and the rule cards such a session raised (`session-retired`);
-//! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pool-review-done`,
-//!    `wait-pr-merged`);
+//! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pr-merged`);
 //! 3. every open built-in `wait` card is decided from facts ([`decide`]); one that ended is cleared and its holder woken;
 //! 4. every due probe card runs its probe ([`super::probes`]);
 //! 5. every link whose target ticket closed resolves, and its waiter is woken.
@@ -36,9 +35,9 @@ use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
-use crate::reviewer::requests::request_condition;
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
+use crate::store::sessions::main_name;
 use crate::store::sessions::{find_session, no_record};
 use crate::store::stored::stored_int;
 use crate::store::stored::stored_minutes;
@@ -76,10 +75,6 @@ pub struct CaseFacts {
     pub checks: Option<ChecksVerdict>,
     /// The Actions run (`run-done`).
     pub run: Option<RunStatus>,
-    /// The reviewer's current task, `Some(None)` for a reviewer with no task (`agent-review-done`).
-    pub reviewer_head: Option<Option<String>>,
-    /// A review request of the ticket is waiting or assigned (`pool-review-done`).
-    pub pool_open: Option<bool>,
     pub merge: Option<MergeFact>,
     /// The outside pull request's state and merge commit (`outside-pr-merged`).
     pub pr: Option<(PrState, Option<String>)>,
@@ -139,14 +134,6 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             Some(RunStatus::Passed) => ended("passed"),
             Some(RunStatus::Failed(why)) => ended_with("failed", why.clone()),
             Some(RunStatus::Running) | None => Settled::Holds,
-        },
-        Case::AgentReviewDone => match &facts.reviewer_head {
-            Some(head) if head.as_deref() != Some(facts.slug.as_str()) => ended("reviewed"),
-            _ => Settled::Holds,
-        },
-        Case::PoolReviewDone => match facts.pool_open {
-            Some(false) => ended("reviewed"),
-            _ => Settled::Holds,
         },
         Case::PrMerged => match facts.merge {
             Some(MergeFact::Merged) => ended("merged"),
@@ -521,7 +508,6 @@ fn close_cards_of_retired(
 fn derived_case(kind: WaitingKind) -> Option<Case> {
     match kind {
         WaitingKind::CiRunning => Some(Case::PrChecksDone),
-        WaitingKind::ReviewWaiting | WaitingKind::InReview => Some(Case::PoolReviewDone),
         WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
             Some(Case::PrMerged)
         }
@@ -643,18 +629,6 @@ async fn read_facts(
             {
                 facts.run = Some(ops.run_status(s, key, repo, run.run_id).await?);
             }
-        }
-        Case::AgentReviewDone => {
-            if let Some(reviewer) = target {
-                facts.reviewer_head = Some(readers::reviewer_head(&s.db(), key, reviewer)?);
-            }
-        }
-        Case::PoolReviewDone => {
-            facts.pool_open = Some(
-                crate::reviewer::requests::open_requests(&s.db(), key)?
-                    .iter()
-                    .any(|r| r.slug == card.slug),
-            );
         }
         Case::PrMerged => {
             let db = s.db();
@@ -914,16 +888,14 @@ pub async fn wake(
     }
 }
 
-/// A card watching a custom condition waits for its reviewer's verdict while its `next_ts` is null: an accepted
-/// condition makes it due now, a rejected one ends it with the reviewer's reasons, and every pending condition has a
-/// pool review request open.
+/// A card watching a custom condition waits for the main session's verdict while its `next_ts` is null: an accepted
+/// condition makes it due now, a rejected one ends it with the main session's reasons, and every pending condition the
+/// main session was not asked about yet is told to it once (`conditions::review`).
 async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
+    ask_condition_reviews(s, key, now).await?;
     let mut ended: Vec<(BlockerRow, String)> = Vec::new();
     {
         let db = s.db();
-        for stored in blockers::pending_probes(&db, key)? {
-            request_condition(&db, key, &stored, &stored.created_by, now)?;
-        }
         for card in blockers::open_all(&db, key)? {
             let Ok(Case::Probe(name)) = Case::parse(&card.name) else {
                 continue;
@@ -954,10 +926,38 @@ async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
         let cleared = blockers::clear(&s.db(), key, card.id, "overlord", "rejected", now)?;
         if cleared {
             let detail = format!(
-                "its reviewer rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
+                "the main session rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
                 card.name.trim_start_matches("probe:")
             );
             wake(s, key, &card, "rejected", Some(&detail), now).await;
+        }
+    }
+    Ok(())
+}
+
+/// Tell the main session each pending proposal it was not asked about yet; one the notice could not reach is asked
+/// again on the next pass.
+async fn ask_condition_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
+    let (main, unasked) = {
+        let db = s.db();
+        (main_name(&db, key)?, blockers::unasked_probes(&db, key)?)
+    };
+    for probe in unasked {
+        let subject = crate::conditions::review::condition_notice_subject(&probe);
+        let body = crate::conditions::review::condition_notice_body(&probe);
+        let notice = Notice {
+            tag: &probe.name,
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        match tell(s.notify.as_ref(), &main, &notice).await {
+            Ok(()) => blockers::mark_probe_asked(&s.db(), key, &probe.name, now)?,
+            Err(e) => tracing::info!(
+                "conditions: {key} {}: tell {main}: {}",
+                probe.name,
+                e.message()
+            ),
         }
     }
     Ok(())
@@ -1388,26 +1388,6 @@ mod tests {
             end("failed", Some("deploy cancelled"))
         );
         assert_eq!(decide(&run, &facts("a", None), T0), Settled::Holds);
-    }
-
-    #[test]
-    fn a_review_ends_when_the_reviewers_head_moves_or_the_request_settles() {
-        let agent = case("agent-review-done");
-        let head = |h: Option<&str>| CaseFacts {
-            reviewer_head: Some(h.map(str::to_owned)),
-            ..facts("a", Some("Rev"))
-        };
-        assert_eq!(decide(&agent, &head(Some("a")), T0), Settled::Holds);
-        assert_eq!(decide(&agent, &head(Some("z")), T0), end("reviewed", None));
-        assert_eq!(decide(&agent, &head(None), T0), end("reviewed", None));
-        assert_eq!(decide(&agent, &facts("a", Some("Rev")), T0), Settled::Holds);
-        let pool = case("pool-review-done");
-        let open = |o| CaseFacts {
-            pool_open: Some(o),
-            ..facts("a", None)
-        };
-        assert_eq!(decide(&pool, &open(true), T0), Settled::Holds);
-        assert_eq!(decide(&pool, &open(false), T0), end("reviewed", None));
     }
 
     #[test]
@@ -2013,22 +1993,20 @@ mod tests {
             "a pending script never runs"
         );
         assert_eq!(row(&fx, id).next_ts, None);
-        let asked = crate::reviewer::requests::open_requests(&fx.db(), KEY).unwrap();
+        let asked = |fx: &Fixture| {
+            fx.sent()
+                .into_iter()
+                .filter(|(_, text)| text.contains("condition skill-published proposed by"))
+                .count()
+        };
         assert_eq!(
-            asked
-                .iter()
-                .filter(|r| r.probe.as_deref() == Some("skill-published"))
-                .count(),
+            asked(&fx),
             1,
-            "one review request per pending condition, however many rounds: {asked:?}"
+            "the main session is asked once: {:?}",
+            fx.sent()
         );
         round(&fx, &ops, &mut memory, T0 + 2.0).await;
-        assert_eq!(
-            crate::reviewer::requests::open_requests(&fx.db(), KEY)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(asked(&fx), 1, "and not again on a later round");
         assert!(
             blockers::review_probe(
                 &fx.db(),
@@ -2043,6 +2021,41 @@ mod tests {
         );
         round(&fx, &ops, &mut memory, T0 + 4.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
+    }
+
+    #[tokio::test]
+    async fn a_lens_script_is_asked_with_the_lens_checklist_and_again_once_changed() {
+        let fx = Fixture::new();
+        let put = |script: &str, now: f64| {
+            let new = blockers::NewProbe {
+                name: "lens:deploys",
+                title: "Deploys",
+                description: "the deploys of the day",
+                script,
+                params: &[],
+            };
+            assert!(blockers::put_lens_probe(&fx.db(), KEY, &new, "Ann", now).unwrap());
+        };
+        let asked = |fx: &Fixture| {
+            fx.sent()
+                .into_iter()
+                .filter(|(_, text)| text.contains("lens script lens:deploys set by Ann"))
+                .collect::<Vec<_>>()
+        };
+        put("print('<p>1</p>')", T0);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        let sent = asked(&fx);
+        assert_eq!(sent.len(), 1, "asked once: {:?}", fx.sent());
+        assert!(
+            sent[0].1.contains("its stdout is the lens's HTML"),
+            "{sent:?}"
+        );
+        assert!(sent[0].1.contains("`name` `lens:deploys`"), "{sent:?}");
+        put("print('<p>2</p>')", T0 + 3.0);
+        round(&fx, &ops, &mut memory, T0 + 4.0).await;
+        assert_eq!(asked(&fx).len(), 2, "a changed script is asked again");
     }
 
     #[tokio::test]

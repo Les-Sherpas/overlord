@@ -118,6 +118,15 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn role_named<'a>(roles: &'a Value, name: &str) -> &'a Value {
+    roles["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["role"] == name)
+        .unwrap()
+}
+
 fn ids(list: &Value, key: &str) -> Vec<String> {
     list.as_array()
         .unwrap()
@@ -159,10 +168,10 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         ]
     );
     assert_eq!(worker["stack"][0]["position"], json!(1));
-    assert_eq!(worker["stack"][0]["usedBy"], json!(5));
-    assert_eq!(worker["stack"][1]["usedBy"], json!(3));
-    assert_eq!(worker["stack"][2]["usedBy"], json!(4));
-    assert_eq!(worker["stack"][3]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][0]["usedBy"], json!(4));
+    assert_eq!(worker["stack"][1]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][2]["usedBy"], json!(3));
+    assert_eq!(worker["stack"][3]["usedBy"], json!(2));
     assert_eq!(worker["stack"][4]["usedBy"], json!(2));
     assert_eq!(worker["stack"][4]["scope"], json!("shared"));
     assert_eq!(worker["stack"][5]["scope"], json!("local"));
@@ -186,10 +195,7 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         .unwrap();
     assert_eq!(merge["owner"], json!("repo"));
     assert_eq!(merge["scope"], json!("shared"));
-    assert_eq!(
-        ids(&merge["usedBy"], "role"),
-        ["worker", "reviewer", "orchestrator"]
-    );
+    assert_eq!(ids(&merge["usedBy"], "role"), ["worker", "orchestrator"]);
     assert_eq!(merge["edited"], json!(false));
 }
 
@@ -291,7 +297,7 @@ async fn a_confirm_whose_revision_or_roles_moved_is_409_and_saves_nothing() {
     let a = api();
     for confirm in [
         json!({ "revision": 3, "roles": ["worker"] }),
-        json!({ "revision": 0, "roles": ["worker", "reviewer"] }),
+        json!({ "revision": 0, "roles": ["worker", "orchestrator"] }),
     ] {
         let res = a
             .call(
@@ -321,12 +327,9 @@ async fn a_preview_names_the_roles_and_sessions_a_shared_part_edit_reaches_and_s
         .await;
     assert_eq!(
         blast["confirm"],
-        json!({ "revision": 0, "roles": ["worker", "reviewer", "orchestrator"] })
+        json!({ "revision": 0, "roles": ["worker", "orchestrator"] })
     );
-    assert_eq!(
-        ids(&blast["roles"], "role"),
-        ["worker", "reviewer", "orchestrator"]
-    );
+    assert_eq!(ids(&blast["roles"], "role"), ["worker", "orchestrator"]);
     let worker = &blast["roles"][0];
     assert_eq!(worker["ruleDiff"]["added"], json!(["house-style"]));
     assert!(
@@ -408,7 +411,7 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
         .await;
     assert_eq!(fork["part"], json!("merge-worker"));
     let roles = a.get("/roles").await;
-    let worker = &roles["roles"][1];
+    let worker = role_named(&roles, "worker");
     assert_eq!(worker["role"], json!("worker"));
     assert_eq!(
         ids(&worker["stack"], "part"),
@@ -435,7 +438,7 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
     );
     assert_eq!(
         ids(&a.get("/parts/merge").await["part"]["usedBy"], "role"),
-        ["reviewer", "orchestrator"]
+        ["orchestrator"]
     );
 
     let confirm = json!({ "revision": 1, "roles": ["worker"] });
@@ -446,7 +449,7 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
     )
     .await;
     assert!(a.assembly("worker").await.contains("Merge alone."));
-    assert!(!a.assembly("reviewer").await.contains("Merge alone."));
+    assert!(!a.assembly("orchestrator").await.contains("Merge alone."));
     let res = a
         .call(
             Method::POST,
@@ -457,7 +460,7 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.text);
 }
 
-/// A worker rule promoted into a new shared part: the worker reads it from there, the reviewer now reads it too, and
+/// A worker rule promoted into a new shared part: the worker reads it from there, the orchestrator now reads it too, and
 /// the repo rule is switched off in the worker part, never deleted.
 #[tokio::test]
 async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
@@ -470,7 +473,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
             Some(json!({
                 "id": "house-rules",
                 "title": "House rules",
-                "roles": [{ "role": "worker", "position": 3 }, { "role": "reviewer", "position": 3 }],
+                "roles": [{ "role": "worker", "position": 3 }, { "role": "orchestrator", "position": 3 }],
                 "from": { "part": "worker", "rules": ["agent-native-code"] },
                 "confirm": confirm,
             })),
@@ -480,14 +483,17 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
     let part = a.get("/parts/house-rules").await;
     assert_eq!(ids(&part["rules"], "id"), ["agent-native-code"]);
     assert_eq!(part["rules"][0]["origin"], json!("workspace"));
-    assert_eq!(ids(&part["part"]["usedBy"], "role"), ["worker", "reviewer"]);
+    assert_eq!(
+        ids(&part["part"]["usedBy"], "role"),
+        ["worker", "orchestrator"]
+    );
     let source = a.rule("worker", "agent-native-code").await;
     assert_eq!(source["active"], json!(false));
     assert_eq!(source["origin"], json!("repo"));
-    let reviewer = a.assembly("reviewer").await;
+    let orchestrator = a.assembly("orchestrator").await;
     assert!(
-        reviewer.contains("<rule id=\"agent-native-code\">"),
-        "{reviewer}"
+        orchestrator.contains("<rule id=\"agent-native-code\">"),
+        "{orchestrator}"
     );
     let worker = a.assembly("worker").await;
     assert_eq!(worker.matches("<rule id=\"agent-native-code\">").count(), 1);
@@ -522,10 +528,14 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
         .await;
     assert_eq!(gone["part"], json!("house"));
     assert_eq!(
-        ids(&a.get("/roles").await["roles"][4]["stack"], "part"),
+        ids(
+            &role_named(&a.get("/roles").await, "orchestrator")["stack"],
+            "part"
+        ),
         [
             "common",
             "merge",
+            "house-rules",
             "peers",
             "delivery-basics",
             "orchestrator"
@@ -547,7 +557,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
                 "/parts/merge/blocks/header",
                 Some(json!({
                     "text": text,
-                    "confirm": { "revision": revision, "roles": ["worker", "reviewer", "orchestrator"] },
+                    "confirm": { "revision": revision, "roles": ["worker", "orchestrator"] },
                     "note": "why",
                 })),
             )
@@ -566,7 +576,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
             .unwrap()
             .contains("First header.")
     );
-    let readers = json!(["worker", "reviewer", "orchestrator"]);
+    let readers = json!(["worker", "orchestrator"]);
     let restored = a
         .ok(
             Method::POST,
@@ -609,7 +619,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
 #[tokio::test]
 async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text() {
     let a = api();
-    let readers = json!(["worker", "reviewer", "orchestrator"]);
+    let readers = json!(["worker", "orchestrator"]);
     a.ok(
         Method::PUT,
         "/parts/merge/rules/slot-ready",
@@ -664,7 +674,7 @@ async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text()
 #[tokio::test]
 async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
     let a = api();
-    let readers = json!(["worker", "reviewer", "orchestrator"]);
+    let readers = json!(["worker", "orchestrator"]);
     let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
     a.ok(
         Method::PUT,
@@ -744,7 +754,7 @@ async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
 #[tokio::test]
 async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place() {
     let a = api();
-    let readers = json!(["worker", "reviewer", "orchestrator"]);
+    let readers = json!(["worker", "orchestrator"]);
     let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
     a.ok(
         Method::PUT,
@@ -796,7 +806,7 @@ async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place(
 #[tokio::test]
 async fn a_rule_restore_from_a_missing_revision_is_404_and_on_a_prose_part_422() {
     let a = api();
-    let readers = json!(["worker", "reviewer", "orchestrator"]);
+    let readers = json!(["worker", "orchestrator"]);
     a.ok(
         Method::PUT,
         "/parts/merge/rules/slot-ready",
@@ -915,7 +925,8 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
         )
         .await;
     assert_eq!(reset["revision"], json!(2));
-    let orchestrator = &a.get("/roles").await["roles"][4];
+    let roles = a.get("/roles").await;
+    let orchestrator = role_named(&roles, "orchestrator");
     assert_eq!(orchestrator["stackEdited"], json!(false));
     assert!(
         a.assembly("orchestrator")
@@ -977,7 +988,7 @@ async fn only_the_users_signed_in_panel_sets_a_stack_or_creates_a_part() {
         }
     }
     assert_eq!(
-        a.get("/roles").await["roles"][4]["stackEdited"],
+        role_named(&a.get("/roles").await, "orchestrator")["stackEdited"],
         json!(false)
     );
     assert_eq!(
@@ -1358,7 +1369,7 @@ async fn a_peers_edit_saved_before_stays_until_deleted_and_no_restore_brings_it_
     let confirm = |revision: i64| {
         json!({
             "revision": revision,
-            "roles": ["worker", "documentalist", "reviewer", "orchestrator"],
+            "roles": ["worker", "documentalist", "orchestrator"],
         })
     };
     let added = a
@@ -1430,7 +1441,7 @@ async fn a_rule_restore_never_brings_a_deleted_peers_edit_back() {
     let confirm = |revision: i64| {
         json!({
             "revision": revision,
-            "roles": ["worker", "documentalist", "reviewer", "orchestrator"],
+            "roles": ["worker", "documentalist", "orchestrator"],
         })
     };
     a.ok(
@@ -1527,7 +1538,7 @@ async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
 
     let roles = a.get("/roles").await;
     let roles = roles["roles"].as_array().unwrap();
-    assert_eq!(roles.len(), 5);
+    assert_eq!(roles.len(), 4);
     let orchestrator = roles.iter().find(|r| r["role"] == "orchestrator").unwrap();
     assert_eq!(
         orchestrator["stack"][2],
@@ -1620,7 +1631,7 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     let set = a
         .ok(
             Method::PUT,
-            "/roles/reviewer/model",
+            "/roles/orchestrator/model",
             Some(json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto" })),
         )
         .await;
@@ -1631,7 +1642,7 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     let (_, verb, target, _, _) = audit_rows(&a.f.open_db()).remove(0);
     assert_eq!(
         (verb.as_str(), target.as_deref()),
-        ("role.model.set", Some("reviewer"))
+        ("role.model.set", Some("orchestrator"))
     );
 
     a.ok(
@@ -1652,26 +1663,26 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
         json!("mimic/claude-fable-5-2:xhigh")
     );
     assert_eq!(
-        role_of(&roles, "reviewer")["model"]["startsOn"],
+        role_of(&roles, "orchestrator")["model"]["startsOn"],
         json!("mimic/claude-sonnet-5-5:auto")
     );
 
     let refused = a
         .call(
             Method::PUT,
-            "/roles/reviewer/model",
+            "/roles/orchestrator/model",
             Some(json!({ "model": "mimic/claude-sonnet-5-5:high", "effort": null })),
         )
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     assert_eq!(
-        role_of(&a.get("/roles").await, "reviewer")["model"]["effort"],
+        role_of(&a.get("/roles").await, "orchestrator")["model"]["effort"],
         json!("auto")
     );
     let bad = a
         .call(
             Method::PUT,
-            "/roles/reviewer/model",
+            "/roles/orchestrator/model",
             Some(json!({ "model": "mimic/x", "effort": "inherit" })),
         )
         .await;

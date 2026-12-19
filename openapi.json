@@ -22015,7 +22015,7 @@
       },
       "ClearsJson": {
         "type": "object",
-        "description": "What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it\n(`clearsLabel`). Kinds and their `ref`:\n- `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.\n- `trunk-checks` (`o/r#n`): the checks on its merge commit finish.\n- `run` (the run's URL): that Actions run finishes.\n- `review` (the reviewer session): it moves off the task.\n- `pool-review` (null): no review request of the task is left waiting.\n- `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or\n  its merge slot expired.\n- `outside-pr` (`o/r#n`): that pull request merges or closes.\n- `node` (the node): it is online. `live` (the sha): the commit runs where it ships.\n- `time` (ISO 8601): the moment passes. `window` (the window): it opens.\n- `probe` (the probe's name): its script exits 0.\n- `local-jobs` (the session): no sub-agent of its agent runs and omp reports no background job pending.\n- `task` (the slug waited on): that task closes.\n- `moved-on` (the session that was refused): its next call passes or its turn ends.\n- `declared` (the session): it records what it waits on.\n- `moves` (the session): it takes a turn on the task again.\n- `recovers` (the session): its agent runs again.\n- `provider` (the session): its model provider's incident ends.\n- `hand` (the owner, or null): nothing machine-checked; its owner, the main session or the user clears it.",
+        "description": "What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it\n(`clearsLabel`). Kinds and their `ref`:\n- `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.\n- `trunk-checks` (`o/r#n`): the checks on its merge commit finish.\n- `run` (the run's URL): that Actions run finishes.\n- `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or\n  its merge slot expired.\n- `outside-pr` (`o/r#n`): that pull request merges or closes.\n- `node` (the node): it is online. `live` (the sha): the commit runs where it ships.\n- `time` (ISO 8601): the moment passes. `window` (the window): it opens.\n- `probe` (the probe's name): its script exits 0.\n- `local-jobs` (the session): no sub-agent of its agent runs and omp reports no background job pending.\n- `task` (the slug waited on): that task closes.\n- `moved-on` (the session that was refused): its next call passes or its turn ends.\n- `declared` (the session): it records what it waits on.\n- `moves` (the session): it takes a turn on the task again.\n- `recovers` (the session): its agent runs again.\n- `provider` (the session): its model provider's incident ends.\n- `hand` (the owner, or null): nothing machine-checked; its owner, the main session or the user clears it.",
         "required": [
           "kind",
           "ref"
@@ -25223,7 +25223,7 @@
           },
           "review": {
             "type": "string",
-            "description": "`pending` until a pool reviewer reads it; only an `accepted` script runs.",
+            "description": "`pending` until the main session reads it; only an `accepted` script runs.",
             "example": "accepted"
           },
           "reasons": {
@@ -29866,7 +29866,7 @@
           },
           "review": {
             "type": "string",
-            "description": "`catalog`, or a custom condition's review: `pending` (not run until a pool reviewer reads it), `accepted` or\n`rejected`."
+            "description": "`catalog`, or a custom condition's review: `pending` (not run until the main session reads it), `accepted` or\n`rejected`."
           },
           "reasons": {
             "type": [
@@ -30099,7 +30099,6 @@
           "lead",
           "worker",
           "documentalist",
-          "reviewer",
           "orchestrator"
         ]
       },
@@ -30693,93 +30692,13 @@
         },
         "additionalProperties": false
       },
-      "ReviewerSession": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/HomeView"
-          },
-          {
-            "type": "object",
-            "required": [
-              "name",
-              "profile",
-              "instance",
-              "pane",
-              "home",
-              "slot",
-              "state",
-              "reviewing",
-              "held_minutes",
-              "idle_since",
-              "model",
-              "last_activity"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "profile": {
-                "$ref": "#/components/schemas/Profile"
-              },
-              "instance": {
-                "type": "string",
-                "description": "Its slot."
-              },
-              "pane": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "home": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "slot": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string",
-                "description": "`idle` or `reviewing`."
-              },
-              "reviewing": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "What it reviews (`owner/repo#12 abc1234`); null while idle."
-              },
-              "held_minutes": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Whole minutes it has held that review without a verdict; null while idle."
-              },
-              "idle_since": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "model": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "last_activity": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            }
-          }
-        ],
-        "description": "One reviewer of the pool."
+      "ReviewTool": {
+        "type": "string",
+        "description": "The tool a self-review ran: omp's reviewer (what `/review` runs) or open-code-review.",
+        "enum": [
+          "omp-review",
+          "ocr"
+        ]
       },
       "RevisionV1": {
         "type": "object",
@@ -30976,7 +30895,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/Profile",
-            "description": "The role whose access it starts with: lead (the main session), orchestrator, reviewer or worker (a bare session too)"
+            "description": "The role whose access it starts with: lead (the main session), orchestrator, documentalist or worker (a bare session too)"
           },
           "current": {
             "type": "boolean",
@@ -31959,6 +31878,41 @@
           }
         }
       },
+      "SelfReview": {
+        "type": "object",
+        "description": "A recorded self-review of one head.",
+        "required": [
+          "sha",
+          "tool",
+          "findings",
+          "summary",
+          "session",
+          "ts"
+        ],
+        "properties": {
+          "sha": {
+            "type": "string"
+          },
+          "tool": {
+            "$ref": "#/components/schemas/ReviewTool"
+          },
+          "findings": {
+            "type": "integer",
+            "description": "The findings still open on this head after fixing."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What the review found, and what was fixed or dismissed (and why)."
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that recorded it."
+          },
+          "ts": {
+            "type": "number"
+          }
+        }
+      },
       "ServedRequest": {
         "type": "object",
         "description": "One request as Mimic logged it, cut to what serving it says.",
@@ -32414,7 +32368,6 @@
               "lead",
               "worker",
               "documentalist",
-              "reviewer",
               "orchestrator",
               null
             ]
@@ -32494,7 +32447,6 @@
               "lead",
               "worker",
               "documentalist",
-              "reviewer",
               "orchestrator",
               null
             ]
@@ -32604,7 +32556,7 @@
               "string",
               "null"
             ],
-            "description": "Its profile (`lead`, `worker`, `reviewer`, …); null for a session with none."
+            "description": "Its profile (`lead`, `worker`, `orchestrator`, …); null for a session with none."
           },
           "main": {
             "type": "boolean"
@@ -33726,7 +33678,7 @@
       },
       "SlotRow": {
         "type": "object",
-        "description": "One merge slot as the panel reads it: its state, the review label on its head, its place in the plan and the train\nit carries or rides.",
+        "description": "One merge slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train\nit carries or rides.",
         "required": [
           "slot",
           "repo",
@@ -33744,7 +33696,7 @@
           "depends",
           "position",
           "waiting",
-          "review",
+          "self_review",
           "expires",
           "carries",
           "carried_by",
@@ -33823,8 +33775,16 @@
             "type": "string",
             "description": "One line on what it waits for, or why it is not callable."
           },
-          "review": {
-            "type": "string"
+          "self_review": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfReview",
+                "description": "The self-review its holder recorded on its current head; null while none is."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "expires": {
             "type": [
@@ -34328,7 +34288,6 @@
             "required": [
               "name",
               "profile",
-              "instance",
               "pane",
               "home",
               "model",
@@ -34346,12 +34305,6 @@
                   {
                     "type": "null"
                   }
-                ]
-              },
-              "instance": {
-                "type": [
-                  "string",
-                  "null"
                 ]
               },
               "pane": {
@@ -34434,9 +34387,6 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/WorkerSession"
-          },
-          {
-            "$ref": "#/components/schemas/ReviewerSession"
           },
           {
             "$ref": "#/components/schemas/StandingSession"
@@ -34686,14 +34636,6 @@
             },
             "description": "Vigie's scouts; null while Vigie is off or does not answer."
           },
-          "review_waiting": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "Absent while the workspace runs no pool.",
-            "minimum": 0
-          },
           "merge_slots": {
             "type": "array",
             "items": {
@@ -34873,7 +34815,7 @@
           "merge_sha",
           "slot",
           "slot_state",
-          "review",
+          "self_review",
           "checks",
           "trunk"
         ],
@@ -34934,12 +34876,16 @@
               }
             ]
           },
-          "review": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Its slot's review, as the board says it (`approved (abc1234)`, `waiting for a reviewer`…); null with no slot."
+          "self_review": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfReview",
+                "description": "The self-review its slot's holder recorded on the slot's current head; null with no slot or none on that head."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "checks": {
             "$ref": "#/components/schemas/LinkChecks"
@@ -37847,9 +37793,6 @@
           "merge_awaits_user",
           "merge_called",
           "merge_expired",
-          "review_changes",
-          "review_waiting",
-          "in_review",
           "base_busy",
           "merge_preparing",
           "merge_call",
@@ -38041,7 +37984,6 @@
             "required": [
               "name",
               "profile",
-              "instance",
               "pane",
               "home",
               "tab",
@@ -38060,12 +38002,6 @@
                   {
                     "type": "null"
                   }
-                ]
-              },
-              "instance": {
-                "type": [
-                  "string",
-                  "null"
                 ]
               },
               "pane": {

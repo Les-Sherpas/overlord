@@ -36,8 +36,7 @@ export const LongFacts: Story = {
   args: {
     facts: (
       <span>
-        merge-guard · 3 reviewers · last run 4 minutes ago · waiting on a reviewer to approve the
-        exact head
+        merge-guard · 3 checks · last run 4 minutes ago · waiting on a self-review of the exact head
       </span>
     ),
   },

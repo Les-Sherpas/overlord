@@ -244,7 +244,7 @@ fn revoked_text(subject: &str, detail: &str) -> String {
 }
 
 /// A merge event (`merge_event.kind`, `detail`) on `repo#pr` as an entry, or none for an event the story leaves out
-/// (reviewer assignments, train bookkeeping).
+/// (train bookkeeping).
 pub fn merge_event_entry(
     ts: f64,
     kind: &str,
@@ -285,7 +285,7 @@ pub fn merge_event_entry(
 }
 
 /// A merge slot's event (`merge_event.kind`, `detail`) as an entry of the ticket that holds the slot, or none for an
-/// event the story leaves out (reviewer assignments, train bookkeeping). `pr` is the slot's pull request once attached;
+/// event the story leaves out (train bookkeeping). `pr` is the slot's pull request once attached;
 /// the kind string stays `merge_ticket`, the name the rows already stored under it (and their readers) use.
 pub fn slot_event_entry(
     ts: f64,
@@ -328,6 +328,10 @@ fn slot_text(kind: &str, detail: &str, names: &SlotNames<'_>) -> Option<(Tier, S
         "attached" => (Tier::Routine, format!("{slot} attached to {pull}.")),
         "ready" => (Tier::Routine, format!("{slot} ready for {pull}.")),
         "called" => (Tier::Routine, format!("{slot} called for {pull}.")),
+        "self-review" => (
+            Tier::Routine,
+            format!("{slot} for {pull} self-reviewed: {}", detail.trim()),
+        ),
         "cancelled" => (Tier::Routine, format!("{slot} for {pull} cancelled.")),
         "expired" => (Tier::Routine, format!("{slot}'s call for {pull} expired.")),
         "revoked" => (
@@ -355,7 +359,7 @@ fn slot_text(kind: &str, detail: &str, names: &SlotNames<'_>) -> Option<(Tier, S
         "land-renumbered" => (
             Tier::Milestone,
             format!(
-                "{slot} for {pull}: renumbered by the orchestrator as {}; its review follows.",
+                "{slot} for {pull}: renumbered by the orchestrator as {}; its checks follow.",
                 detail.get(..7).unwrap_or(detail)
             ),
         ),

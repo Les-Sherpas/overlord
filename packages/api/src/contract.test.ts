@@ -4,7 +4,7 @@ import { zBlastRadiusV1, zPartChangeV1 } from "./client/zod.gen";
 /** What the generated validators take of overlordd's real answers: the sdk checks every response with them. */
 /** The Prompts API (Settings → Roles): its answers and its tagged unions, as overlordd's in-process tests see them. */
 describe("the prompts contract", () => {
-  const confirm = { revision: 0, roles: ["worker", "reviewer"] };
+  const confirm = { revision: 0, roles: ["worker", "orchestrator"] };
 
   it("takes a preview's blast radius with the confirm its write restates", () => {
     const answer = {

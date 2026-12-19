@@ -34,7 +34,6 @@ use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, clear_entry, may_clear};
 use crate::notice::{Notice, RpcNotify, tell};
-use crate::reviewer::requests::request_condition;
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
 use crate::store::nudges::{Nudge, nudge_once};
 use crate::store::sessions::{find_session, main_name, read_session};
@@ -202,8 +201,6 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
             format!("Waits for the checks on the merge commit of {t} to finish")
         }
         Case::RunDone => format!("Waits for the run {t} to finish"),
-        Case::AgentReviewDone => format!("Waits for {t} to finish its review"),
-        Case::PoolReviewDone => "Waits for a pool reviewer to review its pull request".to_owned(),
         Case::PrMerged => "Waits for its pull request to merge".to_owned(),
         Case::OutsidePrMerged => format!("Waits for {t} to merge"),
         Case::NodeOnline => format!("Waits for node {t} to come back online"),
@@ -284,15 +281,6 @@ fn check_case(
             }
             Ok(target)
         }
-        Case::AgentReviewDone => {
-            let name = target.as_deref().unwrap_or("");
-            if find_session(db, name, Some(key))?.is_none() {
-                return Err(Error::refused(format!(
-                    "`agent-review-done {name}`: no session of that name exists in this workspace (`session list`)"
-                )));
-            }
-            Ok(target)
-        }
         _ => Ok(target),
     }
 }
@@ -318,7 +306,7 @@ struct Watch {
 }
 
 impl Watch {
-    /// The card's `next_ts`: a runnable condition is due at `first_ts`; one awaiting its reviewer is not run.
+    /// The card's `next_ts`: a runnable condition is due at `first_ts`; one awaiting its review is not run.
     fn next_ts(&self) -> Option<f64> {
         self.condition.runnable().then_some(self.first_ts)
     }
@@ -374,7 +362,7 @@ fn check_param_names(params: &[String]) -> Result<(), Error> {
 }
 
 /// The condition `name` a card watches, with its arguments and schedule. A name no condition holds is a proposal
-/// when `--script` comes with it: the script is stored `pending` and a pool reviewer is asked to read it; the card
+/// when `--script` comes with it: the script is stored `pending` and the main session is asked to read it; the card
 /// waits for the verdict without running. A rejected condition, a catalog tool given a script, another script under
 /// a stored name, and arguments that are not the condition's params are refused.
 fn resolve_watch(
@@ -396,7 +384,7 @@ fn resolve_watch(
     if condition.is_none() {
         let Some(script) = script else {
             return Err(Error::refused(format!(
-                "no condition named `{name}`. The catalog has {}. To use your own, propose it with `--script` (a `#!` line: bash, sh, python3 or bun), `--title`, `--description` and `--params`: a pool reviewer reads it first",
+                "no condition named `{name}`. The catalog has {}. To use your own, propose it with `--script` (a `#!` line: bash, sh, python3 or bun), `--title`, `--description` and `--params`: the main session reads it first",
                 catalog_names()
             )));
         };
@@ -452,7 +440,7 @@ fn resolve_watch(
         .ok_or_else(|| Error::internal(format!("condition {name} vanished after it was stored")))?;
     if condition.review == Review::Rejected {
         return Err(Error::refused(format!(
-            "condition `{name}` was rejected by its reviewer: {}. Fix the script and propose it under another name",
+            "condition `{name}` was rejected by the main session: {}. Fix the script and propose it under another name",
             condition
                 .reasons
                 .as_deref()
@@ -487,7 +475,7 @@ struct FirstRun {
     now: f64,
 }
 
-/// A token for the first run of a runnable condition; none for one still awaiting its reviewer.
+/// A token for the first run of a runnable condition; none for one still awaiting its review.
 fn plan_first_run(ctx: &Ctx, watch: &Watch) -> Result<Option<FirstRun>, Error> {
     if !watch.condition.runnable() {
         return Ok(None);
@@ -522,17 +510,11 @@ fn end_first_run(ctx: &Ctx, plan: &FirstRun) -> Result<(), Error> {
     revoke_token(ctx.db()?, &plan.token, ctx.now)
 }
 
-/// Refuse a card its first run says is pointless (already true, nothing to watch, can no longer hold, broken); else
-/// ask the pool to read a proposal still pending.
-fn admit(ctx: &Ctx, who: &Actor, watch: &Watch, run: Option<&ProbeRun>) -> Result<(), Error> {
+/// Refuse a card its first run says is pointless (already true, nothing to watch, can no longer hold, broken). A proposal
+/// still pending is told to the main session by the idleness engine's next pass.
+fn admit(watch: &Watch, run: Option<&ProbeRun>) -> Result<(), Error> {
     if let Some((_, why)) = run.and_then(park_refusal) {
         return Err(Error::refused(format!("condition {} {why}", watch.words())));
-    }
-    if watch.condition.review == Review::Pending {
-        let (db, key) = (ctx.db()?, ctx.key()?);
-        if let Some(stored) = blockers::probe(db, key, &watch.condition.name)? {
-            request_condition(db, key, &stored, &who.name, ctx.now)?;
-        }
     }
     Ok(())
 }
@@ -600,7 +582,7 @@ fn parked_raise(
     run: Option<&ProbeRun>,
 ) -> Result<Output, Error> {
     if let Some(w) = watch {
-        admit(ctx, who, w, run)?;
+        admit(w, run)?;
     }
     let (db, key) = (ctx.db()?, ctx.key()?);
     let owner = require(ctx, "owner", "parked")?;
@@ -641,7 +623,7 @@ fn probe_raise(
     watch: &Watch,
     run: Option<&ProbeRun>,
 ) -> Result<Output, Error> {
-    admit(ctx, who, watch, run)?;
+    admit(watch, run)?;
     let (db, key) = (ctx.db()?, ctx.key()?);
     let (id, fresh) = blockers::raise(
         db,
@@ -1687,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_node_and_an_unknown_session_are_refused() {
+    fn an_unknown_node_is_refused() {
         let s = Suite::new();
         let node = s.verb(
             "Ann",
@@ -1706,36 +1688,6 @@ mod tests {
             "{}",
             node.out
         );
-        let review = s.verb(
-            "Ann",
-            "block",
-            &[
-                "--slug",
-                "ann-work",
-                "--case",
-                "agent-review-done",
-                "--target",
-                "Nobody",
-            ],
-        );
-        assert!(
-            review.error().contains("no session of that name"),
-            "{}",
-            review.out
-        );
-        let known = s.verb(
-            "Ann",
-            "block",
-            &[
-                "--slug",
-                "ann-work",
-                "--case",
-                "agent-review-done",
-                "--target",
-                "Bob",
-            ],
-        );
-        assert_eq!(known.code, 0, "{}{}", known.out, known.err);
     }
 
     #[test]
@@ -1789,25 +1741,9 @@ mod tests {
         assert_eq!(cards[0].name, "probe:flag-is-live");
         assert_eq!(cards[0].every_s, Some(900.0));
         assert_eq!(cards[0].next_ts, None, "a pending script is not run");
-        let asked = crate::reviewer::requests::open_requests(&db, KEY).unwrap();
-        assert_eq!(
-            asked
-                .iter()
-                .filter(|a| a.probe.as_deref() == Some("flag-is-live"))
-                .count(),
-            1,
-            "{asked:?}"
-        );
         let again = s.verb("Ann", "block", &propose);
         assert_eq!(again.json()["id"], r.json()["id"]);
         assert_eq!(again.json()["new"], false);
-        assert_eq!(
-            crate::reviewer::requests::open_requests(&db, KEY)
-                .unwrap()
-                .len(),
-            1,
-            "one review per proposal, however often it is declared"
-        );
         let other_script = s.verb(
             "Bob",
             "block",
@@ -2235,7 +2171,7 @@ mod tests {
     #[test]
     fn the_same_block_twice_is_one_card_and_another_worker_cannot_clear_it() {
         let s = Suite::new();
-        let args = ["--slug", "ann-work", "--case", "pool-review-done"];
+        let args = ["--slug", "ann-work", "--case", "pr-merged"];
         let first = s.verb("Ann", "block", &args);
         let second = s.verb("Ann", "block", &args);
         assert_eq!(first.json()["id"], second.json()["id"]);
@@ -2253,14 +2189,10 @@ mod tests {
         let r = s.verb(
             "Bob",
             "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
+            &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert!(r.error().contains("held by Ann"), "{}", r.out);
-        let main = s.verb(
-            "Q",
-            "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
-        );
+        let main = s.verb("Q", "block", &["--slug", "ann-work", "--case", "pr-merged"]);
         assert_eq!(main.code, 0, "{}{}", main.out, main.err);
     }
 
@@ -2325,7 +2257,7 @@ mod tests {
         let wait = s.verb(
             "Ann",
             "block",
-            &["--slug", "ann-work", "--case", "pool-review-done"],
+            &["--slug", "ann-work", "--case", "pr-merged"],
         );
         assert_eq!(wait.code, 0, "{}{}", wait.out, wait.err);
 

@@ -40,12 +40,12 @@ act on it, and answer from what you can read.\n";
 /// other instances.
 const OVERLAY: &str = "mcp:\n  allowedServers: [\"spinoff-none\"]\ntask:\n  crossInstance: false\n";
 
-/// The identity a spin-off's guard reads: a reviewer, not the main session, and nothing that names a session to
+/// The identity a spin-off's guard reads: a documentalist (no merge verbs), not the main session, and nothing that names a session to
 /// overlordd or opens its API (`OVERLORD_SESSION`, `OVERLORD_KEY`, `OVERLORD_TOKEN`, `OVERLORD_URL`): the guard then
 /// treats it as a session barred from the host's secret files, and it cannot call overlordd.
 pub fn spinoff_env() -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("OVERLORD_PROFILE".to_owned(), "reviewer".to_owned()),
+        ("OVERLORD_PROFILE".to_owned(), "documentalist".to_owned()),
         ("OVERLORD_MAIN".to_owned(), "0".to_owned()),
     ])
 }

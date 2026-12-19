@@ -1,11 +1,35 @@
-//! overlordd marks a slot ready itself once its head is approved (or low-risk, where that merges before review) and passes
-//! the ready gate, whatever its session does; a held slot, a red or running check, a conflict and a head the land sent back never are.
+//! overlordd marks a slot ready itself once its holder recorded a self-review of its exact head that left no finding
+//! open and the head passes the ready gate, whatever its session does; a held slot, a red or running check, a conflict,
+//! a head with no clean self-review of its own and a head the land sent back never are.
 
 use super::callable::{
-    added_labels, app_installed, approve, github_takes_reviews_and_labels, in_label_lane,
-    ready_to_call, round, told_orch,
+    added_labels, app_installed, github_takes_labels, in_label_lane, ready_to_call, round,
+    told_orch,
 };
 use super::*;
+use crate::merge::slots::{NewSelfReview, ReviewTool, record_self_review};
+
+/// Ann's self-review of slot #1 on `sha` (its head then), leaving `findings` open, as `merge review` records it.
+fn self_reviewed(fx: &Fx, sha: &str, findings: i64, at: f64) {
+    let on = Slot {
+        head_sha: sha.to_owned(),
+        ..merge_slot_now(fx)
+    };
+    record_self_review(
+        &fx.db(),
+        KEY,
+        &on,
+        &NewSelfReview {
+            sha,
+            tool: ReviewTool::OmpReview,
+            findings,
+            summary: "reviewed",
+            session: "Ann",
+        },
+        at,
+    )
+    .unwrap();
+}
 
 /// `#5` open on `head`, its rust check concluded `rust` (`SUCCESS`, `FAILURE`; `IN_PROGRESS` while running) and GitHub
 /// saying `mergeable` (`MERGEABLE`, `CONFLICTING`); `main` requires no check and the head keeps the repository's tree.
@@ -51,11 +75,11 @@ fn auto_readies(fx: &Fx) -> i64 {
 }
 
 #[tokio::test]
-async fn an_approved_green_slot_whose_session_never_acts_is_ready_and_its_holder_told_once() {
+async fn a_self_reviewed_green_slot_whose_session_never_acts_is_ready_and_its_holder_told_once() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
@@ -80,15 +104,15 @@ async fn an_approved_green_slot_whose_session_never_acts_is_ready_and_its_holder
 }
 
 #[tokio::test]
-async fn an_approved_green_slot_of_the_label_lane_is_ready_and_labelled_the_same_round() {
+async fn a_self_reviewed_green_slot_of_the_label_lane_is_ready_and_labelled_the_same_round() {
     let mut fx = Fx::new();
     let _app = app_installed(&mut fx);
     merge_slot(&fx, "preparing");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     in_label_lane(&fx);
-    github_takes_reviews_and_labels(&fx, "");
+    github_takes_labels(&fx);
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
     let added = added_labels(&fx);
@@ -101,7 +125,7 @@ async fn a_held_slot_is_never_marked_ready() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
     fx.sql("UPDATE merge_slot SET hold_reason='the release waits for #331' WHERE slot_no=1");
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + 2.0).await;
@@ -113,7 +137,7 @@ async fn a_held_slot_is_never_marked_ready() {
 async fn a_red_or_running_check_or_a_conflict_never_makes_a_slot_ready() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     for (at, rust, mergeable) in [
         (1.0, "FAILURE", "MERGEABLE"),
         (2.0, "IN_PROGRESS", "MERGEABLE"),
@@ -131,20 +155,35 @@ async fn a_red_or_running_check_or_a_conflict_never_makes_a_slot_ready() {
 }
 
 #[tokio::test]
-async fn an_unapproved_head_is_never_marked_ready() {
+async fn a_head_with_no_self_review_is_never_marked_ready() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(auto_readies(&fx), 0);
 }
 
 #[tokio::test]
-async fn a_push_after_auto_ready_drops_ready_and_readies_the_new_head_only_once_approved_and_green()
-{
+async fn a_self_review_that_left_findings_open_never_makes_a_slot_ready_until_a_clean_one() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 2, T0);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(auto_readies(&fx), 0);
+    self_reviewed(&fx, HEAD_A, 0, T0 + 2.0);
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(auto_readies(&fx), 1);
+}
+
+#[tokio::test]
+async fn a_push_after_auto_ready_readies_the_new_head_only_once_self_reviewed_and_green() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    self_reviewed(&fx, HEAD_A, 0, T0);
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
@@ -156,15 +195,23 @@ async fn a_push_after_auto_ready_drops_ready_and_readies_the_new_head_only_once_
         (moved.state, moved.head_sha.as_str()),
         (SlotState::Preparing, HEAD_B)
     );
-    approve(&fx, HEAD_B, T0 + 3.0);
-    round(&fx, T0 + 4.0).await;
+    open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 3.0).await;
     assert_eq!(
         merge_slot_now(&fx).state,
         SlotState::Preparing,
-        "approved, its checks still run"
+        "green, but its only self-review is on the older head"
+    );
+    open_for_gate(&fx, HEAD_B, "IN_PROGRESS", "MERGEABLE");
+    self_reviewed(&fx, HEAD_B, 0, T0 + 4.0);
+    round(&fx, T0 + 5.0).await;
+    assert_eq!(
+        merge_slot_now(&fx).state,
+        SlotState::Preparing,
+        "self-reviewed, its checks still run"
     );
     open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
-    round(&fx, T0 + 5.0).await;
+    round(&fx, T0 + 6.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
     assert_eq!(auto_readies(&fx), 2);
 }
@@ -173,7 +220,7 @@ async fn a_push_after_auto_ready_drops_ready_and_readies_the_new_head_only_once_
 async fn a_head_the_land_sent_back_is_left_to_its_session() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     crate::merge::slots::event(
         &fx.db(),
         KEY,
@@ -188,63 +235,11 @@ async fn a_head_the_land_sent_back_is_left_to_its_session() {
     assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
 }
 
-/// `#5`'s head `HEAD_A` changes only a doc, and its repository merges low-risk heads before their review.
-fn low_risk_before_review(fx: &Fx) {
-    crate::store::stored::store_value(&fx.db(), KEY, "merge.async_review.repos", MERGE_REPO, T0)
-        .unwrap();
-    fx.sql(&format!(
-        "INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
-         VALUES ('{KEY}', lower('{MERGE_REPO}'), 5, '{HEAD_A}', 'p1', '[\"docs/design/note.md\"]', 3, {T0})"
-    ));
-}
-
 #[tokio::test]
-async fn a_low_risk_head_is_ready_before_its_review_and_callable() {
+async fn a_self_reviewed_head_no_check_ran_on_is_ready_only_where_its_repository_runs_no_ci() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
-    orchestrator(&fx);
-    low_risk_before_review(&fx);
-    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
-    let told = auto_ready_notices(&fx);
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("low-risk"), "{}", told[0]);
-}
-
-#[tokio::test]
-async fn a_low_risk_head_of_the_label_lane_waits_for_its_verdict() {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "preparing");
-    orchestrator(&fx);
-    low_risk_before_review(&fx);
-    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
-    in_label_lane(&fx);
-    github_takes_reviews_and_labels(&fx, "");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
-    assert_eq!(auto_readies(&fx), 0);
-}
-
-#[tokio::test]
-async fn a_head_touching_guarded_code_waits_for_its_verdict_even_where_low_risk_heads_go_first() {
-    let fx = Fx::new();
-    merge_slot(&fx, "preparing");
-    low_risk_before_review(&fx);
-    fx.sql("UPDATE merge_head_facts SET files='[\"crates/overlord/src/merge/slots.rs\"]'");
-    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
-}
-
-/// Les-Sherpas/sherpas-gitops: no workflow, no required check, no check on its base. An approved head no check ran on
-/// is ready there, logged `no-ci`; the same head where the repository runs CI waits for its checks.
-#[tokio::test]
-async fn an_approved_head_no_check_ran_on_is_ready_only_where_its_repository_runs_no_ci() {
-    let fx = Fx::new();
-    merge_slot(&fx, "preparing");
-    approve(&fx, HEAD_A, T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
     open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     fx.exec.on(
         "gh pr view",
