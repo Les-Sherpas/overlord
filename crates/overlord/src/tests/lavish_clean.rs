@@ -31,15 +31,15 @@ const NOW: f64 = T0 + 100.0 * DAY;
 fn insert(db: &Db, id: &str, state: &str, file: &Path, ended: Option<f64>) {
     db.conn()
         .execute(
-            "INSERT INTO artifacts (workspace, id, session, slug, file, title, lavish_key, state, created_ts, updated_ts, ended_ts)
-             VALUES (?, ?, 'Ann', 't1', ?, 'Billing', 'k', ?, 1, 1, ?)",
+            "INSERT INTO artifacts (workspace, id, kind, session, slug, file, files, title, lavish_key, state, created_ts, updated_ts, ended_ts)
+             VALUES (?1, ?2, 'lavish', 'Ann', 't1', ?3, json_array(?3), 'Billing', 'k', ?4, 1, 1, ?5)",
             rusqlite::params![KEY, id, file.to_string_lossy(), state, ended],
         )
         .unwrap();
 }
 
 fn ids(db: &Db) -> Vec<String> {
-    let mut ids: Vec<String> = store::list(db, KEY, None, None)
+    let mut ids: Vec<String> = store::list(db, KEY, None, None, None)
         .unwrap()
         .into_iter()
         .map(|a| a.id)

@@ -1,5 +1,5 @@
 //! Keeping the local memory's index caught up with the workspace's records: [`index`] makes `memory_docs` the current
-//! tickets, notes and Keep in mind pins (and the session transcripts, behind `memory.sessions`), then embeds every doc
+//! tickets and notes (and the session transcripts, behind `memory.sessions`), then embeds every doc
 //! that has no vector by the embedder's model yet. It runs from `overlord memory init`, as the `memory.index` job a
 //! closed ticket queues, and never fails a close: a missing embedder only leaves docs for keyword search.
 
@@ -65,12 +65,12 @@ fn mtime_of(meta: &std::fs::Metadata) -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// Make the tickets', notes' and Keep in mind pins' docs the workspace's current ones: a few thousand rows at most, so a
+/// Make the tickets' and notes' docs the workspace's current ones: a few thousand rows at most, so a
 /// dispatch refreshes them before it recalls.
 pub fn sync_records(db: &Db, key: &str) -> Result<SyncCount, Error> {
     let records = record_docs(db, key)?;
     let mut count = SyncCount::default();
-    for source in [Source::Subject, Source::Note, Source::Pin] {
+    for source in [Source::Subject, Source::Note] {
         let docs: Vec<Doc> = records
             .iter()
             .filter(|d| d.source == source)
@@ -355,6 +355,9 @@ mod tests {
             "the grown transcript and the new one are both read"
         );
         assert_eq!(store::files(&db, &key).unwrap().len(), 2);
-        assert_eq!(store::counts(&db, &key, None).unwrap()[3].1, 3);
+        assert_eq!(
+            store::counts(&db, &key, None).unwrap()[2],
+            ("session", 3, 0)
+        );
     }
 }

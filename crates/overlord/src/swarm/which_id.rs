@@ -1,7 +1,7 @@
 //! `overlord id`, what an id names in a workspace, new or old. The tables first (new ids, then old ones). A new id names one
 //! row (one sequence per workspace); an old id may name several, since a subject's old id is a hash of its slug that
-//! another subject's, or a pin's, can share. A Blockers card's id is `B<n>` (`B57`): its row number, open or ended, beside
-//! any subject or pin the same text names; a task link's is a `B<n>` of the same sequence. A to-do's id is Vigie's to name
+//! another subject's can share. A Blockers card's id is `B<n>` (`B57`): its row number, open or ended, beside any
+//! subject the same text names; a task link's is a `B<n>` of the same sequence. A to-do's id is Vigie's to name
 //! (`vigie::ids`).
 
 use overlord_core::Error;
@@ -19,7 +19,6 @@ use crate::store::{blockers, task_deps};
 #[serde(rename_all = "lowercase")]
 pub enum IdKind {
     Subject,
-    Pin,
     Card,
     Link,
 }
@@ -28,7 +27,6 @@ impl IdKind {
     pub fn name(self) -> &'static str {
         match self {
             IdKind::Subject => "subject",
-            IdKind::Pin => "pin",
             IdKind::Card => "card",
             IdKind::Link => "link",
         }
@@ -40,7 +38,7 @@ impl IdKind {
 pub struct IdHit {
     pub kind: IdKind,
     pub id: String,
-    /// The slug for a subject and for a card (the task it holds), the id itself for a pin.
+    /// The slug for a subject and for a card (the task it holds).
     pub key: String,
     pub old_id: Option<String>,
     /// A card's sentence.
@@ -54,14 +52,11 @@ pub struct IdHit {
 }
 
 /// Each table's kind, table and the columns read as `id, key, old_id, title`.
-const TABLES: [(IdKind, NearTable, &str); 2] = [
-    (
-        IdKind::Subject,
-        NearTable::Subjects,
-        "id, slug AS key, old_id, title",
-    ),
-    (IdKind::Pin, NearTable::Pins, "id, id AS key, old_id, title"),
-];
+const TABLES: [(IdKind, NearTable, &str); 1] = [(
+    IdKind::Subject,
+    NearTable::Subjects,
+    "id, slug AS key, old_id, title",
+)];
 
 fn db_hits(db: &Db, key: &str, column: &str, given: &str) -> Result<Vec<IdHit>, Error> {
     let mut hits = Vec::new();

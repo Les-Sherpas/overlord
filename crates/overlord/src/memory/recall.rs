@@ -659,13 +659,13 @@ mod tests {
     async fn no_embedded_document_is_said_and_keywords_still_answer() {
         let (db, key) = test_db();
         let docs = [Doc {
-            source: Source::Pin,
+            source: Source::Retain,
             reference: "P#0".to_owned(),
             text: "guard note".to_owned(),
             tags: vec![],
             ts: 1.0,
         }];
-        store::sync(&db, &key, Source::Pin, "", &docs).unwrap();
+        store::sync(&db, &key, Source::Retain, "", &docs).unwrap();
         let found = search(db, request(&key, "guard", Some(Duration::ZERO), None))
             .await
             .unwrap();

@@ -13,11 +13,11 @@ import { Route as AuthedRouteImport } from './routes/_authed'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SwResetRouteImport } from './routes/sw-reset'
 import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
+import { Route as AuthedArtifactsRouteImport } from './routes/_authed/artifacts'
 import { Route as AuthedBrowserRouteImport } from './routes/_authed/browser'
 import { Route as AuthedInboxRouteImport } from './routes/_authed/inbox'
 import { Route as AuthedMemoryRouteImport } from './routes/_authed/memory'
 import { Route as AuthedMessagesRouteImport } from './routes/_authed/messages'
-import { Route as AuthedNotesRouteImport } from './routes/_authed/notes'
 import { Route as AuthedProcessesRouteImport } from './routes/_authed/processes'
 import { Route as AuthedRolesRouteImport } from './routes/_authed/roles'
 import { Route as AuthedSchedulesRouteImport } from './routes/_authed/schedules'
@@ -47,6 +47,11 @@ const AuthedIndexRoute = AuthedIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthedRoute,
 } as any)
+const AuthedArtifactsRoute = AuthedArtifactsRouteImport.update({
+  id: '/artifacts',
+  path: '/artifacts',
+  getParentRoute: () => AuthedRoute,
+} as any)
 const AuthedBrowserRoute = AuthedBrowserRouteImport.update({
   id: '/browser',
   path: '/browser',
@@ -65,11 +70,6 @@ const AuthedMemoryRoute = AuthedMemoryRouteImport.update({
 const AuthedMessagesRoute = AuthedMessagesRouteImport.update({
   id: '/messages',
   path: '/messages',
-  getParentRoute: () => AuthedRoute,
-} as any)
-const AuthedNotesRoute = AuthedNotesRouteImport.update({
-  id: '/notes',
-  path: '/notes',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedProcessesRoute = AuthedProcessesRouteImport.update({
@@ -122,11 +122,11 @@ export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/artifacts': typeof AuthedArtifactsRoute
   '/browser': typeof AuthedBrowserRoute
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/messages': typeof AuthedMessagesRoute
-  '/notes': typeof AuthedNotesRoute
   '/processes': typeof AuthedProcessesRoute
   '/roles': typeof AuthedRolesRoute
   '/schedules': typeof AuthedSchedulesRoute
@@ -140,11 +140,11 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/artifacts': typeof AuthedArtifactsRoute
   '/browser': typeof AuthedBrowserRoute
   '/inbox': typeof AuthedInboxRoute
   '/memory': typeof AuthedMemoryRoute
   '/messages': typeof AuthedMessagesRoute
-  '/notes': typeof AuthedNotesRoute
   '/processes': typeof AuthedProcessesRoute
   '/roles': typeof AuthedRolesRoute
   '/schedules': typeof AuthedSchedulesRoute
@@ -161,11 +161,11 @@ export interface FileRoutesById {
   '/_authed': typeof AuthedRouteWithChildren
   '/login': typeof LoginRoute
   '/sw-reset': typeof SwResetRoute
+  '/_authed/artifacts': typeof AuthedArtifactsRoute
   '/_authed/browser': typeof AuthedBrowserRoute
   '/_authed/inbox': typeof AuthedInboxRoute
   '/_authed/memory': typeof AuthedMemoryRoute
   '/_authed/messages': typeof AuthedMessagesRoute
-  '/_authed/notes': typeof AuthedNotesRoute
   '/_authed/processes': typeof AuthedProcessesRoute
   '/_authed/roles': typeof AuthedRolesRoute
   '/_authed/schedules': typeof AuthedSchedulesRoute
@@ -183,11 +183,11 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/sw-reset'
+    | '/artifacts'
     | '/browser'
     | '/inbox'
     | '/memory'
     | '/messages'
-    | '/notes'
     | '/processes'
     | '/roles'
     | '/schedules'
@@ -201,11 +201,11 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/sw-reset'
+    | '/artifacts'
     | '/browser'
     | '/inbox'
     | '/memory'
     | '/messages'
-    | '/notes'
     | '/processes'
     | '/roles'
     | '/schedules'
@@ -221,11 +221,11 @@ export interface FileRouteTypes {
     | '/_authed'
     | '/login'
     | '/sw-reset'
+    | '/_authed/artifacts'
     | '/_authed/browser'
     | '/_authed/inbox'
     | '/_authed/memory'
     | '/_authed/messages'
-    | '/_authed/notes'
     | '/_authed/processes'
     | '/_authed/roles'
     | '/_authed/schedules'
@@ -275,6 +275,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedIndexRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/artifacts': {
+      id: '/_authed/artifacts'
+      path: '/artifacts'
+      fullPath: '/artifacts'
+      preLoaderRoute: typeof AuthedArtifactsRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/browser': {
       id: '/_authed/browser'
       path: '/browser'
@@ -301,13 +308,6 @@ declare module '@tanstack/react-router' {
       path: '/messages'
       fullPath: '/messages'
       preLoaderRoute: typeof AuthedMessagesRouteImport
-      parentRoute: typeof AuthedRoute
-    }
-    '/_authed/notes': {
-      id: '/_authed/notes'
-      path: '/notes'
-      fullPath: '/notes'
-      preLoaderRoute: typeof AuthedNotesRouteImport
       parentRoute: typeof AuthedRoute
     }
     '/_authed/processes': {
@@ -377,11 +377,11 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthedRouteChildren {
+  AuthedArtifactsRoute: typeof AuthedArtifactsRoute
   AuthedBrowserRoute: typeof AuthedBrowserRoute
   AuthedInboxRoute: typeof AuthedInboxRoute
   AuthedMemoryRoute: typeof AuthedMemoryRoute
   AuthedMessagesRoute: typeof AuthedMessagesRoute
-  AuthedNotesRoute: typeof AuthedNotesRoute
   AuthedProcessesRoute: typeof AuthedProcessesRoute
   AuthedRolesRoute: typeof AuthedRolesRoute
   AuthedSchedulesRoute: typeof AuthedSchedulesRoute
@@ -394,11 +394,11 @@ interface AuthedRouteChildren {
 }
 
 const AuthedRouteChildren: AuthedRouteChildren = {
+  AuthedArtifactsRoute: AuthedArtifactsRoute,
   AuthedBrowserRoute: AuthedBrowserRoute,
   AuthedInboxRoute: AuthedInboxRoute,
   AuthedMemoryRoute: AuthedMemoryRoute,
   AuthedMessagesRoute: AuthedMessagesRoute,
-  AuthedNotesRoute: AuthedNotesRoute,
   AuthedProcessesRoute: AuthedProcessesRoute,
   AuthedRolesRoute: AuthedRolesRoute,
   AuthedSchedulesRoute: AuthedSchedulesRoute,

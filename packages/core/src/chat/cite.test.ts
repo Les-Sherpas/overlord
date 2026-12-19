@@ -5,10 +5,9 @@ import {
   formatCited,
   isArtifactSource,
   isItemSource,
-  isNoteSource,
-  type NoteSource,
   parseCited,
   partOf,
+  queuedKeys,
   USER,
   withCited,
   wordsOf,
@@ -220,6 +219,12 @@ describe("withCited", () => {
       "d",
     ]);
   });
+
+  it("lists the queue keys of the citations waiting under one", () => {
+    expect(queuedKeys(withCited(withCited([], cited("a"), "art-1:plan"), cited("b")))).toEqual([
+      "art-1:plan",
+    ]);
+  });
 });
 
 describe("a dashboard item's citation", () => {
@@ -238,41 +243,10 @@ describe("a dashboard item's citation", () => {
     ]);
   });
 
-  it("reads back with a comment, and is no note", () => {
+  it("reads back with a comment, and is no artifact", () => {
     const citations: Citation[] = [{ ...item, comment: "Why so many?" }];
     expect(parseCited(formatCited(citations, "Yes"))).toEqual({ body: "Yes", citations });
     expect(isItemSource(item.source)).toBe(true);
-    expect(isNoteSource(item.source)).toBe(false);
-  });
-});
-
-describe("a note's citation", () => {
-  const note: Citation = {
-    excerpt: "Freeze deploys until Friday\nCommand: overlord upgrade\n\nLink: https://example.com",
-    source: { id: "H", kind: "note", level: "WARN" },
-  };
-
-  it("names the note and its level in its own marker, then quotes the note's lines", () => {
-    expect(formatCited([note], "Do it").split("\n")).toEqual([
-      "[cite · note H · WARN] What follows is a note the user keeps in mind (its command, links and end condition are listed under the text); act on it as written.",
-      "> Freeze deploys until Friday",
-      "> Command: overlord upgrade",
-      ">",
-      "> Link: https://example.com",
-      "",
-      "Do it",
-    ]);
-  });
-
-  it("reads back with a comment, next to a message cite, and is no artifact", () => {
-    const citations: Citation[] = [{ ...note, comment: "Still true?" }, main];
-    expect(parseCited(formatCited(citations, "Yes"))).toEqual({ body: "Yes", citations });
-    expect(isNoteSource(note.source)).toBe(true);
-    expect(isArtifactSource(note.source)).toBe(false);
-    expect(isNoteSource(main.source)).toBe(false);
-    const source: NoteSource = { id: "H", kind: "note", level: "NONE" };
-    expect(parseCited(formatCited([{ excerpt: "x", source }], "")).citations[0]?.source).toEqual(
-      source,
-    );
+    expect(isArtifactSource(item.source)).toBe(false);
   });
 });

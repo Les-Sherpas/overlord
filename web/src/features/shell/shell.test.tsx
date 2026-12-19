@@ -182,7 +182,7 @@ describe("the signed-in shell", () => {
       "/",
       "/tasks",
       "/messages",
-      "/notes",
+      "/artifacts",
       "/processes",
       "/browser",
       "/roles",
@@ -200,9 +200,7 @@ describe("the signed-in shell", () => {
         .getAttribute("aria-current"),
     ).toBe("page");
     expect(href(/^Messages/u)).toBe(withProject("/messages", "/test/workspace"));
-    // The fixture's three open notes and documents, counted on the rail's Notes.
-    expect(href(/^Notes/u)).toBe(withProject("/notes", "/test/workspace"));
-    expect(within(nav).getByRole("link", { name: /^Notes/u }).textContent).toContain("3");
+    expect(href("Artifacts")).toBe(withProject("/artifacts", "/test/workspace"));
     // The swarm's machinery has pages of its own, in the workspace's words for it.
     expect(href(/^Roles & jobs/u)).toBe(withProject("/roles", "/test/workspace"));
     expect(href("Schedules")).toBe(withProject("/schedules", "/test/workspace"));

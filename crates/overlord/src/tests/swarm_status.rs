@@ -6,7 +6,6 @@
 use std::sync::{Arc, Mutex};
 
 use crate::cron::run::{RunPhase, RunView};
-use crate::pins::{PinInput, Store};
 use crate::rpc::BoxFuture;
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::session_host::RpcHost;
@@ -24,7 +23,6 @@ use crate::swarm::status::{JobView, Sections, StatusSections};
 use crate::swarm::tickets::TicketHooks;
 use crate::tests::verb_support;
 use crate::vigie::merge::ScoutItem;
-use overlord_core::levels::Level;
 use overlord_core::{Error, FixedClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
@@ -116,21 +114,6 @@ async fn a_session_is_bound_while_its_child_runs_and_a_gone_pane_is_not() {
                 rusqlite::params![KEY, T0],
             )
             .unwrap();
-        Store::new(db, KEY)
-            .add(
-                T0,
-                &PinInput {
-                    title: "keep".into(),
-                    text: String::new(),
-                    links: Vec::new(),
-                    cmd: None,
-                    level: Level::Low,
-                    until: None,
-                    expires_in: None,
-                    doc: None,
-                },
-            )
-            .unwrap();
     });
     {
         let mut rpc = f.rpc.lock().unwrap();
@@ -168,11 +151,6 @@ async fn a_session_is_bound_while_its_child_runs_and_a_gone_pane_is_not() {
         "scouts": null,
         "merge_slots": [],
         "merge_trains": [],
-        "pins_done": [],
-        "pins": [{ "cmd": null, "created": "2027-01-15T08:00:00Z", "done": null,
-                   "expires": "2027-01-16T08:00:00Z", "id": "B",
-                   "kind": "note", "level": "LOW", "links": [], "path": null, "source": null, "text": "", "title": "keep", "until": null,
-                   "updated": "2027-01-15T08:00:00Z" }],
     });
     assert_eq!(
         serde_json::to_string(&out).unwrap(),
@@ -493,9 +471,7 @@ async fn later_layers_parts_land_in_ts_key_order() {
             "auto_merge_change",
             "jobs",
             "watchers",
-            "incidents",
-            "pins",
-            "pins_done"
+            "incidents"
         ]
     );
     assert_eq!(out["workspace"], "garden");

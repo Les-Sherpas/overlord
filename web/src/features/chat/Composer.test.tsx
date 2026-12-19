@@ -295,28 +295,6 @@ describe("Composer", () => {
     expect(screen.queryByRole("list", { name: "Cited in the next message" })).toBeNull();
   });
 
-  it("shows a cited note in the composer, sends it as a note cite block, and takes it back out", async () => {
-    const note: Citation = {
-      excerpt: "Freeze deploys until Friday\nClears when: ticket fix-login closes",
-      source: { id: "H", kind: "note", level: "NONE" },
-    };
-    const { input, prompt, user } = setup({ busy: false, cited: [note] });
-    const list = screen.getByRole("list", { name: "Cited in the next message" });
-    expect(list.textContent).toContain("Note H");
-    expect(list.textContent).toContain("Freeze deploys until Friday");
-    await user.type(input, "go{Enter}");
-    expect(prompt).toHaveBeenCalledWith({ message: formatCited([note], "go") });
-    expect(prompt.mock.calls[0]?.[0].message.startsWith("[cite · note H · NONE]")).toBe(true);
-  });
-
-  it("takes a cited note back out before sending", async () => {
-    const note: Citation = { excerpt: "drop", source: { id: "H", kind: "note", level: "NONE" } };
-    const { input, prompt, user } = setup({ busy: false, cited: [note] });
-    await user.click(screen.getByRole("button", { name: "Remove the citation of Note H" }));
-    await user.type(input, "plain{Enter}");
-    expect(prompt).toHaveBeenCalledWith({ message: "plain" });
-  });
-
   it("takes a citation back out before sending", async () => {
     const cited = { excerpt: "drop me", source: { at: null, author: "Lead", key: null } };
     const { input, prompt, user } = setup({ busy: false, cited: [cited] });

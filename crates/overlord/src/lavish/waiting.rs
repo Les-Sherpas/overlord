@@ -111,7 +111,8 @@ impl LavishSessions {
         if artifact.state != ArtifactState::Open {
             return None;
         }
-        match self.0.get(&artifact.lavish_key) {
+        let key = artifact.lavish_key.as_ref()?;
+        match self.0.get(key) {
             None => Some(artifact.updated_ts),
             Some(session) if session.waits_on_user() => {
                 Some(parse_ts(&session.updated_at).unwrap_or(artifact.updated_ts))
@@ -131,11 +132,16 @@ mod tests {
         Artifact {
             workspace: "/w".to_owned(),
             id: format!("art-{key}"),
-            session: "Ann".to_owned(),
+            kind: crate::lavish::store::ArtifactKind::Lavish,
+            session: Some("Ann".to_owned()),
             slug: Some("t".to_owned()),
+            project: None,
+            ticket_title: None,
             file: PathBuf::from("/x/page.html"),
+            files: vec![PathBuf::from("/x/page.html")],
             title: key.to_owned(),
-            lavish_key: key.to_owned(),
+            lavish_key: Some(key.to_owned()),
+            pr: None,
             state,
             created_ts: 900.0,
             updated_ts: 1000.0,

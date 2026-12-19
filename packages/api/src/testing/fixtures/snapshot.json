@@ -15,7 +15,6 @@
   "researchers": false,
   "sections": {
     "roles": true,
-    "pins": true,
     "idle": true,
     "todos": true,
     "progress": true
@@ -44,59 +43,6 @@
     "main": "Lead",
     "main_pane": "p0",
     "main_bound": false,
-    "pins": [
-      {
-        "cmd": null,
-        "created": "2027-01-15T08:00:07Z",
-        "done": null,
-        "expires": null,
-        "id": "H",
-        "kind": "note",
-        "level": "NONE",
-        "links": [],
-        "path": null,
-        "source": null,
-        "text": "",
-        "until": {
-          "kind": "ticket",
-          "ref": "fix-login"
-        },
-        "updated": "2027-01-15T08:00:07Z",
-        "title": "Freeze deploys until Friday"
-      },
-      {
-        "cmd": "overlord upgrade",
-        "created": "2027-01-15T08:00:00Z",
-        "done": null,
-        "expires": null,
-        "id": "J",
-        "kind": "note",
-        "level": "NONE",
-        "links": [],
-        "path": null,
-        "source": "upgrade",
-        "text": "",
-        "until": null,
-        "updated": "2027-01-15T08:00:00Z",
-        "title": "Upgrade to 1.2.0"
-      },
-      {
-        "cmd": null,
-        "created": "2027-01-15T08:00:07Z",
-        "done": null,
-        "expires": "2027-01-22T08:00:07Z",
-        "id": "K",
-        "kind": "doc",
-        "level": "NONE",
-        "links": [],
-        "path": "/tmp/ws/reports/merge-queue-review.md",
-        "source": null,
-        "text": "",
-        "until": null,
-        "updated": "2027-01-15T08:00:07Z",
-        "title": "Merge queue review"
-      }
-    ],
     "sessions": [
       {
         "name": "Ann",
@@ -162,8 +108,7 @@
       "model": "mimic/claude-sonnet-5-5:low",
       "enabled": true,
       "interval": 30
-    },
-    "pins_done": []
+    }
   },
   "table": {
     "workspace": {

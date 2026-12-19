@@ -13,7 +13,7 @@ pub fn with_block(lavish_output: &str) -> String {
 }
 
 /// What `overlord lavish --help` and `<command> --help` print before lavish's own help.
-pub const HELP_PREAMBLE: &str = "overlord lavish publishes HTML artifacts to Overlord's web app, and runs the pinned lavish-axi behind it.\nOverlord replaces `poll`, `reply`, `share`, `stop`, `setup` and `server`: `overlord lavish <html-file>` publishes, and the user's feedback arrives as messages in your chat.\nBelow is lavish-axi's own help: read `lavish-axi …` in it as `overlord lavish …`.\n";
+pub const HELP_PREAMBLE: &str = "overlord lavish is the helper of HTML artifacts: it runs the pinned lavish-axi behind it. Publishing is `artifact_publish` (`overlord artifact publish <html-file>`), ending is `artifact_end`.\nOverlord replaces `open`, `end`, `poll`, `reply`, `share`, `stop`, `setup` and `server`: the user's feedback arrives as messages in your chat.\nBelow is lavish-axi's own help: read `lavish-axi …` in it as `overlord lavish …`.\n";
 
 /// lavish-axi's command words.
 pub const COMMANDS: [&str; 12] = [
@@ -40,6 +40,8 @@ pub enum Refusal {
     Share,
     /// `stop`, `setup`, `server`: overlordd runs the server.
     Server,
+    /// A file, `open`, `end`: publishing and ending are `artifact` verbs.
+    Publish,
 }
 
 impl Refusal {
@@ -52,7 +54,10 @@ impl Refusal {
                 "`share` publishes the artifact to a third-party host (ht-ml.app), which Overlord does not do."
             }
             Refusal::Server => {
-                "overlordd runs the server and hooks are not used: `overlord lavish <html-file>` is all there is to start."
+                "overlordd runs the server and hooks are not used: `artifact_publish` is all there is to start."
+            }
+            Refusal::Publish => {
+                "`overlord lavish` no longer publishes or ends: publish with `artifact_publish` (`overlord artifact publish <html-file>`), end with `artifact_end`."
             }
         }
     }
@@ -103,7 +108,7 @@ mod tests {
             "`data-lavish-question`",
             "`window.lavish.queuePrompt`",
             "390 px",
-            "Publish with `overlord lavish <file>`; feedback arrives in your chat.",
+            "Publish with `artifact_publish`; feedback arrives in your chat.",
         ] {
             let at = DESIGN_BLOCK[from..]
                 .find(marker)

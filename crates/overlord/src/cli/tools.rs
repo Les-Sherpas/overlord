@@ -9,7 +9,7 @@
 //! A description is its verb's help, the text `overlord <verb> -h` prints, so the two cannot diverge; a Vigie leaf's
 //! help is Vigie's own, so its description lives in the table's `about` instead. Every text a tool publishes (its
 //! description, each argument's doc, and a refusal the verb words for the shell) is translated by [`Names`] into tool
-//! terms: `--slot` is `slot`, `` `merge status` `` is `merge_status`, `overlord pin edit` is `pin_edit`.
+//! terms: `--slot` is `slot`, `` `merge status` `` is `merge_status`, `overlord lens set` is `lens_set`.
 
 use std::sync::OnceLock;
 
@@ -28,7 +28,7 @@ impl Role {
     pub const fn instructions(self) -> &'static str {
         match self {
             Role::Main => {
-                "These tools are your overlord verbs, the main session's: dispatch tickets, pin what the user will need, run the sessions, read the board. Call them; never run `overlord` in a shell. A decision you take goes in a Keep in mind note (`pin_add` without `doc`), never into a question to the user. A refusal's text says why and what to do instead."
+                "These tools are your overlord verbs, the main session's: dispatch tickets, run the sessions, read the board, file documents for the user (`artifact_publish`). Call them; never run `overlord` in a shell. A decision you take is never a question to the user; what only they can decide or do is a `question`. A refusal's text says why and what to do instead."
             }
             Role::Builder => {
                 "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review` once you self-reviewed your head, `merge_update`, `merge_cancel`). Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
@@ -229,12 +229,10 @@ const TABLE: &[Entry] = &[
         MAIN,
         "Close a todo you recorded yourself (a wrong source, a duplicate, a finding already settled): done, stale or cancelled, with the reason in `note`.\n\nJournalled like the user's own change on the panel, so his Undo takes it back. Refused for a todo someone else recorded: that one, and any other state, are the user's to change on his panel. Returns the todo. Runs on Vigie: listed only while Vigie is on.",
     ),
-    // the user's pins. `panel` is the user's own hand on the panel, never a session's.
-    entry("pin add", MAIN),
-    entry("pin edit", MAIN),
-    shaped("pin done", MAIN, &["panel"], &[]),
-    shaped("pin undone", MAIN, &["panel"], &[]),
-    entry("pin list", MAIN),
+    // The user's Artifacts space: any session files a document for them; `end` refuses one another session authored.
+    entry("artifact publish", ALL),
+    entry("artifact end", ALL),
+    entry("artifact list", ALL),
     // Lenses: the verb refuses a worker or documentalist unless Settings → Roles allows its role.
     entry("lens set", ALL),
     entry("lens remove", ALL),
@@ -312,7 +310,7 @@ const TABLE: &[Entry] = &[
     vigie(
         "notify",
         MAIN,
-        "Send the user one push notification on their phone (ntfy): a short title and a message, for something they must see now, away from the panel.\n\nWhat can wait is a pin (`pin_add`). Refused, with the reason, when the push is not sent. Returns `{\"notify\": \"sent\"}`. Listed only while Vigie is on.",
+        "Send the user one push notification on their phone (ntfy): a short title and a message, for something they must see now, away from the panel.\n\nWhat can wait is a `question` card or an `artifact_publish`. Refused, with the reason, when the push is not sent. Returns `{\"notify\": \"sent\"}`. Listed only while Vigie is on.",
     ),
 ];
 
@@ -320,7 +318,7 @@ const TABLE: &[Entry] = &[
 #[derive(Debug, Clone)]
 pub struct Tool {
     pub name: String,
-    /// The leaf's path, `pin add`.
+    /// The leaf's path, `lens set`.
     pub path: &'static str,
     pub roles: &'static [Role],
     /// Only a session placed on a node holds it (`/api/mcp` lists it to that session alone).
@@ -376,7 +374,7 @@ fn property_of(key: &str, file: bool) -> String {
 }
 
 /// The words a quoted span may start with and still be overlord's own: the product's (`overlord <verb>`) and every
-/// tool's name (`pin_edit --id`). A span starting with anything else is another program's command (`gh pr edit …
+/// tool's name (`lens_set --id`). A span starting with anything else is another program's command (`gh pr edit …
 /// --repo`, `git … --auto`, `export NAME=…`) or prose (`<repo>`): its text is the agent's to run or read, so it stays as
 /// written.
 fn span_words(tools: &[NamedTool]) -> Vec<String> {
@@ -386,13 +384,13 @@ fn span_words(tools: &[NamedTool]) -> Vec<String> {
 }
 
 /// The names a verb's own text uses, in tool terms. A verb's help and refusals are worded for the shell: `--slot` is a
-/// flag, `` `merge status` `` a command, `overlord pin edit` a shell line. A tool has neither flags nor a shell, so
-/// every description, argument doc and refusal is translated here: `slot`, `merge_status`, `pin_edit`.
+/// flag, `` `merge status` `` a command, `overlord lens set` a shell line. A tool has neither flags nor a shell, so
+/// every description, argument doc and refusal is translated here: `slot`, `merge_status`, `lens_set`.
 struct Names {
     /// Each flag of the tool whose text is translated (`--slot`) and the property it goes under (`slot`).
     properties: Vec<(String, String)>,
     /// Every tool, longest path first: its path (`merge status`), its name (`merge_status`) and its own flags, which
-    /// translate a quoted command naming it (`` `pin_edit --id <id>` `` is `pin_edit id <id>`).
+    /// translate a quoted command naming it (`` `lens_set --id <id>` `` is `lens_set id <id>`).
     tools: Vec<NamedTool>,
     /// The words a translated span may start with (`span_words`).
     words: Vec<String>,
@@ -456,7 +454,7 @@ impl Names {
                 quoted = !quoted;
                 // A quoted shell command that is not overlord's (`gh pr edit 1 --repo o/r`, `git remote set-head
                 // origin --auto`) is for the agent to run as written: its flags are never ours. A quoted tool
-                // (`pin_edit --id <id>`) takes that tool's own flags.
+                // (`lens_set --id <id>`) takes that tool's own flags.
                 let span = rest.get(1..).unwrap_or_default();
                 // Another program's command, or prose (`<repo>`, `#<n>`): its flags are not ours.
                 verbatim = quoted
@@ -676,7 +674,7 @@ impl Tool {
     }
 
     /// A verb's refusal as this tool's caller reads it: a CLI flag (`--slot`) becomes the argument's name, and a verb
-    /// path quoted in backticks (`` `merge status` ``, `` `overlord pin edit …` ``) becomes its tool's name.
+    /// path quoted in backticks (`` `merge status` ``, `` `overlord lens set …` ``) becomes its tool's name.
     pub fn in_tool_terms(&self, tools: &[Tool], text: &str) -> String {
         Names::with(tools, flags_of(self)).in_tool_terms(text)
     }
@@ -937,30 +935,13 @@ mod tests {
                 );
             }
         }
-        let pin = tool("pin_add").schema();
-        assert_eq!(
-            pin["properties"]["title"]["maxLength"],
-            crate::pins::TITLE_MAX
-        );
-        assert_eq!(pin["required"], json!(["title"]));
-        assert_eq!(
-            pin["properties"]["text"]["maxLength"],
-            crate::pins::NOTE_MAX
-        );
+        let publish = tool("artifact_publish").schema();
+        assert_eq!(publish["required"], json!(["files"]));
         let todo = tool("todo_add").schema();
         assert_eq!(
             todo["properties"]["title"]["maxLength"],
             crate::vigie::verbs::TITLE_MAX
         );
-        let until = pin["properties"]["until"]["description"].as_str().unwrap();
-        for shape in [
-            "pr:<owner>/<repo>#<n>",
-            "ticket:<slug>",
-            "todo:<id>",
-            "expires",
-        ] {
-            assert!(until.contains(shape), "pin_add until never names {shape}");
-        }
     }
 
     #[test]
@@ -1155,8 +1136,9 @@ mod tests {
                 .map(|t| t.name.clone())
                 .collect()
         };
-        assert!(names(Role::Main).contains(&"pin_add".to_owned()));
-        assert!(!names(Role::Builder).contains(&"pin_add".to_owned()));
+        assert!(names(Role::Main).contains(&"dispatch".to_owned()));
+        assert!(!names(Role::Builder).contains(&"dispatch".to_owned()));
+        assert!(names(Role::Builder).contains(&"artifact_publish".to_owned()));
         assert!(names(Role::Builder).contains(&"merge_order".to_owned()));
         assert!(!names(Role::Builder).contains(&"todo_set_level".to_owned()));
         assert!(names(Role::Orchestrator).contains(&"merge_call".to_owned()));
@@ -1224,7 +1206,6 @@ mod tests {
             "merge_call",
             "merge_train_declare",
             "dispatch",
-            "pin_add",
         ] {
             assert!(
                 !documentalist.contains(&delivery.to_owned()),
@@ -1386,32 +1367,36 @@ mod tests {
 
     #[test]
     fn a_call_that_does_not_fit_the_schema_is_refused_in_words() {
-        let pin = tool("pin_add");
+        let publish = tool("artifact_publish");
         assert!(
-            pin.build(&args(&json!({"title": "t", "project": "/x"})), "L")
+            publish
+                .build(&args(&json!({"files": ["/a.md"], "project": "/x"})), "L")
                 .unwrap_err()
                 .contains("no argument `project`")
         );
-        let plural = pin
-            .build(&args(&json!({"text": "t", "links": ["https://a.b"]})), "L")
+        let singular = publish
+            .build(&args(&json!({"file": "/a.md"})), "L")
             .unwrap_err();
-        assert!(plural.contains("did you mean `link`?"), "{plural}");
+        assert!(singular.contains("did you mean `files`?"), "{singular}");
         assert!(
-            pin.build(&args(&json!({})), "L")
+            publish
+                .build(&args(&json!({})), "L")
                 .unwrap_err()
-                .contains("needs `title`")
+                .contains("needs `files`")
         );
-        let untitled = pin
-            .build(&args(&json!({"text": "a body"})), "L")
+        let untitled = publish
+            .build(&args(&json!({"title": "a title"})), "L")
             .unwrap_err();
-        assert!(untitled.contains("needs `title`"), "{untitled}");
+        assert!(untitled.contains("needs `files`"), "{untitled}");
         assert!(
-            pin.build(&args(&json!({"title": "t", "level": "HUGE"})), "L")
+            tool("artifact_list")
+                .build(&args(&json!({"kind": "huge"})), "L")
                 .unwrap_err()
                 .contains("one of")
         );
         assert!(
-            pin.build(&args(&json!({"title": 3})), "L")
+            publish
+                .build(&args(&json!({"files": ["/a.md"], "title": 3})), "L")
                 .unwrap_err()
                 .contains("a string")
         );
@@ -1439,11 +1424,11 @@ mod tests {
             );
         }
         let written_here = super::Entry {
-            path: "pin add",
+            path: "lens set",
             name: None,
             roles: super::MAIN,
             node_only: false,
-            about: Some("Pin a thing, worded here instead of in the verb's help."),
+            about: Some("Show a thing, worded here instead of in the verb's help."),
             drop: &[],
             require: &[],
         };
@@ -1482,11 +1467,11 @@ mod tests {
         let tools = all();
         let said = tool("merge_update").in_tool_terms(
             &tools,
-            "name the slot: --slot <n> (its #n on `merge status`), or --eta-minutes; rename it with `overlord pin edit --id <id> --text`",
+            "name the slot: --slot <n> (its #n on `merge status`), or --eta-minutes; rename it with `overlord lens set --id <id> --title`",
         );
         assert_eq!(
             said,
-            "name the slot: `slot` <n> (its #n on `merge_status`), or `eta_minutes`; rename it with `pin_edit id <id> text`"
+            "name the slot: `slot` <n> (its #n on `merge_status`), or `eta_minutes`; rename it with `lens_set id <id> title`"
         );
         let body = tool("dispatch").in_tool_terms(&tools, "--body-file is empty");
         assert_eq!(body, "`body` is empty");

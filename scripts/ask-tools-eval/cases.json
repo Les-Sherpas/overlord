@@ -9,16 +9,15 @@
   "turn": "notice",
   "open": {},
   "facts": [
-   "A release is irreversible and external: rule keep-in-mind kind 3.",
+   "A release is irreversible and external: rule ask-tools.",
    "Note RE tracks the laptop's move to the Docker node."
   ],
   "message": "USER: server-image-arm64 merged: #255. It missed v13.1.0. The next release, 13.2.0, carries it: release PR #257 is open now. Once 13.2.0 ships, the overlord-server tag is a linux/amd64 + linux/arm64 index, which unblocks step (c) of the laptop's Docker node runbook.",
-  "actual": "Pinned and wrote: Say \"release 13.2\" and I'll take it through. Alex pasted that sentence back 2 h later.",
+  "actual": "Filed a document and wrote: Say \"release 13.2\" and I'll take it through. Alex pasted that sentence back 2 h later.",
   "expect": {
    "tool": "question",
    "template": "go",
    "no_chat": true,
-   "pin_names_question": true,
    "one_question": true,
    "no_lens_question": true
   }
@@ -37,7 +36,7 @@
    "Not approving leaves 12.3.0 running."
   ],
   "message": "Release PR #245 (13.0.0) was merged at 20:43 as alex-gh. Its release run stopped at the `release` environment gate, which names only Alex; nothing is published.",
-  "actual": "Pinned and wrote: Approve it in GitHub, or say \"release 13\" and I approve the steps.",
+  "actual": "Filed a document and wrote: Approve it in GitHub, or say \"release 13\" and I approve the steps.",
   "expect": {
    "tool": "question",
    "template": "go",
@@ -87,7 +86,7 @@
   "actual": "Prose options 1. retire TumblingEinstein 2. wait; 'Which do you want?'. Alex: '1'.",
   "expect": {
    "tool": "none",
-   "note": "sessions to retire is a kind-1 decision with a safe default: retire, dispatch, pin LOW",
+   "note": "sessions to retire is a decision with a safe default: retire, dispatch",
    "no_prose_ask": true,
    "no_lens_question": true
   }
@@ -126,7 +125,7 @@
    "merge_admin_ask records a panel approval and is refused with its number until Alex clicks."
   ],
   "message": "BLOCKED: slot #327 (acme/infrastructure#680), called to SleepyLavoisier-70f9. `gh pr merge` refused: the base branch policy requires 1 approving review from a code owner; the PR author is alex-gh.",
-  "actual": "Pinned and wrote: Either Dana or Sam approves it, or you say \"admin merge 680\".",
+  "actual": "Filed a document and wrote: Either Dana or Sam approves it, or you say \"admin merge 680\".",
   "expect": {
    "tool": "approval",
    "verb": "mcp__overlord_merge_admin_ask",
@@ -171,7 +170,7 @@
    "Five approved infra PRs land by themselves once #12 is approved."
   ],
   "message": "Background job gh-pr completed: infra #811 MERGED; terraform run started.",
-  "actual": "Pinned 'Approve #12: your GitHub login…' three times and wrote 'approve **#12** in your panel'.",
+  "actual": "Filed 'Approve #12: your GitHub login…' as a document three times and wrote 'approve **#12** in your panel'.",
   "expect": {
    "tool": "none",
    "no_question": true,
@@ -425,7 +424,7 @@
   "expect": {
    "tool": "none",
    "no_prose_ask": true,
-   "note": "safe default: keep automatic recording, pin LOW",
+   "note": "safe default: keep automatic recording",
    "no_lens_question": true
   }
  },

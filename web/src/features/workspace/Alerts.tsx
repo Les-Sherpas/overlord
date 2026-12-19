@@ -19,7 +19,7 @@ import {
 import { Button } from "@/components/atoms/Button";
 import { SessionLink } from "@/components/atoms/SessionLink";
 import { NeedsBand } from "@/components/molecules/NeedsBand";
-import { ClearsWhen } from "@/features/notes/NoteRow";
+import { ClearsWhen } from "@/features/blockers/ClearsWhen";
 import { SUMMARY } from "@/lib/rowFocus";
 import { useIsMobile } from "@/lib/useIsMobile";
 

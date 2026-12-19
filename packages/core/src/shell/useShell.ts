@@ -5,7 +5,6 @@ import { shown, snapshotQuery } from "@overlord/api/snapshot";
 import { todosOn as todosShown, todosSummaryQuery } from "@overlord/api/todos";
 import type { Vocab } from "@overlord/api/vocab";
 import { useQuery } from "@tanstack/react-query";
-import { openNotesCount } from "../notes/lists";
 import { runningRoles } from "../roles/rows";
 import { runningTickets } from "../sessions/rows";
 import { sessionAttention } from "../sessions/status";
@@ -21,8 +20,6 @@ export type ShellView = {
   readonly main: string | null;
   readonly mainAsks: number;
   readonly mainBound: boolean | undefined;
-  /** The open notes and documents (`openNotesCount`); null while pins are off. */
-  readonly notes: number | null;
   /** The roles and jobs at work now (`runningRoles`); null while the Roles & jobs section is hidden. */
   readonly rolesRunning: number | null;
   /** The tickets running now (`runningTickets`). */
@@ -39,7 +36,6 @@ function shellView(snapshot: Snapshot): ShellView {
     // The main session's asks, as the Sessions panel counts them: the ones its home block says wait on the user.
     mainAsks: panel.asks.filter((a) => a.session === panel.table.workspace.main).length,
     mainBound: panel.status?.main_bound,
-    notes: openNotesCount(snapshot),
     rolesRunning: shown(snapshot, "roles") ? runningRoles(panel) : null,
     running: runningTickets(panel),
     todosOn: todosShown(snapshot),
@@ -66,7 +62,7 @@ function joined(parts: readonly (string | null)[]): string | null {
 export type RailPage =
   | "/tasks"
   | "/messages"
-  | "/notes"
+  | "/artifacts"
   | "/processes"
   | "/browser"
   | "/roles"
@@ -89,9 +85,10 @@ export type RailLink = {
 
 /**
  * The rail's links under the workspace, each with the count it shows: the tickets running now, with the sessions
- * stopped or stalled in the danger tone beside them; the Messages with the new todos waiting on the user; the Notes with
- * the open notes and documents of the main session and the workspace's jobs; the processes on this Mac; the server browser, which carries no count; the
- * standing roles and jobs at work now; the schedules, which carry no count.
+ * stopped or stalled in the danger tone beside them; the Messages with the new todos waiting on the user; the artifacts
+ * the sessions published, which carry no count (a list to read back, never a queue to clear); the processes on this Mac;
+ * the server browser, which carries no count; the standing roles and jobs at work now; the schedules, which carry no
+ * count.
  *
  * The list never changes with the data: every page is always an item, so a count arriving never pushes the ones below
  * it down. A count that cannot be read is simply absent (`count: null`), and a page whose feature is off — the todos
@@ -142,10 +139,10 @@ function useRailLinks(
     },
     {
       alarm: 0,
-      count: view?.notes ?? null,
-      label: "Notes",
+      count: null,
+      label: "Artifacts",
       tip: null,
-      to: "/notes",
+      to: "/artifacts",
       words: null,
     },
     {

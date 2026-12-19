@@ -182,9 +182,9 @@ function AllControls({ compact = false }: { readonly compact?: boolean }) {
           <ListTreeIcon aria-hidden="true" />
           {compact ? null : <span>Details</span>}
         </Toggle>
-        <Tabs className="@max-3xl/toolbar:hidden" defaultValue="keep">
+        <Tabs className="@max-3xl/toolbar:hidden" defaultValue="reports">
           <TabsList size="header">
-            <TabsTrigger value="keep">Keep in mind</TabsTrigger>
+            <TabsTrigger value="reports">Reports</TabsTrigger>
             <TabsTrigger value="docs">Documents</TabsTrigger>
           </TabsList>
         </Tabs>

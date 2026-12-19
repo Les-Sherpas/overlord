@@ -1,6 +1,6 @@
 //! `POST /api/vigie/events` (design spec §3.3): the signature vectors both repositories pass, the 300 s window, a
 //! tampered body, dedupe by event id, the statuses, Vigie off taking `ping` alone, and each webhook's effect while
-//! Vigie is on: the notices told to the home workspace's main session, the pins a closed to-do ends. Then the events overlordd sends (§3.4): `ticket.opened` from `dispatch --todo` (the
+//! Vigie is on: the notices told to the home workspace's main session, a closed to-do remembered. Then the events overlordd sends (§3.4): `ticket.opened` from `dispatch --todo` (the
 //! to-dos resolved through Vigie), `ticket.closed` from the close hook, `scouts.paused` for the home workspace's
 //! section and stop, the link reconcile pass, and the outbox sending them signed. The route is outside the API's
 //! principals: no bearer, no session, only the signature.
@@ -23,7 +23,6 @@ use crate::config::daemon::DaemonFile;
 use crate::config::{Writer, set_setting, unset_setting};
 use crate::daemon::boot::Pass;
 use crate::notice::UNTRUSTED_NOTE;
-use crate::pins::{PinInput, Store as Pins, Until};
 use crate::store::tickets::{self, NewTicket, close};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::vigie::config;
@@ -36,7 +35,6 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use overlord_core::clock::FakeClock;
-use overlord_core::levels::parse_level;
 use overlord_db::Db;
 use overlord_testkit::fake_vigie::{Answer, FakeVigie};
 use serde_json::{Value, json};
@@ -620,29 +618,8 @@ async fn a_crafted_scout_report_stays_inside_its_fence_and_out_of_the_header() {
 }
 
 #[tokio::test]
-async fn todo_closed_ends_the_pins_waiting_on_it_in_every_workspace() {
+async fn todo_closed_is_answered_ok_for_a_closed_state_and_refused_for_another() {
     let r = Receiver::new(true);
-    let db = r.fixture.open_db();
-    init_workspace(&db, "/other", "Boss", T0, &WorkspaceFields::default()).unwrap();
-    let pin = |key: &str, todo: &str| {
-        Pins::new(&db, key)
-            .add(
-                T0,
-                &PinInput {
-                    title: format!("waits on {todo}"),
-                    text: String::new(),
-                    links: Vec::new(),
-                    cmd: None,
-                    level: parse_level("LOW").unwrap(),
-                    until: Some(Until::Todo(todo.to_owned())),
-                    expires_in: None,
-                    doc: None,
-                },
-            )
-            .unwrap()
-            .id
-    };
-    let (here, there, other) = (pin(WS, "t-9"), pin("/other", "t-9"), pin(WS, "t-10"));
     let hook = |id: &str, state: &str| {
         let data = json!({"todo_id": "t-9", "state": state, "ts": 1.0});
         Hook::signed(id, "todo.closed", &data, now())
@@ -651,32 +628,12 @@ async fn todo_closed_ends_the_pins_waiting_on_it_in_every_workspace() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.json);
     let answered = r.send(T0, &hook("c1", "done")).await;
     assert_eq!(answered.status, StatusCode::OK);
-    assert_eq!(
-        answered.json,
-        json!({"ended": [
-            {"workspace": "/other", "id": there},
-            {"workspace": WS, "id": here}
-        ]})
-    );
-    let open = |key: &str| -> Vec<String> {
-        Pins::new(&db, key)
-            .list(false)
-            .unwrap()
-            .into_iter()
-            .map(|p| p.id)
-            .collect()
-    };
-    assert_eq!(open(WS), std::slice::from_ref(&other));
-    assert_eq!(open("/other"), Vec::<String>::new());
-    // A redelivery runs nothing again: a pin made since stays open.
-    let later = pin(WS, "t-9");
+    assert_eq!(answered.json, json!({"ok": true}));
     let again = r.send(T0, &hook("c1", "done")).await;
-    assert_eq!(again.json["duplicate"], true);
-    let mut still = open(WS);
-    still.sort();
-    let mut want = [other, later];
-    want.sort();
-    assert_eq!(still, want);
+    assert_eq!(
+        again.json,
+        json!({"duplicate": true, "result": {"ok": true}})
+    );
     assert_eq!(r.inbox().len(), 1);
 }
 
@@ -797,7 +754,7 @@ async fn section_off_pauses_scouts() {
             &db,
             &f.env,
             WS,
-            "panel.section.pins",
+            "panel.section.roles",
             "off",
             T0,
             &Writer::default(),

@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use crate::api::ApiDeps;
 use crate::notice::RecordingNotify;
-use crate::pins::{PinInput, Store};
 use crate::processes::files::{
     Admit, Heartbeat, Request, list_requests, processes_dir, write_admit, write_heartbeat,
     write_request,
@@ -29,7 +28,6 @@ use api_support::{
 };
 use axum::Router;
 use axum::http::{Method, StatusCode};
-use overlord_core::levels::Level;
 use overlord_db::Db;
 use overlord_node_proto::session::SessionStatus;
 use overlord_testkit::fake_vigie::{Answer, FakeVigie};
@@ -793,107 +791,6 @@ async fn marks_todos_seen_for_the_user_s_panel_only() {
         json!({ "ids": ["a1", "ZZZ"] })
     );
     assert_eq!(verb_outcome(&t), audited("todo.seen", "ok"));
-}
-
-#[tokio::test]
-async fn a_session_marks_a_pin_done_the_bearer_is_refused_and_a_done_pin_refused_again() {
-    let t = T::new();
-    let pins = Store::new(&t.db, KEY);
-    let id = pins
-        .add(
-            T0,
-            &PinInput {
-                title: "Jitsi room".into(),
-                text: String::new(),
-                links: Vec::new(),
-                cmd: None,
-                level: Level::Low,
-                until: None,
-                expires_in: None,
-                doc: None,
-            },
-        )
-        .unwrap()
-        .id;
-    let refused = t.post(&format!("/pins/{id}/done?{P}"), &empty()).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT);
-    assert_eq!(verb_outcome(&t), audited("pin.done", "refused"));
-    let res = t.as_user(&format!("/pins/{id}/done?{P}"), &empty()).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    let done = res.json();
-    assert_eq!(
-        (&done["id"], &done["kind"], &done["done"], &done["source"]),
-        (
-            &json!(id),
-            &json!("note"),
-            &json!("2027-01-15T08:00:10Z"),
-            &Value::Null
-        )
-    );
-    assert_eq!(pins.list(false).unwrap(), []);
-    assert_eq!(
-        t.last_audit(),
-        (
-            "pin.done".to_owned(),
-            Some(format!("pin {id}")),
-            "ok".to_owned()
-        )
-    );
-    let again = t.as_user(&format!("/pins/{id}/done?{P}"), &empty()).await;
-    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text);
-    assert_eq!(
-        again.json()["error"],
-        json!(format!("pin {id} is already done"))
-    );
-    let missing = t.as_user(&format!("/pins/ZZZ/done?{P}"), &empty()).await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn the_users_panel_brings_a_done_pin_back_and_is_refused_an_open_or_unknown_one() {
-    let t = T::new();
-    let pins = Store::new(&t.db, KEY);
-    let pin = pins
-        .add(
-            T0,
-            &PinInput {
-                title: "Jitsi room".into(),
-                text: String::new(),
-                links: Vec::new(),
-                cmd: None,
-                level: Level::Low,
-                until: None,
-                expires_in: Some(3_600),
-                doc: None,
-            },
-        )
-        .unwrap();
-    let id = pin.id.clone();
-    let open = t.as_user(&format!("/pins/{id}/undone?{P}"), &empty()).await;
-    assert_eq!(open.status, StatusCode::CONFLICT, "{}", open.text);
-    assert_eq!(open.json()["error"], json!(format!("pin {id} is not done")));
-    assert_eq!(verb_outcome(&t), audited("pin.undone", "refused"));
-    pins.done(&id, T0 + 1.0).unwrap();
-    let refused = t.post(&format!("/pins/{id}/undone?{P}"), &empty()).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT);
-    let res = t.as_user(&format!("/pins/{id}/undone?{P}"), &empty()).await;
-    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    let back = res.json();
-    assert_eq!(
-        (&back["id"], &back["done"], &back["expires"]),
-        (&json!(id), &Value::Null, &json!(pin.expires))
-    );
-    assert_eq!(pins.list(false).unwrap().len(), 1);
-    assert_eq!(
-        t.last_audit(),
-        (
-            "pin.undone".to_owned(),
-            Some(format!("pin {id}")),
-            "ok".to_owned()
-        )
-    );
-    let missing = t.as_user(&format!("/pins/ZZZ/undone?{P}"), &empty()).await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
 mod alerts {

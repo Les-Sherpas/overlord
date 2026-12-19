@@ -1,8 +1,8 @@
 //! What the local memory indexes: the workspace's own records, curated, never every event. A ticket's title and brief
-//! (what was asked), its notes (what the session did, checked and decided, the close's summary among them), the open
-//! Keep in mind pins (decisions the main session took), and, behind `memory.sessions`, the text of each message in the
-//! workspace's session transcripts. Not indexed: what git, the ticket table or the merge queue already answer, and no
-//! per-close "subject X was completed" outcome, Hindsight's noise.
+//! (what was asked), its notes (what the session did, checked and decided, the close's summary among them), and, behind
+//! `memory.sessions`, the text of each message in the workspace's session transcripts. Not indexed: what git, the
+//! ticket table or the merge queue already answer, and no per-close "subject X was completed" outcome, Hindsight's
+//! noise.
 //!
 //! Each record becomes one or more [`Doc`]s, chunked to [`CHUNK_CHARS`] so one embedding covers one passage: the
 //! embedder reads at most 512 tokens and a whole brief would blur into one vector.
@@ -27,8 +27,6 @@ pub enum Source {
     Subject,
     /// A ticket note.
     Note,
-    /// A Keep in mind pin.
-    Pin,
     /// A session transcript's message.
     Session,
     /// An item a session retained (`memory retain`).
@@ -36,10 +34,9 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Source; 5] = [
+    pub const ALL: [Source; 4] = [
         Source::Subject,
         Source::Note,
-        Source::Pin,
         Source::Session,
         Source::Retain,
     ];
@@ -48,7 +45,6 @@ impl Source {
         match self {
             Source::Subject => "subject",
             Source::Note => "note",
-            Source::Pin => "pin",
             Source::Session => "session",
             Source::Retain => "retain",
         }
@@ -138,7 +134,7 @@ fn record(
         .collect()
 }
 
-/// The workspace's tickets, ticket notes and open Keep in mind pins, as docs.
+/// The workspace's tickets and ticket notes, as docs.
 pub fn record_docs(db: &Db, key: &str) -> Result<Vec<Doc>, Error> {
     let mut docs = Vec::new();
     let mut subjects = db
@@ -187,21 +183,6 @@ pub fn record_docs(db: &Db, key: &str) -> Result<Vec<Doc>, Error> {
             &tags,
             ts,
         ));
-    }
-    let mut pins = db.conn().prepare(
-        "SELECT id, CASE WHEN text = '' THEN title ELSE title || char(10) || text END, created_ts FROM pins WHERE workspace=? AND kind='note' AND source IS NULL AND done_ts IS NULL ORDER BY created_ts, id",
-    )?;
-    let rows = pins.query_map([key], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, f64>(2)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, text, ts) = row?;
-        let tags = vec!["kind:keep-in-mind".to_owned()];
-        docs.extend(record(Source::Pin, &id, "Keep in mind:", &text, &tags, ts));
     }
     Ok(docs)
 }
@@ -316,18 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn records_give_tickets_notes_and_the_open_main_keep_in_mind_pins_only() {
+    fn records_give_tickets_and_their_notes() {
         let (db, key) = test_db();
         db.conn()
             .execute_batch(
                 "INSERT INTO subjects (workspace, slug, title, body, created_ts) VALUES ('/w', 'fix-a', 'Fix A', 'The brief.', 5);
-                 INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/w', 'fix-a', 'Ann', 'Chose retries: 3.', 6);
-                 INSERT INTO pins (workspace, id, title, text, level, created_ts, updated_ts, kind, source) VALUES
-                   ('/w', 'P1', 'Deploys wait for the user', 'Until the review.', 'NONE', 7, 7, 'note', NULL),
-                   ('/w', 'P2', 'Gone', '', 'NONE', 7, 7, 'note', NULL),
-                   ('/w', 'P3', 'A job keeps this one', '', 'NONE', 7, 7, 'note', 'job:x'),
-                   ('/w', 'D1', 'A report', '', 'NONE', 7, 7, 'doc', NULL);
-                 UPDATE pins SET done_ts=8 WHERE id='P2';",
+                 INSERT INTO subject_notes (workspace, slug, session, text, ts) VALUES ('/w', 'fix-a', 'Ann', 'Chose retries: 3.', 6);",
             )
             .unwrap();
         let docs = record_docs(&db, &key).unwrap();
@@ -343,11 +318,6 @@ mod tests {
                     Source::Note,
                     "1#0",
                     "[fix-a] note by Ann:\nChose retries: 3."
-                ),
-                (
-                    Source::Pin,
-                    "P1#0",
-                    "Keep in mind:\nDeploys wait for the user\nUntil the review."
                 ),
             ]
         );

@@ -1,6 +1,6 @@
-//! `POST /artifacts`, `GET /artifacts`, `POST /artifacts/{id}/frame` and `POST /artifacts/{id}/end`: the HTML artifacts
-//! agents publish with `overlord lavish` and the user views in the web app. Who may do what is decided here (a session's token
-//! publishes, lists its own and ends its own; the user's web session frames, lists and ends); what each does is
+//! `POST /artifacts`, `GET /artifacts`, `POST /artifacts/{id}/frame` and `POST /artifacts/{id}/end`: the artifacts (HTML,
+//! Markdown, SVG, images) agents publish with `overlord artifact publish` and the user views in the web app. Who may do what is decided here (a session's token
+//! publishes, lists and ends its own; the user's web session frames, lists and ends); what each does is
 //! [`crate::lavish::service`]'s.
 
 use axum::http::{Method, StatusCode};
@@ -15,9 +15,9 @@ use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Principal, Reply, Shared, Target, ok};
 use crate::api::schema::{self, MaybeProject};
 use crate::lavish::service::{self, Author, Ender, Scheme};
-use crate::lavish::store::{self, Artifact, ArtifactState};
+use crate::lavish::store::{self, Artifact, ArtifactKind, ArtifactState};
 
-/// What a session's token may do to artifacts besides run verbs: publish, list its own, end its own (the handlers check
+/// What a session's token may do to artifacts besides run verbs: publish, list, end its own (the handlers check
 /// ownership). Paths as sent, `/api` included.
 pub fn child_may(method: &Method, path: &str) -> bool {
     match *method {
@@ -32,17 +32,42 @@ pub fn child_may(method: &Method, path: &str) -> bool {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PublishBody {
-    /// The HTML file: absolute, inside the session's worktree (or working directory), `.html` or `.htm`.
-    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
-    #[schema(min_length = 1)]
-    pub file: String,
+    /// The files: absolute, inside the session's worktree (or working directory). One `.html`/`.htm` (alone), one `.md`,
+    /// one `.svg`, or one to twenty `.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`.
+    #[schema(min_items = 1)]
+    pub files: Vec<String>,
+    /// The title; else a Markdown file's first heading, an HTML or SVG `<title>`, else the first file's name.
+    #[serde(default, deserialize_with = "extract::opt_text::<_, 1, ANY>")]
+    #[schema(min_length = 1, nullable = false)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KindView {
+    Report,
+    Doc,
+    Lavish,
+    Diagram,
+    Images,
+}
+
+fn kind_view(kind: ArtifactKind) -> KindView {
+    match kind {
+        ArtifactKind::Report => KindView::Report,
+        ArtifactKind::Doc => KindView::Doc,
+        ArtifactKind::Lavish => KindView::Lavish,
+        ArtifactKind::Diagram => KindView::Diagram,
+        ArtifactKind::Images => KindView::Images,
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PublishedView {
     pub id: String,
+    pub kind: KindView,
     pub title: String,
-    /// The web app's link to the author's chat with the artifact's panel open.
+    /// The web app's link to the Artifacts space with the artifact open.
     pub url: String,
     /// An Overlord page of the workspace was open and now shows the artifact: the link need not be opened.
     pub shown: bool,
@@ -60,14 +85,36 @@ pub enum StateView {
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactView {
     pub id: String,
-    pub session: String,
+    pub kind: KindView,
+    /// None for an artifact overlordd filed itself.
+    pub session: Option<String>,
     pub slug: Option<String>,
+    pub project: Option<String>,
+    pub ticket_title: Option<String>,
     pub title: String,
     pub state: StateView,
     pub file: String,
+    pub files: Vec<String>,
+    /// The pull request a merged report is of.
+    pub pr: Option<PrView>,
     pub created_ts: f64,
     pub updated_ts: f64,
     pub ended_ts: Option<f64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PrView {
+    pub repo: String,
+    pub number: u64,
+}
+
+/// `owner/repo#n` as the store keeps it.
+fn pr_view(pr: &str) -> Option<PrView> {
+    let (repo, number) = pr.rsplit_once('#')?;
+    Some(PrView {
+        repo: repo.to_owned(),
+        number: number.parse().ok()?,
+    })
 }
 
 fn state_view(state: ArtifactState) -> StateView {
@@ -78,14 +125,23 @@ fn state_view(state: ArtifactState) -> StateView {
     }
 }
 
-fn view(a: Artifact) -> ArtifactView {
+pub(crate) fn view(a: Artifact) -> ArtifactView {
     ArtifactView {
         id: a.id,
+        kind: kind_view(a.kind),
         session: a.session,
         slug: a.slug,
+        project: a.project,
+        ticket_title: a.ticket_title,
         title: a.title,
         state: state_view(a.state),
         file: a.file.to_string_lossy().into_owned(),
+        files: a
+            .files
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect(),
+        pr: a.pr.as_deref().and_then(pr_view),
         created_ts: a.created_ts,
         updated_ts: a.updated_ts,
         ended_ts: a.ended_ts,
@@ -125,6 +181,32 @@ struct ListQuery {
     #[serde(default, deserialize_with = "extract::opt_text::<_, 1, ANY>")]
     #[param(min_length = 1, nullable = false)]
     slug: Option<String>,
+    /// `report`, `doc`, `lavish`, `diagram` or `images`.
+    #[serde(default)]
+    #[param(inline, nullable = false)]
+    kind: Option<KindQuery>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum KindQuery {
+    Report,
+    Doc,
+    Lavish,
+    Diagram,
+    Images,
+}
+
+impl From<KindQuery> for ArtifactKind {
+    fn from(kind: KindQuery) -> Self {
+        match kind {
+            KindQuery::Report => ArtifactKind::Report,
+            KindQuery::Doc => ArtifactKind::Doc,
+            KindQuery::Lavish => ArtifactKind::Lavish,
+            KindQuery::Diagram => ArtifactKind::Diagram,
+            KindQuery::Images => ArtifactKind::Images,
+        }
+    }
 }
 
 /// The workspace the call acts in: a session's token its own (naming another is refused), anyone else's the `project`
@@ -157,7 +239,7 @@ fn workspace_of(call: &Call, project: Option<&str>) -> Result<String, ApiError> 
         (status = 400, description = "The body does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "The query names another workspace than the session's", body = schema::Error),
-        (status = 409, description = "The caller is not a session, or the file is not an HTML file inside its worktree or working directory", body = schema::Error),
+        (status = 409, description = "The caller is not a session, or the files do not make one artifact (mixed kinds, a wrong extension) or are not inside its worktree or working directory", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 503, description = "Lavish could not be started: its install is missing or it keeps failing", body = schema::Error)
     )
@@ -174,10 +256,29 @@ async fn publish(
         .into());
     };
     workspace_of(&call, project.as_deref())?;
-    let published =
-        service::publish(&call.deps, &Author { workspace, session }, &body.file).await?;
+    let kind = service::kind_of(&body.files)?;
+    let author = Author { workspace, session };
+    let title = body.title.as_deref();
+    let published = match (kind, body.files.as_slice()) {
+        (ArtifactKind::Lavish, [file]) => {
+            let mut published = service::publish(&call.deps, &author, file).await?;
+            if let Some(title) = title {
+                store::set_title(
+                    &call.deps.db(),
+                    &author.workspace,
+                    &published.id,
+                    title,
+                    call.deps.now(),
+                )?;
+                title.clone_into(&mut published.title);
+            }
+            published
+        }
+        _ => service::file_documents(&call.deps, &author, kind, &body.files, title).await?,
+    };
     Ok(ok(PublishedView {
         id: published.id.clone(),
+        kind: kind_view(published.kind),
         title: published.title,
         url: published.url,
         shown: published.shown,
@@ -191,7 +292,7 @@ async fn publish(
     tag = "artifacts",
     params(ListQuery),
     responses(
-        (status = 200, description = "The workspace's artifacts, newest first, narrowed to a session and/or a ticket; a session's token sees its own session's alone", body = Vec<ArtifactView>),
+        (status = 200, description = "The workspace's artifacts, newest first, narrowed to a session, a ticket and/or a kind", body = Vec<ArtifactView>),
         (status = 400, description = "The query does not fit, or names no project", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "The query names another workspace than the session's", body = schema::Error)
@@ -199,15 +300,12 @@ async fn publish(
 )]
 async fn list(call: Call, Query(q): Query<ListQuery>) -> Result<Reply, ApiError> {
     let workspace = workspace_of(&call, q.project.as_deref())?;
-    let session = match &call.principal {
-        Some(Principal::Child { session, .. }) => Some(session.clone()),
-        _ => q.session,
-    };
     let rows = store::list(
         &call.deps.db(),
         &workspace,
-        session.as_deref(),
+        q.session.as_deref(),
         q.slug.as_deref(),
+        q.kind.map(ArtifactKind::from),
     )?;
     ok(rows.into_iter().map(view).collect::<Vec<_>>())
 }

@@ -2323,7 +2323,7 @@ pub enum VigieEventTaken {
     /// The id was taken before: nothing ran again.
     Duplicate(VigieEventDuplicate),
     /// The effect's answer.
-    Result(VigieEventResult),
+    Result(VigieEventOk),
     Error(Error),
 }
 
@@ -2332,32 +2332,13 @@ pub enum VigieEventTaken {
 pub struct VigieEventDuplicate {
     pub duplicate: bool,
     #[schema(required = true)]
-    pub result: Option<VigieEventResult>,
+    pub result: Option<VigieEventOk>,
 }
 
-/// An effect's answer: `ping` and the notices answer `ok`; `todo.closed` answers the pins it ended.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(untagged)]
-pub enum VigieEventResult {
-    Ended(VigieEventEnded),
-    Ok(VigieEventOk),
-}
-
+/// An effect's answer: every type answers `ok` once its effect is done.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VigieEventOk {
     pub ok: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct VigieEventEnded {
-    pub ended: Vec<VigieEndedPin>,
-}
-
-/// A pin a closed to-do ended.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct VigieEndedPin {
-    pub workspace: String,
-    pub id: String,
 }
 
 /// A Mimic sign-in started: the page to open, where Anthropic shows the code to paste back

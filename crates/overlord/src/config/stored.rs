@@ -339,21 +339,9 @@ pub const WATCHER_HISTORY_DAYS: i64 = 30;
 /// A callable merge slot's orchestrator idle this long is nudged.
 pub const CALLABLE_NUDGE_SETTING: &str = "merge.callable-nudge-seconds";
 pub const CALLABLE_NUDGE_SECONDS: i64 = 600;
-/// Same slot idle this long: the main session gets a Keep in mind pin.
-pub const CALLABLE_PIN_SETTING: &str = "merge.callable-pin-seconds";
-pub const CALLABLE_PIN_SECONDS: i64 = 900;
 /// A pushed main commit with no check after this long counts as having no pipeline.
 pub const CI_STALE_AFTER_SETTING: &str = "ci-main.stale-after-seconds";
 pub const CI_STALE_AFTER_SECONDS: i64 = 900;
-/// A Keep in mind note with no end condition lives this long.
-pub const NOTE_TTL_SETTING: &str = "pins.note-ttl-days";
-pub const NOTE_TTL_DAYS: i64 = 1;
-/// A document pin lives this long unless --expires says otherwise.
-pub const DOC_TTL_SETTING: &str = "pins.doc-ttl-days";
-pub const DOC_TTL_DAYS: i64 = 7;
-/// A note ending on a pull request lives this long unless --expires says otherwise.
-pub const PR_TTL_SETTING: &str = "pins.pr-ttl-days";
-pub const PR_TTL_DAYS: i64 = 30;
 /// Lavish artifacts are kept this long.
 pub const LAVISH_KEEP_SETTING: &str = "lavish.keep-seconds";
 pub const LAVISH_KEEP_SECONDS: i64 = 2_592_000;
@@ -479,12 +467,6 @@ fn flag_note(flag: PanelFlag, v: &Vocabulary) -> String {
         PanelFlag::Roles => {
             "Off hides them on their page; the schedules and jobs keep running.".to_owned()
         }
-        PanelFlag::Pins => format!(
-            "Off hides the {} jobs' {} under the Inbox and the {}'s in the Brief.",
-            word(v, TermId::Workspace, Say::ONE),
-            many(v, TermId::Pin),
-            word(v, TermId::MainSession, Say::ONE)
-        ),
         PanelFlag::Todos => format!(
             "Off hides the Inbox's {} and pauses every {}: no {} starts, and one already running sends nothing. On resumes them where they left off. Only while Vigie is on (Settings → Integrations).",
             many(v, TermId::Todo),
@@ -512,7 +494,6 @@ fn flag_heading(flag: PanelFlag, v: &Vocabulary) -> String {
     let sentence_many = Say::many_case(WordCase::Sentence);
     match flag {
         PanelFlag::Roles => word(v, TermId::SpecialRoles, sentence_many),
-        PanelFlag::Pins => word(v, TermId::Pinned, sentence_many),
         PanelFlag::Todos => word(v, TermId::Todo, sentence_many),
         PanelFlag::Progress => "Progress".to_owned(),
         PanelFlag::Graph => "Graph view".to_owned(),
@@ -879,7 +860,7 @@ pub const STORED: &[StoredSpec] = &[
             )
         },
         note: |_| {
-            "Off (the default): only tickets, their notes and Keep in mind pins are indexed. On: each message a session wrote or was sent is indexed too, at each ticket close and by `overlord memory init`.".to_owned()
+            "Off (the default): only tickets, their notes and retained items are indexed. On: each message a session wrote or was sent is indexed too, at each ticket close and by `overlord memory init`.".to_owned()
         },
         when: Some((MEMORY_BACKEND, "local")),
         ..plain(MEMORY_SESSIONS, Section::Memory, choice("off", ON_OFF))
@@ -1432,17 +1413,6 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "Callable pin: seconds before the main session gets a pin".to_owned(),
-        note: |_| {
-            "Same slot idle this long: the main session gets a Keep in mind pin. 15 min: past the nudge, the pin is your escalation".to_owned()
-        },
-        ..plain(
-            CALLABLE_PIN_SETTING,
-            Section::Supervision,
-            int(CALLABLE_PIN_SECONDS, 1),
-        )
-    },
-    StoredSpec {
         label: |_| {
             "Stale main CI: seconds before a commit with no status counts as no pipeline".to_owned()
         },
@@ -1454,26 +1424,6 @@ pub const STORED: &[StoredSpec] = &[
             Section::Merge,
             int(CI_STALE_AFTER_SECONDS, 1),
         )
-    },
-    StoredSpec {
-        label: |_| "Note lifetime: days a Keep in mind note with no condition lives".to_owned(),
-        note: |_| "A Keep in mind note with no end condition lives this long.".to_owned(),
-        ..plain(NOTE_TTL_SETTING, Section::Panel, int(NOTE_TTL_DAYS, 1))
-    },
-    StoredSpec {
-        label: |_| "Document pin lifetime: days a document pin lives".to_owned(),
-        note: |_| "A document pin lives this long unless --expires says otherwise.".to_owned(),
-        ..plain(DOC_TTL_SETTING, Section::Panel, int(DOC_TTL_DAYS, 1))
-    },
-    StoredSpec {
-        label: |_| {
-            "Pull request note lifetime: days a note ending on a pull request lives".to_owned()
-        },
-        note: |_| {
-            "A note ending on a pull request lives this long unless --expires says otherwise."
-                .to_owned()
-        },
-        ..plain(PR_TTL_SETTING, Section::Panel, int(PR_TTL_DAYS, 1))
     },
     StoredSpec {
         label: |_| "Artifact retention: seconds an ended artifact is kept".to_owned(),
@@ -1543,7 +1493,6 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     flag_spec!(PanelFlag::Roles),
-    flag_spec!(PanelFlag::Pins),
     flag_spec!(PanelFlag::Todos),
     flag_spec!(PanelFlag::Progress),
     flag_spec!(PanelFlag::Graph),

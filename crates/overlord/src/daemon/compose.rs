@@ -253,7 +253,7 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
     let ex = || Arc::clone(&exec);
     let mut passes = BootPasses::new();
     passes.set_restore(Box::new(crate::swarm::restore::BootRestore));
-    let all: [(P, Box<dyn Pass>); 21] = [
+    let all: [(P, Box<dyn Pass>); 20] = [
         (P::Snapshot, Box::new(crate::swarm::snapshot::SnapshotPass)),
         (P::Rules, Box::new(crate::swarm::rules_pass::RulesPass)),
         (P::Prs, Box::new(crate::swarm::pr_facts::PrsPass::new(ex()))),
@@ -277,7 +277,6 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
             P::Todos,
             Box::new(crate::vigie::reconcile::LinksPass::default()),
         ),
-        (P::Pins, Box::new(crate::pins_pass::PinsPass::new(ex()))),
         (
             P::Chantiers,
             Box::new(crate::chantiers::ChantiersPass::default()),
@@ -288,7 +287,7 @@ fn boot_passes(rt: &Runtime) -> BootPasses {
         ),
         (
             P::PromptOverrides,
-            Box::new(crate::prompts::unreadable_pin::PromptOverridesPass),
+            Box::new(crate::prompts::unreadable::PromptOverridesPass),
         ),
         (P::Alert, Box::new(crate::swarm::alerts::AlertPass)),
         (

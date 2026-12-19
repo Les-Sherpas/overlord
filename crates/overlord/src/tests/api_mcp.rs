@@ -156,28 +156,21 @@ async fn a_tool_names_no_workspace_and_acts_in_the_sessions_own() {
     let a = api();
     let main = a.session("Lead");
     let (texts, is_error) = a
-        .call(&main, "pin_list", json!({"project": "/elsewhere"}))
+        .call(&main, "artifact_list", json!({"project": "/elsewhere"}))
         .await;
     assert!(is_error);
     assert!(
         texts[0].contains("takes no argument `project`"),
         "{texts:?}"
     );
-    let (texts, is_error) = a
-        .call(&main, "pin_add", json!({"title": "keep in mind: x"}))
-        .await;
+    let (texts, is_error) = a.call(&main, "artifact_list", json!({})).await;
     assert!(!is_error, "{texts:?}");
-    let pins: Value =
-        serde_json::from_str(&a.call(&main, "pin_list", json!({})).await.0[0]).unwrap();
-    assert_eq!(pins.as_array().unwrap().len(), 1, "{pins}");
-    let rows =
-        a.f.open_db()
-            .conn()
-            .query_row("SELECT COUNT(*) FROM pins WHERE workspace=?", [KEY], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap();
-    assert_eq!(rows, 1);
+    let artifacts: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(
+        artifacts,
+        json!([]),
+        "the session's own workspace holds none"
+    );
 }
 
 #[tokio::test]
@@ -598,7 +591,7 @@ async fn the_to_do_scout_and_notify_tools_exist_only_while_vigie_is_on() {
     };
     let off = a.listed(&main).await;
     assert!(off.iter().all(|name| !hidden(name)), "{off:?}");
-    assert!(off.contains("pin_add"), "{off:?}");
+    assert!(off.contains("dispatch"), "{off:?}");
     let (texts, is_error) = a.call(&main, "todo_list", json!({})).await;
     assert!(is_error);
     assert!(texts[0].contains("no tool `todo_list`"), "{texts:?}");
@@ -821,43 +814,12 @@ async fn the_main_session_closes_the_todos_it_recorded_and_no_worker_does() {
 }
 
 #[tokio::test]
-async fn pin_add_pins_a_document_by_its_absolute_path_though_the_client_sends_no_directory() {
-    let a = api();
-    let main = a.session("Lead");
-    let doc = a.f.world.state_dir().join("report.md");
-    std::fs::write(&doc, "# Report").unwrap();
-    let (texts, is_error) = a
-        .call(
-            &main,
-            "pin_add",
-            json!({"title": "Report", "doc": doc.to_str().unwrap()}),
-        )
-        .await;
-    assert!(!is_error, "{texts:?}");
-    let pin: Value = serde_json::from_str(&texts[0]).unwrap();
-    assert_eq!(pin["kind"], "doc", "{pin}");
-    let (texts, is_error) = a
-        .call(
-            &main,
-            "pin_add",
-            json!({"title": "Report 2", "doc": "report.md"}),
-        )
-        .await;
-    assert!(is_error);
-    assert!(texts[0].contains("no working directory"), "{texts:?}");
-}
-
-#[tokio::test]
 async fn an_unknown_argument_is_refused_naming_the_key_it_meant() {
     let a = api();
     let main = a.session("Lead");
     let (texts, is_error) = a
-        .call(
-            &main,
-            "pin_add",
-            json!({"title": "x", "links": ["https://github.com/Les-Sherpas/overlord/pull/1"]}),
-        )
+        .call(&main, "artifact_publish", json!({"file": "/tmp/x.md"}))
         .await;
     assert!(is_error);
-    assert!(texts[0].contains("did you mean `link`?"), "{texts:?}");
+    assert!(texts[0].contains("did you mean `files`?"), "{texts:?}");
 }

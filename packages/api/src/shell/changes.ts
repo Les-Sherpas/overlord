@@ -83,7 +83,7 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
   }
   switch (topic) {
     case "snapshot":
-      // A publish or an end moves the Brief's pins, the snapshot's: the artifact lists move with them.
+      // A publish or an end moves the snapshot: the artifact lists move with it.
       return [snapshotQuery(project).queryKey, artifactsKey(project)];
     case "sessions":
       return [sessionsQuery(project).queryKey];

@@ -92,4 +92,4 @@ Mermaid stays out: hand-author inline SVG, its colours from daisyUI variables.
 
 ## Publish
 
-Publish with `overlord lavish <file>`; feedback arrives in your chat.
+Publish with `artifact_publish`; feedback arrives in your chat.

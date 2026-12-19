@@ -12,6 +12,7 @@ use overlord_core::cli::argv::Opt;
 use overlord_core::cli::{Command, Group};
 use overlord_core::compare::compare_strings;
 
+use super::artifact;
 use super::{Verb, bare_verb, db_verb, group, group_of, keyed_verb, quiet_group};
 use crate::jobs::actions::JOB_ACTIONS;
 
@@ -24,9 +25,7 @@ const PROJECT_TITLE_HELP: &str =
     "a new project's title, creating it with its key, e.g. Tasks graph";
 const SLOT: &str = "the merge slot's number, as `merge_order` printed it (`#452` is 452)";
 const PR_NUMBER: &str = "the pull request's number, e.g. 971";
-const PIN_ID: &str = "the pin's id as `pin_list` shows it, e.g. EY";
 const RULE_ID: &str = "the rule's id as `rule_list` shows it, e.g. memory";
-const LEVEL: &str = "how urgent it is for the user: CRITICAL, HIGH, MEDIUM, LOW or NONE";
 
 /// `job enqueue --type`'s choices: the declared actions, sorted (TS read the registry's keys; layer 11 Decision 3).
 fn job_types() -> Vec<&'static str> {
@@ -639,37 +638,17 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::flag("yes").help("do it; without it the counts print and nothing changes"),
             ])),
         ])),
-        ("pin", group("pin: what the user will need later (a link, a command, a decision), kept at hand by the main session", vec![
-            ("add", keyed_verb("Pin one thing the user will need later on their panel: a Keep in mind note (a decision you took, a command they will run, a link they will want), or with `doc` a document you wrote for them.\n\nA decision you take goes here, never into a question to the user. `title` is required: one line of plain text of at most 80 characters, what the panel shows while the note is collapsed; a call without one is refused. `text` is a note's optional Markdown body of at most 1200 characters: a few bullets or numbered steps (what, why now, what the user must do, what happens after), each fact once, no headline since `title` is it; the command goes in `cmd`, links in `link`. A note ends when its `until` holds, when it expires, or when the user marks it done: with no `until` it expires after 24h, with a `pr:` condition after 30 days, with a `ticket:` or `todo:` condition only when that closes; `expires` sets the expiry. Without `until`, the note takes the one it names: the one open pull request it links or cites as `owner/repo#n`, else the one open ticket it links (an artifact's or a task's panel link) or cites by slug; check the returned `until` and set your own when that is not what ends it. With `doc` (an absolute path to a file you wrote for them) it lands under Documents, `title` its name, and it ends when its `until` holds (by default the open ticket whose worktree holds the file), when the file goes or after 7 days. Main session only. Refused: a call without `title`, a document with `text`, `cmd` or `link`, a file outside the directories the user's panel opens, a document already pinned (same title or same content: rename it with `pin_edit`), a `todo:` condition naming no todo. Returns the pin with its id.", vec![
-                Opt::string("title").required().max_chars(crate::pins::TITLE_MAX).help(format!("one line of plain text, at most {} characters, shown while the note is collapsed, e.g. `Revoke the SubmitQueue tokens`; with `doc`, the document's name", crate::pins::TITLE_MAX)),
-                Opt::string("text").max_chars(crate::pins::NOTE_MAX).help(format!("a note's Markdown body, newlines allowed, at most {} characters, e.g. `- the trial ended today\\n- after: the queue stops`; not with `doc`", crate::pins::NOTE_MAX)),
-                Opt::strings("link").help("an http(s) URL, e.g. https://github.com/acme/app/pull/971; one value per link"),
-                Opt::string("cmd").help("one command (one line) the user can copy and run, e.g. `overlord upgrade`"),
-                Opt::string("level").default_str("NONE").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help(LEVEL),
-                Opt::string("until").help("what ends the pin: `pr:<owner>/<repo>#<n>` (that pull request merged or closed), `ticket:<slug>` (that ticket closed) or `todo:<id>` (that todo closed); e.g. pr:acme/app#971, ticket:main-session-tools, todo:Dy. Without it the pin takes the condition its links and text name, else the note expires (see `expires`)"),
-                Opt::string("expires").help("ends after this long: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days; default 24h with no `until`, 30d with a `pr:` one, none with a `ticket:` or `todo:` one"),
-                Opt::string("doc").help("an absolute path to a file you wrote for the user, under a directory their panel opens, e.g. /path/to/worktree/docs/reports/y.md; `title` is then its name"),
+        ("artifact", group("artifact: a document you made for the user, filed in their Artifacts space", vec![
+            ("publish", keyed_verb(artifact::PUBLISH_HELP, vec![
+                Opt::strings("files").required().help(artifact::FILES_HELP),
+                Opt::string("title").help(artifact::TITLE_HELP),
             ])),
-            ("list", keyed_verb("List the pins still to do, most urgent level first, then newest: a pin whose end already holds (expired, its ticket closed, its pull request merged or closed, its document gone) is left out.\n\nEach pin has its id, title, text, command, level, links, condition, document and expiry.", vec![
-                Opt::flag("all").help("include done pins"),
+            ("end", keyed_verb(artifact::END_HELP, vec![
+                Opt::string("id").required().help(artifact::ID_HELP),
             ])),
-            ("edit", keyed_verb("Rewrite an open pin: only the fields given change.\n\n`link` replaces every link; an empty `text` drops the body, an empty `cmd` the command and an empty `until` the condition (the note then expires after 24h, or 30 days for one a pull request ended); `expires` counts from now. A document has no `text`. Main session only. Refused for a done pin, and for a document's `text`, `cmd` or `link` (pin the document again instead). Returns the pin.", vec![
-                Opt::string("id").required().help(PIN_ID),
-                Opt::string("title").max_chars(crate::pins::TITLE_MAX).help(format!("the new title: one line of plain text, at most {} characters", crate::pins::TITLE_MAX)),
-                Opt::string("text").max_chars(crate::pins::NOTE_MAX).help(format!("a note's new Markdown body, newlines allowed, at most {} characters; empty drops it", crate::pins::NOTE_MAX)),
-                Opt::strings("link").help("an http(s) URL, e.g. https://github.com/acme/app/pull/971; given, the values replace every link of the pin"),
-                Opt::string("cmd").help("one command (one line) the user can copy and run; empty drops it"),
-                Opt::string("level").choices(["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"]).help(LEVEL),
-                Opt::string("until").help("what ends the note: `pr:<owner>/<repo>#<n>`, `ticket:<slug>` or `todo:<id>` (e.g. pr:acme/app#971); empty drops the condition"),
-                Opt::string("expires").help("ends this long from now: a whole number and a unit, `30m`, `18h` or `7d`, from 1 minute to 30 days"),
-            ])),
-            ("done", keyed_verb("Mark a pin done, on the user's word only: they told you in chat that they did it or that it no longer matters.\n\nA pin otherwise ends by itself when its `until` holds or it expires, or when the user checks it on their panel; never close one because you think it is handled. Main session only. Refused for a pin already done. Returns the pin.", vec![
-                Opt::string("id").required().help(PIN_ID),
-                Opt::flag("panel").help("the panel's d key: the user marked it done"),
-            ])),
-            ("undone", keyed_verb("Open a done pin again, its condition and expiry as they were.\n\nMain session only, or the panel's undo. Refused for a pin that is not done, that has expired, or whose document another open pin now holds. Returns the pin.", vec![
-                Opt::string("id").required().help(PIN_ID),
-                Opt::flag("panel").help("the panel's undo: the user brought it back"),
+            ("list", keyed_verb(artifact::LIST_HELP, vec![
+                Opt::string("slug").help(artifact::SLUG_HELP),
+                Opt::string("kind").choices(["report", "doc", "lavish", "diagram", "images"]).help(artifact::KIND_HELP),
             ])),
         ])),
         ("lens", group("lens: HTML an agent shows the user, on the Dashboard or in a chat", vec![

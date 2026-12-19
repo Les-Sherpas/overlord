@@ -8,9 +8,9 @@ const meta = {
   component: EmptyState,
   args: {
     icon: <InboxIcon />,
-    title: "Nothing to keep in mind",
+    title: "No artifacts yet",
     description:
-      "Notes and documents the main session pins for you appear here, the most urgent on top.",
+      "Reports, documents and pictures the sessions publish appear here, the newest on top.",
   },
   parameters: { layout: "padded" },
 } satisfies Meta<typeof EmptyState>;

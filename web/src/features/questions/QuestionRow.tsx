@@ -1,5 +1,5 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
-import { askIsStale, excerpt } from "@overlord/core/notes/lists";
+import { askIsStale, excerpt } from "@overlord/core/questions/waiting";
 import { cn } from "cn";
 import { TerminalIcon } from "lucide-react";
 import { Age } from "@/components/atoms/Age";

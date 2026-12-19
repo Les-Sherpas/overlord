@@ -8,16 +8,16 @@ use std::sync::{Arc, Mutex};
 
 use super::log_support::capture;
 use crate::cli::{Inputs, Invocation, registry};
-use crate::pins::{PinInput, Store};
 use crate::rpc::fake::FakeHost;
-use crate::upgrade::advise::{AdviseDeps, NO_RESULT_SECONDS, PIN_SOURCE, advise_pass};
+use crate::store::host_alerts::{self, HostAlert};
+use crate::upgrade::advise::{AdviseDeps, NO_RESULT_SECONDS, advise_pass};
+use crate::upgrade::alert::ALERT_KEY;
 use crate::upgrade::panel::{PanelDeps, UpgradeState, read_status, upgrade_now};
 use crate::upgrade::queue::{Handoff, LastResult, UpgradeJob};
 use crate::upgrade::release::{Latest, Release, cached, latest_file};
 use crate::upgrade::source::UpgradeSource;
 use crate::upgrade::store::{fail, latest, open_upgrade, request_now};
 use overlord_core::exec::{Exec, FakeExec, Ran};
-use overlord_core::levels::Level;
 use overlord_core::version::Pin;
 use overlord_core::{Clock, Env, Error, FixedClock};
 use overlord_db::{Db, testdb};
@@ -173,8 +173,9 @@ impl Advise {
         self.db.lock().unwrap()
     }
 
-    fn pins(&self) -> Vec<crate::pins::PinView> {
-        Store::new(&self.db(), KEY).list(false).unwrap()
+    /// The host's open `upgrade` alert.
+    fn alert(&self) -> Option<HostAlert> {
+        host_alerts::get(&self.db(), ALERT_KEY, T0).unwrap()
     }
 
     fn github_calls(&self) -> usize {
@@ -217,12 +218,14 @@ async fn every_host_hears_of_the_release_and_the_advisor_gives_none_a_row() {
         a.pass_at(Some(INSTALLED), None, T0 + 3600.0).await;
         assert_eq!(open_upgrade(&a.db()).unwrap(), None);
         assert_eq!(latest(&a.db()).unwrap(), None);
-        let pins = a.pins();
-        assert_eq!(pins.len(), 1);
-        // The host's upgrade unit installs on demand: the pin offers the command that asks it.
+        let alert = a.alert().unwrap();
+        // The host's upgrade unit installs on demand: the alert offers the command that asks it.
         assert_eq!(
-            (pins[0].title.as_str(), pins[0].cmd.as_deref()),
-            ("Overlord 0.4.0 is released (installed 0.3.0)", cmd)
+            (alert.what.as_str(), alert.why),
+            (
+                "Overlord 0.4.0 is released (installed 0.3.0)",
+                cmd.map_or_else(String::new, |cmd| format!("Run `{cmd}`."))
+            )
         );
     }
 }
@@ -242,7 +245,7 @@ async fn asks_github_at_its_first_pass_then_only_once_the_kept_check_is_old() {
         (kept.checked_ts, kept.release, kept.error),
         (T0, Some(release(NEWEST)), None)
     );
-    assert!(a.pins()[0].title.contains(NEWEST), "{}", a.pins()[0].title);
+    assert!(a.alert().unwrap().what.contains(NEWEST), "{:?}", a.alert());
     // Every pass reads the kept check until it is fifteen minutes old.
     a.pass_at(Some(INSTALLED), None, T0 + 300.0).await;
     assert_eq!(a.github_calls(), 1);
@@ -266,7 +269,7 @@ async fn a_failed_check_keeps_the_release_the_last_one_found() {
     let kept = cached(&a.state).unwrap();
     assert_eq!(kept.release, Some(release(NEWEST)));
     assert!(kept.error.unwrap().contains("no way to read GitHub"));
-    assert!(a.pins()[0].title.contains(NEWEST), "{}", a.pins()[0].title);
+    assert!(a.alert().unwrap().what.contains(NEWEST), "{:?}", a.alert());
 }
 
 #[tokio::test]
@@ -304,14 +307,20 @@ async fn reports_the_jobs_failure_once_and_offers_the_retry() {
         "{:?}",
         failed.told
     );
-    let pins = a.pins();
-    assert_eq!(pins[0].level, Level::Medium);
-    assert_eq!(
-        pins[0].cmd,
-        Some(format!("overlord upgrade --ref {NEWEST}"))
+    let alert = a.alert().unwrap();
+    assert!(
+        alert.what.contains("failed on the server"),
+        "{}",
+        alert.what
     );
-    assert!(pins[0].title.contains("failed on the server"));
-    assert!(pins[0].text.starts_with("exit 1"), "{}", pins[0].text);
+    assert!(alert.why.starts_with("exit 1"), "{}", alert.why);
+    assert!(
+        alert
+            .why
+            .ends_with(&format!("Run `overlord upgrade --ref {NEWEST}`.")),
+        "{}",
+        alert.why
+    );
 
     a.pass(Some(INSTALLED), Some(last)).await;
     assert_eq!(latest(&a.db()).unwrap().unwrap().told, failed.told);
@@ -352,24 +361,12 @@ async fn lands_the_open_row_from_the_jobs_exit_0_after_the_request() {
 }
 
 #[tokio::test]
-async fn lands_rewrites_every_workspaces_briefs_once_and_closes_the_pin() {
+async fn lands_rewrites_every_workspaces_briefs_once_and_clears_the_alert() {
     let (_log, logs) = capture();
     let a = Advise::new();
     a.released(NEWEST);
     request_now(&a.db(), NEWEST, "user", T0 - 900.0, None).unwrap();
-    let running = PinInput {
-        title: "running".into(),
-        text: String::new(),
-        links: Vec::new(),
-        cmd: None,
-        level: Level::Low,
-        until: None,
-        expires_in: None,
-        doc: None,
-    };
-    Store::new(&a.db(), KEY)
-        .keep_source_pin(PIN_SOURCE, T0 - 900.0, Some(&running))
-        .unwrap();
+    host_alerts::put(&a.db(), ALERT_KEY, "running", "", None, T0 - 900.0).unwrap();
 
     a.pass(Some(NEWEST), None).await;
     let text = logs.text();
@@ -387,7 +384,7 @@ async fn lands_rewrites_every_workspaces_briefs_once_and_closes_the_pin() {
         std::fs::read_to_string(&a.cursor).unwrap(),
         format!("{NEWEST}\n")
     );
-    assert_eq!(a.pins(), []);
+    assert_eq!(a.alert(), None);
 
     a.pass(Some(NEWEST), None).await;
     assert_eq!(*a.rewrite.lock().unwrap(), [KEY]);
@@ -457,14 +454,14 @@ async fn with_no_release_known_the_summary_is_unknown_and_unversioned() {
         out["summary"]
             .as_str()
             .unwrap()
-            .starts_with("unknown unversioned pin"),
+            .starts_with("unknown unversioned alert"),
         "{out}"
     );
     assert_eq!(open_upgrade(&a.db()).unwrap(), None);
 }
 
 #[tokio::test]
-async fn at_or_past_the_newest_release_nothing_is_requested_or_pinned() {
+async fn at_or_past_the_newest_release_nothing_is_requested_or_raised() {
     let a = Advise::new();
     a.released(NEWEST);
     for installed in [NEWEST, "0.5.0"] {
@@ -474,7 +471,7 @@ async fn at_or_past_the_newest_release_nothing_is_requested_or_pinned() {
             "{out}"
         );
         assert_eq!(open_upgrade(&a.db()).unwrap(), None);
-        assert_eq!(a.pins(), []);
+        assert_eq!(a.alert(), None);
     }
 }
 
@@ -692,7 +689,7 @@ fn is_current_at_the_newest_release_and_follows_the_open_row() {
 fn settles_a_running_upgrade_as_soon_as_its_end_is_known() {
     let p = Panel::new(NEWEST);
     request_now(&p.db(), NEWEST, "user", T0 + 600.0, Some(INSTALLED)).unwrap();
-    // The new overlordd answers from the target before the job writes its result: the pin is the install.
+    // The new overlordd answers from the target before the job writes its result: the version pin is the install.
     let s = read_status(&p.db(), &p.deps(NEWEST)).unwrap();
     assert_eq!(
         (s.state, s.installed.as_deref()),

@@ -399,11 +399,11 @@ fn the_overlord_tool_of_a_role_is_named_by_the_verb_words() {
         Some("subject_note".to_owned())
     );
     assert_eq!(
-        probe.overlord_tool(Some(&main), &words(&["pin", "add"])),
-        Some("pin_add".to_owned())
+        probe.overlord_tool(Some(&main), &words(&["dispatch"])),
+        Some("dispatch".to_owned())
     );
     assert_eq!(
-        probe.overlord_tool(Some(&worker), &words(&["pin", "add"])),
+        probe.overlord_tool(Some(&worker), &words(&["dispatch"])),
         None
     );
     assert_eq!(probe.overlord_tool(None, &words(&["whoami"])), None);

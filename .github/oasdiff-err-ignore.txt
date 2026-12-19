@@ -259,3 +259,12 @@ GET /api/lenses removed the required property `lenses/items/actions` from the re
 GET /api/lenses removed the required property `lenses/items/ask` from the response with the `200` status
 GET /api/lenses/{id} removed the required property `actions` from the response with the `200` status
 GET /api/lenses/{id} removed the required property `ask` from the response with the `200` status
+GET /api/artifacts the response property `items/session` became nullable for the status `200`
+GET /api/artifacts the response property `items/session` became optional for the status `200`
+POST /api/artifacts added the new required request property `files`
+POST /api/artifacts/{id}/end the response property `session` became nullable for the status `200`
+POST /api/artifacts/{id}/end the response property `session` became optional for the status `200`
+POST /api/pins/{id}/done API path removed without deprecation
+POST /api/pins/{id}/undone API path removed without deprecation
+POST /api/vigie/events added `#/components/schemas/VigieEventOk` to the response body `oneOf` list for the response status `200`
+POST /api/vigie/events added `#/components/schemas/VigieEventOk` to the `oneOf[#/components/schemas/VigieEventDuplicate]/result` response property `oneOf` list for the response status `200`

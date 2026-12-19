@@ -1,36 +1,35 @@
 //! The boot loop's `mcp-logins` pass: every `mcp-auth.check-every-seconds`, each HTTP server of `mcp.json` is asked of omp
 //! ([`probe`]). omp renews an expiring token when it connects, so a token never lapses between two sessions; a server omp
-//! is refused at for want of a login, and some role of a workspace starts with, is listed in that workspace's one Keep in
-//! mind note ("Apify, Slack logins expired: Log in again", medium), rewritten as the set changes and marked done once the
-//! set is empty. A server omp could not ask (an error) keeps its place in the note it has.
+//! is refused at for want of a login, and some role of some workspace starts with, is listed in the one host alert
+//! [`ALERT_KEY`] ("2 MCP logins expired", its why naming the servers and the command to log in again), rewritten as the
+//! set changes and cleared once the set is empty. omp's logins are the host's, so the alert shows on every workspace's
+//! panel. A server omp could not ask (an error) keeps its place in the alert it has.
 //!
 //! [`reload_sessions`] is what a completed login runs: every running session told `/mcp reload` once its turn ends, so
 //! a server it mounted without a token (disconnected, no tools) connects with the new one. Both clocks it runs on
 //! (`mcp-auth.check-every-seconds`, `mcp-auth.reload-limit-seconds`) are host-wide settings.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use overlord_core::exec::Exec;
-use overlord_core::levels::Level;
 use overlord_core::{Env, Error};
 
 use super::probe::{LoginState, ServerState, probe};
 use crate::daemon::boot::Pass;
-use crate::pins::{PinInput, Store as Pins};
 use crate::rpc::backend::BoxFuture;
 use crate::session_access::role_used_servers;
 use crate::session_host::SessionHost;
+use crate::store::host_alerts;
 use crate::store::workspaces::list_workspaces;
 use crate::swarm::Swarm;
 
-/// The one pin of a workspace's expired logins.
-const PIN_SOURCE: &str = "mcp-logins";
-/// The source prefix of the per-server pins an older overlordd held: closed wherever found.
-const LEGACY_PIN_PREFIX: &str = "mcp-login:";
+/// The host alert of the expired logins.
+pub const ALERT_KEY: &str = "mcp-logins";
 
-/// What the body of the pin of expired logins opens with, before the server names.
-const LOG_IN_AGAIN: &str = "Log in again: ";
+/// What the alert's why says before the server names, after the command.
+const LOG_IN_AGAIN: &str = " to log in again: ";
 
 fn title(name: &str) -> String {
     let mut chars = name.chars();
@@ -39,8 +38,8 @@ fn title(name: &str) -> String {
         .map_or_default(|first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The title of the pin of the expired logins of `names`: `Slack login expired`, `2 MCP logins expired`. Short whatever
-/// the number of servers, so no cut of it can lose a name.
+/// The `what` of the alert of the expired logins of `names`: `Slack login expired`, `2 MCP logins expired`. Short
+/// whatever the number of servers, so no cut of it can lose a name.
 pub fn expired_title(names: &[&str]) -> String {
     match names {
         [name] => format!("{} login expired", title(name)),
@@ -48,77 +47,56 @@ pub fn expired_title(names: &[&str]) -> String {
     }
 }
 
-/// The body of that pin, which holds the server names: `Log in again: Apify, Slack`.
-pub fn expired_body(names: &[&str]) -> String {
-    let list = names.iter().map(|name| title(name)).collect::<Vec<_>>();
-    format!("{LOG_IN_AGAIN}{}", list.join(", "))
-}
-
-/// The titled names an open pin's body lists, as [`expired_body`] wrote them.
-fn listed_in(body: &str) -> Vec<&str> {
-    body.strip_prefix(LOG_IN_AGAIN)
-        .map_or_default(|list| list.split(", ").collect())
-}
-
-fn expired_pin(names: &[&str]) -> PinInput {
+/// The `why` of that alert, which ends on the server names: ``Run `overlord mcp-auth status` to log in again: Apify,
+/// Slack``; one server names its own login command.
+pub fn expired_why(names: &[&str]) -> String {
     let cmd = match names {
-        [name] => shlex::try_quote(name)
-            .ok()
-            .map(|quoted| format!("overlord mcp-auth login {quoted}")),
-        _ => Some("overlord mcp-auth status".to_owned()),
+        [name] => shlex::try_quote(name).map_or_else(
+            |_| "overlord mcp-auth status".to_owned(),
+            |quoted| format!("overlord mcp-auth login {quoted}"),
+        ),
+        _ => "overlord mcp-auth status".to_owned(),
     };
-    PinInput {
-        title: expired_title(names),
-        text: expired_body(names),
-        links: Vec::new(),
-        cmd,
-        level: Level::Medium,
-        until: None,
-        expires_in: None,
-        doc: None,
-    }
+    let list = names.iter().map(|name| title(name)).collect::<Vec<_>>();
+    format!("Run `{cmd}`{LOG_IN_AGAIN}{}", list.join(", "))
 }
 
-/// Each workspace's one pin of the logins that expired, held at [`Level::Medium`]: an optional server's login is not
-/// urgent, and omp says nothing about a session blocked on one. Only a server some role of the workspace starts with
-/// counts. A server omp could not ask keeps its place in the pin it already has; with none expired the pin is marked
-/// done. The pin is rewritten in place as the set changes and left alone while it does not. The per-server pins an
-/// older overlordd held are marked done.
-pub fn keep_login_pins(s: &Swarm, states: &[ServerState]) -> Result<(), overlord_core::Error> {
+/// The titled names an open alert's why lists, as [`expired_why`] wrote them.
+fn listed_in(why: &str) -> Vec<&str> {
+    why.split_once(LOG_IN_AGAIN)
+        .map_or_default(|(_, list)| list.split(", ").collect())
+}
+
+/// The host alert of the logins that expired. Only a server some role of some workspace starts with counts. A server
+/// omp could not ask keeps its place in the alert already raised; with none expired the alert is cleared.
+pub fn keep_login_alert(s: &Swarm, states: &[ServerState]) -> Result<(), overlord_core::Error> {
     let now = s.now();
     let db = s.db();
     let configured: Vec<String> = states.iter().map(|state| state.name.clone()).collect();
+    let mut used = BTreeSet::new();
     for workspace in list_workspaces(&db)? {
-        let pins = Pins::new(&db, &workspace.key);
-        let used = role_used_servers(&db, &workspace.key, &configured)?;
-        let open = pins.list(false)?;
-        let held = open
-            .iter()
-            .find(|pin| pin.source.as_deref() == Some(PIN_SOURCE))
-            .map_or_default(|pin| listed_in(&pin.text));
-        let expired: Vec<&str> = states
-            .iter()
-            .filter(|state| used.contains(&state.name))
-            .filter(|state| match state.state {
-                LoginState::NeedsLogin => true,
-                LoginState::Error => held.contains(&title(&state.name).as_str()),
-                _ => false,
-            })
-            .map(|state| state.name.as_str())
-            .collect();
-        let want = (!expired.is_empty()).then(|| expired_pin(&expired));
-        pins.keep_source_pin(PIN_SOURCE, now, want.as_ref())?;
-        for pin in &open {
-            if let Some(source) = pin
-                .source
-                .as_deref()
-                .filter(|source| source.starts_with(LEGACY_PIN_PREFIX))
-            {
-                pins.keep_source_pin(source, now, None)?;
-            }
-        }
+        used.extend(role_used_servers(&db, &workspace.key, &configured)?);
     }
-    Ok(())
+    let held = host_alerts::get(&db, ALERT_KEY, now)?;
+    let listed = held.as_ref().map_or_default(|alert| listed_in(&alert.why));
+    let expired: Vec<&str> = states
+        .iter()
+        .filter(|state| used.contains(&state.name))
+        .filter(|state| match state.state {
+            LoginState::NeedsLogin => true,
+            LoginState::Error => listed.contains(&title(&state.name).as_str()),
+            _ => false,
+        })
+        .map(|state| state.name.as_str())
+        .collect();
+    let want = (!expired.is_empty()).then(|| (expired_title(&expired), expired_why(&expired)));
+    host_alerts::keep(
+        &db,
+        ALERT_KEY,
+        want.as_ref()
+            .map(|(what, why)| (what.as_str(), why.as_str())),
+        now,
+    )
 }
 
 /// The `mcp-logins` pass; it remembers when it last asked omp.
@@ -147,7 +125,7 @@ impl Pass for McpLoginsPass {
             }
             self.asked_at = Some(now);
             let states = probe(&s.env, self.exec.as_ref()).await;
-            keep_login_pins(s, &states)
+            keep_login_alert(s, &states)
         })
     }
 }

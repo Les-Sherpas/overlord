@@ -6,6 +6,10 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+/// The longest `what` and `why`, in chars: the panel's alert line, whoever raises it.
+pub const WHAT_MAX: usize = 200;
+pub const WHY_MAX: usize = 1000;
+
 /// One open host alert.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostAlert {
@@ -63,6 +67,20 @@ pub fn put(
         since,
         expires,
     })
+}
+
+/// Hold `key` at `raised` (`what`, `why`): raised or renewed with no expiry, or cleared when none. What overlordd's own
+/// passes call for a condition they read each round: the alert stays while the condition holds and goes with it.
+pub fn keep(db: &Db, key: &str, raised: Option<(&str, &str)>, now: f64) -> Result<(), Error> {
+    match raised {
+        Some((what, why)) => put(db, key, what, why, None, now).map(drop),
+        None => clear(db, key).map(drop),
+    }
+}
+
+/// The alert `key` while it is open at `now`.
+pub fn get(db: &Db, key: &str, now: f64) -> Result<Option<HostAlert>, Error> {
+    Ok(live(db, now)?.into_iter().find(|a| a.key == key))
 }
 
 /// Clear `key`; whether a row was there. Clearing what is not raised is not an error.

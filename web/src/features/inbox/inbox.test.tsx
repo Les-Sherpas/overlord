@@ -866,13 +866,6 @@ describe("the Inbox", () => {
     expect(screen.queryByRole("columnheader", { name: /^Job/u })).toBeNull();
   });
 
-  it("keeps Keep in mind notes out of the Inbox: they live in the Brief", () => {
-    renderInbox();
-    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
-    expect(screen.queryByText("Upgrade to 1.2.0")).toBeNull();
-    expect(screen.queryByText("Freeze deploys until Friday")).toBeNull();
-  });
-
   it("names each row's checkbox after its todo", async () => {
     renderInbox();
     await userEvent.click(

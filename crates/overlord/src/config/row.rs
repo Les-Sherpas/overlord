@@ -223,7 +223,6 @@ pub fn config_unset(key: &str, id: &str) -> Vec<String> {
 #[serde(rename_all = "lowercase")]
 pub enum PanelFlag {
     Roles,
-    Pins,
     Todos,
     /// The watcher's progress: the Tasks table's Progress column and a task's panel Progress row.
     Progress,
@@ -236,9 +235,8 @@ pub enum PanelFlag {
 }
 
 impl PanelFlag {
-    pub const ALL: [PanelFlag; 6] = [
+    pub const ALL: [PanelFlag; 5] = [
         PanelFlag::Roles,
-        PanelFlag::Pins,
         PanelFlag::Todos,
         PanelFlag::Progress,
         PanelFlag::Graph,
@@ -246,7 +244,7 @@ impl PanelFlag {
     ];
 
     /// The section-visibility preferences: `Section::Panel` rows, on by default.
-    pub const SECTIONS: [PanelFlag; 3] = [PanelFlag::Roles, PanelFlag::Pins, PanelFlag::Todos];
+    pub const SECTIONS: [PanelFlag; 2] = [PanelFlag::Roles, PanelFlag::Todos];
 
     /// The experimental flags, the progress flag first: `Section::Experimental` rows, off by default.
     pub const EXPERIMENTAL: [PanelFlag; 3] =
@@ -255,7 +253,6 @@ impl PanelFlag {
     pub const fn name(self) -> &'static str {
         match self {
             PanelFlag::Roles => "roles",
-            PanelFlag::Pins => "pins",
             PanelFlag::Todos => "todos",
             PanelFlag::Progress => "progress",
             PanelFlag::Graph => "graph",
@@ -267,7 +264,6 @@ impl PanelFlag {
     pub const fn id(self) -> &'static str {
         match self {
             PanelFlag::Roles => "panel.section.roles",
-            PanelFlag::Pins => "panel.section.pins",
             PanelFlag::Todos => "panel.section.todos",
             PanelFlag::Progress => "panel.section.progress",
             PanelFlag::Graph => "panel.section.graph",
@@ -278,7 +274,7 @@ impl PanelFlag {
     /// What the workspace stores nothing for: the preferences on, an experimental flag off until it is ready.
     pub const fn fallback(self) -> &'static str {
         match self {
-            PanelFlag::Roles | PanelFlag::Pins | PanelFlag::Todos => "on",
+            PanelFlag::Roles | PanelFlag::Todos => "on",
             PanelFlag::Progress | PanelFlag::Graph | PanelFlag::Agentation => "off",
         }
     }

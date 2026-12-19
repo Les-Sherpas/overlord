@@ -1,23 +1,16 @@
 //! Layer 06's verbs: `workspaces`, `init`, `rename`, `whoami`, `session add|retire|list|capacity` (the rest of
-//! `session` is layer 12's), `pin add|list|edit|done`, `id` and `status`.
+//! `session` is layer 12's), `id` and `status`.
 
 use std::sync::Arc;
 
-use overlord_core::json::js_trim;
-use overlord_core::levels::parse_level;
-use overlord_core::{Env, Error};
+use overlord_core::Error;
 use overlord_db::Db;
-use overlord_db::ids::require_pin_id;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry, json};
-use crate::api::files::{image_roots, under};
-use crate::caller::{
-    Gate, Principal, profile_in, proven_spawned, require_main, require_main_or_user,
-};
+use crate::caller::{Gate, Principal, profile_in, proven_spawned, require_main_or_user};
 use crate::merge::slots::tell_trains_ended_by_rename;
 use crate::notice::RpcNotify;
-use crate::pins::{PinChange, PinInput, PinView, Store, Until, parse_span, parse_until};
 use crate::profile::Profile;
 use crate::store::sessions::{
     ListOptions, ListScope, NewSession, SessionLoad, add_session, list_sessions,
@@ -40,12 +33,6 @@ use overlord_core::state::StateDir;
 const WORKSPACE_GATE: Gate = Gate {
     does: "creates, restarts and stops workspaces",
     instead: "message the main session (`write` to its `agent://<pid>`)",
-};
-
-/// What the main session's gate of `pin` says to anyone else.
-const PIN_GATE: Gate = Gate {
-    does: "writes pins",
-    instead: "message the main session what the user should keep at hand",
 };
 
 fn workspaces(ctx: &Ctx) -> Result<Output, Error> {
@@ -155,181 +142,6 @@ fn session_retire(ctx: &Ctx) -> Result<Output, Error> {
     )?)
 }
 
-fn links(ctx: &Ctx) -> Option<Vec<String>> {
-    ctx.args.strs("link").map(<[String]>::to_vec)
-}
-
-/// `--until` read and resolved: a ticket by its slug, a todo by its id (both refused when unknown), a pull request as
-/// given. The store resolves them again inside its transaction.
-fn until_of(ctx: &Ctx) -> Result<Option<Until>, Error> {
-    ctx.args.str("until").map(parse_until).transpose()
-}
-
-/// `until` with a `todo:<id>` condition checked with Vigie (`GET /v1/todos/{id}`) and resolved to the id Vigie holds it
-/// under: an unknown id is refused, and so is any to-do condition while Vigie is off. Any other condition as it is.
-async fn checked_until(
-    env: &Env,
-    principal: Option<&Principal>,
-    k: &Keyed,
-    until: Option<Until>,
-) -> Result<Option<Until>, Error> {
-    let Some(Until::Todo(id)) = &until else {
-        return Ok(until);
-    };
-    let caller = crate::vigie::verbs::caller_of(env, &k.db(), principal)?;
-    let todo = crate::vigie::verbs::todo(env, &caller, &k.key, id)
-        .await
-        .map_err(|e| match e {
-            Error::NotFound(message) => Error::refused(message),
-            other => other,
-        })?;
-    let found = todo
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| Error::internal("Vigie's to-do carries no id"))?;
-    Ok(Some(Until::Todo(found.to_owned())))
-}
-
-/// `--doc`'s file: an absolute path as given, a relative one joined to the caller's directory (refused when the client
-/// sent none), links resolved, and under a root the user's file panel
-/// opens. One refusal for a missing file and a file outside the roots, so it never tells whether a path outside them
-/// exists on overlordd's host.
-fn doc_path(db: &Db, ctx: &Ctx, given: &str) -> Result<String, Error> {
-    let joined = std::path::PathBuf::from(ctx.inputs.client_path(given)?);
-    let roots: Vec<String> = image_roots(db, &ctx.env)?
-        .iter()
-        .map(|root| root.to_string_lossy().into_owned())
-        .collect();
-    std::fs::canonicalize(&joined)
-        .ok()
-        .filter(|path| path.is_file())
-        .map(|path| path.to_string_lossy().into_owned())
-        .filter(|path| roots.iter().any(|root| under(path, root)))
-        .ok_or_else(|| {
-            Error::refused(format!(
-                "no file at {} under the directories the user's panel opens ({}): write the document there",
-                joined.display(),
-                roots.join(", ")
-            ))
-        })
-}
-
-/// Why a second pin of the same document is refused: which pin shows it, and who pinned it.
-fn already_pinned(pinned: &PinView) -> String {
-    let by = pinned.links.first().map_or_else(
-        || "pinned by hand".to_owned(),
-        |pr| format!("pinned by overlord when {pr} merged"),
-    );
-    format!(
-        "this document is already pinned: {} \"{}\" ({by}); rename it with the `pin_edit` tool (`id`, `title`)",
-        pinned.id, pinned.title
-    )
-}
-
-async fn pin_add(mut ctx: Ctx) -> Result<Output, Error> {
-    let k = Keyed::of(&mut ctx)?;
-    require_main(&k.db, &k.key, &PIN_GATE, &k.caller)?;
-    let links = links(&ctx).unwrap_or_default();
-    let cmd = ctx.args.str("cmd").map(str::to_owned);
-    let until = checked_until(&ctx.env, ctx.principal.as_ref(), &k, until_of(&ctx)?).await?;
-    let expires_in = ctx.args.str("expires").map(parse_span).transpose()?;
-    let db = k.db();
-    let doc = match ctx.args.str("doc") {
-        None => None,
-        Some(_) if cmd.is_some() || !links.is_empty() => {
-            return Err(Error::refused("a document pin has no command or links"));
-        }
-        Some(given) => {
-            let path = doc_path(&db, &ctx, given)?;
-            if let Some(pinned) = Store::new(&db, &k.key).same_document(&path)? {
-                return Err(Error::refused(already_pinned(&pinned)));
-            }
-            Some(path)
-        }
-    };
-    let input = PinInput {
-        title: ctx.required("title")?.to_owned(),
-        text: ctx.args.str("text").unwrap_or_default().to_owned(),
-        links,
-        cmd,
-        level: parse_level(ctx.required("level")?)?,
-        until,
-        expires_in,
-        doc,
-    };
-    json(Store::new(&db, &k.key).add(ctx.now, &input)?)
-}
-
-fn pin_list(ctx: &Ctx) -> Result<Output, Error> {
-    let pins = Store::new(ctx.db()?, ctx.key()?);
-    json(if ctx.args.flag("all") {
-        pins.list(true)?
-    } else {
-        pins.open_now(ctx.now)?
-    })
-}
-
-async fn pin_edit(mut ctx: Ctx) -> Result<Output, Error> {
-    let k = Keyed::of(&mut ctx)?;
-    require_main(&k.db, &k.key, &PIN_GATE, &k.caller)?;
-    let until = ctx
-        .args
-        .str("until")
-        .map(|until| {
-            (!js_trim(until).is_empty())
-                .then(|| parse_until(until))
-                .transpose()
-        })
-        .transpose()?;
-    let until = match until {
-        Some(Some(until)) => {
-            Some(checked_until(&ctx.env, ctx.principal.as_ref(), &k, Some(until)).await?)
-        }
-        other => other,
-    };
-    let db = k.db();
-    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
-    let change = PinChange {
-        title: ctx.args.str("title").map(str::to_owned),
-        text: ctx.args.str("text").map(str::to_owned),
-        links: links(&ctx),
-        cmd: ctx
-            .args
-            .str("cmd")
-            .map(|cmd| (!js_trim(cmd).is_empty()).then(|| cmd.to_owned())),
-        level: ctx.args.str("level").map(parse_level).transpose()?,
-        until,
-        expires_in: ctx.args.str("expires").map(parse_span).transpose()?,
-    };
-    json(Store::new(&db, &k.key).edit(&id, ctx.now, &change)?)
-}
-
-async fn pin_done(ctx: Ctx) -> Result<Output, Error> {
-    pin_set_done(ctx, false)
-}
-
-async fn pin_undone(ctx: Ctx) -> Result<Output, Error> {
-    pin_set_done(ctx, true)
-}
-
-/// `pin done`, or `pin undone` bringing a done pin back.
-fn pin_set_done(mut ctx: Ctx, undone: bool) -> Result<Output, Error> {
-    let k = Keyed::of(&mut ctx)?;
-    // The panel's `d`: the user's own hand on a row. The trust boundary is the keypress, as for `todo add --source
-    // panel`: a session forging the flag is out of this check's reach.
-    if !ctx.args.flag("panel") {
-        require_main(&k.db, &k.key, &PIN_GATE, &k.caller)?;
-    }
-    let db = k.db();
-    let id = require_pin_id(&db, &k.key, ctx.required("id")?)?;
-    let pins = Store::new(&db, &k.key);
-    json(if undone {
-        pins.undone(&id, ctx.now)?
-    } else {
-        pins.done(&id, ctx.now)?
-    })
-}
-
 async fn id(ctx: Ctx) -> Result<Output, Error> {
     if crate::vigie::config::enabled(&ctx.env)? {
         return crate::vigie::ids::which(ctx).await;
@@ -426,11 +238,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("whoami", Handler::async_fn(whoami))?;
     registry.set("session add", Handler::sync(|ctx| session_add(&ctx)))?;
     registry.set("session retire", Handler::sync(|ctx| session_retire(&ctx)))?;
-    registry.set("pin add", Handler::async_fn(pin_add))?;
-    registry.set("pin list", Handler::sync(|ctx| pin_list(&ctx)))?;
-    registry.set("pin edit", Handler::async_fn(pin_edit))?;
-    registry.set("pin done", Handler::async_fn(pin_done))?;
-    registry.set("pin undone", Handler::async_fn(pin_undone))?;
     registry.set("id", Handler::async_fn(id))?;
     registry.set("session list", Handler::sync(|ctx| session_list(&ctx)))?;
     registry.set("table", Handler::sync(|ctx| table_verb(&ctx)))?;

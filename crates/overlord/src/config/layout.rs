@@ -119,7 +119,6 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             adv("supervisor.resume-settle-seconds"),
             adv("supervisor.resume-settle-poll-ms"),
             adv("merge.callable-nudge-seconds"),
-            adv("merge.callable-pin-seconds"),
         ],
     ),
     (
@@ -226,7 +225,6 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
         &[
             id("navigator.titles"),
             id("panel.section.roles"),
-            id("panel.section.pins"),
             id("panel.section.todos"),
             id("chat.internal-notices"),
             id("panel.section.progress"),
@@ -238,9 +236,6 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("chantiers.default-section"),
             id("chantiers.week-start"),
             adv("panel.interval"),
-            adv("pins.note-ttl-days"),
-            adv("pins.doc-ttl-days"),
-            adv("pins.pr-ttl-days"),
             adv("lavish.keep-seconds"),
             adv("lavish.capability-ttl-seconds"),
         ],

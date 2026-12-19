@@ -76,7 +76,7 @@ pub(crate) fn is_session_topic(topic: &str) -> bool {
 fn artifacts_print(deps: &ApiDeps, project: &str) -> u64 {
     let lavish =
         crate::lavish::waiting::state_file(&deps.env).map_or(Value::Null, |f| file_print(&f));
-    let rows = store::list(&deps.db(), project, None, None).map(|artifacts| {
+    let rows = store::list(&deps.db(), project, None, None, None).map(|artifacts| {
         let rows = artifacts
             .into_iter()
             .map(|a| json!([a.id, a.state.as_str(), a.updated_ts, a.ended_ts]))

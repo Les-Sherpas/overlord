@@ -11,7 +11,7 @@
 //! prompts at each run. The to-do prompts (reply drafting, scout scan, calendar order) are Vigie's.
 
 pub mod store;
-pub mod unreadable_pin;
+pub mod unreadable;
 pub mod voice;
 
 use overlord_core::Error;
@@ -225,7 +225,7 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "lead-system",
         title: "Lead System",
-        summary: "The main session's mechanics: its role, what it delegates and never does, who types into whom, its quiet rule, its turn, scaling and what goes to Keep in mind. Rules and tools only; its voice is the Lead Personality.",
+        summary: "The main session's mechanics: its role, what it delegates and never does, who types into whom, its quiet rule, its turn, scaling and what goes to questions and artifacts. Rules and tools only; its voice is the Lead Personality.",
         kind: Kind::Template,
         default: LEAD_SYSTEM_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,

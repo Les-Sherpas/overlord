@@ -21,12 +21,11 @@ use super::prompt_rows::prompt_rows;
 use super::row::{Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE};
 use super::secret_rows::secret_rows;
 use super::stored::{
-    CALLABLE_NUDGE_SETTING, CALLABLE_PIN_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
-    CI_STALE_AFTER_SETTING, DOC_TTL_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-    FALLBACK_SETTING, FOOTPRINT_MODEL, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING,
-    MEMORY_API_MODEL, MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS,
-    NO_TURN_RED_SETTING, NO_TURN_SETTING, NOTE_TTL_SETTING, PANEL_INTERVAL,
-    PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING, PR_TTL_SETTING,
+    CALLABLE_NUDGE_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
+    CI_STALE_AFTER_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING, FALLBACK_SETTING,
+    FOOTPRINT_MODEL, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MEMORY_API_MODEL,
+    MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, NO_TURN_RED_SETTING,
+    NO_TURN_SETTING, PANEL_INTERVAL, PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING,
     RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING, SPAWN_BACKOFF_SETTING,
     STALL_ESCALATE_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING, STALL_PROGRESS_SETTING,
     STUCK_SETTING, StoredSpec, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL,
@@ -335,10 +334,9 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(STUCK_SETTING),
     Stored(CI_RED_SETTING),
     Stored(TICKET_TTL_SETTING),
-    // The timeout policy's Merge rows: an uncalled slot's nudge and pin, and the age at which a commit on main with
+    // The timeout policy's Merge rows: an uncalled slot's nudge, and the age at which a commit on main with
     // no status counts as no pipeline.
     Stored(CALLABLE_NUDGE_SETTING),
-    Stored(CALLABLE_PIN_SETTING),
     Stored(CI_STALE_AFTER_SETTING),
     Stored(crate::merge::gh::IGNORED_CHECKS),
     Stored(crate::merge::policy::GITHUB_ACCOUNTS),
@@ -378,11 +376,7 @@ const UPGRADE_ROWS: &[ById] = &[
 /// The panel's rows after its section flags.
 const PANEL_ROWS: &[ById] = &[
     Stored(PANEL_INTERVAL),
-    // The timeout policy's Panel rows: how long a Keep in mind note, a document pin and a pull request note are
-    // shown, and how long an ended lavish artifact and a capability link live.
-    Stored(NOTE_TTL_SETTING),
-    Stored(DOC_TTL_SETTING),
-    Stored(PR_TTL_SETTING),
+    // The timeout policy's Panel rows: how long an ended lavish artifact and a capability link live.
     Stored(LAVISH_KEEP_SETTING),
     Daemon(super::daemon::CAPABILITY_TTL),
     Daemon(crate::plugins::dev::DEV_DIRS_ID),

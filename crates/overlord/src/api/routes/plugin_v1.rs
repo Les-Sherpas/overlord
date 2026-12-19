@@ -6,8 +6,6 @@
 //! The workspace is the `project` query, as everywhere in the API.
 
 use axum::http::StatusCode;
-use overlord_core::clock::DAY_SECONDS;
-use overlord_core::state::iso;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -23,7 +21,6 @@ use crate::merge::ecluse::{
     EcluseBatch, EcluseCheck, EcluseEjectReason, EcluseEntry, EcluseEntryState, EcluseQueue,
     WorkspaceQueues, workspace_queues,
 };
-use crate::pins::{PinKind, PinView, Store as Pins, UntilKind};
 use crate::plugins::api::{PluginV1Error, V1Failure, authorize};
 use crate::plugins::bridge::PluginBridgeErrorCode;
 use crate::plugins::permission::{Permission, PermissionKind, TranscriptScope};
@@ -37,9 +34,6 @@ use crate::vigie::client::Request;
 use crate::vigie::forward;
 
 type Answer = Result<Reply, V1Failure>;
-
-/// Done pins stay readable this long after they were marked done.
-const DONE_PINS_DAYS: f64 = 7.0;
 
 /// The `x-overlord-permission` of an operation that needs no consent: it acts only on what the plugin is shown
 /// (`workspace.read`) or keeps (`storage`, `settings`), so its handler calls [`authorize`] with no
@@ -175,7 +169,7 @@ pub struct PinUntilV1 {
     pub reference: String,
 }
 
-/// A pin of the Brief.
+/// A pin of the Brief. Deprecated: the Brief has no pins any more; no operation answers one (contract 1.x keeps the type).
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PinV1 {
     pub id: String,
@@ -296,6 +290,7 @@ pub enum ArtifactStateV1 {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ArtifactV1 {
     pub id: String,
+    /// The publishing session; `overlord` for a report overlordd filed from a merged pull request.
     pub session: String,
     #[schema(required = true)]
     pub slug: Option<String>,
@@ -537,36 +532,8 @@ async fn ticket_get(
     Ok(ok(ticket_v1(found))?)
 }
 
-fn pin_v1(p: PinView) -> PinV1 {
-    PinV1 {
-        id: p.id,
-        kind: match p.kind {
-            PinKind::Note => "note",
-            PinKind::Doc => "doc",
-        }
-        .to_owned(),
-        title: p.title,
-        text: p.text,
-        level: p.level.as_str().to_owned(),
-        links: p.links,
-        path: p.path,
-        source: p.source,
-        until: p.until.map(|u| PinUntilV1 {
-            kind: match u.kind {
-                UntilKind::Pr => "pr",
-                UntilKind::Ticket => "ticket",
-                UntilKind::Todo => "todo",
-            }
-            .to_owned(),
-            reference: u.reference,
-        }),
-        created: p.created,
-        expires: p.expires,
-        done: p.done,
-    }
-}
-
-/// The Brief's pins: the open ones, and those done in the last 7 days
+/// Deprecated: the Brief has no pins any more, so this answers an empty list. Kept so a plugin written for contract 1
+/// still loads; the operation goes with contract major 2.
 #[utoipa::path(
     get,
     path = "/plugin/v1/pins",
@@ -574,7 +541,7 @@ fn pin_v1(p: PinView) -> PinV1 {
     params(Project),
     extensions(("x-overlord-permission" = json!(PermissionKind::PinsRead.as_str()))),
     responses(
-        (status = 200, description = "Open pins, then recently done ones", body = Vec<PinV1>),
+        (status = 200, description = "Always empty: pins no longer exist", body = Vec<PinV1>),
         (status = 400, description = "The query or the plugin header does not fit", body = PluginV1Error),
         (status = 403, description = "The plugin lacks `pins.read`, is not loaded, or needs the user's review", body = PluginV1Error),
         (status = 404, description = "No such workspace", body = PluginV1Error)
@@ -583,18 +550,7 @@ fn pin_v1(p: PinView) -> PinV1 {
 async fn pins_list(call: Call, Query(Project { project }): Query<Project>) -> Answer {
     authorize(&call, Some(PermissionKind::PinsRead)).await?;
     workspace_checked(&call, &project)?;
-    let now = call.now();
-    let cutoff = iso(Some(now - DONE_PINS_DAYS * DAY_SECONDS)).unwrap_or_default();
-    let pins = Pins::new(&call.deps.db(), &project).list(true)?;
-    let (open, done): (Vec<_>, Vec<_>) = pins.into_iter().partition(|p| p.done.is_none());
-    let recent = done
-        .into_iter()
-        .filter(|p| p.done.as_deref().is_some_and(|d| d >= cutoff.as_str()));
-    Ok(ok(open
-        .into_iter()
-        .chain(recent)
-        .map(pin_v1)
-        .collect::<Vec<_>>())?)
+    Ok(ok(Vec::<PinV1>::new())?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -602,7 +558,17 @@ struct IdPath {
     id: String,
 }
 
-/// Marks a pin done
+/// The answer of the two retired pin writes: no pin exists.
+fn no_pin(call: &Call, project: &str, id: &str) -> V1Failure {
+    match workspace_checked(call, project) {
+        Err(e) => e,
+        Ok(()) => {
+            overlord_core::Error::NotFound(format!("no pin {id}: pins no longer exist")).into()
+        }
+    }
+}
+
+/// Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.
 #[utoipa::path(
     post,
     path = "/plugin/v1/pins/{id}/done",
@@ -610,11 +576,11 @@ struct IdPath {
     params(("id" = String, Path, min_length = 1), Project),
     extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
     responses(
-        (status = 200, description = "The pin, done", body = PinV1),
+        (status = 200, description = "Never: pins no longer exist", body = PinV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
         (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
         (status = 404, description = "No such workspace or pin", body = PluginV1Error),
-        (status = 409, description = "The pin is already done", body = PluginV1Error)
+        (status = 409, description = "Never", body = PluginV1Error)
     )
 )]
 async fn pin_done(
@@ -623,11 +589,10 @@ async fn pin_done(
     Path(IdPath { id }): Path<IdPath>,
 ) -> Answer {
     authorize(&call, Some(PermissionKind::PinsWrite)).await?;
-    let pin = super::panel::pin_set_done(&call.deps, &project, &id, call.now(), false)?;
-    Ok(ok(pin_v1(pin))?)
+    Err(no_pin(&call, &project, &id))
 }
 
-/// Opens a done pin again
+/// Deprecated: no pin exists, so this is always a 404. Goes with contract major 2.
 #[utoipa::path(
     post,
     path = "/plugin/v1/pins/{id}/undone",
@@ -635,11 +600,11 @@ async fn pin_done(
     params(("id" = String, Path, min_length = 1), Project),
     extensions(("x-overlord-permission" = json!(PermissionKind::PinsWrite.as_str()))),
     responses(
-        (status = 200, description = "The pin, open again", body = PinV1),
+        (status = 200, description = "Never: pins no longer exist", body = PinV1),
         (status = 400, description = "The path, the query or the plugin header does not fit", body = PluginV1Error),
         (status = 403, description = "The plugin lacks `pins.write`, is not loaded, or needs the user's review; or a session's mutation without a listed Origin or its x-overlord-csrf", body = PluginV1Error),
         (status = 404, description = "No such workspace or pin", body = PluginV1Error),
-        (status = 409, description = "The pin is not done", body = PluginV1Error)
+        (status = 409, description = "Never", body = PluginV1Error)
     )
 )]
 async fn pin_undone(
@@ -648,8 +613,7 @@ async fn pin_undone(
     Path(IdPath { id }): Path<IdPath>,
 ) -> Answer {
     authorize(&call, Some(PermissionKind::PinsWrite)).await?;
-    let pin = super::panel::pin_set_done(&call.deps, &project, &id, call.now(), true)?;
-    Ok(ok(pin_v1(pin))?)
+    Err(no_pin(&call, &project, &id))
 }
 
 /// The questions sessions wait on the user for, oldest first
@@ -838,7 +802,7 @@ async fn todos_list(call: Call, Query(q): Query<TodosQuery>) -> Answer {
 async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) -> Answer {
     authorize(&call, Some(PermissionKind::ArtifactsRead)).await?;
     workspace_checked(&call, &project)?;
-    let rows = store::list(&call.deps.db(), &project, None, None)?;
+    let rows = store::list(&call.deps.db(), &project, None, None, None)?;
     let lavish = LavishSessions::read(&state_file(&call.deps.env)?);
     let artifacts = rows
         .into_iter()
@@ -851,7 +815,7 @@ async fn artifacts_list(call: Call, Query(Project { project }): Query<Project>) 
                     ArtifactState::Archived => ArtifactStateV1::Archived,
                 },
                 id: a.id,
-                session: a.session,
+                session: a.session.unwrap_or_else(|| "overlord".to_owned()),
                 slug: a.slug,
                 title: a.title,
                 created_ts: a.created_ts,
