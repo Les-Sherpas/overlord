@@ -121,6 +121,8 @@ function without(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
 type ListContextValue = {
   /** Null: every row that goes fades out, and none comes back tinted. */
   readonly motion: ListMotion | null;
+  /** Rows that join after the list's first draw open their gap and fade in (a live list's new entry). */
+  readonly arrivals: boolean;
   /** Changes in the commit a row that faded leaves or a restored row arrives: the rows measure themselves then, and only then. */
   readonly version: string;
   /** Set by a row that fades out, read when the exits complete: a row dropped with no fade (a filter) moves nothing. */
@@ -128,6 +130,7 @@ type ListContextValue = {
 };
 
 const ListContext = createContext<ListContextValue>({
+  arrivals: false,
   faded: { current: false },
   motion: null,
   version: "",
@@ -145,15 +148,22 @@ type ListTag = "ul" | "ol" | "tbody" | "div";
  * rows after it close up (a list item shrinks over `--motion-duration`, a table row is passed by the layout spring); a
  * restored row opens its gap, fades in and holds an accent tint for 1.2s.
  * Its children are `AnimatedItem`s keyed by their `itemKey`. Without `motion` every row that goes fades out (a short
- * list with no filter); with it, only the rows it marks move. Reduced motion keeps the fades and the tint, and the rows
- * snap. Never inside the streaming transcript.
+ * list with no filter); with it, only the rows it marks move. With `arrivals`, a row that joins after the list's first
+ * draw opens its gap and fades in, untinted (a live list's new entry); key the list afresh when its rows change for
+ * another reason (a filter), so they redraw at once. Reduced motion keeps the fades and the tint, and the rows snap.
+ * Never inside the streaming transcript.
  */
 export function AnimatedList<T extends ListTag>({
   as,
   motion,
+  arrivals = false,
   children,
   ...rest
-}: ComponentPropsWithRef<T> & { readonly as: T; readonly motion?: ListMotion }) {
+}: ComponentPropsWithRef<T> & {
+  readonly as: T;
+  readonly motion?: ListMotion;
+  readonly arrivals?: boolean;
+}) {
   const [left, setLeft] = useState(0);
   const faded = useRef(false);
   // AnimatePresence calls it in the commit that drops the rows that faded out, so the others measure before they move.
@@ -181,7 +191,10 @@ export function AnimatedList<T extends ListTag>({
     });
   }
   const version = `${left}:${arrived.join(",")}`;
-  const value = useMemo(() => ({ faded, motion: motion ?? null, version }), [motion, version]);
+  const value = useMemo(
+    () => ({ arrivals, faded, motion: motion ?? null, version }),
+    [arrivals, motion, version],
+  );
   return createElement(
     as,
     rest,
@@ -309,19 +322,19 @@ function useEnterAnimation(
     as,
     itemKey,
     motion,
-    restored,
+    entrance,
     still,
   }: {
     readonly as: ItemTag;
     readonly itemKey: string;
     readonly motion: ListMotion | null;
-    readonly restored: boolean;
+    readonly entrance: Entrance;
     readonly still: boolean;
   },
 ): void {
   useLayoutEffect(() => {
     const el = node.current;
-    if (!restored || el === null || typeof el.animate !== "function") {
+    if (entrance === null || el === null || typeof el.animate !== "function") {
       return;
     }
     if (flows(as) && !still) {
@@ -335,13 +348,10 @@ function useEnterAnimation(
       duration: MOTION_DURATION_MS,
       easing: cubic(MOTION_EASE),
     });
-    el.animate(
-      [
-        { backgroundColor: "var(--accent)" },
-        { backgroundColor: getComputedStyle(el).backgroundColor },
-      ],
-      { duration: TINT_MS, easing: cubic(MOTION_EASE) },
-    );
+    if (entrance === "arrived") {
+      return;
+    }
+    tintRow(el);
     const done = setTimeout(() => motion?.settle(itemKey), TINT_MS);
     return () => clearTimeout(done);
     // Once, as it arrives: a later mark is another row's business.
@@ -457,14 +467,18 @@ export function AnimatedItem<T extends ItemTag>({
   /** What keyboard focus may move between when a row goes: rows of one kind (a table's group rows are another). */
   readonly kind?: string;
 }) {
-  const { faded, motion, version } = useContext(ListContext);
+  const { arrivals, faded, motion, version } = useContext(ListContext);
+  // Rows drawn with the list's first draw are told `initial: false`; a row that joins later is not.
+  const late = useContext(PresenceContext)?.initial !== false;
   const [present, safeToRemove] = usePresence();
   const still = useReducedMotion();
   const node = useRef<HTMLElement | null>(null);
-  // Whether it arrived restored: read once, as it mounts.
-  const [restored] = useState(() => motion?.restored.has(itemKey) ?? false);
+  // How it arrived: read once, as it mounts.
+  const [entrance] = useState<Entrance>(() =>
+    motion?.restored.has(itemKey) === true ? "restored" : arrivals && late ? "arrived" : null,
+  );
   const last = useLastFocused(node);
-  useEnterAnimation(node, { as, itemKey, motion, restored, still });
+  useEnterAnimation(node, { as, entrance, itemKey, motion, still });
   useExitAnimation(node, { as, faded, itemKey, last, motion, present, safeToRemove, still });
   if (!flows(as)) {
     // One component type per tag, whose props are the tag's own: the per-tag unions of Motion's types do not unify.

@@ -1,7 +1,14 @@
+import { MOTION_DURATION_S, MOTION_EASE, MOTION_FAST_S } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import { ChevronRightIcon } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef } from "react";
-import { AnimatedItem, AnimatedList, type ListMotion } from "@/components/atoms/AnimatedList";
+import {
+  AnimatedItem,
+  AnimatedList,
+  type ListMotion,
+  tintRow,
+} from "@/components/atoms/AnimatedList";
 import { Button } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Input } from "@/components/atoms/Input";
@@ -124,11 +131,14 @@ function ListBody<E extends ReaderEntry>(props: ReaderListProps<E> & { readonly 
           Nothing matches “{filter}”.
         </p>
       ) : (
+        // Unfiltered, a row that resolves fades out and closes up and one that arrives opens in; a filter's change
+        // redraws at once (the list is keyed afresh as the filter comes and goes, and filtered it moves only marked rows).
         <AnimatedList
           aria-label={props.title}
           as="ul"
           className="flex flex-col"
-          {...(filter === "" ? {} : { motion: props.motion })}
+          key={filter === "" ? "all" : "filtered"}
+          {...(filter === "" ? { arrivals: true } : { motion: props.motion })}
         >
           {props.groups.flatMap((group) => {
             const rows = shown.filter((entry) => entry.group === group.key);
@@ -173,7 +183,13 @@ export function ReaderList<E extends ReaderEntry>(props: ReaderListProps<E>) {
     }
     if (restoreFocus.current) {
       restoreFocus.current = false;
-      rowButton(box, initial.current.cursorId)?.focus();
+      const row = rowButton(box, initial.current.cursorId);
+      row?.focus();
+      // The row the reader came back from is tinted a moment, so the eye finds its place.
+      const item = row?.closest("li");
+      if (item != null) {
+        tintRow(item);
+      }
     }
   }, [scrollRef, restoreFocus]);
   const empty = total === 0;
@@ -202,11 +218,22 @@ export function ReaderList<E extends ReaderEntry>(props: ReaderListProps<E>) {
           </>
         }
       />
-      {empty ? (
-        <EmptyList onLeave={props.onLeave} title={props.title} />
-      ) : (
-        <ListBody {...props} ids={ids} />
-      )}
+      {/* The last row resolving fades the list out, then the empty state in: never a cut. */}
+      <AnimatePresence initial={false} mode="wait">
+        <m.div
+          animate={{ opacity: 1, transition: { duration: MOTION_DURATION_S, ease: MOTION_EASE } }}
+          className="flex min-h-0 flex-1 flex-col"
+          exit={{ opacity: 0, transition: { duration: MOTION_FAST_S, ease: MOTION_EASE } }}
+          initial={{ opacity: 0 }}
+          key={empty ? "empty" : "rows"}
+        >
+          {empty ? (
+            <EmptyList onLeave={props.onLeave} title={props.title} />
+          ) : (
+            <ListBody {...props} ids={ids} />
+          )}
+        </m.div>
+      </AnimatePresence>
     </>
   );
 }

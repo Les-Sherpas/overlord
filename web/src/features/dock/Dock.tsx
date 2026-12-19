@@ -13,6 +13,15 @@ import {
   type Tab,
   terminalIdOf,
 } from "@overlord/core/dock/state";
+import {
+  cubic,
+  MOTION_DURATION_MS,
+  MOTION_EASE,
+  MOTION_EASE_MOVE,
+  MOTION_FAST_MS,
+  MOTION_NUDGE_PX,
+  shiftX,
+} from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import { AnimatePresence } from "motion/react";
 import {
@@ -20,8 +29,10 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -34,6 +45,7 @@ import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { QuestionsTab } from "@/features/questions/QuestionsTab";
 import { TerminalView } from "@/features/terminal/TerminalView";
+import { useReducedMotion } from "@/lib/motion";
 import { useDock } from "./DockProvider";
 import { DockSlot } from "./DockSlot";
 import { DockTabs, panelId, tabId } from "./DockTabs";
@@ -189,27 +201,42 @@ function BodyOf({ tab }: { readonly tab: Tab }) {
 /** The strip and one body per open tab, all mounted: a hidden tab keeps its scroll, its file and its frame. */
 function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
   const dock = useDock();
+  const panels = useRef(new Map<Tab, HTMLDivElement>());
+  const leaving = useTabSwitch(dock.tabs, dock.active, panels);
   return (
     <>
       <DockTabs edge={edge} />
-      {dock.tabs.map((tab) => (
-        <div
-          aria-labelledby={tabId(tab)}
-          className={cn(
-            "flex min-h-0 flex-1 flex-col",
-            tab === "dashboard" ? "bg-sidebar" : "bg-card",
-            // Shown again, a body fades in (the animation restarts as `hidden` leaves); nothing slides.
-            tab === dock.active
-              ? "animate-in duration-(--motion-duration) ease-out fade-in-0"
-              : "hidden",
-          )}
-          id={panelId(tab)}
-          key={tab}
-          role="tabpanel"
-        >
-          <BodyOf tab={tab} />
-        </div>
-      ))}
+      {/* `isolate`: the body coming is drawn over the one going, and neither over the dock's resize handle. */}
+      <div className="relative isolate flex min-h-0 flex-1 flex-col">
+        {dock.tabs.map((tab) => (
+          <div
+            aria-hidden={tab === leaving ? true : undefined}
+            aria-labelledby={tabId(tab)}
+            className={cn(
+              "flex min-h-0 flex-1 flex-col",
+              tab === "dashboard" ? "bg-sidebar" : "bg-card",
+              tab === dock.active
+                ? "relative z-10"
+                : tab === leaving
+                  ? "pointer-events-none absolute inset-0"
+                  : "hidden",
+            )}
+            id={panelId(tab)}
+            inert={tab === leaving}
+            key={tab}
+            ref={(el) => {
+              if (el === null) {
+                panels.current.delete(tab);
+              } else {
+                panels.current.set(tab, el);
+              }
+            }}
+            role="tabpanel"
+          >
+            <BodyOf tab={tab} />
+          </div>
+        ))}
+      </div>
     </>
   );
 }

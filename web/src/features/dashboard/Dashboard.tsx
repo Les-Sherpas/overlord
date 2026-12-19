@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon, Trash2Icon } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
 import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Legend } from "@/components/atoms/Legend";
@@ -373,10 +374,12 @@ function Invite({
  * queue), each only while it has something to say, then the cards plugins draw. What waits on the owner is not here: the
  * page head's Questions button holds it. The cards sit on a grid of two columns the user rearranges (drag a head, pull a
  * corner, or the grip's arrow keys), kept per workspace on the server; under 28rem it is one column in the stored order.
- * With no card, an invitation to have one built.
+ * A card that comes or goes fades, and the others travel to their new cells (`layout="position"`: they glide, their
+ * size snaps, so nothing inside is stretched), measured only while the Dashboard is the tab shown and only when the
+ * cells change. With no card, an invitation to have one built.
  */
 export function Dashboard() {
-  const { main, mode, project } = useDock();
+  const { active, main, mode, project } = useDock();
   const cards = useDashboardCards(project);
   const vocab = useQuery({ ...snapshotQuery(project), select: (s) => s.vocab }).data ?? NO_VOCAB;
   const stored = useQuery(dashboardLayoutQuery(project));
@@ -411,6 +414,15 @@ export function Dashboard() {
   });
 
   const ready = !stored.isPending;
+  const order = stackOrder(shown);
+  // What moves a card: its cell, the cards around it (the one-column stack flows in order) and the column count.
+  const placement = `${narrow}:${order
+    .map((ref) => {
+      const cell = shown[ref];
+      return cell === undefined ? ref : `${ref}@${cell.col},${cell.row},${cell.w}x${cell.h}`;
+    })
+    .join(" ")}`;
+  const travels = active === "dashboard";
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
       {ready && cards.length > 0 ? (
@@ -423,17 +435,26 @@ export function Dashboard() {
             gridTemplateColumns: narrow ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
           }}
         >
-          {stackOrder(shown).map((ref) => {
-            const card = byRef.get(ref);
-            const cell = shown[ref];
-            if (card === undefined || cell === undefined) {
-              return null;
-            }
-            return (
-              <div
-                className="min-h-0 min-w-0"
-                key={ref}
-                style={
+          <AnimatePresence initial={false}>
+            {order.map((ref) => {
+              const card = byRef.get(ref);
+              const cell = shown[ref];
+              if (card === undefined || cell === undefined) {
+                return null;
+              }
+              return (
+                <m.div
+                  animate={{
+                    opacity: 1,
+                    transition: { duration: MOTION_DURATION_S, ease: MOTION_EASE },
+                  }}
+                  className="min-h-0 min-w-0"
+                  exit={{ opacity: 0, transition: { duration: MOTION_FAST_S, ease: MOTION_EASE } }}
+                  initial={{ opacity: 0 }}
+                  key={ref}
+                  layout={travels ? "position" : false}
+                  layoutDependency={placement}
+                  style={
                   narrow
                     ? { gridColumn: "1", gridRow: `auto / span ${cell.h}` }
                     : {
@@ -441,13 +462,15 @@ export function Dashboard() {
                         gridRow: `${cell.row + 1} / span ${cell.h}`,
                       }
                 }
-              >
-                <ChromeContext.Provider value={narrow ? null : chromeOf(ref, cell)}>
-                  <CardOf card={card} project={project} vocab={vocab} />
-                </ChromeContext.Provider>
-              </div>
-            );
-          })}
+                  transition={{ layout: LAYOUT_SPRING }}
+                >
+                  <ChromeContext.Provider value={narrow ? null : chromeOf(ref, cell)}>
+                    <CardOf card={card} project={project} vocab={vocab} />
+                  </ChromeContext.Provider>
+                </m.div>
+              );
+            })}
+          </AnimatePresence>
         </div>
       ) : null}
       <p aria-live="polite" className="sr-only" role="status">

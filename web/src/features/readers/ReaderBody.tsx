@@ -1,15 +1,27 @@
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "@/components/atoms/Button";
+import { Count } from "@/components/atoms/Count";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Kbd } from "@/components/atoms/Kbd";
 import type { ReaderView } from "./readerTypes";
 
-/** The reader's head row: back control and its hint, then "N of M" with ↑ ↓ (32px buttons, 44px on touch). */
+/** Where the open entry sits in what ↑ ↓ walk: "3 of 6", "3 of 12 · filtered". */
+export type ReaderPosition = {
+  /** 1-based. */
+  readonly at: number;
+  readonly of: number;
+  readonly filtered: boolean;
+};
+
+/**
+ * The reader's head row: back control and its hint, then "N of M" with ↑ ↓ (32px buttons, 44px on touch). Both numbers
+ * roll as ↑ ↓ move or the list changes (`Count`).
+ */
 export function ReaderHead({
   title,
   noun,
-  count,
+  position,
   hasPrevious,
   hasNext,
   onBack,
@@ -17,8 +29,8 @@ export function ReaderHead({
 }: {
   readonly title: string;
   readonly noun: string;
-  /** "3 of 6", or "3 of 12 · filtered"; empty while the entry is not in the sequence. */
-  readonly count: string;
+  /** Null while the entry is not in the sequence. */
+  readonly position: ReaderPosition | null;
   readonly hasPrevious: boolean;
   readonly hasNext: boolean;
   readonly onBack: () => void;
@@ -28,7 +40,12 @@ export function ReaderHead({
     <DockRow
       actions={
         <>
-          <span className="mr-1 tabular-nums">{count}</span>
+          {position === null ? null : (
+            <span className="mr-1 whitespace-nowrap tabular-nums" data-reader-position="">
+              <Count value={position.at} /> of <Count value={position.of} />
+              {position.filtered ? " · filtered" : ""}
+            </span>
+          )}
           <Button
             aria-label={`Previous ${noun.toLowerCase()}`}
             disabled={!hasPrevious}

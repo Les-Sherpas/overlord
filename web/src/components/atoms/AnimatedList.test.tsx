@@ -130,6 +130,28 @@ describe("an animated list", () => {
     expect(own).toHaveLength(3);
   });
 
+  it("opens a row that joins a live list and fades it in, untinted, but not the rows of its first draw", () => {
+    const { animate } = stubAnimate();
+    const list = (keys: readonly string[]) => (
+      <AnimatedList aria-label="Rows" arrivals={true} as="ul">
+        {keys.map((key) => (
+          <AnimatedItem as="li" itemKey={key} key={key}>
+            {key}
+          </AnimatedItem>
+        ))}
+      </AnimatedList>
+    );
+    const { rerender } = render(list(["a", "c"]));
+    expect(animate).not.toHaveBeenCalled();
+    rerender(list(["a", "b", "c"]));
+    expect(animate.mock.contexts.every((el) => (el as Element).textContent === "b")).toBe(true);
+    const frames = animate.mock.calls.map(([f]) => f);
+    expect(frames).toContainEqual([{ opacity: 0 }, { opacity: 1 }]);
+    expect(frames.some((f) => f.some((k: Keyframe) => k.backgroundColor !== undefined))).toBe(
+      false,
+    );
+  });
+
   it("holds no gap once a row's exit animations end, even with the pointer still over the list", async () => {
     const { animate, finish } = stubAnimate();
     const handle: Handle = { motion: null };

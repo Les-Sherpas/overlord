@@ -270,3 +270,23 @@ export const Width1440 = atWidth(1440);
 
 /** Wide, in the dark. */
 export const Width1440Dark: Story = { ...Width1440, globals: { theme: "dark" } };
+
+/**
+ * Cards reflow: the first card's grip moves it a row down with the keyboard, and the cards it passes glide to their new
+ * cells instead of jumping (`layout="position"`, the layout spring; reduced motion snaps them).
+ */
+export const Reflow: Story = {
+  parameters: {
+    api: {
+      "GET /api/dashboard/layout": ARRANGED,
+      "GET /api/plugins": PLUGINS_OFF,
+      "GET /api/snapshot": BUSY,
+      "PUT /api/dashboard/layout": NEVER_ANSWERED,
+    },
+  },
+  play: async ({ canvas, userEvent }) => {
+    const [grip] = await canvas.findAllByRole("button", { name: /^Move or resize/u });
+    grip?.focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  },
+};

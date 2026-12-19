@@ -1,16 +1,34 @@
 "use client";
 
 import type { ReaderPlace } from "@overlord/core/dock/readers";
-import { MOTION_DURATION_S, MOTION_EASE, MOTION_FAST_S } from "@overlord/core/tokens/motion";
-import { m } from "motion/react";
-import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef } from "react";
+import {
+  MOTION_DURATION_S,
+  MOTION_EASE,
+  MOTION_EASE_MOVE,
+  MOTION_FAST_S,
+  MOTION_NUDGE_PX,
+  MOTION_PUSH_PX,
+  MOTION_RECEDE_PX,
+  MOTION_SLOW_S,
+} from "@overlord/core/tokens/motion";
+import { cn } from "cn";
+import { AnimatePresence, m, useIsPresent } from "motion/react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useListMotion } from "@/components/atoms/AnimatedList";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { useAnnouncer } from "@/lib/announce";
 import { useReducedMotion } from "@/lib/motion";
 import { useHeldIds } from "./heldAnswers";
 import { ReaderHead, ReaderRegion } from "./ReaderBody";
-import { ReaderList } from "./ReaderList";
+import { ReaderList, type ReaderListProps } from "./ReaderList";
 import type { ReaderControls, ReaderEntry, ReaderPushProps } from "./readerTypes";
 import { useReaderActions } from "./useReaderActions";
 import { type ReaderSequence, useReaderSequence } from "./useReaderSequence";
@@ -24,20 +42,35 @@ export type {
 } from "./readerTypes";
 
 /**
- * The push frame of a dock reader tab (variant A): the list, or the reader of one entry at the dock's full width, never
- * both in the tree. It owns the tab's place (`useDockReaders`), the list head, the filter, sticky group heads, the
- * reader head with "N of M" and ↑ ↓, the reader region with its pinned action bar, the empty state, the gone banner and
- * the keyboard map (`readerKeys.ts`), which listens on the document while mounted so Esc works before focus has entered
- * the frame. Entries whose answer is held (`useHeldIds`) are left out: an open one moves on at once; one that left the
- * live list without a hold is `gone` and its last seen object stays, locked, under a `role="status"` banner. Renders
- * nothing while the tab is closed.
+ * The push frame of a dock reader tab (variant A): the list, or the reader of one entry at the dock's full width; both
+ * are in the tree only while one pushes over the other (the one leaving is inert, out of the flow). It owns the tab's
+ * place (`useDockReaders`), the list head, the filter, sticky group heads, the reader head with "N of M" and ↑ ↓, the
+ * reader region with its pinned action bar, the empty state, the gone banner and the keyboard map (`readerKeys.ts`),
+ * which listens on the document while mounted so Esc works before focus has entered the frame. Entries whose answer is
+ * held (`useHeldIds`) are left out: an open one moves on at once; one that left the live list without a hold is `gone`
+ * and its last seen object stays, locked, under a `role="status"` banner. Renders nothing while the tab is closed.
  */
 export function ReaderPush<E extends ReaderEntry>(props: ReaderPushProps<E>): ReactNode {
   const place = useDockReaders().placeOf(props.tab);
   return place === null ? null : <Frame {...props} place={place} />;
 }
 
-/** One surface at a time, cross-faded: the reader arrives with an 8px x-shift over 150ms, the list back in 100ms. */
+/**
+ * `ref` while the component it is given to is present, else a ref of its own: a surface or item that is leaving lets go
+ * of the frame's shared nodes in the commit its successor takes them, so its unmount, later, never clears the successor's.
+ */
+function usePresentRef<T>(ref: RefObject<T | null>): RefObject<T | null> {
+  const spare = useRef<T | null>(null);
+  return useIsPresent() ? ref : spare;
+}
+
+/**
+ * One surface of the push, on the shared X axis: the reader lives to the right, the list to the left. Opening, the list
+ * recedes `MOTION_RECEDE_PX` and fades out (`--motion-fast`) while the reader travels `MOTION_PUSH_PX` in from the right
+ * (`--motion-slow`), fading in only once the list has gone (a fade-through: the two never show their text over each
+ * other); back plays it in reverse. The reader is drawn over the list either way. The surface leaving is taken out of the
+ * flow (over its successor's place), inert and hidden from assistive tech. Reduced motion keeps the fade-through alone.
+ */
 function Surface({
   view,
   children,
@@ -45,18 +78,37 @@ function Surface({
   readonly view: "list" | "reader";
   readonly children: ReactNode;
 }) {
+  const present = useIsPresent();
   const still = useReducedMotion();
-  const shift = still ? 0 : 8;
+  const away = still ? 0 : view === "reader" ? MOTION_PUSH_PX : -MOTION_RECEDE_PX;
   return (
     <m.div
-      animate={{ opacity: 1, x: 0 }}
-      className="flex min-h-0 flex-1 flex-col"
-      data-surface={view}
-      initial={{ opacity: 0, x: view === "reader" ? shift : -shift }}
-      transition={{
-        duration: view === "reader" ? MOTION_DURATION_S : MOTION_FAST_S,
-        ease: MOTION_EASE,
+      animate={{
+        opacity: 1,
+        transition: {
+          opacity: { delay: MOTION_FAST_S, duration: MOTION_DURATION_S, ease: MOTION_EASE },
+          x: { duration: MOTION_SLOW_S, ease: MOTION_EASE },
+        },
+        x: 0,
       }}
+      aria-hidden={present ? undefined : true}
+      className={cn(
+        // `isolate`: what a surface stacks inside it (the list's sticky heads) stays under the reader.
+        "isolate flex min-h-0 flex-1 flex-col",
+        present ? "relative" : "pointer-events-none absolute inset-0",
+        view === "reader" && "z-10",
+      )}
+      data-surface={view}
+      exit={{
+        opacity: 0,
+        transition: {
+          opacity: { duration: MOTION_FAST_S, ease: MOTION_EASE_MOVE },
+          x: { duration: MOTION_DURATION_S, ease: MOTION_EASE_MOVE },
+        },
+        x: away,
+      }}
+      inert={!present}
+      initial={{ opacity: 0, x: away }}
     >
       {children}
     </m.div>
@@ -101,6 +153,13 @@ function useFrameRefs() {
   return { filter, heading, region, repeating, restoreFocus, scroll };
 }
 
+/** The list surface's list, holding the frame's scroll box and filter field only while it is the surface shown. */
+function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
+  const scrollRef = usePresentRef(props.scrollRef);
+  const filterRef = usePresentRef(props.filterRef);
+  return <ReaderList {...props} filterRef={filterRef} scrollRef={scrollRef} />;
+}
+
 function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly place: ReaderPlace }) {
   const { tab, noun, place } = props;
   const readers = useDockReaders();
@@ -121,27 +180,6 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
     tab,
   });
 
-  if (open === null) {
-    return (
-      <Surface key="list" view="list">
-        <ReaderList
-          {...props}
-          cursorId={sequence.cursorId}
-          filter={place.filter}
-          filterRef={refs.filter}
-          motion={motion}
-          onFilter={(filter) => go({ filter })}
-          onLeave={() => readers.close(tab)}
-          onOpen={openEntry}
-          restoreFocus={refs.restoreFocus}
-          scroll={place.scroll}
-          scrollRef={refs.scroll}
-          shown={shown}
-          total={sequence.visible.length}
-        />
-      </Surface>
-    );
-  }
   return (
     <OpenReader
       {...props}
@@ -156,6 +194,17 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
       sequence={sequence}
     />
   );
+}
+
+/** Which way the open entry moved last: down when it sits at or after the one before (an answer moves on down). */
+function useTravel(id: string, at: number, repeating: RefObject<boolean>): Travel {
+  const [last, setLast] = useState({ at, direction: 1 as 1 | -1, id });
+  let direction = last.direction;
+  if (last.id !== id) {
+    direction = at >= last.at ? 1 : -1;
+    setLast({ at, direction, id });
+  }
+  return { direction, instant: repeating.current };
 }
 
 /** The reader surface of `entry`: head row, then the region, then the polite "Question 3 of 6" announcement. */
@@ -186,39 +235,36 @@ function OpenReader<E extends ReaderEntry>({
   readonly regionRef: RefObject<HTMLElement | null>;
   readonly repeating: RefObject<boolean>;
 }) {
-  const headingId = useId();
   const { gone, at, walk, shown } = sequence;
   const controls: ReaderControls = { advance, back, gone };
   const filtered = place.filter !== "" && walk === shown;
+  const travel = useTravel(entry.id, at, repeating);
   return (
-    <Surface key="reader" view="reader">
+    <>
       <ReaderHead
-        count={at < 0 ? "" : `${at + 1} of ${walk.length}${filtered ? " · filtered" : ""}`}
         hasNext={sequence.step(1) !== undefined}
         hasPrevious={sequence.step(-1) !== undefined}
         noun={noun}
         onBack={back}
         onStep={move}
+        position={at < 0 ? null : { at: at + 1, filtered, of: walk.length }}
         title={title}
       />
-      <m.div
-        animate={{ opacity: 1 }}
-        className="flex min-h-0 flex-1 flex-col"
-        initial={{ opacity: 0 }}
-        key={entry.id}
-        transition={{ duration: repeating.current ? 0 : MOTION_DURATION_S, ease: MOTION_EASE }}
-      >
-        <ReaderRegion
-          gone={gone ? goneText(entry) : null}
-          headingId={headingId}
-          headingRef={headingRef}
-          regionRef={regionRef}
-          view={renderReader(entry, controls)}
-        />
-      </m.div>
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <AnimatePresence custom={travel} initial={false}>
+          <ReaderItem key={entry.id} travel={travel}>
+            <PresentRegion
+              gone={gone ? goneText(entry) : null}
+              headingRef={headingRef}
+              regionRef={regionRef}
+              view={renderReader(entry, controls)}
+            />
+          </ReaderItem>
+        </AnimatePresence>
+      </div>
       <div aria-live="polite" className="sr-only">
         {said}
       </div>
-    </Surface>
+    </>
   );
 }

@@ -1,6 +1,8 @@
 import { LIST_PLACE, type ReaderPlace, type ReaderTab } from "@overlord/core/dock/readers";
+import { MOTION_PUSH_PX } from "@overlord/core/tokens/motion";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { domMax, LazyMotion } from "motion/react";
 import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifications } from "@/lib/notify";
@@ -172,7 +174,8 @@ describe("ReaderPush reader", () => {
   it("moves between entries with arrows, J/K and the buttons; N of M", async () => {
     const user = userEvent.setup();
     render(<Harness entries={ENTRIES} initial={open} />);
-    expect(screen.getByText("2 of 4")).toBeTruthy();
+    // Its numbers are separate rolling counts: read the whole "N of M".
+    expect(document.querySelector("[data-reader-position]")?.textContent).toBe("2 of 4");
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
     await user.keyboard("k");

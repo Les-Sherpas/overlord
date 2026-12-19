@@ -22,7 +22,15 @@ import {
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { AnimatePresence, m, useIsPresent } from "motion/react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useEffect,
+  useRef,
+} from "react";
 import { Button } from "@/components/atoms/Button";
 import { Count } from "@/components/atoms/Count";
 import {
@@ -225,28 +233,34 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   };
   return (
     <div className={cn(HEADER_BAR, HEADER_INSET, "flex shrink-0 items-stretch bg-sidebar")}>
-      {/* The keys belong to the tabs inside (one tab stop, roving tabindex); the list hears them bubble. */}
-      <div
+      {/* The keys belong to the tabs inside (one tab stop, roving tabindex); the list hears them bubble. `layoutScroll`:
+          the underline and the tabs measure against the strip's own scroll. */}
+      <m.div
         aria-label="Side panel"
         className="relative -ml-2.5 flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto [scrollbar-width:none]"
+        layoutScroll={true}
         onKeyDown={onKeyDown}
         role="tablist"
       >
-        {dock.tabs.map((tab) => {
-          const view = tabView(dock, tab);
-          return (
-            <DockTab
-              buttons={buttons}
-              current={tab === dock.active}
-              key={tab}
-              onActivate={() => dock.activate(tab)}
-              onClose={() => closeTab(tab, view)}
-              tab={tab}
-              view={view}
-            />
-          );
-        })}
-      </div>
+        {/* A tab that opens fades in; one that closes fades out of the flow at once while the others close up. */}
+        <AnimatePresence initial={false} mode="popLayout">
+          {dock.tabs.map((tab) => {
+            const view = tabView(dock, tab);
+            return (
+              <DockTab
+                buttons={buttons}
+                current={tab === dock.active}
+                key={tab}
+                onActivate={() => dock.activate(tab)}
+                onClose={() => closeTab(tab, view)}
+                order={dock.tabs.join(" ")}
+                tab={tab}
+                view={view}
+              />
+            );
+          })}
+        </AnimatePresence>
+      </m.div>
       <div className="ml-2 flex items-center">
         {launchable.length === 0 ? null : (
           <DropdownMenu>
@@ -294,12 +308,19 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
   );
 }
 
-/** One tab of the strip, and its × when it closes. */
+/**
+ * One tab of the strip, and its × when it closes. It fades in as it opens and out as it closes (out of the flow, inert),
+ * and glides when the tabs before it change (`order`). The shown tab carries the strip's one underline, which travels
+ * from the tab left to the tab picked (`layoutId`, the layout spring); a reader who asked for less motion sees it move
+ * at once (`MotionConfig reducedMotion`).
+ */
 function DockTab({
   buttons,
   current,
   onActivate,
   onClose,
+  order,
+  ref,
   tab,
   view,
 }: {
@@ -307,13 +328,27 @@ function DockTab({
   readonly current: boolean;
   readonly onActivate: () => void;
   readonly onClose: () => void;
+  /** The strip's tabs, in order: when it changes, the tab measures where it now sits. */
+  readonly order: string;
+  /** Set by `AnimatePresence` (`popLayout`) to lift a closing tab out of the flow. */
+  readonly ref?: Ref<HTMLSpanElement>;
   readonly tab: Tab;
   readonly view: TabView;
 }) {
+  const present = useIsPresent();
   return (
-    <span
+    <m.span
+      animate={{ opacity: 1, transition: { duration: MOTION_DURATION_S, ease: MOTION_EASE } }}
+      aria-hidden={present ? undefined : true}
       className="group/tab relative flex shrink-0 items-stretch text-muted-foreground"
+      exit={{ opacity: 0, transition: { duration: MOTION_FAST_S, ease: MOTION_EASE } }}
+      inert={!present}
+      initial={{ opacity: 0 }}
+      layout="position"
+      layoutDependency={order}
+      ref={ref}
       role="presentation"
+      transition={{ layout: LAYOUT_SPRING }}
     >
       <button
         aria-controls={panelId(tab)}
@@ -324,8 +359,7 @@ function DockTab({
           // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
           // its row from inside (Escape), the focused tab from the keyboard (Delete).
           view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
-          current &&
-            "font-semibold text-foreground after:absolute after:inset-x-2.5 after:-bottom-px after:h-0.5 after:rounded-t-full after:bg-primary",
+          current && "font-semibold text-foreground",
         )}
         id={tabId(tab)}
         onClick={onActivate}
@@ -341,6 +375,15 @@ function DockTab({
         title={view.subtitle == null ? undefined : `${view.label} · ${view.subtitle}`}
         type="button"
       >
+        {current ? (
+          <m.span
+            aria-hidden="true"
+            className="absolute inset-x-2.5 -bottom-px h-0.5 rounded-t-full bg-primary"
+            layoutDependency={tab}
+            layoutId="dock-tab-underline"
+            transition={{ layout: LAYOUT_SPRING }}
+          />
+        ) : null}
         {view.icon}
         <span className={cn(view.truncate && "max-w-40 truncate")}>{view.label}</span>
         {view.badge == null ? null : (
@@ -374,6 +417,6 @@ function DockTab({
           <XIcon className="size-3" />
         </button>
       ) : null}
-    </span>
+    </m.span>
   );
 }
