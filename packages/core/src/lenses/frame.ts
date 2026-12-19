@@ -13,6 +13,8 @@ export const LENS_CSP =
 
 /** The message the frame posts each time its content changes height. */
 export const LENS_HEIGHT = "overlord-card-height";
+/** The message the frame posts when the user opens one of its pictures: `src` (a raster `data:` URI) and `name`. */
+export const LENS_IMAGE = "overlord-lens-image";
 /** The message the host posts to the frame when the theme changes: `sheet` replaces the base sheet. */
 export const LENS_THEME = "overlord-card-theme";
 /** The id of the base sheet's `<style>` in the frame. */
@@ -69,8 +71,8 @@ function declarations(theme: LensTheme): string {
  * (`var(--card-foreground)`), which a lens may use as well.
  */
 const RULES = `@layer lens-base{
-:where(html){font-family:var(--card-font,ui-monospace,monospace);font-size:var(--card-text,14px);line-height:var(--card-leading,1.6);color:var(--card-foreground);background:transparent;-webkit-text-size-adjust:100%;overflow-wrap:break-word}
-:where(body){margin:0}
+:where(html){font-family:var(--card-font,ui-monospace,monospace);font-size:var(--card-text,14px);line-height:var(--card-leading,1.6);color:var(--card-foreground);background:transparent;-webkit-text-size-adjust:100%;overflow-wrap:break-word;overflow:hidden}
+:where(body){margin:0;overflow-x:auto}
 :where(body>:first-child){margin-top:0}
 :where(body>:last-child){margin-bottom:0}
 :where(a){color:var(--reading-link);text-underline-offset:0.2em}
@@ -94,6 +96,8 @@ const RULES = `@layer lens-base{
 :where(small){font-size:0.8125em;color:var(--muted-foreground)}
 :where(hr){margin:1em 0;border:0;border-top:1px solid var(--border)}
 :where(img,svg,video,canvas){max-width:100%;height:auto}
+:where(img[data-lens-open]){cursor:zoom-in}
+:where(img[data-lens-open]:focus-visible){outline:2px solid var(--ring);outline-offset:2px}
 :where(button,input,select,textarea){font:inherit;color:inherit}
 ::selection{background:var(--selection)}
 }`;
@@ -103,12 +107,18 @@ export function lensBaseSheet(theme: LensTheme): string {
   return `:root{${declarations(theme)}}${RULES}`;
 }
 
+/** The pictures the host opens full size: raster `data:` URIs only. An SVG document could run script once the viewer opens it in a tab of the app's origin. */
+const OPENABLE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|avif);/u;
+
 /**
- * The frame's own script: posts the document's height at each change of its size (the `<html>` box is as tall as the
- * content, never the frame, so the frame can shrink as well as grow), and takes a new base sheet from its parent only,
+ * The frame's own script. It posts the document's height at each change of its size: the `<html>` box is as tall as
+ * the content, never the frame, and the frame never scrolls (`overflow:hidden` on `<html>`, so no scrollbar takes width
+ * and feeds back into the height), so the frame can shrink as well as grow; a picture or a font that loads late resizes
+ * the box and is reported too. It makes each raster `data:` picture a button (`data-lens-open`, focusable, Enter or
+ * Space or a click) that posts it to the host, which opens it full size. It takes a new base sheet from its parent only,
  * as text, so a theme change restyles the lens without reloading it.
  */
-const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
+const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);const ok=${OPENABLE_IMAGE.toString()};const mark=()=>{for(const i of document.images){if(!i.hasAttribute("data-lens-open")&&ok.test(i.currentSrc||i.src)){i.setAttribute("data-lens-open","");i.tabIndex=0;i.setAttribute("role","button");i.setAttribute("aria-label","Open "+(i.alt||"the picture")+" full size")}}};new MutationObserver(mark).observe(r,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});const open=e=>{const i=e.target instanceof Element?e.target.closest("img[data-lens-open]"):null;if(!i)return;if(e.type==="keydown"&&e.key!=="Enter"&&e.key!==" ")return;e.preventDefault();parent.postMessage({kind:"${LENS_IMAGE}",src:i.currentSrc||i.src,name:i.alt||"Picture"},"*")};addEventListener("click",open);addEventListener("keydown",open);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
 
 /**
  * The frame's `srcdoc`: the CSP, the design-system kit (`kit`: its layer order, tokens and classes), the theme's base
@@ -118,6 +128,45 @@ const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(
 export function lensSrcDoc(html: string, sheet: string, kit: string, bridge?: string): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
   return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
+}
+
+/** The picture a frame's message asks the host to open full size, or null for any other message or a non-raster URI. */
+export function lensImageOf(data: unknown): { readonly src: string; readonly name: string } | null {
+  if (typeof data !== "object" || data === null) {
+    return null;
+  }
+  const { kind, src, name } = data as { kind?: unknown; src?: unknown; name?: unknown };
+  if (kind !== LENS_IMAGE || typeof src !== "string" || !OPENABLE_IMAGE.test(src)) {
+    return null;
+  }
+  return { name: typeof name === "string" && name.trim() !== "" ? name.trim() : "Picture", src };
+}
+
+/** Height changes a frame may make within `LENS_LOOP_WINDOW_MS` before its host stops following it. */
+export const LENS_LOOP_LIMIT = 40;
+export const LENS_LOOP_WINDOW_MS = 1000;
+
+/**
+ * The host's guard against a resize loop: content sized on the frame's viewport (`100vh`, a lens sheet that turns the
+ * scrollbar back on) grows each time the host grows the frame. A real lens changes height a few times (pictures, fonts,
+ * a script's new rows); past `LENS_LOOP_LIMIT` changes within `LENS_LOOP_WINDOW_MS` the guard answers false for good and
+ * the host keeps the height it had. Call it with each change's time; a new document needs a new guard.
+ */
+export function lensLoopGuard(
+  limit: number = LENS_LOOP_LIMIT,
+  windowMs: number = LENS_LOOP_WINDOW_MS,
+): (now: number) => boolean {
+  let changes: number[] = [];
+  let tripped = false;
+  return (now) => {
+    if (tripped) {
+      return false;
+    }
+    changes = changes.filter((at) => now - at < windowMs);
+    changes.push(now);
+    tripped = changes.length > limit;
+    return !tripped;
+  };
 }
 
 /** The height a frame's message reports, or null for any other message. */

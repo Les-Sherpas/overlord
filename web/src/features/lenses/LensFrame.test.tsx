@@ -50,7 +50,7 @@ function mount() {
     "GET /api/lenses/:id/read": ({ query }) => ({ body: `{"read":"${query.path}"}`, status: 200 }),
     "PUT /api/settings/:id": () => ({ ok: true }),
   });
-  const view = render(<LensFrame lens={LENS} project="/w" />);
+  const view = render(<LensFrame host="dashboard" lens={LENS} project="/w" />);
   const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
   const target = frame.contentWindow as Window;
   const posted = vi.spyOn(target, "postMessage");

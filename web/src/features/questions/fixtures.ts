@@ -1,6 +1,7 @@
 /** Asks and approvals waiting on the owner, for the Questions stories. */
 import type { AskJson, NodeApproval, UserApproval } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { GRAPH_PNG } from "./graphPng";
 
 const PROJECT = "/test/workspace";
 const MINUTE = 60_000;
@@ -163,6 +164,82 @@ export function manyAsks(count: number): readonly AskJson[] {
     }),
   );
 }
+
+/** A lens as `GET /api/lenses/<id>` answers it, with its open ask on row `row`. */
+function lensRead(id: string, title: string, row: number, html: string) {
+  return {
+    actions: LENS_ASK.lens?.actions ?? [],
+    ask: { choice: null, id, note: null, row, state: "open" },
+    html,
+    id,
+    placement: "chat",
+    script: null,
+    session: "Lead",
+    set_by: "Lead",
+    set_ts: 1,
+    template: null,
+    title,
+  } as const;
+}
+
+/** An ask on lens `id`, as the snapshot carries it. */
+function lensAsk(id: string, title: string, row: number): AskJson {
+  return { ...LENS_ASK, id: row, lens: { actions: LENS_ASK.lens?.actions ?? [], id, title } };
+}
+
+/** The lens of Loup's report: one paragraph and one wide screenshot, the body the reader must give its room to. */
+export const SHOT_ASK = lensAsk("tasks-graph", "Tasks graph B2", 26);
+export const SHOT_READ = lensRead(
+  "tasks-graph",
+  "Tasks graph B2",
+  26,
+  `<p>The B2 layout: each task a box, its slot's order left to right, what waits on what below. Install it in the Tasks panel?</p><img class="ov-media" alt="Tasks graph B2" src="${GRAPH_PNG}">`,
+);
+
+/** Two screenshots one under the other. */
+export const SHOTS_ASK = lensAsk("tasks-graphs", "B1 or B2?", 27);
+export const SHOTS_READ = lensRead(
+  "tasks-graphs",
+  "B1 or B2?",
+  27,
+  `<p>B1 on top, B2 under it.</p><img class="ov-media" alt="B1" src="${GRAPH_PNG}"><img class="ov-media" alt="B2" src="${GRAPH_PNG}">`,
+);
+
+/** A long lens: a 24-row table, taller than any reader. */
+export const LONG_ASK = lensAsk("slot-table", "Requeue these 24 slots?", 28);
+export const LONG_READ = lensRead(
+  "slot-table",
+  "Requeue these 24 slots?",
+  28,
+  `<p>Every slot that expired overnight, oldest first.</p><table><tr><th>Slot</th><th>Task</th><th>Waited</th></tr>${Array.from(
+    { length: 24 },
+    (_, at) => `<tr><td>#${800 + at}</td><td>ticket-${at}</td><td>${at + 2} h</td></tr>`,
+  ).join("")}</table>`,
+);
+
+/** A one-line lens. */
+export const TINY_ASK = lensAsk("one-line", "Restart overlordd?", 29);
+export const TINY_READ = lensRead(
+  "one-line",
+  "Restart overlordd?",
+  29,
+  "<p>It restarts in 2 s.</p>",
+);
+
+/**
+ * A lens whose content grows after it is drawn, as a refresh script's new HTML or a late image does: a second
+ * paragraph appears 800 ms in.
+ */
+export const GROWING_ASK = lensAsk("growing", "Deploy log", 30);
+export const GROWING_READ = lensRead(
+  "growing",
+  "Deploy log",
+  30,
+  `<p>Waiting for the log…</p><div id="more"></div><script>setTimeout(()=>{document.getElementById("more").innerHTML="${Array.from(
+    { length: 12 },
+    (_, at) => `<p>step ${at + 1}: done</p>`,
+  ).join("")}"},800)</script>`,
+);
 
 /** The lens `LENS_ASK` holds, as `GET /api/lenses/tasks-panel` answers it: its HTML and its open ask. */
 export const LENS_READ = {

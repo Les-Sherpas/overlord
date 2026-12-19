@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   LENS_CSP,
   LENS_HEIGHT,
+  LENS_IMAGE,
   type LensTheme,
   lensBaseSheet,
   lensHeightOf,
+  lensImageOf,
+  lensLoopGuard,
   lensSrcDoc,
 } from "./frame";
 
@@ -97,5 +100,48 @@ describe("the height a frame reports", () => {
     expect(lensHeightOf({ height: Number.NaN, kind: LENS_HEIGHT })).toBeNull();
     expect(lensHeightOf({ height: "9", kind: LENS_HEIGHT })).toBeNull();
     expect(lensHeightOf(null)).toBeNull();
+  });
+});
+
+describe("the frame never scrolls itself", () => {
+  it("hides the document's own overflow, so no scrollbar takes width the height was measured at", () => {
+    expect(lensBaseSheet(DARK)).toMatch(/:where\(html\)\{[^}]*overflow:hidden/u);
+  });
+});
+
+describe("the picture a frame asks to open", () => {
+  const png = "data:image/png;base64,AAAA";
+
+  it("takes a raster data URI with its name, and falls back to a generic name", () => {
+    expect(lensImageOf({ kind: LENS_IMAGE, name: " Graph ", src: png })).toEqual({
+      name: "Graph",
+      src: png,
+    });
+    expect(lensImageOf({ kind: LENS_IMAGE, name: "", src: png })?.name).toBe("Picture");
+  });
+
+  it("refuses an SVG (script could run once opened in a tab of the app's origin), a remote URL and another message", () => {
+    expect(
+      lensImageOf({ kind: LENS_IMAGE, name: "x", src: "data:image/svg+xml,<svg/>" }),
+    ).toBeNull();
+    expect(
+      lensImageOf({ kind: LENS_IMAGE, name: "x", src: "https://example.org/a.png" }),
+    ).toBeNull();
+    expect(lensImageOf({ kind: "other", src: png })).toBeNull();
+    expect(lensImageOf(null)).toBeNull();
+  });
+});
+
+describe("the host's resize-loop guard", () => {
+  it("follows a handful of changes, then stops for good once a burst passes the limit", () => {
+    const follow = lensLoopGuard(3, 1000);
+    expect([0, 10, 20].map((at) => follow(at))).toEqual([true, true, true]);
+    expect(follow(30)).toBe(false);
+    expect(follow(5000)).toBe(false);
+  });
+
+  it("forgets changes older than its window", () => {
+    const follow = lensLoopGuard(2, 100);
+    expect([0, 150, 300, 450].map((at) => follow(at))).toEqual([true, true, true, true]);
   });
 });

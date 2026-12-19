@@ -500,7 +500,7 @@ scheme switch.
 the app. The theme's `text_scale` is the user's interface text size: the kit sets it as `--ui-text-scale`, which
 `--type-scale` (and so every `--text-<step>`) reads. A plugin screen draws with the kit's classes (`ov-card-body`,
 `ov-section`, `ov-heading`, `ov-label`, `ov-stat`, `ov-bar`, `ov-legend`, `ov-list`, `ov-row`, `ov-badge`, `ov-tag`,
-`ov-link`, `overlord-cite`) and never restates a value:
+`ov-link`, `ov-media`, `overlord-cite`) and never restates a value:
 
 ```html
 <main class="ov-card-body">

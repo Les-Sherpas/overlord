@@ -134,7 +134,7 @@ export const LensMessage = memo(function LensMessage({
         <LensGone className="text-(length:--chat-meta) text-muted-foreground" />
       ) : (
         <>
-          <LensFrame lens={lens} project={project} />
+          <LensFrame host="chat" lens={lens} project={project} />
           {lens.ask === null ? null : (
             <LensButtons lens={{ ...lens, ask: lens.ask }} project={project} />
           )}

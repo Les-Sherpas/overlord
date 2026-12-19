@@ -143,7 +143,7 @@ function AskBody({
       )}
       {ask.lens !== undefined ? (
         <>
-          <LiveLensFrame id={ask.lens.id} project={context.project} />
+          <LiveLensFrame host="reader" id={ask.lens.id} project={context.project} />
           <LensNote ask={ask} locked={gone} />
         </>
       ) : quick ? (
