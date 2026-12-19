@@ -8,7 +8,10 @@
  * - `depends`: a `wait-task` card (any card whose `clears` is a `task`): `slug` waits on `clears.ref`;
  * - `merges`: merge order on one repository's base: `SlotRow.after`, `SlotRow.depends`, overlordd's
  *   `waiting` prose "after slot #N: …", and consecutive queue positions whose areas overlap;
- * - `continues`: `Ticket.follows`; the followed ticket, closed, is a ghost node.
+ * - `continues`: `Ticket.follows`, drawn only while the followed ticket is open too.
+ *
+ * Only open tasks are nodes: a closed ticket, a dangling reference or a card's target never is, and an edge is kept
+ * only when both ends are open tasks.
  */
 
 import type { BlockerJson, SlotRow, Snapshot } from "@overlord/api/client/types.gen";
@@ -47,14 +50,7 @@ export type TaskGraphTask = {
   readonly project: string | null;
 };
 
-/** A closed ticket an open one continues, drawn as a ghost at the start of the `continues` edge. */
-export type TaskGraphGhost = {
-  readonly kind: "ghost";
-  readonly id: string;
-  readonly title: string;
-};
-
-export type TaskGraphNode = TaskGraphTask | TaskGraphGhost;
+export type TaskGraphNode = TaskGraphTask;
 
 export type TaskGraph = {
   readonly nodes: readonly TaskGraphNode[];
@@ -171,7 +167,7 @@ function downstream(id: string, out: ReadonlyMap<string, readonly string[]>): Se
 
 /**
  * The graph of the open tickets in `rows` (the Tasks page's rows; closed ones are ignored), with the snapshot's cards
- * and merge slots as edges. Ghosts and edges only ever join open tasks; a card on anything but a task draws nothing.
+ * and merge slots as edges. Edges only ever join open tasks; a card on anything but a task draws nothing.
  */
 export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): TaskGraph {
   const openRows = rows.filter((r) => r.activity !== null);
@@ -195,21 +191,14 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
   for (const e of mergeEdges(snapshot.status?.merge_slots ?? [], open)) {
     edges.set(e.id, e);
   }
-  // Continues: the followed ticket is a ghost while it is closed, the same node when it is still open.
-  const subjects = new Map(snapshot.table.subjects.map((s) => [s.slug, s]));
-  const ghosts = new Map<string, TaskGraphGhost>();
+  // Continues: only between two open tasks; a closed or unknown predecessor draws nothing.
   let hasProjects = false;
   for (const r of openRows) {
     hasProjects ||= r.subject.project !== null;
     const follows = r.subject.follows;
-    const followed = follows === null ? undefined : subjects.get(follows);
-    if (follows === null || followed === undefined) {
-      continue;
+    if (follows !== null && open.has(follows)) {
+      addEdge({ from: follows, kind: "continues", to: r.subject.slug, why: null });
     }
-    if (!open.has(follows)) {
-      ghosts.set(follows, { id: follows, kind: "ghost", title: followed.title });
-    }
-    addEdge({ from: follows, kind: "continues", to: r.subject.slug, why: null });
   }
   const out = new Map<string, string[]>();
   for (const e of edges.values()) {
@@ -236,7 +225,7 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
       title: row.subject.title,
     };
   });
-  const nodes: TaskGraphNode[] = [...tasks, ...ghosts.values()];
+  const nodes: TaskGraphNode[] = tasks;
   const titles = snapshot.projects;
   return {
     byId: new Map(nodes.map((n) => [n.id, n])),
@@ -259,7 +248,7 @@ export type GraphCluster = {
   /** The key's value (a repository name, a path, a project key). */
   readonly key: string;
   readonly label: string;
-  /** Its tasks and ghosts, by id. */
+  /** Its tasks, by id. */
   readonly members: readonly string[];
   /** How many of its tasks need a look, and the loudest of them. */
   readonly loud: number;
@@ -269,7 +258,7 @@ export type GraphCluster = {
 export type GraphClusters = {
   /** The named clusters, loudest first, then the largest. */
   readonly clusters: readonly GraphCluster[];
-  /** Each task's and ghost's cluster key; absent for an ungrouped one. */
+  /** Each task's cluster key; absent for an ungrouped one. */
   readonly clusterOf: ReadonlyMap<string, string>;
 };
 
@@ -277,8 +266,7 @@ const ATTENTION_RANK: Record<Attention, number> = { destructive: 0, info: 2, war
 
 /**
  * The clusters of `graph` by `group`. Repository: each task's repository. Shared files: the area a task shares with the
- * most other tasks (a task sharing none is ungrouped). Project: its project. A ghost joins the cluster of the first task
- * that continues it, so a chain is never split across hulls by a closed ticket.
+ * most other tasks (a task sharing none is ungrouped). Project: its project; a task with no project is ungrouped.
  */
 export function clustersOf(graph: TaskGraph, group: GraphGroup): GraphClusters {
   const tasks = graph.nodes.filter((n): n is TaskGraphTask => n.kind === "task");
@@ -321,18 +309,6 @@ export function clustersOf(graph: TaskGraph, group: GraphGroup): GraphClusters {
     const key = keyOf(t);
     if (key !== null) {
       clusterOf.set(t.id, key);
-    }
-  }
-  for (const e of graph.edges) {
-    const target = clusterOf.get(e.to);
-    if (
-      e.kind === "continues" &&
-      graph.byId.get(e.from)?.kind === "ghost" &&
-      target !== undefined
-    ) {
-      if (!clusterOf.has(e.from)) {
-        clusterOf.set(e.from, target);
-      }
     }
   }
   const members = new Map<string, string[]>();

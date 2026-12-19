@@ -8,6 +8,7 @@ import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
+import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
@@ -177,7 +178,7 @@ export function TicketsPage({
   });
   return (
     <WorkspacePage asks={asks} hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
-      <div className="flex flex-col gap-4 tabular-nums">
+      <div className={cn("flex flex-col gap-4 tabular-nums", graphShown && "min-h-full")}>
         <ItemSlot
           close={() => show(null)}
           kind="ticket"

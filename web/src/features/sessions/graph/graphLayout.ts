@@ -25,7 +25,7 @@ import {
 export type SimNode = SimulationNodeDatum & {
   readonly id: string;
   node: TaskGraphNode;
-  /** Dot radius in world units: `5 + 3·√holds` for a task, small for a ghost. */
+  /** Dot radius in world units: `5 + 3·√holds` for a task. */
   readonly r: number;
   /** Its cluster key, or null while ungrouped. */
   cluster: string | null;
@@ -51,14 +51,7 @@ export const ALPHA_DRAG = 0.25;
 export const SETTLE_TICKS = 160;
 
 export function radiusOf(node: TaskGraphNode): number {
-  switch (node.kind) {
-    case "task":
-      return 5 + 3 * Math.sqrt(node.holds);
-    case "ghost":
-      return 4;
-    default:
-      return node satisfies never;
-  }
+  return 5 + 3 * Math.sqrt(node.holds);
 }
 
 /** Where each cluster sits: the named ones on an ellipse around the middle, the loudest at the top left. */

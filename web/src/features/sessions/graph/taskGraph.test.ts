@@ -21,8 +21,42 @@ function graphOf(size: GraphFixtureSize, projects = false): TaskGraph {
 const edgesOfKind = (g: TaskGraph, kind: string) => g.edges.filter((e) => e.kind === kind);
 
 describe("taskGraphOf", () => {
-  it("makes a node of every open task and of nothing closed", () => {
-    expect(graphOf(30).nodes.filter((n) => n.kind === "task")).toHaveLength(30);
+  it("draws exactly the open tasks: no closed predecessor, no blocker, no dangling reference", () => {
+    const base = graphSnapshot(30, { projects: true });
+    const openSlugs = base.table.subjects.filter((s) => s.closed === null).map((s) => s.slug);
+    const closed = base.table.subjects.filter((s) => s.closed !== null).map((s) => s.slug);
+    expect(closed).toContain("tasks-graph-design");
+    const [first] = base.blockers;
+    const dangling = {
+      ...base,
+      blockers: [
+        ...base.blockers,
+        {
+          ...first,
+          clears: { kind: "task", ref: "tasks-graph-design" },
+          kind: "wait-task",
+          slug: openSlugs[0],
+        },
+        {
+          ...first,
+          clears: { kind: "task", ref: "no-such-ticket" },
+          kind: "wait-task",
+          slug: openSlugs[1],
+        },
+      ] as BlockerJson[],
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((s) =>
+          s.slug === openSlugs[2] ? { ...s, follows: "no-such-ticket" } : s,
+        ),
+      },
+    };
+    const g = taskGraphOf(dangling, panelRows(dangling));
+    expect(g.nodes.map((n) => n.id).toSorted()).toEqual(openSlugs.toSorted());
+    for (const e of g.edges) {
+      expect(openSlugs).toContain(e.from);
+      expect(openSlugs).toContain(e.to);
+    }
   });
 
   it("draws a depends edge from what a task waits on to the waiter", () => {
@@ -56,7 +90,7 @@ describe("taskGraphOf", () => {
       new Set(["hand", "checks", "run", "time"]),
     );
     const g = taskGraphOf(snapshot, panelRows(snapshot));
-    expect(g.nodes.every((n) => n.kind === "task" || n.kind === "ghost")).toBe(true);
+    expect(g.nodes.every((n) => n.kind === "task")).toBe(true);
     expect(g.nodes.filter((n) => n.kind === "task")).toHaveLength(30);
     expect(g.edges.every((e) => ["depends", "merges", "continues"].includes(e.kind))).toBe(true);
     const ends = new Set(g.edges.flatMap((e) => [e.from, e.to]));
@@ -74,13 +108,25 @@ describe("taskGraphOf", () => {
     expect(taskGraphOf(more, panelRows(more)).edges).toEqual(g.edges);
   });
 
-  it("draws no continues edge until the API serves follows, and a ghost for a closed predecessor once it does", () => {
+  it("draws a continues edge only while the followed task is open, and never a node for a closed one", () => {
     expect(edgesOfKind(graphOf(30), "continues")).toEqual([]);
     const g = graphOf(30, true);
-    expect(edgesOfKind(g, "continues")).toContainEqual(
-      expect.objectContaining({ from: "tasks-graph-design", to: "tasks-graph-design-2" }),
+    expect(g.byId.has("tasks-graph-design")).toBe(false);
+    expect(edgesOfKind(g, "continues").some((e) => e.from === "tasks-graph-design")).toBe(false);
+    const base = graphSnapshot(30, { projects: true });
+    const [a, b] = base.table.subjects.filter((s) => s.closed === null);
+    const linked = {
+      ...base,
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((s) =>
+          s.slug === b?.slug ? { ...s, follows: a?.slug ?? null } : s,
+        ),
+      },
+    };
+    expect(edgesOfKind(taskGraphOf(linked, panelRows(linked)), "continues")).toContainEqual(
+      expect.objectContaining({ from: a?.slug, to: b?.slug }),
     );
-    expect(g.byId.get("tasks-graph-design")?.kind).toBe("ghost");
   });
 
   it("sizes a dot by how many tasks wait downstream of it", () => {
@@ -120,11 +166,6 @@ describe("clustersOf", () => {
     const { clusterOf, clusters } = clustersOf(g, "project");
     expect(clusterOf.get("ecluse-batch-mode")).toBe("ecluse");
     expect(clusters.find((c) => c.key === "ecluse")?.label).toBe("écluse standalone");
-  });
-
-  it("puts a closed predecessor in the hull of the task that continues it", () => {
-    const g = graphOf(30, true);
-    expect(clustersOf(g, "project").clusterOf.get("tasks-graph-design")).toBe("graph");
   });
 
   it("lists the cluster with the loudest member first", () => {
