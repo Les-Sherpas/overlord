@@ -97,6 +97,9 @@ export type PluginBridgeAction =
       id: string;
     }
   | {
+      a: "openSettings";
+    }
+  | {
       a: "cite";
       /**
        * The row's handle within the screen: letters, digits, `.`, `_`, `:` and `-`.
@@ -478,13 +481,72 @@ export type PluginBridgeErrorCode =
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginBridgeErrorReason".
  */
-export type PluginBridgeErrorReason = {
-  kind: "missing_scope";
-  /**
-   * The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
-   */
-  granted: string[];
-};
+export type PluginBridgeErrorReason =
+  | {
+      kind: "missing_scope";
+      /**
+       * The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
+       */
+      granted: string[];
+      /**
+       * The scopes GitHub's errors name as needed, each once (contract 1.10); empty when its prose names none.
+       */
+      needed?: string[];
+      /**
+       * Whose token it was (contract 1.10).
+       */
+      token?: PluginGithubToken | null;
+    }
+  | {
+      kind: "bad_credentials";
+      /**
+       * Whose token it was.
+       */
+      token?: PluginGithubToken | null;
+    }
+  | {
+      kind: "no_token";
+    }
+  | {
+      kind: "rate_limit";
+      /**
+       * When it resets, whole epoch seconds; none when GitHub did not say.
+       */
+      reset_ts?: number | null;
+    }
+  | {
+      kind: "app_permissions";
+      /**
+       * The App's slug, as its settings URL names it.
+       */
+      app: string;
+      /**
+       * The organisation or user the App is installed on.
+       */
+      owner: string;
+      /**
+       * Each permission the installation lacks, as `name: level` (`issues: read`, `organization_projects: read`).
+       */
+      missing: string[];
+    };
+/**
+ * Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
+ *
+ * This interface was referenced by `PluginBridge`'s JSON-Schema
+ * via the `definition` "PluginGithubToken".
+ */
+export type PluginGithubToken =
+  | {
+      kind: "app";
+      name: string;
+    }
+  | {
+      kind: "account";
+      name?: string | null;
+    }
+  | {
+      kind: "plugin";
+    };
 /**
  * What the host relays of a followed session, in a `session-event` frame.
  *

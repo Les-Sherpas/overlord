@@ -42,8 +42,11 @@ pub enum TokenUse {
     /// GitHub refuses an App's update-branch or merge whose diff touches `.github/workflows` without it;
     /// `administration: read` for the repository's `allow_*_merge` flags.
     Overlordd,
-    /// overlordd's read-only calls on every repository of an owner: a plugin's `github.graphql` read.
+    /// overlordd's read-only calls on every repository of an owner: a merge slot's pull request read.
     OverlorddRead,
+    /// A plugin's `github.graphql` read on every repository of an owner: [`TokenUse::OverlorddRead`] plus the issues
+    /// and, on an organisation, its projects (V2), which a project board reads.
+    PluginRead,
 }
 
 impl TokenUse {
@@ -78,8 +81,41 @@ impl TokenUse {
                 ("statuses", "read"),
                 ("actions", "read"),
             ]),
+            TokenUse::PluginRead => {
+                let mut permissions = TokenUse::OverlorddRead.permissions();
+                permissions.insert("issues", "read");
+                permissions.insert(ORG_PROJECTS, "read");
+                permissions
+            }
         }
     }
+}
+
+/// The organisation permission that reads its projects (V2); a user's installation has none to grant.
+pub const ORG_PROJECTS: &str = "organization_projects";
+
+/// What an owner-wide token ask came to.
+#[derive(Debug)]
+pub enum OwnerToken {
+    /// The App is not installed on the owner.
+    NotInstalled,
+    Token(InstallationToken),
+    /// The App is installed but its installation lacks these of the asked permissions, as `name: level`: GitHub
+    /// refuses a token wider than the installation.
+    Lacks(Vec<String>),
+}
+
+/// The permissions of `asked` that `held` (an installation's, as GitHub lists them) does not reach, as `name: level`;
+/// a `write` holds a `read`.
+pub fn lacking(asked: &BTreeMap<&str, &str>, held: &serde_json::Map<String, Value>) -> Vec<String> {
+    asked
+        .iter()
+        .filter(|(name, level)| {
+            let has = held.get(**name).and_then(Value::as_str);
+            !(has == Some(**level) || (**level == "read" && has == Some("write")))
+        })
+        .map(|(name, level)| format!("{name}: {level}"))
+        .collect()
 }
 
 /// An installation token and what GitHub says it grants.
@@ -257,41 +293,81 @@ impl GithubAppMinter {
     }
 
     /// A token for every repository the App is installed on under `owner` (an organisation or a user), holding
-    /// `tier`'s permissions; `None` when the App is not installed on `owner`.
+    /// `tier`'s permissions; `None` when the App is not installed on `owner`. An installation that lacks some of them
+    /// is refused, naming them.
     pub async fn owner_token_if_installed(
         &self,
         owner: &str,
         tier: TokenUse,
     ) -> Result<Option<InstallationToken>, Error> {
+        match self.owner_token(owner, tier).await? {
+            OwnerToken::NotInstalled => Ok(None),
+            OwnerToken::Token(token) => Ok(Some(token)),
+            OwnerToken::Lacks(missing) => Err(Error::refused(format!(
+                "the GitHub App {}'s installation on {owner} lacks {}: grant them in the App's settings",
+                self.slug,
+                missing.join(", ")
+            ))),
+        }
+    }
+
+    /// As [`Self::owner_token_if_installed`], an installation without `tier`'s permissions said apart. A user's
+    /// installation is not asked for [`ORG_PROJECTS`], which only an organisation has.
+    pub async fn owner_token(&self, owner: &str, tier: TokenUse) -> Result<OwnerToken, Error> {
         if owner.is_empty() || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(Error::refused(format!("`{owner}` is not a GitHub owner")));
         }
         let key = (owner.to_ascii_lowercase(), tier);
         if let Some(token) = self.cached(&key) {
-            return Ok(Some(token));
+            return Ok(OwnerToken::Token(token));
         }
+        let mut organisation = true;
         let mut installation = self
             .installation(key.0.clone(), format!("/orgs/{owner}/installation"))
             .await?;
         if installation.is_none() {
+            organisation = false;
             installation = self
                 .installation(key.0.clone(), format!("/users/{owner}/installation"))
                 .await?;
         }
         let Some(installation) = installation else {
-            return Ok(None);
+            return Ok(OwnerToken::NotInstalled);
         };
-        let asked = tier.permissions();
-        let answer = self
+        let mut asked = tier.permissions();
+        if !organisation {
+            asked.remove(ORG_PROJECTS);
+        }
+        let answer = match self
             .call(
                 true,
                 format!("/app/installations/{installation}/access_tokens"),
                 Some(json!({"permissions": asked})),
             )
-            .await?;
+            .await
+        {
+            Ok(answer) => answer,
+            // GitHub answers 422 to permissions the installation was not granted: read what it holds, now, since an
+            // owner may accept new permissions at any time.
+            Err(refused) => {
+                let held = self
+                    .call(false, format!("/app/installations/{installation}"), None)
+                    .await?;
+                let missing = held
+                    .get("permissions")
+                    .and_then(Value::as_object)
+                    .map(|held| lacking(&asked, held))
+                    .unwrap_or_default();
+                return if missing.is_empty() {
+                    Err(refused)
+                } else {
+                    Ok(OwnerToken::Lacks(missing))
+                };
+            }
+        };
         let (deadline, token) = granted(&answer, None, &asked)?;
         lock(&self.cache).insert(key, (deadline, token.clone()));
-        Ok(Some(token))
+        Ok(OwnerToken::Token(token))
     }
 
     fn cached(&self, key: &CacheKey) -> Option<InstallationToken> {

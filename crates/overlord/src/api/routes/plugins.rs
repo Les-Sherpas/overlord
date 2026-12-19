@@ -25,6 +25,9 @@ use crate::plugins::manage::{self, ManageError, OmpErrorCode, PluginActionOutcom
 use crate::plugins::manifest::{
     CardDecl, ContractVersion, IconName, Placement, ScreenDecl, SettingDecl, web_relative,
 };
+use crate::plugins::bridge::PluginGithubToken;
+use crate::plugins::github as plugin_github;
+use crate::plugins::github_token::{self, PluginGithubTokenView};
 use crate::plugins::marketplace::{MarketplacesView, marketplaces_view};
 use crate::plugins::marketplace_token::{self, Token, TokenSecret, TokenView};
 use crate::plugins::permission::Permission;
@@ -56,6 +59,15 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(plugin_setting_suggestions)))
         .routes(
             audited("plugin.setting.set", Target::Param("id")).on(routes!(plugin_setting_write)),
+        )
+        .routes(read().on(routes!(plugin_github_token_read)))
+        .routes(
+            audited("plugin.github_token.set", Target::Param("id"))
+                .on(routes!(plugin_github_token_set)),
+        )
+        .routes(
+            audited("plugin.github_token.remove", Target::Param("id"))
+                .on(routes!(plugin_github_token_remove)),
         )
         .routes(read().on(routes!(plugin_marketplaces_read)))
         .routes(
@@ -958,7 +970,7 @@ async fn plugin_setting_suggestions(
         .iter()
         .find(|d| d.key() == key)
         .ok_or_else(|| Error::NotFound(format!("plugin `{id}` declares no setting `{key}`")))?;
-    let view = suggest::suggestions(&call, &project, decl, &manifest.permissions)
+    let view = suggest::suggestions(&call, &project, &id, decl, &manifest.permissions)
         .await?
         .ok_or_else(|| {
             Error::NotFound(format!(
@@ -1019,4 +1031,131 @@ async fn plugin_setting_write(
     ok(PluginSettingsView {
         values: settings::read_all(&db, &project, &id, decls)?,
     })
+}
+
+/// The installed plugin `id`, which must read GitHub (`github.read`) to take a token of its own.
+async fn github_plugin(call: &Call, id: &str) -> Result<(), ApiError> {
+    let plugins = installed(call).await?;
+    let plugin = plugins
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| Error::NotFound(format!("no plugin `{id}` with an Overlord block")))?;
+    let PluginState::Ok(manifest) = &plugin.state else {
+        return Err(Error::refused(format!("plugin `{id}` has no valid Overlord block")).into());
+    };
+    if !manifest
+        .permissions
+        .iter()
+        .any(|p| matches!(p, Permission::GithubRead { .. }))
+    {
+        return Err(Error::refused(format!(
+            "plugin `{id}` does not read GitHub (no `github.read`): it takes no GitHub token"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// `id`'s token as Settings shows it: whether it is set, and the login and scopes GitHub gives for it now.
+async fn github_token_view(call: &Call, id: &str) -> Result<PluginGithubTokenView, ApiError> {
+    let (token, hint) = {
+        let db = call.deps.db();
+        let Some(token) = github_token::open(&db, &call.deps.env, id, call.now())? else {
+            return Ok(github_token::unset(id));
+        };
+        (token, github_token::hint(&db, &call.deps.env, id)?)
+    };
+    let secret = github_token::unset(id).secret;
+    let login = match plugin_github::post(call, &token, "query { viewer { login } }", None).await {
+        Ok(reply) => plugin_github::read_reply(
+            reply.status,
+            &reply.headers,
+            &reply.body,
+            &PluginGithubToken::Plugin,
+        )
+        .map(|data| (data, plugin_github::granted_scopes(&reply.headers)))
+        .map_err(|f| f.body.error),
+        Err(f) => Err(f.body.error),
+    };
+    Ok(github_token::view_of(secret, hint, login))
+}
+
+/// A plugin's own GitHub token, never its value: whether it is set, the login it reads as and its scopes, read from GitHub
+#[utoipa::path(
+    get,
+    path = "/plugins/{id}/github-token",
+    tag = "plugins",
+    params(("id" = String, Path, description = "The plugin's id")),
+    responses(
+        (status = 200, description = "The token as GitHub sees it; `set` false when the plugin has none", body = PluginGithubTokenView),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 404, description = "No such plugin", body = schema::Error),
+        (status = 409, description = "The plugin does not read GitHub, its block is not valid, its token's secret cannot be opened, or omp cannot be run", body = schema::Error)
+    )
+)]
+async fn plugin_github_token_read(call: Call, Path(id): Path<String>) -> Result<Reply, ApiError> {
+    github_plugin(&call, &id).await?;
+    ok(github_token_view(&call, &id).await?)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginGithubTokenBody {
+    /// The token, as GitHub shows it once created; sealed in Overlord's secrets, never shown again.
+    #[schema(min_length = 1, max_length = 4096)]
+    pub token: String,
+}
+
+/// Gives a plugin its own GitHub token, which its GitHub reads send instead of the server's accounts; replaces any
+#[utoipa::path(
+    put,
+    path = "/plugins/{id}/github-token",
+    tag = "plugins",
+    params(("id" = String, Path, description = "The plugin's id")),
+    request_body(content = PluginGithubTokenBody),
+    responses(
+        (status = 200, description = "The token as GitHub sees it now", body = PluginGithubTokenView),
+        (status = 400, description = "The body does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such plugin", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, the plugin does not read GitHub, or the token is no single word", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn plugin_github_token_set(
+    call: Call,
+    Path(id): Path<String>,
+    Json(body): Json<PluginGithubTokenBody>,
+) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session sets a plugin's GitHub token")?;
+    github_plugin(&call, &id).await?;
+    {
+        let db = call.deps.db();
+        github_token::set(&db, &call.deps.env, &id, &body.token, call.now())?;
+    }
+    ok(github_token_view(&call, &id).await?)
+}
+
+/// Removes a plugin's own GitHub token: its GitHub reads go back to the server's accounts
+#[utoipa::path(
+    delete,
+    path = "/plugins/{id}/github-token",
+    tag = "plugins",
+    params(("id" = String, Path, description = "The plugin's id")),
+    responses(
+        (status = 200, description = "The plugin has no token of its own now", body = PluginGithubTokenView),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such plugin", body = schema::Error),
+        (status = 409, description = "The caller is not the user's web session, or the plugin does not read GitHub", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn plugin_github_token_remove(call: Call, Path(id): Path<String>) -> Result<Reply, ApiError> {
+    call.user_only("only the user's web session removes a plugin's GitHub token")?;
+    github_plugin(&call, &id).await?;
+    github_token::clear(&call.deps.db(), &call.deps.env, &id, call.now())?;
+    ok(github_token::unset(&id))
 }

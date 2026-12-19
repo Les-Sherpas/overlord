@@ -1707,7 +1707,9 @@ async fn a_query_reads_as_the_owners_account_and_a_mutation_or_an_owner_not_gran
     assert_eq!(read.status, StatusCode::OK, "{}", read.text);
     assert_eq!(
         read.json(),
-        json!({ "data": { "viewer": { "login": "octo-bot" } } })
+        json!({ "data": { "viewer": { "login": "octo-bot" } },
+                "token": { "kind": "account", "name": "octo-bot" } }),
+        "the answer says whose token read"
     );
     assert_eq!(
         seen.lock().unwrap().clone(),
@@ -1748,6 +1750,83 @@ async fn a_query_reads_as_the_owners_account_and_a_mutation_or_an_owner_not_gran
         1,
         "neither refusal reached GitHub"
     );
+}
+
+#[tokio::test]
+async fn a_plugins_own_github_token_is_sent_instead_of_the_servers_accounts_until_removed() {
+    let c = allowed_github_rig(json!("any")).await;
+    store_value(&c.fixture.open_db(), KEY, "github.accounts", "acme=octo-bot", T0).unwrap();
+    let seen = fake_github(
+        &c,
+        200,
+        &[("x-oauth-scopes", "repo, read:org")],
+        &json!({ "data": { "viewer": { "login": "own-bot" } } }),
+    );
+    let token = "/api/plugins/gh@m/github-token";
+    let unset = send(&c.app, Method::GET, token, &c.web, None).await;
+    assert_eq!(unset.status, StatusCode::OK, "{}", unset.text);
+    assert_eq!(unset.json()["set"], false);
+    assert_eq!(seen.lock().unwrap().len(), 0, "an unset token asks GitHub nothing");
+
+    let set = send(
+        &c.app,
+        Method::PUT,
+        token,
+        &c.web,
+        Some(&json!({ "token": "own-tok-0123456789abcdefWXYZ" }).to_string()),
+    )
+    .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.text);
+    let view = set.json();
+    assert_eq!(view["set"], true);
+    assert_eq!(view["login"], "own-bot");
+    assert_eq!(view["scopes"], json!(["repo", "read:org"]));
+    assert_eq!(view["missing"], json!(["read:project"]), "a board read needs read:project");
+    assert_eq!(view["hint"], "WXYZ");
+    assert!(!set.text.contains("own-tok-0123"), "the value never comes back: {}", set.text);
+
+    let read = graphql(&c, json!({ "owner": "acme", "query": "{ viewer { login } }" })).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.text);
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().0,
+        "bearer own-tok-0123456789abcdefWXYZ",
+        "the plugin's own token goes before the owner's gh account"
+    );
+
+    let gone = send(&c.app, Method::DELETE, token, &c.web, None).await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.text);
+    assert_eq!(gone.json()["set"], false);
+    let again = graphql(&c, json!({ "owner": "acme", "query": "{ viewer { id } }" })).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text);
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().0,
+        "bearer tok-bot",
+        "removed, the owner's gh account reads again"
+    );
+}
+
+#[tokio::test]
+async fn a_scope_refusal_reaches_the_plugin_once_with_the_needed_scope() {
+    let c = allowed_github_rig(json!("any")).await;
+    let field = |name: &str| json!({ "type": "INSUFFICIENT_SCOPES", "message": format!(
+        "The '{name}' field requires one of the following scopes: ['read:project'], but your token has only been \
+         granted the: ['repo'] scopes." ) });
+    fake_github(
+        &c,
+        200,
+        &[("x-oauth-scopes", "repo")],
+        &json!({ "data": null, "errors": [field("number"), field("title"), field("number")] }),
+    );
+    let read = graphql(&c, json!({ "owner": "acme", "query": "{ viewer { login } }" })).await;
+    assert_eq!(read.status, StatusCode::BAD_GATEWAY, "{}", read.text);
+    let body = read.json();
+    assert_eq!(
+        body["reason"],
+        json!({ "kind": "missing_scope", "granted": ["repo"], "needed": ["read:project"],
+                "token": { "kind": "account", "name": null } })
+    );
+    let words = body["error"].as_str().unwrap();
+    assert_eq!(words.matches("read:project").count(), 1, "{words}");
 }
 
 #[tokio::test]
@@ -1792,7 +1871,7 @@ async fn the_same_query_within_a_minute_answers_from_its_kept_reply_without_reac
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
         assert_eq!(
             answer.json(),
-            json!({ "data": { "viewer": { "login": "me" } } })
+            json!({ "data": { "viewer": { "login": "me" } }, "token": { "kind": "account", "name": null } })
         );
     }
     assert_eq!(seen.lock().unwrap().len(), 1, "one read reached GitHub");
@@ -1868,7 +1947,8 @@ async fn a_token_without_read_project_is_upstream_with_the_typed_missing_scope_r
     assert_eq!(answer.json()["code"], "upstream");
     assert_eq!(
         answer.json()["reason"],
-        json!({ "kind": "missing_scope", "granted": ["repo", "read:org"] })
+        json!({ "kind": "missing_scope", "granted": ["repo", "read:org"], "needed": [],
+                "token": { "kind": "account", "name": null } })
     );
 }
 

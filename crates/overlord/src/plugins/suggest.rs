@@ -6,8 +6,9 @@
 //! active one and every account the workspace's `github.accounts` names; each reads its own projects and those of its
 //! organisations (100 of each, most recently updated first). The GitHub App is not asked: an installation token has no
 //! viewer. Only owners the plugin's `github.read` covers are offered. An account that cannot read (no token, a missing
-//! `read:project` or `read:org` scope, an organisation that refuses it) gives what it could and a note, never a failure:
-//! the field works without suggestions.
+//! `read:project` or `read:org` scope, an organisation that refuses it) gives what it could and a problem, never a
+//! failure: the field works without suggestions. A plugin with its own GitHub token ([`super::github_token`]) reads
+//! with that token alone, as its calls do.
 
 use std::collections::HashSet;
 
@@ -16,6 +17,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::api::V1Failure;
+use super::bridge::{PluginBridgeErrorCode, PluginBridgeErrorReason, PluginGithubToken};
 use super::github::{self, covers_owner};
 use super::manifest::{SettingDecl, SettingSuggest};
 use super::permission::Permission;
@@ -42,6 +44,25 @@ pub struct SettingSuggestionsView {
     /// Each source that could not be read, in words; empty when every one was.
     #[schema(required = true)]
     pub notes: Vec<String>,
+    /// The same sources, typed, for Settings to say what failed, why and what to do (`problems[i]` is `notes[i]`).
+    #[schema(required = true)]
+    pub problems: Vec<SuggestionProblem>,
+}
+
+/// One source of suggestions that could not be read, or only in part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SuggestionProblem {
+    /// Whose projects could not be listed, in words: `gh account octocat`, `the active gh account`, `the plugin's own
+    /// token`.
+    pub source: String,
+    /// The same, typed.
+    pub token: PluginGithubToken,
+    pub code: PluginBridgeErrorCode,
+    /// Why, when it is known: a missing scope, a refused token, no token, a spent quota.
+    #[schema(required = true)]
+    pub reason: Option<PluginBridgeErrorReason>,
+    /// GitHub's or overlordd's words, each thing once: the details behind the summary.
+    pub message: String,
 }
 
 /// The query each account runs: its login, its open projects and its organisations' open projects.
@@ -133,10 +154,12 @@ pub fn merged(lists: Vec<Vec<SettingSuggestion>>) -> Vec<SettingSuggestion> {
         .collect()
 }
 
-/// The suggestions of `decl` in `workspace`, for a plugin holding `permissions`; `None` when `decl` declares none.
+/// The suggestions of `decl` in `workspace`, for plugin `plugin_id` holding `permissions`; `None` when `decl` declares
+/// none.
 pub async fn suggestions(
     call: &Call,
     workspace: &str,
+    plugin_id: &str,
     decl: &SettingDecl,
     permissions: &[Permission],
 ) -> Result<Option<SettingSuggestionsView>, crate::api::http::ApiError> {
@@ -149,59 +172,115 @@ pub async fn suggestions(
     };
     match source {
         SettingSuggest::GithubProjects => Ok(Some(
-            github_projects(call, workspace, decl, permissions).await?,
+            github_projects(call, workspace, plugin_id, decl, permissions).await?,
         )),
+    }
+}
+
+/// Where one list of projects is read from.
+enum Source {
+    /// The plugin's own token.
+    Plugin(String),
+    /// A `gh` account; none for the active one.
+    Account(Option<String>),
+}
+
+impl Source {
+    fn token(&self) -> PluginGithubToken {
+        match self {
+            Source::Plugin(_) => PluginGithubToken::Plugin,
+            Source::Account(name) => PluginGithubToken::Account { name: name.clone() },
+        }
+    }
+
+    fn problem(&self, failure: V1Failure) -> SuggestionProblem {
+        let token = self.token();
+        SuggestionProblem {
+            source: github::token_words(&token),
+            token,
+            code: failure.body.code,
+            reason: failure.body.reason,
+            message: failure.body.error,
+        }
     }
 }
 
 async fn github_projects(
     call: &Call,
     workspace: &str,
+    plugin_id: &str,
     decl: &SettingDecl,
     permissions: &[Permission],
 ) -> Result<SettingSuggestionsView, crate::api::http::ApiError> {
-    let mut accounts: Vec<Option<String>> = vec![None];
-    let mut named = HashSet::new();
-    for (_, account) in github_accounts(&call.deps.db(), workspace)? {
-        if named.insert(account.to_ascii_lowercase()) {
-            accounts.push(Some(account));
-        }
-    }
-    let (mut lists, mut notes) = (Vec::new(), Vec::new());
-    for account in &accounts {
-        let whom = account.as_deref().map_or_else(
-            || "the active gh account".to_owned(),
-            |a| format!("gh account {a}"),
-        );
-        match account_projects(call, account.as_deref(), permissions).await {
-            Ok((list, note)) => {
-                lists.push(list);
-                notes.extend(note.map(|why| format!("{whom}: {why}")));
+    let own = super::github_token::open(&call.deps.db(), &call.deps.env, plugin_id, call.now());
+    let sources = match own {
+        Ok(Some(token)) => vec![Source::Plugin(token)],
+        Ok(None) => {
+            let mut sources = vec![Source::Account(None)];
+            let mut named = HashSet::new();
+            for (_, account) in github_accounts(&call.deps.db(), workspace)? {
+                if named.insert(account.to_ascii_lowercase()) {
+                    sources.push(Source::Account(Some(account)));
+                }
             }
-            Err(why) => notes.push(format!("{whom}: {why}")),
+            sources
+        }
+        Err(e) => {
+            let problem = Source::Plugin(String::new()).problem(V1Failure::from(e));
+            return Ok(SettingSuggestionsView {
+                suggestions: Vec::new(),
+                notes: vec![note_of(&problem)],
+                problems: vec![problem],
+            });
+        }
+    };
+    let (mut lists, mut problems) = (Vec::new(), Vec::new());
+    for source in &sources {
+        match source_projects(call, source, permissions).await {
+            Ok((list, failed)) => {
+                lists.push(list);
+                problems.extend(failed.map(|f| source.problem(f)));
+            }
+            Err(failed) => problems.push(source.problem(failed)),
         }
     }
     let suggestions = merged(lists)
         .into_iter()
         .filter(|s| super::settings::stored_text(decl, &Value::String(s.value.clone())).is_ok())
         .collect();
-    Ok(SettingSuggestionsView { suggestions, notes })
+    Ok(SettingSuggestionsView {
+        suggestions,
+        notes: problems.iter().map(note_of).collect(),
+        problems,
+    })
 }
 
-/// One account's projects, and the words of what it could not read.
-async fn account_projects(
+/// A problem in one line: `gh account octocat: the account's token lacks the read:project scope`.
+fn note_of(problem: &SuggestionProblem) -> String {
+    format!("{}: {}", problem.source, problem.message)
+}
+
+/// One source's projects, and the failure of what it could not read.
+async fn source_projects(
     call: &Call,
-    account: Option<&str>,
+    source: &Source,
     permissions: &[Permission],
-) -> Result<(Vec<SettingSuggestion>, Option<String>), String> {
-    let words = |f: V1Failure| f.body.error;
-    let token = github::account_token(call, account).await.map_err(words)?;
-    let reply = github::post(call, &token, PROJECTS_QUERY, None)
-        .await
-        .map_err(words)?;
+) -> Result<(Vec<SettingSuggestion>, Option<V1Failure>), V1Failure> {
+    let secret = match source {
+        Source::Plugin(secret) => secret.clone(),
+        Source::Account(account) => github::account_token(call, account.as_deref()).await?,
+    };
+    let reply = github::post(call, &secret, PROJECTS_QUERY, None).await?;
     let (data, failed) =
-        github::read_partial_reply(reply.status, &reply.headers, &reply.body).map_err(words)?;
-    Ok((projects_of(data, permissions)?, failed.map(words)))
+        github::read_partial_reply(reply.status, &reply.headers, &reply.body, &source.token())?;
+    let list = projects_of(data, permissions).map_err(|why| {
+        V1Failure::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            PluginBridgeErrorCode::Upstream,
+            why,
+        )
+    })?;
+    Ok((list, failed))
 }
 
 #[cfg(test)]
@@ -268,7 +347,8 @@ mod tests {
             "errors": [{ "type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement." }]
         });
         let (data, failed) =
-            github::read_partial_reply(200, &[], body.to_string().as_bytes()).unwrap();
+            github::read_partial_reply(200, &[], body.to_string().as_bytes(), &PluginGithubToken::Account { name: None })
+                .unwrap();
         assert!(
             failed.unwrap().body.error.contains("SAML"),
             "the refusal is kept as a note"
@@ -284,6 +364,7 @@ mod tests {
             json!({ "errors": [{ "message": "boom" }] })
                 .to_string()
                 .as_bytes(),
+            &PluginGithubToken::Account { name: None },
         );
         assert!(none.unwrap_err().body.error.contains("boom"));
         assert!(projects_of(json!({ "viewer": 3 }), &any).is_err());

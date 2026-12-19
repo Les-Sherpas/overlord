@@ -207,6 +207,27 @@ fn marketplace_uses(used: &mut Uses, db: &Db) -> Result<(), Error> {
     Ok(())
 }
 
+/// The plugins' own GitHub tokens (Settings → Plugins → GitHub token): stored secrets under the name
+/// [`crate::plugins::github_token::secret_name`] gives.
+fn plugin_token_uses<'a>(used: &mut Uses, stored: impl Iterator<Item = &'a (Scope, String)>) {
+    for (scope, name) in stored {
+        if *scope == crate::plugins::github_token::SCOPE
+            && name.starts_with("PLUGIN_")
+            && name.ends_with("_GITHUB_TOKEN")
+        {
+            used.entry((*scope, name.clone())).or_default().push(UsedBy {
+                active: true,
+                applies: Applies::Live,
+                consumer: "a plugin's own GitHub token".to_owned(),
+                note: "the token a plugin's GitHub reads send instead of the server's accounts (Settings → Plugins), \
+                       read at each read: the next sees a change"
+                    .to_owned(),
+                via: UsedVia::Overlord,
+            });
+        }
+    }
+}
+
 /// The MCP servers that reference every secret of a scope (`*`), each once, in reference order.
 fn scope_wide(refs: &[Ref]) -> BTreeMap<Scope, Vec<String>> {
     let mut wide: BTreeMap<Scope, Vec<String>> = BTreeMap::new();
@@ -246,6 +267,7 @@ pub fn inventory(db: &Db, env: &Env) -> Result<Inventory, Error> {
         .into_iter()
         .map(|row| ((row.scope, row.name.clone()), row))
         .collect();
+    plugin_token_uses(&mut used, rows.keys());
     let names: BTreeSet<(Scope, String)> = rows.keys().chain(used.keys()).cloned().collect();
     // Scope then name, byte order: `perso` before `work`, as `SCOPES` orders them.
     let secrets = names

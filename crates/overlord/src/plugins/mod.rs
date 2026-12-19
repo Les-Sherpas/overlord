@@ -10,6 +10,7 @@ pub mod dev;
 pub mod files;
 pub mod frame;
 pub mod github;
+pub mod github_token;
 pub mod grants;
 pub mod kit_theme;
 pub mod lint;
@@ -36,7 +37,8 @@ use crate::capability::Capabilities;
 pub const CONTRACT_MAJOR: u32 = 1;
 /// The plugin contract's minor version this build serves: a plugin declaring a higher one needs a newer Overlord.
 /// 1.10 added `net.fetch`, the egress proxy's HTTPS request.
-pub const CONTRACT_MINOR: u32 = 10;
+/// 1.11 added a plugin's own GitHub token, `github.graphql`'s `token`, typed GitHub failures and `openSettings`.
+pub const CONTRACT_MINOR: u32 = 11;
 
 /// The key of Overlord's block in a plugin's `extensions`.
 pub const NAMESPACE: &str = "com.les-sherpas.overlord";

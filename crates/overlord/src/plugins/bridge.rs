@@ -16,6 +16,9 @@
 //! Contract 1.8: the theme's `text_scale`, and the design kit in `_overlord/plugin.css` (the tokens beyond colour, the
 //! `ov-*` components the dashboard's own cards draw with).
 //! Contract 1.10: `net.fetch`, one HTTPS request through overlordd's egress proxy (no permission).
+//! Contract 1.11: the `openSettings` action (Settings → Plugins at the plugin's own settings); `github.graphql` says
+//! whose token read ([`PluginGithubToken`]), and its failures carry the reasons `bad_credentials`, `no_token`,
+//! `rate_limit`, `app_permissions` and `missing_scope`'s `needed` and `token`.
 
 use std::collections::BTreeMap;
 
@@ -46,6 +49,8 @@ pub enum PluginBridgeAction {
     OpenUrl { url: String },
     /// Opens the workspace's artifact `id` in the dock's Artifacts tab (needs `artifacts.read`; contract 1.4).
     OpenArtifact { id: String },
+    /// Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.10).
+    OpenSettings,
     /// Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,
     /// never sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).
     Cite {
@@ -333,7 +338,53 @@ pub enum PluginBridgeErrorReason {
     MissingScope {
         /// The scopes the token holds, as GitHub's `X-OAuth-Scopes` lists them; empty when it sent none.
         granted: Vec<String>,
+        /// The scopes GitHub's errors name as needed, each once (contract 1.10); empty when its prose names none.
+        #[serde(default)]
+        needed: Vec<String>,
+        /// Whose token it was (contract 1.10).
+        #[serde(default)]
+        token: Option<PluginGithubToken>,
     },
+    /// GitHub refused the token itself (HTTP 401): revoked, expired or mistyped (contract 1.10).
+    BadCredentials {
+        /// Whose token it was.
+        #[serde(default)]
+        token: Option<PluginGithubToken>,
+    },
+    /// Overlord holds no GitHub token for the owner: no App installation, no signed-in `gh` account, and the plugin
+    /// has none of its own (contract 1.10).
+    NoToken,
+    /// GitHub's quota for the token is spent, or kept for overlord and the sessions, until `reset_ts` (contract 1.10).
+    RateLimit {
+        /// When it resets, whole epoch seconds; none when GitHub did not say.
+        #[serde(default)]
+        reset_ts: Option<i64>,
+    },
+    /// Overlord's GitHub App is installed on the owner but without permissions a plugin's read needs: an owner of the
+    /// organisation grants them in the App's settings, or the user gives the plugin its own token (contract 1.10).
+    AppPermissions {
+        /// The App's slug, as its settings URL names it.
+        app: String,
+        /// The organisation or user the App is installed on.
+        owner: String,
+        /// Each permission the installation lacks, as `name: level` (`issues: read`, `organization_projects: read`).
+        missing: Vec<String>,
+    },
+}
+
+/// Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginGithubToken {
+    /// Overlord's own GitHub App, installed on the owner: `name` is its slug.
+    App { name: String },
+    /// A `gh` account signed in on Overlord's machine; `name` none for the active account, which nothing names.
+    Account {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// The plugin's own token, from Settings → Plugins.
+    Plugin,
 }
 
 /// A failed request: a code to branch on and words for the person.
