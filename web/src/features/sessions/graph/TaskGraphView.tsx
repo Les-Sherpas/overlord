@@ -18,10 +18,11 @@ import {
 } from "@overlord/core/tokens/motion";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
-import { XIcon } from "lucide-react";
+import { NetworkIcon, XIcon } from "lucide-react";
 import { animate } from "motion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
+import { EmptyState } from "@/components/molecules/EmptyState";
 import { GraphCard } from "./GraphCard";
 import { NeedsLook } from "./GraphChrome";
 import {
@@ -300,7 +301,7 @@ export function TaskGraphView({
       const node = n.node;
       const full = hover === n.id || pinned === n.id;
       const loud = node.kind === "task" && node.attention !== undefined;
-      const holdsMany = node.kind !== "ghost" && node.holds >= 2;
+      const holdsMany = node.holds >= 2;
       const isLit = litSet?.has(n.id) === true;
       const show =
         litSet !== null ? isLit : loud || holdsMany || (tasks.length > 30 ? false : base > 0);
@@ -308,7 +309,7 @@ export function TaskGraphView({
         continue;
       }
       const raw = node.title;
-      const text = full ? raw : shortTitle(raw, max) + (node.kind === "ghost" ? " · closed" : "");
+      const text = full ? raw : shortTitle(raw, max);
       texts.set(n.id, text);
       const p = toScreen(v, n);
       const labelEl = r.labels.get(n.id);
@@ -722,7 +723,7 @@ export function TaskGraphView({
   const hoverTask = hover === null ? null : graph.byId.get(hover);
   const empty = tasks.length === 0;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-slot="task-graph" ref={shell}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3" data-slot="task-graph" ref={shell}>
       {pinned === null ? null : (
         <Button className="w-fit" onClick={() => onPin(null)} size="xs" variant="outline">
           Unpin {graph.byId.get(pinned)?.title ?? pinned}
@@ -732,14 +733,19 @@ export function TaskGraphView({
       <NeedsLook graph={graph} onPick={onPin} phone={phone} tasks={needsLook} vocab={vocab} />
       <div
         className={cn(
-          "relative min-h-[26rem] overflow-hidden rounded-l-md border border-r-0 bg-background",
-          phone ? "h-[60dvh] overflow-y-auto" : "h-[max(28rem,62dvh)]",
+          "relative min-h-[26rem] overflow-hidden rounded-md bg-background",
+          phone ? "h-[60dvh] overflow-y-auto" : "flex-1",
+          empty && "flex",
         )}
         data-slot="task-graph-canvas"
         ref={canvas}
       >
         {empty ? (
-          <p className="p-4 text-sm text-muted-foreground">Nothing open to draw.</p>
+          <EmptyState
+            description={`A ${word(vocab, "ticket")} shows up here as soon as one is open.`}
+            icon={<NetworkIcon />}
+            title={`No open ${word(vocab, "ticket", { many: true })} to draw`}
+          />
         ) : (
           <svg
             aria-label={`Graph of ${tasks.length} open ${word(vocab, "ticket", { count: tasks.length })}`}
@@ -820,24 +826,14 @@ export function TaskGraphView({
                       {pinned === n.id ? (
                         <circle fill="none" r={r + 5} stroke="var(--primary)" strokeWidth={2} />
                       ) : null}
-                      {n.kind === "ghost" ? (
-                        <circle
-                          fill="none"
-                          r={r}
-                          stroke="var(--muted-foreground)"
-                          strokeDasharray="2 2"
-                          strokeWidth={1.5}
-                        />
-                      ) : (
-                        <circle
-                          r={r}
-                          style={{
-                            fill: dim ? "var(--muted)" : LOOK_FILL[look],
-                            stroke: dim ? "var(--border-strong)" : LOOK_STROKE[look],
-                            strokeWidth: 1.5,
-                          }}
-                        />
-                      )}
+                      <circle
+                        r={r}
+                        style={{
+                          fill: dim ? "var(--muted)" : LOOK_FILL[look],
+                          stroke: dim ? "var(--border-strong)" : LOOK_STROKE[look],
+                          strokeWidth: 1.5,
+                        }}
+                      />
                       {ring === null ? null : (
                         <circle
                           fill="none"
@@ -893,7 +889,7 @@ export function TaskGraphView({
           <GraphCard at={cardAt} cardRef={card} graph={graph} task={hoverTask} vocab={vocab} />
         ) : null}
         {phone ? null : (
-          <div className="absolute right-2 bottom-2 flex gap-1 rounded-md border bg-card p-1">
+          <div className="absolute right-2 bottom-2 flex gap-1 rounded-md bg-card p-1">
             <Button aria-label="Zoom out" onClick={() => zoomBy(1 / 1.3)} size="xs" variant="ghost">
               −
             </Button>

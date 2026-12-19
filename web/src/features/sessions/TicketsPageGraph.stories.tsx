@@ -1,3 +1,4 @@
+import type { Snapshot } from "@overlord/api/client/types.gen";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { fn } from "storybook/test";
@@ -10,9 +11,24 @@ import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 /** The fixed clock the page's ages read. */
 const NOW = Date.parse("2026-12-19T02:10:00Z");
 const SNAPSHOT = graphSnapshot(30, { projects: true });
+/** Every ticket closed: the graph has nothing open to draw. */
+const ALL_CLOSED: Snapshot = {
+  ...SNAPSHOT,
+  blockers: [],
+  table: {
+    ...SNAPSHOT.table,
+    subjects: SNAPSHOT.table.subjects.map((s) => ({ ...s, closed: "2026-12-19T01:00:00Z" })),
+  },
+};
 
 /** The page with its mode, view and open ticket held in state, as the route holds them in the URL. */
-function Page({ initial }: { readonly initial: TasksMode }) {
+function Page({
+  initial,
+  snapshot = SNAPSHOT,
+}: {
+  readonly initial: TasksMode;
+  readonly snapshot?: Snapshot;
+}) {
   const [mode, setMode] = useState<TasksMode>(initial);
   const [view, setView] = useState(TICKETS_VIEW);
   const [shown, setShown] = useState<string | null>(null);
@@ -29,7 +45,7 @@ function Page({ initial }: { readonly initial: TasksMode }) {
       readAt={NOW}
       show={setShown}
       shown={shown}
-      snapshot={SNAPSHOT}
+      snapshot={snapshot}
       view={view}
     />
   );
@@ -66,4 +82,13 @@ export const GraphMode: Story = { render: () => <Page initial="graph" /> };
 export const GraphModeDark: Story = {
   globals: { theme: "dark" },
   render: () => <Page initial="graph" />,
+};
+
+/** The Graph with every ticket closed: the empty state, centred in the canvas. */
+export const GraphModeEmpty: Story = {
+  render: () => <Page initial="graph" snapshot={ALL_CLOSED} />,
+};
+export const GraphModeEmptyDark: Story = {
+  globals: { theme: "dark" },
+  render: () => <Page initial="graph" snapshot={ALL_CLOSED} />,
 };

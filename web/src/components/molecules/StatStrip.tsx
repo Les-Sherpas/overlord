@@ -32,8 +32,8 @@ export function StatStrip({
     <section
       aria-label={label}
       className={cn(
-        "flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1 rounded-md border bg-card px-3 py-1.5 text-xs text-muted-foreground",
-        bare && "max-md:min-h-0 max-md:gap-x-3 max-md:border-0 max-md:bg-transparent max-md:p-0",
+        "flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1 rounded-md bg-muted px-3 py-1.5 text-xs text-muted-foreground",
+        bare && "max-md:min-h-0 max-md:gap-x-3 max-md:bg-transparent max-md:p-0",
       )}
     >
       <span className="text-foreground tabular-nums">{lead}</span>

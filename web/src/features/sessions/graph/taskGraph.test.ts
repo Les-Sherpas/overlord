@@ -56,7 +56,7 @@ describe("taskGraphOf", () => {
       new Set(["hand", "checks", "run", "time"]),
     );
     const g = taskGraphOf(snapshot, panelRows(snapshot));
-    expect(g.nodes.every((n) => n.kind === "task" || n.kind === "ghost")).toBe(true);
+    expect(g.nodes.every((n) => n.kind === "task")).toBe(true);
     expect(g.nodes.filter((n) => n.kind === "task")).toHaveLength(30);
     expect(g.edges.every((e) => ["depends", "merges", "continues"].includes(e.kind))).toBe(true);
     const ends = new Set(g.edges.flatMap((e) => [e.from, e.to]));
@@ -74,13 +74,13 @@ describe("taskGraphOf", () => {
     expect(taskGraphOf(more, panelRows(more)).edges).toEqual(g.edges);
   });
 
-  it("draws no continues edge until the API serves follows, and a ghost for a closed predecessor once it does", () => {
+  it("draws a continues edge only while the followed task is open, and never a node for a closed one", () => {
     expect(edgesOfKind(graphOf(30), "continues")).toEqual([]);
     const g = graphOf(30, true);
-    expect(edgesOfKind(g, "continues")).toContainEqual(
-      expect.objectContaining({ from: "tasks-graph-design", to: "tasks-graph-design-2" }),
+    expect(edgesOfKind(g, "continues").every((e) => g.byId.has(e.from) && g.byId.has(e.to))).toBe(
+      true,
     );
-    expect(g.byId.get("tasks-graph-design")?.kind).toBe("ghost");
+    expect(g.byId.has("tasks-graph-design")).toBe(false);
   });
 
   it("sizes a dot by how many tasks wait downstream of it", () => {
@@ -120,11 +120,6 @@ describe("clustersOf", () => {
     const { clusterOf, clusters } = clustersOf(g, "project");
     expect(clusterOf.get("ecluse-batch-mode")).toBe("ecluse");
     expect(clusters.find((c) => c.key === "ecluse")?.label).toBe("écluse standalone");
-  });
-
-  it("puts a closed predecessor in the hull of the task that continues it", () => {
-    const g = graphOf(30, true);
-    expect(clustersOf(g, "project").clusterOf.get("tasks-graph-design")).toBe("graph");
   });
 
   it("lists the cluster with the loudest member first", () => {
