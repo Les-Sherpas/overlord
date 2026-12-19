@@ -2,7 +2,15 @@
 export type BarTone = "destructive" | "info" | "ok" | "primary" | "subtle" | "warn";
 
 /** One part of a bar or legend: its count, its words and its tone. */
-export type BarPart = { readonly count: number; readonly label: string; readonly tone: BarTone };
+export type BarPart = {
+  readonly count: number;
+  readonly label: string;
+  readonly tone: BarTone;
+  /** A legend entry that does something when picked (the Tasks graph lights the tasks it counts): drawn as a button. */
+  readonly onSelect?: () => void;
+  /** The entry's effect is on now: `aria-pressed`. */
+  readonly selected?: boolean;
+};
 
 /** A bar split into its parts' widths, each in its tone; drawn for the eye, the legend says the numbers. */
 export function SplitBar({ parts }: { readonly parts: readonly BarPart[] }) {

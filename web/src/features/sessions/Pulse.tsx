@@ -8,18 +8,32 @@ import { StatStrip } from "@/components/molecules/StatStrip";
  * row: how many open tasks, and how many of them work, wait on the owner, are stuck or are down, each in the tone its
  * row wears. Nothing stuck says so in neutral words; a tone only appears on a class that has a member.
  */
-export function Pulse({ pulse, vocab }: { readonly pulse: PulseTally; readonly vocab: Vocab }) {
+export function Pulse({
+  pulse,
+  vocab,
+  lit,
+  onLight,
+}: {
+  readonly pulse: PulseTally;
+  readonly vocab: Vocab;
+  /** The class the Graph view has lit, when it is showing. */
+  readonly lit?: PulseClass | null | undefined;
+  /** Lights a class's tasks in the Graph view; absent where no graph is showing, and the counts stay plain text. */
+  readonly onLight?: ((c: PulseClass) => void) | undefined;
+}) {
   const calm = pulse.down === 0 && pulse.stuck === 0 && pulse.asking === 0;
+  const pick = (c: PulseClass) =>
+    onLight === undefined ? {} : { onSelect: () => onLight(c), selected: lit === c };
   return (
     <StatStrip
       label={`${word(vocab, "ticket", { sentence: true })} pulse`}
       lead={`${pulse.open} open ${word(vocab, "ticket", { count: pulse.open })}`}
       note={calm && pulse.open > 0 ? <span>nothing is stuck</span> : null}
       parts={[
-        { count: pulse.down, label: "down", tone: "destructive" },
-        { count: pulse.stuck, label: "stuck", tone: "warn" },
-        { count: pulse.asking, label: "asking you", tone: "info" },
-        { count: pulse.working, label: "working", tone: "ok" },
+        { count: pulse.down, label: "down", tone: "destructive", ...pick("down") },
+        { count: pulse.stuck, label: "stuck", tone: "warn", ...pick("stuck") },
+        { count: pulse.asking, label: "asking you", tone: "info", ...pick("asking") },
+        { count: pulse.working, label: "working", tone: "ok", ...pick("working") },
       ]}
     />
   );

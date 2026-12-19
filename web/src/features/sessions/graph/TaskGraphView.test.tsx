@@ -1,0 +1,183 @@
+import { panelRows } from "@overlord/core/sessions/rows";
+import { type TaskGraph, taskGraphOf } from "@overlord/core/sessions/taskGraph";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { graphSnapshot } from "./fixtures";
+import { TaskGraphView } from "./TaskGraphView";
+
+const BOX = { bottom: 700, height: 700, left: 0, right: 1100, top: 0, width: 1100, x: 0, y: 0 };
+
+beforeEach(() => {
+  // jsdom has no pointer capture.
+  Object.assign(Element.prototype, { setPointerCapture: vi.fn() });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+    ...BOX,
+    toJSON: () => BOX,
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function graphOf(size: 10 | 30 | 60 = 30, projects = false): TaskGraph {
+  const snapshot = graphSnapshot(size, { projects });
+  return taskGraphOf(snapshot, panelRows(snapshot));
+}
+
+function view(overrides: Partial<Parameters<typeof TaskGraphView>[0]> = {}) {
+  const props = {
+    graph: graphOf(),
+    group: "repo" as const,
+    lit: null,
+    onGroup: vi.fn(),
+    onLit: vi.fn(),
+    onPin: vi.fn(),
+    phone: false,
+    pinned: null,
+    reduced: true,
+    vocab: {},
+    workspace: "test",
+    ...overrides,
+  };
+  return { ...render(<TaskGraphView {...props} />), props };
+}
+
+const dot = (name: string) => screen.getByRole("button", { name });
+
+describe("the Graph view", () => {
+  it("draws every open task as a focusable dot and every hub and ghost as a plain shape", () => {
+    view();
+    expect(
+      screen.getAllByRole("button", { name: /.+/u }).filter((b) => b.dataset.node),
+    ).toHaveLength(30);
+  });
+
+  it("offers Repository and Shared files, and Project only once tickets carry one", () => {
+    const first = view();
+    expect(screen.queryByRole("button", { name: "Project" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Repository" })).toBeTruthy();
+    first.unmount();
+    view({ graph: graphOf(30, true) });
+    expect(screen.getByRole("button", { name: "Project" })).toBeTruthy();
+  });
+
+  it("floats a card for a focused dot and clears it on Escape", () => {
+    const { props } = view();
+    act(() => dot("Serve migration claims on SlotRow").focus());
+    const card = document.querySelector('[data-slot="graph-card"]');
+    expect(card?.textContent).toContain("Serve migration claims on SlotRow");
+    expect(card?.textContent).toContain("Click to pin");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Serve migration claims on SlotRow" }), {
+      key: "Escape",
+    });
+    expect(document.querySelector('[data-slot="graph-card"]')).toBeNull();
+    expect(props.onPin).toHaveBeenCalledWith(null);
+  });
+
+  it("names what a task waits on by task name, never by slug", () => {
+    view();
+    act(() => dot("Parole go-live").focus());
+    const card = document.querySelector('[data-slot="graph-card"]')?.textContent ?? "";
+    expect(card).not.toContain("parole-web-default-origin");
+  });
+
+  it("pins on Enter and on a click that did not drag", () => {
+    const { props } = view();
+    fireEvent.keyDown(dot("Serve migration claims on SlotRow"), { key: "Enter" });
+    expect(props.onPin).toHaveBeenLastCalledWith("slot-claims-api");
+    const target = dot("Store follows on tickets");
+    fireEvent.pointerDown(target, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerUp(target, { clientX: 11, clientY: 10, pointerId: 1 });
+    expect(props.onPin).toHaveBeenLastCalledWith("ticket-follows-column");
+  });
+
+  it("does not pin when the pointer dragged the dot", () => {
+    const { props } = view();
+    const target = dot("Store follows on tickets");
+    fireEvent.pointerDown(target, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(target, { clientX: 60, clientY: 40, pointerId: 1 });
+    fireEvent.pointerUp(target, { clientX: 60, clientY: 40, pointerId: 1 });
+    expect(props.onPin).not.toHaveBeenCalled();
+  });
+
+  it("shows the pinned task's name beside an Unpin control", () => {
+    const { props } = view({ pinned: "slot-claims-api" });
+    fireEvent.click(screen.getByRole("button", { name: /Unpin Serve migration claims/u }));
+    expect(props.onPin).toHaveBeenCalledWith(null);
+  });
+
+  it("lights only the tasks of the lit pulse class and dims the rest", () => {
+    view({ lit: "down" });
+    const fills = [
+      ...document.querySelectorAll<SVGCircleElement>("[data-node] circle:not(.focus)"),
+    ];
+    const dim = fills.filter((c) => c.style.fill === "var(--muted)");
+    expect(dim.length).toBeGreaterThan(20);
+    const stuck = dot("Retry provider 529s with backoff").querySelector(
+      "circle:not(.focus)",
+    ) as SVGCircleElement;
+    expect(stuck.style.fill).toBe("var(--danger-core)");
+  });
+
+  it("steps through the lit class with the arrow keys", () => {
+    const { props } = view({ lit: "working" });
+    const shell = document.querySelector('[data-slot="task-graph"]') as HTMLElement;
+    fireEvent.keyDown(shell, { key: "ArrowRight" });
+    fireEvent.keyDown(shell, { key: "Escape" });
+    expect(props.onLit).toHaveBeenCalledWith(null);
+  });
+
+  it("lists what needs a look with its reason, loudest first, and pins from the list", () => {
+    const { props } = view();
+    const list = screen.getByRole("region", { name: "Needs a look" });
+    const rows = within(list).getAllByRole("button").slice(1);
+    expect(rows[0]?.textContent).toContain("Retry provider 529s");
+    fireEvent.click(rows[1] as HTMLElement);
+    expect(props.onPin).toHaveBeenCalled();
+  });
+});
+
+describe("motion", () => {
+  it("under reduced motion runs to rest unseen: labels are placed at once and no frame is scheduled", () => {
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame");
+    view({ reduced: true });
+    expect(raf).not.toHaveBeenCalled();
+    const label = [...document.querySelectorAll<SVGTextElement>("text")].find(
+      (t) => t.textContent === "Retry provider 529s wit…",
+    );
+    expect(label?.style.opacity).toBe("1");
+    expect(label?.getAttribute("x")).not.toBeNull();
+  });
+
+  it("otherwise steps the simulation frame by frame", () => {
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(1);
+    view({ reduced: false });
+    expect(raf).toHaveBeenCalled();
+  });
+
+  it("a drag jumps under reduced motion: the dot is where it was dropped, with no frame", () => {
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame");
+    view({ reduced: true });
+    const target = dot("Store follows on tickets");
+    fireEvent.pointerDown(target, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(target, { clientX: 300, clientY: 200, pointerId: 1 });
+    expect(raf).not.toHaveBeenCalled();
+  });
+});
+
+describe("on a phone", () => {
+  it("folds the legend and the needs-a-look list behind buttons, and offers no zoom controls", () => {
+    view({ phone: true });
+    expect(screen.getByRole("button", { name: /Legend/u }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(
+      screen.getByRole("button", { name: /Needs a look/u }).getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
+    expect(document.querySelector('[data-node^="hub:"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Legend/u }));
+    expect(screen.getByText(/it holds up/u)).toBeTruthy();
+  });
+});

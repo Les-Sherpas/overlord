@@ -57,17 +57,32 @@ export function pulseOf(rows: readonly SubjectRow[]): Pulse {
       continue;
     }
     tally.open += 1;
-    const attention = attentionOf(row);
-    if (attention === "destructive") {
-      tally.down += 1;
-    } else if (attention === "warn") {
-      tally.stuck += 1;
-    } else if (attention === "info") {
-      tally.asking += 1;
-    }
-    if (row.activity === "working" && attention !== "warn") {
-      tally.working += 1;
+    for (const c of pulseClassesOf(row)) {
+      tally[c] += 1;
     }
   }
   return tally;
+}
+
+/** One counted class of the pulse line: the Graph view lights the tasks of the one its count was clicked for. */
+export type PulseClass = "down" | "stuck" | "asking" | "working";
+
+/** The pulse classes an open row counts in (`pulseOf`): its attention class, and working unless stuck or down. */
+export function pulseClassesOf(row: SubjectRow): PulseClass[] {
+  if (row.activity === null) {
+    return [];
+  }
+  const attention = attentionOf(row);
+  const classes: PulseClass[] = [];
+  if (attention === "destructive") {
+    classes.push("down");
+  } else if (attention === "warn") {
+    classes.push("stuck");
+  } else if (attention === "info") {
+    classes.push("asking");
+  }
+  if (row.activity === "working" && attention !== "warn") {
+    classes.push("working");
+  }
+  return classes;
 }
