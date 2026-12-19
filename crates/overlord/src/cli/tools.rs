@@ -1232,6 +1232,49 @@ mod tests {
         );
     }
 
+    /// Parking is the main session's: a ticket session's tools carry no park, neither as a tool nor as a case or an
+    /// option of `subject_block`; the main session holds `subject_park`.
+    #[test]
+    fn only_the_main_session_holds_a_park() {
+        let tools = all();
+        for role in [Role::Builder, Role::Documentalist] {
+            let held: Vec<&Tool> = for_role(&tools, role, true).collect();
+            assert!(
+                held.iter().all(|t| t.name != "subject_park"),
+                "{role:?} holds subject_park"
+            );
+            let block = held.iter().find(|t| t.name == "subject_block").unwrap();
+            let listed = serde_json::to_string(&block.listed()).unwrap();
+            for park in ["parked", "\"owner\"", "\"watch\"", "\"condition\""] {
+                assert!(
+                    !listed.contains(park),
+                    "{role:?}'s subject_block offers {park}: {listed}"
+                );
+            }
+            assert!(listed.contains("timeout"), "{listed}");
+        }
+        let park = for_role(&tools, Role::Main, true)
+            .find(|t| t.name == "subject_park")
+            .unwrap();
+        let built = park
+            .build(
+                &args(&json!({"slug": "s", "owner": "user", "condition": "Loup signs the DPA"})),
+                "Lead",
+            )
+            .unwrap();
+        assert_eq!(
+            built.argv,
+            [
+                "subject",
+                "park",
+                "--session=Lead",
+                "--slug=s",
+                "--owner=user",
+                "--condition=Loup signs the DPA"
+            ]
+        );
+    }
+
     /// Every tool lands in the model's context on each turn: the main session's whole list stays small.
     #[test]
     fn the_main_session_s_tool_list_fits_in_context() {

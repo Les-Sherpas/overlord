@@ -1890,20 +1890,26 @@ mod tests {
             overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
                 .unwrap()
         };
-        let nudged = park();
-        assert_ne!(nudged.code, 0, "{}{}", nudged.out, nudged.err);
-        for words in [
-            "surest way to let it rot",
-            "--script",
-            "subject_depend",
-            "local-jobs-done",
-            "park again",
-        ] {
-            assert!(
-                nudged.error().contains(words),
-                "names {words}: {}",
-                nudged.error()
-            );
+        // The verb itself: overlordd's access class refuses a ticket session.
+        let forced = s.verb("Bob", "park", &on_user);
+        assert_ne!(forced.code, 0, "{}{}", forced.out, forced.err);
+        assert!(
+            forced.error().contains("only Q"),
+            "{}{}",
+            forced.out,
+            forced.err
+        );
+        // The old case of `subject block`: refused, pointing at a real wait or a timeout.
+        for case in ["parked", "park"] {
+            let old = s.verb("Bob", "block", &["--slug", "bob-work", "--case", case]);
+            assert_ne!(old.code, 0, "{}{}", old.out, old.err);
+            for words in ["cannot park", "--case timeout", "10m to 60m"] {
+                assert!(
+                    old.error().contains(words),
+                    "names {words}: {}",
+                    old.error()
+                );
+            }
         }
         assert!(
             crate::store::blockers::open_of(&db(), KEY, "bob-work")
@@ -1919,6 +1925,20 @@ mod tests {
             (cards.len(), cards[0].kind, cards[0].owner.as_deref()),
             (1, BlockerKind::Parked, Some("user"))
         );
+        // So does the user, on another ticket.
+        let user = s.verb(
+            "",
+            "park",
+            &[
+                "--slug",
+                "ann-work",
+                "--owner",
+                "user",
+                "--condition",
+                "Loup reads it",
+            ],
+        );
+        assert_eq!(user.code, 0, "{}{}", user.out, user.err);
     }
 
     #[test]
@@ -2116,12 +2136,7 @@ mod tests {
         let bare = s.verb(
             "Q",
             "park",
-            &[
-                "--slug",
-                "ann-work",
-                "--condition",
-                "when Bob says",
-            ],
+            &["--slug", "ann-work", "--condition", "when Bob says"],
         );
         assert_ne!(bare.code, 0, "{}{}", bare.out, bare.err);
         assert!(bare.err.contains("--owner"), "{}{}", bare.out, bare.err);
@@ -2173,14 +2188,7 @@ mod tests {
         let ghost = s.verb(
             "Q",
             "park",
-            &[
-                "--slug",
-                "ann-work",
-                "--owner",
-                "Zed",
-                "--condition",
-                "c",
-            ],
+            &["--slug", "ann-work", "--owner", "Zed", "--condition", "c"],
         );
         assert!(ghost.error().contains("no session"), "{}", ghost.out);
         let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)

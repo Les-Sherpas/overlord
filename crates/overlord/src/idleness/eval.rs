@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::cases::{Case, Interpreter, check_probe, check_target, interpreter_of, parse_datetime};
 use crate::cli::tools::{ListedTool, Role, for_role, tools};
+use crate::conditions::catalog;
 use crate::mimic::MimicError;
 use crate::mimic::config;
 use crate::mimic::gateway::{ANTHROPIC_VERSION, http_error};
@@ -378,10 +379,13 @@ fn valid<'a>(
     }
     let now = now_of(fixture);
     match answer.case.as_deref() {
-        Some(PARKED) => ["owner", "condition"]
-            .into_iter()
-            .find(|key| present(key).is_none())
-            .map(|key| format!("{key} is missing")),
+        // A catalog condition is named, with its params as `arg`; a script is only a proposal's.
+        Some(PROBE) if present("name").and_then(catalog::tool).is_some() => {
+            let params = present("name")
+                .and_then(catalog::tool)
+                .map_or(&[][..], |t| t.params);
+            (!params.is_empty() && present("arg").is_none()).then(|| "arg is missing".to_owned())
+        }
         Some(PROBE) => {
             let field = |key: &str| present(key).unwrap_or("");
             let spec = check_probe(
@@ -1035,7 +1039,11 @@ mod tests {
         let parked = answer(
             "subject_block",
             Some("parked"),
-            &[("slug", "export-csv"), ("owner", "main")],
+            &[
+                ("slug", "export-csv"),
+                ("owner", "Ada"),
+                ("condition", "go"),
+            ],
         );
         assert!(judge(&held, &parked).unwrap().starts_with("case"));
         assert_eq!(group_of(&parked), "2c");
@@ -1043,6 +1051,10 @@ mod tests {
             "park-1",
             "2d",
             json!({"tool": "subject_block", "case": "parked", "fields": {}}),
+        );
+        assert!(
+            validate(&[as_fixture]).is_err(),
+            "no fixture expects a park"
         );
     }
 
