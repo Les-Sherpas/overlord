@@ -37,29 +37,35 @@ calls expose. The rule also left these areas alone:
 4. **Coverage check.** Nine files whose removals still dropped a branch or statement in `vitest --coverage` were
    restored whole. The font-files existence check in `web/scripts/artifact-kit.test.ts` was also kept, because it
    guards an asset that no mutant reaches.
-5. **Rebase onto main.** The removals were rebased onto `main` at `d329cc437`. Only tests that still exist there
-   unchanged are removed:
-   - `packages/core/src/settings/access.test.ts` changed on main, so its removals are dropped;
-   - `web/src/features/artifacts/ArtifactCite.test.ts` and `web/src/features/sessions/activity.test.tsx` were moved on
-     main, so their removals are dropped too.
+5. **Rebase onto main.** The removals were rebased onto `main` at `82c3e3379`. Only tests that still exist there
+   unchanged are removed. Removals in files main changed are dropped:
+   - `packages/core/src/settings/access.test.ts`;
+   - `web/src/features/artifacts/ArtifactCite.test.ts` and `web/src/features/sessions/activity.test.tsx` (moved);
+   - the files #341 (lenses replace the card tool) touched: `extension/overlord-card.test.ts` (deleted),
+     `packages/core/src/chat/answers.test.ts`, `packages/core/src/chat/cardFrame.test.ts` (now `lenses/frame.test.ts`)
+     and `packages/core/src/chat/fold.test.ts`.
 
 ### Results
 
 | Suite | Tests before | Tests after | Mutants checked | Killed before | Killed after | Survived (after) |
 |---|---|---|---|---|---|---|
-| vitest (`web/`, `packages/`) | 3333 | 3238 | 2217 (covered by the candidates) | 1978 | 2010 | 155 |
-| `extension/` (bun) | 135 | 114 | 1310 | 1106 | 1106 | 204 |
+| vitest (`web/`, `packages/`) | 3357 | 3269 | 2217 (covered by the candidates) | 1978 | 2010 | 155 |
+| `extension/` (bun) | 105 | 86 | 1310 | 1106 | 1106 | 204 |
 | `plugin-sdk/` (bun) | 38 | 34 | 407 | 322 | 322 | 85 |
 
-- **Killed counts.** "Killed" includes Stryker's timeouts.
+- **Killed counts.** "Killed" includes Stryker's timeouts. The mutant columns were measured at the audit's base, with
+  the removals before the rebase dropped some; dropping a removal can only keep a kill.
 - **Vitest kills.** The vitest kill count rose by 32 because Stryker's results vary from run to run. No mutant went
   from killed to survived or uncovered.
 - **Runtime.** `bun run test` in `web/` took 51.1 s on main and 48.1 s after, with a host load average of about 33.
   That difference is within run-to-run noise. The bun suites run in under a second either way.
 - **Coverage.** `bun run coverage` was compared per file between main and this branch.
-  - Covered lines are the same in total: 25555.
-  - Two files read lower in the full run: branches in `web/src/components/molecules/Banner.tsx`, and statements and
-    branches in `web/src/features/chat/StateChip.tsx`.
+  - Covered lines are the same in total: 26314.
+  - On the rebased head, one file reads lower in the full run: statements and branches of
+    `web/src/routes/_authed/schedules.tsx`. Its tests (`src/routes`, `src/features/shell`, `src/features/schedules`)
+    give the same 31 statements and 19 branches on main and on this branch, three runs each; only the full run differs.
+  - Before the rebase, two other files read lower the same way: branches in `web/src/components/molecules/Banner.tsx`,
+    and statements and branches in `web/src/features/chat/StateChip.tsx`.
   - Neither is covered by any changed test file. Run on their own, the test directories that render them give the same
     numbers on main and on this branch.
   - `Banner.tsx` also moves between two runs of main (23 then 19 branches).
@@ -67,7 +73,7 @@ calls expose. The rule also left these areas alone:
     though another full main coverage run had counted it covered.
   - Both files depend on timing (a session that is slow to answer) and are not attributable to a removal.
 - **Bun suites.** `bun test --coverage` (lcov) shows no file worse:
-  - `extension/`: 823 of 840 lines and 88 functions, the same before and after;
+  - `extension/`: 706 of 717 lines and 80 functions, the same before and after;
   - `plugin-sdk/`: 454 of 544 lines and 80 functions, the same before and after.
 
 ### Why each test went
@@ -94,12 +100,9 @@ The removed tests, by file:
 - `packages/core/src/artifacts/lavishProtocol.test.ts`: "reads a form's queued prompt, the send request and the bridge's reports"
 - `packages/core/src/auth/hooks.test.ts`: "trusts a no-session answer on hand instead of asking again"
 - `packages/core/src/chantiers/weekly.test.ts`: "runs from the Thursday after a Wednesday to the next Wednesday, that Wednesday included"; "steps a week back or forward per offset, across the new year"; "takes the latest year where the day is not in the future"
-- `packages/core/src/chat/answers.test.ts`: "names the call a message answers, and none for any other"
-- `packages/core/src/chat/cardFrame.test.ts`: "opens with the CSP, which is as strict as before"; "carries the base sheet before the card's body and its own style"; "uses no network: no link, import, url() or font face of its own"
 - `packages/core/src/chat/chips.test.ts`: "gives a file's path"
 - `packages/core/src/chat/cite.test.ts`: "is the message alone without citations"; "tells the two kinds of source apart"
 - `packages/core/src/chat/delivery.test.ts`: "keeps a chosen Stop & send while the turn runs, and lets it go once the turn does"; "names every destination in words, in the under-line and in its short form"
-- `packages/core/src/chat/fold.test.ts`: "parses the agent events the chat folds, keeping their other fields"; "draws nothing for a message of any other role"
 - `packages/core/src/chat/highlight.test.ts`: "steps down and up"; "stays on the one row of a list of one"
 - `packages/core/src/chat/images.test.ts`: "refuses an image too large on its own"
 - `packages/core/src/chat/navigator/entries.test.ts`: "opens a section at the user's every message, the session's first words before them under Start"; "waits for a streaming message to be persisted before asking for its title"
@@ -148,7 +151,7 @@ The removed tests, by file:
 These mutants survived before the audit and still survive after it. No test was added for them. The files with the
 most:
 
-- **`extension/overlord-processes.ts` (46), `extension/overlord-clean.ts` (36), `extension/overlord-card.ts` (33):**
+- **`extension/overlord-processes.ts` (46), `extension/overlord-clean.ts` (36):**
   - Error-message strings and early returns that no test asserts.
   - In `overlord-processes.ts`, the queue-wait text and the timeout branches.
 - **`plugin-sdk/src/grants.ts` (51) and `plugin-sdk/src/errors.ts` (19):**
