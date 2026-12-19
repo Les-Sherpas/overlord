@@ -237,3 +237,42 @@ async fn a_head_touching_guarded_code_waits_for_its_verdict_even_where_low_risk_
     round(&fx, T0 + 1.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
 }
+
+/// Les-Sherpas/sherpas-gitops: no workflow, no required check, no check on its base. An approved head no check ran on
+/// is ready there, logged `no-ci`; the same head where the repository runs CI waits for its checks.
+#[tokio::test]
+async fn an_approved_head_no_check_ran_on_is_ready_only_where_its_repository_runs_no_ci() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    approve(&fx, HEAD_A, T0);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN", "title": "fix: x", "headRefOid": HEAD_A, "headRefName": "fix",
+                "baseRefName": "main", "baseRefOid": "b".repeat(40), "mergeable": "MERGEABLE",
+                "additions": 1, "deletions": 0, "changedFiles": 1, "statusCheckRollup": [],
+            })
+            .to_string(),
+        ),
+    );
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+
+    fx.exec.on(
+        "history(first: $n)",
+        Ran::ok(
+            json!({ "data": { "repository": {
+                "actions": null, "woodpecker": null, "woodpeckerYml": null, "woodpeckerYaml": null,
+                "ref": { "target": { "history": { "nodes": [{ "oid": "b".repeat(40), "statusCheckRollup": null }] } } }
+            } } })
+            .to_string(),
+        ),
+    );
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(count_events(&fx.db(), KEY, 1, "no-ci").unwrap(), 1);
+    let told = auto_ready_notices(&fx);
+    assert!(told[0].contains("no CI on this repository"), "{told:?}");
+}

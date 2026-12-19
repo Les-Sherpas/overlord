@@ -430,13 +430,15 @@ pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result
 }
 
 /// overlordd's own `ready` on slot `slot_no` ([`crate::merge::auto_ready`], after its gate passed on `head`): the same
-/// [`refresh`] a session's `ready` runs, then a [`event_kind::READY_AUTO`] event. `None`, nothing written, when the slot
+/// [`refresh`] a session's `ready` runs (`no_ci`: the gate passed a checkless head because its repository runs no CI),
+/// then a [`event_kind::READY_AUTO`] event. `None`, nothing written, when the slot
 /// is no longer `preparing` on `head` with a pull request, or is held: its row changed since the gate read it.
 pub fn auto_ready(
     db: &Db,
     key: &str,
     slot_no: i64,
     head: &str,
+    no_ci: bool,
     now: f64,
 ) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
@@ -452,6 +454,7 @@ pub fn auto_ready(
         }
         let ready = Update {
             ready: true,
+            no_ci,
             ..Update::default()
         };
         let s = refresh_in(db, key, slot_no, &ready, now)?;

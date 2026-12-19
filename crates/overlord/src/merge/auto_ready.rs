@@ -18,7 +18,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::ecluse::Lanes;
 use super::gh::PrView;
-use super::ready_gate::{ReadyFacts, gate_ready, not_ready};
+use super::ready_gate::{Checkless, ReadyFacts, gate_ready, not_ready};
 use super::slots::{
     ReviewState, Slot, SlotState, auto_ready, low_risk_head, review_gate, review_state, slot_of_no,
     tell_worker,
@@ -73,6 +73,8 @@ fn candidate(
         required: &[],
         covered: &[],
         admission: None,
+        // A head no check ran on may stand where its repository runs no CI: the gate reads that.
+        checkless: Checkless::NoCi,
     })
     .is_none();
     if !checks_pass {
@@ -155,7 +157,7 @@ async fn ready_one(
     if pass.head != t.head_sha {
         return Ok(());
     }
-    let Some(ready) = auto_ready(&s.db(), key, slot_no, &t.head_sha, now)? else {
+    let Some(ready) = auto_ready(&s.db(), key, slot_no, &t.head_sha, pass.no_ci, now)? else {
         return Ok(());
     };
     tracing::info!(
@@ -167,8 +169,13 @@ async fn ready_one(
         ReadyReview::Approved => "approved",
         ReadyReview::LowRiskPending => "low-risk, so it may merge before its review,",
     };
+    let checks = if pass.no_ci {
+        "no check needed (no CI on this repository)"
+    } else {
+        "every check green"
+    };
     let body = format!(
-        "overlord marked slot {} ({}) ready: {why} and every check green on {}, mergeable. Nothing to do: it is \
+        "overlord marked slot {} ({}) ready: {why} and {checks} on {}, mergeable. Nothing to do: it is \
          called and landed in turn. To keep it back, `merge_update` with `hold: true` and a `reason`.",
         ready.label(),
         ready.name(),
