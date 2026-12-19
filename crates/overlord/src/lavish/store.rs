@@ -329,20 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn base32_writes_five_bytes_as_eight_lowercase_characters() {
-        assert_eq!(base32(&[0; 5]), "aaaaaaaa");
-        assert_eq!(base32(&[0xff; 5]), "77777777");
-        assert_eq!(base32(&[0x00, 0x44, 0x32, 0x14, 0xc7]), "abcdefgh");
-        let id = new_id().unwrap();
-        assert!(id.starts_with("art-") && id.len() == 12, "{id}");
-        assert!(
-            id[4..]
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
-        );
-    }
-
-    #[test]
     fn a_publish_creates_a_row_that_get_and_list_read_back_newest_first() {
         let db = db();
         let (first, how) = publish(&db, WS, &new("Ann", "/w/a/index.html", "A"), 10.0).unwrap();

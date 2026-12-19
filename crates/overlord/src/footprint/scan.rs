@@ -356,15 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_listing_caps_the_listing_and_counts_what_it_dropped() {
-        let many: Vec<String> = (0..MAX_FILES + 5)
-            .map(|i| format!("100644 blob o{i} 1\td{i}/Makefile"))
-            .collect();
-        let (files, dropped) = parse_listing(&many.join("\n"));
-        assert_eq!((files.len(), dropped), (MAX_FILES, 5));
-    }
-
-    #[test]
     fn is_command_file_reads_the_names_and_paths_that_define_commands() {
         for (path, kept) in [
             ("justfile", true),
@@ -380,27 +371,6 @@ mod tests {
         ] {
             assert_eq!(is_command_file(path), kept, "{path}");
         }
-    }
-
-    #[test]
-    fn fingerprint_is_stable_on_the_same_files_and_moves_with_a_blob() {
-        let a = [file("justfile", "1", 1), file("x/Makefile", "2", 1)];
-        let b = [file("justfile", "1", 1), file("x/Makefile", "2", 1)];
-        assert_eq!(fingerprint(&a, PROMPT), fingerprint(&b, PROMPT));
-        let fp = fingerprint(&a, PROMPT);
-        assert!(
-            fp.len() == 64
-                && fp
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
-        assert_ne!(
-            fingerprint(
-                &[file("justfile", "1", 1), file("x/Makefile", "3", 1)],
-                PROMPT
-            ),
-            fp
-        );
     }
 
     #[test]

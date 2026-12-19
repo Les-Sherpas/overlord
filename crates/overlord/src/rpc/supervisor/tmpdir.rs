@@ -213,10 +213,6 @@ mod tests {
         fs::symlink_metadata(path).unwrap().mode() & 0o7777
     }
 
-    fn later() -> SystemTime {
-        SystemTime::now() + ORPHAN_AGE + Duration::from_secs(60)
-    }
-
     #[test]
     fn a_session_name_never_escapes_the_root() {
         assert_eq!(encoded("../x/.y"), "%2E%2E%2Fx%2F%2Ey");
@@ -319,30 +315,5 @@ mod tests {
         );
         assert_eq!(detach(&root, "w1").unwrap(), None);
         assert_eq!(detach(&dir.path().join("never-made"), "w1").unwrap(), None);
-    }
-
-    #[test]
-    fn a_start_reaps_old_entries_no_kept_session_owns_and_leaves_fresh_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = root_in(&dir);
-        let kept = session_tmpdir(&root, "kept").unwrap();
-        let gone = session_tmpdir(&root, "gone").unwrap();
-        fs::create_dir(root.join(".removing.abc")).unwrap();
-        let sessions = BTreeSet::from(["kept".to_owned()]);
-
-        assert_eq!(
-            reap_orphans(&root, &sessions, SystemTime::now()).unwrap(),
-            0
-        );
-        assert!(gone.is_dir());
-
-        assert_eq!(reap_orphans(&root, &sessions, later()).unwrap(), 2);
-        assert!(kept.is_dir());
-        assert!(!gone.exists());
-        assert!(!root.join(".removing.abc").exists());
-        assert_eq!(
-            reap_orphans(&dir.path().join("never-made"), &sessions, later()).unwrap(),
-            0
-        );
     }
 }

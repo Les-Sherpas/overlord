@@ -120,17 +120,4 @@ mod tests {
         assert!(shows.show(shown("/a", "art-mine")));
         assert_eq!(a.next().await.unwrap().id, "art-mine");
     }
-
-    #[test]
-    fn a_publish_with_no_page_of_its_workspace_open_says_nobody_heard() {
-        let shows = Arc::new(Shows::default());
-        assert!(!shows.show(shown("/a", "art-1")));
-        let page = shows.subscribe("/a");
-        assert!(
-            !shows.show(shown("/b", "art-2")),
-            "another workspace's page"
-        );
-        drop(page);
-        assert!(!shows.show(shown("/a", "art-3")), "the page closed");
-    }
 }

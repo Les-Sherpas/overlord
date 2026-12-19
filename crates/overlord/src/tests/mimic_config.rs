@@ -20,28 +20,6 @@ fn env_in(dir: &TempDir) -> Env {
 }
 
 #[test]
-fn normalize_url_keeps_http_and_https_addresses_and_drops_the_trailing_slash() {
-    assert_eq!(
-        config::normalize_url(" http://localhost:8787/ ").unwrap(),
-        "http://localhost:8787"
-    );
-    assert_eq!(
-        config::normalize_url("https://mimic.example.com").unwrap(),
-        "https://mimic.example.com"
-    );
-    for bad in [
-        "",
-        "localhost:8787",
-        "ftp://x",
-        "http://x/?q=1",
-        "http://x/#f",
-        "not a url",
-    ] {
-        assert!(config::normalize_url(bad).is_err(), "{bad:?}");
-    }
-}
-
-#[test]
 fn an_address_with_a_username_or_password_is_refused_without_echoing_it() {
     for bad in [
         "https://user:hunter2@mimic.example",

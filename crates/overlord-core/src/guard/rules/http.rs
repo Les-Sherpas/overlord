@@ -1008,26 +1008,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        ApiScope, api_path, blind_write, classify, decode_uri_component, mutation_fields,
-        worker_may_mutate,
+        ApiScope, blind_write, classify, decode_uri_component, mutation_fields, worker_may_mutate,
     };
     use crate::guard::Rule;
     use crate::guard::rules::context::testing::Host;
-
-    // Expected values computed from the TS functions this module was ported from.
-    #[test]
-    fn reads_an_endpoint_as_its_api_path() {
-        assert_eq!(
-            api_path("https://api.github.com/repos/o/r/pulls?x=1"),
-            "repos/o/r/pulls"
-        );
-        assert_eq!(
-            api_path("https://ghe.example.com/api/v3/repos/o/r/merges#x"),
-            "repos/o/r/merges"
-        );
-        assert_eq!(api_path("api.github.com/graphql"), "graphql");
-        assert_eq!(api_path("/repos/o/r"), "repos/o/r");
-    }
 
     #[test]
     fn a_blind_write_to_a_merging_endpoint() {

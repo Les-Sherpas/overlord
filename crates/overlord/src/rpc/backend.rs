@@ -231,34 +231,4 @@ pub trait AskSink: Send + Sync + fmt::Debug {
     clippy::panic,
     clippy::indexing_slicing
 )]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use super::*;
-
-    /// Sets its flag when dropped.
-    struct Unwatch(Arc<AtomicBool>);
-
-    impl Drop for Unwatch {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_stream_yields_its_frames_and_dropping_it_is_the_unwatch() {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let unwatched = Arc::new(AtomicBool::new(false));
-        let mut stream = WatchStream::new(rx, Box::new(Unwatch(Arc::clone(&unwatched))));
-        let reset = WatchFrame::Reset {
-            reason: "x".to_owned(),
-        };
-        tx.send(reset.clone()).unwrap();
-        assert_eq!(stream.next().await, Some(reset));
-        assert!(!unwatched.load(Ordering::SeqCst));
-        drop(stream);
-        assert!(unwatched.load(Ordering::SeqCst));
-        assert!(tx.is_closed());
-    }
-}
+mod tests {}

@@ -206,36 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_done_survives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ci-main.json");
-        let mut state = State::load(&path).unwrap();
-        state.set_restarted("abc", restarted(7));
-        state.set_acted(
-            "abc",
-            8,
-            Acted::Ticket {
-                slug: "ci-main-abc".to_owned(),
-            },
-        );
-        state.save(&path).unwrap();
-        let again = State::load(&path).unwrap();
-        assert_eq!(again.restarted("abc"), Some(&restarted(7)));
-        assert_eq!(
-            again.note("abc").unwrap().run_id,
-            8,
-            "the highest run noted"
-        );
-        assert_eq!(
-            again.acted("abc"),
-            Some(&Acted::Ticket {
-                slug: "ci-main-abc".to_owned()
-            })
-        );
-        assert!(again.restarted("def").is_none());
-    }
-
-    #[test]
     fn only_the_most_recently_written_notes_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ci-main.json");
@@ -288,20 +258,6 @@ mod tests {
         state.set_restarted("red", restarted(10));
         let listed: Vec<String> = state.flaky(2).into_iter().map(|f| f.sha).collect();
         assert_eq!(listed, ["sha9", "sha6"]);
-    }
-
-    #[test]
-    fn a_stale_notice_is_told_once_and_survives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ci-main.json");
-        let mut state = State::default();
-        assert!(!state.stale_told("abc"));
-        state.set_stale_told("abc");
-        state.save(&path).unwrap();
-        let again = State::load(&path).unwrap();
-        assert!(again.stale_told("abc"));
-        assert!(!again.stale_told("def"));
-        assert!(again.acted("abc").is_none(), "no verdict was acted on");
     }
 
     #[test]

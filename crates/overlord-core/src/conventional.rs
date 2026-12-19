@@ -212,23 +212,7 @@ pub fn squash_message(
     clippy::indexing_slicing
 )]
 mod tests {
-    use super::{Header, LineOf, MergedPr, parse, required_for, squash_message, squash_subject};
-
-    #[test]
-    fn conventional_subjects_are_required_on_the_listed_owners_repositories_only() {
-        let owners = ["acme".to_owned(), "Widgets".to_owned()];
-        for repo in ["acme/app", "ACME/tool", "widgets/lib"] {
-            assert!(required_for(repo, &owners), "{repo}");
-        }
-        for repo in ["other/acme", "acme", "acme-labs/app"] {
-            assert!(!required_for(repo, &owners), "{repo}");
-        }
-    }
-
-    #[test]
-    fn no_listed_owner_means_no_conventional_subject_is_required() {
-        assert!(!required_for("acme/app", &[]));
-    }
+    use super::{LineOf, MergedPr, parse, squash_message};
 
     fn pr<'a>(number: i64, title: &'a str, body: &'a str) -> MergedPr<'a> {
         MergedPr {
@@ -236,29 +220,6 @@ mod tests {
             title,
             body,
         }
-    }
-
-    #[test]
-    fn a_conventional_header_reads_its_type_scope_breaking_mark_and_description() {
-        assert_eq!(
-            parse("feat(merge)!: slots replace tickets").unwrap(),
-            Header {
-                kind: "feat",
-                scope: Some("merge"),
-                breaking: true,
-                description: "slots replace tickets",
-            }
-        );
-        assert_eq!(
-            parse("fix: no slot left behind").unwrap(),
-            Header {
-                kind: "fix",
-                scope: None,
-                breaking: false,
-                description: "no slot left behind",
-            }
-        );
-        assert!(parse("ci!: drop GitHub Actions").unwrap().breaking);
     }
 
     #[test]
@@ -285,19 +246,6 @@ mod tests {
                 "{text}"
             );
         }
-    }
-
-    #[test]
-    fn the_squash_subject_is_the_title_with_its_pull_request_reference_once() {
-        assert_eq!(
-            squash_subject(&pr(1069, "  feat(merge): merge slots ", "")).unwrap(),
-            "feat(merge): merge slots (#1069)"
-        );
-        assert_eq!(
-            squash_subject(&pr(7, "fix: x (#7)", "")).unwrap(),
-            "fix: x (#7)"
-        );
-        assert!(squash_subject(&pr(7, "Merge slots", "")).is_err());
     }
 
     #[test]

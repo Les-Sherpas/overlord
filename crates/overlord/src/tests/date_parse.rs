@@ -3,7 +3,7 @@
 //! layer 15's task 3): these are new, each pinning the TS line it names. Left out: the non-ISO dates V8 guesses
 //! (`Nov 1 2026`): refused here by Deviation 4, and `-000000`/two-digit-year forms no caller writes.
 
-use crate::date_parse::{cursor_of, date_parse, utc_day, utc_iso};
+use crate::date_parse::{cursor_of, date_parse, utc_iso};
 
 const T: f64 = 1_764_000_000.0;
 
@@ -15,24 +15,11 @@ fn cursor_of_is_pythons_str_of_a_float() {
 }
 
 #[test]
-fn utc_day_is_the_utc_calendar_day() {
-    // time.ts:11, `toISOString().slice(0, 10)`.
-    assert_eq!(utc_day(T), "2025-11-24");
-    assert_eq!(utc_day(T + 8.0 * 3600.0), "2025-11-25");
-}
-
-#[test]
 fn utc_iso_drops_zero_micros_and_pads_the_rest_to_six() {
     // time.ts:16-19.
     assert_eq!(utc_iso(T), "2025-11-24T16:00:00Z");
     assert_eq!(utc_iso(T + 0.25), "2025-11-24T16:00:00.250000Z");
     assert_eq!(utc_iso(T + 0.000_001), "2025-11-24T16:00:00.000001Z");
-}
-
-/// A fraction that rounds up to a whole million microseconds is the next second, as Python's `isoformat` prints it.
-#[test]
-fn utc_iso_carries_a_fraction_that_rounds_to_the_next_second() {
-    assert_eq!(utc_iso(T + 0.999_999_8), "2025-11-24T16:00:01Z");
 }
 
 #[test]

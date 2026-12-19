@@ -13,7 +13,7 @@ use crate::config::daemon::DaemonFile;
 use crate::notice::RecordingNotify;
 use crate::vigie::client::Caller;
 use crate::vigie::config;
-use crate::vigie::handoff::{HANDOFF_NOTE, HandoffOut, HandoffState, hand_off, handed_off};
+use crate::vigie::handoff::{HANDOFF_NOTE, HandoffOut, HandoffState, hand_off};
 use overlord_core::Error;
 use overlord_db::Db;
 use overlord_testkit::fake_vigie::{Answer, FakeVigie};
@@ -172,17 +172,6 @@ async fn a_todo_already_with_the_main_session_is_refused_and_nobody_is_told_agai
     );
     assert_eq!(w.told(), Vec::<(String, String)>::new());
     assert_eq!(w.written(), Vec::<Value>::new());
-}
-
-#[test]
-fn only_an_in_progress_todo_that_carries_the_hand_off_note_is_with_the_main_session() {
-    assert!(handed_off(&finding(
-        "in_progress",
-        "sent to the lead 2027-01-14T10:00:00Z"
-    )));
-    assert!(!handed_off(&finding("in_progress", "working on it")));
-    assert!(!handed_off(&finding("new", "sent to the lead")));
-    assert!(!handed_off(&finding("done", "sent to the lead")));
 }
 
 #[tokio::test]

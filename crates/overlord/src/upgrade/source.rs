@@ -127,28 +127,4 @@ mod tests {
         let says = Host.host_says();
         assert!(!says.contains("apt"), "{says}");
     }
-
-    #[test]
-    fn apt_and_the_stack_install_now_and_the_rest_leave_it_to_the_host() {
-        for source in [UpgradeSource::Apt, UpgradeSource::Stack] {
-            assert!(source.installs_now());
-            assert!(source.ensure_installs_now().is_ok());
-            let says = source.host_says();
-            assert!(
-                says.contains("Upgrade now") && says.contains("every night"),
-                "{says}"
-            );
-        }
-        for source in [UpgradeSource::Container, UpgradeSource::Host] {
-            let says = source.host_says();
-            assert!(says.starts_with("Upgrades come from the host"), "{says}");
-            assert!(!source.installs_now());
-            let refused = source.ensure_installs_now().unwrap_err();
-            assert_eq!(
-                refused.message(),
-                format!("{says} Upgrade now is not available here.")
-            );
-        }
-        assert!(UpgradeSource::Container.host_says().contains("image"));
-    }
 }

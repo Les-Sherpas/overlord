@@ -61,11 +61,6 @@ fn usage(at: f64, account: Option<&str>) -> Sighting {
     }
 }
 
-#[test]
-fn t0_is_the_ts_date() {
-    assert_eq!(iso_millis(T0).unwrap(), "2026-11-25T10:00:00.000Z");
-}
-
 // ── episodes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -314,19 +309,6 @@ async fn starts_its_request_cursor_over_when_mimic_restarted() {
     assert_eq!(
         sightings.iter().map(|s| s.source).collect::<Vec<_>>(),
         [Source::MimicRequest]
-    );
-}
-
-#[tokio::test]
-async fn a_failed_read_says_why_and_is_no_missing_mimic() {
-    let feed = Feed::failing("mimic read: Mimic unreachable at http://127.0.0.1:9: refused");
-    let read = mac_sightings(&feed, &MacCursors::default()).await.unwrap();
-    assert_eq!(
-        read,
-        MacRead::Failed {
-            why: "mimic read: Mimic unreachable at http://127.0.0.1:9: refused".to_owned(),
-            missing: false
-        }
     );
 }
 

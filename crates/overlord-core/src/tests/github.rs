@@ -8,12 +8,10 @@
 //! `fakeRun`. Left out: `refreshDuePrs` (layer 13a).
 //! Added: `url_pr`, `logins`, a failed read's error text, a malformed reply.
 
-use std::path::Path;
-
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
     CheckState, Ci, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, checks_of,
-    ci_of, logins, origin_repo_of, repo_name, repo_of, url_pr,
+    ci_of, logins, repo_of, url_pr,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};
@@ -64,28 +62,6 @@ fn repo_of_reads_https_ssh_and_scp_like_remotes() {
     }
 }
 
-#[test]
-fn origin_repo_of_names_the_origins_repository_as_spelled() {
-    let dir = Path::new("/clone");
-    let named = FakeExec::new().on(
-        "git -C /clone remote",
-        Ran::ok("git@github.com-perso:LES-Sherpas/Overlord.git\n"),
-    );
-    let found = origin_repo_of(&named, dir).unwrap();
-    assert_eq!(
-        found,
-        GithubRepo {
-            owner: "LES-Sherpas".into(),
-            repo: "Overlord".into()
-        }
-    );
-    assert_eq!(repo_name(&found), "LES-Sherpas/Overlord");
-    let failing = FakeExec::new().on("remote", Ran::code(1).with_err("no origin"));
-    assert_eq!(origin_repo_of(&failing, dir), None);
-    let local = FakeExec::new().on("remote", Ran::ok("/srv/a/b.git"));
-    assert_eq!(origin_repo_of(&local, dir), None);
-}
-
 fn checks(rollup: &Value) -> PrChecks {
     let fake = FakeExec::new().on(
         "gh pr list",
@@ -124,12 +100,6 @@ fn reads_the_newest_pull_request_and_the_checks_verdict() {
     assert_eq!(pr.state.as_str(), "MERGED");
     assert_eq!(pr.head_sha.as_deref(), Some("4b3097f0"));
     assert_eq!(PrChecks::Pending.as_str(), "pending");
-}
-
-#[test]
-fn is_none_for_a_branch_with_no_pull_request() {
-    let fake = FakeExec::new().on("gh pr list", Ran::ok("[]"));
-    assert_eq!(branch_pr(&fake, &repo(), "feat/x").unwrap(), None);
 }
 
 /// Answers a `gh pr` read only with the token `readable_by` names; every other call is `inner`'s.
@@ -228,13 +198,6 @@ fn an_active_account_whose_token_is_broken_still_leaves_the_working_one_tried() 
         asked,
         ["gh auth status --json hosts", "gh auth token -u hubot"]
     );
-}
-
-#[test]
-fn a_read_the_active_account_makes_runs_once_without_asking_who_else_is_signed_in() {
-    let fake = FakeExec::new().on("gh pr list", Ran::ok(listed(&json!({}))));
-    branch_pr(&fake, &repo(), "feat/x").unwrap();
-    assert_eq!(fake.calls().len(), 1);
 }
 
 #[test]

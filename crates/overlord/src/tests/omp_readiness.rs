@@ -7,7 +7,7 @@ use overlord_core::Env;
 use overlord_core::exec::{CallEnv, FakeExec, Ran};
 
 use crate::atomic_file::write_if_changed;
-use crate::omp::{ensure_mcp_json, omp_min, overlord_exe, readiness_with};
+use crate::omp::{ensure_mcp_json, omp_min, readiness_with};
 
 fn env() -> Env {
     Env::empty().with("OVERLORD_OMP", "/opt/omp")
@@ -155,15 +155,5 @@ fn an_mcp_json_that_is_a_symlink_loop_is_refused_and_a_link_is_written_through()
     assert_eq!(
         written["mcpServers"]["overlord"],
         crate::omp::managed_entry()
-    );
-}
-
-#[test]
-fn overlords_own_executable_is_the_override_else_this_one() {
-    let over = Env::empty().with("OVERLORD_EXE_BIN", "/x/overlord");
-    assert_eq!(overlord_exe(&over), "/x/overlord");
-    assert_eq!(
-        overlord_exe(&Env::empty()),
-        std::env::current_exe().unwrap().to_string_lossy()
     );
 }

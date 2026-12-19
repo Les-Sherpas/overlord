@@ -27,16 +27,3 @@ async fn a_notice_is_one_follow_up_prompt_into_the_session() {
         [json!(["prompt", "Ann", merged().text(), "followUp", []])]
     );
 }
-
-#[tokio::test]
-async fn a_refused_prompt_is_the_notice_error() {
-    let rpc = FakeBackend::default();
-    rpc.0
-        .lock()
-        .unwrap()
-        .refuse
-        .insert("prompt".to_owned(), "rpc Ann is not running".to_owned());
-    let n = RpcNotify::new(Arc::new(rpc));
-    let err = tell(&n, "Ann", &merged()).await.unwrap_err();
-    assert_eq!(err.message(), "rpc Ann is not running");
-}

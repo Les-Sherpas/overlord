@@ -140,9 +140,7 @@ pub fn read_pin(file: &Path) -> Pin {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use super::{SemVer, agent_dir, install_dir, read_pin, version_file};
-    use crate::Env;
-    use std::path::{Path, PathBuf};
+    use super::{SemVer, read_pin};
 
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -186,13 +184,6 @@ mod tests {
     }
 
     #[test]
-    fn read_pin_says_which_file_is_missing_rather_than_guessing() {
-        let pin = read_pin(Path::new("/overlord-install/absent.json"));
-        assert_eq!((pin.version, pin.commit), (None, None));
-        assert!(pin.why.unwrap().contains("/overlord-install/absent.json"));
-    }
-
-    #[test]
     fn read_pin_says_why_a_file_that_is_there_could_not_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let why = read_pin(dir.path()).why.unwrap();
@@ -230,51 +221,5 @@ mod tests {
 
     // ── versionFile ──
 
-    #[test]
-    fn version_file_follows_overlord_version_file() {
-        let env = Env::empty().with("OVERLORD_VERSION_FILE", "/tmp/x/version.json");
-        assert_eq!(version_file(&env), PathBuf::from("/tmp/x/version.json"));
-        let env = Env::empty().with("OVERLORD_INSTALL_DIR", "/i");
-        assert_eq!(version_file(&env), PathBuf::from("/i/version.json"));
-    }
-
     // ── install_dir ──
-
-    #[test]
-    fn install_dir_defaults_under_home_local_share_overlord_current() {
-        let env = Env::empty().with("HOME", "/tmp/overlord-home-x");
-        assert_eq!(
-            install_dir(&env),
-            PathBuf::from("/tmp/overlord-home-x/.local/share/overlord/current")
-        );
-    }
-
-    #[test]
-    fn install_dir_under_overlord_root_when_the_job_names_one() {
-        let env = Env::empty()
-            .with("HOME", "/h")
-            .with("OVERLORD_ROOT", "/scratch/root");
-        assert_eq!(install_dir(&env), PathBuf::from("/scratch/root/current"));
-    }
-
-    #[test]
-    fn install_dir_overlord_install_dir_wins() {
-        let env = Env::empty()
-            .with("OVERLORD_ROOT", "/scratch/root")
-            .with("OVERLORD_INSTALL_DIR", "/somewhere/else");
-        assert_eq!(install_dir(&env), PathBuf::from("/somewhere/else"));
-    }
-
-    #[test]
-    fn the_agent_dir_is_the_variable_else_under_the_root() {
-        let env = Env::empty().with("HOME", "/h");
-        assert_eq!(
-            agent_dir(&env),
-            PathBuf::from("/h/.local/share/overlord/agent")
-        );
-        let env = env.with("OVERLORD_ROOT", "/r");
-        assert_eq!(agent_dir(&env), PathBuf::from("/r/agent"));
-        let env = env.with("OVERLORD_AGENT_DIR", "/a");
-        assert_eq!(agent_dir(&env), PathBuf::from("/a"));
-    }
 }

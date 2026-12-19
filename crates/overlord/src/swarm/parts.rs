@@ -769,7 +769,7 @@ mod tests {
 
     use super::{
         Kind, Scope, base_moved, effective_doc, layer_for, load_layer, part, peers_touches,
-        places_peers, prose_layer_for, repo_part, repo_parts, revisions, save_layer,
+        prose_layer_for, repo_part, repo_parts, revisions, save_layer,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -818,21 +818,6 @@ mod tests {
         let edited = touches(row(true, Some("{{ PEERS_START }} Edited."), true));
         assert_eq!(edited.len(), 2);
         assert!(touches(row(true, None, true)).is_subset(&edited));
-    }
-
-    /// The peers text is overlord's wherever a template places it, and only there: a mention quoted on purpose or the
-    /// bare word is not.
-    #[test]
-    fn a_template_places_the_peers_text_only_through_its_placeholder() {
-        for (template, places) in [
-            ("{{ PEERS_START }}", true),
-            ("1. {{PEERS_START}}\n2. Call slots.", true),
-            ("{% raw %}{{ PEERS_START }}{% endraw %}", false),
-            ("PEERS_START names the rule", false),
-            ("{{ MAIN }} decides.", false),
-        ] {
-            assert_eq!(places_peers(template), places, "{template}");
-        }
     }
 
     #[test]

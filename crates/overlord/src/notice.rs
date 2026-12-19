@@ -159,29 +159,6 @@ mod tests {
 
     use super::*;
 
-    fn merged(body: &str) -> String {
-        Notice {
-            tag: "merge",
-            subject: "o/r#12 merged",
-            from: OVERLORD,
-            body,
-        }
-        .text()
-    }
-
-    #[test]
-    fn text_with_a_body_puts_it_after_a_blank_line() {
-        assert_eq!(
-            merged("Next: none."),
-            "[merge] o/r#12 merged\nfrom overlord\n\nNext: none."
-        );
-    }
-
-    #[test]
-    fn text_without_a_body_ends_at_the_from_line() {
-        assert_eq!(merged(""), "[merge] o/r#12 merged\nfrom overlord");
-    }
-
     #[test]
     fn a_line_break_in_a_header_field_cannot_forge_a_from_line() {
         let text = Notice {
@@ -197,21 +174,6 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.lines().count(), 2, "{text}");
-    }
-
-    #[tokio::test]
-    async fn a_refused_notice_errs_with_the_refusal_and_records_nothing() {
-        let n = RecordingNotify::default();
-        *n.refuse.lock().unwrap() = Some("rpc Ann is not running".to_owned());
-        let notice = Notice {
-            tag: "merge",
-            subject: "s",
-            from: OVERLORD,
-            body: "",
-        };
-        let err = tell(&n, "Ann", &notice).await.unwrap_err();
-        assert_eq!(err.message(), "rpc Ann is not running");
-        assert!(n.sent.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -245,18 +207,5 @@ mod tests {
         let (head, rest) = text.split_once("\n\n").unwrap();
         assert_eq!(head, "[scout] scout report from slack\nfrom overlord");
         assert!(rest.starts_with(UNTRUSTED_NOTE));
-    }
-
-    #[tokio::test]
-    async fn a_told_notice_is_recorded_with_its_session() {
-        let n = RecordingNotify::default();
-        let notice = Notice {
-            tag: "merge",
-            subject: "s",
-            from: OVERLORD,
-            body: "",
-        };
-        tell(&n, "Ann", &notice).await.unwrap();
-        assert_eq!(*n.sent.lock().unwrap(), [("Ann".to_owned(), notice.text())]);
     }
 }

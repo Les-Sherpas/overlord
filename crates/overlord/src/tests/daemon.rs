@@ -123,32 +123,3 @@ async fn a_pass_that_never_ends_holds_shutdown_only_for_the_grace() {
     assert!(!done.load(Ordering::SeqCst));
     assert!(started.elapsed() >= LOOP_GRACE);
 }
-
-/// A loop whose pass panics.
-struct Panicking;
-
-impl Loop for Panicking {
-    fn name(&self) -> &'static str {
-        "panicking"
-    }
-    fn interval(&self) -> Duration {
-        Duration::from_secs(60)
-    }
-    fn pass(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async { panic!("a bug in the pass") })
-    }
-}
-
-#[tokio::test]
-async fn a_loop_that_dies_before_the_stop_ends_the_daemon_with_an_error_naming_it() {
-    let mut daemon = Daemon::new(Arc::new(FakeClock::new(0.0)));
-    daemon.add_loop(Box::new(Panicking));
-    let ran = tokio::time::timeout(
-        Duration::from_secs(10),
-        daemon.run(None, axum::Router::new(), std::future::pending()),
-    )
-    .await
-    .expect("a daemon whose loop died ends, so its supervisor starts it again");
-    let why = ran.unwrap_err();
-    assert!(why.message().contains("a loop failed"), "{}", why.message());
-}

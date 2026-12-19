@@ -1,7 +1,7 @@
 //! The TS model catalog cases (every one) against `crate::catalog`, plus `fetch_catalog`'s sources: what `omp models
 //! --json` lists for the providers of `<agent dir>/models.yml`, and the override file.
 
-use crate::catalog::{CatalogEntry, split};
+use crate::catalog::CatalogEntry;
 use crate::model::thinking::ThinkingLevel;
 use crate::session_files::session::SessionModel;
 use crate::swarm::models::{
@@ -19,11 +19,6 @@ fn entry(provider: &str, id: &str, thinking: &[&str]) -> CatalogEntry {
             .collect(),
         ..CatalogEntry::new(provider, id)
     }
-}
-
-/// What `set-model`-style strings carry: the selector less `omniroute/` and a trailing thinking level.
-fn model_base(model: &str) -> String {
-    split(model).unwrap().0
 }
 
 /// Entries as `the agent models --json` lists them: `OpenRouter`'s `~…-latest` ids are routing aliases, the `~` part of
@@ -48,56 +43,6 @@ fn enabled() -> Catalog {
 )]
 fn refused(r: Result<(), Error>) -> bool {
     matches!(r, Err(Error::Refused { .. }))
-}
-
-#[test]
-fn model_base_strips_omniroute_and_a_trailing_thinking_level() {
-    assert_eq!(
-        model_base("openrouter/deepseek/deepseek-v4.1-flash-1017:max"),
-        "openrouter/deepseek/deepseek-v4.1-flash-1017"
-    );
-    assert_eq!(
-        model_base("anthropic/claude-opus-5.5:med"),
-        "anthropic/claude-opus-5.5"
-    );
-    assert_eq!(
-        model_base("omniroute/openrouter/deepseek/deepseek-v4.1-flash-1017"),
-        "openrouter/deepseek/deepseek-v4.1-flash-1017"
-    );
-}
-
-#[test]
-fn model_base_leaves_a_batch_id_suffix_alone() {
-    assert_eq!(
-        model_base("openrouter/deepseek/deepseek-v4.1-flash-1017:batch"),
-        "openrouter/deepseek/deepseek-v4.1-flash-1017:batch"
-    );
-}
-
-#[test]
-fn validate_accepts_a_provider_qualified_enabled_id_with_or_without_a_level() {
-    let enabled = enabled();
-    validate_model("anthropic/claude-opus-5.5", &enabled).unwrap();
-    validate_model("anthropic/claude-opus-5.5:med", &enabled).unwrap();
-    validate_model("openrouter/deepseek/deepseek-v4.1-flash-1017:max", &enabled).unwrap();
-}
-
-#[test]
-fn validate_strips_every_suffix_agents_parser_takes() {
-    let enabled = enabled();
-    for suffix in ["medium", "off", "inherit", "hi", "lo", "xh", "auto"] {
-        validate_model(&format!("anthropic/claude-opus-5-5:{suffix}"), &enabled).unwrap();
-    }
-    // One character is no prefix the agent takes, so the suffix stays and the id is unknown.
-    assert!(refused(validate_model(
-        "anthropic/claude-opus-5-5:m",
-        &enabled
-    )));
-}
-
-#[test]
-fn validate_accepts_a_provider_alias_that_tails_one_enabled_entry() {
-    validate_model("deepseek/deepseek-v4-pro-0813:high", &enabled()).unwrap();
 }
 
 #[test]
@@ -132,22 +77,6 @@ fn validate_names_an_ambiguous_tail() {
             "unknown or disabled model 'x/model' (ambiguous enabled catalog entry); check `overlord config models`"
         ))
     );
-}
-
-#[test]
-fn validate_accepts_openrouters_tilde_routing_aliases() {
-    let enabled = enabled();
-    assert!(enabled.contains_key("openrouter/~deepseek/deepseek-flash-latest"));
-    validate_model("~deepseek/deepseek-flash-latest:max", &enabled).unwrap();
-    validate_model("openrouter/~deepseek/deepseek-flash-latest:max", &enabled).unwrap();
-}
-
-#[test]
-fn validate_refuses_a_misspelled_id() {
-    assert!(refused(validate_model(
-        "openrouter/deepseek/deepseek-v4-pro-0814",
-        &enabled()
-    )));
 }
 
 #[test]

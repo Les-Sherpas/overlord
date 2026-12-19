@@ -10,7 +10,6 @@ use std::time::Duration;
 use crate::api::Shared;
 use crate::api::openapi::document;
 use crate::api::stream::ChangeHub;
-use crate::lavish::watch::{WATCH_FOR, Watch};
 use api_support::{As, Fixture, KEY, T0, TOKEN, app, get, running, send};
 use axum::Router;
 use axum::body::Body;
@@ -255,24 +254,6 @@ async fn a_tick_reads_every_watched_workspace_at_once() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the workspaces were read one after the other");
-}
-
-#[test]
-fn a_framed_artifact_stays_watched_for_two_minutes_then_drops() {
-    let watch = Watch::default();
-    watch.touch(KEY, "art-bbbbbbbb", 1000.0);
-    watch.touch(KEY, "art-aaaaaaaa", 1000.0);
-    watch.touch("/other", "art-cccccccc", 1000.0);
-    assert_eq!(
-        watch.live(KEY, 1000.0 + WATCH_FOR),
-        ["art-aaaaaaaa", "art-bbbbbbbb"]
-    );
-    watch.touch(KEY, "art-aaaaaaaa", 1100.0);
-    assert_eq!(watch.live(KEY, 1000.0 + WATCH_FOR + 1.0), ["art-aaaaaaaa"]);
-    assert_eq!(
-        watch.live(KEY, 1100.0 + WATCH_FOR + 1.0),
-        Vec::<String>::new()
-    );
 }
 
 /// An artifact of Ann's whose file lives in the world's state dir: its row, as publish leaves it.

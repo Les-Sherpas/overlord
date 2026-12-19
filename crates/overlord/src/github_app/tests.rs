@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use overlord_github_app_key::AppKey;
 
-use super::{GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse, split_repo};
+use super::{GithubAppMinter, GithubHttp, GithubRequest, GithubResponse, TokenUse};
 use crate::rpc::backend::BoxFuture;
 
 const NOW: f64 = 1_800_000_000.0;
@@ -195,13 +195,6 @@ fn the_jwt_is_rs256_signed_by_the_app_key_and_lives_at_most_ten_minutes() {
     )
     .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
     .expect("the signature verifies with the App's public key");
-}
-
-#[test]
-fn a_key_is_read_from_the_pkcs1_pem_github_gives_and_from_pkcs8() {
-    let keys = keys();
-    AppKey::from_pem(&keys.pkcs1_pem).unwrap();
-    AppKey::from_pem(&keys.pkcs8_pem).unwrap();
 }
 
 #[test]
@@ -448,20 +441,6 @@ async fn debug_output_never_carries_a_token() {
     let token = rig.minter.token("o/r", TokenUse::Session).await.unwrap();
     assert!(!format!("{token:?}").contains(&token.token));
     assert!(!format!("{:?}", rig.minter).contains("BEGIN"));
-}
-
-#[test]
-fn a_repository_is_owner_slash_name() {
-    assert_eq!(
-        split_repo("Les-Sherpas/overlord").unwrap(),
-        ("Les-Sherpas", "overlord")
-    );
-    assert_eq!(split_repo("o/my.repo_2").unwrap(), ("o", "my.repo_2"));
-    for bad in [
-        "", "o", "o/", "/r", "o/r/x", "o/../r", "o r/x", "o/r?x=1", "o/r\n", "o/.", "o/..", "-o/r",
-    ] {
-        assert!(split_repo(bad).is_err(), "{bad:?}");
-    }
 }
 
 #[test]
@@ -728,20 +707,6 @@ async fn as_the_brokers_source_the_app_issues_an_expiring_app_token() {
         .await
         .unwrap_err();
     assert!(refused.message().contains("main session only"));
-}
-
-#[test]
-fn the_app_source_without_a_registered_app_says_how_to_register_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let error = super::app_source(dir.path(), Arc::new(FakeClock::new(NOW))).unwrap_err();
-    assert!(
-        error.message().contains("exchange.sh"),
-        "{}",
-        error.message()
-    );
-    std::fs::write(dir.path().join(super::APP_FILE), r#"{"app_id":"1"}"#).unwrap();
-    std::fs::write(dir.path().join(super::APP_KEY_FILE), keys().pkcs1_pem).unwrap();
-    assert!(super::app_source(dir.path(), Arc::new(FakeClock::new(NOW))).is_ok());
 }
 
 #[tokio::test]

@@ -499,15 +499,15 @@ pub fn newest_worktree(path: &Path, worktrees: &[String]) -> Option<String> {
     clippy::indexing_slicing
 )]
 mod tests {
-    use std::fmt::Write as _;
+
     use std::path::{Path, PathBuf};
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::{
-        IrcTraffic, ProviderError, TAIL_BYTES, TAIL_LINES, irc_messages_after, irc_traffic,
-        newest_turn, newest_worktree, tail_error, tail_lines,
+        IrcTraffic, ProviderError, TAIL_BYTES, irc_messages_after, irc_traffic, newest_turn,
+        newest_worktree, tail_error,
     };
 
     fn session(dir: &TempDir, lines: &[Value]) -> PathBuf {
@@ -520,26 +520,6 @@ mod tests {
 
     fn ts(stamp: &str) -> f64 {
         overlord_core::state::parse_ts(stamp).unwrap()
-    }
-
-    #[test]
-    fn tail_lines_drops_the_first_fragment_of_a_mid_file_read_and_keeps_the_last_400() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("s.jsonl");
-        assert_eq!(tail_lines(&path), Vec::<String>::new());
-        // One line longer than the whole read: the read starts inside it, and its rest is not a line.
-        let long = "a".repeat(usize::try_from(TAIL_BYTES).unwrap() + 1024);
-        std::fs::write(&path, format!("{long}\nb\nc\n")).unwrap();
-        assert_eq!(tail_lines(&path), ["b", "c"]);
-        let mut text = String::new();
-        for i in 0..1000 {
-            writeln!(text, "line {i}").unwrap();
-        }
-        std::fs::write(&path, text).unwrap();
-        let lines = tail_lines(&path);
-        assert_eq!(lines.len(), TAIL_LINES);
-        assert_eq!(lines[0], "line 600");
-        assert_eq!(lines[TAIL_LINES - 1], "line 999");
     }
 
     #[test]

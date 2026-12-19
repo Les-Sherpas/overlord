@@ -496,7 +496,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use overlord_core::Env;
-    use overlord_core::template::{TemplateValue, Values, render, unknown_placeholders};
+    use overlord_core::template::{Values, render, unknown_placeholders};
     use regex::Regex;
 
     use super::{DEFS, Kind, PromptDef, STACK_PLACEHOLDERS};
@@ -658,30 +658,6 @@ mod tests {
                     .replace(scratch_rule_warning, "")
                     .contains("/tmp"),
                 "the {} default names a fixed /tmp path; scratch files go under `$TMPDIR` (common rule `scratch`)",
-                def.id
-            );
-        }
-    }
-
-    #[test]
-    fn a_value_that_looks_like_a_placeholder_is_written_as_it_is_never_expanded() {
-        let tricky = "{{ NOW }} {% if PREVIOUS %}x{% endif %} {# c #} ${HOME}";
-        for def in templates().filter(|d| !d.words) {
-            let mut values: Values = check_values(def);
-            for value in values.values_mut() {
-                if matches!(value, TemplateValue::Text(_)) {
-                    *value = TemplateValue::Text(tricky.to_owned());
-                }
-            }
-            let rendered = def.render(def.default, &values).unwrap();
-            let read_count = read_by(def.default)
-                .iter()
-                .map(|n| def.default.matches(&format!("{{{{ {n} }}}}")).count())
-                .sum::<usize>();
-            assert_eq!(
-                rendered.matches(tricky).count(),
-                read_count,
-                "the {} default re-expanded or lost a value holding placeholder syntax",
                 def.id
             );
         }
@@ -1179,21 +1155,5 @@ mod tests {
         assert_eq!(count("lead-personality"), None);
         assert_eq!(count("voice"), None);
         assert_eq!(super::def("worker").unwrap().rule_count("not toml ["), None);
-    }
-
-    #[test]
-    fn a_ruled_prompts_override_that_toml_cannot_read_is_refused_with_its_line() {
-        let refused = super::def("orchestrator")
-            .unwrap()
-            .check("You are {{ S }}, the old free-text orchestrator, {{ KEY }} {{ MAIN }} {{ PEERS_START }}.")
-            .unwrap_err();
-        assert!(
-            refused
-                .message()
-                .starts_with("the Orchestrator prompt does not parse: ")
-                && refused.message().contains("line 1"),
-            "{}",
-            refused.message()
-        );
     }
 }

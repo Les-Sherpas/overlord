@@ -452,13 +452,12 @@ mod tests {
     use overlord_db::testdb;
 
     use super::{
-        Say, StateKind, Term, TermId, USER_NAME_SETTING, Vocabulary, WordCase, a_word, brief_terms,
-        check_user_name, profile_title, state_word, user_name, vocabulary, word, word_values,
+        Say, StateKind, Term, TermId, USER_NAME_SETTING, Vocabulary, brief_terms, check_user_name,
+        state_word, user_name, vocabulary, word,
     };
-    use crate::profile::Profile;
+
     use crate::store::stored::store_value;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
-    use overlord_core::template::TemplateValue;
 
     #[test]
     fn the_table_holds_no_dropped_term_and_has_the_open_ticket() {
@@ -523,39 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn words_say_their_case_their_plural_and_their_article() {
-        let v = Vocabulary::default();
-        assert_eq!(
-            word(&v, TermId::SpecialRoles, Say::many_case(WordCase::Title)),
-            "Roles & Jobs"
-        );
-        assert_eq!(word(&v, TermId::Pass, Say::MANY), "passes");
-        assert_eq!(word(&v, TermId::Pass, Say::ONE), "pass");
-        assert_eq!(a_word(&v, TermId::Session, false), "a session");
-        assert_eq!(a_word(&v, TermId::MainSession, true), "A main session");
-        assert_eq!(a_word(&v, TermId::Ticket, true), "A task");
-        assert_eq!(profile_title(&v, Profile::Reviewer), "The Reviewer");
-        assert_eq!(Term::parse(" knight ").text(), "knight");
-        assert_eq!(Term::parse("regent|regents").text(), "regent");
-        assert_eq!(Term::parse("idle|idle").text(), "idle|idle");
-    }
-
-    #[test]
-    fn brief_terms_give_every_term_its_six_placeholders() {
-        let terms = brief_terms(&Vocabulary::default());
-        assert_eq!(terms.len(), TermId::ALL.len() * 6);
-        assert_eq!(terms["t_session"], "session");
-        assert_eq!(terms["t_session_many"], "sessions");
-        assert_eq!(terms["T_session_many"], "Sessions");
-        assert_eq!(terms["a_session"], "a session");
-        assert_eq!(terms["A_session"], "A session");
-        assert_eq!(terms["t_main_session"], "main session");
-        assert_eq!(terms["T_main_session_many"], "Main sessions");
-        assert_eq!(terms["t_special_roles_many"], "roles & jobs");
-        assert_eq!(terms["t_state_ticket_open"], "open");
-    }
-
-    #[test]
     fn the_vocabulary_serialises_every_term_in_table_order() {
         let value = serde_json::to_value(Vocabulary::default()).unwrap();
         let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
@@ -565,16 +531,6 @@ mod tests {
             value["main-session"],
             serde_json::json!({"one": "main session", "many": "main sessions"})
         );
-    }
-
-    #[test]
-    fn the_user_is_named_in_every_prompt_once_given_and_is_the_user_until_then() {
-        let unnamed = word_values(&Vocabulary::default());
-        assert_eq!(unnamed["USER"], TemplateValue::Text("the user".into()));
-        assert_eq!(unnamed["user_named"], TemplateValue::Flag(false));
-        let named = word_values(&Vocabulary::default().with_user(Some("Ada".into())));
-        assert_eq!(named["USER"], TemplateValue::Text("Ada".into()));
-        assert_eq!(named["user_named"], TemplateValue::Flag(true));
     }
 
     #[test]

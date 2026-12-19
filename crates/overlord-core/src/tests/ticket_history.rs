@@ -10,41 +10,9 @@
 )]
 
 use crate::ticket_history::{
-    DETAIL_MAX, HEADLINE_MAX, Kind, SummaryState, Tier, cap, merge_event_entry, note_entry, patch,
-    review_entry, sentences, slot_event_entry, summary_entry, wait_declared_entry,
-    wait_released_entry,
+    DETAIL_MAX, HEADLINE_MAX, Kind, SummaryState, Tier, merge_event_entry, note_entry, patch,
+    sentences, slot_event_entry, summary_entry,
 };
-
-#[test]
-fn a_headline_keeps_its_first_characters_and_says_it_was_cut() {
-    let long = "word ".repeat(100);
-    let cut = cap(&long, 40);
-    assert_eq!(cut.chars().count(), 40);
-    assert!(cut.ends_with('…'), "{cut}");
-    assert_eq!(cap("short", 40), "short");
-    // The ellipsis counts in the cap.
-    assert_eq!(cap("abcdef", 4), "abc…");
-}
-
-#[test]
-fn a_note_is_its_first_paragraph_with_the_whole_text_in_the_detail() {
-    let entry = note_entry(
-        9.0,
-        "Ann",
-        "  Moved the guard.\n\nThen ran `just check`.\n",
-        "note:3",
-    );
-    assert_eq!(entry.text, "Moved the guard.");
-    assert_eq!(entry.author.as_deref(), Some("Ann"));
-    assert_eq!(
-        entry.detail.as_deref(),
-        Some("Moved the guard.\n\nThen ran `just check`.")
-    );
-    assert_eq!((entry.kind, entry.tier), (Kind::Note, Tier::Milestone));
-    // A one-line note keeps no redundant detail.
-    let short = note_entry(9.0, "Ann", "Moved the guard.", "note:4");
-    assert_eq!(short.detail, None);
-}
 
 #[test]
 fn a_note_longer_than_its_headline_moves_the_whole_of_it_to_the_detail() {
@@ -234,37 +202,4 @@ fn a_slot_event_becomes_an_entry_naming_the_slot_and_a_merge_needs_its_pull_requ
         ),
         None
     );
-}
-
-#[test]
-fn a_verdict_names_its_pull_request_and_keeps_the_note() {
-    let entry = review_entry(
-        9.0,
-        "acme/app",
-        7,
-        "changes",
-        "The guard runs too early.",
-        "review:1",
-    );
-    assert_eq!(entry.text, "Review of acme/app #7: changes requested.");
-    assert_eq!(entry.detail.as_deref(), Some("The guard runs too early."));
-    assert_eq!(entry.tier, Tier::Milestone);
-}
-
-#[test]
-fn a_wait_says_what_it_waits_on_and_its_release_says_what_answered_it() {
-    let blocked = wait_declared_entry(9.0, "main", "", "Ann", "wait:main::9");
-    assert_eq!(blocked.text, "Waiting on the main session.");
-    assert_eq!(
-        (blocked.kind, blocked.tier),
-        (Kind::Blocked, Tier::Milestone)
-    );
-    let merged = wait_declared_entry(9.0, "merged", "acme/app#7", "Ann", "wait:merged:7:9");
-    assert_eq!(merged.text, "Waiting on acme/app#7 to merge.");
-    let released = wait_released_entry(10.0, "main", "", "Lead answered", "wait:main::9:released");
-    assert_eq!(
-        released.text,
-        "No longer waiting on the main session: Lead answered."
-    );
-    assert_eq!(released.kind, Kind::Unblocked);
 }

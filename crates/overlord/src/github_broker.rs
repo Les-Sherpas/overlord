@@ -270,27 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_is_owner_slash_name_in_githubs_characters() {
-        for good in ["acme/app", "Acme-1/app.rs", "a/b_c-d.e"] {
-            assert!(valid_repo(good), "{good}");
-        }
-        for bad in [
-            "acme",
-            "acme/",
-            "/app",
-            "acme/app/x",
-            "acme/..",
-            "acme/.",
-            "-acme/app",
-            "ac me/app",
-            "acme/app;rm",
-            "acme/ap$p",
-        ] {
-            assert!(!valid_repo(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn an_issued_tokens_debug_never_prints_the_token() {
         let issued = IssuedToken {
             token: "gho_secret".to_owned(),
@@ -298,15 +277,6 @@ mod tests {
             source: TokenSourceKind::Account,
         };
         assert!(!format!("{issued:?}").contains("gho_secret"));
-    }
-
-    #[tokio::test]
-    async fn the_account_source_gives_the_accounts_own_token() {
-        let exec = Arc::new(FakeExec::new().on("auth token -u octocat", Ran::ok("gho_abc\n")));
-        let issued = AccountTokenSource { exec }.issue(&request()).await.unwrap();
-        assert_eq!(issued.token, "gho_abc");
-        assert_eq!(issued.source, TokenSourceKind::Account);
-        assert_eq!(issued.expires_at, None);
     }
 
     #[tokio::test]

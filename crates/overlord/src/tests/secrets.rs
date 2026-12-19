@@ -13,10 +13,9 @@ use crate::config::row::{Applies, NAME, SCOPE, Setting};
 use crate::config::settings;
 use crate::secrets::age::{identities, open_with, recipient_of};
 use crate::secrets::inventory::KeyStanding;
-use crate::secrets::store::{EventKind, FRAME, hint_of, valid_name, valid_value};
+use crate::secrets::store::{EventKind, FRAME, hint_of, valid_name};
 use crate::secrets::{
-    OVERLORD_SECRETS, PutKind, PutOutcome, Scope, SecretStore, command_value, read_secret,
-    require_secret,
+    OVERLORD_SECRETS, PutKind, PutOutcome, Scope, SecretStore, read_secret, require_secret,
 };
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use overlord_core::exec::Ran;
@@ -235,21 +234,6 @@ fn takes_names_as_a_var_does_and_never_echoes_a_refused_one() {
             .unwrap_err()
             .message()
             .contains("sk-live")
-    );
-}
-
-#[test]
-fn takes_1_byte_to_64_kib() {
-    assert!(valid_value("").unwrap_err().message().contains("empty"));
-    assert_eq!(
-        valid_value(&"x".repeat(64 * 1024)).unwrap().len(),
-        64 * 1024
-    );
-    assert!(
-        valid_value(&"x".repeat(64 * 1024 + 1))
-            .unwrap_err()
-            .message()
-            .contains("65537 bytes")
     );
 }
 
@@ -528,28 +512,6 @@ fn the_otlp_headers_secret_reaches_the_telemetry_config() {
         config.headers.get("api-key").map(String::as_str),
         Some("a=b")
     );
-}
-
-#[test]
-fn a_bang_value_resolves_through_its_command_and_a_failing_one_is_skipped_naming_it() {
-    let exec = FakeExec::new()
-        .on("echo tok", Ran::ok(" tok \n"))
-        .otherwise(Ran::code(1).with_err("nope"));
-    let timeout = crate::secrets::COMMAND_TIMEOUT;
-    let exe = "/bin/overlord";
-    assert_eq!(
-        command_value(&exec, "plain", "x", exe, timeout).unwrap(),
-        "plain"
-    );
-    assert_eq!(
-        command_value(&exec, "!echo tok", "x", exe, timeout).unwrap(),
-        "tok"
-    );
-    assert_eq!(
-        command_value(&exec, "!false", "the header", exe, timeout).unwrap_err(),
-        Error::Skipped("the header command failed: nope".to_owned())
-    );
-    assert_eq!(exec.calls()[0].argv, ["/bin/sh", "-c", "echo tok"]);
 }
 
 // ── secrets-settings.test.ts ────────────────────────────────────────────────────────────────────────────────────────

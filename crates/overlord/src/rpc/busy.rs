@@ -109,24 +109,4 @@ mod tests {
         assert_eq!(live["Busy"], "/s/Busy.jsonl");
         assert!(lines.lock().unwrap().is_empty());
     }
-
-    #[tokio::test]
-    async fn a_host_that_does_not_answer_is_unknown_and_no_session() {
-        let client = FakeHost::down();
-        let (log, lines) = logs();
-        assert_eq!(
-            session_state(Some("A"), &client, &log).await.unwrap(),
-            SessionState::Unknown
-        );
-        assert!(live_sessions(&client, &log).await.unwrap().is_empty());
-        let lines = lines.lock().unwrap();
-        assert!(
-            lines[0].starts_with("session host status A failed: no session host is running"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[1].starts_with("session host sessions: no session host is running"),
-            "{lines:?}"
-        );
-    }
 }

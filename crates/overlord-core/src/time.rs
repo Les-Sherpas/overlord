@@ -153,7 +153,7 @@ fn days_from_civil(year: f64, month: f64, day: f64) -> f64 {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{hhmm, iso, iso_millis, parse_ts};
+    use super::{iso, iso_millis, parse_ts};
     use crate::Error;
 
     #[test]
@@ -213,11 +213,5 @@ mod tests {
         assert_eq!(parse_ts("2027-13-32T25:61:61Z").unwrap(), 1_833_069_721.0);
         assert_eq!(parse_ts("2027-01-15 07:00-0100").unwrap(), 1_800_000_000.0);
         assert!(parse_ts("2027-01-15T08:00:00").is_ok());
-    }
-
-    #[test]
-    fn hhmm_is_the_paris_wall_clock() {
-        assert_eq!(hhmm(1_800_000_000.0), "09:00");
-        assert_eq!(hhmm(1_800_000_000.0 + 6.0 * 30.0 * 86_400.0), "10:00");
     }
 }

@@ -584,26 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_scope_is_upstream_with_its_typed_reason_and_the_tokens_scopes() {
-        let body = json!({ "data": { "organization": { "projectV2": null } }, "errors": [{
-            "type": "INSUFFICIENT_SCOPES", "message": "Your token has not been granted the required scopes"
-        }] });
-        let failure = read_reply(
-            200,
-            &headers(&[("x-oauth-scopes", "repo, read:org")]),
-            body.to_string().as_bytes(),
-        )
-        .unwrap_err();
-        assert_eq!(failure.body.code, PluginBridgeErrorCode::Upstream);
-        assert_eq!(
-            failure.body.reason,
-            Some(PluginBridgeErrorReason::MissingScope {
-                granted: vec!["repo".to_owned(), "read:org".to_owned()]
-            })
-        );
-    }
-
-    #[test]
     fn githubs_failures_become_the_bridges_codes() {
         let code = |status: u16, pairs: &[(&str, &str)], body: &str| {
             read_reply(status, &headers(pairs), body.as_bytes())

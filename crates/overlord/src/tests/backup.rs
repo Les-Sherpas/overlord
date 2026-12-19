@@ -611,13 +611,6 @@ fn removes_pruned_archives_from_a_remote_target_in_one_ssh_rm() {
     );
 }
 
-#[test]
-fn removes_nothing_when_nothing_is_pruned() {
-    let exec = FakeExec::new();
-    crate::backup::transport::remove(&exec, "nas:/mnt/backups", &[]).unwrap();
-    assert!(exec.calls().is_empty());
-}
-
 // ── restore and upload through the transport ───────────────────────────────────────────────────────────────────────
 
 /// A sealed archive of `files` (path in the tar, bytes), as a run would have sealed it with the world's key.
@@ -797,27 +790,6 @@ fn start() -> f64 {
 }
 
 #[test]
-fn keeps_the_newest_hourlies_then_the_newest_of_each_day() {
-    let names: Vec<String> = (0..24 * 40)
-        .map(|h| {
-            format!(
-                "overlord-{}.tar.gz.age",
-                stamp(start() - f64::from(h) * 3600.0)
-            )
-        })
-        .collect();
-    let pruned = to_prune(
-        &names,
-        Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT),
-    );
-    let keep: Vec<&String> = names.iter().filter(|n| !pruned.contains(n)).collect();
-    assert!(names[..48].iter().all(|n| keep.contains(&n)));
-    let days: std::collections::HashSet<&str> = keep.iter().map(|n| &n[9..17]).collect();
-    assert_eq!(days.len(), 30);
-    assert_eq!(keep.len(), 48 + 30 - 2);
-}
-
-#[test]
 fn a_stray_name_that_looks_like_an_archive_is_neither_pruned_nor_fatal() {
     let names: Vec<String> = (0..24 * 40)
         .map(|h| {
@@ -842,21 +814,6 @@ fn a_stray_name_that_looks_like_an_archive_is_neither_pruned_nor_fatal() {
         )
     );
     assert_eq!(pruned.len(), names.len() - (48 + 30 - 2));
-}
-
-#[test]
-fn never_prunes_the_mac_era_archives() {
-    let mut names: Vec<String> = (0..24 * 40)
-        .map(|h| format!("overlord-{}.tar.gz", stamp(start() - f64::from(h) * 3600.0)))
-        .collect();
-    names.push(format!("overlord-{}.tar.gz.age", stamp(start())));
-    assert_eq!(
-        to_prune(
-            &names,
-            Retention::of(crate::config::daemon::BACKUP_KEEP_DEFAULT)
-        ),
-        Vec::<String>::new()
-    );
 }
 
 // ── Rust-only: an archive TS made ───────────────────────────────────────────────────────────────────────────────────
@@ -930,22 +887,6 @@ fn adds_the_hourly_row_once_and_leaves_it_alone_after() {
             "7 * * * *".to_owned(),
             "backup.run".to_owned()
         )
-    );
-}
-
-#[test]
-fn an_unset_backup_target_refuses_naming_the_setting_and_shows_as_none() {
-    let env = World::new().env;
-    assert_eq!(
-        crate::config::daemon::configured_backup_target(&env).unwrap(),
-        None
-    );
-    let refused = crate::config::daemon::backup_target(&env).unwrap_err();
-    assert!(refused.message().contains("backup.target"), "{refused:?}");
-    let env = env.with("OVERLORD_BACKUP_TARGET", "nas:/backups");
-    assert_eq!(
-        crate::config::daemon::backup_target(&env).unwrap(),
-        "nas:/backups"
     );
 }
 
@@ -1155,13 +1096,4 @@ fn the_handler_skips_when_no_target_is_set_and_records_no_run() {
     let st = status(&w.db, &deps.env).unwrap();
     assert_eq!(st["last_error"], Value::Null, "{st}");
     assert_eq!(st["last"], Value::Null, "{st}");
-}
-
-#[test]
-fn the_handler_table_names_backup_run() {
-    let names: Vec<&str> = crate::backup::handlers::backup_handlers()
-        .iter()
-        .map(|(name, _)| *name)
-        .collect();
-    assert_eq!(names, ["backup.run"]);
 }

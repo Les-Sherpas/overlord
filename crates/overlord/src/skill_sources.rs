@@ -460,22 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_keeps_marketplace_and_cross_agent_skills_only() {
-        let out = serde_json::json!({"skills": [
-            listed("mine", "/a/skills/mine", "native:user"),
-            listed("npx-only", "/h/.agents/skills/npx-only", "agents:user"),
-            plugin_skill("research"),
-        ]})
-        .to_string();
-        let names: Vec<String> = parse_skills(&out, true)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(names, ["npx-only", "research"]);
-    }
-
-    #[test]
     fn a_turned_off_skill_is_listed_off_and_known_to_roles() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());

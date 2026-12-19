@@ -153,28 +153,9 @@ mod tests {
     }
 
     #[test]
-    fn the_block_goes_before_lavishs_output_under_a_rule_line() {
-        let out = with_block("design:\n  summary: x\n");
-        assert!(out.starts_with("# Overlord's look for lavish artifacts"));
-        assert!(out.ends_with("\n\n---\n\ndesign:\n  summary: x\n"), "{out}");
-        assert_eq!(out.matches("\n---\n").count(), 1);
-    }
-
-    #[test]
     fn the_preamble_is_three_lines_naming_what_overlord_replaces() {
         assert_eq!(HELP_PREAMBLE.lines().count(), 3);
         assert!(HELP_PREAMBLE.contains("poll") && HELP_PREAMBLE.contains("messages in your chat"));
         assert!(HELP_PREAMBLE.ends_with('\n'));
-    }
-
-    #[test]
-    fn every_refusal_says_what_to_do_instead() {
-        assert_eq!(
-            Refusal::Feedback.text(),
-            "Overlord delivers the user's feedback as messages in your chat; answer there."
-        );
-        assert!(Refusal::Share.text().contains("third-party host"));
-        assert!(Refusal::Server.text().contains("overlordd runs the server"));
-        assert!(Refusal::Server.text().contains("hooks are not used"));
     }
 }

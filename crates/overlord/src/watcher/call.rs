@@ -222,28 +222,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_sonnet_on_mimic_at_low_effort() {
-        assert_eq!(
-            target(crate::config::stored::WATCHERS_MODEL_DEFAULT).unwrap(),
-            Target {
-                model: "claude-sonnet-5-5".to_owned(),
-                effort: Some("low".to_owned())
-            }
-        );
-    }
-
-    #[test]
-    fn a_mimic_tier_keeps_its_level() {
-        assert_eq!(
-            target("mimic/auto-eco:high").unwrap(),
-            Target {
-                model: "auto-eco".to_owned(),
-                effort: Some("high".to_owned())
-            }
-        );
-    }
-
-    #[test]
     fn another_provider_or_level_is_refused_naming_the_setting() {
         for other in ["openai/gpt-5", "anthropic/claude-sonnet-5-5:low"] {
             let err = target(other).unwrap_err();

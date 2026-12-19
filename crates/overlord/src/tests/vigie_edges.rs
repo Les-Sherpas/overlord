@@ -100,37 +100,6 @@ fn a_status_no_http_response_can_carry_is_an_internal_error_not_a_panic() {
 }
 
 #[tokio::test]
-async fn what_vigie_answers_when_it_took_nothing_becomes_the_refusal_its_status_names() {
-    let said = |status: u16, body: &str| {
-        verbs::failure(&Forwarded {
-            status,
-            body: body.to_owned(),
-        })
-    };
-    assert_eq!(
-        said(404, r#"{"error":"no such to-do"}"#),
-        Error::NotFound("no such to-do".to_owned())
-    );
-    assert_eq!(
-        said(409, r#"{"error":"already closed"}"#),
-        Error::refused("already closed")
-    );
-    assert_eq!(said(400, "  plain words \n"), Error::refused("plain words"));
-    assert_eq!(
-        said(503, r#"{"error":"starting"}"#),
-        Error::Unavailable("starting".to_owned())
-    );
-    assert_eq!(
-        said(500, r#"{"error":"boom"}"#),
-        Error::internal("Vigie answered 500: boom")
-    );
-    assert_eq!(
-        said(502, "<html>bad gateway</html>"),
-        Error::internal("Vigie answered 502: <html>bad gateway</html>")
-    );
-}
-
-#[tokio::test]
 async fn a_caller_is_the_principal_it_proves_and_a_claimed_session_is_refused() {
     let w = World::new();
     let db = w.f.open_db();

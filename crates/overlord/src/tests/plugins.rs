@@ -322,33 +322,6 @@ fn a_permission_kind_is_listed_once() {
 
 // ---- grants ----
 
-fn permissions_of(value: &Value) -> Vec<crate::plugins::permission::Permission> {
-    serde_json::from_value(value.clone()).unwrap()
-}
-
-#[test]
-fn a_grant_key_ignores_the_order_of_permissions_and_scopes_but_not_their_content() {
-    use crate::plugins::grants::{Components, grant_key};
-    let c = Components::default();
-    let a = permissions_of(&json!([
-        { "kind": "pins.read" },
-        { "kind": "links", "origins": ["https://b.example", "https://a.example"] }
-    ]));
-    let b = permissions_of(&json!([
-        { "kind": "links", "origins": ["https://a.example", "https://b.example", "https://a.example"] },
-        { "kind": "pins.read" }
-    ]));
-    assert_eq!(grant_key(&a, &c), grant_key(&b, &c));
-    let wider = permissions_of(&json!([
-        { "kind": "pins.read" },
-        { "kind": "links", "origins": ["https://a.example", "https://b.example", "https://c.example"] }
-    ]));
-    assert_ne!(grant_key(&a, &c), grant_key(&wider, &c));
-    let fewer = permissions_of(&json!([{ "kind": "pins.read" }]));
-    assert_ne!(grant_key(&a, &c), grant_key(&fewer, &c));
-    assert_eq!(grant_key(&a, &c).len(), 64);
-}
-
 #[test]
 fn the_components_of_a_package_are_its_skills_and_the_mcp_servers_omp_would_load() {
     use crate::plugins::grants::{Components, McpTransport};
@@ -1025,27 +998,6 @@ async fn an_unknown_or_revoked_capability_opens_nothing() {
         fetch(&rig.app, &src).await.0,
         StatusCode::NOT_FOUND,
         "a logout ends it"
-    );
-}
-
-#[test]
-fn the_kit_goes_before_head_and_body_closers_wherever_they_are_and_at_the_edges_when_missing() {
-    let page = frame::inject_kit("<HTML><HEAD></HEAD><BODY>x</BODY></HTML>", "c");
-    assert!(
-        page.contains("plugin.css\"></HEAD>")
-            && page.contains("plugin-bridge.js\"></script></BODY>"),
-        "{page}"
-    );
-    let bare = frame::inject_kit("<p>hi</p>", "c");
-    assert!(
-        bare.starts_with("<link ") && bare.ends_with("</script>"),
-        "{bare}"
-    );
-    assert_eq!(bare.matches("<p>hi</p>").count(), 1);
-    let src = frame::frame_src("CAP", "dir/my file.html", "tok");
-    assert_eq!(
-        src,
-        "/plugins/v/CAP/dir/my%20file.html?plugin_load_token=tok"
     );
 }
 
@@ -2841,7 +2793,7 @@ fn the_bridge_names_the_topics_a_screen_may_subscribe_to_and_nothing_else() {
 // ---- the author workflow: the plugin check and dev folders ----
 
 use crate::plugins::check::check_folder;
-use crate::plugins::dev::{change_print, check_dev_dirs};
+use crate::plugins::dev::change_print;
 
 /// A `plugin.json` as an author writes it: [`manifest_json`] with the `$schema` Agent Plugins requires.
 fn author_json(name: &str, block: &Value) -> Value {
@@ -3019,14 +2971,6 @@ fn the_check_verb_prints_a_typed_report_and_exits_one_unless_the_plugin_is_ok() 
         report["errors"][0]["pointer"],
         "/extensions/com.les-sherpas.overlord/screens/0/icon"
     );
-}
-
-#[test]
-fn dev_folders_are_absolute_or_under_home() {
-    assert!(check_dev_dirs("/a/b, ~/c ,").is_ok());
-    assert!(check_dev_dirs("").is_ok());
-    let refused = check_dev_dirs("/a, relative/dir").unwrap_err().to_string();
-    assert!(refused.contains("relative/dir"), "{refused}");
 }
 
 #[test]
@@ -3881,29 +3825,6 @@ fn an_omp_without_a_typed_marketplace_list_moves_nothing_and_says_so() {
 }
 
 #[test]
-fn the_overlord_repository_is_recognised_in_every_form_a_marketplace_source_takes() {
-    use crate::plugins::marketplace::is_legacy_source;
-    for source in [
-        "Les-Sherpas/overlord",
-        "les-sherpas/overlord/",
-        "https://github.com/Les-Sherpas/overlord",
-        "https://github.com/Les-Sherpas/overlord.git",
-        "git@github.com:Les-Sherpas/overlord.git",
-        "ssh://git@github.com/Les-Sherpas/overlord.git",
-    ] {
-        assert!(is_legacy_source(source), "{source}");
-    }
-    for source in [
-        "Les-Sherpas/overlord-plugins",
-        "https://github.com/Les-Sherpas/overlord-plugins.git",
-        "someone/overlord",
-        "/Users/dev/perso/overlord",
-    ] {
-        assert!(!is_legacy_source(source), "{source}");
-    }
-}
-
-#[test]
 fn the_marketplace_setting_defaults_to_overlords_plugins_and_refuses_what_omp_cannot_take() {
     use crate::plugins::marketplace::{check_marketplace, marketplace};
     let f = Fixture::new();
@@ -4656,38 +4577,6 @@ fn adding_a_marketplace_omp_already_has_from_that_source_is_no_error_and_changes
         panic!("the same name from another source stays omp's refusal");
     };
     assert_eq!(code, OmpErrorCode::MarketplaceAlreadyExists);
-}
-
-#[test]
-fn two_sources_are_the_same_marketplace_in_any_spelling_of_one_github_repository() {
-    use crate::plugins::manage::same_source;
-    for (a, b) in [
-        (
-            "Les-Sherpas/overlord-plugins",
-            "https://github.com/les-sherpas/overlord-plugins.git",
-        ),
-        (
-            "Les-Sherpas/overlord-plugins",
-            "git@github.com:Les-Sherpas/overlord-plugins.git",
-        ),
-        ("/srv/plugins/", "/srv/plugins"),
-    ] {
-        assert!(same_source(a, b), "{a} = {b}");
-    }
-    for (a, b) in [
-        ("Les-Sherpas/overlord-plugins", "Les-Sherpas/overlord"),
-        ("/srv/Plugins", "/srv/plugins"),
-        (
-            "Les-Sherpas/overlord-plugins",
-            "/srv/Les-Sherpas/overlord-plugins",
-        ),
-        (
-            "https://gitlab.com/les-sherpas/plugins",
-            "les-sherpas/plugins",
-        ),
-    ] {
-        assert!(!same_source(a, b), "{a} ≠ {b}");
-    }
 }
 
 #[test]

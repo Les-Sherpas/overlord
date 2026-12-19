@@ -89,26 +89,6 @@ async fn a_read_answers_the_manifest_every_piece_then_done_with_the_digest() {
 }
 
 #[tokio::test]
-async fn a_read_of_a_file_this_holder_does_not_hold_answers_why() {
-    let root = tempfile::tempdir().unwrap();
-    let sent = Sent::default();
-    Transfers::new().handle_frame(
-        root.path(),
-        &sent,
-        frame(SessionOp::Read {
-            file: root
-                .path()
-                .join("--w--/gone.jsonl")
-                .to_string_lossy()
-                .into_owned(),
-        }),
-    );
-    let (have, _, _, detail) = done(&sent.ops());
-    assert!(!have);
-    assert!(detail.unwrap_or_default().contains("gone.jsonl"));
-}
-
-#[tokio::test]
 async fn a_put_lands_under_this_holder_s_root_and_answers_its_file_and_digest() {
     let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();

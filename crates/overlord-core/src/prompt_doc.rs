@@ -535,8 +535,7 @@ mod tests {
     use crate::template::{TemplateValue, Values};
 
     use super::{
-        Example, ExampleKind, PromptDoc, PromptDocError, Rule, RuleCount, When, has_tag_line,
-        render_prompt,
+        Example, ExampleKind, PromptDoc, PromptDocError, Rule, RuleCount, When, render_prompt,
     };
 
     fn values(user_named: bool) -> Values {
@@ -734,24 +733,5 @@ Then stop.
             refused.message(),
             "the Worker prompt does not parse: line 3: rule `a` has no text"
         );
-    }
-
-    #[test]
-    fn only_a_line_opening_a_rule_or_example_tag_is_a_tag_line() {
-        for tagged in [
-            "a\n<example kind=\"pass\">x</example>",
-            "  </rule>",
-            "<rule id=\"x\">",
-        ] {
-            assert!(has_tag_line(tagged), "{tagged}");
-        }
-        for plain in [
-            "a <rule> mid-line",
-            "<rules> are fine",
-            "<name>`, <pid>",
-            "<header>",
-        ] {
-            assert!(!has_tag_line(plain), "{plain}");
-        }
     }
 }

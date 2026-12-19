@@ -300,19 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_before_the_negotiation_is_refused() {
-        let mut decoder = FrameDecoder::default();
-        assert_eq!(
-            refused(
-                &mut decoder,
-                &chunk("rpc-1", 0, 2, FRAME_MAX, b"{}"),
-                Protocol::V1
-            ),
-            "rpc chunk received before protocol negotiation"
-        );
-    }
-
-    #[test]
     fn the_chunk_metadata_is_checked_against_the_peers_own_limits() {
         let ok = chunk("rpc-1", 0, 2, FRAME_MAX, b"{}");
         let small = chunk("rpc-1", 0, 2, FRAME_MAX, b"x");

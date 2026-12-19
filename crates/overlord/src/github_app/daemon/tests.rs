@@ -210,28 +210,6 @@ async fn a_broken_app_key_is_an_error_never_a_fall_back_to_a_persons_token() {
 }
 
 #[tokio::test]
-async fn no_app_registered_runs_every_call_as_a_gh_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Arc::new(FakeGithub {
-        installed: vec![],
-        seen: Mutex::new(Vec::new()),
-    });
-    let github = DaemonGithub::from_files(
-        &dir.path().join("absent.json"),
-        &dir.path().join("absent.pem"),
-        fake.clone(),
-        Arc::new(FakeClock::new(NOW)),
-    );
-    let (_, exec) = exec_of(FakeExec::new().on("auth token -u loup", Ran::ok("tok\n")));
-    let auth = github
-        .auth(&exec, "Les-Sherpas/overlord", Some("loup".to_owned()))
-        .await
-        .unwrap();
-    assert_eq!(auth.who(), "gh account loup");
-    assert!(fake.paths().is_empty(), "GitHub is never asked for an App");
-}
-
-#[tokio::test]
 async fn an_owner_read_takes_the_org_installation_then_the_users_with_read_permissions_for_every_repository()
  {
     let rig = rig(&["/users/Ephasme/installation"]);

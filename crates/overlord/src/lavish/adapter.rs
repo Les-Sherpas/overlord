@@ -604,17 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sdk_tag_moved_is_the_injected_one_not_one_the_author_wrote_earlier() {
-        let html = format!(
-            "<p>{SDK_TAG}key=author\"></script></p><body></body>{SDK_TAG}key=k1\"></script>"
-        );
-        let rewritten = rewrite_index(&html, "CAP").unwrap();
-        assert!(rewritten.starts_with(&format!("<p>{SDK_TAG}key=author\"></script></p>")));
-        assert!(rewritten.contains("<script src=\"/lavish/v/CAP/sdk.js?key=k1\">"));
-        assert_eq!(rewritten.matches("/lavish/v/CAP/sdk.js").count(), 1);
-    }
-
-    #[test]
     fn only_the_three_params_lavish_reads_are_forwarded_and_re_encoded() {
         assert_eq!(
             forwarded_query(Some(

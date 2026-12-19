@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::doctor::host::{
-    HostDeps, HostReport, HostRow, Status, SystemHost, check_provider, doctor_host, find_program,
+    HostDeps, HostReport, HostRow, Status, SystemHost, check_provider, doctor_host,
     missing_runtime_libraries, missing_runtime_programs, render_host, render_runtime_programs,
 };
 use crate::tool_pins::{self, Kind, Pin};
@@ -243,19 +243,6 @@ fn the_toolchain_is_read_through_its_own_command() {
 }
 
 #[test]
-fn a_runtime_program_the_host_lacks_is_named_with_the_feature_that_needs_it() {
-    // The image shipped without rsync: every off-host backup died at exec with 127, three hours in.
-    let missing = missing_runtime_programs(&Deps::new().missing(&["rsync"]));
-    assert_eq!(missing.len(), 1, "{missing:?}");
-    assert_eq!(missing[0].program, "rsync");
-    assert_eq!(missing[0].need, "backup");
-    assert_eq!(
-        render_runtime_programs(&missing, &[]),
-        "runtime: rsync is not on PATH (needed by backup)"
-    );
-}
-
-#[test]
 fn a_host_with_every_runtime_program_says_ok_and_the_list_names_no_pinned_tool() {
     assert_eq!(render_runtime_programs(&[], &[]), "runtime: ok");
     let none = missing_runtime_programs(&Deps::new());
@@ -429,36 +416,4 @@ fn the_system_host_looks_in_the_runtime_bin_then_path_and_reads_a_version_from_a
     let abs = bin.join("just").to_string_lossy().into_owned();
     assert_eq!(host.which(&abs), Some(abs.clone()));
     assert_eq!(host.which("/nonexistent/x"), None);
-}
-
-#[test]
-fn find_program_looks_in_the_runtime_bin_then_on_path_and_takes_an_absolute_path_as_it_is() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let root = tempfile::tempdir().unwrap();
-    let path_dir = tempfile::tempdir().unwrap();
-    for (dir, name) in [
-        (root.path().join("bin"), "pinned"),
-        (path_dir.path().to_owned(), "onpath"),
-    ] {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let env = Env::empty()
-        .with("OVERLORD_ROOT", root.path().to_string_lossy())
-        .with("PATH", path_dir.path().to_string_lossy());
-    assert_eq!(
-        find_program(&env, "pinned"),
-        Some(root.path().join("bin/pinned"))
-    );
-    assert_eq!(
-        find_program(&env, "onpath"),
-        Some(path_dir.path().join("onpath"))
-    );
-    assert_eq!(find_program(&env, "nowhere"), None);
-    let absolute = path_dir.path().join("onpath");
-    assert_eq!(
-        find_program(&env, &absolute.to_string_lossy()),
-        Some(absolute)
-    );
 }

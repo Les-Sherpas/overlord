@@ -127,16 +127,6 @@ async fn the_call_posts_the_strict_tool_with_the_key_and_returns_the_tools_input
 }
 
 #[tokio::test]
-async fn a_mimic_that_is_not_set_up_fails_the_call_before_any_request() {
-    let world = World::new();
-    let http = Scripted::replying(200, "{}");
-    let err = ask(&world.env, http.clone()).await.unwrap_err();
-    assert_eq!(err.exit_code(), 2);
-    assert!(err.message().starts_with("Mimic is not set up"), "{err}");
-    assert!(http.seen.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_request_that_got_no_reply_names_the_mimic_it_could_not_reach() {
     let (_world, env) = world(URL);
     let http = Scripted::with(Err(Error::refused_with("connection reset", 2)));

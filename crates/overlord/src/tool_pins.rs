@@ -294,12 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_pins_a_fork_build_by_its_semver_pre_release() {
-        let pins = read("binary omp 19.7.0-spare.2 min=19.4.0").unwrap();
-        assert_eq!(pins[0].version, "19.7.0-spare.2");
-    }
-
-    #[test]
     fn the_embedded_lock_parses_and_omp_carries_its_gate() {
         read(EMBEDDED).unwrap();
         assert!(get(Kind::Binary, "bun").is_some());

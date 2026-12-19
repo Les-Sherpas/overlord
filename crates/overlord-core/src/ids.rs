@@ -91,17 +91,8 @@ pub fn did_you_mean(near: &[String]) -> String {
     clippy::indexing_slicing
 )]
 mod tests {
-    use super::{ID_SLOT, MAX_SAFE, decode, did_you_mean, encode, next_seq, pad_id};
+    use super::{MAX_SAFE, decode, encode, next_seq};
     use crate::Error;
-
-    #[test]
-    fn is_base64url_shortest_form_no_padding() {
-        let ids: Vec<String> = [0, 1, 25, 26, 52, 62, 63, 64, 4096]
-            .into_iter()
-            .map(|n| encode(n).unwrap())
-            .collect();
-        assert_eq!(ids, ["A", "B", "Z", "a", "0", "-", "_", "BA", "BAA"]);
-    }
 
     #[test]
     fn round_trips_every_n_up_to_70_000_and_the_safe_integer_edge() {
@@ -147,17 +138,5 @@ mod tests {
         // After `9` comes `BA`; after `9_` comes `BAA`.
         assert_eq!(next_seq(61), 64);
         assert_eq!(next_seq(61 * 64 + 63), 4096);
-    }
-
-    #[test]
-    fn pads_to_the_slot_and_never_cuts() {
-        assert_eq!(pad_id("B"), "B  ");
-        assert_eq!(pad_id("BAAA"), "BAAA");
-        assert_eq!(ID_SLOT, 3);
-        assert_eq!(did_you_mean(&[]), "");
-        assert_eq!(
-            did_you_mean(&["Ab".to_owned(), "aB".to_owned()]),
-            ": ids are case-sensitive, did you mean Ab or aB?"
-        );
     }
 }

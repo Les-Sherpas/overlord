@@ -411,14 +411,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn the_next_run_never_lands_in_the_past() {
-        let deps = WatcherDeps {
-            http: Arc::new(overlord_core::http::HttpClient::new(&Env::empty()).unwrap()),
-            env: Env::empty(),
-            jitter: Arc::new(|| -120.0),
-        };
-        assert!(next_run(30, &deps, 1_000.0) >= 1_001.0);
-    }
 }

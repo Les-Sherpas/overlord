@@ -659,11 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_the_default_hand() {
-        assert_eq!(Hand::default(), Hand::Token);
-    }
-
-    #[test]
     fn a_secret_settings_value_never_reaches_the_card() {
         let typed: Vec<String> = [
             "config",

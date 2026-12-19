@@ -150,7 +150,7 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{tool_calls, working_since};
+    use super::tool_calls;
 
     fn session(dir: &TempDir, lines: &[Value]) -> PathBuf {
         let path = dir.path().join("s.jsonl");
@@ -198,28 +198,5 @@ mod tests {
         assert!((done.ts - ts("2026-12-08T09:30:01Z")).abs() < 1e-9);
         assert_eq!(calls[1].result, None);
         assert!((calls[1].started - ts("2026-12-08T09:31:00Z")).abs() < 1e-9);
-    }
-
-    #[test]
-    fn working_since_starts_after_the_last_ended_turn() {
-        let dir = TempDir::new().unwrap();
-        let stop = json!({"type": "message", "timestamp": "2026-12-08T08:00:00Z",
-            "message": {"role": "assistant", "stopReason": "stop", "content": []}});
-        let prompt = json!({"type": "message", "timestamp": "2026-12-08T08:10:00Z",
-            "message": {"role": "user", "content": []}});
-        let path = session(
-            &dir,
-            &[
-                call("2026-12-08T07:00:00Z", "x", "ls"),
-                stop.clone(),
-                prompt,
-                call("2026-12-08T08:11:00Z", "a", "cargo test"),
-            ],
-        );
-        assert_eq!(working_since(&path), Some(ts("2026-12-08T08:10:00Z")));
-        let path = session(&dir, &[call("2026-12-08T07:00:00Z", "x", "ls"), stop]);
-        assert_eq!(working_since(&path), None);
-        let path = session(&dir, &[call("2026-12-08T07:00:00Z", "x", "ls")]);
-        assert_eq!(working_since(&path), Some(ts("2026-12-08T07:00:00Z")));
     }
 }

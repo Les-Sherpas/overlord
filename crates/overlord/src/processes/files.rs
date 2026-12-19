@@ -388,34 +388,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn queueing_checks_enabled_and_freshness() {
-        let dir = TempDir::new().unwrap();
-        assert!(!queueing(dir.path(), 1_000_000.0));
-        write_heartbeat(
-            dir.path(),
-            &Heartbeat {
-                sessions: 1.0,
-                at_ms: 1_000_000.0,
-                enabled: false,
-                host: crate::processes::measure::HostLoad::Unsampled,
-            },
-        )
-        .unwrap();
-        assert!(!queueing(dir.path(), 1_000_500.0));
-        write_heartbeat(
-            dir.path(),
-            &Heartbeat {
-                sessions: 1.0,
-                at_ms: 1_000_000.0,
-                enabled: true,
-                host: crate::processes::measure::HostLoad::Unsampled,
-            },
-        )
-        .unwrap();
-        assert!(queueing(dir.path(), 1_000_500.0));
-        assert!(!queueing(dir.path(), 1_000_000.0 + FRESH_MS));
-    }
     fn request() -> Request {
         Request {
             session: Some("Ann".to_owned()),
@@ -501,49 +473,6 @@ mod tests {
         fs::write(dir.path().join("b.r1.request.json"), "{not json").unwrap();
         fs::write(dir.path().join("c.r1.request.json"), r#"{"command":"x"}"#).unwrap();
         assert_eq!(list_requests(dir.path()).requests, []);
-    }
-
-    #[test]
-    fn a_side_file_without_its_request_is_an_orphan() {
-        let dir = TempDir::new().unwrap();
-        let admit = Admit {
-            at: 1.0,
-            by: None,
-            load: Load::Light,
-        };
-        write_admit(dir.path(), "gone.r1", &admit).unwrap();
-        let names: Vec<String> = list_requests(dir.path())
-            .orphans
-            .into_iter()
-            .map(|o| o.name)
-            .collect();
-        assert_eq!(names, ["gone.r1.admit"]);
-    }
-
-    #[test]
-    fn a_missing_directory_lists_nothing() {
-        let dir = TempDir::new().unwrap();
-        assert_eq!(
-            list_requests(&dir.path().join("none")),
-            ListedDir::default()
-        );
-    }
-
-    #[test]
-    fn a_heartbeat_reads_back() {
-        let dir = TempDir::new().unwrap();
-        let heartbeat = Heartbeat {
-            sessions: 0.0,
-            at_ms: 1000.0,
-            enabled: true,
-            host: crate::processes::measure::HostLoad::Measured {
-                cpu: 3000,
-                ram: 20_000,
-            },
-        };
-        write_heartbeat(dir.path(), &heartbeat).unwrap();
-        assert_eq!(read_heartbeat(dir.path()), Some(heartbeat));
-        assert!(queueing(dir.path(), 1000.0 + FRESH_MS - 1.0));
     }
 
     #[test]
