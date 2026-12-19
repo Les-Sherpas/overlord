@@ -34,7 +34,7 @@ test-scripts:
     bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
     exit "$status"
 
-[doc("Print the Rust coverage table of the last `just test` or `just coverage` run (product code, test modules left out), save its total in target/coverage/rust.json and fail under the floor; ARGS go to each `cargo llvm-cov report` (CI: `--nextest-archive-file <archive>`)")]
+[doc("Print the Rust coverage table of the last `just test` or `just coverage` run (product code, test modules left out), save its total in target/coverage/rust.json and fail under the floor; ARGS go to each `cargo llvm-cov report`")]
 coverage-rust-table *args:
     mkdir -p target/llvm-cov target/coverage
     # -v logs the llvm-cov command, whose -object arguments are the objects this report reads.

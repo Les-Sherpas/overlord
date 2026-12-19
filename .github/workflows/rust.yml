@@ -185,9 +185,9 @@ jobs:
           pattern: rust-profile-*
           path: ${{ runner.temp }}/profiles
           merge-multiple: true
-      # `cargo llvm-cov report --nextest-archive-file` reads the objects where `cargo llvm-cov nextest --archive-file`
-      # extracts them (target/llvm-cov-target/target/<profile>), and, with no .profraw there, the merged profile
-      # target/llvm-cov-target/<workspace directory name>.profdata.
+      # `cargo llvm-cov report` reads the objects nextest extracted (target/llvm-cov-target/debug) and, with no .profraw
+      # there, the merged profile target/llvm-cov-target/<workspace directory name>.profdata. Not
+      # `--nextest-archive-file`: that mode looks under target/llvm-cov-target/target/, where nextest extracts nothing.
       - name: just coverage-rust-table
         run: |
           . scripts/ci/linux-env-rust.sh
@@ -199,4 +199,5 @@ jobs:
           ls -l "$RUNNER_TEMP"/profiles
           time scripts/ci/llvm-profdata.sh merge -sparse "$RUNNER_TEMP"/profiles/*.profdata \
             -o "target/llvm-cov-target/$(basename "$PWD").profdata"
-          just coverage-rust-table --nextest-archive-file "$archive"
+          ls target/llvm-cov-target
+          just coverage-rust-table
