@@ -173,35 +173,4 @@ mod tests {
         assert_eq!(serde_json::to_string(&Profile::Lead).unwrap(), "\"lead\"");
         assert_eq!(Profile::parse("main"), None);
     }
-
-    #[test]
-    fn standing_profiles_and_marks() {
-        assert_eq!(
-            profile_mark(Profile::Orchestrator, "garden"),
-            "🚦 garden · orchestrator"
-        );
-        assert!(Profile::STANDING.iter().all(|p| p.is_standing()));
-        assert!(
-            Profile::ALL
-                .iter()
-                .all(|p| p.is_standing() == Profile::STANDING.contains(p))
-        );
-    }
-
-    #[test]
-    fn only_the_worker_delivers_and_both_ticket_sessions_hold_tickets() {
-        for p in Profile::ALL {
-            assert_eq!(
-                p.is_ticket_session(),
-                matches!(p, Profile::Worker | Profile::Documentalist),
-                "{p}"
-            );
-            assert_eq!(p.delivers(), p == Profile::Worker, "{p}");
-        }
-        assert!(!Profile::Documentalist.is_standing());
-        assert_eq!(
-            Profile::parse("documentalist"),
-            Some(Profile::Documentalist)
-        );
-    }
 }

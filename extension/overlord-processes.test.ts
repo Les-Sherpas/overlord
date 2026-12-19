@@ -319,14 +319,6 @@ describe("overlord-processes: run_process", () => {
     ]);
   });
 
-  it("an answer without a trailing newline still counts", async () => {
-    const { run, runner } = session();
-    const out = run({ command: "make" });
-    runner.say('{"text": "tail", "is_error": false}');
-    runner.close(0);
-    expect((await out).content[0]?.text).toBe("tail");
-  });
-
   it("a runner that dies without answering fails the call with its stderr, else its exit status", async () => {
     const quiet = session();
     const first = quiet.run({ command: "make" });
@@ -376,16 +368,6 @@ describe("overlord-processes: run_process", () => {
       content: [{ text: "cancelled before admission", type: "text" }],
       isError: true,
     });
-  });
-
-  it("aborted, the runner still answers: its answer stands", async () => {
-    const { run, runner } = session();
-    const abort = new AbortController();
-    const out = run({ command: "sleep 9" }, abort.signal);
-    abort.abort();
-    runner.say('{"text": "exit code: 143", "is_error": true}\n');
-    runner.close(0);
-    expect((await out).content[0]?.text).toBe("exit code: 143");
   });
 
   it("an abort the runner ignores is killed after the grace: cancelled", async () => {

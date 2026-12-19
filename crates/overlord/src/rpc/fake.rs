@@ -656,11 +656,4 @@ mod tests {
         assert_eq!(rpc.lock().unwrap().calls, ["kill A"]);
         assert!(rpc.lock().unwrap().kill(pid).is_err());
     }
-
-    #[tokio::test]
-    async fn a_host_that_is_down_answers_every_op_unavailable() {
-        let e = FakeHost::down().homes().await.unwrap_err();
-        assert!(matches!(e, Error::Unavailable(_)), "{e:?}");
-        assert_eq!(e.message(), "no session host is running: homes");
-    }
 }

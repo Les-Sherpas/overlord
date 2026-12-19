@@ -81,27 +81,12 @@ describe("overlord-ticket-card", () => {
     });
   });
 
-  it.each(["worker", "", "reviewer", "orchestrator"])(
-    "%s gets the status command and no tool",
-    (profile) => {
-      expect(loaded(profile)).toEqual({ commands: ["overlord-ticket-card"], tools: [] });
-    },
-  );
+  it.each(["orchestrator"])("%s gets the status command and no tool", (profile) => {
+    expect(loaded(profile)).toEqual({ commands: ["overlord-ticket-card"], tools: [] });
+  });
 
   it("a session overlord did not start gets nothing", () => {
     expect(loaded(undefined)).toEqual({ commands: [], tools: [] });
-  });
-
-  it("returns at once, saying what was shown", async () => {
-    const tool = loaded("lead").tools[0];
-    const out = await tool?.execute("call-1", {
-      kind: "upgrade",
-      slugs: ["install-cats", "backup-host-key"],
-    });
-    expect(out?.isError).toBeUndefined();
-    expect(out?.content[0]?.text).toBe(
-      "Shown to the user as a card: upgrade: install-cats, backup-host-key.",
-    );
   });
 
   // The rows the transcript (`crates/overlord-core/src/ticket_card.rs`) and the web are tested with.

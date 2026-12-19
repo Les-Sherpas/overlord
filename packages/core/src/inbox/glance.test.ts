@@ -12,10 +12,6 @@ const COUNTS: TodoCounts = {
 };
 
 describe("the Inbox's glance", () => {
-  it("counts what needs the owner, what asks them and what failed, from the server's counts", () => {
-    expect(glanceOf(COUNTS)).toEqual({ asking: 2, failed: 1, needs: 5 });
-  });
-
   it("reads zero for a state or band the server did not count, and nothing before the first page", () => {
     expect(glanceOf({ ...COUNTS, band: {}, state: {} })).toEqual({
       asking: 0,

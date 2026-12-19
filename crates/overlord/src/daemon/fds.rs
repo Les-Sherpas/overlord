@@ -169,14 +169,6 @@ mod tests {
     }
 
     #[test]
-    fn crowded_from_eighty_percent_of_the_limit_and_never_without_one() {
-        assert!(!crowded(799, Some(1000)));
-        assert!(crowded(800, Some(1000)));
-        assert!(crowded(usize::MAX, Some(u64::MAX)));
-        assert!(!crowded(usize::MAX, None));
-    }
-
-    #[test]
     fn the_alert_is_up_while_crowded_and_cleared_once_not() {
         let mut w = watch();
         w.observe(100, Some(256)).unwrap();

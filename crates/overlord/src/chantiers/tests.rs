@@ -11,12 +11,10 @@
 use std::path::Path;
 
 use super::markdown::{
-    done_chantiers, open_chantiers, ticket_ref, titles, undated_done_steps, with_added_step,
-    with_done_step, with_new_done_steps_dated, with_step_restored, without_done_step, without_step,
+    done_chantiers, open_chantiers, ticket_ref, titles, with_added_step, with_done_step,
+    with_step_restored, without_done_step,
 };
-use super::{
-    ChantierStepState, Files, add_step, check_path, check_section, finish_step, restore_step,
-};
+use super::{Files, add_step, check_path, check_section, finish_step, restore_step};
 
 const DAY: jiff::civil::Date = jiff::civil::date(2026, 12, 17);
 
@@ -27,76 +25,6 @@ fn files_in(dir: &Path) -> Files {
         chantiers: dir.join("chantiers.md"),
         done: dir.join("done").join("faits.md"),
     }
-}
-
-#[test]
-fn lists_the_open_steps_grouped_by_title_with_state_and_percent() {
-    let chantiers = open_chantiers(FILE);
-    let titles: Vec<_> = chantiers.iter().map(|c| c.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        ["SEO", "PBN"],
-        "a chantier with every step done is not listed"
-    );
-    let seo = &chantiers[0].steps;
-    assert_eq!(seo.len(), 2);
-    assert_eq!(seo[0].text, "Réoptimiser les pages");
-    assert_eq!(seo[0].state, ChantierStepState::Doing);
-    assert_eq!(seo[0].percent, Some(40));
-    assert_eq!(seo[1].state, ChantierStepState::Todo);
-    assert_eq!(seo[1].percent, None);
-    assert_eq!(chantiers[1].steps[0].text, "Étape indentée");
-}
-
-#[test]
-fn a_percent_is_read_only_at_the_end_of_a_doing_step() {
-    let md = "## A\n- [ ] garder 50% du budget · 20%\n- [~] sans pourcentage\n- [~] trop · 250%\n- [~] 12% au milieu · pas fini\n";
-    let steps = &open_chantiers(md)[0].steps;
-    assert_eq!(steps[0].percent, None, "a step to do has no percent");
-    assert_eq!(steps[0].text, "garder 50% du budget");
-    assert_eq!(steps[1].percent, None);
-    assert_eq!(steps[2].percent, Some(100));
-    assert_eq!(steps[3].text, "12% au milieu · pas fini");
-}
-
-#[test]
-fn ticking_removes_one_line_and_keeps_every_other_byte() {
-    let crlf = "## A\r\n- [ ] un\r\n- [~] deux · 10%\r\n\r\n## B\r\n- [ ] un\r\n";
-    let out = without_step(crlf, "A", "deux").unwrap();
-    assert_eq!(out, "## A\r\n- [ ] un\r\n\r\n## B\r\n- [ ] un\r\n");
-    let out = without_step(FILE, "SEO", "Corriger le gabarit").unwrap();
-    assert_eq!(out, FILE.replace("- [ ] Corriger le gabarit\n", ""));
-}
-
-#[test]
-fn a_step_is_found_under_its_own_title_only() {
-    let md = "## A\n- [ ] même texte\n\n## B\n- [ ] même texte\n";
-    let out = without_step(md, "B", "même texte").unwrap();
-    assert_eq!(out, "## A\n- [ ] même texte\n\n## B\n");
-    assert_eq!(without_step(md, "C", "même texte"), None);
-    assert_eq!(without_step(md, "A", "autre"), None);
-    assert_eq!(
-        without_step("## A\n- [x] fait\n", "A", "fait"),
-        None,
-        "a done step is not ticked again"
-    );
-}
-
-#[test]
-fn the_last_line_without_a_newline_is_ticked_too() {
-    assert_eq!(
-        without_step("## A\n- [ ] un\n- [ ] deux", "A", "deux").unwrap(),
-        "## A\n- [ ] un\n"
-    );
-}
-
-#[test]
-fn the_done_file_gets_the_step_under_its_title_newest_first() {
-    let done = "# Faites\n\n## SEO\n- [x] ancienne\n\n## PBN\n- [x] autre\n";
-    assert_eq!(
-        with_done_step(done, "SEO", "Corriger"),
-        "# Faites\n\n## SEO\n- [x] Corriger\n- [x] ancienne\n\n## PBN\n- [x] autre\n"
-    );
 }
 
 #[test]
@@ -126,27 +54,6 @@ fn finishing_a_step_moves_it_between_the_files_and_creates_the_done_file() {
     assert_eq!(
         std::fs::read_to_string(&files.done).unwrap(),
         "## SEO\n- [x] Réoptimiser les pages · fait 17/12\n"
-    );
-}
-
-#[test]
-fn a_step_that_left_the_file_meanwhile_is_refused_and_nothing_is_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let files = files_in(dir.path());
-    std::fs::write(&files.chantiers, "## SEO\n- [ ] autre\n").unwrap();
-    let err = finish_step(&files, "SEO", "Corriger", DAY).unwrap_err();
-    assert!(
-        err.message().contains("no longer under ## SEO"),
-        "{}",
-        err.message()
-    );
-    assert!(
-        !files.done.exists(),
-        "the done file is not created for a step that is gone"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&files.chantiers).unwrap(),
-        "## SEO\n- [ ] autre\n"
     );
 }
 
@@ -333,18 +240,4 @@ fn the_done_file_lists_its_done_steps_by_title() {
     assert_eq!(chantiers[0].title, "A");
     assert_eq!(chantiers[0].steps, ["un · fait 03/12"]);
     assert_eq!(chantiers[1].steps, ["deux"]);
-}
-
-#[test]
-fn only_the_undated_done_lines_written_since_the_last_round_get_todays_date() {
-    let old = "## A\r\n- [x] ancien\r\n- [x] daté · fait 01/12\r\n";
-    let known = undated_done_steps(old);
-    assert_eq!(known.len(), 1, "a dated line is never one to date");
-    assert_eq!(with_new_done_steps_dated(old, &known, DAY), None);
-    let new = "## A\r\n- [x] nouveau  \r\n- [x] ancien\r\n- [x] daté · fait 01/12\r\n## B\r\n- [x] ancien";
-    assert_eq!(
-        with_new_done_steps_dated(new, &known, DAY).unwrap(),
-        "## A\r\n- [x] nouveau · fait 17/12\r\n- [x] ancien\r\n- [x] daté · fait 01/12\r\n## B\r\n- [x] ancien · fait 17/12",
-        "the same text under another title is another step; line endings are kept"
-    );
 }

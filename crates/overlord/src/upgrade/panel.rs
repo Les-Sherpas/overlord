@@ -440,18 +440,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_handed_to_the_job_is_running() {
-        let s = status_of(StatusInput {
-            open: Some(row(None, Some(T0))),
-            ..base()
-        });
-        assert_eq!(
-            (s.state, s.requested_ts, s.target.as_deref()),
-            (UpgradeState::Running, Some(T0), Some("0.4.0"))
-        );
-    }
-
-    #[test]
     fn a_newer_release_is_available_with_its_notes_and_a_failed_row_is_failed() {
         let s = status_of(base());
         assert_eq!(

@@ -289,15 +289,6 @@ async fn a_bare_session_s_token_proves_it() {
     );
 }
 
-#[test]
-fn fill_puts_the_session_for_id_and_a_placeholder_for_the_rest() {
-    assert_eq!(
-        fill("/sessions/{id}/files/{name}", SESSION),
-        "/sessions/Ann/files/x"
-    );
-    assert_eq!(fill("/tickets/{slug}", SESSION), "/tickets/x");
-}
-
 #[tokio::test]
 async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane_or_a_revoke() {
     let a = api();

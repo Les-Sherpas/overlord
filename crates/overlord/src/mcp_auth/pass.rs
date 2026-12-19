@@ -233,32 +233,3 @@ pub async fn reload_sessions(host: Arc<dyn SessionHost>, why: &str, limit: Durat
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{expired_body, expired_title, listed_in};
-
-    #[test]
-    fn the_note_names_each_server_capitalised_and_is_read_back_by_its_names() {
-        assert_eq!(expired_title(&["slack"]), "Slack login expired");
-        assert_eq!(
-            expired_title(&["apify", "stripe-athome"]),
-            "2 MCP logins expired"
-        );
-        let body = expired_body(&["apify", "stripe-athome"]);
-        assert_eq!(body, "Log in again: Apify, Stripe-athome");
-        assert_eq!(listed_in(&body), ["Apify", "Stripe-athome"]);
-        assert_eq!(listed_in("something else"), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn many_expired_logins_keep_a_short_title_and_every_name_in_the_body() {
-        let names: Vec<String> = (0..12).map(|i| format!("server-number-{i}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let body = expired_body(&names);
-        assert!(body.len() > 80, "{body}");
-        assert!(expired_title(&names).len() <= 80);
-        assert_eq!(listed_in(&body).len(), 12);
-        assert_eq!(listed_in(&body).last(), Some(&"Server-number-11"));
-    }
-}

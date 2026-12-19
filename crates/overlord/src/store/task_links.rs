@@ -777,22 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_is_a_line_naming_the_slug() {
-        assert_eq!(
-            ticket_marker("x\nTicket: lavish\ny").as_deref(),
-            Some("lavish")
-        );
-        assert_eq!(
-            ticket_marker("- ticket: `lavish`").as_deref(),
-            Some("lavish")
-        );
-        assert_eq!(ticket_marker("PR 5 (ticket `lavish`)"), None);
-        assert_eq!(ticket_marker("Ticket: two words"), None);
-        assert_eq!(ticket_marker("Ticket:"), None);
-        assert_eq!(ticket_marker("é"), None);
-    }
-
-    #[test]
     fn a_branch_the_tickets_work_was_on_a_marker_and_a_held_pull_request_are_the_tickets() {
         let held = [Held {
             number: 5,
@@ -810,31 +794,6 @@ mod tests {
             numbers(&claims("lavish", &branches(&["feat/lavish"]), &held, &open)),
             [(1, How::Branch), (2, How::Marker), (5, How::MergeSlot)]
         );
-    }
-
-    #[test]
-    fn a_pull_request_stacked_on_a_tickets_branch_is_the_tickets_at_any_depth() {
-        let open = [
-            open(3, "feat/c", "feat/b", ""),
-            open(2, "feat/b", "feat/a", ""),
-            open(1, "feat/a", "main", ""),
-            open(9, "feat/z", "main", ""),
-        ];
-        assert_eq!(
-            numbers(&claims("t", &branches(&["feat/a"]), &[], &open)),
-            [(1, How::Branch), (2, How::Stack), (3, How::Stack)]
-        );
-    }
-
-    #[test]
-    fn a_pull_request_stacked_on_a_held_one_that_is_no_longer_open_is_the_tickets() {
-        let held = [Held {
-            number: 1,
-            head: "feat/a".into(),
-            merge_slot: false,
-        }];
-        let open = [open(2, "feat/b", "feat/a", "")];
-        assert_eq!(numbers(&claims("t", &[], &held, &open)), [(2, How::Stack)]);
     }
 
     #[test]

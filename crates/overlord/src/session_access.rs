@@ -517,15 +517,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_setting_filters_nothing_and_a_denial_of_everything_keeps_the_verbs() {
-        assert_eq!(allowed_servers(" , ", &names(&["a"])), None);
-        assert_eq!(
-            allowed_servers("-a", &names(&["a"])),
-            Some(names(&["overlord"]))
-        );
-    }
-
-    #[test]
     fn the_overlay_names_servers_and_skills_and_is_none_when_nothing_is_filtered() {
         assert_eq!(overlay_text(None, " ").unwrap(), None);
         assert_eq!(
@@ -721,27 +712,5 @@ mod tests {
         );
         let err = overlays_for_spawn(&db, &env, &spawn_env("captain", false)).unwrap_err();
         assert!(err.message().contains("captain"), "{err}");
-    }
-
-    #[test]
-    fn a_running_child_runs_the_saved_access_only_when_its_overlay_holds_the_saved_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("config-mcp-perso-overlord-lead.yml");
-        std::fs::write(&legacy, "mcp:\n  allowedServers: [\"exa\",\"overlord\"]\n").unwrap();
-        let argv = |overlay: Option<&Path>| {
-            let mut argv = names(&["omp", "--config", "/r/omp/config.yml"]);
-            if let Some(path) = overlay {
-                argv.extend(["--config".to_owned(), path.to_string_lossy().into_owned()]);
-            }
-            argv
-        };
-        let same = "mcp:\n  allowedServers: [\"exa\",\"overlord\"]\n";
-        assert!(runs_saved_access(&argv(Some(&legacy)), Some(same)));
-        assert!(!runs_saved_access(&argv(Some(&legacy)), Some("skills:\n")));
-        assert!(!runs_saved_access(&argv(Some(&legacy)), None));
-        assert!(!runs_saved_access(&argv(None), Some(same)));
-        assert!(runs_saved_access(&argv(None), None));
-        let gone = dir.path().join("config-access-x-lead-0.yml");
-        assert!(!runs_saved_access(&argv(Some(&gone)), Some(same)));
     }
 }

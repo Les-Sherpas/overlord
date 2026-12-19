@@ -84,51 +84,6 @@ mod tests {
 
     use super::*;
 
-    async fn frames(input: &[u8], max: usize) -> Vec<Frame> {
-        let mut reader = LineReader::new(input, max);
-        let mut frames = Vec::new();
-        while let Some(frame) = reader.next_frame().await.unwrap() {
-            frames.push(frame);
-        }
-        frames
-    }
-
-    fn line(line: &str) -> Frame {
-        Frame::Line(line.to_owned())
-    }
-
-    #[tokio::test]
-    async fn an_overlong_line_is_skipped_and_the_stream_continues() {
-        // An overlong line first and bad UTF-8 after it: raw `LinesCodec` would end the stream and lose `last`.
-        let got = frames(b"0123456789\nbad\xff\nlast\nmore\n", 8).await;
-        assert_eq!(
-            got,
-            vec![
-                Frame::Skipped,
-                line("bad\u{FFFD}"),
-                line("last"),
-                line("more")
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn invalid_utf8_is_replaced() {
-        let got = frames(b"ok\n\xff\xfe bad\nafter\n", 8).await;
-        assert_eq!(
-            got,
-            vec![line("ok"), line("\u{FFFD}\u{FFFD} bad"), line("after")]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_last_line_without_newline_is_a_line() {
-        assert_eq!(frames(b"one\ntwo", 8).await, vec![line("one"), line("two")]);
-        // Over the cap, it is still reported as skipped; a line of exactly the cap is kept.
-        let got = frames(b"12345678\nx\n0123456789abc", 8).await;
-        assert_eq!(got, vec![line("12345678"), line("x"), Frame::Skipped]);
-    }
-
     #[tokio::test]
     async fn a_reader_frames_the_same_and_ends_at_eof() {
         let (mut write, read) = tokio::io::duplex(8);

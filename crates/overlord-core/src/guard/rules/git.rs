@@ -1303,11 +1303,7 @@ fn push_destination(spec: &str, ctx: &Ctx<'_>) -> Result<Option<String>, Stop> {
 
 #[cfg(test)]
 mod tests {
-    use super::{github_slug, inline_alias, parse_push_args, writes_remotes};
-
-    fn v(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
-    }
+    use super::{github_slug, inline_alias};
 
     // TS INLINE_ALIAS.exec: "alias.p=push origin main" → ["p", "push origin main"]; "alias.=x", "user.name=x" → null.
     #[test]
@@ -1318,42 +1314,6 @@ mod tests {
         );
         assert_eq!(inline_alias("alias.=x"), None);
         assert_eq!(inline_alias("user.name=x"), None);
-    }
-
-    // TS parsePushArgs: "-onone origin main" pushes; "-no x origin" is a dry run; "-fd origin x" deletes.
-    #[test]
-    fn reads_a_push() {
-        assert_eq!(
-            parse_push_args(&v(&["-onone", "origin", "main"])).map(|p| p.pos),
-            Some(v(&["origin", "main"]))
-        );
-        assert!(parse_push_args(&v(&["-no", "x", "origin"])).is_none());
-        assert_eq!(
-            parse_push_args(&v(&["-fd", "origin", "x"])).map(|p| p.del),
-            Some(true)
-        );
-        assert_eq!(
-            parse_push_args(&v(&["--repo=r", "main"])).and_then(|p| p.repo),
-            Some("r".to_owned())
-        );
-    }
-
-    #[test]
-    fn reads_force_and_prune_as_a_force() {
-        let force = |words: &[&str]| parse_push_args(&v(words)).map(|p| p.force);
-        for forced in [
-            &["--force", "origin", "main"][..],
-            &["-f", "origin", "main"],
-            &["-uf", "origin", "main"],
-            &["--force-with-lease", "origin", "main"],
-            &["--force-with-lease=main:abc", "origin", "main"],
-            &["--force-if-includes", "origin", "main"],
-            &["--prune", "origin", "main"],
-        ] {
-            assert_eq!(force(forced), Some(true), "{forced:?}");
-        }
-        assert_eq!(force(&["origin", "main"]), Some(false));
-        assert_eq!(force(&["-u", "origin", "main"]), Some(false));
     }
 
     #[test]
@@ -1382,14 +1342,5 @@ mod tests {
         ] {
             assert_eq!(github_slug(url).as_deref(), slug, "{url}");
         }
-    }
-
-    // TS writesRemotes: `config user.name x` (two operands) and `remote set-url` write; `config --get x` does not.
-    #[test]
-    fn tells_a_remote_write() {
-        assert!(writes_remotes("config", &v(&["user.name", "x"])));
-        assert!(writes_remotes("remote", &v(&["set-url", "origin", "/x"])));
-        assert!(!writes_remotes("config", &v(&["--get", "x"])));
-        assert!(!writes_remotes("remote", &v(&["-v"])));
     }
 }

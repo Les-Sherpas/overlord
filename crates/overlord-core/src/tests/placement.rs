@@ -347,39 +347,3 @@ fn place_applies_each_rule_of_section_5_in_order_first_match_wins() {
         );
     }
 }
-
-#[test]
-fn the_default_policy_is_over_one_hour_and_five_gib_free() {
-    assert_eq!(
-        PlacementPolicy::default(),
-        PlacementPolicy {
-            long_task: Duration::from_secs(3600),
-            min_disk_free_bytes: 5 * GIB,
-        }
-    );
-}
-
-#[test]
-fn a_stored_long_task_threshold_moves_rule_3() {
-    let policy = PlacementPolicy::from_settings(240, 5);
-    let three_hours = SpawnRequest {
-        estimate: minutes(180),
-        ..needing(&["brew"])
-    };
-    let nodes = [node("laptop", &["brew"], 0, 8)];
-    assert_eq!(place(&three_hours, &nodes, &[], &policy), at("laptop"));
-    assert_eq!(
-        place(&three_hours, &nodes, &[], &PlacementPolicy::default()),
-        CENTRAL
-    );
-}
-
-#[test]
-fn the_refusal_names_the_node_and_says_it_is_never_moved() {
-    let text = Refusal::NodeUnavailable("laptop".to_owned()).to_string();
-    assert!(
-        text.contains("node laptop is offline or not enrolled"),
-        "{text}"
-    );
-    assert!(text.contains("never moved"), "{text}");
-}

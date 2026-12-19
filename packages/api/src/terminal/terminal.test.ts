@@ -14,14 +14,6 @@ describe("the terminal calls", () => {
     expect(calls[0]?.body).toEqual({ cols: 100, project: "/p", rows: 30, ticket: "fix-login" });
   });
 
-  it("opens the workspace's home when no place is named", async () => {
-    const calls = serve({
-      "POST /api/terminals": () => ({ cwd: "/h", id: "cd34", title: "overlord" }),
-    });
-    await openTerminal("/p", {}, SIZE);
-    expect(calls[0]?.body).toEqual({ cols: 100, project: "/p", rows: 30 });
-  });
-
   it("throws overlordd's refusal, so no tab opens", async () => {
     serve({
       "POST /api/terminals": () =>

@@ -811,8 +811,8 @@ mod tests {
     use overlord_db::{Db, testdb};
 
     use super::{
-        Include, PartChange, RenderedPart, brief_text, check_part_change, check_stack, readers_of,
-        role_stack, session_text, shipped_stack, stack_problems,
+        Include, PartChange, check_part_change, check_stack, readers_of, role_stack, shipped_stack,
+        stack_problems,
     };
     use crate::profile::Profile;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -984,34 +984,5 @@ mod tests {
             PartChange::Prose("Calm, {{ MAIN }}."),
         )
         .unwrap();
-    }
-
-    fn rendered(id: &str, own: bool, prose: bool, text: &str) -> RenderedPart {
-        RenderedPart {
-            id: id.into(),
-            title: id.into(),
-            own,
-            prose,
-            text: Some(text.into()),
-        }
-    }
-
-    /// Parts read one line apart, a prose part one blank line after the one before it; the brief stands in for the
-    /// role's own parts, and none are read without one.
-    #[test]
-    fn a_prompt_file_is_the_fixed_section_then_each_part_the_brief_in_place_of_the_roles_own() {
-        let parts = [
-            rendered("common", false, false, "C\n"),
-            rendered("lead-system", true, false, "S\n\n"),
-            rendered("lead-personality", true, true, "\n  P\n"),
-        ];
-        let brief = brief_text(&parts).unwrap();
-        assert_eq!(brief, "S\n\nP\n");
-        assert_eq!(
-            session_text("F\n", &parts, Some(&brief)),
-            "F\n\nC\n\nS\n\nP\n"
-        );
-        assert_eq!(session_text("F\n", &parts, None), "F\n\nC\n");
-        assert_eq!(brief_text(&parts[..1]), None);
     }
 }

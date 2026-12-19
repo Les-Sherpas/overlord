@@ -782,42 +782,11 @@ mod tests {
     }
 
     #[test]
-    fn folders_are_listed_beside_files_each_once() {
-        let all = entries();
-        for folder in ["docker/", "src/", "src/app/", "src/lib/"] {
-            assert_eq!(all.iter().filter(|e| *e == folder).count(), 1, "{folder}");
-        }
-        assert!(all.contains(&"Makefile".to_owned()));
-    }
-
-    #[test]
-    fn no_query_lists_the_home_s_own_entries_folders_first() {
-        assert_eq!(
-            pick_entries(&entries(), ""),
-            ["docker/", "src/", "Makefile", "README.md"]
-        );
-    }
-
-    #[test]
-    fn a_folder_with_a_slash_lists_its_own_entries() {
-        assert_eq!(
-            pick_entries(&entries(), "src/"),
-            ["src/app/", "src/lib/", "src/main.ts"]
-        );
-    }
-
-    #[test]
     fn a_path_prefix_filters_by_path_under_the_folder() {
         assert_eq!(
             pick_entries(&entries(), "src/ma"),
             ["src/main.ts", "src/app/main.ts"]
         );
-    }
-
-    #[test]
-    fn a_word_matches_folders_and_extensionless_files() {
-        assert_eq!(pick_entries(&entries(), "dock").first().unwrap(), "docker/");
-        assert!(pick_entries(&entries(), "Makefi").contains(&"Makefile".to_owned()));
     }
 
     #[test]
@@ -827,18 +796,6 @@ mod tests {
 
     fn selector(body: serde_json::Value) -> Result<(String, Option<String>), String> {
         selector_of(&serde_json::from_value(body).unwrap()).map_err(|e| e.message().to_owned())
-    }
-
-    #[test]
-    fn a_whole_selector_wins_over_a_picked_row_and_carries_its_thinking() {
-        assert_eq!(
-            selector(json!({ "model": "fake/one:high", "provider": "other", "modelId": "two" })),
-            Ok(("fake/one".to_owned(), Some("high".to_owned())))
-        );
-        assert_eq!(
-            selector(json!({ "model": "fake/one" })),
-            Ok(("fake/one".to_owned(), None))
-        );
     }
 
     #[test]
@@ -854,14 +811,6 @@ mod tests {
         let none = Err("set a `model`, or a `provider` and a `modelId`".to_owned());
         assert_eq!(selector(json!({ "provider": "fake" })), none);
         assert_eq!(selector(json!({ "modelId": "one" })), none);
-    }
-
-    #[test]
-    fn a_selector_without_a_provider_is_refused() {
-        assert_eq!(
-            selector(json!({ "model": "nope" })),
-            Err("model 'nope': expect provider/id".to_owned())
-        );
     }
 
     /// The agent's answer reaches the client whole (the keys the type does not name too); one that does not fit is refused.

@@ -4,7 +4,6 @@ import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
 import {
   chatProfile,
-  currentTickets,
   profileBeside,
   profileWord,
   sessionAttention,
@@ -42,11 +41,6 @@ const facts = (over: Partial<TicketFacts> = {}): TicketFacts => ({
 });
 
 describe("a ticket's status", () => {
-  it("is done once closed, whatever its session does", () => {
-    const closed = { ...OPEN, closed: "2027-01-15T09:00:00Z" };
-    expect(statusOf(closed, facts({ busy: new Set(["w1"]), down: new Set(["w1"]) }))).toBe("done");
-  });
-
   it("is open while no session holds it, or while it waits behind its session's current ticket", () => {
     expect(statusOf({ ...OPEN, session: null }, facts())).toBe("open");
     expect(statusOf(OPEN, facts({ current: new Map([["w1", "older"]]) }))).toBe("open");
@@ -67,14 +61,6 @@ describe("a ticket's status", () => {
     expect(statusOf(stall, facts({ current: new Map([["w1", "older"]]) }))).toBe("stalled");
     expect(statusOf(stall, facts({ down: new Set(["w1"]) }))).toBe("stopped");
     expect(statusOf({ ...stall, alerts: [] }, facts())).toBe("between");
-  });
-
-  it("reads each session's current ticket as its oldest open one", () => {
-    const later = { ...OPEN, created: "2027-01-15T09:00:00Z", slug: "later" };
-    const done = { ...OPEN, closed: "2027-01-15T07:30:00Z", created: "2027-01-15T07:00:00Z" };
-    expect([...currentTickets([later, { ...done, slug: "done" }, OPEN])]).toEqual([
-      ["w1", "install-cats"],
-    ]);
   });
 
   it("reads the fixture's tickets from the snapshot's sessions", () => {

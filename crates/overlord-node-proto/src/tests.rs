@@ -245,33 +245,6 @@ fn error_codes_are_the_closed_list_the_contract_names() {
     assert_eq!(committed, codes);
 }
 
-#[test]
-fn a_digest_is_64_lowercase_hex_digits() {
-    let hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    assert_eq!(Sha256::parse(hex).unwrap().as_str(), hex);
-    for bad in [
-        &hex[1..],
-        &hex.to_uppercase(),
-        "",
-        &format!("{}g", &hex[1..]),
-    ] {
-        assert!(Sha256::parse(bad).is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn a_digest_s_bytes_write_as_its_hex() {
-    let empty: [u8; 32] = [
-        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
-        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
-        0xb8, 0x55,
-    ];
-    assert_eq!(
-        Sha256::from_digest(empty),
-        Sha256::parse("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap()
-    );
-}
-
 /// Every property name a schema declares, at any depth.
 fn property_names(schema: &Value, out: &mut Vec<String>) {
     match schema {

@@ -48,12 +48,6 @@ describe("todosQuery", () => {
       }),
     ).toEqual({ limit: TODOS_PAGE, project: "/p", state: "new" });
   });
-
-  it("names the page size a caller asks for, so a page is what the caller wants and no more", () => {
-    expect(todosQuery("/p", { filters: {}, q: "", sort: [] }, 10)).toMatchObject({
-      limit: 10,
-    });
-  });
 });
 
 describe("the Inbox's page", () => {

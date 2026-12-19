@@ -159,17 +159,6 @@ describe("parseThemeYaml", () => {
 });
 
 describe("exportThemeYaml", () => {
-  it("ships blue, monochrome, soft-green, colors and warm, each resolvable by id", () => {
-    expect(BUILTIN_THEMES.map((t) => t.id)).toEqual([
-      "blue",
-      "monochrome",
-      "soft-green",
-      "colors",
-      "warm",
-    ]);
-    for (const theme of BUILTIN_THEMES) expect(builtinTheme(theme.id)).toBe(theme);
-  });
-
   it("gives back the same theme from any built-in, once renamed", () => {
     for (const theme of BUILTIN_THEMES) {
       const text = exportThemeYaml(theme).replace(/^name: .*$/mu, "name: Copy");

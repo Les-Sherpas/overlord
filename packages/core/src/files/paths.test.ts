@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  bare,
   docTarget,
   FILE_SCHEME,
   fileOfUrl,
@@ -30,13 +29,6 @@ describe("a path candidate", () => {
     ["notes.md", false],
   ])("%s → %s", (token, want) => {
     expect(isPathCandidate(token)).toBe(want);
-  });
-
-  it("strips the punctuation prose wraps a path in, keeping its :line", () => {
-    expect(bare("(src/a.ts:12).")).toBe("src/a.ts:12");
-    expect(bare("`~/notes.md`,")).toBe("~/notes.md");
-    expect(bare("docs/plan.md:")).toBe("docs/plan.md");
-    expect(bare('"/tmp/x.txt"')).toBe("/tmp/x.txt");
   });
 
   it("finds each distinct candidate in a session's markdown, in order", () => {

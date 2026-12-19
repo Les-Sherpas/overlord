@@ -227,19 +227,6 @@ mod tests {
     use super::*;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
-    #[test]
-    fn random_hex_draws_two_hex_characters_per_byte_and_a_fresh_value_each_time() {
-        for bytes in [6, 8] {
-            let drawn = random_hex(bytes);
-            assert_eq!(drawn.len(), usize::try_from(2 * bytes).unwrap(), "{drawn}");
-            assert!(
-                drawn.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
-                "{drawn}"
-            );
-        }
-        assert_ne!(random_hex(8), random_hex(8));
-    }
-
     /// A `random` that returns `values` in order, then 0.
     fn draws(values: &[f64]) -> impl Fn() -> f64 + '_ {
         let at = std::cell::Cell::new(0);

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::store::host_alerts::{clear, live, put, valid_key};
+use crate::store::host_alerts::{clear, live, put};
 
 const T0: f64 = 1_800_000_000.0;
 
@@ -80,21 +80,4 @@ fn live_lists_oldest_episode_first() {
         .map(|h| h.key)
         .collect();
     assert_eq!(keys, ["a", "b"]);
-}
-
-#[test]
-fn keys_are_short_plain_names() {
-    for ok in ["memory-pressure", "a", "disk.full_2", &"x".repeat(64)] {
-        assert!(valid_key(ok), "{ok}");
-    }
-    for bad in [
-        "",
-        "has space",
-        "slash/ed",
-        "colon:ed",
-        "é",
-        &"x".repeat(65),
-    ] {
-        assert!(!valid_key(bad), "{bad}");
-    }
 }

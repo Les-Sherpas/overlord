@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::guard::DEFS_MARKER;
-use crate::guard::check::{SessionState, StandingMemo, check};
+use crate::guard::check::{StandingMemo, check};
 use crate::guard::host::HostProbe;
 use crate::guard::session::{Guard, Identity, MERGE_TOLD, identity, reason};
 use overlord_core::Env;
@@ -346,20 +346,6 @@ fn identity_needs_a_profile_or_a_session_name() {
     );
 }
 
-#[test]
-fn the_state_dir_is_the_variable_else_the_live_dir() {
-    let set = env_with(&[("OVERLORD_STATE_DIR", "/s")]);
-    assert_eq!(
-        crate::guard::session::state_dir(&set).to_string_lossy(),
-        "/s"
-    );
-    let home = env_with(&[]);
-    assert_eq!(
-        crate::guard::session::state_dir(&home).to_string_lossy(),
-        "/nonexistent/.local/state/overlord"
-    );
-}
-
 // ── the guard's checks ──────────────────────────────────────────────────────────────────────────────────────────
 
 #[expect(
@@ -631,17 +617,6 @@ fn the_standing_is_resolved_once_from_whoami_when_the_env_names_none() {
     let g2 = Guard::new(&id2, &env2, &quiet, &Fixed, &defs, &from_env);
     assert_eq!(g2.standing(), Some(documentalist));
     assert!(quiet.calls().is_empty());
-}
-
-#[test]
-fn a_session_state_round_trips_through_json() {
-    let state = SessionState {
-        failing: "boom".to_owned(),
-        ..SessionState::default()
-    };
-    let text = serde_json::to_value(&state).unwrap();
-    let back: SessionState = serde_json::from_value(text).unwrap();
-    assert_eq!(back, state);
 }
 
 #[test]

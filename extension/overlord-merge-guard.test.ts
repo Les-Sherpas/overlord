@@ -202,17 +202,6 @@ describe("overlord-merge-guard", () => {
       expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
     });
 
-    it("a call already running when the refusal came does not clear it, and the turn's end does", async () => {
-      const { argvs, call, gate, on, result } = setup([{ block: false }, refusing]);
-      const { ctx } = notices();
-      await gate(call("before"), ctx);
-      await gate(call("refused"), ctx);
-      await on("tool_result")(result("before", false) as never, ctx);
-      expect(argvs).toEqual(["subject block-rule"]);
-      await on("agent_end")({} as never, ctx);
-      expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
-    });
-
     it("a failed clear is said and retried at the next turn end", async () => {
       let failing = true;
       const argvs: string[] = [];

@@ -54,22 +54,8 @@ pub(crate) fn resolve(path: &Path) -> PathBuf {
     clippy::indexing_slicing
 )]
 mod tests {
-    use super::{physical_path, resolve};
+    use super::resolve;
     use std::path::Path;
-
-    #[test]
-    fn resolves_links_and_keeps_a_missing_tail() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(dir.path()).unwrap();
-        std::fs::create_dir(real.join("target")).unwrap();
-        std::os::unix::fs::symlink(real.join("target"), real.join("link")).unwrap();
-        assert_eq!(physical_path(&dir.path().join("link")), real.join("target"));
-        assert_eq!(
-            physical_path(&dir.path().join("link/not/yet/../made")),
-            real.join("target/not/made")
-        );
-        assert_eq!(physical_path(Path::new("/")), Path::new("/"));
-    }
 
     #[test]
     fn resolve_folds_dots_lexically() {

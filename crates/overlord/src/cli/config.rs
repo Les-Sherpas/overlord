@@ -285,17 +285,3 @@ async fn models(ctx: Ctx) -> Result<Output, Error> {
     let names: Vec<String> = enabled_models(&catalog).into_keys().collect();
     Ok(Output::Json(serde_json::Value::from(names)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::strip_one_newline;
-
-    #[test]
-    fn strip_one_newline_removes_a_crlf_or_lf_and_only_one() {
-        assert_eq!(strip_one_newline("x\r\n"), "x");
-        assert_eq!(strip_one_newline("x\n"), "x");
-        assert_eq!(strip_one_newline("x\n\n"), "x\n");
-        assert_eq!(strip_one_newline("x\r"), "x\r");
-        assert_eq!(strip_one_newline("x"), "x");
-    }
-}

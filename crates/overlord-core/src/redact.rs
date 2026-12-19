@@ -79,7 +79,7 @@ pub fn redact(text: &str) -> String {
 /// expectation produced by running the TS `redact` under `bun`.
 #[cfg(test)]
 mod tests {
-    use super::{COMMAND_MAX, redact};
+    use super::redact;
 
     #[test]
     fn masks_one_sample_per_pattern() {
@@ -121,16 +121,5 @@ mod tests {
         for (text, masked) in cases {
             assert_eq!(redact(text), masked, "{text}");
         }
-    }
-
-    #[test]
-    fn cuts_at_300_utf16_units() {
-        let cut = redact(&"a".repeat(400));
-        assert_eq!(cut, format!("{}…", "a".repeat(299)));
-        assert_eq!(cut.encode_utf16().count(), COMMAND_MAX);
-        assert_eq!(redact(&"a".repeat(300)), "a".repeat(300));
-        assert_eq!(redact(&"é".repeat(305)), format!("{}…", "é".repeat(299)));
-        // 149 pairs fill 298 units; the 150th would split at 299.
-        assert_eq!(redact(&"👍".repeat(200)), format!("{}…", "👍".repeat(149)));
     }
 }

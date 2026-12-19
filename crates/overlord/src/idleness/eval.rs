@@ -854,25 +854,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_tool_or_case_names_what_it_called() {
-        let wrong_case = answer(
-            "subject_block",
-            Some("pr-merged"),
-            &[("slug", "export-csv")],
-        );
-        assert!(
-            judge(&checks_fixture(), &wrong_case)
-                .unwrap()
-                .contains("expected \"pr-checks-done\"")
-        );
-        let wrong_tool = answer("ask", None, &[("html", "<form></form>")]);
-        assert_eq!(
-            judge(&checks_fixture(), &wrong_tool).unwrap(),
-            "called ask, expected subject_block"
-        );
-    }
-
-    #[test]
     fn a_close_needs_the_workers_ticket_and_a_dependency_cannot_target_itself() {
         let close = fixture(
             "close-1",

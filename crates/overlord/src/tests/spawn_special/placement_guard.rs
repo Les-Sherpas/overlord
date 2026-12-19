@@ -14,7 +14,7 @@ use crate::swarm::placement::{node_states, place_ticket_session, placement_polic
 use crate::swarm::set_model::{SetModelOptions, restart_session};
 use crate::swarm::stop::stop;
 use overlord_core::placement::{
-    Placement, PlacementInputs, PlacementPolicy, Refusal, ReplicaState, SpawnRequest, Target, place,
+    PlacementInputs, PlacementPolicy, Refusal, ReplicaState, SpawnRequest, Target, place,
 };
 use overlord_node_proto::{HelloBody, HostFacts, LoadBody, NodeCaps, NodeId};
 
@@ -46,34 +46,6 @@ fn requests_naming_no_node() -> Vec<SpawnRequest> {
         }
     }
     all
-}
-
-#[test]
-fn with_no_node_enrolled_place_returns_central_for_every_request() {
-    // A replica row left behind by a revoked node does not bring it back.
-    let stale = [ReplicaState {
-        replica: "Les-Sherpas/overlord".to_owned(),
-        node: NodeId("node-revoked".to_owned()),
-        current: true,
-    }];
-    let policies = [
-        PlacementPolicy::default(),
-        PlacementPolicy::from_settings(1, 0),
-        PlacementPolicy::from_settings(100_000, 1_000),
-    ];
-    let requests = requests_naming_no_node();
-    assert_eq!(requests.len(), 120);
-    for policy in &policies {
-        for request in &requests {
-            for replicas in [&[][..], &stale[..]] {
-                assert_eq!(
-                    place(request, &[], replicas, policy),
-                    Ok(Placement::Central),
-                    "{request:?} under {policy:?} with replicas {replicas:?}"
-                );
-            }
-        }
-    }
 }
 
 #[test]

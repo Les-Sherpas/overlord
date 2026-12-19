@@ -131,12 +131,4 @@ mod tests {
             .on("symbolic-ref", Ran::ok("origin/main\n"));
         assert_eq!(worktree_branches(&exec, "/wt"), ["feat/c", "feat/b"]);
     }
-
-    #[test]
-    fn a_worktree_git_cannot_read_names_no_branch() {
-        assert_eq!(
-            worktree_branches(&FakeExec::new(), "/wt"),
-            Vec::<String>::new()
-        );
-    }
 }

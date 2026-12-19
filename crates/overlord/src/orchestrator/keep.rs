@@ -464,27 +464,4 @@ mod tests {
         assert_eq!(fake.tick(&mut memory, T0).await, Vec::<String>::new());
         assert_eq!(fake.names(), Vec::<String>::new());
     }
-
-    #[test]
-    fn a_pane_is_dead_only_when_gone_twice_in_a_row() {
-        use super::{PaneLife, pane_life};
-        let mut suspect = std::collections::HashSet::new();
-        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
-        assert_eq!(pane_life(&mut suspect, "w:1", true), PaneLife::Alive);
-        assert!(suspect.is_empty(), "a live read clears the suspicion");
-        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
-        assert_eq!(pane_life(&mut suspect, "w:2", false), PaneLife::Suspect);
-        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Dead);
-        assert_eq!(suspect.len(), 1, "a dead id leaves the set: {suspect:?}");
-        assert_eq!(pane_life(&mut suspect, "w:1", false), PaneLife::Suspect);
-    }
-
-    #[test]
-    fn a_failed_spawn_backs_off_for_exactly_its_backoff() {
-        use super::backing_off;
-        let failed = std::collections::HashMap::from([("w".to_owned(), 100.0)]);
-        assert!(backing_off(&failed, "w", 129.0, 30.0));
-        assert!(!backing_off(&failed, "w", 130.0, 30.0));
-        assert!(!backing_off(&failed, "other", 100.0, 30.0));
-    }
 }

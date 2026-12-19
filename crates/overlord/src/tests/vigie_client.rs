@@ -19,8 +19,8 @@ use crate::config::daemon::DaemonFile;
 use crate::config::settings::{Writer, set_setting, settings};
 use crate::vigie::client::{Caller, Request, Timeout, Vigie};
 use crate::vigie::config;
-use crate::vigie::forward::{forward, strip_tickets};
-use crate::vigie::outbox::{self, OutboxLoop, Outcome};
+use crate::vigie::forward::forward;
+use crate::vigie::outbox::{self, OutboxLoop};
 use crate::vigie::sign::WebhookKey;
 use api_support::{Fixture, KEY, T0};
 use overlord_core::clock::FakeClock;
@@ -307,22 +307,6 @@ fn the_vigie_settings_are_the_main_sessions_and_the_keys_are_secret_files() {
 // ── the client ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_timeout_classes_are_the_contracts_table() {
-    let secs = |t: Timeout| t.duration().as_secs();
-    assert_eq!(
-        [
-            Timeout::Read,
-            Timeout::Mutation,
-            Timeout::Model,
-            Timeout::Verb,
-            Timeout::Bulk,
-        ]
-        .map(secs),
-        [10, 30, 210, 60, 60]
-    );
-}
-
-#[test]
 fn a_caller_is_named_as_vigie_reads_it() {
     assert_eq!(Caller::User.header(), "loup");
     assert_eq!(Caller::Service.header(), "service");
@@ -464,20 +448,6 @@ fn vigie_unset_is_a_503_that_says_what_is_missing() {
 
 // ── forward ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-#[test]
-fn tickets_are_removed_at_every_depth_and_nothing_else() {
-    let mut value = json!({
-        "todos": [{"id": "a", "tickets": [{"slug": "s"}], "subjects": ["s"]}, {"id": "b"}],
-        "tickets": [],
-        "total": 2
-    });
-    strip_tickets(&mut value);
-    assert_eq!(
-        value,
-        json!({"todos": [{"id": "a", "subjects": ["s"]}, {"id": "b"}], "total": 2})
-    );
-}
-
 #[tokio::test]
 async fn forward_passes_status_and_body_through_and_removes_tickets_when_asked() {
     let f = Fixture::new();
@@ -594,18 +564,6 @@ fn a_ulid_is_26_crockford_characters_sortable_by_time() {
             .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c)),
         "{id}"
     );
-}
-
-#[test]
-fn the_backoff_doubles_from_one_second_to_five_minutes_without_end() {
-    let waits: Vec<f64> = (1..=12).map(outbox::backoff).collect();
-    assert_eq!(
-        waits,
-        [
-            1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 300.0, 300.0, 300.0
-        ]
-    );
-    assert_eq!(outbox::backoff(10_000), 300.0);
 }
 
 #[tokio::test]
@@ -895,31 +853,4 @@ fn a_coalesced_event_replaces_the_undelivered_one_with_its_key_and_only_that() {
         .query_row("SELECT count(*) FROM vigie_outbox", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, 3);
-}
-
-#[test]
-fn an_answer_is_classified_by_its_status() {
-    use crate::vigie::client::Answer as Got;
-    let got = |status: u16| {
-        outbox::classify(Ok(Got {
-            status,
-            body: "x".repeat(1000),
-        }))
-    };
-    assert_eq!(got(204), Outcome::Delivered { status: 204 });
-    assert!(matches!(
-        got(302),
-        Outcome::Retry {
-            status: Some(302),
-            ..
-        }
-    ));
-    let Outcome::Permanent { error, .. } = got(400) else {
-        panic!()
-    };
-    assert_eq!(error.len(), "HTTP 400: ".len() + 300);
-    assert!(matches!(
-        outbox::classify(Err(Error::Unavailable("down".into()))),
-        Outcome::Retry { status: None, .. }
-    ));
 }

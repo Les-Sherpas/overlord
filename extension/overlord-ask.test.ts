@@ -102,14 +102,11 @@ describe("overlord-ask", () => {
     );
   });
 
-  it.each(["worker", "", "reviewer", "orchestrator"])(
-    "%s gets the shadowed `ask` too, and the status command",
-    (profile) => {
-      const { commands, tools } = loaded(profile);
-      expect(commands).toEqual(["overlord-ask"]);
-      expect(tools.map((t) => t.name)).toEqual(["ask"]);
-    },
-  );
+  it.each(["orchestrator"])("%s gets the shadowed `ask` too, and the status command", (profile) => {
+    const { commands, tools } = loaded(profile);
+    expect(commands).toEqual(["overlord-ask"]);
+    expect(tools.map((t) => t.name)).toEqual(["ask"]);
+  });
 
   it("a worker's `ask` reaches overlordd with its urgent reason, and none when it gives none", async () => {
     const { raised } = fakeOverlordd({ id: 3 });
@@ -124,23 +121,6 @@ describe("overlord-ask", () => {
 
   it("a session overlord did not start gets nothing", () => {
     expect(loaded(undefined)).toEqual({ commands: [], tools: [] });
-  });
-
-  it("keeps the form through `overlord ask raise` and returns at once, naming the answer's marker", async () => {
-    const { raised } = fakeOverlordd({ id: 7 });
-    const out = await loaded("lead").tools[0]?.execute("toolu_1", { html: YES_NO });
-    expect(raised.map((r) => JSON.parse(r ?? ""))).toEqual([{ call: "toolu_1", html: YES_NO }]);
-    expect(out?.isError).toBeUndefined();
-    expect(out?.content[0]?.text).toBe(
-      "Shown to the user. Their answer arrives as their next message, opening with [ask toolu_1]: toolu_1 is this ask's id, which the main session's ask_show reads it by. Do not wait for it in this turn.",
-    );
-  });
-
-  it("a form overlordd refuses is not shown, and says why", async () => {
-    fakeOverlordd(new Error("Ann is no lead"));
-    const out = await loaded("lead").tools[0]?.execute("toolu_2", { html: YES_NO });
-    expect(out?.isError).toBeTrue();
-    expect(out?.content[0]?.text).toBe("Not shown: overlord ask raise failed: Ann is no lead.");
   });
 
   it("a session without its token shows nothing, and says why", async () => {

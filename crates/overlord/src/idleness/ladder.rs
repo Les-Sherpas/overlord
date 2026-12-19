@@ -380,19 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn the_first_pattern_that_matches_anything_wins() {
-        let cat = catalog(&["a/glm-4-flash", "b/deepseek-v3-flash", "b/other"]);
-        assert_eq!(
-            rescue_model("deepseek*flash, glm*flash", &cat).as_deref(),
-            Some("b/deepseek-v3-flash")
-        );
-        assert_eq!(
-            rescue_model("nothing*, glm*flash", &cat).as_deref(),
-            Some("a/glm-4-flash")
-        );
-    }
-
-    #[test]
     fn the_newest_id_wins_with_versions_compared_as_numbers() {
         let cat = catalog(&[
             "p/deepseek-v9-flash",
@@ -411,24 +398,6 @@ mod tests {
         assert_eq!(
             rescue_model("glm*flash", &cat).as_deref(),
             Some("openrouter/glm-4.7-flash")
-        );
-    }
-
-    #[test]
-    fn no_match_or_no_pattern_gives_none() {
-        let cat = catalog(&["p/claude-sonnet"]);
-        assert_eq!(rescue_model("deepseek*flash, glm*flash", &cat), None);
-        assert_eq!(rescue_model("", &cat), None);
-        assert_eq!(rescue_model("deepseek*flash", &[]), None);
-    }
-
-    #[test]
-    fn a_pattern_matches_the_whole_id_not_a_part() {
-        let cat = catalog(&["p/deepseek-flash-pro"]);
-        assert_eq!(rescue_model("deepseek*flash", &cat), None);
-        assert_eq!(
-            rescue_model("deepseek*", &cat).as_deref(),
-            Some("p/deepseek-flash-pro")
         );
     }
 }

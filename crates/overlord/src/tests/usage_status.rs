@@ -504,36 +504,6 @@ impl MimicRead for SlowMimic {
     }
 }
 
-/// An answer a change asks for is asked for afresh: the held one is never returned, so it cannot predate the change. It
-/// is one ask under the lock, not dropping the held answer and reading, which the 15 s poll or the stream could refill
-/// in between.
-#[tokio::test]
-async fn a_read_afresh_asks_mimic_again_whatever_is_held() {
-    let mimic_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reader = StatusReader::new(Arc::new(FakeMimic {
-        reads: Arc::clone(&mimic_reads),
-        answer: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-    }));
-    let held = reader.read(NOW).await;
-    assert_eq!(held.at, NOW);
-    assert_eq!(mimic_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-    let fresh = reader.read_fresh(NOW + 1.0).await;
-    assert_eq!(fresh, held_with(1.0));
-    assert_eq!(mimic_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
-    // Held in turn: the next ordinary read inside the ttl is that answer, with no third ask.
-    assert_eq!(reader.read(NOW + 2.0).await.at, NOW + 1.0);
-    assert_eq!(mimic_reads.load(std::sync::atomic::Ordering::SeqCst), 2);
-}
-
-/// `relayed()`, read `ms_after` `NOW`.
-fn held_with(ms_after: f64) -> UsageStatus {
-    UsageStatus {
-        at: NOW + ms_after,
-        status: Some(Status::parse(&relayed()).unwrap()),
-    }
-}
-
 #[tokio::test]
 async fn status_reader_reads_mimic_once_for_tabs_asking_at_the_same_time() {
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));

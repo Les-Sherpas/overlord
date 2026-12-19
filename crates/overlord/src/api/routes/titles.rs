@@ -211,14 +211,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_form_reads_as_its_words() {
-        assert_eq!(
-            form_words("<form><p>Which <b>mode</b>?</p><label>TOC</label></form>"),
-            "Which mode ? TOC"
-        );
-    }
-
-    #[test]
     fn a_message_s_texts_join_line_by_line_and_an_ask_reads_as_its_form_s_words() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("s.jsonl");

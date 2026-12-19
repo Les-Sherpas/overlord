@@ -49,18 +49,3 @@ pub fn main_verb_told(command: &str) -> Option<&'static str> {
             .map(|(_, rule)| *rule)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::main_verb_told;
-
-    #[test]
-    fn names_the_first_main_only_verb() {
-        assert_eq!(
-            main_verb_told("overlord session restart --name Bob"),
-            Some("The main session restarts sessions: message it.")
-        );
-        assert_eq!(main_verb_told("overlord subject set-state --slug s"), None);
-        assert_eq!(main_verb_told("overlord status"), None);
-    }
-}

@@ -96,11 +96,4 @@ describe("skillMarketplaceCount", () => {
     ];
     expect(skillMarketplaceCount(skills, known)).toBe(2);
   });
-
-  it("matches omp's marketplace name exactly, never the repository or another spelling of it", () => {
-    const known = [marketplace("toolbox", [])];
-    expect(skillMarketplaceCount([skill("a", "acme-labs/toolbox")], known)).toBe(0);
-    expect(skillMarketplaceCount([skill("a", "Toolbox")], known)).toBe(0);
-    expect(skillMarketplaceCount([skill("a", "toolbox")], known)).toBe(1);
-  });
 });

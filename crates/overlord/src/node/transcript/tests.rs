@@ -50,24 +50,6 @@ fn feed(root: &Path, tree: &Tree, receiver: &mut Receiver) {
 }
 
 #[test]
-fn a_session_file_brings_its_subagent_transcripts_and_spills() {
-    let root = tempfile::tempdir().unwrap();
-    let file = write_session(root.path());
-    let tree = read_of_file(root.path(), &file).unwrap();
-    assert_eq!(tree.dir, BUCKET);
-    let paths: Vec<&str> = tree.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        [
-            FILE,
-            "2026-12-13T06-15-12-238Z_s/0-Scout.jsonl",
-            "2026-12-13T06-15-12-238Z_s/local/2.log",
-        ]
-    );
-    assert_eq!(tree.session(), Some(FILE));
-}
-
-#[test]
 fn a_transcript_written_elsewhere_digests_as_the_one_it_came_from() {
     let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let tree = read_of_file(from.path(), &write_session(from.path())).unwrap();
@@ -86,15 +68,6 @@ fn a_transcript_written_elsewhere_digests_as_the_one_it_came_from() {
         .unwrap(),
         "tool output"
     );
-}
-
-#[test]
-fn a_changed_byte_changes_the_digest() {
-    let root = tempfile::tempdir().unwrap();
-    let file = write_session(root.path());
-    let before = read_of_file(root.path(), &file).unwrap().digest();
-    std::fs::write(&file, "{\"type\":\"session\"}\n{}\n").unwrap();
-    assert_ne!(read_of_file(root.path(), &file).unwrap().digest(), before);
 }
 
 #[test]

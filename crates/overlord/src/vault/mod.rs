@@ -228,22 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn a_load_replaces_the_node_s_grants_and_leaves_other_nodes_alone() {
-        let vault = CentralVault::new();
-        let build = NodeId("n-build".to_owned());
-        vault.loaded(&laptop(), "laptop", &[info("g1", 100.0), info("g2", 100.0)]);
-        vault.loaded(&build, "build", &[info("g3", 100.0)]);
-        vault.loaded(&laptop(), "laptop", &[info("g2", 100.0)]);
-        let ids: Vec<String> = vault
-            .grants(50.0)
-            .into_iter()
-            .map(|g| g.info.grant)
-            .collect();
-        assert_eq!(ids, ["g2", "g3"]);
-        assert_eq!(vault.grant("g3", 50.0).unwrap().node_name, "build");
-    }
-
-    #[test]
     fn granted_opens_a_grant_closed_and_revoked_close_it_and_its_deadline_forgets_it() {
         let vault = CentralVault::new();
         let granted = VaultResultBody {

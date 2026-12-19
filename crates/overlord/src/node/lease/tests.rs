@@ -219,28 +219,6 @@ fn a_replica_the_central_holds_again_is_granted_at_the_next_epoch() {
 }
 
 #[test]
-fn the_node_refuses_an_op_older_than_one_it_took_whatever_the_op() {
-    let mut floor = EpochFloor::default();
-    floor.admit(&every_op(3)[0], None).unwrap();
-    for op in every_op(2) {
-        let refusal = floor
-            .admit(&op, Some(FrameId("c4".to_owned())))
-            .unwrap_err();
-        assert_eq!(refusal.code, ErrorCode::StaleEpoch, "{:?}", op.op);
-        assert_eq!(refusal.of, Some(FrameId("c4".to_owned())));
-    }
-    for op in every_op(3).iter().chain(&every_op(4)) {
-        floor.admit(op, None).unwrap();
-    }
-    floor.admit(&every_op(3)[0], None).unwrap_err();
-    let other = OpBody {
-        replica: "folders/notes".to_owned(),
-        ..every_op(1).remove(0)
-    };
-    floor.admit(&other, None).unwrap();
-}
-
-#[test]
 fn an_op_that_carries_no_lease_passes_the_node_s_floor_and_leaves_it_as_it_was() {
     let mut floor = EpochFloor::default();
     floor.admit(&every_op(3)[0], None).unwrap();

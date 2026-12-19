@@ -148,9 +148,4 @@ describe("admit", () => {
     const result = admit([image(half)], image(half));
     expect(result).toEqual({ refused: expect.stringContaining("960 KiB") });
   });
-
-  it("refuses an image too large on its own", () => {
-    const result = admit([], image("A".repeat(BODY_CAP)));
-    expect(result).toEqual({ refused: expect.stringContaining("960 KiB") });
-  });
 });

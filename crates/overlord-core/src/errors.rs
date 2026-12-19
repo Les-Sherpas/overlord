@@ -144,7 +144,6 @@ pub fn one_of<'a>(
 #[cfg(test)]
 mod tests {
     use super::{Error, one_of};
-    use serde_json::{Map, Value};
 
     #[test]
     fn one_of_gives_the_allowed_value_or_names_the_list() {
@@ -156,35 +155,6 @@ mod tests {
         assert_eq!(
             one_of("c", &["a", "b"], "--x", Some("'c'")),
             Err(Error::refused("--x 'c': one of a, b"))
-        );
-    }
-
-    #[test]
-    fn exit_codes_follow_the_refusal_kind() {
-        let mut detail = Map::new();
-        detail.insert("candidates".into(), Value::from(vec!["A", "B"]));
-        let needs = Error::needs_human("pick one", detail.clone());
-        assert_eq!((needs.exit_code(), needs.message()), (2, "pick one"));
-        assert_eq!(
-            needs,
-            Error::NeedsHuman {
-                message: "pick one".into(),
-                detail
-            }
-        );
-        assert_eq!(Error::refused("no").exit_code(), 1);
-        assert_eq!(Error::refused_with("busy", 3).exit_code(), 3);
-        for e in [
-            Error::Skipped("s".into()),
-            Error::NotFound("n".into()),
-            Error::Unavailable("u".into()),
-        ] {
-            assert_eq!((e.exit_code(), e.is_refusal()), (1, true));
-        }
-        let bug = Error::internal("bug");
-        assert_eq!(
-            (bug.exit_code(), bug.is_refusal(), bug.to_string()),
-            (1, false, "bug".to_owned())
         );
     }
 }

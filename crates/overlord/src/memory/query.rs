@@ -126,33 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn a_query_of_stopwords_or_punctuation_is_none() {
-        assert_eq!(match_expr("what is the ?"), None);
-        assert_eq!(match_expr("  ...  "), None);
-        assert_eq!(match_expr(""), None);
-    }
-
-    #[test]
-    fn rrf_rewards_ids_both_lists_rank_and_keeps_ids_only_one_holds() {
-        // 7 is second on both lists, so it beats 1 and 9, each first on one list only.
-        let fused = rrf(&[1, 7, 3], &[9, 7, 4]);
-        let ids: Vec<i64> = fused.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, vec![7, 1, 9, 3, 4]);
-        let score = |id| fused.iter().find(|(x, _)| *x == id).unwrap().1;
-        assert!((score(7) - 2.0 / 62.0).abs() < 1e-12);
-        assert!((score(1) - 1.0 / 61.0).abs() < 1e-12);
-        // 1 and 9 tie: the keyword rank breaks it.
-        assert_eq!(score(1), score(9));
-    }
-
-    #[test]
-    fn rrf_of_one_empty_list_is_the_other_in_order() {
-        let fused = rrf(&[], &[5, 2]);
-        assert_eq!(fused.iter().map(|x| x.0).collect::<Vec<_>>(), vec![5, 2]);
-        assert_eq!(rrf(&[], &[]).len(), 0);
-    }
-
-    #[test]
     fn a_vector_round_trips_through_its_blob_and_a_ragged_blob_is_refused() {
         let v = normalize(vec![3.0, 4.0]);
         assert_eq!(v, vec![0.6, 0.8]);

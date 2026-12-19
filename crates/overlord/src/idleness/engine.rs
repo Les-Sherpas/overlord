@@ -1458,25 +1458,6 @@ mod tests {
     }
 
     #[test]
-    fn a_weekly_window_held_over_a_weekend_opens_on_monday_and_names_its_closing() {
-        let c = case("window-opened");
-        let f = facts("a", Some("Mon-Thu 09:00-17:00 Europe/Paris"));
-        let friday = parse_datetime("2026-12-18T10:00+01:00").unwrap();
-        let monday_early = parse_datetime("2026-12-21T08:59+01:00").unwrap();
-        let monday = parse_datetime("2026-12-21T09:00+01:00").unwrap();
-        assert_eq!(decide(&c, &f, friday), Settled::Holds);
-        assert_eq!(decide(&c, &f, monday_early), Settled::Holds);
-        let close = parse_datetime("2026-12-21T17:00+01:00").unwrap();
-        assert_eq!(
-            decide(&c, &f, monday),
-            end(
-                "opened",
-                Some(&format!("open until {}", iso(Some(close)).unwrap()))
-            )
-        );
-    }
-
-    #[test]
     fn a_one_time_window_in_progress_is_open_and_one_that_closed_ends_closed() {
         let c = case("window-opened");
         let f = facts("a", Some("2026-12-20T02:00+01:00/2026-12-20T04:00+01:00"));

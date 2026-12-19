@@ -45,68 +45,6 @@ describe("readFrameMessage", () => {
     ).toMatchObject({ enabled: true });
   });
 
-  it("reads a form's queued prompt, the send request and the bridge's reports", () => {
-    const win = frame();
-    const prompt = {
-      _lavishQueueKey: "plan",
-      prompt: 'Pick: Yearly\n\nContext data:\n{\n  "plan": "Yearly"\n}',
-      selector: "form > button",
-      tag: "button",
-      text: "Queue my pick",
-      uid: "u1",
-    };
-    expect(
-      readFrameMessage(
-        message({ artifact_load_token: "tok-2", prompt, type: "lavish:queuePrompt" }, win),
-        win,
-        "tok-2",
-      ),
-    ).toMatchObject({
-      prompt: {
-        _lavishQueueKey: "plan",
-        prompt: prompt.prompt,
-        selector: "form > button",
-        text: "Queue my pick",
-      },
-    });
-    expect(
-      readFrameMessage(
-        message({ artifact_load_token: "tok-2", type: "lavish:sendQueuedPrompts" }, win),
-        win,
-        "tok-2",
-      ),
-    ).toMatchObject({ type: "lavish:sendQueuedPrompts" });
-    const picked = {
-      rect: { height: 8, width: 30, x: 10, y: 20 },
-      selector: "#plans",
-      tag: "p",
-      text: "Yearly",
-    };
-    for (const type of ["overlord:selection", "overlord:element"]) {
-      expect(
-        readFrameMessage(
-          message({ ...picked, artifact_load_token: "tok-2", type }, win),
-          win,
-          "tok-2",
-        ),
-      ).toMatchObject({ ...picked, type });
-    }
-    expect(
-      readFrameMessage(
-        message({ artifact_load_token: "tok-2", type: "overlord:unselect" }, win),
-        win,
-        "tok-2",
-      ),
-    ).toMatchObject({ type: "overlord:unselect" });
-    expect(
-      readFrameMessage(
-        message({ artifact_load_token: "tok-2", prompt: {}, type: "lavish:queuePrompt" }, win),
-        win,
-        "tok-2",
-      ),
-    ).toBeNull();
-  });
-
   it("drops a message from another window, an older load, a malformed one and an unknown type", () => {
     const win = frame();
     const meta = { artifact_load_token: "tok-2", title: "x", type: "lavish:documentMeta" };

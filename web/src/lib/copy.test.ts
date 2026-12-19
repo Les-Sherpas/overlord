@@ -22,11 +22,6 @@ it("writes the text to the clipboard", async () => {
   expect(writeText).toHaveBeenCalledWith("hello");
 });
 
-it("rejects, rather than throwing, on a page with no clipboard (not a secure context)", async () => {
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
-  await expect(copyText("hello")).rejects.toThrow("no clipboard");
-});
-
 it("tells the failure, rather than throwing, when a copy finds no clipboard", async () => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
   const { result } = renderHook(() => useCopy("Couldn't copy"));

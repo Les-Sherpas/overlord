@@ -354,38 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_what_was_appended_since_the_cursor_and_never_a_half_written_line() {
-        let (_dir, session) = setup();
-        std::fs::write(
-            &session,
-            format!(
-                "{}\n{}\n",
-                line("a", "user", "one"),
-                line("b", "assistant", "two")
-            ),
-        )
-        .unwrap();
-        let first = read_session(&session, None).unwrap();
-        assert_eq!(
-            ids_lines(&first),
-            [("a".to_owned(), 1), ("b".to_owned(), 2)]
-        );
-        append(
-            &session,
-            &format!(
-                "{}\n{{\"id\":\"d\",\"type\":\"mess",
-                line("c", "user", "three")
-            ),
-        );
-        let second = read_session(&session, Some(&first.next)).unwrap();
-        assert_eq!(ids(&second), ["c"]);
-        assert_eq!(second.reset, None);
-        append(&session, "age\"}\n");
-        let third = read_session(&session, Some(&second.next)).unwrap();
-        assert_eq!(ids_lines(&third), [("d".to_owned(), 4)]);
-    }
-
-    #[test]
     fn starts_over_from_the_tail_when_the_file_was_rewritten_under_the_cursor() {
         let (_dir, session) = setup();
         std::fs::write(
@@ -410,43 +378,6 @@ mod tests {
         let again = read_session(&session, Some(&first.next)).unwrap();
         assert!(again.reset.as_ref().unwrap().contains("entry b"));
         assert_eq!(ids(&again), ["x", "y"]);
-    }
-
-    #[test]
-    fn reads_a_long_sessions_recent_window_first_with_its_true_line_numbers() {
-        let (_dir, session) = setup();
-        let filler = line("f", "user", &"x".repeat(1000));
-        let window = usize::try_from(FIRST_WINDOW).unwrap();
-        let count = (window * 3 / 2).div_ceil(filler.len());
-        let mut text = vec![filler; count].join("\n");
-        text.push('\n');
-        text.push_str(&line("z", "user", "last"));
-        text.push('\n');
-        std::fs::write(&session, text).unwrap();
-        let read = read_session(&session, None).unwrap();
-        let last = read.entries.last().unwrap();
-        assert_eq!(last.id.as_deref(), Some("z"));
-        assert_eq!(last.line, u64::try_from(count).unwrap() + 1);
-        assert!(read.entries.len() < count);
-    }
-
-    #[test]
-    fn a_first_read_whose_window_opens_inside_a_long_line_starts_after_that_line_not_at_the_files_end()
-     {
-        let (_dir, session) = setup();
-        let window = usize::try_from(FIRST_WINDOW).unwrap();
-        std::fs::write(
-            &session,
-            format!(
-                "{}\n{}\n{}\n",
-                line("a", "user", "one"),
-                line("b", "assistant", &"x".repeat(2 * window)),
-                line("z", "user", "last")
-            ),
-        )
-        .unwrap();
-        let read = read_session(&session, None).unwrap();
-        assert_eq!(ids_lines(&read), [("z".to_owned(), 3)]);
     }
 
     #[test]

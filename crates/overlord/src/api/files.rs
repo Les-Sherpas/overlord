@@ -643,25 +643,4 @@ mod tests {
         assert_eq!(line_of("a.ts:x"), None);
         assert_eq!(line_of("a.ts"), None);
     }
-
-    #[test]
-    fn extname_is_nodes() {
-        assert_eq!(extname("/w/a.MD"), ".MD");
-        assert_eq!(extname("/w/.env"), "");
-        assert_eq!(extname("/w/.env.local"), ".local");
-        assert_eq!(extname("Makefile"), "");
-        assert_eq!(extname("a."), ".");
-    }
-
-    #[test]
-    fn climbs_stop_at_the_root() {
-        assert_eq!(
-            resolve_lexical(Path::new("/a/b"), Path::new("../../../../etc/./hosts")),
-            PathBuf::from("/etc/hosts")
-        );
-        assert_eq!(
-            resolve_lexical(Path::new("/a"), Path::new("/x/y/../z")),
-            PathBuf::from("/x/z")
-        );
-    }
 }

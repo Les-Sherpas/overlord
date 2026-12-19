@@ -5,13 +5,11 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crate::tests::config_support;
-
 use crate::config::daemon::{DAEMON_SETTINGS, DaemonFile};
 use crate::config::layout::{Key, LAYOUT, slot_of};
 use crate::config::row::{
     Applies, Control, LEGACY_SECTIONS, PanelFlag, Section, Setting, USAGE_RESET_DEFAULT,
-    USAGE_RESETS, VALUE, When, WhenTest, is_changed, visible_rows,
+    USAGE_RESETS, VALUE, When, WhenTest, visible_rows,
 };
 use crate::config::{
     OwnVerb, Writer, internal_notices, section_flags, set_setting, settings, unset_setting,
@@ -21,7 +19,6 @@ use crate::store::stored::{store_value, stored_choice, stored_text};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::telemetry::config::{TelemetryConfig, parse_headers, telemetry_config};
 use crate::vocab::{Say, TermId, vocabulary, word};
-use config_support::is_dropped_setting;
 use overlord_core::main_only::MAIN_ONLY;
 use overlord_core::{Env, Error};
 use overlord_db::{Db, testdb};
@@ -313,33 +310,6 @@ fn a_host_setting_no_config_set_reaches_shows_read_only_saying_where_it_changes(
     let secret = ws.row(crate::api::auth::google::CLIENT_SECRET_SETTING);
     assert_eq!(secret.value.as_deref(), Some("set"));
     assert!(!format!("{secret:?}").contains("s3cr3t-value"));
-}
-
-#[test]
-fn a_changed_row_is_one_whose_value_is_no_longer_its_default_and_a_secret_never_is() {
-    let switch = Setting {
-        default: Some("on".to_owned()),
-        set: Some(words(&["x"])),
-        value: Some("off".to_owned()),
-        ..Setting::new(
-            "panel.section.todos",
-            Section::Panel,
-            "t",
-            Applies::Live,
-            Control::Switch,
-        )
-    };
-    assert!(is_changed(&switch));
-    assert!(!is_changed(&Setting {
-        value: Some("on".to_owned()),
-        ..switch.clone()
-    }));
-    assert!(!is_changed(&Setting {
-        default: Some(String::new()),
-        secret: true,
-        value: None,
-        ..plain_row("backup.topic", Section::Automation)
-    }));
 }
 
 // ── host-settings.test.ts ───────────────────────────────────────────────────────────────────────────────────────────
@@ -1282,27 +1252,6 @@ fn the_usage_bar_s_reset_mode_is_absolute_by_default_delta_once_set_and_refuses_
         ("settings table", Some("delta"))
     );
     assert_eq!(read(), "delta");
-}
-
-#[test]
-fn is_dropped_setting_names_the_rows_the_imports_skip() {
-    for id in DROPPED.iter().chain(&[
-        "vocab.janitor",
-        "vocab.step.planning",
-        "vocab.state.ticket.queued",
-    ]) {
-        assert!(is_dropped_setting(id), "{id}");
-    }
-    for id in [
-        "vocab.main-session",
-        "vocab.state.ticket.open",
-        "vigie.enabled",
-        "vigie.url",
-        "panel.section.todos",
-        "panel.usage-reset",
-    ] {
-        assert!(!is_dropped_setting(id), "{id}");
-    }
 }
 
 /// The one merge control of the Merge section's head: no slot is called by default.

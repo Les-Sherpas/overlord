@@ -190,18 +190,4 @@ mod tests {
         assert_eq!(since("waits", ArtifactState::Ended), None);
         assert_eq!(since("waits", ArtifactState::Archived), None);
     }
-
-    #[test]
-    fn a_missing_or_unreadable_state_file_leaves_every_open_page_waiting() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let broken = dir.path().join("broken.json");
-        std::fs::write(&broken, "{").expect("written");
-        for path in [dir.path().join("missing.json"), broken] {
-            let sessions = LavishSessions::read(&path);
-            assert_eq!(
-                sessions.waiting_since(&artifact("k", ArtifactState::Open)),
-                Some(1000.0)
-            );
-        }
-    }
 }

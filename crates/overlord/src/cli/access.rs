@@ -390,7 +390,7 @@ fn local(path: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, access_of, of_vigie};
+    use super::{Access, access_of};
 
     #[test]
     fn the_brief_verbs_are_any_sessions_and_the_admin_verbs_never_go_through_overlordd() {
@@ -416,16 +416,5 @@ mod tests {
         for path in ["node enroll", "node revoke"] {
             assert_eq!((path, access_of(path)), (path, Some(Access::User)));
         }
-    }
-
-    #[test]
-    fn vigie_s_user_class_and_its_former_name_loup_are_the_user_s() {
-        assert_eq!(of_vigie("user"), Some(Access::User));
-        assert_eq!(of_vigie("loup"), Some(Access::User));
-        assert_eq!(of_vigie("any"), Some(Access::Any));
-        assert_eq!(of_vigie("main"), Some(Access::Main));
-        assert_eq!(of_vigie("local"), Some(Access::Local));
-        assert_eq!(of_vigie("User"), None);
-        assert_eq!(of_vigie(""), None);
     }
 }

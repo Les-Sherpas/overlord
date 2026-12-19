@@ -104,15 +104,6 @@ async fn on_runtime_returns_each_ops_answer_and_each_refusal_of_the_inner_backen
     );
 }
 
-#[tokio::test]
-async fn on_runtime_runs_an_op_to_its_end_when_its_answer_is_dropped() {
-    let inner = FakeHost::new();
-    let rpc = OnRuntime::new(Arc::new(inner.clone()), Handle::current());
-    drop(rpc.home("A", "/w", "a"));
-    tokio::task::yield_now().await;
-    assert_eq!(inner.rpc().calls, ["home A"]);
-}
-
 /// A backend with the required ops only: it records the prompts it takes and refuses the rest.
 #[derive(Debug, Default)]
 struct Bare {

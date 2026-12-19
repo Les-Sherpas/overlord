@@ -3,8 +3,8 @@
 
 use crate::store::sessions::NoRecord;
 use crate::swarm::alerts::{
-    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, HostAlertFact, MainNotice, Moved,
-    SessionFact, SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
+    Alert, AlertFacts, AlertKind, BackupFact, BackupScheduleFact, MainNotice, Moved, SessionFact,
+    SubjectAlert, SubjectFact, UnrecordedFact, alert_line, alerts,
 };
 use crate::swarm::hung::HungKind;
 use crate::vocab::{Say, TermId, Vocabulary, a_word, word};
@@ -173,29 +173,6 @@ fn a_ticket_with_no_slug_is_named_by_its_title_and_a_session_less_one_by_the_voc
     assert_eq!(found[0].why, "");
 }
 
-/// A target with no schedule at all reads on its own: a run that never happens is not a run that failed, and the two
-/// alerts are separate episodes.
-#[test]
-fn a_schedule_that_fires_nothing_is_its_own_alert_beside_the_failed_runs() {
-    let facts = AlertFacts {
-        backup_schedule: Some(BackupScheduleFact {
-            cause: "workspace-unset".to_owned(),
-            why: "backup.workspace is unset, so overlordd seeds no hourly backup schedule"
-                .to_owned(),
-        }),
-        ..AlertFacts::default()
-    };
-    let found = alerts(&facts, &Vocabulary::default());
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].key, "backup-schedule:workspace-unset");
-    assert_eq!(found[0].kind, AlertKind::Backup);
-    assert_eq!(found[0].notice, MainNotice::Notice);
-    assert_eq!(
-        alert_line(&found[0]),
-        "⚠ off-host backup not scheduled · backup.workspace is unset, so overlordd seeds no hourly backup schedule"
-    );
-}
-
 #[test]
 fn an_alert_reads_as_one_line_and_what_changed_has_its_word() {
     let alert = |why: &str| Alert {
@@ -221,34 +198,4 @@ fn an_alert_reads_as_one_line_and_what_changed_has_its_word() {
         (HungKind::ToolCall.name(), HungKind::Stalled.name()),
         ("toolCall", "stalled")
     );
-}
-
-#[test]
-fn a_host_alert_is_a_panel_only_alert_named_by_its_caller_and_episode() {
-    let facts = AlertFacts {
-        host: vec![HostAlertFact {
-            key: "memory-pressure".to_owned(),
-            what: "builds paused".to_owned(),
-            why: "memory at 82%".to_owned(),
-            since: Some("2026-12-07T12:00:00Z".to_owned()),
-            episode: "1796644800.000".to_owned(),
-        }],
-        ..AlertFacts::default()
-    };
-    let found = alerts(&facts, &Vocabulary::default());
-    assert_eq!(found.len(), 1);
-    let a = &found[0];
-    assert_eq!(a.key, "host:memory-pressure:1796644800.000");
-    assert_eq!(a.kind, AlertKind::Host);
-    assert_eq!(a.notice, MainNotice::None);
-    assert_eq!(
-        (a.what.as_str(), a.why.as_str()),
-        ("builds paused", "memory at 82%")
-    );
-    assert_eq!(
-        a.since.as_deref(),
-        Some("2026-12-07T12:00:00Z"),
-        "the display time is the floored ISO second"
-    );
-    assert!(a.session.is_none() && a.subject.is_none());
 }

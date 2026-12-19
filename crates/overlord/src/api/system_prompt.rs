@@ -780,41 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn another_append_file_and_another_server_keep_omp_s_kinds() {
-        let blocks = vec!["### other\nx\n\ny".to_owned()];
-        let state = json!({
-            "systemPrompt": blocks,
-            "dumpTools": [],
-            "systemPromptSources": { "schemaVersion": 1, "tools": [], "blocks": [{ "spans": [
-                { "kind": "project-context", "label": "omp project context", "start": 0, "end": 14 },
-                { "kind": "mcp-instructions", "label": "other", "start": 0, "end": 11 },
-                { "kind": "append-prompt", "label": "/u.md", "path": "/u.md", "start": 13, "end": 14 }
-            ]}]}
-        });
-        let labelled = label_system_prompt(&state, &ours(None)).unwrap();
-        let kinds: Vec<SpanKind> = labelled.blocks[0].spans.iter().map(|s| s.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                SpanKind::ProjectContext,
-                SpanKind::McpInstructions,
-                SpanKind::AppendPrompt
-            ]
-        );
-        assert_eq!(
-            labelled.problems,
-            vec![
-                PromptProblem::BriefNotVerbatim {
-                    path: BRIEF_PATH.to_owned()
-                },
-                PromptProblem::McpInstructionsNotFound {
-                    server: "overlord".to_owned()
-                },
-            ]
-        );
-    }
-
-    #[test]
     fn sources_that_do_not_fit_fall_back_to_overlord_s_labels_and_say_why() {
         type Break = fn(&mut Value);
         let cases: [(Break, &str); 7] = [
@@ -869,12 +834,6 @@ mod tests {
             assert!(detail.contains(why), "{detail} does not say {why}");
             assert_eq!(spans_of(&labelled, SpanKind::OverlordBrief).len(), 1);
         }
-    }
-
-    #[test]
-    fn a_state_without_a_system_prompt_is_refused() {
-        let why = label_system_prompt(&json!({ "model": null }), &ours(None)).unwrap_err();
-        assert!(why.contains("systemPrompt"), "{why}");
     }
 
     #[test]

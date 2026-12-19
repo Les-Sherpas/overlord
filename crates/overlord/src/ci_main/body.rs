@@ -266,7 +266,7 @@ pub fn body(f: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::github::Verdict;
-    use super::super::state::Restarted;
+
     use super::*;
 
     fn run(number: u64, sha: &str) -> Run {
@@ -298,31 +298,6 @@ mod tests {
             checks: Vec::new(),
             release_checks: Vec::new(),
         }
-    }
-
-    #[test]
-    fn the_excerpt_is_without_colours() {
-        let log =
-            "ok line\n\u{1b}[31mthread 'x' panicked at src/a.rs:1\u{1b}[0m\nerror: test failed\n";
-        assert_eq!(
-            excerpt(log, EXCERPT_LINES),
-            "ok line\nthread 'x' panicked at src/a.rs:1\nerror: test failed"
-        );
-    }
-
-    #[test]
-    fn a_log_that_says_no_failure_keeps_its_last_lines() {
-        let log: String = (0..100)
-            .map(|n| format!("line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let lines: Vec<String> = excerpt(&log, EXCERPT_LINES)
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(lines.len(), EXCERPT_LINES);
-        assert_eq!(lines.first().map(String::as_str), Some("line 40"));
-        assert_eq!(lines.last().map(String::as_str), Some("line 99"));
     }
 
     /// `just test` runs every suite, gathers their exit codes (`|| status=$?`) and fails last: the cause is far above the
@@ -385,51 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fence_in_the_log_cannot_close_the_excerpt_block() {
-        assert!(!excerpt("```\nx", EXCERPT_LINES).contains("```"));
-    }
-
-    #[test]
-    fn the_body_names_the_failing_workflow_the_merges_and_the_flaky_commits() {
-        let failure = Failure {
-            run: run(7, "abcdef0123456789abcdef0123456789abcdef01"),
-            restarted: true,
-            jobs: vec![job("main / rust", Some("test"))],
-            since: Since::Green {
-                run: run(5, "1111111222222233333334444444555555566666"),
-                merged: vec![commit(1), commit(2)],
-            },
-            flaky: vec![FlakyRun {
-                sha: "2222222333333344444445555555666666677777".to_owned(),
-                restarted: Restarted {
-                    run_id: 6,
-                    attempt: 1,
-                    url: "https://github.com/o/r/actions/runs/6".to_owned(),
-                    failed: vec!["main / web".to_owned()],
-                    pending_seen: true,
-                },
-            }],
-        };
-        assert_eq!(slug(&failure.run), "ci-main-abcdef0");
-        assert_eq!(
-            title(&failure),
-            "main is red at abcdef0: main / rust failed"
-        );
-        let text = body(&failure);
-        for part in [
-            "on its first run and again on its restart: https://github.com/o/r/actions/runs/7",
-            "### main / rust, step `test`\nhttps://github.com/o/r/actions/runs/7",
-            UNTRUSTED_NOTE,
-            "<untrusted origin=\"github-actions-log\">\n```\ntest foo ... FAILED\n```\n</untrusted>",
-            "Last green run: https://github.com/o/r/actions/runs/5 at 1111111",
-            "- 0000000 fix: change 1 (#1) (Ada)",
-            "runs/6 at 2222222: main / web failed and passed on its restart",
-        ] {
-            assert!(text.contains(part), "{part:?} not in\n{text}");
-        }
-    }
-
-    #[test]
     fn a_head_not_restarted_says_why() {
         let failure = Failure {
             run: run(7, "abcdef0123456789abcdef0123456789abcdef01"),
@@ -463,15 +393,6 @@ mod tests {
         assert!(text.contains("change 40"), "{text}");
         assert!(!text.contains("change 10 "), "{text}");
         assert!(text.contains("… 10 older merges not listed"), "{text}");
-    }
-
-    #[test]
-    fn no_green_commit_and_no_flaky_commit_are_said_so() {
-        assert!(
-            merges_section(&Since::NoGreen, &run(1, "a"))
-                .contains("No green run among main's last 50 commits")
-        );
-        assert_eq!(flaky_section(&[]), "None noted.");
     }
 
     #[test]

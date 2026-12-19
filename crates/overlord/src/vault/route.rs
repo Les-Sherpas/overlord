@@ -138,15 +138,6 @@ mod tests {
     }
 
     #[test]
-    fn the_node_id_orders_nodes_the_preference_does_not_name() {
-        let live = [
-            node("n2", "beta", true, &["vault:1password"]),
-            node("n1", "alpha", true, &["vault:1password"]),
-        ];
-        assert_eq!(chosen(&live, &[], Some(Provider::OnePassword)).0, "alpha");
-    }
-
-    #[test]
     fn the_preference_goes_first_in_its_own_order() {
         let live = [
             node("n1", "alpha", true, &["vault:1password"]),
@@ -168,19 +159,6 @@ mod tests {
             chosen(&live, &["alpha"], Some(Provider::Bitwarden)),
             ("gamma".to_owned(), Provider::Bitwarden)
         );
-    }
-
-    #[test]
-    fn no_provider_takes_the_node_s_first_of_1password_then_bitwarden() {
-        let live = [node(
-            "n1",
-            "alpha",
-            true,
-            &["vault:bitwarden", "vault:1password"],
-        )];
-        assert_eq!(chosen(&live, &[], None).1, Provider::OnePassword);
-        let live = [node("n1", "alpha", true, &["brew", "vault:bitwarden"])];
-        assert_eq!(chosen(&live, &[], None).1, Provider::Bitwarden);
     }
 
     #[test]

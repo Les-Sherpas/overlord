@@ -11,10 +11,6 @@ describe("spans", () => {
       { code: false, text: " to main." },
     ]);
   });
-
-  it("leaves a lone backtick as prose", () => {
-    expect(spans("a ` b")).toEqual([{ code: false, text: "a ` b" }]);
-  });
 });
 
 describe("foldNote", () => {

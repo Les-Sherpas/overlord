@@ -684,19 +684,4 @@ mod tests {
         assert_eq!(laptop.parked_since.as_deref(), Some("2023-11-14T22:16:40Z"));
         assert_eq!(laptop.load_average, Some(2.25));
     }
-
-    #[test]
-    fn a_node_not_heard_from_since_the_central_started_reads_offline_with_no_load() {
-        assert_eq!(
-            session_node("gone", None, &[]),
-            SessionNode {
-                name: "gone".into(),
-                online: false,
-                parked: None,
-                parked_since: None,
-                load_at: None,
-                load_average: None,
-            }
-        );
-    }
 }

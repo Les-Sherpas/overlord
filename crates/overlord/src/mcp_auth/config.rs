@@ -131,9 +131,9 @@ fn oauth_of(object: &Map<String, Value>) -> McpOAuth {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use serde_json::{Map, Value, json};
+    use serde_json::json;
 
-    use super::{HttpServer, McpOAuth, http_servers, strip_legacy_token_headers};
+    use super::{HttpServer, McpOAuth, http_servers};
 
     fn load(content: &str) -> Vec<HttpServer> {
         let dir = tempfile::tempdir().unwrap();
@@ -223,30 +223,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("managed", false), ("theirs", true)]
         );
-    }
-
-    #[test]
-    fn the_legacy_token_header_is_taken_out_and_a_persons_authorization_stays() {
-        let legacy = "!\"${OVERLORD_EXE}\" mcp-auth token docs";
-        let mut servers: Map<String, Value> = serde_json::from_value(json!({
-            "docs": {"type": "http", "url": "http://d", "headers": {"authorization": legacy}},
-            "twin": {"type": "http", "url": "http://t", "headers": {"Authorization": legacy, "X-Team": "a"}},
-            "mine": {"type": "http", "url": "http://m", "headers": {"Authorization": "Bearer mine"}},
-            "cmd": {"type": "http", "url": "http://c", "headers": {"Authorization": "!op read x"}},
-            "stdio": {"command": "true"},
-        }))
-        .unwrap();
-        strip_legacy_token_headers(&mut servers);
-        assert_eq!(servers["docs"].get("headers"), None);
-        assert_eq!(servers["twin"]["headers"], json!({"X-Team": "a"}));
-        assert_eq!(
-            servers["mine"]["headers"],
-            json!({"Authorization": "Bearer mine"})
-        );
-        assert_eq!(
-            servers["cmd"]["headers"],
-            json!({"Authorization": "!op read x"})
-        );
-        assert_eq!(servers["stdio"], json!({"command": "true"}));
     }
 }

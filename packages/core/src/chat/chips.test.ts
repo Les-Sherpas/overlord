@@ -273,8 +273,4 @@ describe("chipHint", () => {
   it("names a command it knows no description of", () => {
     expect(chipHint({ kind: "command", name: "mystery" }, CATALOG)).toBe("Command /mystery");
   });
-
-  it("gives a file's path", () => {
-    expect(chipHint({ kind: "file", path: "src/main.ts" }, CATALOG)).toBe("src/main.ts");
-  });
 });

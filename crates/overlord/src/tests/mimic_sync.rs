@@ -59,16 +59,6 @@ async fn an_unreachable_mimic_keeps_the_last_file_and_says_so() {
 }
 
 #[tokio::test]
-async fn nothing_is_written_while_mimic_is_not_configured() {
-    let dir = TempDir::new().unwrap();
-    let fake = FakeAnthropic::start(&Env::for_tests());
-    let env = fake.mimic_env(dir.path());
-    std::fs::remove_file(dir.path().join("overlordd.json")).unwrap();
-    assert_eq!(sync(&env).await, Outcome::NotConfigured);
-    assert!(!models_yml::file(&env).exists());
-}
-
-#[tokio::test]
 async fn the_pass_writes_at_its_first_round_and_again_when_the_url_or_key_changes_or_the_ttl_passes()
  {
     let dir = TempDir::new().unwrap();

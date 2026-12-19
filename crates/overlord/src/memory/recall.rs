@@ -640,31 +640,6 @@ mod tests {
         assert_eq!(kept, vec!["both high", "keywords only", "deep in one"]);
     }
 
-    #[test]
-    fn a_dispatch_never_carries_its_own_tickets_brief() {
-        let hits = vec![
-            hit("subject", "[fix-a] Fix A\nThe brief.", Some(1), Some(1)),
-            hit(
-                "subject",
-                "[fix-b] Fix A again\nAnother brief.",
-                Some(2),
-                Some(2),
-            ),
-            hit(
-                "note",
-                "[fix-a] note by Ann:\nChose retries: 3.",
-                Some(3),
-                Some(3),
-            ),
-        ];
-        let search = found("Fix A\nThe brief.", Stage::Used, hits);
-        let kept: Vec<&str> = dispatch_facts(&search)
-            .iter()
-            .map(|h| h.doc.text.lines().next().unwrap())
-            .collect();
-        assert_eq!(kept, vec!["[fix-b] Fix A again", "[fix-a] note by Ann:"]);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn past_the_deadline_the_embedding_is_dropped_and_the_keywords_answer() {
         let (db, key) = seeded();

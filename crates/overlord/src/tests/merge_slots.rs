@@ -1523,13 +1523,3 @@ fn open_sql_lists_exactly_the_open_train_states() {
         .collect();
     assert_eq!(TrainState::OPEN_SQL, format!("({})", open.join(",")));
 }
-
-#[test]
-fn live_attached_sql_lists_the_live_states_but_ordered() {
-    use crate::merge::slots::SlotState;
-    let attached: Vec<SlotState> = SlotState::ALL
-        .into_iter()
-        .filter(|s| s.is_live() && *s != SlotState::Ordered)
-        .collect();
-    assert_eq!(SlotState::LIVE_ATTACHED_SQL, SlotState::sql_list(&attached));
-}

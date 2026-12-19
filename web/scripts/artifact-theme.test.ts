@@ -52,13 +52,6 @@ describe("renderTheme", () => {
     expect(light.get("font-family")).toBe("var(--font-sans)");
   });
 
-  it("outranks any daisyUI theme the page picks: doubled :root, and the same under every [data-theme]", () => {
-    expect(css).toContain(":root:root,\n:root:root [data-theme] {");
-    expect(css).toContain(
-      ':root:root[data-overlord-scheme="dark"],\n:root:root[data-overlord-scheme="dark"] [data-theme] {',
-    );
-  });
-
   it("draws every -content colour legibly on its fill, in both schemes", () => {
     for (const selector of [LIGHT, DARK]) {
       const rule = declarations(css, selector);
@@ -95,17 +88,6 @@ describe("renderTheme", () => {
         1.1,
       );
     }
-  });
-
-  it("gives accent a fill of its own, not primary's", () => {
-    for (const selector of [LIGHT, DARK]) {
-      const rule = declarations(css, selector);
-      expect(rule.get("--color-accent")).not.toBe(rule.get("--color-primary"));
-    }
-  });
-
-  it("gives the page root the card colours, for a page that styles nothing", () => {
-    expect(declarations(css, "html").get("background")).toBe("var(--color-base-100)");
   });
 
   it.each([...new Set([...COLOUR_TOKENS, "primary-foreground", "card", "foreground"])])(

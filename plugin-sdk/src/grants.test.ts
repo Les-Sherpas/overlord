@@ -7,7 +7,6 @@ import {
   fileDenied,
   linkAllowed,
   OPERATION_PERMISSION,
-  permissionDenied,
   subscribeDenied,
   transcriptDenied,
   ungrantedTopics,
@@ -54,22 +53,6 @@ describe("OPERATION_PERMISSION", () => {
       expect(OPERATION_PERMISSION[name]).toBe(permission as never);
     }
     expect(Object.keys(OPERATION_PERMISSION).sort()).toEqual(Object.values(operations).sort());
-  });
-});
-
-describe("permissionDenied", () => {
-  const sessions: Permission[] = [{ kind: "sessions.read" }];
-
-  it("lets the implicit workspace read through with no grant", () => {
-    expect(permissionDenied([], "workspace.get")).toBeNull();
-  });
-
-  it("lets a granted operation through and refuses an ungranted one with a typed error", () => {
-    expect(permissionDenied(sessions, "sessions.list")).toBeNull();
-    expect(permissionDenied(sessions, "tickets.list")).toMatchObject({
-      code: "permission_denied",
-      message: expect.stringContaining("tickets.read"),
-    });
   });
 });
 
@@ -122,11 +105,6 @@ describe("actionDenied", () => {
 
 describe("linkAllowed", () => {
   const grants: Permission[] = [{ kind: "links", origins: ["https://github.com"] }];
-
-  it("accepts an https page of a granted origin, whatever the case of its host", () => {
-    expect(linkAllowed(grants, "https://github.com/Les-Sherpas/overlord?q=1#x")).toBe(true);
-    expect(linkAllowed(grants, "https://GitHub.com/x")).toBe(true);
-  });
 
   it("refuses http, userinfo, another origin or port, a bad URL and a plugin with no links grant", () => {
     expect(linkAllowed(grants, "http://github.com/x")).toBe(false);

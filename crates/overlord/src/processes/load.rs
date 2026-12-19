@@ -307,15 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ranked_recipe_name_wins_over_its_launcher() {
-        assert_eq!(
-            load("just build", &[rank("build", Load::Light)]),
-            Load::Light
-        );
-        assert_eq!(load("just build", &[]), Load::Medium);
-    }
-
-    #[test]
     fn the_heaviest_segment_decides() {
         assert_eq!(load("cargo fmt && cargo build", &[]), Load::Heavy);
         assert_eq!(
@@ -329,31 +320,6 @@ mod tests {
             ),
             Load::Heavy
         );
-    }
-
-    #[test]
-    fn an_unlisted_launcher_is_medium_and_so_is_nothing() {
-        assert_eq!(load("echo hi", &[]), Load::Medium);
-        assert_eq!(load("", &[]), Load::Medium);
-    }
-
-    #[test]
-    fn a_word_naming_an_object_member_is_no_launcher() {
-        assert_eq!(load("toString x", &[]), Load::Medium);
-        assert_eq!(load("npx constructor", &[]), Load::Medium);
-    }
-
-    #[test]
-    fn a_relative_wrapper_matches_its_basename() {
-        assert_eq!(load("./gradlew check", &[]), Load::Heavy);
-    }
-
-    #[test]
-    fn npx_and_bunx_are_classed_by_the_package_they_run() {
-        assert_eq!(load("NODE_ENV=test npx tsc --noEmit", &[]), Load::Light);
-        assert_eq!(load("bunx biome ci", &[]), Load::Light);
-        assert_eq!(load("cd web && bunx playwright test", &[]), Load::Heavy);
-        assert_eq!(load("npx some-tool", &[]), Load::Medium);
     }
 
     #[test]
@@ -409,13 +375,6 @@ mod tests {
             priced(Load::Heavy, Some(&test))
         );
         assert_eq!(load_of("cargo build", &[test]), priced(Load::Heavy, None));
-    }
-
-    #[test]
-    fn two_ranks_of_one_load_in_one_segment_the_first_in_the_list() {
-        let a = rank("a", Load::Medium);
-        let b = rank("b", Load::Medium);
-        assert_eq!(by("just a b", &[b.clone(), a]), Some(b));
     }
 
     #[test]

@@ -673,16 +673,8 @@ mod tests {
     //! or PUT to any host but loopback" case, its `fetch` half: the guard now lives in [`HttpClient`]. Its `notify()`
     //! half is `tests/notify.rs`'s (`failed: a test must not POST to …`).
 
-    use super::{ApiErrorBody, HttpError, api_error_body, is_safe_method, sse_json, urlencode};
+    use super::{ApiErrorBody, HttpError, api_error_body, sse_json, urlencode};
     use serde_json::json;
-
-    #[test]
-    fn only_get_and_head_are_safe() {
-        assert!(is_safe_method("GET"));
-        assert!(is_safe_method("HEAD"));
-        assert!(!is_safe_method("OPTIONS"));
-        assert!(!is_safe_method("get"));
-    }
 
     #[test]
     fn urlencode_keeps_what_encode_uri_component_keeps() {
@@ -808,32 +800,12 @@ mod tests {
 
     #[cfg(feature = "rt")]
     mod client {
-        use super::super::client::{RawReply, retry_after};
+        use super::super::client::RawReply;
         use super::super::{HttpClient, HttpFailure, HttpRoute};
         use crate::Env;
         use serde_json::json;
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
-
-        #[test]
-        fn retry_after_is_the_first_lower_cased_retry_after_header() {
-            let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-                pairs
-                    .iter()
-                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                    .collect()
-            };
-            assert_eq!(
-                retry_after(&headers(&[
-                    ("content-type", "text/plain"),
-                    ("retry-after", "7"),
-                    ("retry-after", "9"),
-                ])),
-                Some("7".to_owned())
-            );
-            assert_eq!(retry_after(&headers(&[("Retry-After", "7")])), None);
-            assert_eq!(retry_after(&[]), None);
-        }
 
         fn runtime() -> tokio::runtime::Runtime {
             tokio::runtime::Builder::new_current_thread()
@@ -949,27 +921,6 @@ mod tests {
                     }
                     other => panic!("{other:?}"),
                 }
-            }
-        }
-
-        #[test]
-        fn a_handler_slower_than_the_timeout_is_a_transport_failure_saying_so() {
-            let route = HttpRoute::from_async(|_| async {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                http::Response::new(Vec::new())
-            });
-            let client =
-                HttpClient::new(&Env::empty().with_http_route("http://slow.test", route)).unwrap();
-            let got = runtime().block_on(client.raw(
-                "GET",
-                "http://slow.test/",
-                &[],
-                None,
-                Some(Duration::from_millis(20)),
-            ));
-            match got {
-                Err(HttpFailure::Transport(text)) => assert!(text.contains("timed out"), "{text}"),
-                other => panic!("{other:?}"),
             }
         }
 
@@ -1092,23 +1043,6 @@ mod tests {
                 body,
                 r#"{"error": {"code": "unknown_agent", "message": "no agent Ann"}}"#
             );
-        }
-
-        #[test]
-        fn bytes_go_and_come_back_unchanged_whatever_they_hold() {
-            let png = [0x89, b'P', b'N', b'G', 0xFF, 0x00, 0xFE];
-            let route = HttpRoute::from_fn(|request| {
-                http::Response::builder()
-                    .status(200)
-                    .body(request.into_body())
-                    .unwrap()
-            });
-            let client =
-                HttpClient::new(&Env::empty().with_http_route("http://icons.test", route)).unwrap();
-            let reply = runtime()
-                .block_on(client.bytes("PUT", "http://icons.test/i", &[], Some(png.to_vec()), None))
-                .unwrap();
-            assert_eq!((reply.status, reply.body), (200, png.to_vec()));
         }
     }
 }

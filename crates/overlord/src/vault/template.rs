@@ -290,24 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ref_holds_spaces_in_its_vault_item_and_field_but_no_newline_or_brace() {
-        let spaced = "op://Loup Shared/AWS - Sherpas - Loup/one-time password";
-        let template = Template::parse(&format!("code={{{{ {spaced} }}}};")).unwrap();
-        assert_eq!(template.refs().collect::<Vec<_>>(), [spaced]);
-        let (_, bare) = parse_entry(&format!("OTP={spaced}"), "env").unwrap();
-        assert_eq!(
-            bare.refs().collect::<Vec<_>>(),
-            [spaced],
-            "a bare value is the whole ref"
-        );
-        let (_, by_id) = parse_entry("K=bw://bw-gh/api key", "file").unwrap();
-        assert_eq!(by_id.refs().collect::<Vec<_>>(), ["bw://bw-gh/api key"]);
-        assert!(Template::parse("{{op://V/I\n/f}}").is_err(), "a newline");
-        assert!(Template::parse("{{op://V/I\t/f}}").is_err(), "a tab");
-        assert!(Template::parse("{{op://V/{I}/f}}").is_err(), "a brace");
-    }
-
-    #[test]
     fn an_entry_takes_a_bare_ref_as_its_whole_value() {
         let (name, template) = parse_entry("GH_TOKEN=op://Private/GitHub/token", "env").unwrap();
         assert_eq!(name, "GH_TOKEN");

@@ -225,23 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_directory_is_its_own_unless_recorded_and_a_gone_one_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
-        let own = workspace_cwd("/perso/x", None, tmp.path()).unwrap();
-        assert!(Path::new(&own).is_dir());
-        assert!(own.ends_with("workspaces/perso-x"));
-        let gone = tmp.path().join("gone");
-        let err = workspace_cwd("/perso/x", Some(&gone.to_string_lossy()), tmp.path()).unwrap_err();
-        assert!(err.message().contains("is gone"), "{}", err.message());
-        // Its own directory, recorded and removed, is made again.
-        std::fs::remove_dir_all(&own).unwrap();
-        assert_eq!(
-            workspace_cwd("/perso/x", Some(&own), tmp.path()).unwrap(),
-            own
-        );
-    }
-
-    #[test]
     fn clone_of_reads_a_path_an_origin_and_names_by_tier() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("code");

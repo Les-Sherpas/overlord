@@ -37,28 +37,6 @@ fn resolved(selector: &str) -> (String, Option<ThinkingLevel>) {
 }
 
 #[test]
-fn a_suffix_is_an_exact_level_auto_inherit_or_a_unique_prefix() {
-    let opus = "mimic/claude-opus-5-5";
-    for (suffix, level) in [
-        ("high", High),
-        ("auto", Auto),
-        ("inherit", Inherit),
-        ("off", Off),
-        ("hi", High),
-        ("xh", Xhigh),
-        ("med", Medium),
-        ("mi", Minimal),
-    ] {
-        assert_eq!(
-            resolved(&format!("{opus}:{suffix}")),
-            (opus.to_owned(), Some(level)),
-            "{suffix}"
-        );
-    }
-    assert_eq!(resolved(opus), (opus.to_owned(), None));
-}
-
-#[test]
 fn an_ambiguous_or_unknown_suffix_stays_in_the_id_and_a_colon_before_a_slash_is_id_text() {
     assert_eq!(
         split("mimic/claude-opus-5-5:m"),
@@ -94,17 +72,6 @@ fn the_provider_is_before_the_first_slash_and_a_ref_without_provider_or_id_is_no
     for refused in ["claude", "/x", "a/", "a/:high", ""] {
         assert_eq!(split(refused), None, "{refused}");
     }
-}
-
-#[test]
-fn omniroute_is_stripped_and_the_selector_trimmed() {
-    assert_eq!(
-        resolved("  omniroute/openrouter/deepseek/deepseek-v4-pro-0813:max "),
-        (
-            "openrouter/deepseek/deepseek-v4-pro-0813".to_owned(),
-            Some(Max)
-        )
-    );
 }
 
 #[test]

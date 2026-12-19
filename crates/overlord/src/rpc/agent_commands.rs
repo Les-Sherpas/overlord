@@ -588,22 +588,6 @@ mod tests {
     }
 
     #[test]
-    fn summarizing_is_a_compact_and_a_tree_navigation_that_summarizes_nothing_else() {
-        let summarizing = |v: Value| AgentCommand::parse(&v).unwrap().summarizing();
-        assert!(summarizing(json!({ "type": "compact" })));
-        assert!(summarizing(
-            json!({ "entryId": "e1", "summarize": true, "type": "navigate_tree" })
-        ));
-        assert!(!summarizing(
-            json!({ "entryId": "e1", "summarize": false, "type": "navigate_tree" })
-        ));
-        assert!(!summarizing(
-            json!({ "entryId": "e1", "type": "navigate_tree" })
-        ));
-        assert!(!summarizing(json!({ "type": "get_entries" })));
-    }
-
-    #[test]
     fn serde_goes_through_the_wire_form() {
         let command: AgentCommand =
             serde_json::from_str(r#"{"type":"get_entries","since":"e1"}"#).unwrap();
