@@ -106,25 +106,6 @@ fn conventional_owners_unset_refuses_and_empty_means_none() {
     assert_eq!(s.call(slot).code, 0);
 }
 
-#[test]
-fn a_slot_of_a_repository_ecluse_lands_is_never_called() {
-    let s = Suite::new();
-    s.pr(REPO, 10, "OPEN", "main", SHA);
-    let slot = s.order("fix-one", &[]).slot();
-    assert_eq!(s.attach(slot, 10).code, 0);
-    assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    assert_eq!(s.approve(MAIN, SHA).code, 0);
-    crate::store::stored::store_value(&s.db(), KEY, crate::merge::ecluse::REPOS, REPO, T0).unwrap();
-    let refused = s.call(slot);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert!(
-        refused.error().contains("which écluse lands"),
-        "{}",
-        refused.error()
-    );
-    assert_eq!(s.slot(slot).state.as_str(), "ready");
-}
-
 /// A slot ready and approved, its repository's lane read from `.github/ecluse.toml` on `main` as `answer` says.
 fn ready_slot_with_lane_file(s: &Suite, answer: Result<&str, &str>) -> i64 {
     s.pr(REPO, 10, "OPEN", "main", SHA);

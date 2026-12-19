@@ -723,7 +723,7 @@ impl Pass for SlotsPass {
                 .collect();
             for key in keys {
                 let slots = live_slots(&s.db(), &key)?;
-                let queue_builds = super::ecluse::queue_builds_watched(&s.db(), &key, &slots, now)?;
+                let queue_builds = super::ecluse::queue_builds_watched(&s.db(), &key, now)?;
                 let round = RoundReads {
                     repos: read_slots(s, &self.exec, &key, &slots).await?,
                     ignored: ignored_checks(&s.db(), &key)?,

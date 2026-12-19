@@ -144,7 +144,6 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("merge.conventional-owners"),
             id("merge.deploys"),
             id("ci-main.repo"),
-            id("merge.ecluse-repos"),
             id("merge.ecluse-url"),
             id("merge.async_review.repos"),
             id("merge.async_review.allow"),

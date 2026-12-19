@@ -75,8 +75,8 @@ Per repository: install the App `les-sherpas-ecluse` (selected repositories), an
 file. Check CI fleet capacity first (README "Depth and the CI fleet"). Rollback per repository: delete the file, disable
 the ruleset, uninstall the App.
 
-## 5. Clean-up (a later ticket, after a few days of step 2 without the old paths)
+## 5. Clean-up (done)
 
-Remove `POST`/`DELETE /v1/entries` and the ConfigMap `[[queue]]` fallback from écluse; `merge/ecluse.rs` enqueue,
-`merge.ecluse-repos`, `merge.ecluse-url`, the `ecluse` crate remnants and the `ecluse` image target from Overlord; the
-`overlord-ecluse` ECR repository.
+écluse dropped `POST`/`DELETE /v1/entries` and the ConfigMap `[[queue]]` list (Les-Sherpas/ecluse); sherpas-gitops#270
+dropped the ConfigMap entry; Overlord dropped `merge.ecluse-repos`, the enqueue client, `crates/ecluse` and the
+`overlord-ecluse` image; the ECR repository `overlord-ecluse` goes through sherpas-infrastructure terraform.
