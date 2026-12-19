@@ -2,6 +2,21 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.2.0](https://github.com/Les-Sherpas/overlord/compare/v15.1.0...v15.2.0) (2026-12-19)
+
+
+### Features
+
+* **db:** migration 129, ticket projects and follows ([#363](https://github.com/Les-Sherpas/overlord/issues/363)) ([512c54e](https://github.com/Les-Sherpas/overlord/commit/512c54ef53187fa3503d8fae1d4c00ff8807eae4))
+* **merge:** branch CI and queue build count the same jobs with one ETA ([#368](https://github.com/Les-Sherpas/overlord/issues/368)) ([66fb4d6](https://github.com/Les-Sherpas/overlord/commit/66fb4d6b02cc839a56ba2bb8542aa83ba1ecf895))
+* **roles:** one Roles & jobs row per ticket watcher ([#369](https://github.com/Les-Sherpas/overlord/issues/369)) ([658b0c0](https://github.com/Les-Sherpas/overlord/commit/658b0c0d9a8e65e45d10165891a817b69f72ee48))
+* **tickets:** ticket project and follows in the API, structured slot waits ([#363](https://github.com/Les-Sherpas/overlord/issues/363)) ([512c54e](https://github.com/Les-Sherpas/overlord/commit/512c54ef53187fa3503d8fae1d4c00ff8807eae4))
+
+
+### Bug Fixes
+
+* **web:** one pattern for every page-header button ([#370](https://github.com/Les-Sherpas/overlord/issues/370)) ([0acd22c](https://github.com/Les-Sherpas/overlord/commit/0acd22cbf7f0e402ae03c049ba5749b3d3abc0cb))
+
 ## [15.1.0](https://github.com/Les-Sherpas/overlord/compare/v15.0.0...v15.1.0) (2026-12-19)
 
 
