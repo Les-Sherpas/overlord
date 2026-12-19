@@ -350,7 +350,7 @@
           ]
         },
         {
-          "description": "Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.10).",
+          "description": "Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.11).",
           "type": "object",
           "properties": {
             "a": {
@@ -1096,7 +1096,7 @@
           ]
         },
         "github": {
-          "description": "Why a GitHub read failed, when it is one (contract 1.10).",
+          "description": "Why a GitHub read failed, when it is one (contract 1.11).",
           "anyOf": [
             {
               "$ref": "#/$defs/PluginGithubFailure"
@@ -1127,7 +1127,7 @@
       ]
     },
     "PluginBridgeErrorReason": {
-      "description": "What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new\nvariant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].",
+      "description": "What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new\nvariant would break every client of contract 1, so contract 1.11's GitHub details go in [`PluginGithubFailure`].",
       "oneOf": [
         {
           "description": "GitHub refused a field because the account's token lacks a scope (`INSUFFICIENT_SCOPES`). GitHub names the\nmissing scope only in its prose, so the screen names the scope its own query needs.",
@@ -1154,7 +1154,7 @@
       ]
     },
     "PluginGithubFailure": {
-      "description": "Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.",
+      "description": "Why a GitHub read failed, beside the code (contract 1.11): what a screen needs to say what failed, why and what to do.",
       "oneOf": [
         {
           "description": "The token lacks a scope the query needs (`INSUFFICIENT_SCOPES`).",
@@ -1281,7 +1281,7 @@
       ]
     },
     "PluginGithubToken": {
-      "description": "Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).",
+      "description": "Whose GitHub token a plugin's `github.graphql` call sent (contract 1.11).",
       "oneOf": [
         {
           "description": "Overlord's own GitHub App, installed on the owner: `name` is its slug.",

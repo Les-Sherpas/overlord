@@ -26,7 +26,7 @@ import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../li
 
 /**
  * A request the host refused or could not do: its code, its reason when the host knows more (contract 1.3), and why
- * GitHub refused when a GitHub read failed (contract 1.10).
+ * GitHub refused when a GitHub read failed (contract 1.11).
  */
 export class PluginRequestError extends Error {
   readonly code: string;
@@ -146,7 +146,7 @@ function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-/** Whose token a GitHub failure names, as contract 1.10 types it; null when it is not one. */
+/** Whose token a GitHub failure names, as contract 1.11 types it; null when it is not one. */
 function tokenOf(value: unknown): PluginGithubToken | null {
   if (typeof value !== "object" || value === null || !("kind" in value)) {
     return null;
@@ -166,7 +166,7 @@ function tokenOf(value: unknown): PluginGithubToken | null {
   }
 }
 
-/** Why GitHub refused, beside a refusal's code (contract 1.10); null when the host gave none it could read. */
+/** Why GitHub refused, beside a refusal's code (contract 1.11); null when the host gave none it could read. */
 function githubOf(value: unknown): PluginGithubFailure | null {
   if (typeof value !== "object" || value === null || !("kind" in value)) {
     return null;

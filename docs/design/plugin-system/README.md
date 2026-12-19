@@ -339,13 +339,13 @@ own schema (decisions D10). The host fixes everything it controls:
   is cheap. The host notes GitHub's `x-ratelimit-*` headers of every reply; once fewer than 1000 points remain in the
   account's hour, or none, a call is `rate_limited` until GitHub's reset, named in its message, without reaching GitHub:
   the last points are overlord's and the sessions'.
-- **Which token (contract 1.10).** The plugin's own token when the user gave it one (Settings → Plugins → GitHub
+- **Which token (contract 1.11).** The plugin's own token when the user gave it one (Settings → Plugins → GitHub
   token, section 7), else Overlord's GitHub App's read-only installation token on the owner, else the `gh` account
   `github.accounts` names for it. The answer says whose token read: `token` is `{kind: "plugin"}`, `{kind: "app",
   name}` (the App's slug) or `{kind: "account", name}` (null: the active `gh` account).
 - **Typed failures.** A missing token scope comes back as `upstream` with the typed `reason: {kind: "missing_scope",
   granted}` of contract 1.3, which keeps that one kind (a new `reason` kind would break every client of contract 1).
-  Every GitHub detail goes in the optional `github` beside `code`, `message` and `reason` (contract 1.10), tagged by
+  Every GitHub detail goes in the optional `github` beside `code`, `message` and `reason` (contract 1.11), tagged by
   `kind`: `missing_scope {granted, needed, token}` (the token's scopes, GitHub's `X-OAuth-Scopes`; the scopes GitHub's
   error names, each once, empty when its prose names none; and whose token it was, so Chantiers can show its
   `read:project` note without parsing text), `bad_credentials {token}` (GitHub refused the token: revoked or expired),
@@ -366,7 +366,7 @@ own schema (decisions D10). The host fixes everything it controls:
 type HostAction =
   | { a: "openUrl"; url: string }                     // needs links; https (or http on the loopback) to a granted origin only; new tab, noopener
   | { a: "openArtifact"; id: string }                 // needs artifacts.read; opens the Artifacts tab (contract 1.4)
-  | { a: "openSettings" }                            // no permission; opens Settings → Plugins at the sending plugin's own settings (contract 1.10)
+  | { a: "openSettings" }                            // no permission; opens Settings → Plugins at the sending plugin's own settings (contract 1.11)
   | { a: "openSession"; name: string }                // needs sessions.read
   | { a: "openFile"; path: string; line?: number }    // opens the core Files tab; the frame gets nothing back
   | { a: "setBadge"; count: number | null; label: string }  // label: the screen-reader words, e.g. "pages wait on you"
@@ -580,10 +580,10 @@ Two sections of the "MCP, skills & plugins" tab, `Section::Plugins` and `Section
   refused.
 - **Plugin settings:** each plugin's `settings[]`, drawn with the existing controls (text, number, switch, choice) and
   stored per workspace in the `settings` table (`store/stored.rs`) under `plugin.<id>.<key>`.
-- **GitHub token (contract 1.10):** a plugin whose permissions hold a `github.read` gets a GitHub token row after its
+- **GitHub token (contract 1.11):** a plugin whose permissions hold a `github.read` gets a GitHub token row after its
   declared settings. Unset, its reads use Overlord's GitHub App and `gh` accounts; set, its `github.graphql` calls and
   its setting suggestions send it instead. The token is one of Overlord's secrets, sealed in `perso` as
-  `PLUGIN_<ID>_GITHUB_TOKEN` (Settings → Security lists, rotates and deletes it); its value never comes back.
+  `PLUGIN_<ID>_<digest of the id>_GITHUB_TOKEN`, one per plugin id (Settings → Security lists, rotates and deletes it); its value never comes back.
   `GET/PUT/DELETE /api/plugins/{id}/github-token` (PUT `{token}`, from the user's web session only) answer `{set,
   secret, hint, login, scopes, classic, missing, problem}`: who it reads as and the scopes GitHub lists, read back from
   GitHub at each look; `classic` false for a fine-grained token, which lists none; `missing` the scopes a board read
@@ -592,7 +592,7 @@ Two sections of the "MCP, skills & plugins" tab, `Section::Plugins` and `Section
   `repo`, `read:org` and `read:project`, and Set token, Replace and Remove (confirmed); the dialog's field is a password
   field. Each plugin's settings carry the anchor `plugin-settings-<id>` (`openSettings` lands there) and the row
   `plugin-github-token-<id>`.
-- **Suggestion problems (contract 1.10):** beside its `notes`, a setting's suggestions answer `problems[]`, one per
+- **Suggestion problems (contract 1.11):** beside its `notes`, a setting's suggestions answer `problems[]`, one per
   source that could not be read: `{source, token, code, github, message}`. Settings shows each distinct one once
   (`packages/core/src/plugins/githubProblem.ts`): the title names whose token failed (`Can't list projects for
   octocat`), the cause is the `github` failure in words, and the fix is an action: for a `gh` account's missing scope the
@@ -635,7 +635,7 @@ Les-Sherpas omp that has it (`plugins=` of omp's row in `packaging/pins.lock`).
 - Contract major 2 is a breaking change and ships only in an Overlord major release (a `feat!` commit with a
   `BREAKING CHANGE:` line). The host keeps serving major 1 for one more Overlord major.
 
-**Contract 1.10** (a GitHub token of the plugin's own):
+**Contract 1.11** (a GitHub token of the plugin's own):
 
 - `github.graphql`'s answer gains `token`, whose token read (section 4); its failures gain the optional
   `github` (`missing_scope`, `bad_credentials`, `no_token`, `rate_limit`, `app_permissions`), on the HTTP error body and

@@ -89,7 +89,7 @@ export type OverlordPlugin = {
   readonly openArtifact: (id: string) => Promise<void>;
   /**
    * Opens Settings → Plugins at this plugin's own settings, where the user sets its values and its GitHub token. Needs
-   * no permission (contract 1.10).
+   * no permission (contract 1.11).
    */
   readonly openSettings: () => Promise<void>;
   /**

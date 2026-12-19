@@ -3,7 +3,7 @@
 //! overlordd's GitHub App's or the `gh` accounts'.
 //!
 //! The token is one of Overlord's secrets (`secrets`, Settings → Security), sealed like any other, in the `perso`
-//! scope under the name [`secret_name`] derives from the plugin's id: no second store, and Settings → Security lists,
+//! scope under the name [`secret_name`] derives from the plugin's id (unique per id): no second store, and Settings → Security lists,
 //! rotates and deletes it like the rest. Its value never leaves overlordd: the API shows whether it is set, the login
 //! it reads as and the scopes GitHub lists for it, read back from GitHub at each look.
 
@@ -22,14 +22,11 @@ pub const SCOPE: Scope = Scope::Perso;
 /// The scope a board read needs beyond `repo`: a project's items and its columns.
 pub const PROJECT_SCOPE: &str = "read:project";
 
-/// The secret's name for `plugin_id`: `PLUGIN_` then the id upper-cased, each other character `_`, then
-/// `_GITHUB_TOKEN`, cut to the 64 characters a secret's name holds (`chantiers@overlord` →
-/// `PLUGIN_CHANTIERS_OVERLORD_GITHUB_TOKEN`).
+/// The secret's name for `plugin_id`: `PLUGIN_`, the id upper-cased with each other character `_` (cut to 27, for the
+/// reader), `_`, the first 16 hex digits of the id's SHA-256, then `_GITHUB_TOKEN`. The digest makes the name
+/// injective in practice: `a.b@m` and `a_b@m` read alike once normalised and must never share a token.
 pub fn secret_name(plugin_id: &str) -> String {
-    const PREFIX: &str = "PLUGIN_";
-    const SUFFIX: &str = "_GITHUB_TOKEN";
-    let room = 64 - PREFIX.len() - SUFFIX.len();
-    let middle: String = plugin_id
+    let readable: String = plugin_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
@@ -38,9 +35,11 @@ pub fn secret_name(plugin_id: &str) -> String {
                 '_'
             }
         })
-        .take(room)
+        .take(27)
         .collect();
-    format!("{PREFIX}{middle}{SUFFIX}")
+    let digest = crate::digest::sha256_hex(plugin_id.as_bytes());
+    let digest = digest.get(..16).unwrap_or(&digest).to_ascii_uppercase();
+    format!("PLUGIN_{readable}_{digest}_GITHUB_TOKEN")
 }
 
 /// `plugin_id`'s token, its read stamped; none when the user gave it none. A token sealed to another key is refused,
@@ -186,15 +185,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_secret_name_is_the_plugin_id_upper_cased_and_fits_a_secret_name() {
-        assert_eq!(
-            secret_name("chantiers@overlord"),
-            "PLUGIN_CHANTIERS_OVERLORD_GITHUB_TOKEN"
+    fn the_secret_name_reads_as_the_plugin_id_and_never_collides_for_two_ids() {
+        assert!(
+            secret_name("chantiers@overlord").starts_with("PLUGIN_CHANTIERS_OVERLORD_"),
+            "{}",
+            secret_name("chantiers@overlord")
         );
         let long = secret_name(&"a-very-long-plugin-name".repeat(5));
-        assert_eq!(long.len(), 64);
+        assert!(long.len() <= 64, "{long}");
         assert!(valid_name(&long).is_ok(), "{long}");
         assert!(valid_name(&secret_name("x@dev")).is_ok());
+        let same_when_normalised = [
+            ("a.b@m", "a_b@m"),
+            ("chantiers@overlord", "chantiers_overlord"),
+            (&"p".repeat(50)[..], &format!("{}q", "p".repeat(50))[..]),
+        ];
+        for (one, other) in same_when_normalised {
+            assert_ne!(secret_name(one), secret_name(other), "{one} and {other}");
+        }
     }
 
     #[test]

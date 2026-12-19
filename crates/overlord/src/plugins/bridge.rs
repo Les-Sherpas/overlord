@@ -49,7 +49,7 @@ pub enum PluginBridgeAction {
     OpenUrl { url: String },
     /// Opens the workspace's artifact `id` in the dock's Artifacts tab (needs `artifacts.read`; contract 1.4).
     OpenArtifact { id: String },
-    /// Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.10).
+    /// Opens Settings → Plugins at the plugin's own settings, e.g. to fix its board or give it a token (contract 1.11).
     OpenSettings,
     /// Puts a citation of one of the screen's rows in the main session's composer, as the dashboard's own Cite does,
     /// never sending it: its handle is `%<plugin>/<screen>#<ref>` (needs `chat.cite`; contract 1.6).
@@ -330,7 +330,7 @@ pub enum PluginBridgeErrorCode {
 }
 
 /// What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new
-/// variant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].
+/// variant would break every client of contract 1, so contract 1.11's GitHub details go in [`PluginGithubFailure`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginBridgeErrorReason {
@@ -342,7 +342,7 @@ pub enum PluginBridgeErrorReason {
     },
 }
 
-/// Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.
+/// Why a GitHub read failed, beside the code (contract 1.11): what a screen needs to say what failed, why and what to do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginGithubFailure {
@@ -380,7 +380,7 @@ pub enum PluginGithubFailure {
     },
 }
 
-/// Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
+/// Whose GitHub token a plugin's `github.graphql` call sent (contract 1.11).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PluginGithubToken {
@@ -404,7 +404,7 @@ pub struct PluginBridgeError {
     /// Why, beyond the code, when the host knows it (contract 1.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<PluginBridgeErrorReason>,
-    /// Why a GitHub read failed, when it is one (contract 1.10).
+    /// Why a GitHub read failed, when it is one (contract 1.11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<PluginGithubFailure>,
 }

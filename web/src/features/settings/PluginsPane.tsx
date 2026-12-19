@@ -887,7 +887,7 @@ function PluginSettings({
   const [removing, setRemoving] = useState(false);
   const values: Readonly<Record<string, unknown>> = read.data?.values ?? {};
   const anchor = pluginSettingsAnchor(plugin.id);
-  // openSettings (contract 1.10) lands here with the plugin's anchor in the URL: its section is drawn once the plugin
+  // openSettings (contract 1.11) lands here with the plugin's anchor in the URL: its section is drawn once the plugin
   // list arrived, after the router's own scroll to the hash, so it scrolls itself into view.
   useEffect(() => {
     if (decodeURIComponent(window.location.hash.slice(1)) === anchor) {

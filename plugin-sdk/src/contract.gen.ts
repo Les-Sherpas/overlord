@@ -477,7 +477,7 @@ export type PluginBridgeErrorCode =
   | "unsupported";
 /**
  * What a failure's code alone does not say, when the host knows it (contract 1.3). Closed at its one kind: a new
- * variant would break every client of contract 1, so contract 1.10's GitHub details go in [`PluginGithubFailure`].
+ * variant would break every client of contract 1, so contract 1.11's GitHub details go in [`PluginGithubFailure`].
  *
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginBridgeErrorReason".
@@ -490,7 +490,7 @@ export type PluginBridgeErrorReason = {
   granted: string[];
 };
 /**
- * Why a GitHub read failed, beside the code (contract 1.10): what a screen needs to say what failed, why and what to do.
+ * Why a GitHub read failed, beside the code (contract 1.11): what a screen needs to say what failed, why and what to do.
  *
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginGithubFailure".
@@ -600,7 +600,7 @@ export type TranscriptRoleV1 =
  */
 export type PluginSurface = "tab" | "card";
 /**
- * Whose GitHub token a plugin's `github.graphql` call sent (contract 1.10).
+ * Whose GitHub token a plugin's `github.graphql` call sent (contract 1.11).
  *
  * This interface was referenced by `PluginBridge`'s JSON-Schema
  * via the `definition` "PluginGithubToken".
@@ -726,7 +726,7 @@ export interface PluginBridgeError {
    */
   reason?: PluginBridgeErrorReason | null;
   /**
-   * Why a GitHub read failed, when it is one (contract 1.10).
+   * Why a GitHub read failed, when it is one (contract 1.11).
    */
   github?: PluginGithubFailure | null;
 }

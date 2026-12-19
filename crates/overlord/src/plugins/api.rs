@@ -65,7 +65,7 @@ pub struct PluginV1Error {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<PluginBridgeErrorReason>,
-    /// Why a GitHub read failed, when it is one (contract 1.10).
+    /// Why a GitHub read failed, when it is one (contract 1.11).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, value_type = Option<PluginGithubFailure>)]
     pub github: Option<Box<PluginGithubFailure>>,

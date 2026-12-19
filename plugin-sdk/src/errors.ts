@@ -20,7 +20,7 @@ export function isBridgeErrorCode(value: string): value is PluginBridgeErrorCode
 
 /**
  * A request the host refused or could not do: its code, its reason when the host knows more (contract 1.3), and why
- * GitHub refused when a GitHub read failed (contract 1.10).
+ * GitHub refused when a GitHub read failed (contract 1.11).
  */
 export class PluginRequestError extends Error {
   readonly code: PluginBridgeErrorCode;
