@@ -220,11 +220,15 @@ fn check_name(item: &RollupItem) -> String {
         .filter(|n| !n.is_empty())
         .or(item.context.as_deref())
         .unwrap_or("unnamed check");
+    display_check_name(name).to_owned()
+}
+
+/// `name`, a check run's name or a status's context, as [`CheckRead`] names it: less a [`CHECK_NAME_PREFIXES`] prefix.
+pub fn display_check_name(name: &str) -> &str {
     CHECK_NAME_PREFIXES
         .iter()
         .find_map(|p| name.strip_prefix(p))
         .unwrap_or(name)
-        .to_owned()
 }
 
 /// `PrChecks`'s rule per item: a check run reads its `conclusion` once finished ([`RollupItem::run_finished`]), a

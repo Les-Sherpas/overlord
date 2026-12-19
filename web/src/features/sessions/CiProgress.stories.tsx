@@ -45,8 +45,8 @@ export const Queued: Story = {
 };
 
 /**
- * Checks under way: two passed, two running (their segments sweep), one queued; the longest running one's time, and no
- * estimate, since the queued one has not started.
+ * Checks under way: two passed, two running (their segments sweep), one queued; the longest running one's time, and the
+ * slowest timed job's time left (the queued one has no usual time, so it is left out).
  */
 export const RunningMixed: Story = {
   args: {
@@ -75,7 +75,7 @@ const ESTIMATED = {
   reason: "overlord #1077 · Merge called · #117",
 };
 
-/** Every unfinished check runs and earlier runs tell their usual time: the time left shows. */
+/** Earlier runs tell each unfinished check's usual time: the time left is the slowest one's. */
 export const RunningWithEstimate: Story = { args: ESTIMATED };
 
 /** One check failed while another still runs: it settles red at once, static. */

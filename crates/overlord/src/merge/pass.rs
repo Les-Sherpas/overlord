@@ -682,7 +682,7 @@ impl Pass for SlotsPass {
                 }
                 settle_trains(s, &self.exec, &key, now).await;
                 if queue_builds {
-                    super::ecluse::record_queue_builds(s, &key, now).await;
+                    super::ecluse::record_queue_builds(s, &self.exec, &key, now).await;
                 }
                 if let Err(e) = super::link_notice::tell_settled(s, &key, now).await {
                     tracing::info!("overlordd: slots {key}: task links: {}", e.message());

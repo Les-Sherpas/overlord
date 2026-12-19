@@ -474,6 +474,22 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
             ],
         }])),
     );
+    fx.exec.on(
+        &format!("--include repos/{MERGE_REPO}/commits/{candidate}/check-runs"),
+        crate::tests::rest_fake::printed(
+            200,
+            &json!({"check_runs": [
+                {"name": "rust-gates / lint", "status": "completed", "conclusion": "success"},
+                {"name": "rust-gates / test 1", "status": "queued", "conclusion": null},
+                {"name": "main / web", "status": "completed", "conclusion": "success"},
+            ]})
+            .to_string(),
+        ),
+    );
+    fx.exec.on(
+        &format!("--include repos/{MERGE_REPO}/commits/{candidate}/status"),
+        crate::tests::rest_fake::printed(200, &json!({"statuses": []}).to_string()),
+    );
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
     std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
     round(&fx, T0 + 1.0).await;
@@ -488,26 +504,22 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
             candidate.as_str()
         )
     );
-    let runs: Vec<(&str, crate::swarm::links::RunState, Option<f64>)> = trunk[0]
+    let runs: Vec<(&str, crate::swarm::links::RunState)> = trunk[0]
         .checks
         .runs
         .iter()
-        .map(|r| (r.name.as_str(), r.state, r.started))
+        .map(|r| (r.name.as_str(), r.state))
         .collect();
     assert_eq!(
         runs,
         [
-            (
-                "main / rust",
-                crate::swarm::links::RunState::Running,
-                Some(T0)
-            ),
-            (
-                "main / web",
-                crate::swarm::links::RunState::Passed,
-                Some(T0)
-            ),
-        ]
+            ("rust", crate::swarm::links::RunState::Running),
+            ("rust-gates / lint", crate::swarm::links::RunState::Passed),
+            ("rust-gates / test 1", crate::swarm::links::RunState::Queued),
+            ("web", crate::swarm::links::RunState::Passed),
+        ],
+        "every job GitHub shows on the candidate, and écluse's required check GitHub does not show yet, named as \
+         GitHub's reads name them"
     );
 }
 

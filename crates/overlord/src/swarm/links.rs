@@ -10,7 +10,7 @@ use overlord_core::github::CheckState;
 use overlord_db::Db;
 use serde::Serialize;
 
-use crate::merge::ci::is_ignored;
+use crate::merge::ci::{ECLUSE_CHECK, is_ignored};
 use crate::merge::gh::ignored_checks;
 use crate::merge::slots::{SelfReview, SlotState, self_review_on, slot_of_no};
 use crate::store::task_link_checks::{
@@ -153,6 +153,8 @@ fn run_of(c: &LinkCheck, usual: Option<f64>) -> CheckRun {
 }
 
 /// `stored`, a link's head and its checks as last read, by what they say; `usual` a check's usual duration by name.
+/// écluse's own check ([`ECLUSE_CHECK`]) is left out: it is the merge queue's verdict, which the `queue` trunk CI shows
+/// job by job, not a job of the head's CI, and it runs as long as the queue holds the pull request.
 fn checks_view(
     stored: Option<(String, Vec<LinkCheck>)>,
     ignored: &[String],
@@ -166,6 +168,9 @@ fn checks_view(
         ..LinkChecks::default()
     };
     for c in checks {
+        if c.check.name == ECLUSE_CHECK {
+            continue;
+        }
         if is_ignored(ignored, &c.check.name) {
             out.ignored += 1;
             continue;
@@ -381,6 +386,94 @@ mod tests {
                 &run("web", RunState::Queued, None, None, None),
             ],
             "a run falls back on when overlordd read it; another repository's usual time is not this one's"
+        );
+    }
+
+    #[test]
+    fn the_branch_and_queue_lines_count_the_same_jobs_without_ecluse_and_share_their_usual_times() {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
+                 INSERT INTO task_links (workspace, link_id, slug, repo, base, branch, pr, state, how, seen_ts)
+                   VALUES ('w', 1, 't', 'o/r', 'main', 'feat/t', 3, 'open', 'branch', 0);",
+            )
+            .unwrap();
+        let passed = |name: &str, started: f64, finished: f64| CheckRead {
+            started: Some(started),
+            finished: Some(finished),
+            ..read(name, CheckState::Pass)
+        };
+        let running = |name: &str| CheckRead {
+            started: Some(1000.0),
+            ..read(name, CheckState::Pending)
+        };
+        record(
+            &db,
+            "w",
+            1,
+            "h1",
+            &[
+                passed("rust-gates / lint", 900.0, 960.0),
+                running("rust-gates / test 1"),
+                running(ECLUSE_CHECK),
+            ],
+            1000.0,
+        )
+        .unwrap();
+        for (sha, seconds) in [("c1", 500.0), ("c2", 600.0), ("c3", 700.0)] {
+            crate::store::task_link_checks::record_trunk(
+                &db,
+                "w",
+                1,
+                TrunkCiKind::Queue,
+                sha,
+                &[passed("rust-gates / test 1", 0.0, seconds)],
+                seconds,
+            )
+            .unwrap();
+        }
+        crate::store::task_link_checks::record_trunk(
+            &db,
+            "w",
+            1,
+            TrunkCiKind::Queue,
+            "c4",
+            &[
+                passed("rust-gates / lint", 900.0, 960.0),
+                running("rust-gates / test 1"),
+            ],
+            1000.0,
+        )
+        .unwrap();
+        let tasks = task_links(&db, "w", &slugs(&["t"])).unwrap();
+        let link = &tasks["t"].links[0];
+        let jobs = |checks: &LinkChecks| -> Vec<(String, RunState, Option<f64>)> {
+            checks
+                .runs
+                .iter()
+                .map(|r| (r.name.clone(), r.state, r.usual))
+                .collect()
+        };
+        let expected = vec![
+            ("rust-gates / lint".to_owned(), RunState::Passed, None),
+            (
+                "rust-gates / test 1".to_owned(),
+                RunState::Running,
+                Some(600.0),
+            ),
+        ];
+        assert_eq!(
+            (link.checks.pass, link.checks.pending, jobs(&link.checks)),
+            (1, 1, expected.clone()),
+            "the branch line counts the head's jobs, not écluse's own check"
+        );
+        let queue = &link.trunk[0];
+        assert_eq!(
+            (queue.checks.pass, queue.checks.pending, jobs(&queue.checks)),
+            (1, 1, expected),
+            "the queue line counts the same jobs, with the usual time its earlier builds of that job set"
         );
     }
 

@@ -94,20 +94,20 @@ function usualOf(run: CheckRun, now: number): string | null {
 }
 
 /**
- * The time left: the longest of each running check's usual duration less what it has run, when every unfinished check
- * runs with a usual duration; null otherwise. A queued check has not started, so its end cannot be told.
+ * The time left: the remaining time of the slowest unfinished job, from that job's usual duration less what it has run
+ * (a queued job has run nothing, so it owes its whole usual duration). A job with no usual duration is left out; null
+ * when no unfinished job has one. The branch and queue lines both use it.
  */
 function leftOf(runs: readonly CheckRun[], now: number): string | null {
-  const open = runs.filter((r) => r.state === "running" || r.state === "queued");
-  let left = 0;
-  for (const run of open) {
-    const ran = runningMs(run, now);
-    if (ran === null || run.usual === null) {
-      return null;
+  let left: number | null = null;
+  for (const run of runs) {
+    if ((run.state !== "running" && run.state !== "queued") || run.usual === null) {
+      continue;
     }
-    left = Math.max(left, msOf(run.usual) - ran);
+    const remaining = msOf(run.usual) - (runningMs(run, now) ?? 0);
+    left = left === null ? remaining : Math.max(left, remaining);
   }
-  if (open.length === 0) {
+  if (left === null) {
     return null;
   }
   return left <= 0 ? "past usual time" : `~${spanShort(left)} left`;

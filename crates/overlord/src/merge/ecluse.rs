@@ -890,8 +890,10 @@ pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error>
 
 /// Read workspace `key`'s écluse queues once and record, for each pull request with a candidate, its candidate's
 /// checks as its link's `queue` trunk CI: an entry still in the queue over a finished one of the same pull request, a
-/// newer finished one over an older. A queue écluse could not be read leaves every row as it was, and is logged.
-pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
+/// newer finished one over an older. The checks are every check run GitHub shows on the candidate (the `mq/**` build's
+/// jobs, the unit the branch CI counts too), plus each of écluse's required checks GitHub does not show yet
+/// ([`candidate_reads`]). A queue écluse could not be read leaves every row as it was, and is logged.
+pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
     let queues = match workspace_queues(&s.db, &s.env, key).await {
         Ok(WorkspaceQueues::Read(queues)) => queues,
         Ok(WorkspaceQueues::NotConfigured) => return,
@@ -907,9 +909,9 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             return;
         }
     };
-    let db = s.db();
+    let mut auths: HashMap<String, Option<GhAuth>> = HashMap::new();
     for ((repo, pr), build) in queue_builds(&queues) {
-        let recorded = i64::try_from(pr)
+        let link = i64::try_from(pr)
             .map_err(Error::internal)
             .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
             .and_then(|link| {
@@ -933,6 +935,28 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             );
         }
     }
+}
+
+/// The checks of `build`'s candidate as its queue build line counts them: `on_github`, every check GitHub shows on the
+/// candidate, then each of écluse's own checks GitHub does not show by that name (not created yet, or read before
+/// GitHub had it), as écluse reads it. Every name reads as GitHub's reads show it (`main / rust` reads `rust`), so a
+/// job keeps one name, and one usual time, whoever reported it.
+fn candidate_reads(mut on_github: Vec<CheckRead>, build: &QueueBuild<'_>) -> Vec<CheckRead> {
+    let missing: Vec<CheckRead> = build
+        .checks
+        .iter()
+        .filter(|c| {
+            let name = overlord_core::github::display_check_name(&c.name);
+            !on_github.iter().any(|r| r.check.name == name)
+        })
+        .map(|c| {
+            let mut read = c.read(build.started);
+            overlord_core::github::display_check_name(&c.name).clone_into(&mut read.check.name);
+            read
+        })
+        .collect();
+    on_github.extend(missing);
+    on_github
 }
 
 /// The build that tests one pull request in an écluse queue: the candidate the queue's checks run on, those checks,
