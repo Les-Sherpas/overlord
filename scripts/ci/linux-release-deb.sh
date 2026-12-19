@@ -3,17 +3,19 @@
 # deb is built natively, on a runner of its architecture), one phase per step; the workflow's publish job
 # attaches it, once every build passed, with the checked copy of scripts/gh-release-asset.ts, never with this file.
 # The workflow checks the tag out, so the binary and the web bundle are compiled from the tag's own source tree:
-# version.json included. A dry run (DRY_RUN set) builds and checks, nothing attached.
+# version.json included. A dry run (DRY_RUN set) builds and checks, nothing attached, even for a release that carries its
+# debs (it measures and proves the build; its deb only feeds the run's dry image builds).
 # A deb is immutable once attached: a rebuilt binary is not byte-identical, and apt.sherpas.com refuses a deb of a name it
-# already holds with other content. A release that already carries overlord_X.Y.Z_<arch>.deb is therefore not built at all:
-# the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
+# already holds with other content. A release that already carries overlord_X.Y.Z_<arch>.deb is therefore not built at all
+# outside a dry run: the attached deb is the release's, and this succeeds. Nothing is ever replaced (no --clobber).
 #
 # No phase holds the GitHub App's key.
 #   prepare  takes the workflow's read-only token in GH_TOKEN: looks at the release. A release that carries its deb
 #            leaves dist/deb/carried.
 #   build    no token at all. Runs third-party code (bun install, cargo build.rs and proc macros) without the clone's
 #            credentials: the workflow's checkout action leaves none in the environment, and the step adds no token.
-#            A deb to publish leaves dist/deb/ready, the only case in which the workflow hands it to publish.
+#            A deb it built leaves dist/deb/ready, the only case in which the workflow hands it to publish and to the image
+#            jobs (publish attaches nothing on a dry run). The web bundle builds beside cargo, its log printed after.
 set -euo pipefail
 
 phase=${1:?usage: linux-release-deb.sh prepare|build}
@@ -49,7 +51,7 @@ case $phase in
     # Immutable: a release that carries its deb keeps it. A failed gh call stops the run: it is not an answer.
     assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')" \
       || { echo "FATAL: cannot list the assets of $tag" >&2; exit 1; }
-    if grep -qxF "$deb_name" <<<"$assets"; then
+    if [ "$publish" = 1 ] && grep -qxF "$deb_name" <<<"$assets"; then
       echo "$tag already carries $deb_name: it is the release's deb, nothing is built or replaced"
       touch "$out/carried"
       exit 0
@@ -87,14 +89,22 @@ case $phase in
     channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$tree/rust-toolchain.toml")"
     export RUSTUP_TOOLCHAIN="$channel" CARGO_TARGET_DIR="$tools/target" TREE="$tree"
     export PATH="/usr/local/cargo/bin:$PATH"
+    # The web bundle (single-threaded JS, under a minute) builds beside cargo, which keeps every core busy.
+    # shellcheck disable=SC2016 # the script is bash's own to expand
+    "${clean[@]}" bash -euc 'cd "$TREE/web" && bun install --frozen-lockfile && bun run build' >"$tools/web.log" 2>&1 &
+    web=$!
     # shellcheck disable=SC2016 # the script is bash's own to expand
     "${clean[@]}" bash -euc '
-      (cd "$TREE/web" && bun install --frozen-lockfile && bun run build)
       cd "$TREE"
       rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       cargo build --locked --release -p overlord --bin overlord
-      install -m 0755 "$CARGO_TARGET_DIR/release/overlord" "$1"
-    ' _ "$tools/overlord"
+    '
+    install -m 0755 "$CARGO_TARGET_DIR/release/overlord" "$tools/overlord"
+    web_status=0
+    wait "$web" || web_status=$?
+    echo "--- web build"
+    cat "$tools/web.log"
+    [ "$web_status" = 0 ] || { echo "FATAL: the web build failed ($web_status)" >&2; exit 1; }
 
     # The archive's timestamps are the tag commit's, not the build's.
     SOURCE_DATE_EPOCH="$(git -C "$tree" log -1 --format=%ct)"
@@ -108,7 +118,12 @@ case $phase in
     # What the package installs under version.json is what the binary says it is.
     dpkg-deb --fsys-tarfile "$deb" | tar -xO ./opt/overlord/version.json | tee "$tools/version.json"
     grep -q "\"commit\":\"$commit\"" "$tools/version.json"
-    if [ "$publish" != 1 ]; then echo "dry run: $deb built, nothing attached to $tag"; exit 0; fi
+    # The binary runs and reads the version.json it is packed with.
+    smoke=$(OVERLORD_VERSION_FILE="$tools/version.json" "$tools/overlord" version --no-fetch)
+    echo "$smoke"
+    [ "$(jq -r .installed <<<"$smoke")" = "$version" ] \
+      || { echo "FATAL: the built overlord does not say it is $version" >&2; exit 1; }
+    if [ "$publish" != 1 ]; then echo "dry run: $deb built, nothing attached to $tag"; fi
     touch "$out/ready"
     ;;
 

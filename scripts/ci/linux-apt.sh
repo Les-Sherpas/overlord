@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes the overlord deb of one release to the apt repository https://apt.sherpas.com, suite `overlord`
-# (.github/workflows/release.yml, job `servers`, once publish attached overlord_X.Y.Z_amd64.deb to the release). Twin:
+# (.github/workflows/release.yml, job `apt`, once publish attached overlord_X.Y.Z_amd64.deb to the release). Twin:
 # Les-Sherpas/mimic's linux-apt.sh, the same logic with SUITE=mimic for mimic-proxyd_X.Y.Z_{amd64,arm64}.deb; a change
 # here belongs there too.
 #
