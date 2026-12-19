@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.1.0](https://github.com/Les-Sherpas/overlord/compare/v15.0.0...v15.1.0) (2026-12-19)
+
+
+### Features
+
+* **lenses:** design system first, style never refused for lenses and plugins ([#356](https://github.com/Les-Sherpas/overlord/issues/356)) ([0ff0148](https://github.com/Les-Sherpas/overlord/commit/0ff0148083a34c89dcbaa6a76f538bc1b9a47005))
+* **plugins:** a plugin's own GitHub token and readable GitHub errors ([#364](https://github.com/Les-Sherpas/overlord/issues/364)) ([8d4e7e0](https://github.com/Les-Sherpas/overlord/commit/8d4e7e0251bff4eae49d8e083cd31aa3de77027b))
+
 ## [15.0.0](https://github.com/Les-Sherpas/overlord/compare/v14.1.0...v15.0.0) (2026-12-19)
 
 
