@@ -1807,12 +1807,14 @@ async fn the_sixty_first_github_call_in_a_minute_is_rate_limited() {
         &[],
         &json!({ "data": { "viewer": { "login": "me" } } }),
     );
-    let body = json!({ "owner": "acme", "query": "{ viewer { login } }" });
+    // Each call its own query: the same one would answer from its kept reply, unsent and uncounted.
+    let body =
+        |n: u32| json!({ "owner": "acme", "query": format!("{{ v{n}: viewer {{ login }} }}") });
     for n in 1..=60 {
-        let answer = graphql(&c, body.clone()).await;
+        let answer = graphql(&c, body(n)).await;
         assert_eq!(answer.status, StatusCode::OK, "call {n}: {}", answer.text);
     }
-    let over = graphql(&c, body).await;
+    let over = graphql(&c, body(61)).await;
     assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS, "{}", over.text);
     assert_eq!(over.json()["code"], "rate_limited");
     assert_eq!(seen.lock().unwrap().len(), 60);
@@ -1820,6 +1822,76 @@ async fn the_sixty_first_github_call_in_a_minute_is_rate_limited() {
         seen.lock().unwrap()[0].0,
         "bearer tok-active",
         "an owner github.accounts does not list reads as the active account"
+    );
+}
+
+#[tokio::test]
+async fn the_same_query_within_a_minute_answers_from_its_kept_reply_without_reaching_github() {
+    let c = allowed_github_rig(json!("any")).await;
+    let seen = fake_github(
+        &c,
+        200,
+        &[],
+        &json!({ "data": { "viewer": { "login": "me" } } }),
+    );
+    let body = json!({ "owner": "acme", "query": "{ viewer { login } }", "variables": { "n": 1 } });
+    for _ in 0..5 {
+        let answer = graphql(&c, body.clone()).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text);
+        assert_eq!(
+            answer.json(),
+            json!({ "data": { "viewer": { "login": "me" } } })
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1, "one read reached GitHub");
+    let other =
+        json!({ "owner": "acme", "query": "{ viewer { login } }", "variables": { "n": 2 } });
+    assert_eq!(graphql(&c, other).await.status, StatusCode::OK);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "other variables are another read"
+    );
+}
+
+#[tokio::test]
+async fn under_the_reserve_a_plugin_waits_for_the_reset_without_reaching_github() {
+    let c = allowed_github_rig(json!("any")).await;
+    let reset = (crate::github_quota::wall_now() + 1800.0).ceil();
+    let reset_text = format!("{reset}");
+    let seen = fake_github(
+        &c,
+        200,
+        &[
+            ("x-ratelimit-remaining", "999"),
+            ("x-ratelimit-reset", &reset_text),
+            ("x-ratelimit-resource", "graphql"),
+        ],
+        &json!({ "data": { "viewer": { "login": "me" } } }),
+    );
+    let first = graphql(
+        &c,
+        json!({ "owner": "acme", "query": "{ a: viewer { login } }" }),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text);
+    let held = graphql(
+        &c,
+        json!({ "owner": "acme", "query": "{ b: viewer { login } }" }),
+    )
+    .await;
+    assert_eq!(held.status, StatusCode::TOO_MANY_REQUESTS, "{}", held.text);
+    assert_eq!(held.json()["code"], "rate_limited");
+    assert!(
+        held.error().contains("has 999 points left until")
+            && held.error().contains(&format!("(epoch {reset})")),
+        "{}",
+        held.text
+    );
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the held call never reached GitHub"
     );
 }
 

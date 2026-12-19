@@ -404,10 +404,9 @@ async fn read_slots(
         match read {
             Ok(read) => {
                 tracing::info!(
-                    "overlordd: slots {key}: {lower}: {} pull requests, {} branches read; GitHub cost {}, {} left",
+                    "overlordd: slots {key}: {lower}: {} pull requests, {} branches read; GitHub REST {} left",
                     read.prs.len(),
                     read.branches.len(),
-                    read.cost.map_or_else(|| "?".to_owned(), |c| c.to_string()),
                     read.remaining
                         .map_or_else(|| "?".to_owned(), |r| r.to_string())
                 );
@@ -749,6 +748,12 @@ impl Pass for SlotsPass {
                     tracing::info!("overlordd: slots {key}: late verdicts: {}", e.message());
                 }
                 tell_callable(s, &self.exec, &mut self.lanes, &key, &heads, now).await;
+            }
+            let quota = &s.github.ledger().quota;
+            if let Err(e) =
+                crate::github_quota::publish(&s.db(), quota, crate::github_quota::wall_now())
+            {
+                tracing::info!("overlordd: slots: GitHub quota alert: {}", e.message());
             }
             Ok(())
         })

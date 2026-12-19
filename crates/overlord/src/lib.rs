@@ -32,6 +32,7 @@ pub mod footprint;
 pub mod future;
 pub mod github_app;
 pub mod github_broker;
+pub mod github_quota;
 pub mod guard;
 pub mod hindsight;
 pub mod idleness;

@@ -333,6 +333,11 @@ own schema (decisions D10). The host fixes everything it controls:
   `invalid_params` any document that holds a `mutation` or a `subscription`, or more than one operation.
 - **Which token.** The account is chosen as described in the table. The token never reaches the frame.
 - **Limits.** A per-plugin rate bucket (60 calls a minute by default), a 10 s timeout and a 5 MiB cap.
+- **The account's GraphQL hour is shared.** The same query with the same variables from one plugin answers from its
+  last reply for 60 s, without reaching GitHub or counting in the bucket: a screen that reads again on every snapshot
+  is cheap. The host notes GitHub's `x-ratelimit-*` headers of every reply; once fewer than 1000 points remain in the
+  account's hour, or none, a call is `rate_limited` until GitHub's reset, named in its message, without reaching GitHub:
+  the last points are overlord's and the sessions'.
 - **Typed failures.** A missing token scope comes back as `upstream` with a typed `reason: {kind: "missing_scope",
   granted}` (the token's scopes, from GitHub's `X-OAuth-Scopes`), so Chantiers can show its `read:project` note without
   parsing text. GitHub names the missing scope only in its error's prose, so the reason does not repeat it: the screen

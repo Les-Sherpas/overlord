@@ -815,8 +815,11 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
         .filter(|t| matches_repo(repo_filter, &t.repo))
         .collect();
     let live = live_slots(db, key)?;
+    let quota = crate::github_quota::status_lines(db, ctx.now)?;
     if live.is_empty() && declared.is_empty() {
-        return Ok(Output::Text("no merge slot is live".to_owned()));
+        let mut out = quota;
+        out.push("no merge slot is live".to_owned());
+        return Ok(Output::Text(out.join("\n")));
     }
     let mut queues: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for t in &declared {
@@ -831,7 +834,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
             .or_default()
             .push(place_line(db, key, p, ctx.now)?);
     }
-    let mut out = Vec::new();
+    let mut out = quota;
     for (queue, lines) in queues {
         out.push(queue);
         out.extend(lines);

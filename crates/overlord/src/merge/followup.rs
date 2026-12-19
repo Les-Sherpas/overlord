@@ -197,19 +197,10 @@ async fn revert_pr(
 
 fn open_revert_pr(exec: &dyn Exec, auth: &GhAuth, repo: &str, pr: i64) -> Result<String, Error> {
     let env = auth.env();
-    let number = pr.to_string();
-    let id = exec.run(&call_with(
-        &[
-            "gh", "pr", "view", &number, "--repo", repo, "--json", "id", "--jq", ".id",
-        ],
-        env,
-    ));
-    let id = js_trim(&id.out).to_owned();
-    if id.is_empty() {
-        return Err(Error::internal(format!(
-            "gh pr view {repo}#{pr}: no node id"
-        )));
-    }
+    let id = super::gh_rest::pull(exec, auth, repo, pr, crate::github_quota::wall_now())?
+        .map(|found| found.node_id)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| Error::internal(format!("{repo}#{pr}: GitHub gives no node id")))?;
     let title = format!("Revert {repo}#{pr}");
     let id_field = format!("id={id}");
     let title_field = format!("title={title}");

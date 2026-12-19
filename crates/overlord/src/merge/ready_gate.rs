@@ -175,7 +175,7 @@ pub async fn read_ready(
 ) -> Result<ReadyRead, Error> {
     let auth = repo_auth(db, exec, github, key, repo).await?;
     let read = |exec: Arc<dyn Exec>, auth: crate::github_app::daemon::GhAuth, repo: String| {
-        tokio::task::spawn_blocking(move || read_land_view(exec.as_ref(), auth.env(), &repo, pr))
+        tokio::task::spawn_blocking(move || read_land_view(exec.as_ref(), &auth, &repo, pr))
     };
     let mut view = read(Arc::clone(exec), auth.clone(), repo.to_owned())
         .await
