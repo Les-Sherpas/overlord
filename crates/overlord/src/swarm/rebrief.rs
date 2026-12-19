@@ -83,7 +83,6 @@ fn session_fields<'a>(
         workspace_label: Some(label),
         vocab,
         profile: w.profile.unwrap_or(Profile::Worker),
-        instance: w.instance.as_deref(),
     }
 }
 

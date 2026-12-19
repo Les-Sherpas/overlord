@@ -93,7 +93,7 @@ A tier is a preset of `feature.*` switches. Each switch gates one feature, so a 
 | `feature.usage.bar` | Usage bar and its Details | web | off | on | on | — |
 | `feature.settings.models` | Settings › Sessions › Models | web | off | on | on | — |
 | `feature.settings.capacity` | Settings › Sessions: "Suggest retiring an idle session for (minutes)" | web | off | on | on | — |
-| `feature.settings.roles` | Settings › Sessions › Roles: workspace name, reviewers' pool size, watcher and chat-navigator-title settings (`crates/overlord/src/config/stored.rs`, `crates/overlord/src/config/settings.rs:171`). It does not configure `/roles` | web | off | on | on | — |
+| `feature.settings.roles` | Settings › Sessions › Roles: workspace name, watcher and chat-navigator-title settings (`crates/overlord/src/config/stored.rs`, `crates/overlord/src/config/settings.rs`). It does not configure `/roles` | web | off | on | on | — |
 | `feature.roles` | `/roles` (Roles & jobs) and the "Roles & jobs" band on `/tasks`. Off: role sessions do not start | daemon | off | off | on | — |
 | `feature.schedules` | `/schedules`. Off: no schedule fires | daemon | off | off | on | `feature.roles` |
 | `feature.tasks.watchers` | Watchers run, the "Progress" column, "Watch open tickets" | daemon | off | off | on | — |

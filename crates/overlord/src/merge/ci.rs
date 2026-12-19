@@ -1,8 +1,7 @@
 //! What a slot's head's checks say, and what the merge flow does with it: a head is marked ready only once its checks
-//! pass (`super::ready_gate`), a ready slot whose head turns red goes back to `preparing` (`slots::settlement`), a review is
-//! dispatched only for a green head and a review running on a head that turns red is cancelled (`head_checks`, read by
-//! `reviewer::requests`), and the supervisor and the task table read the red checks the passes last recorded on the
-//! slot's link (`record_ci`, `slot_ci`, `store::task_link_checks`).
+//! pass (`super::ready_gate`), a ready slot whose head turns red goes back to `preparing` (`slots::settlement`), and the
+//! supervisor and the task table read the red checks the passes last recorded on the slot's link (`record_ci`,
+//! `slot_ci`, `store::task_link_checks`).
 //!
 //! The checks are GitHub's `statusCheckRollup` of the pull request's head (`gh::PrView::ci`): check runs and commit
 //! statuses alike, GitHub Actions' `pr / <job>` among them. A head with no check at all is neither red nor
@@ -19,7 +18,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::facts::glob_match;
 use super::gh::ignored_checks;
-use crate::store::task_link_checks::{LinkCheck, checks_head, checks_of, record};
+use crate::store::task_link_checks::{LinkCheck, checks_of, record};
 use crate::store::task_links::link_of_slot;
 
 /// The check run écluse posts on a head (`ecluse::config::CHECK_NAME`).
@@ -70,8 +69,6 @@ pub struct SlotCi {
     pub pending: i64,
     /// When `head` was first read red.
     pub red_since: Option<f64>,
-    /// When the last of `head`'s checks came to say what it says: when a head whose checks all finished finished.
-    pub settled_since: Option<f64>,
     /// The head the slot was marked ready on over its red checks (`merge_update` with `ci_override`).
     pub override_head: Option<String>,
     /// The names of the checks that were red then: the only ones the override covers.
@@ -182,7 +179,6 @@ pub fn slot_ci(db: &Db, key: &str, slot_no: i64) -> Result<Option<SlotCi>, Error
     Ok(Some(SlotCi {
         head,
         red_since: failed.iter().map(|c| c.since).reduce(f64::min),
-        settled_since: checks.iter().map(|c| c.since).reduce(f64::max),
         red: failed.into_iter().map(|c| c.check.clone()).collect(),
         pending: i64::try_from(
             checks
@@ -228,67 +224,6 @@ pub fn missing_required(
         .filter(|name| !is_ignored(ignored, name) && !rollup.iter().any(|c| c.label() == *name))
         .cloned()
         .collect()
-}
-
-/// The seconds a head read with no check at all waits before it counts as green: GitHub shows a fresh push's checks a
-/// few seconds after it, so a read in between must not let its review out before its checks run.
-pub const NO_CHECKS_SETTLE_SECONDS: f64 = 120.0;
-
-/// What a head's checks say to its review, at the slot pass's last read.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HeadChecks {
-    /// Every gating check passed (or none gates it), or no live slot holds the head: its review may go out. `since`:
-    /// when it became so, when known.
-    Green { since: Option<f64> },
-    /// A gating check failed that no override covers.
-    Red,
-    /// A gating check still runs.
-    Running,
-    /// No check was read on this head yet, or it was read with none too recently to tell it has none.
-    Unread,
-}
-
-/// What the checks on `sha` of `repo#pr` say to its review ([`HeadChecks`]). Only a head the live slot of the pull
-/// request holds is gated: a slot merged ahead of its review landed on green checks, and a request no live slot holds
-/// is closed by the pool's settle. A slot whose pull request no task link holds has no recorded checks, so, as
-/// `merge_update` with `ready` reads them, it is green.
-pub fn head_checks(
-    db: &Db,
-    key: &str,
-    repo: &str,
-    pr: i64,
-    sha: &str,
-    now: f64,
-) -> Result<HeadChecks, Error> {
-    let Some(slot) = super::slots::slot_of_pr(db, key, repo, pr)?.filter(|s| s.head_sha == sha)
-    else {
-        return Ok(HeadChecks::Green { since: None });
-    };
-    let Some(link) = link_of_slot(db, key, slot.slot_no)? else {
-        return Ok(HeadChecks::Green { since: None });
-    };
-    if let Some(ci) = slot_ci(db, key, slot.slot_no)?
-        && ci.head.as_deref() == Some(sha)
-        && ci.settled_since.is_some()
-    {
-        return Ok(if !ci.red_on(sha).is_empty() {
-            HeadChecks::Red
-        } else if ci.pending > 0 {
-            HeadChecks::Running
-        } else {
-            HeadChecks::Green {
-                since: ci.settled_since,
-            }
-        });
-    }
-    Ok(match checks_head(db, key, link)? {
-        Some((head, first_read)) if head == sha && now - first_read >= NO_CHECKS_SETTLE_SECONDS => {
-            HeadChecks::Green {
-                since: Some(first_read + NO_CHECKS_SETTLE_SECONDS),
-            }
-        }
-        _ => HeadChecks::Unread,
-    })
 }
 
 /// The checks of a head's rollup that gate it: every one whose name matches none of `ignored` (`merge.ignored-checks`,

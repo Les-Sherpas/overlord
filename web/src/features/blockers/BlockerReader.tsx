@@ -31,7 +31,7 @@ function probeAdvice(blocker: BlockerJson): string | null {
     return null;
   }
   const why =
-    probe.review === "rejected" ? "its reviewer rejected the script" : "its script does not run";
+    probe.review === "rejected" ? "its review rejected the script" : "its script does not run";
   const holder = blocker.session ?? blocker.slug;
   return `The probe never ran: ${why}. Clear the card by hand once the condition holds, or ask ${holder} for a probe that passes review.`;
 }

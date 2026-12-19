@@ -107,8 +107,7 @@ fn sample_stack() -> Values {
         main: "Main",
         workspace_label: None,
         vocab: &Vocabulary::default(),
-        profile: Profile::Reviewer,
-        instance: Some("1"),
+        profile: Profile::Worker,
     })
 }
 
@@ -146,10 +145,6 @@ const STACK_PLACEHOLDERS: &[Placeholder] = &[
     ph(
         "PEERS_START",
         "how the session reaches its overlord verbs and the other sessions: its `mcp__overlord_` tools, `write agent://<pid>`, the notices it gets, its name and, for a ticket session, how its tickets reach it",
-    ),
-    ph(
-        "SOURCE",
-        "a reviewer's pool slot, empty for every other session",
     ),
 ];
 
@@ -202,7 +197,7 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "delivery-basics",
         title: "Delivery basics",
-        summary: "What every pull request is held to: the local gate, the Conventional Commit title, and code over history. The worker follows it; the reviewer and the orchestrator hold pull requests to it.",
+        summary: "What every pull request is held to: the local gate, the Conventional Commit title, and code over history. The worker follows it; the orchestrator holds pull requests to it.",
         kind: Kind::Template,
         default: DELIVERY_BASICS_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
@@ -277,20 +272,6 @@ pub const DEFS: &[PromptDef] = &[
         default: DOCUMENTALIST_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
         required: &["MAIN"],
-        words: true,
-        reach: Reach::Briefs,
-        used_by: "",
-        sample: sample_stack,
-        ruled: true,
-    },
-    PromptDef {
-        id: "reviewer",
-        title: "Reviewer",
-        summary: "How a pool reviewer reviews a pull request and records its verdict.",
-        kind: Kind::Template,
-        default: profile_brief_template(Profile::Reviewer),
-        placeholders: STACK_PLACEHOLDERS,
-        required: PROFILE_REQUIRED,
         words: true,
         reach: Reach::Briefs,
         used_by: "",
@@ -1060,13 +1041,10 @@ mod tests {
     }
 
     /// A shared part is read by the roles whose stacks hold it, and only by them: the merge procedure is the
-    /// worker's, the reviewer's and the orchestrator's, never the main session's or the documentalist's.
+    /// worker's and the orchestrator's, never the main session's or the documentalist's.
     #[test]
     fn a_shared_part_s_readers_are_the_roles_whose_stack_holds_it() {
-        assert_eq!(
-            readers("merge"),
-            [Role::Builder, Role::Reviewer, Role::Orchestrator]
-        );
+        assert_eq!(readers("merge"), [Role::Builder, Role::Orchestrator]);
         assert_eq!(readers("delegate-to-omp"), [Role::Main, Role::Builder]);
         assert_eq!(readers("lead-personality"), [Role::Main]);
         assert_eq!(readers("voice"), Role::ALL);
@@ -1150,7 +1128,6 @@ mod tests {
             })
         );
         assert_eq!(count("common").map(|c| c.total), Some(3));
-        assert_eq!(count("reviewer").map(|c| c.total), Some(7));
         assert_eq!(count("delivery-basics").map(|c| c.total), Some(3));
         assert_eq!(count("lead-personality"), None);
         assert_eq!(count("voice"), None);

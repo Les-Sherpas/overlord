@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { carriage, slot } from "./fixtures";
+import { carriage, SELF_REVIEW, slot } from "./fixtures";
 import { SlotBoard } from "./SlotBoard";
 
 const NOW = Date.parse("2027-01-15T08:00:00Z");
@@ -9,7 +9,7 @@ const SLOTS = [
     expires: "2027-01-15T08:20:00Z",
     position: 1,
     pr: 910,
-    review: "approved (6df827f)",
+    self_review: SELF_REVIEW,
     session: "Bob",
     state: "called",
   }),

@@ -1,7 +1,7 @@
 //! `lens set|remove|list`: lenses ([`crate::lenses::store`]), HTML drawn by the dashboard or by one session's chat. The
 //! main session and the user set any; a worker or documentalist session sets a dashboard lens while its role's switch is
-//! on, and any session a lens in its own chat; any session reads them. A new or changed refresh script goes to a pool
-//! reviewer at once, through the custom condition review.
+//! on, and any session a lens in its own chat; any session reads them. A new or changed refresh script awaits the main
+//! session's review, exactly as a custom condition does (`conditions::review`).
 
 use overlord_core::Error;
 use serde_json::{Value, json};
@@ -11,11 +11,7 @@ use crate::caller::{Gate, require_session};
 use crate::lenses::actions::parse_actions;
 use crate::lenses::store::{
     self, EVERY_DEFAULT_S, Filter, LensPlacement, NewLens, NewScript, check_writer, parse_every,
-    probe_name,
 };
-use crate::notice::RpcNotify;
-use crate::reviewer::requests::request_condition;
-use crate::store::blockers;
 
 const GATE: Gate = Gate {
     does: "sets lenses",
@@ -115,23 +111,7 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
         }),
         actions: &actions,
     };
-    let pending = {
-        let db = k.db();
-        let pending = store::set(&db, &k.key, &lens, &by, now)?;
-        if pending && let Some(probe) = blockers::probe(&db, &k.key, &probe_name(&id))? {
-            request_condition(&db, &k.key, &probe, &by, now)?;
-        }
-        pending
-    };
-    if pending {
-        let notify = RpcNotify::new(ctx.rpc()?);
-        // Best effort: overlordd's tick dispatches anyway.
-        if let Err(e) =
-            crate::reviewer::dispatch::dispatch_reviews(&k.db, &k.key, &notify, now).await
-        {
-            tracing::info!("lens set: dispatch: {}", e.message());
-        }
-    }
+    let pending = store::set(&k.db(), &k.key, &lens, &by, now)?;
     let shown = {
         let db = k.db();
         let row = store::get(&db, &k.key, &id)?
@@ -139,7 +119,7 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
         store::lens(&db, &k.key, row)?
     };
     let note = if pending {
-        "the lens shows its body until a pool reviewer accepts its script; `lens_list` shows the verdict"
+        "the lens shows its body until the main session accepts its script; `lens_list` shows the verdict"
     } else {
         "the lens is shown"
     };

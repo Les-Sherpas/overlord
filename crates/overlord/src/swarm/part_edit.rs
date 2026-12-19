@@ -1419,9 +1419,9 @@ mod tests {
     fn a_preview_sorts_standing_bare_and_paneless_sessions() {
         let db = world();
         for (name, profile, pane) in [
-            ("Rita", Some(Profile::Reviewer), Some("p9")),
-            ("Sam", Some(Profile::Orchestrator), None),
+            ("Sam", Some(Profile::Orchestrator), Some("p9")),
             ("Bea", None, Some("p8")),
+            ("Cy", None, None),
         ] {
             add_session(
                 &db,
@@ -1449,15 +1449,15 @@ mod tests {
             place: Place::First,
         });
         let blast = preview_part_op(&db, KEY, "merge", &op, &BY).unwrap();
-        assert_eq!(blast.sessions.told_now, ["Rita"]);
-        assert_eq!(blast.sessions.pane_gone, ["Sam"]);
-        assert_eq!(blast.sessions.next_start, ["Rita", "Sam", "Bea"]);
+        assert_eq!(blast.sessions.told_now, ["Sam"]);
+        assert_eq!(blast.sessions.pane_gone, ["Cy"]);
+        assert_eq!(blast.sessions.next_start, ["Sam", "Bea", "Cy"]);
         assert_eq!(blast.sessions.next_dispatch, Vec::<String>::new());
         assert_eq!(
             blast.confirm,
             Confirm {
                 revision: 0,
-                roles: vec![Profile::Worker, Profile::Reviewer, Profile::Orchestrator]
+                roles: vec![Profile::Worker, Profile::Orchestrator]
             }
         );
         let merge = repo_part("merge").unwrap();

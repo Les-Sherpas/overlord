@@ -89,7 +89,6 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   pr_merged: "Merged",
   pr_opened: "Pull request",
   reassigned: "Reassigned",
-  review: "Review",
   summary: "Summary revised",
   unblocked: "Unblocked",
 };

@@ -187,7 +187,7 @@ describe("the Tasks page", () => {
       }),
     );
     const text = table().textContent ?? "";
-    for (const name of ["Lead", "Ann", "Bob", "Cy", "Owl", "Rex", "Agents", "No agent"]) {
+    for (const name of ["Lead", "Ann", "Bob", "Cy", "Owl", "Agents", "No agent"]) {
       expect(text).not.toContain(name);
     }
     expect(text).not.toMatch(/Overseeing|scaling in|unsafe command|idle/iu);
@@ -296,7 +296,7 @@ describe("the Tasks page", () => {
     expect(row.getByRole("button", { name: "Copy merge slot #88" })).toBeTruthy();
     expect(
       row.getByText(
-        "overlord #1077 open · merge slot #88 called to merge · review approved (6df827f) · CI 11 passed, 1 pending, 1 failed",
+        "overlord #1077 open · merge slot #88 called to merge · self-review: 2 open · CI 11 passed, 1 pending, 1 failed",
       ),
     ).toBeTruthy();
     expect(row.getByText("front")).toBeTruthy();
@@ -343,7 +343,7 @@ describe("the Tasks page", () => {
       "branch CI · CI 1/2 done · 1 passed, 1 running",
     );
     expect(progress.textContent).toContain("1/2");
-    const chip = row.getByLabelText("Waiting on review");
+    const chip = row.getByLabelText("Waiting on merge");
     expect(chip.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
     renderPanel(withRuns([run("lint", "failed"), run("rust", "running")]));
@@ -352,7 +352,7 @@ describe("the Tasks page", () => {
     cleanup();
     renderPanel(withRuns([run("lint", "passed"), run("rust", "passed")]));
     row = within(rowOf("Bust the asset cache"));
-    expect(row.getByLabelText("Waiting on review")).toBeTruthy();
+    expect(row.getByLabelText("Waiting on merge")).toBeTruthy();
     expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
   });
 
@@ -423,7 +423,7 @@ describe("the Tasks page", () => {
     const links = within(screen.getByRole("region", { name: "Pull requests" }));
     expect(links.getByRole("link", { name: "overlord #1077(opens in a new tab)" })).toBeTruthy();
     expect(links.getByText("Merge slot #88 called to merge")).toBeTruthy();
-    expect(links.getByText("Review approved (6df827f)")).toBeTruthy();
+    expect(links.getByText("self-review: 2 open")).toBeTruthy();
     expect(
       links.getByRole("button", {
         name: "branch CI · CI 12/13 done · 11 passed, 1 failed, 1 running",
@@ -478,12 +478,6 @@ describe("the Tasks page", () => {
     cleanup();
     renderPanel(MAIN_ASKS);
     expect(within(screen.getByRole("region", { name: "Asks" })).getByText("Ship it?")).toBeTruthy();
-  });
-
-  it("leaves a waiting review to its task's row: no banner over the table", () => {
-    renderPanel(snapshotOf({ ...fixture, status: { ...fixture.status, review_waiting: 2 } }));
-    expect(screen.queryByText(/reviews? wait[s]? for a reviewer/u)).toBeNull();
-    expect(within(rowOf("Bust the asset cache")).getByLabelText("Waiting on review")).toBeTruthy();
   });
 
   it("keeps the table live beside a ticket's panel: another row swaps it, Escape closes it", async () => {
@@ -822,14 +816,14 @@ describe("the Tasks page", () => {
     const items = await screen.findAllByRole("menuitemcheckbox");
     expect(items.filter((i) => !/[a-z]/iu.test(i.textContent ?? ""))).toEqual([]);
     expect(items.some((i) => /^closed/iu.test(i.textContent ?? ""))).toBe(true);
-    expect(items.some((i) => /^Waiting on review/u.test(i.textContent ?? ""))).toBe(true);
+    expect(items.some((i) => /^Waiting on merge/u.test(i.textContent ?? ""))).toBe(true);
   });
 
   it("filters by status, the chip's fixed set", async () => {
     renderPanel();
     await userEvent.click(screen.getByRole("button", { name: "Filter Status" }));
     await userEvent.click(
-      await screen.findByRole("menuitemcheckbox", { name: /Waiting on review/u }),
+      await screen.findByRole("menuitemcheckbox", { name: /Waiting on merge/u }),
     );
     await userEvent.keyboard("{Escape}");
     expect(within(table()).getByText("Bust the asset cache")).toBeTruthy();
@@ -1120,7 +1114,7 @@ describe("what a ticket waits on", () => {
 
   it("reads it from overlordd's fact on every ticket nobody works, and Working on one in a turn", () => {
     renderPanel();
-    expect(chipOf("Bust the asset cache")).toEqual(["review", "Waiting on review"]);
+    expect(chipOf("Bust the asset cache")).toEqual(["merge", "Waiting on merge"]);
     expect(chipOf("Sweep the README")).toEqual(["not-started", "Not started"]);
     expect(chipOf("Fix the login redirect")).toEqual(["working", "Working"]);
   });
@@ -1177,7 +1171,7 @@ describe("what a ticket waits on", () => {
 
   it("finds a ticket by its status words", async () => {
     renderPanel();
-    await userEvent.type(screen.getByRole("textbox", { name: "Search" }), "reviewer");
+    await userEvent.type(screen.getByRole("textbox", { name: "Search" }), "prepar");
     expect(within(table()).getByText("Bust the asset cache")).toBeTruthy();
     expect(within(table()).queryByText("Sweep the README")).toBeNull();
   });

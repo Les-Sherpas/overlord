@@ -80,10 +80,6 @@ export function clearsLabel(clears: ClearsJson, vocab: Vocab): string | null {
         : `checks on ${prNumber(ref)}'s merge commit finish`;
     case "run":
       return ref === null ? "the Actions run finishes" : `run ${ref.split("/").at(-1)} finishes`;
-    case "review":
-      return `${ref ?? "the reviewer"} finishes the review`;
-    case "pool-review":
-      return "the review comes back";
     case "merged":
       return ref === null ? "the PRs merge" : `${prNumber(ref)} merges`;
     case "outside-pr":

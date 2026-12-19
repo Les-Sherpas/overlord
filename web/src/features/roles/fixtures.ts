@@ -7,6 +7,16 @@ const TARGET = {
   repo: "acme/overlord",
 };
 
+/** The self-review a slot's holder recorded on its head. */
+export const SELF_REVIEW = {
+  findings: 0,
+  session: "Ann",
+  sha: "6df827ff3a1c9d0b2e4f5a6b7c8d9e0f1a2b3c4d",
+  summary: "Nothing found.",
+  tool: "omp-review",
+  ts: 1_768_464_000,
+} as const;
+
 /** A merge slot of acme/overlord's main, ready, `over` its differences. */
 export function slot(n: number, over: Partial<SlotRow>): SlotRow {
   return {
@@ -24,7 +34,7 @@ export function slot(n: number, over: Partial<SlotRow>): SlotRow {
     landed: null,
     position: null,
     pr: null,
-    review: "",
+    self_review: null,
     session: "Ann",
     size: "small",
     slot: n,
@@ -43,7 +53,7 @@ export function carriage(pr: number, over: Partial<SlotRow>): SlotRow {
     base: "main",
     pr,
     repo: "acme/acme-flock",
-    review: "approved (6df827f)",
+    self_review: SELF_REVIEW,
     train: 3,
     train_state: "assembling",
     ...over,

@@ -1,4 +1,4 @@
-//! A merge train built from a pull request whose body names what it carries: one review and one call for every slot it
+//! A merge train built from a pull request whose body names what it carries: one self-review and one call for every slot it
 //! carries.
 
 use super::*;
@@ -64,26 +64,7 @@ fn a_train_attach_carries_the_slots_its_body_names_and_one_call_merges_them_all(
         orchestrator.contains("It is a merge train carrying #10, #11, #12"),
         "{orchestrator}"
     );
-    // The train's review names what its one diff covers.
-    let asked: Vec<String> = {
-        let db = s.db();
-        let mut stmt = db
-            .conn()
-            .prepare("SELECT body FROM review_requests WHERE pr = 20")
-            .unwrap();
-        stmt.query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert!(
-        asked[0].contains("a merge train carrying #10, #11, #12"),
-        "{}",
-        asked[0]
-    );
-
-    // A carried slot is called nothing; the train is called on its own verdict.
+    // A carried slot is called nothing; the train is called once its own head is self-reviewed.
     let refused = s.call(2);
     assert!(
         refused
@@ -93,8 +74,6 @@ fn a_train_attach_carries_the_slots_its_body_names_and_one_call_merges_them_all(
         refused.out
     );
     assert_eq!(s.update(4, &["--ready"]).code, 0);
-    let verdict = s.approve_pr(MAIN, 20, HEAD20);
-    assert_eq!(verdict.code, 0, "{}", verdict.err);
     s.retitle(REPO, 20, "feat(merge): one train");
     let called = s.call(4);
     assert_eq!(called.code, 0, "{} {}", called.out, called.err);

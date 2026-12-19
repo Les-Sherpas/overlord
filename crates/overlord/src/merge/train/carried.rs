@@ -11,8 +11,8 @@ use super::{
     train_of_slot_no,
 };
 use crate::merge::slots::{
-    Slot, SlotState, Verdict, counted_verdict, event, event_kind, set_head, set_state,
-    settle_outside_in, slot_of_no, slot_of_pr,
+    Slot, SlotState, event, event_kind, set_head, set_state, settle_outside_in, slot_of_no,
+    slot_of_pr,
 };
 
 /// The slots the pull requests `named` belong to, each one's live slot; refused naming the first pull request with no
@@ -35,7 +35,7 @@ fn slots_of_prs(db: &Db, key: &str, repo: &str, named: &[i64]) -> Result<Vec<Slo
 /// train already carries is left as it is, and so is one it dropped (unless `explicit`, `merge_train_add`), so a
 /// re-attach never undoes a drop; one that left with a dissolved or finished train is carried afresh. Refused naming
 /// the first slot that cannot be carried: no attached pull request, another base, called, already on another train,
-/// the train's own, or reviewed `changes`. Returns the slots newly carried. Runs inside the caller's transaction.
+/// or the train's own. Returns the slots newly carried. Runs inside the caller's transaction.
 pub fn register_in(
     db: &Db,
     key: &str,
@@ -132,7 +132,7 @@ pub fn register_carried(
 }
 
 /// Refuse `s` as a carriage of `train`, naming why: carried by another train, no pull request yet unless only
-/// ordered, called, not ready, another repository or base, a train itself, or reviewed `changes`.
+/// ordered, called, not ready, another repository or base, or a train itself.
 fn refuse_uncarriable(db: &Db, key: &str, train: &Train, s: &Slot) -> Result<(), Error> {
     if let Some(other) = carrying_slot(db, key, s.slot_no)? {
         return Err(Error::refused(format!(
@@ -191,13 +191,6 @@ fn refuse_uncarriable(db: &Db, key: &str, train: &Train, s: &Slot) -> Result<(),
         return Err(Error::refused(format!(
             "slot {} is a train itself: a train never carries a train",
             s.label()
-        )));
-    }
-    if counted_verdict(db, key, s)?.is_some_and(|v| v.verdict == Verdict::Changes) {
-        return Err(Error::refused(format!(
-            "slot {}: its review found changes on {}: its session fixes it before a train carries it",
-            s.label(),
-            s.head_sha.get(..7).unwrap_or(&s.head_sha)
         )));
     }
     Ok(())
@@ -259,7 +252,7 @@ pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), 
     Ok(())
 }
 
-/// Take slot `slot_no` out of `train`: it is `ready` again on its own head, keeping its verdict. A train with no pull
+/// Take slot `slot_no` out of `train`: it is `ready` again on its own head. A train with no pull
 /// request yet is dropped from the same way. Refused for a slot the train does not carry, and for its only one (end
 /// the train instead).
 pub fn drop_carried(

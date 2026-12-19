@@ -57,7 +57,6 @@ terms! {
     Todo => "todo" = "todo",
     Scout => "scout" = "scout",
     Documentalist => "documentalist" = "documentalist|documentalists",
-    Reviewer => "reviewer" = "reviewer",
     Orchestrator => "orchestrator" = "orchestrator",
     Supervisor => "supervisor" = "supervisor",
     Pin => "pin" = "pin",
@@ -337,7 +336,7 @@ pub fn state_word(v: &Vocabulary, kind: StateKind, state: &str, case: Option<Wor
     )
 }
 
-/// A profile's title in the workspace's words: `The Reviewer`. No reader calls it yet; its test holds the wording.
+/// A profile's title in the workspace's words: `The Orchestrator`. No reader calls it yet; its test holds the wording.
 #[cfg(test)]
 pub fn profile_title(v: &Vocabulary, profile: crate::profile::Profile) -> String {
     format!(

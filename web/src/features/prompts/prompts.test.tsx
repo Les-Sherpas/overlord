@@ -162,12 +162,12 @@ describe("a role's Final prompt", () => {
     serve({
       ...ROUTES,
       "GET /api/roles/:role/assembly": () =>
-        Response.json({ error: "the reviewer role's prompt does not render" }, { status: 409 }),
+        Response.json({ error: "the orchestrator role's prompt does not render" }, { status: 409 }),
     });
-    await renderInDock(<RoleFinalPrompt project="/w" roleId="reviewer" />);
+    await renderInDock(<RoleFinalPrompt project="/w" roleId="orchestrator" />);
     expect(
       await screen.findByText(
-        "Couldn't read the reviewer role's prompt: the reviewer role's prompt does not render",
+        "Couldn't read the orchestrator role's prompt: the orchestrator role's prompt does not render",
       ),
     ).toBeTruthy();
   });

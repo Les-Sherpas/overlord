@@ -1,7 +1,7 @@
 //! A lens: HTML a session sets with `lens set` (an id, a title, a `body` or a [`super::templates`] template with its
 //! fields, an optional refresh script), kept per workspace in `lenses` and drawn by a host: the dashboard (`placement`
 //! `dashboard`, placed through the layout store under the ref `lens:<id>`) or one session's chat (`chat`). Its refresh
-//! script is a probe of purpose `lens` named `lens:<id>`, reviewed by a pool reviewer exactly like a custom condition
+//! script is a probe of purpose `lens` named `lens:<id>`, reviewed by the main session exactly like a custom condition
 //! before it runs ([`super::refresh`]); its last good output is what the lens shows, `body` until then.
 
 use overlord_core::Error;
@@ -73,7 +73,7 @@ pub const fn setting_of(profile: Profile) -> Option<&'static str> {
     match profile {
         Profile::Worker => Some(WORKER_SETTING),
         Profile::Documentalist => Some(DOCUMENTALIST_SETTING),
-        Profile::Lead | Profile::Reviewer | Profile::Orchestrator => None,
+        Profile::Lead | Profile::Orchestrator => None,
     }
 }
 
@@ -535,7 +535,7 @@ pub fn due(db: &Db, key: &str, now: f64) -> Result<Vec<DueRun>, Error> {
 pub struct LensScript {
     /// Seconds between runs.
     pub every_s: i64,
-    /// `pending` until a pool reviewer reads it; only an `accepted` script runs.
+    /// `pending` until the main session reads it; only an `accepted` script runs.
     #[schema(value_type = String, example = "accepted")]
     pub review: &'static str,
     /// The reviewer's reasons, when rejected.

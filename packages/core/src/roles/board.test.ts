@@ -20,7 +20,7 @@ function slot(slot: number, over: object = {}) {
     pr: slot + 100,
     position: null,
     repo: "o/r",
-    review: "",
+    self_review: null,
     session: "Ann",
     size: "small" as const,
     slot,

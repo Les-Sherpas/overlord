@@ -83,9 +83,6 @@ describe("taskStatusKeyOf", () => {
     ["dep", "task"],
     ["ci_failing", "checks-red"],
     ["ci_running", "checks"],
-    ["review_changes", "changes"],
-    ["review_waiting", "review"],
-    ["in_review", "review"],
     ["merge_preparing", "merge"],
     ["merge_call", "merge"],
     ["merge_called", "merge"],
@@ -104,7 +101,6 @@ describe("taskStatusKeyOf", () => {
     expect(taskStatusKeyOf(held(card("broken-infra", { kind: "hand", ref: null })))).toBe("stuck");
     expect(taskStatusKeyOf(held(card("wait", { kind: "checks", ref: "o/r#3" })))).toBe("checks");
     expect(taskStatusKeyOf(held(card("wait", { kind: "run", ref: "u" })))).toBe("checks");
-    expect(taskStatusKeyOf(held(card("wait", { kind: "pool-review", ref: null })))).toBe("review");
     expect(taskStatusKeyOf(held(card("wait", { kind: "merged", ref: "o/r#306" })))).toBe("merge");
     expect(taskStatusKeyOf(held(card("wait", { kind: "outside-pr", ref: "o/r#9" })))).toBe("merge");
     expect(taskStatusKeyOf(held(card("wait", { kind: "probe", ref: "deploy-done" })))).toBe(

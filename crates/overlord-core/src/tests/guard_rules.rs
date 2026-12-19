@@ -361,7 +361,7 @@ static BLOCKED: &[(&str, &str, Spec)] = &[
         &[],
     ),
     (
-        "overlord config set --id reviewers.size --value 9",
+        "overlord config set --id footprint.size --value 9",
         "overlord-settings",
         &[],
     ),
@@ -1895,9 +1895,11 @@ fn gh_pr_merge_is_refused_in_every_form_to_every_session() {
         Some("Orchestrator"),
         Some(Standing::new(Some("orchestrator"), false)),
     );
-    let reviewer = Who::new(Some("Rev"), Some(Standing::new(Some("reviewer"), false)));
+    // A documentalist is refused every `gh pr` write by its own rule first
+    // (`a_documentalist_is_refused_the_delivery_cycle_a_worker_runs`).
+    let sweeper = Who::new(Some("Sweeper"), Some(Standing::new(Some("sweeper"), false)));
     let nobody = Who::new(None, None);
-    for who in [&ann(), &orchestrator, &reviewer, &main_session(), &nobody] {
+    for who in [&ann(), &orchestrator, &sweeper, &main_session(), &nobody] {
         for command in MERGES {
             assert_eq!(
                 check(command, &World::default(), who),
@@ -2152,13 +2154,17 @@ Also confirm review verdict refuses a coordinator reviewing a PR whose ticket it
 fn a_quoted_command_is_data_in_single_quotes_or_as_plain_words_in_double_quotes() {
     let world = World::default();
     let text = "So overlord subject reassign --slug <own ticket> --to <itself> passes both layers.";
-    let single = format!("overlord review verdict --repo o/r --pr 5 --changes --note '{text}'");
+    let single = format!(
+        "overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary '{text}'"
+    );
     assert_eq!(check(&single, &world, &ann()), None, "{single}");
-    let double = format!("overlord review verdict --repo o/r --pr 5 --changes --note \"{text}\"");
+    let double = format!(
+        "overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary \"{text}\""
+    );
     assert_eq!(check(&double, &world, &ann()), None, "{double}");
     assert_eq!(
         check(
-            "overlord review verdict --repo o/r --pr 5 --changes --note 'So `overlord subject reassign --slug m --to X` passes.'",
+            "overlord merge review --slot 5 --tool ocr --head abc1234 --findings 1 --summary 'So `overlord subject reassign --slug m --to X` passes.'",
             &world,
             &ann()
         ),

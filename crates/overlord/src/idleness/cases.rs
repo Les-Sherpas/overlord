@@ -16,8 +16,6 @@ pub enum Case {
     PrChecksDone,
     TrunkChecksDone,
     RunDone,
-    AgentReviewDone,
-    PoolReviewDone,
     PrMerged,
     OutsidePrMerged,
     NodeOnline,
@@ -34,7 +32,6 @@ pub enum Case {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Ci,
-    Review,
     Merge,
     Infra,
     Time,
@@ -56,12 +53,10 @@ const PROBE_PREFIX: &str = "probe:";
 
 impl Case {
     /// The built-in names without `wait-`, in the spec's table order.
-    pub const BUILT_IN: [&'static str; 12] = [
+    pub const BUILT_IN: [&'static str; 10] = [
         "pr-checks-done",
         "trunk-checks-done",
         "run-done",
-        "agent-review-done",
-        "pool-review-done",
         "pr-merged",
         "outside-pr-merged",
         "node-online",
@@ -87,8 +82,6 @@ impl Case {
             "pr-checks-done" => Case::PrChecksDone,
             "trunk-checks-done" => Case::TrunkChecksDone,
             "run-done" => Case::RunDone,
-            "agent-review-done" => Case::AgentReviewDone,
-            "pool-review-done" => Case::PoolReviewDone,
             "pr-merged" => Case::PrMerged,
             "outside-pr-merged" => Case::OutsidePrMerged,
             "node-online" => Case::NodeOnline,
@@ -111,8 +104,6 @@ impl Case {
             Case::PrChecksDone => "pr-checks-done".to_owned(),
             Case::TrunkChecksDone => "trunk-checks-done".to_owned(),
             Case::RunDone => "run-done".to_owned(),
-            Case::AgentReviewDone => "agent-review-done".to_owned(),
-            Case::PoolReviewDone => "pool-review-done".to_owned(),
             Case::PrMerged => "pr-merged".to_owned(),
             Case::OutsidePrMerged => "outside-pr-merged".to_owned(),
             Case::NodeOnline => "node-online".to_owned(),
@@ -135,7 +126,6 @@ impl Case {
     pub fn family(&self) -> Family {
         match self {
             Case::PrChecksDone | Case::TrunkChecksDone | Case::RunDone => Family::Ci,
-            Case::AgentReviewDone | Case::PoolReviewDone => Family::Review,
             Case::PrMerged | Case::OutsidePrMerged => Family::Merge,
             Case::NodeOnline | Case::OverlordLive => Family::Infra,
             Case::DatetimeReached | Case::WindowOpened => Family::Time,
@@ -149,16 +139,13 @@ impl Case {
             Case::PrChecksDone => TargetRule::Optional,
             Case::TrunkChecksDone
             | Case::RunDone
-            | Case::AgentReviewDone
             | Case::OutsidePrMerged
             | Case::NodeOnline
             | Case::OverlordLive
             | Case::DatetimeReached
             | Case::WindowOpened => TargetRule::Required,
             // The verb fills the target itself: the pid of the omp child the jobs run in.
-            Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
-                TargetRule::None
-            }
+            Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => TargetRule::None,
         }
     }
 
@@ -171,16 +158,13 @@ impl Case {
             Case::RunDone => {
                 "a GitHub Actions run URL (https://github.com/<owner>/<repo>/actions/runs/<id>)"
             }
-            Case::AgentReviewDone => "the reviewer session's name",
             Case::NodeOnline => "a node's name",
             Case::OverlordLive => "an Overlord commit sha (7 to 40 hex digits)",
             Case::DatetimeReached => "an ISO 8601 time with an offset, e.g. 2026-12-22T09:00+01:00",
             Case::WindowOpened => {
                 "a window: 2026-12-20T02:00+01:00/2026-12-20T04:00+01:00, or Mon-Thu 09:00-17:00 Europe/Paris"
             }
-            Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
-                "nothing"
-            }
+            Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => "nothing",
         }
     }
 }
@@ -234,7 +218,7 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
         }
         Case::RunDone => canonical(&RUN_URL, "actions/runs", target)
             .ok_or_else(|| refuse("got a target that is no Actions run URL"))?,
-        Case::AgentReviewDone | Case::NodeOnline => target.to_owned(),
+        Case::NodeOnline => target.to_owned(),
         Case::OverlordLive => {
             if !super::readers::is_sha(target) {
                 return Err(refuse("got a target that is no commit sha"));
@@ -253,7 +237,7 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
             }
             target.to_owned()
         }
-        Case::PoolReviewDone | Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
+        Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
             return Ok(None);
         }
     };

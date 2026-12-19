@@ -135,7 +135,6 @@ pub const fn setting_id(profile: Profile) -> &'static str {
         Profile::Lead => "sessions.browser.lead",
         Profile::Worker => "sessions.browser.worker",
         Profile::Documentalist => "sessions.browser.documentalist",
-        Profile::Reviewer => "sessions.browser.reviewer",
         Profile::Orchestrator => "sessions.browser.orchestrator",
     }
 }
@@ -145,7 +144,7 @@ pub const fn setting_id(profile: Profile) -> &'static str {
 pub const fn default_for(profile: Profile) -> &'static str {
     match profile {
         Profile::Lead | Profile::Worker | Profile::Documentalist => "on",
-        Profile::Reviewer | Profile::Orchestrator => "off",
+        Profile::Orchestrator => "off",
     }
 }
 

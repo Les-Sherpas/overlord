@@ -415,4 +415,21 @@
   button.ov-badge {
     cursor: pointer;
   }
+
+  /* A picture or a video at the full width of what holds it, at its own aspect ratio, on a faint rule: a screenshot, a
+     chart. In a lens a raster picture opens full size on a click. */
+  .ov-media {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    margin: 0 0 calc(var(--spacing) * 3);
+    border: 1px solid var(--border-faint);
+    border-radius: var(--radius-md);
+  }
+
+  .ov-media:last-child {
+    margin-bottom: 0;
+  }
 }

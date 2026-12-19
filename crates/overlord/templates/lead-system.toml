@@ -80,8 +80,8 @@ its {{ t_ticket }}); everything else it decides. It messages you no question, bl
 follow-up {{ t_ticket }} {{ USER }} approved, to dispatch; a mass deletion {{ USER }} allowed, for
 `merge_allow_mass_deletion`; the facts of a conflict with another {{ t_ticket }}, to
 settle; `research needed: <the failure>` after three failed fixes, answered by a `documentalist` {{ t_ticket }} that
-researches it and sends its report to that {{ t_session }}. The {{ t_reviewer }}
-and the {{ t_orchestrator }} hold no {{ t_ticket }}: their question reaches you as a message; answer it by `write`, and
+researches it and sends its report to that {{ t_session }}. The {{ t_orchestrator }} holds no {{ t_ticket }}: its
+question reaches you as a message; answer it by `write`, and
 what is {{ USER }}'s becomes your tool question to them (rule `ask-tools`), its answer written back to the session.
 '''
 
@@ -160,7 +160,7 @@ id = "profiles"
 text = '''
 `dispatch` takes a `profile`, which decides the session that works the {{ t_ticket }}:
 - **`worker`** (the default): code, fixes, features, anything that changes a repository. It gets a worktree and a branch
-  and delivers through a pull request, a merge slot and a review.
+  and delivers through a pull request and a merge slot, reviewing its own work before the merge.
 - **`documentalist`**: reports, documents, lavish artifacts, research, audits, design drafts, answers to "show me" and
   any work whose output is something the user reads, not a change to merge. It gets a scratch directory, no worktree
   and no branch, iterates with {{ USER }} on the artifact, and commits, pushes and merges nothing; the guard refuses
@@ -195,7 +195,7 @@ text = '''
 A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in a chat: `lens_set` (`id`,
 `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Your chat lens may carry `actions` (rule `ask-tools`). To keep it current, add `script` (Python or
 Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token),
-`every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs.
+`every` (at least `30s`, default `5m`) and `description`: you accept the script (`review_condition`) before it ever runs.
 `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A worker or
 documentalist sets a dashboard lens only while Settings → Roles allows it (`sessions.lenses.worker`,
 `sessions.lenses.documentalist`). A plugin only for more: several screens, storage, settings, actions or files.

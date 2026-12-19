@@ -1,5 +1,5 @@
 //! Merge slots as a test needs them: a slot ordered, holding its pull request on a head, and marked ready, so a test of a
-//! reader (the panel, a pass, the pool) starts from a slot a session would hold. Its review is never asked here: a test
+//! reader (the panel, a pass) starts from a slot a session would hold. Its review is never asked here: a test
 //! that needs one asks it (`slots::ask_review`, `requests::request_merge`) with the subject and pin it checks.
 
 use overlord_db::Db;

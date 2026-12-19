@@ -1,17 +1,15 @@
 //! What the engine ([`super::engine`]) reads that nothing else read yet: the checks on a merge commit, the state of a
-//! GitHub Actions run, and the reviewer's current task. Slice W of docs/plans/2026-12-17-agent-idleness.md owns this
+//! GitHub Actions run. Slice W of docs/plans/2026-12-17-agent-idleness.md owns this
 //! file.
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::json::js_trim;
 use overlord_core::version::RELEASE_REPO;
-use overlord_db::Db;
 use serde::Deserialize;
 
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::merge::gh::{Env, call_with};
-use crate::store::tickets::open_of_session;
 use crate::upgrade::release;
 
 /// Where the checks on a commit stand.
@@ -165,15 +163,6 @@ pub async fn run_status(
     })
 }
 
-/// The ticket `session` works on now: the head of its queue, what `WaitingKind::Queued` reads. `None` for a session
-/// with no open ticket (or no session at all).
-pub fn reviewer_head(db: &Db, key: &str, session: &str) -> Result<Option<String>, Error> {
-    Ok(open_of_session(db, key, session)?
-        .into_iter()
-        .next()
-        .map(|t| t.slug))
-}
-
 /// Whether Les-Sherpas/overlord has `sha` as a commit (GitHub's commits API), read as `app` first when given: the only
 /// shas an `overlord-live` card can ever see.
 pub fn sha_in_overlord(exec: &dyn Exec, app: Option<&GhAuth>, sha: &str) -> bool {
@@ -261,10 +250,7 @@ impl Ship {
 )]
 mod tests {
     use super::*;
-    use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use overlord_core::exec::{FakeExec, Ran};
-    use overlord_db::testdb;
-    use rusqlite::params;
 
     const SHA: &str = "67516a8f00000000000000000000000000000000";
 
@@ -359,44 +345,5 @@ mod tests {
             run(r#"{"name":"deploy","status":"completed","conclusion":"cancelled"}"#).await,
             RunStatus::Failed("deploy cancelled".to_owned())
         );
-    }
-
-    #[test]
-    fn the_reviewers_current_task_is_the_head_of_its_queue_and_moves_with_it() {
-        const KEY: &str = "/test/readers";
-        const T0: f64 = 1_800_000_000.0;
-        let db = testdb();
-        init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES (?, 'Rev', 'worker', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        for (slug, at) in [("one", T0), ("two", T0 + 1.0)] {
-            db.conn()
-                .execute(
-                    "INSERT INTO subjects (workspace, slug, session, created_ts) VALUES (?, ?, 'Rev', ?)",
-                    params![KEY, slug, at],
-                )
-                .unwrap();
-        }
-        // Two open tickets: the reviewed one is the head.
-        assert_eq!(
-            reviewer_head(&db, KEY, "Rev").unwrap().as_deref(),
-            Some("one")
-        );
-        // Its head moves on when the first closes.
-        db.conn()
-            .execute(
-                "UPDATE subjects SET closed_ts=? WHERE workspace=? AND slug='one'",
-                params![T0 + 5.0, KEY],
-            )
-            .unwrap();
-        assert_eq!(
-            reviewer_head(&db, KEY, "Rev").unwrap().as_deref(),
-            Some("two")
-        );
-        assert_eq!(reviewer_head(&db, KEY, "Nobody").unwrap(), None);
     }
 }

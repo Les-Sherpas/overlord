@@ -10,7 +10,7 @@ use super::catalog;
 use crate::idleness::probes::{ConditionCall, ProbeRun, run_condition};
 use crate::store::blockers::{self, ProbePurpose, ProbeState};
 
-/// Where a condition stands: a catalog tool ships reviewed; a custom one is as its reviewer left it.
+/// Where a condition stands: a catalog tool ships reviewed; a custom one is as the main session left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Review {
     Catalog,

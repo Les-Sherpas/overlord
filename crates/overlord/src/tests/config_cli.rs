@@ -75,7 +75,7 @@ impl Suite {
             Arc::new(FakeHost::of(Arc::new(Mutex::new(rpc)))),
         );
         // The world is written before its server starts, and one server answers every command the suite runs: the
-        // 33-row sweep below starts it per command otherwise, which takes minutes under coverage and trips nextest's
+        // 32-row sweep below starts it per command otherwise, which takes minutes under coverage and trips nextest's
         // 60 s kill for a test that is slow, not hung.
         {
             let db = Suite::open(&world);
@@ -641,8 +641,8 @@ fn timeout_ids() -> Vec<&'static str> {
 fn every_timeout_row_is_readable_and_writable_through_the_config_verb() {
     let s = Suite::new();
     let ids = timeout_ids();
-    assert_eq!(ids.len(), 33, "{ids:?}");
-    // `config get` lists every row; each of the 33 must be one of them, with the default it documents.
+    assert_eq!(ids.len(), 32, "{ids:?}");
+    // `config get` lists every row; each of the 32 must be one of them, with the default it documents.
     let all = s.run(MAIN, "get", &[]);
     assert_eq!(all.code, 0, "config get: {}", all.err);
     let listed: Vec<(String, Option<String>)> = all

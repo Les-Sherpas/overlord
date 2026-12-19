@@ -55,15 +55,6 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
     );
 }
 
-/// Rev's approving verdict on `#5`'s `sha`, Rev the slot's reviewer.
-pub(super) fn approve(fx: &Fx, sha: &str, at: f64) {
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{sha}', 'Rev', 'approved', 'ok', {at});"
-    ));
-}
-
 /// The bodies of the notices the orchestrator `Orch` got, less the `CI red` ones (`ci_red_of`).
 pub(super) fn told_orch(fx: &Fx) -> Vec<String> {
     fx.told
@@ -90,7 +81,7 @@ fn ci_red_of(fx: &Fx) -> Vec<String> {
 
 pub(super) fn ready_to_call(sha: &str) -> String {
     format!(
-        "slot #1 ({MERGE_REPO}#5) is ready to call: approved, green on {}. Call it (`merge_call` with `slot`: 1).",
+        "slot #1 ({MERGE_REPO}#5) is ready to call: green on {}. Call it (`merge_call` with `slot`: 1).",
         short(sha)
     )
 }
@@ -112,11 +103,10 @@ fn uncalled_pins(fx: &Fx) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_ready_approved_green_slot_tells_the_orchestrator_once() {
+async fn a_ready_green_slot_tells_the_orchestrator_once() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
@@ -125,35 +115,33 @@ async fn a_ready_approved_green_slot_tells_the_orchestrator_once() {
 }
 
 #[tokio::test]
-async fn a_ready_slot_tells_the_orchestrator_once_its_review_approves_and_its_checks_turn_green() {
+async fn a_ready_slot_tells_the_orchestrator_once_its_checks_turn_green() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "PENDING");
     round(&fx, T0 + 1.0).await;
-    approve(&fx, HEAD_A, T0 + 2.0);
     round(&fx, T0 + 3.0).await;
-    assert_eq!(
-        told_orch(&fx),
-        Vec::<String>::new(),
-        "approved, but its checks still run"
-    );
+    assert_eq!(told_orch(&fx), Vec::<String>::new(), "its checks still run");
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 4.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
 }
 
 #[tokio::test]
-async fn an_unreviewed_or_red_slot_tells_nothing() {
+async fn a_red_slot_tells_nothing() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
-    approve(&fx, HEAD_A, T0 + 2.0);
     open_with_checks(&fx, HEAD_A, "FAILURE");
     round(&fx, T0 + 3.0).await;
-    assert_eq!(told_orch(&fx), Vec::<String>::new());
+    assert_eq!(
+        told_orch(&fx),
+        [ready_to_call(HEAD_A)],
+        "only the green round told it: the red one tells nothing"
+    );
     assert_eq!(
         ci_red_of(&fx),
         [format!("{MERGE_REPO}#5 head {HEAD_A}: rust")],
@@ -166,7 +154,6 @@ async fn the_docs_preview_check_gates_once_the_user_empties_the_ignored_checks()
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::gh::IGNORED_CHECKS, "", T0)
         .unwrap();
@@ -187,7 +174,6 @@ async fn a_callable_notice_nobody_took_is_sent_again_next_round() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     fx.told.refuse(Some("rpc host down"));
     round(&fx, T0 + 1.0).await;
@@ -204,7 +190,6 @@ async fn a_callable_notice_the_main_session_took_for_the_orchestrator_is_not_sen
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     fx.told.fail_next("rpc Orch is not running");
     round(&fx, T0 + 1.0).await;
@@ -225,7 +210,6 @@ async fn a_slot_whose_head_moved_tells_again_only_once_callable_on_the_new_head(
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     // A push: the slot goes back to preparing on HEAD_B, and is not callable there yet.
@@ -236,9 +220,8 @@ async fn a_slot_whose_head_moved_tells_again_only_once_callable_on_the_new_head(
     let told = told_orch(&fx);
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(told[1].contains("head moved"), "{told:?}");
-    // Its session marks it ready on HEAD_B and its review approves it: told once, on the new head.
+    // Its session marks it ready on HEAD_B told once, on the new head.
     fx.sql("UPDATE merge_slot SET state='ready' WHERE pr=5");
-    approve(&fx, HEAD_B, T0 + 4.0);
     round(&fx, T0 + 5.0).await;
     round(&fx, T0 + 6.0).await;
     let told = told_orch(&fx);
@@ -251,7 +234,6 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
     let fx = Fx::new();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     let told_at = T0 + 1.0;
     round(&fx, told_at).await;
@@ -263,8 +245,8 @@ async fn a_slot_left_uncalled_is_nudged_once_then_pinned_and_the_pin_ends_with_i
     assert_eq!(told.len(), 2, "nudged once: {told:?}");
     assert!(
         told[1].starts_with(&format!(
-            "slot #1 ({MERGE_REPO}#5) has been ready to call for 10 minutes and its base holds no call: approved, \
-             green on {}. Call it now",
+            "slot #1 ({MERGE_REPO}#5) has been ready to call for 10 minutes and its base holds no call: green on \
+             {}. Call it now",
             short(HEAD_A)
         )),
         "{told:?}"
@@ -295,7 +277,6 @@ async fn a_slot_beside_a_call_on_its_base_is_not_nudged_and_counts_idle_from_whe
     merge_slot(&fx, "ready");
     fx.session("Bob");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     // Slot #2 of the same base is called, on files of its own: #1 stays callable beside it.
     fx.sql(&format!(
@@ -334,7 +315,6 @@ async fn under_ask_a_callable_slot_raises_a_high_note_for_the_user_once_and_is_t
     set_auto_merge(&fx, "ask");
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     let told = told_orch(&fx);
@@ -379,7 +359,6 @@ async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_high_note_li
     crate::store::stored::store_value(&fx.db(), KEY, "merge.deploys", "Alice-Dev/*", T0).unwrap();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     let told = told_orch(&fx);
@@ -415,7 +394,6 @@ async fn under_deploys_ask_a_slot_of_a_repo_that_does_not_deploy_is_told_to_call
     .unwrap();
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     assert_eq!(told_orch(&fx), [ready_to_call(HEAD_A)]);
@@ -428,7 +406,6 @@ async fn under_no_a_ready_slot_tells_nobody_and_raises_no_note() {
     set_auto_merge(&fx, "no");
     merge_slot(&fx, "ready");
     orchestrator(&fx);
-    approve(&fx, HEAD_A, T0);
     open_with_checks(&fx, HEAD_A, "SUCCESS");
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + NUDGE_AFTER_SECONDS + PIN_AFTER_SECONDS).await;
@@ -450,8 +427,8 @@ fn fake_ecluse(fx: &Fx, queues: serde_json::Value) -> String {
     "http://ecluse.test".to_owned()
 }
 
-/// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that approves and labels for écluse. Keep the
-/// rig while the test runs.
+/// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that labels for écluse. Keep the rig while the
+/// test runs.
 pub(super) fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
     let mut app =
         crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
@@ -462,15 +439,14 @@ pub(super) fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Ri
     app
 }
 
-/// GitHub's answers to what overlordd writes for écluse on `#5`: its `reviewDecision` (`""`, `APPROVED`), a review
-/// posted, a label added or taken off. Set after the `gh pr view` rule, which would answer the decision's read too.
-pub(super) fn github_takes_reviews_and_labels(fx: &Fx, decision: &str) {
-    fx.exec.on(
-        "--json reviewDecision",
-        Ran::ok(json!({ "reviewDecision": decision }).to_string()),
-    );
-    fx.exec.on("/pulls/5/reviews", Ran::ok("{}"));
+/// GitHub's answer to a label overlordd adds to or takes off `#5` for écluse.
+pub(super) fn github_takes_labels(fx: &Fx) {
     fx.exec.on("/issues/5/labels", Ran::ok("[]"));
+}
+
+/// The reviews posted on `#5`: none ever, since Overlord posts no GitHub review.
+fn posted_reviews(fx: &Fx) -> Vec<String> {
+    fx.exec.calls("/pulls/5/reviews")
 }
 
 /// One écluse queue on `MERGE_REPO`'s main holding `entries`.
@@ -484,7 +460,7 @@ fn queue_of(entries: &serde_json::Value) -> serde_json::Value {
 #[tokio::test]
 async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     let candidate = "c".repeat(40);
     let url = fake_ecluse(
         &fx,
@@ -569,16 +545,14 @@ fn diff_changes(fx: &Fx, head: &str, file: &str) {
     fx.exec.on("--jq .behind_by", Ran::ok("0"));
 }
 
-/// A ready slot of the label lane, approved by its reviewer on `HEAD_A` and green there; GitHub's `reviewDecision` is
-/// `decision`.
-fn labelled_lane_slot(fx: &mut Fx, decision: &str) -> crate::github_app::daemon::tests::Rig {
+/// A ready slot of the label lane, green on `HEAD_A`.
+fn labelled_lane_slot(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
     let app = app_installed(fx);
     merge_slot(fx, "ready");
     orchestrator(fx);
-    approve(fx, HEAD_A, T0);
     open_with_checks(fx, HEAD_A, "SUCCESS");
     in_label_lane(fx);
-    github_takes_reviews_and_labels(fx, decision);
+    github_takes_labels(fx);
     app
 }
 
@@ -595,19 +569,14 @@ fn removed_labels(fx: &Fx) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_callable_slot_of_the_label_lane_is_approved_by_overlordds_app_and_labelled_once_per_head()
+async fn a_callable_slot_of_the_label_lane_is_labelled_by_overlordds_app_once_per_head_with_no_review()
  {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + 2.0).await;
 
-    let reviews = fx.exec.calls("/pulls/5/reviews");
-    assert_eq!(reviews.len(), 1, "approved once: {reviews:?}");
-    assert!(
-        reviews[0].contains("event=APPROVE") && reviews[0].contains(&format!("commit_id={HEAD_A}")),
-        "{reviews:?}"
-    );
+    assert_eq!(posted_reviews(&fx), Vec::<String>::new());
     let added = added_labels(&fx);
     assert_eq!(added.len(), 1, "labelled once: {added:?}");
     assert!(added[0].contains("labels[]=queue"), "{added:?}");
@@ -616,17 +585,6 @@ async fn a_callable_slot_of_the_label_lane_is_approved_by_overlordds_app_and_lab
         [Some("ghs_app".to_owned())],
         "as overlordd's App"
     );
-    let approve_at = fx
-        .exec
-        .calls("")
-        .iter()
-        .position(|c| c.contains("event=APPROVE"));
-    let label_at = fx
-        .exec
-        .calls("")
-        .iter()
-        .position(|c| c.contains("labels[]=queue"));
-    assert!(approve_at < label_at, "approved before it is labelled");
     assert_eq!(
         told_orch(&fx),
         Vec::<String>::new(),
@@ -637,43 +595,9 @@ async fn a_callable_slot_of_the_label_lane_is_approved_by_overlordds_app_and_lab
 }
 
 #[tokio::test]
-async fn a_head_github_already_counts_approved_is_labelled_without_another_approval() {
-    let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "APPROVED");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
-    assert_eq!(added_labels(&fx).len(), 1);
-}
-
-#[tokio::test]
-async fn a_low_risk_head_of_the_label_lane_waits_for_its_review() {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    crate::store::stored::store_value(&fx.db(), KEY, crate::merge::facts::ASYNC_REPOS, "*", T0)
-        .unwrap();
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
-    in_label_lane(&fx);
-    github_takes_reviews_and_labels(&fx, "");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(added_labels(&fx), Vec::<String>::new());
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
-
-    // The same head in a repository Overlord lands merges before its review.
-    fx.no_ecluse_file();
-    round(&fx, T0 + 2.0).await;
-    let told = told_orch(&fx);
-    assert!(
-        told.len() == 1 && told[0].contains("low-risk, so it merges before its review"),
-        "{told:?}"
-    );
-}
-
-#[tokio::test]
 async fn the_label_comes_off_once_its_slot_is_cancelled() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     round(&fx, T0 + 1.0).await;
     assert_eq!(added_labels(&fx).len(), 1);
     fx.sql("UPDATE merge_slot SET state='cancelled' WHERE slot_no=1");
@@ -691,7 +615,7 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
 async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overlapping_called_slot()
 {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     fx.sql("UPDATE merge_slot SET areas='[\"src\"]' WHERE slot_no=1");
     round(&fx, T0 + 1.0).await;
     assert_eq!(added_labels(&fx).len(), 1);
@@ -707,7 +631,7 @@ async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overl
     ));
     round(&fx, T0 + 2.0).await;
     round(&fx, T0 + 3.0).await;
-    let planned = crate::merge::slots::plan(&fx.db(), KEY, T0 + 3.0).unwrap();
+    let planned = crate::merge::slots::plan(&fx.db(), KEY).unwrap();
     assert!(
         !planned.callable.contains(&1),
         "the plan defers #1 behind the called #2: {:?}",
@@ -724,7 +648,7 @@ async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overl
 #[tokio::test]
 async fn the_label_comes_off_when_its_head_moves_before_it_lands() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     round(&fx, T0 + 1.0).await;
     assert_eq!(added_labels(&fx).len(), 1);
     open_with_checks(&fx, HEAD_B, "SUCCESS");
@@ -735,21 +659,20 @@ async fn the_label_comes_off_when_its_head_moves_before_it_lands() {
     assert_eq!(
         added_labels(&fx).len(),
         1,
-        "the new head waits for its review"
+        "the new head waits for its session to ready it again"
     );
 }
 
 #[tokio::test]
-async fn an_unreadable_ecluse_file_labels_calls_and_approves_nothing_until_it_reads() {
+async fn an_unreadable_ecluse_file_labels_and_calls_nothing_until_it_reads() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     fx.exec.on(
         "contents/.github/ecluse.toml?ref=main",
         Ran::code(1).with_err("gh: Server Error (HTTP 502)"),
     );
     round(&fx, T0 + 1.0).await;
     assert_eq!(added_labels(&fx), Vec::<String>::new());
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
     assert_eq!(
         told_orch(&fx),
         Vec::<String>::new(),
@@ -762,52 +685,9 @@ async fn an_unreadable_ecluse_file_labels_calls_and_approves_nothing_until_it_re
 }
 
 #[tokio::test]
-async fn a_changes_verdict_on_a_label_lane_head_is_posted_as_the_apps_request_for_changes_once() {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{HEAD_A}', 'Rev', 'changes', 'the lock leaks', {T0});"
-    ));
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
-    in_label_lane(&fx);
-    github_takes_reviews_and_labels(&fx, "");
-    round(&fx, T0 + 1.0).await;
-    round(&fx, T0 + 2.0).await;
-    let reviews = fx.exec.calls("/pulls/5/reviews");
-    assert_eq!(reviews.len(), 1, "{reviews:?}");
-    assert!(
-        reviews[0].contains("event=REQUEST_CHANGES")
-            && reviews[0].contains(&format!("commit_id={HEAD_A}"))
-            && reviews[0].contains("the lock leaks"),
-        "{reviews:?}"
-    );
-    assert_eq!(added_labels(&fx), Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn a_changes_verdict_in_a_repository_overlord_lands_stays_off_github() {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "ready");
-    orchestrator(&fx);
-    fx.sql(&format!(
-        "UPDATE merge_slot SET reviewer='Rev' WHERE pr=5;
-         INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, note, ts)
-           VALUES ('{KEY}', '{MERGE_REPO}', 5, '{HEAD_A}', 'Rev', 'changes', 'no', {T0});"
-    ));
-    open_with_checks(&fx, HEAD_A, "SUCCESS");
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
-}
-
-#[tokio::test]
 async fn a_head_that_deletes_the_repository_is_never_labelled() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     fx.exec.on(
         &format!("git/trees/{HEAD_A}"),
         Ran::ok(json!({"truncated": false, "tree": []}).to_string()),
@@ -815,7 +695,6 @@ async fn a_head_that_deletes_the_repository_is_never_labelled() {
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + 2.0).await;
     assert_eq!(added_labels(&fx), Vec::<String>::new());
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
     let told = told_orch(&fx);
     assert_eq!(told.len(), 1, "told once: {told:?}");
     assert!(told[0].contains("cannot be labelled"), "{}", told[0]);
@@ -847,7 +726,7 @@ fn migration_on(fx: &Fx, head: &str, status: &str) {
 async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_label_then_labelled_on_the_new_head()
  {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     migration_on(&fx, HEAD_A, "diverged");
     round(&fx, T0 + 1.0).await;
     round(&fx, T0 + 2.0).await;
@@ -856,7 +735,6 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         Vec::<String>::new(),
         "not labelled while it collides"
     );
-    assert_eq!(fx.exec.calls("/pulls/5/reviews"), Vec::<String>::new());
     let told = told_orch(&fx);
     assert_eq!(told.len(), 1, "asked once: {told:?}");
     assert!(
@@ -877,31 +755,30 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         "the guard lets the orchestrator push its fix-up"
     );
 
-    // The orchestrator pushes the renumbered head: adopted, still ready, waiting for its review.
+    // The orchestrator pushes the renumbered head: adopted, still ready, and labelled once green there.
     open_with_checks(&fx, HEAD_B, "SUCCESS");
     migration_on(&fx, HEAD_B, "ahead");
-    github_takes_reviews_and_labels(&fx, "");
+    github_takes_labels(&fx);
     round(&fx, T0 + 3.0).await;
+    round(&fx, T0 + 4.0).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(
         (slot.state, slot.head_sha.as_str()),
         (SlotState::Ready, HEAD_B)
     );
-    assert_eq!(
-        added_labels(&fx),
-        Vec::<String>::new(),
-        "its review comes first"
-    );
-
-    approve(&fx, HEAD_B, T0 + 3.5);
-    round(&fx, T0 + 4.0).await;
     let added = added_labels(&fx);
-    assert_eq!(added.len(), 1, "{added:?}");
-    let reviews = fx.exec.calls("/pulls/5/reviews");
+    assert_eq!(added.len(), 1, "labelled once, on the new head: {added:?}");
     assert!(
-        reviews.len() == 1 && reviews[0].contains(&format!("commit_id={HEAD_B}")),
-        "{reviews:?}"
+        crate::merge::slots::event_logged(
+            &fx.db(),
+            KEY,
+            1,
+            crate::merge::ecluse::LABELLED,
+            &format!("{HEAD_B} queue")
+        )
+        .unwrap()
     );
+    assert_eq!(posted_reviews(&fx), Vec::<String>::new());
 }
 
 /// `#5`'s head as GitHub shows it: `checks` are (name, conclusion) check runs.
@@ -935,7 +812,7 @@ fn open_with_rollup(fx: &Fx, head: &str, checks: &[(&str, &str)]) {
 #[tokio::test]
 async fn a_slot_whose_only_red_check_is_ecluses_own_is_labelled() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     open_with_rollup(&fx, HEAD_A, &[("rust", "SUCCESS"), ("écluse", "FAILURE")]);
     // The slot was marked ready again on this head over écluse's ejection (`ci_override` naming it).
     fx.sql(&format!(
@@ -949,7 +826,7 @@ async fn a_slot_whose_only_red_check_is_ecluses_own_is_labelled() {
 #[tokio::test]
 async fn a_slot_with_a_red_admission_check_is_not_labelled() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     fx.exec.on(
         "contents/.github/ecluse.toml?ref=main",
         Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\"]\n"),
@@ -962,7 +839,7 @@ async fn a_slot_with_a_red_admission_check_is_not_labelled() {
 #[tokio::test]
 async fn an_override_on_the_head_lets_a_red_admission_check_it_names_through() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     fx.exec.on(
         "contents/.github/ecluse.toml?ref=main",
         Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\", \"web\"]\n"),
@@ -979,7 +856,7 @@ async fn an_override_on_the_head_lets_a_red_admission_check_it_names_through() {
 #[tokio::test]
 async fn an_override_does_not_cover_an_admission_check_it_does_not_name() {
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx, "");
+    let _app = labelled_lane_slot(&mut fx);
     open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("web", "FAILURE")]);
     fx.sql(&format!(
         "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE slot_no=1"

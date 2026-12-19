@@ -1,5 +1,6 @@
-//! `overlord merge order|attach|update|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
-//! the merge slots a session orders as soon as it knows it will open a pull request, attaches to it, and marks ready; the
+//! `overlord merge order|attach|update|review|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
+//! the merge slots a session orders as soon as it knows it will open a pull request, attaches to it, self-reviews its
+//! head (`review`) and marks ready; the
 //! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
 //! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: a
 //! call starts overlord's land of the slot (`merge::land`, run by the slots pass), and no session ever merges. A head
@@ -13,7 +14,7 @@ use overlord_core::Error;
 use overlord_core::conventional::{MergedPr, squash_message};
 use overlord_core::exec::Exec;
 use overlord_core::github::{PrState, origin_repo_of, repo_name, repo_of};
-use overlord_core::json::{js_trim, repr};
+use overlord_core::json::js_trim;
 use overlord_db::Db;
 use serde_json::Value;
 
@@ -30,11 +31,11 @@ use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
 use crate::merge::ready_gate::{CiOverride, gate_ready};
 use crate::merge::slots::{
-    Call, HoldEdit, NewOrder, Place, Size, Slot, Update, approve as approve_slot, ask_review,
-    call as call_slot, cancel as cancel_slot, extend as extend_slot, live_slots,
-    message_orchestrator, minutes, plan, require_orchestrator, revoke as revoke_slot, slot_json,
-    slot_line, slot_of_no, slot_of_pr, tell_orchestrator, tell_worker, ttl_minutes,
-    waive as waive_dependency,
+    Call, HoldEdit, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, Update,
+    approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
+    live_slots, message_orchestrator, minutes, plan, record_self_review, require_orchestrator,
+    revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
+    tell_worker, ttl_minutes, waive as waive_dependency,
 };
 use crate::merge::train::{
     NewTrain, Train, carried_prs, declare_train, drop_carried, end_train, register_carried,
@@ -42,7 +43,6 @@ use crate::merge::train::{
 };
 use crate::merge::{admin_grants, push_grants};
 use crate::notice::{Notice, RpcNotify, tell_main};
-use crate::reviewer::requests::is_pool_reviewer;
 use crate::sha::short;
 use crate::store::sessions::{main_name, orchestrator_name};
 use crate::store::tickets::{ticket_id_of, ticket_session_of};
@@ -344,23 +344,17 @@ async fn attach(mut ctx: Ctx) -> Result<Output, Error> {
     let notify = RpcNotify::new(ctx.rpc()?);
     let slot_no = named_slot(&ctx)?;
     let pr = ctx.required_int("pr")?;
-    let reviewer_arg = ctx.args.str("reviewer").map(str::to_owned);
     let gate = Gate {
         does: "attaches a pull request to a merge slot",
         instead: "a slot's pull request is attached by its work ticket's session, or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let (slot, slug) = {
+    let slot = {
         let db = k.db();
         assert_workspace(&db, &k.key)?;
         let slot = live_slot(&db, &k.key, slot_no)?;
         own_slot(&db, &k.key, &caller, &slot)?;
-        let slug = slot.slug.clone();
-        (slot, slug)
-    };
-    let reviewer = match reviewer_arg.as_deref() {
-        None => None,
-        Some(name) => Some(checked_reviewer(&k.db(), &k.key, &slug, name)?),
+        slot
     };
     let github = DaemonGithub::shared(&ctx.env);
     let slot = attach_pr(
@@ -374,7 +368,6 @@ async fn attach(mut ctx: Ctx) -> Result<Output, Error> {
         },
         &slot,
         pr,
-        reviewer.as_deref(),
         &slot.session,
     )
     .await?;
@@ -405,24 +398,6 @@ async fn default_branch(
     })
     .await
     .map_err(Error::internal)
-}
-
-fn checked_reviewer(db: &Db, key: &str, slug: &str, name: &str) -> Result<String, Error> {
-    let reviewer = js_trim(name);
-    let id = ticket_id_of(db, key, slug)?.unwrap_or_else(|| slug.to_owned());
-    let word = ticket_word(db, key)?;
-    if ticket_session_of(db, key, slug)?.as_deref() == Some(reviewer) {
-        return Err(Error::refused(format!(
-            "{word} {id} cannot review its own work: name another session"
-        )));
-    }
-    if !is_pool_reviewer(db, key, reviewer)? {
-        return Err(Error::refused(format!(
-            "{} is not a reviewer of this workspace's pool: --reviewer names a pool reviewer (`reviewer_show`); omit it and the pool assigns the idlest",
-            repr(reviewer)
-        )));
-    }
-    Ok(reviewer.to_owned())
 }
 
 /// What `--hold` and `--reason` ask: hold the slot for a reason, release it, or neither. A hold names its reason; a
@@ -552,46 +527,70 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
             );
         }
     }
-    // A new head is asked for its review as it is recorded, and handed to an idle reviewer at once, as an attach does:
-    // waiting for the slots pass left the head with no request for up to a minute. A clean rebase of an approved head
-    // keeps its verdict and asks nothing, so what the head changes is read first; the ask goes out anyway when that
-    // read fails.
-    if edits.head.is_some() {
-        if let Some(pr) = slot.pr
-            && let Err(e) = crate::merge::facts::ensure_head_facts(
-                &k.db,
-                &ctx.exec,
-                &github,
-                &k.key,
-                &crate::merge::facts::HeadOf {
-                    repo: &slot.repo,
-                    pr,
-                    base: &slot.base,
-                    sha: &slot.head_sha,
-                },
-                ctx.now,
-            )
-            .await
-        {
-            tracing::info!("merge update: head facts: {}", e.message());
-        }
-        let asked = {
-            let db = k.db();
-            let gate = crate::merge::slots::review_gate(&db, &k.key, &slot.repo)?;
-            ask_review(&db, &k.key, &slot, gate, ctx.now)
-        };
-        match asked {
-            Ok(true) => {
-                best_effort(
-                    "merge update: dispatch",
-                    crate::reviewer::dispatch::dispatch_reviews(&k.db, &k.key, &notify, ctx.now)
-                        .await,
-                );
-            }
-            Ok(false) => {}
-            Err(e) => tracing::info!("merge update: review ask: {}", e.message()),
-        }
+    // What a new head changes is read as it is recorded, so a parallel call need not wait for the slots pass; the pass
+    // reads it again if this fails.
+    if edits.head.is_some()
+        && let Some(pr) = slot.pr
+        && let Err(e) = crate::merge::facts::ensure_head_facts(
+            &k.db,
+            &ctx.exec,
+            &github,
+            &k.key,
+            &crate::merge::facts::HeadOf {
+                repo: &slot.repo,
+                pr,
+                base: &slot.base,
+                sha: &slot.head_sha,
+            },
+            ctx.now,
+        )
+        .await
+    {
+        tracing::info!("merge update: head facts: {}", e.message());
     }
+    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    Ok(Output::Json(out))
+}
+
+/// `merge review`: the slot's holder (or the main session) records the self-review it ran on the slot's attached head:
+/// `tool` (`omp-review` or `ocr`), `head` as GitHub shows it now (it must be the slot's head), the `findings` still
+/// open on it and a `summary` of what was found and fixed or dismissed. A slot is marked ready (by overlordd's
+/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only with one on its head and 0 findings.
+async fn review(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let slot_no = named_slot(&ctx)?;
+    let gate = Gate {
+        does: "records the self-review of a merge slot's head",
+        instead: "a slot's head is self-reviewed by its work ticket's session, or the main session",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let tool = ReviewTool::parse(js_trim(ctx.required("tool")?))?;
+    let given = js_trim(ctx.required("head")?).to_ascii_lowercase();
+    let findings = ctx.required_int("findings")?;
+    let summary = ctx.required("summary")?.to_owned();
+    let slot = {
+        let db = k.db();
+        assert_workspace(&db, &k.key)?;
+        let slot = live_slot(&db, &k.key, slot_no)?;
+        own_slot(&db, &k.key, &caller, &slot)?;
+        slot
+    };
+    let github = DaemonGithub::shared(&ctx.env);
+    let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
+    let head = full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?;
+    record_self_review(
+        &k.db(),
+        &k.key,
+        &slot,
+        &NewSelfReview {
+            sha: &head,
+            tool,
+            findings,
+            summary: &summary,
+            session: &caller,
+        },
+        ctx.now,
+    )?;
     let out = slot_json(&k.db(), &slot, ctx.now)?;
     Ok(Output::Json(out))
 }
@@ -742,7 +741,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     let key = ctx.key()?;
     assert_workspace(db, key)?;
     let repo_filter = ctx.args.str("repo");
-    let board = plan(db, key, ctx.now)?;
+    let board = plan(db, key)?;
     let mut places: Vec<&Place> = board
         .places
         .iter()
@@ -803,7 +802,7 @@ fn plan_verb(ctx: &Ctx) -> Result<Output, Error> {
     let db = ctx.db()?;
     let key = ctx.key()?;
     assert_workspace(db, key)?;
-    let board = plan(db, key, ctx.now)?;
+    let board = plan(db, key)?;
     if ctx.args.flag("json") {
         let places: Vec<Value> = board.places.iter().map(place_of).collect();
         return Ok(Output::Json(serde_json::json!({
@@ -866,8 +865,8 @@ fn require_orchestrator_caller(
     let gate = Gate {
         does,
         instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request \
-                  and push until its checks are green, then end your turn: overlord marks it ready once approved and \
-                  green, and lands it once called",
+                  and push until its checks are green, self-review its head and record it with `merge review`, then end \
+                  your turn: overlord marks it ready once self-reviewed and green, and lands it once called",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;
@@ -1374,8 +1373,8 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head and keeps its verdict. Fix what the train found and push: overlord marks it ready again once the new \
-         head is approved and green; `merge_status` says where it stands.",
+         head. Fix what the train found and push, self-review the new head (`merge_review`): overlord marks it ready \
+         again once that head is self-reviewed and green; `merge_status` says where it stands.",
         back.label(),
         back.name(),
         train.name()
@@ -1869,6 +1868,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("merge order", Handler::async_fn(order))?;
     registry.set("merge attach", Handler::async_fn(attach))?;
     registry.set("merge update", Handler::async_fn(update))?;
+    registry.set("merge review", Handler::async_fn(review))?;
     registry.set("merge cancel", Handler::async_fn(cancel))?;
     registry.set("merge status", Handler::sync(|ctx| status(&ctx)))?;
     registry.set("merge plan", Handler::sync(|ctx| plan_verb(&ctx)))?;

@@ -373,10 +373,10 @@ describe("the signed-in shell", () => {
     );
   });
 
-  it("counts the roles and jobs at work beside Roles & jobs: runs running, the orchestrator in a turn, reviewers reviewing", async () => {
+  it("counts the roles and jobs at work beside Roles & jobs: runs running, the orchestrator in a turn", async () => {
     workspaces = [{ key: "/test/workspace", name: "Test" }];
-    const rex = fixture.status.sessions.find((a) => a.name === "Rex");
-    if (rex === undefined) throw new Error("no Rex in the fixture");
+    const worker = fixture.status.sessions.find((a) => a.profile === "worker");
+    if (worker === undefined) throw new Error("no worker in the fixture");
     reshape = (snapshot) => ({
       ...snapshot,
       status: {
@@ -398,19 +398,15 @@ describe("the signed-in shell", () => {
           run: { ...s.run, phase: "running" },
         })),
         sessions: [
-          ...snapshot.status.sessions.filter((a) => a.name !== "Rex"),
-          // Reviewing, its session up: at work.
-          { ...rex, pane_gone: false, reviewing: "o/r#1", state: "reviewing" },
-          // Reviewing, its session gone: not at work.
-          { ...rex, name: "Rio", reviewing: "o/r#2", state: "reviewing" },
-          { ...rex, name: "Orc", pane_gone: false, profile: "orchestrator", status: "working" },
+          ...snapshot.status.sessions,
+          { ...worker, name: "Orc", pane_gone: false, profile: "orchestrator", status: "working" },
         ],
       },
     });
     renderShell("/test/workspace");
     const nav = await screen.findByRole("navigation", { name: "Primary" });
-    const roles = await within(nav).findByRole("link", { name: /^Roles & jobs, 4 running$/u });
-    expect(within(roles).getByText("4").className).toContain("text-muted-foreground");
+    const roles = await within(nav).findByRole("link", { name: /^Roles & jobs, 3 running$/u });
+    expect(within(roles).getByText("3").className).toContain("text-muted-foreground");
   });
 
   it("gives Roles & jobs no count while the section is hidden", async () => {

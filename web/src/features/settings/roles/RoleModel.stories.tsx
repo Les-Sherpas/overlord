@@ -17,7 +17,7 @@ type Story = StoryObj<typeof meta>;
 export const SameAsMain: Story = {};
 
 /** A role with its own model and effort. */
-export const OwnModel: Story = { args: { role: roleOf("reviewer") } };
+export const OwnModel: Story = { args: { role: roleOf("orchestrator") } };
 
 /** On a phone: the pickers under their names. */
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };

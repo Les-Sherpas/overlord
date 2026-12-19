@@ -204,16 +204,13 @@ export const ROLE_ACCESS: RoleAccess = {
           "merge_order",
           "Order a merge slot as soon as you know your ticket opens a pull request.",
         ),
+        verb("merge_review", "Record the self-review of your slot's head."),
         verb("merge_update", "Change your merge slot: mark it ready, give its new head."),
         verb("merge_cancel", "Cancel your merge slot when its pull request will not merge."),
         ...MERGE_READS,
       ],
     },
     { role: "documentalist", verbs: TICKET_VERBS },
-    {
-      role: "reviewer",
-      verbs: [verb("review_verdict", "Give your verdict on a pull request."), ...MERGE_READS],
-    },
     {
       role: "orchestrator",
       verbs: [

@@ -66,7 +66,7 @@ export function lensStatus(lens: Lens): string | null {
     return null;
   }
   if (script.review === "pending") {
-    return "Its refresh script waits for a reviewer.";
+    return "Its refresh script waits for the main session's review.";
   }
   if (script.review === "rejected") {
     return script.reasons === null
@@ -167,7 +167,7 @@ export function dashboardCards(
     });
   }
   const merge = mergeMix(snapshot);
-  if (inQueue(merge) + merge.merged > 0 || (merge.reviews ?? 0) > 0) {
+  if (inQueue(merge) + merge.merged > 0) {
     cards.push({
       item: {
         facts: counted([
@@ -175,7 +175,6 @@ export function dashboardCards(
           [merge.ready, "ready"],
           [merge.merging, "merging"],
           [merge.merged, "merged"],
-          [merge.reviews ?? 0, "reviews waiting for a reviewer"],
         ]),
         kind: "card",
         ref: "merge",

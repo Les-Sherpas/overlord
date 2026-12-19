@@ -677,12 +677,12 @@ async fn restore_treats_a_refused_start_as_permanent_leaving_the_row_on_its_old_
 }
 
 #[tokio::test]
-async fn restore_moves_a_reviewer_into_its_new_home() {
+async fn restore_moves_an_orchestrator_into_its_new_home() {
     let f = Fixture::new(|_| {});
-    let rev = f.file("rev-brief.md");
+    let brief = f.file("orc-brief.md");
     f.exec(
-        "INSERT INTO sessions (profile, workspace, instance, name, pane, home, brief, created_ts) VALUES ('reviewer', ?, '1', 'Rev', 'old-rev', 'old-rev', ?, ?)",
-        rusqlite::params![KEY, rev, T0],
+        "INSERT INTO sessions (profile, workspace, name, pane, home, brief, created_ts) VALUES ('orchestrator', ?, 'Orc', 'old-orc', 'old-orc', ?, ?)",
+        rusqlite::params![KEY, brief, T0],
     );
     f.rpc.lock().unwrap().child("Lead");
     let out = restore(&f.swarm, Duration::ZERO).await.unwrap();
@@ -696,8 +696,8 @@ async fn restore_moves_a_reviewer_into_its_new_home() {
             .unwrap()
     };
     assert_eq!(
-        row("SELECT pane, home, NULL FROM sessions WHERE profile='reviewer' AND name='Rev'"),
-        ("Rev".to_owned(), "Rev".to_owned(), None)
+        row("SELECT pane, home, NULL FROM sessions WHERE profile='orchestrator' AND name='Orc'"),
+        ("Orc".to_owned(), "Orc".to_owned(), None)
     );
 }
 

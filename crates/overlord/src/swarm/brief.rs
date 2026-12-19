@@ -41,7 +41,7 @@ pub const MERGE_TEMPLATE: &str = include_str!("../../templates/merge.toml");
 pub const PEERS_TEMPLATE: &str = include_str!("../../templates/peers.toml");
 
 /// What every pull request is held to (`templates/delivery-basics.toml`): `gate`, `pr-titles`,
-/// `speed-over-history`. Read by the worker, who delivers, and the reviewer and orchestrator, who hold it to them.
+/// `speed-over-history`. Read by the worker, who delivers, and the orchestrator, who holds it to them.
 pub const DELIVERY_BASICS_TEMPLATE: &str = include_str!("../../templates/delivery-basics.toml");
 
 /// What Overlord leaves to omp (`templates/delegate-to-omp.toml`): read by the main session and the worker.
@@ -53,7 +53,6 @@ pub const fn profile_brief_template(profile: Profile) -> &'static str {
         Profile::Lead => LEAD_SYSTEM_TEMPLATE,
         Profile::Worker => BRIEF_TEMPLATE,
         Profile::Documentalist => DOCUMENTALIST_TEMPLATE,
-        Profile::Reviewer => include_str!("../../templates/reviewer.toml"),
         Profile::Orchestrator => include_str!("../../templates/orchestrator.toml"),
     }
 }
@@ -71,13 +70,11 @@ pub struct PromptFields<'a> {
     pub vocab: &'a Vocabulary,
     /// Its profile: a ticket session's peers rule also says how its tickets reach it.
     pub profile: Profile,
-    /// A reviewer's pool slot; none for the others.
-    pub instance: Option<&'a str>,
 }
 
 /// The values every prompt of a session's stack reads: the workspace's words (with `USER` and `user_named`), `KEY`,
 /// `WORKSPACE` (its name, else its key), `W` and its alias `S` (the session's name), `w` (kebab-case), `MAIN`,
-/// `PEERS_START` (the peers rule) and `SOURCE` (a reviewer's slot, else empty).
+/// and `PEERS_START` (the peers rule).
 pub fn prompt_values(f: &PromptFields<'_>) -> Values {
     let workspace = f.workspace_label.filter(|l| !l.is_empty()).unwrap_or(f.key);
     let ticket = word(f.vocab, TermId::Ticket, Say::ONE);
@@ -95,7 +92,6 @@ pub fn prompt_values(f: &PromptFields<'_>) -> Values {
         ("w", kebab(f.name)),
         ("MAIN", f.main.to_owned()),
         ("PEERS_START", peers),
-        ("SOURCE", f.instance.unwrap_or("").to_owned()),
     ] {
         values.insert(name.to_owned(), TemplateValue::Text(value));
     }
@@ -161,7 +157,6 @@ pub fn refuse_unrendered(
         workspace_label: None,
         vocab,
         profile: Profile::Worker,
-        instance: None,
     });
     let names: BTreeSet<String> = values.keys().cloned().collect();
     let left = known_placeholders(body, &names);
@@ -213,7 +208,6 @@ mod tests {
             workspace_label: None,
             vocab,
             profile,
-            instance: None,
         }
     }
 
@@ -263,7 +257,7 @@ mod tests {
     }
 
     /// Every role reads the same names; only what fills them differs: a ticket session's peers rule says how its
-    /// tickets reach it, a reviewer's `SOURCE` is its slot.
+    /// tickets reach it.
     #[test]
     fn every_role_gets_the_same_names_and_s_is_w() {
         let vocab = Vocabulary::default();
@@ -288,19 +282,17 @@ mod tests {
         assert_eq!(text(&worker, "W"), "QuietWolf");
         assert_eq!(text(&worker, "S"), "QuietWolf");
         assert_eq!(text(&worker, "w"), "quiet-wolf");
-        assert_eq!(text(&worker, "SOURCE"), "");
         assert!(text(&worker, "PEERS_START").ends_with(
             "Each task reaches you as a prompt from Overlord opening `[<slug>] <title>`; messages from RubyGorge are about\n   it."
         ));
-        let reviewer = prompt_values(&PromptFields {
-            instance: Some("2"),
+        let orchestrator = prompt_values(&PromptFields {
             workspace_label: Some("Perso"),
-            ..fields("TidyOtter", "RubyGorge", &vocab, Profile::Reviewer)
+            ..fields("TidyOtter", "RubyGorge", &vocab, Profile::Orchestrator)
         });
-        assert_eq!(text(&reviewer, "SOURCE"), "2");
-        assert_eq!(text(&reviewer, "WORKSPACE"), "Perso");
+        assert_eq!(text(&orchestrator, "WORKSPACE"), "Perso");
         assert!(
-            text(&reviewer, "PEERS_START").ends_with("You are TidyOtter. Never take another name.")
+            text(&orchestrator, "PEERS_START")
+                .ends_with("You are TidyOtter. Never take another name.")
         );
     }
 

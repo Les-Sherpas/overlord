@@ -272,6 +272,14 @@ describe("the Questions tab reader", () => {
     );
     expect(region.querySelector("[data-reader-primary]")?.textContent).toBe("Ship");
     expect(within(region).getByRole("button", { name: "Drop it" })).toBeTruthy();
+    // The lens is the reader's content: its frame, then the note, in one column with nothing grown between them.
+    const frame = region.querySelector("iframe") as HTMLIFrameElement;
+    const body = (frame.parentElement as HTMLElement).parentElement as HTMLElement;
+    expect([...body.children].map((child) => child.tagName)).toEqual(["DIV", "TEXTAREA"]);
+    for (const child of body.children) {
+      expect(child.className).not.toMatch(/\b(flex-1|grow)\b/u);
+    }
+    expect(frame.className).not.toMatch(/max-h/u);
     await user().click(within(region).getByRole("button", { name: "Ship" }));
     await passHold();
     expect(calls.find((c) => c.method === "POST")).toMatchObject({

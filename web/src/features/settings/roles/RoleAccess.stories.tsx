@@ -30,8 +30,10 @@ type Story = StoryObj<typeof meta>;
 /** The worker's MCP servers, skills and verbs. */
 export const Worker: Story = {};
 
-/** The reviewer's. */
-export const Reviewer: Story = { args: { role: roleOf("reviewer"), rows: rowsOf("reviewer") } };
+/** The orchestrator's. */
+export const Orchestrator: Story = {
+  args: { role: roleOf("orchestrator"), rows: rowsOf("orchestrator") },
+};
 
 /** The same in the dark. */
 export const Dark: Story = { globals: { theme: "dark" } };

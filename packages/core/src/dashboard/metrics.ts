@@ -92,8 +92,6 @@ export type MergeMix = {
   readonly merging: number;
   /** Merged pull requests still on the board. */
   readonly merged: number;
-  /** Reviews waiting for a reviewer; null while the workspace runs no pool. */
-  readonly reviews: number | null;
 };
 
 const MERGE_CLASS: Readonly<Record<SlotState, keyof MergeMix | null>> = {
@@ -110,11 +108,11 @@ export function mergeMix(snapshot: Snapshot): MergeMix {
   const mix = { merged: 0, merging: 0, preparing: 0, ready: 0 };
   for (const slot of snapshot.status?.merge_slots ?? []) {
     const cls = MERGE_CLASS[slot.state];
-    if (cls !== null && cls !== "reviews") {
+    if (cls !== null) {
       mix[cls] += 1;
     }
   }
-  return { ...mix, reviews: snapshot.status?.review_waiting ?? null };
+  return mix;
 }
 
 export function inQueue(mix: MergeMix): number {

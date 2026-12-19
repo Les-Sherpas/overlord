@@ -210,7 +210,7 @@ export function profileBeside(name: string, profile: string): string | null {
 
 /**
  * The profile a chat header prints beside its session: the workspace's word for a special profile (the main session, a
- * scout, a reviewer), or none for a worker or a bare session, whose profile names nothing its name does not already.
+ * scout, the orchestrator), or none for a worker or a bare session, whose profile names nothing its name does not already.
  */
 export function chatProfile(
   name: string,

@@ -5,7 +5,7 @@
 //!     (the next request succeeds, or the run drops under the threshold) is a quiet kind: recorded and logged, never
 //!     sent. The main session decides what to do about an incident.
 //!  2. stagnation: a working session whose run hung, whose command is retried unchanged or that shows no progress
-//!     is told to the main session once, as is a reviewer working too long on one review ([`super::stagnation`]).
+//!     is told to the main session once ([`super::stagnation`]).
 //!  3. the pushes: every nudge and tell [`super::tickets`] has due goes out now, worded from its template
 //!     ([`super::push`]).
 //!

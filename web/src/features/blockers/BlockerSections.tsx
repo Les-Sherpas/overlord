@@ -27,15 +27,15 @@ function detailLabel(blocker: Pick<BlockerJson, "name" | "kind">): string {
 /** The line under a probe: its review while it has none, else how often it ran. */
 function probeStatus(probe: ProbeJson): string {
   if (probe.review === "pending") {
-    return "waiting for a reviewer to read the script before it runs";
+    return "waiting for a review of the script before it runs";
   }
   if (probe.review === "rejected") {
-    return "rejected by its reviewer, so it never ran";
+    return "rejected at its review, so it never ran";
   }
   return `checked ${probe.checks}×${probe.broken ? ", the script does not run" : ""}`;
 }
 
-/** `text` with each `` `code` `` span drawn as inline code: the reviewer writes prose with code in backticks. */
+/** `text` with each `` `code` `` span drawn as inline code: a review writes prose with code in backticks. */
 function ProseWithCode({ text }: { readonly text: string }) {
   return (
     <>
@@ -75,7 +75,7 @@ function Section({
   );
 }
 
-/** The reviewer's reasons for rejecting a probe, as prose with inline code, with Copy. */
+/** The review's reasons for rejecting a probe, as prose with inline code, with Copy. */
 export function Verdict({ probe }: { readonly probe: ProbeJson }) {
   if (probe.reasons === null) {
     return null;
@@ -88,7 +88,7 @@ export function Verdict({ probe }: { readonly probe: ProbeJson }) {
           Copy
         </CopyButton>
       }
-      label="Reviewer's verdict"
+      label="Review verdict"
     >
       <div className="flex max-w-[68ch] flex-col gap-3 text-pretty font-sans text-sm leading-relaxed">
         {reasons.split(/\n{2,}/u).map((paragraph) => (

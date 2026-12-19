@@ -115,12 +115,12 @@ fn old_parts(role: Profile) -> Vec<&'static str> {
             "worker",
         ],
         Profile::Documentalist => vec!["common", "peers", "documentalist"],
-        Profile::Reviewer | Profile::Orchestrator => vec![
+        Profile::Orchestrator => vec![
             "common",
             "merge",
             "peers",
             "delivery-basics",
-            role.prompt_id(),
+            "orchestrator",
         ],
     }
 }
@@ -178,39 +178,31 @@ fn old_worker_doc(before: &Before) -> PromptDoc {
 }
 
 /// What `role`'s session named `name` read before parts: its prompt file, and its brief.
-fn old_prompt(
-    db: &Db,
-    before: &Before,
-    role: Profile,
-    name: &str,
-    instance: Option<&str>,
-) -> (String, String) {
+fn old_prompt(db: &Db, before: &Before, role: Profile, name: &str) -> (String, String) {
     let vocab = vocabulary(db, KEY).unwrap();
     let label = workspace_label(KEY, None);
-    let fields = |instance| PromptFields {
+    let values = prompt_values(&PromptFields {
         key: KEY,
         name,
         main: MAIN,
         workspace_label: Some(&label),
         vocab: &vocab,
         profile: role,
-        instance,
-    };
-    let head = prompt_values(&fields(None));
-    let own = prompt_values(&fields(instance));
+    });
     let brief = match role {
         Profile::Lead => {
             let system = old_ruled(
                 &PromptDoc::parse(&before.text("lead-system")).unwrap(),
-                &own,
+                &values,
             );
-            let personality = render(&before.text(LEAD_PERSONALITY_PROMPT_ID), &own, "p").unwrap();
+            let personality =
+                render(&before.text(LEAD_PERSONALITY_PROMPT_ID), &values, "p").unwrap();
             format!("{}\n\n{}", system.trim_end(), personality.trim_start())
         }
-        Profile::Worker => old_ruled(&old_worker_doc(before), &own),
+        Profile::Worker => old_ruled(&old_worker_doc(before), &values),
         _ => old_ruled(
             &PromptDoc::parse(&without_peers_line(&before.text(role.prompt_id()))).unwrap(),
-            &own,
+            &values,
         ),
     };
     let parts = old_parts(role);
@@ -229,7 +221,7 @@ fn old_prompt(
         text.push('\n');
         text.push_str(&old_ruled(
             &PromptDoc::parse(&before.text(id)).unwrap(),
-            &head,
+            &values,
         ));
     }
     text.push('\n');
@@ -238,7 +230,7 @@ fn old_prompt(
 }
 
 /// What `role`'s session named `name` reads now: its prompt file, and its brief.
-fn new_prompt(db: &Db, role: Profile, name: &str, instance: Option<&str>) -> (String, String) {
+fn new_prompt(db: &Db, role: Profile, name: &str) -> (String, String) {
     let vocab = vocabulary(db, KEY).unwrap();
     let label = workspace_label(KEY, None);
     let brief = render_brief(
@@ -252,7 +244,6 @@ fn new_prompt(db: &Db, role: Profile, name: &str, instance: Option<&str>) -> (St
             workspace_label: Some(&label),
             vocab: &vocab,
             profile: role,
-            instance,
         },
     )
     .unwrap();
@@ -268,21 +259,20 @@ fn new_prompt(db: &Db, role: Profile, name: &str, instance: Option<&str>) -> (St
     (text, brief)
 }
 
-/// Each role's session: the main session is the workspace's, a reviewer holds a pool slot.
-fn sessions() -> [(Profile, &'static str, Option<&'static str>); 5] {
+/// Each role's session: the main session is the workspace's.
+fn sessions() -> [(Profile, &'static str); 4] {
     [
-        (Profile::Lead, MAIN, None),
-        (Profile::Worker, "QuietWolf", None),
-        (Profile::Documentalist, "TidyOtter", None),
-        (Profile::Reviewer, "Rev", Some("2")),
-        (Profile::Orchestrator, "Orca", None),
+        (Profile::Lead, MAIN),
+        (Profile::Worker, "QuietWolf"),
+        (Profile::Documentalist, "TidyOtter"),
+        (Profile::Orchestrator, "Orca"),
     ]
 }
 
 fn assert_same_for_every_role(db: &Db, before: &Before) {
-    for (role, name, instance) in sessions() {
-        let (old_text, old_brief) = old_prompt(db, before, role, name, instance);
-        let (new_text, new_brief) = new_prompt(db, role, name, instance);
+    for (role, name) in sessions() {
+        let (old_text, old_brief) = old_prompt(db, before, role, name);
+        let (new_text, new_brief) = new_prompt(db, role, name);
         assert_eq!(new_brief, old_brief, "{role}: the brief");
         assert_eq!(new_text, old_text, "{role}: the prompt file");
     }
@@ -341,14 +331,19 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
         edited("lead-system", |doc| {
             doc.rules[1].when = None;
             doc.rules[1].body = "Ask for the user's name once.".into();
+            doc.rules
+                .iter_mut()
+                .find(|r| !r.examples.is_empty())
+                .unwrap()
+                .examples
+                .clear();
             doc.rules.push(rule("tea", "Offer {{ USER }} tea."));
         }),
     );
     before.overrides.insert(
-        "reviewer",
-        edited("reviewer", |doc| {
-            doc.rules.retain(|r| r.id != "workspace-dir");
-            doc.rules[0].examples.clear();
+        "documentalist",
+        edited("documentalist", |doc| {
+            doc.rules.retain(|r| r.id != "artifact");
         }),
     );
     before.overrides.insert(
@@ -409,7 +404,7 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
     for part in [
         "merge",
         "lead-system",
-        "reviewer",
+        "documentalist",
         LEAD_PERSONALITY_PROMPT_ID,
         "worker",
     ] {
@@ -441,8 +436,8 @@ fn an_amendment_of_a_rule_the_repo_dropped_stays_and_is_read_last() {
         }],
     };
     let db = migrated(&before);
-    let (_, brief) = new_prompt(&db, Profile::Worker, "QuietWolf", None);
-    let (_, old) = old_prompt(&db, &before, Profile::Worker, "QuietWolf", None);
+    let (_, brief) = new_prompt(&db, Profile::Worker, "QuietWolf");
+    let (_, old) = old_prompt(&db, &before, Profile::Worker, "QuietWolf");
     assert!(!old.contains("retired-rule"));
     let doc = PromptDoc::parse(def("worker").unwrap().default).unwrap();
     let last = doc.rules.last().unwrap();
@@ -537,7 +532,7 @@ fn a_workspace_stack_holds_its_invariants_after_step_89() {
         ]
     );
     check_stack(&db, KEY, Profile::Worker, &stack).unwrap();
-    let (text, _) = new_prompt(&db, Profile::Worker, "QuietWolf", None);
+    let (text, _) = new_prompt(&db, Profile::Worker, "QuietWolf");
     assert_eq!(
         text.matches("You are QuietWolf. Never take another name.")
             .count(),
@@ -562,20 +557,20 @@ fn a_peers_rule_switched_off_before_step_89_is_read_from_peers_once() {
     db.conn()
         .execute(
             "INSERT INTO part_rules (workspace, part, id, origin, text, active, set_ts)
-             VALUES (?, 'reviewer', 'peers', 'repo', NULL, 0, 1)",
+             VALUES (?, 'documentalist', 'peers', 'repo', NULL, 0, 1)",
             [KEY],
         )
         .unwrap();
     (MIGRATIONS[88])(db.conn()).unwrap();
-    let (reviewer, _) = new_prompt(&db, Profile::Reviewer, "Rev", Some("2"));
+    let (documentalist, _) = new_prompt(&db, Profile::Documentalist, "TidyOtter");
     assert_eq!(
-        reviewer
-            .matches("You are Rev. Never take another name.")
+        documentalist
+            .matches("You are TidyOtter. Never take another name.")
             .count(),
         1
     );
     let db = migrated(&before);
-    let (orchestrator, _) = new_prompt(&db, Profile::Orchestrator, "Orca", None);
+    let (orchestrator, _) = new_prompt(&db, Profile::Orchestrator, "Orca");
     assert_eq!(
         orchestrator
             .matches("You are Orca. Never take another name.")

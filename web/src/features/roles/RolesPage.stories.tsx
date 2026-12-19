@@ -5,7 +5,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ComponentProps, useState } from "react";
 import { fn } from "storybook/test";
 import { withPage } from "../../../.storybook/app";
-import { carriage, slot } from "./fixtures";
+import { carriage, SELF_REVIEW, slot } from "./fixtures";
 import { ROLES_VIEW, RolesPage } from "./RolesPage";
 
 const NOW = 1_800_000_020_000;
@@ -85,7 +85,7 @@ export const MergeBoard: Story = {
             expires: "2027-01-15T08:20:00Z",
             pr: 910,
             position: 1,
-            review: "approved (6df827f)",
+            self_review: SELF_REVIEW,
             session: "Bob",
           }),
           slot(453, {
@@ -243,7 +243,7 @@ export const StaleAndLiveTrains: Story = {
             slot: 22,
             stale: false,
             state: "live",
-            waiting: "its own merge slot: review, then the orchestrator's call",
+            waiting: "its own merge slot: self-review, then the orchestrator's call",
           },
         ],
         sessions: [...fixture.status.sessions, ORCHESTRATOR],

@@ -28,7 +28,6 @@ const BUSY = {
   status: {
     ...fixture.status,
     merge_slots: fixture.status.merge_slots.length === 0 ? [] : [SLOT],
-    review_waiting: 1,
   },
   table: { ...fixture.table, subjects: SUBJECTS },
 };
@@ -36,7 +35,7 @@ const BUSY = {
 const QUIET = {
   ...fixture,
   asks: [],
-  status: { ...fixture.status, merge_slots: [], review_waiting: null },
+  status: { ...fixture.status, merge_slots: [] },
   table: { ...fixture.table, subjects: [] },
 };
 

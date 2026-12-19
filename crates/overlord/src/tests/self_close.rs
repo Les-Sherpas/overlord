@@ -473,25 +473,19 @@ async fn closes_over_every_workspace() {
 #[tokio::test]
 async fn the_close_retires_the_workers_session_and_only_a_worker_s() {
     let fx = Fx::new();
-    for (name, profile, instance) in [
-        ("Rev", Profile::Reviewer, Some("r1")),
-        ("Orch", Profile::Orchestrator, None),
-    ] {
-        add_session(
-            &fx.swarm.db(),
-            KEY,
-            NewSession {
-                name,
-                profile: Some(profile),
-                instance,
-                ..NewSession::default()
-            },
-            T0,
-        )
-        .unwrap();
-    }
+    add_session(
+        &fx.swarm.db(),
+        KEY,
+        NewSession {
+            name: "Orch",
+            profile: Some(Profile::Orchestrator),
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
     fx.ticket("work", "Ann", T0);
-    for (slug, session) in [("rev", "Rev"), ("orch", "Orch"), ("lead", "Lead")] {
+    for (slug, session) in [("orch", "Orch"), ("lead", "Lead")] {
         // A standing or main session holds no ticket through `add`; a stray row is the worst case the hook meets.
         fx.sql(
             "INSERT INTO subjects (workspace, slug, title, body, session, created_ts) VALUES (?, ?, ?, '', ?, ?)",
@@ -501,7 +495,7 @@ async fn the_close_retires_the_workers_session_and_only_a_worker_s() {
     }
     fx.close_by_hand("work").await;
     assert!(fx.retired("Ann"));
-    assert!(!fx.retired("Rev") && !fx.retired("Orch") && !fx.retired("Lead"));
+    assert!(!fx.retired("Orch") && !fx.retired("Lead"));
 }
 
 #[tokio::test]

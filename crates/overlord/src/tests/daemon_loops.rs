@@ -6,14 +6,11 @@
 //! TS had no test of `restoreLoop` or the loops' waits beyond its seed test; these are new. Not covered here: the log
 //! lines (stderr; `tests/it/daemon.rs` reads the daemon's), `Parts.loops` (no layer adds one yet).
 
-use crate::tests::notice_support::{Told, head};
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::config::stored::POOL_SIZE;
 use crate::cron::index::{CronRowInput, add};
 use crate::cron::scheduler::{CronScheduler, FireDeps};
 use crate::cron::seed::CronSeed;
@@ -28,19 +25,11 @@ use crate::daemon::loops::{Consumer, CronListener, CronTick, EventsLoop, consume
 use crate::daemon::{Daemon, Loop};
 use crate::jobs::queue::ClaimFilter;
 use crate::jobs::{JobDeps, JobTables, handler};
-use crate::reviewer::pool::ReviewersPass;
-use crate::reviewer::requests::{
-    Ask as ReviewAsk, MergeAsk, RequestState, open_requests, request_merge,
-};
 use crate::rpc::BoxFuture;
 use crate::rpc::fake::FakeHost;
-use crate::store::sessions::{NewSession, add_worker};
-use crate::store::stored::store_value;
-use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::hooks::NoHooks;
-use crate::tests::slot_support::{ReadySlot, ready_slot};
 use overlord_core::{Clock, Env, Error, FakeClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
@@ -760,113 +749,6 @@ fn layer_11_s_job_tables_pass_the_startup_check() {
     assert_eq!(composed.seeds.0[0].name, "supervisor-pass");
 }
 
-// ── the reviewers pass ──
-
-/// `KEY` with one reviewer, Rex, in the pool's one slot, and Ann's PR 1 waiting for a review.
-fn waiting_review(db: &Db) {
-    workspace(db, KEY);
-    add_worker(
-        db,
-        KEY,
-        NewSession {
-            name: "Ann",
-            ..NewSession::default()
-        },
-        T0,
-    )
-    .unwrap();
-    store_value(db, KEY, POOL_SIZE, "1", T0).unwrap();
-    db.conn()
-        .execute(
-            "INSERT INTO sessions (profile, workspace, instance, name, pane, created_ts, idle_ts) VALUES ('reviewer', ?, '1', 'Rex', 'pr1', ?, ?)",
-            rusqlite::params![KEY, T0, T0 - 60.0],
-        )
-        .unwrap();
-    tickets::add(
-        db,
-        KEY,
-        &NewTicket {
-            slug: "s1",
-            title: "s1",
-            session: Some("Ann"),
-            ..NewTicket::default()
-        },
-        T0,
-    )
-    .unwrap();
-    ready_slot(
-        db,
-        KEY,
-        &ReadySlot {
-            repo: "o/r",
-            base: "main",
-            pr: 1,
-            slug: "s1",
-            session: "Ann",
-            head: "h1",
-        },
-        T0,
-    );
-    request_merge(
-        db,
-        KEY,
-        MergeAsk {
-            slug: "s1",
-            repo: "o/r",
-            pr: 1,
-            sha: "h1",
-            author: Some("Ann"),
-            pinned: None,
-            delta_from: None,
-        },
-        &ReviewAsk {
-            subject: "[s1] review".to_owned(),
-            body: "review 1".to_owned(),
-        },
-        T0,
-    )
-    .unwrap();
-}
-
-#[tokio::test]
-async fn the_reviewers_pass_carries_on_past_a_pool_it_cannot_keep_and_hands_the_waiting_review_out()
-{
-    let world = World::new();
-    let clock = FakeClock::new(T0 + 10.0);
-    let mut swarm = Swarm::of(
-        testdb(),
-        &world.env,
-        Arc::new(clock.clone()),
-        Arc::new(FakeHost::down()),
-    )
-    .unwrap();
-    let told = Arc::new(Told::default());
-    swarm.notify = told.clone();
-    {
-        let db = swarm.db();
-        // Recorded first, and its pool no longer reads: a reviewer row whose slot is bytes.
-        let broken = "/test/broken";
-        workspace(&db, broken);
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (profile, workspace, instance, name, pane, created_ts, idle_ts) VALUES ('reviewer', ?, X'01', 'Bad', 'p', ?, ?)",
-                rusqlite::params![broken, T0, T0],
-            )
-            .unwrap();
-        waiting_review(&db);
-    }
-    ReviewersPass::default().run(&swarm).await.unwrap();
-    let open = open_requests(&swarm.db(), KEY).unwrap();
-    assert_eq!(
-        (open[0].state, open[0].reviewer.as_deref()),
-        (RequestState::Assigned, Some("Rex"))
-    );
-    let sent = told.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "Rex");
-    assert_eq!(head(&sent[0]), "[s1] review");
-}
-
 // ── (h) the event bus: what a producer published runs the passes that weigh it, before the round's own wait ─────────
 
 /// A boot loop restored on its first round, over `passes`, with `events` wired: what an event-driven round runs.
@@ -913,12 +795,7 @@ async fn a_published_event_runs_the_passes_it_made_due_without_the_clock_moving(
     let ran = |names: &[PassName]| *seen.lock().unwrap() == names;
 
     events.publish(DaemonEvent::SlotMoved);
-    let slot_passes = [
-        PassName::Prs,
-        PassName::Reviewers,
-        PassName::Orchestrator,
-        PassName::Tickets,
-    ];
+    let slot_passes = [PassName::Prs, PassName::Orchestrator, PassName::Tickets];
     until(|| ran(&slot_passes)).await;
     // Nothing advanced the clock: the loop woke on the bus, not on its interval.
     assert_eq!(clock.monotonic(), Duration::ZERO);

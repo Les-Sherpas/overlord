@@ -1,5 +1,5 @@
 //! A task's links as the panel shows them (docs/design/2026-12-12-task-prs, "Surfaces"): every pull request of the
-//! task in any repository, pending ones included, each with the merge slot carrying it, its review, and its checks as
+//! task in any repository, pending ones included, each with the merge slot carrying it, the self-review on its head, and its checks as
 //! the passes last read them (`store::task_link_checks`), the failed ones with their failed step. `merge.ignored-checks`
 //! applies here: an ignored check is counted apart, never as passed, failed or running.
 
@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::merge::ci::is_ignored;
 use crate::merge::gh::ignored_checks;
-use crate::merge::slots::{SlotState, review_gate, review_label, slot_of_no};
+use crate::merge::slots::{SelfReview, SlotState, self_review_on, slot_of_no};
 use crate::store::task_link_checks::{
     LinkCheck, TrunkCiKind, checks_of, checks_of_tasks, trunk_of_tasks, usual_seconds,
 };
@@ -100,9 +100,9 @@ pub struct TaskLink {
     pub slot: Option<i64>,
     #[schema(required = true)]
     pub slot_state: Option<SlotState>,
-    /// Its slot's review, as the board says it (`approved (abc1234)`, `waiting for a reviewer`…); null with no slot.
+    /// The self-review its slot's holder recorded on the slot's current head; null with no slot or none on that head.
     #[schema(required = true)]
-    pub review: Option<String>,
+    pub self_review: Option<SelfReview>,
     pub checks: LinkChecks,
     /// Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`), écluse's build of its
     /// merge-queue candidate (`queue`); `main` first.
@@ -196,8 +196,8 @@ fn view_of(
         Some(n) => slot_of_no(db, key, n)?,
         None => None,
     };
-    let review = match &slot {
-        Some(s) => Some(review_label(db, key, s, review_gate(db, key, &s.repo)?)?),
+    let self_review = match &slot {
+        Some(s) => self_review_on(db, key, s)?,
         None => None,
     };
     Ok(TaskLink {
@@ -209,7 +209,7 @@ fn view_of(
         trunk,
         slot: row.slot_no,
         slot_state: slot.map(|s| s.state),
-        review,
+        self_review,
         repo: row.repo,
         base: row.base,
         branch: row.branch,

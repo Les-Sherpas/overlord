@@ -61,7 +61,6 @@ pub struct BlockerRow {
     pub broken_runs: i64,
     pub last_ts: Option<f64>,
     pub rung: i64,
-    pub nudges: i64,
     pub cleared_ts: Option<f64>,
     pub cleared_by: Option<String>,
     pub outcome: Option<String>,
@@ -84,7 +83,7 @@ pub struct NewBlocker<'a> {
 }
 
 const COLUMNS: &str = "id, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts, next_ts, every_s, \
-                       checks, broken_runs, last_ts, rung, nudges, cleared_ts, cleared_by, outcome, woken_ts";
+                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     let kind: String = r.get(2)?;
@@ -111,11 +110,10 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
         broken_runs: r.get(13)?,
         last_ts: r.get(14)?,
         rung: r.get(15)?,
-        nudges: r.get(16)?,
-        cleared_ts: r.get(17)?,
-        cleared_by: r.get(18)?,
-        outcome: r.get(19)?,
-        woken_ts: r.get(20)?,
+        cleared_ts: r.get(16)?,
+        cleared_by: r.get(17)?,
+        outcome: r.get(18)?,
+        woken_ts: r.get(19)?,
     })
 }
 
@@ -296,15 +294,6 @@ pub fn set_text(
     Ok(())
 }
 
-/// Nudges a review rule sent to the reviewer.
-pub fn set_nudges(db: &Db, key: &str, id: i64, nudges: i64) -> Result<(), Error> {
-    update(
-        db,
-        "UPDATE blockers SET nudges=?3 WHERE workspace=?1 AND id=?2",
-        &[&key, &id, &nudges],
-    )
-}
-
 /// The holder was told the card ended. A no-op on an open card.
 pub fn mark_woken(db: &Db, key: &str, id: i64, now: f64) -> Result<(), Error> {
     update(
@@ -314,7 +303,7 @@ pub fn mark_woken(db: &Db, key: &str, id: i64, now: f64) -> Result<(), Error> {
     )
 }
 
-/// Where a custom condition stands with its reviewer: only an `accepted` one runs.
+/// Where a custom condition stands with its review: only an `accepted` one runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeState {
     Pending,
@@ -448,7 +437,7 @@ pub fn probe(db: &Db, key: &str, name: &str) -> Result<Option<ProbeRow>, Error> 
         .optional()?)
 }
 
-/// Every probe still awaiting its reviewer, oldest first.
+/// Every probe still awaiting its review, oldest first.
 pub fn pending_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
     let conn = db.conn();
     let mut stmt = conn.prepare(&format!(
@@ -456,6 +445,26 @@ pub fn pending_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
     ))?;
     let rows = stmt.query_map(params![key], probe_of)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The `pending` probes the main session has not been asked to review yet, oldest first.
+pub fn unasked_probes(db: &Db, key: &str) -> Result<Vec<ProbeRow>, Error> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROBE_COLUMNS} FROM probes WHERE workspace=? AND state='pending' AND asked_ts IS NULL
+         ORDER BY created_ts, name"
+    ))?;
+    let rows = stmt.query_map(params![key], probe_of)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Record that the main session was asked to review probe `name`, so it is asked once.
+pub fn mark_probe_asked(db: &Db, key: &str, name: &str, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE probes SET asked_ts=?3 WHERE workspace=?1 AND name=?2",
+        params![key, name, now],
+    )?;
+    Ok(())
 }
 
 /// Store a lens's refresh script as probe `name` (purpose `lens`): a new or changed script is `pending`
@@ -489,7 +498,7 @@ pub fn put_lens_probe(
             "INSERT INTO probes (workspace, name, title, description, script, params, state, purpose, created_by, created_ts)
              VALUES (?1, ?2, ?3, ?4, ?5, '[]', 'pending', 'lens', ?6, ?7)
              ON CONFLICT (workspace, name) DO UPDATE SET title=excluded.title, description=excluded.description,
-               script=excluded.script, state='pending', reasons=NULL, reviewed_by=NULL, reviewed_ts=NULL,
+               script=excluded.script, state='pending', reasons=NULL, reviewed_by=NULL, reviewed_ts=NULL, asked_ts=NULL,
                created_by=excluded.created_by, created_ts=excluded.created_ts",
             params![key, name, title, description, script, by, now],
         )?;
@@ -497,7 +506,7 @@ pub fn put_lens_probe(
     })
 }
 
-/// Forget probe `name`: an open review of it closes by itself (`reviewer::requests::settle`).
+/// Forget probe `name`.
 pub fn remove_probe(db: &Db, key: &str, name: &str) -> Result<(), Error> {
     db.conn().execute(
         "DELETE FROM probes WHERE workspace=?1 AND name=?2",
@@ -506,7 +515,7 @@ pub fn remove_probe(db: &Db, key: &str, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The reviewer's verdict on a `pending` probe. False when the probe is not pending (already reviewed, or none).
+/// The main session's verdict on a `pending` probe. False when the probe is not pending (already reviewed, or none).
 pub fn review_probe(
     db: &Db,
     key: &str,
@@ -618,12 +627,11 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_run_the_rung_the_nudges_and_the_wake_are_kept_on_the_card() {
+    fn a_probe_run_the_rung_and_the_wake_are_kept_on_the_card() {
         let db = world();
         let (id, _) = raise(&db, KEY, &card("probe:skill-published", None), T0).unwrap();
         record_probe_run(&db, KEY, id, T0 + 300.0, 3, 1, Some("not yet"), T0 + 5.0).unwrap();
         set_rung(&db, KEY, id, 2).unwrap();
-        set_nudges(&db, KEY, id, 1).unwrap();
         set_next(&db, KEY, id, None).unwrap();
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         assert_eq!(
@@ -634,10 +642,7 @@ mod tests {
         clear(&db, KEY, id, "overlord", "passed", T0 + 6.0).unwrap();
         mark_woken(&db, KEY, id, T0 + 6.0).unwrap();
         let row = get(&db, KEY, id).unwrap().unwrap();
-        assert_eq!(
-            (row.checks, row.broken_runs, row.rung, row.nudges),
-            (3, 1, 2, 1)
-        );
+        assert_eq!((row.checks, row.broken_runs, row.rung), (3, 1, 2));
         assert_eq!(
             (row.detail.as_deref(), row.last_ts, row.next_ts),
             (Some("not yet"), Some(T0 + 5.0), None)

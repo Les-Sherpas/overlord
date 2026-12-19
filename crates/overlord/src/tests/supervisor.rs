@@ -710,49 +710,13 @@ fn a_ready_slot_held_by_auto_merge_policy_is_never_stuck() {
     assert_eq!(kinds(&ticket_a(&fx, t0 + STUCK, None)), ["stuck"]);
 }
 
-/// Reviews are exempt from the supervisor's waits: a ready slot is never stuck while its review is queued or under way,
-/// however long it takes, and the verdict is progress the stuck window counts from.
-#[test]
-fn a_ready_is_never_stuck_while_its_review_runs_and_its_verdict_restarts_the_window() {
-    let fx = Fixture::new();
-    let t0 = t0();
-    auto_merge(&fx, "yes");
-    request(&fx, "abc1234", t0, "");
-    let review = |state: &str, closed: Option<f64>| {
-        exec(
-            &fx,
-            "DELETE FROM review_requests WHERE workspace=?",
-            &[&KEY],
-        );
-        exec(
-            &fx,
-            "INSERT INTO review_requests (workspace, kind, slug, repo, pr, sha, author, seq, state, subject, body,
-                                          created_ts, closed_ts)
-             VALUES (?, 'merge', 'a', 'o/r', 9, 'abc1234', 'AgentA', 1, ?, '', '', ?, ?)",
-            &[&KEY, &state, &t0, &closed],
-        );
-    };
-    for state in ["waiting", "assigned"] {
-        review(state, None);
-        assert!(
-            ticket_a(&fx, t0 + 3.0 * STUCK, None).due.is_empty(),
-            "a {state} review holds no stuck notice"
-        );
-    }
-    // The verdict came at t0 + 2 windows: the slot is stuck one window after it, not one after it went ready.
-    let verdict = t0 + 2.0 * STUCK;
-    review("closed", Some(verdict));
-    assert!(ticket_a(&fx, verdict + STUCK - 1.0, None).due.is_empty());
-    assert_eq!(kinds(&ticket_a(&fx, verdict + STUCK, None)), ["stuck"]);
-}
-
 #[tokio::test]
 async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_that_stopped() {
     let fx = Fixture::new();
     let t0 = t0();
     auto_merge(&fx, "yes");
-    request(&fx, "abc1234", t0, "review: pending (Rev)");
-    // A rewrite of the row is no progress. A call or a review asked is.
+    request(&fx, "abc1234", t0, "waiting for the orchestrator");
+    // A rewrite of the row is no progress. A call or a self-review is.
     let progress = |ts: f64, kind: &str| {
         exec(
             &fx,
@@ -765,8 +729,8 @@ async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_t
             &[&KEY, &ts, &kind],
         );
     };
-    progress(t0 + STUCK - 600.0, "reviewer");
-    progress(t0 + STUCK - 60.0, "review-asked");
+    progress(t0 + STUCK - 600.0, "attached");
+    progress(t0 + STUCK - 60.0, "self-review");
     assert!(ticket_a(&fx, t0 + STUCK + 60.0, None).due.is_empty());
     exec(
         &fx,
@@ -792,7 +756,7 @@ async fn stays_quiet_on_a_ticket_that_progresses_and_names_what_holds_a_ticket_t
         [(
             "Lead".to_owned(),
             format!(
-                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 16m: its merge slot is ready (review: pending (Rev))."
+                "[supervisor] stuck: {id} a\nfrom overlord\n\n{id} a: READY abc1234, no progress for 16m: its merge slot is ready (waiting for the orchestrator)."
             )
         )]
     );
@@ -1405,14 +1369,12 @@ fn the_pass_watches_the_main_each_worker_and_each_standing_session_exactly_once(
         record_standing(
             conn,
             KEY,
-            Profile::Reviewer,
-            Some("1"),
+            Profile::Orchestrator,
             &NewSession {
-                name: "Rex",
-                profile: Some(Profile::Reviewer),
-                instance: Some("1"),
-                model: Some("m-rex"),
-                pane: Some("p-rex"),
+                name: "Orc",
+                profile: Some(Profile::Orchestrator),
+                model: Some("m-orc"),
+                pane: Some("p-orc"),
                 ..NewSession::default()
             },
             t0(),
@@ -1441,7 +1403,7 @@ fn the_pass_watches_the_main_each_worker_and_each_standing_session_exactly_once(
         "{got:?}"
     );
     assert!(
-        got.contains(&("Rex", "reviewer", Some("m-rex"), Some("p-rex"))),
+        got.contains(&("Orc", "orchestrator", Some("m-orc"), Some("p-orc"))),
         "{got:?}"
     );
 }

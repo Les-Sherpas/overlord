@@ -13,7 +13,6 @@ const TITLES: Readonly<Partial<Record<Profile, string>>> = {
   documentalist: "Documentalist",
   lead: "Main session",
   orchestrator: "Orchestrator",
-  reviewer: "Reviewer",
   worker: "Worker",
 };
 
@@ -177,7 +176,7 @@ describe("a part's history", () => {
   });
 
   it("restores a shared part only through the confirm that names every role and session it reaches", async () => {
-    show(COMMON, { ...worker, roles: Object.keys(TITLES) as Profile[], sessions: 8, shared: true });
+    show(COMMON, { ...worker, roles: Object.keys(TITLES) as Profile[], sessions: 6, shared: true });
     const history = await openHistory("Common prompt");
     await userEvent.click(
       await within(history).findByRole("button", { name: "Restore revision 1" }),
@@ -188,7 +187,7 @@ describe("a part's history", () => {
     expect(within(dialog).getByText(/Main session · Worker · Documentalist/u)).toBeTruthy();
     expect(within(dialog).getByText("Told now: Ada, Ann")).toBeTruthy();
     await userEvent.type(within(dialog).getByRole("textbox"), "the header was a test");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Restore for 5 roles" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Restore for 4 roles" }));
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     expect(writes()[0]).toMatchObject({
       body: { note: "the header was a test", rev: 1 },

@@ -272,7 +272,6 @@ pub const fn builtin_description(p: Profile) -> &'static str {
             "changes code: a worktree, a branch and a pull request through the merge queue"
         }
         Profile::Documentalist => "reports, research, documents: no pull request",
-        Profile::Reviewer => "a pool reviewer, kept by overlord",
         Profile::Orchestrator => "the merge orchestrator, kept by overlord",
     }
 }
@@ -391,7 +390,6 @@ fn check_values(
         workspace_label: None,
         vocab: &vocab,
         profile: base,
-        instance: None,
     }))
 }
 

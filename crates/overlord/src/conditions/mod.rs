@@ -2,4 +2,5 @@
 //! Overlord API, run by [`crate::idleness::probes::run_condition`].
 
 pub mod catalog;
+pub mod review;
 pub mod watch;

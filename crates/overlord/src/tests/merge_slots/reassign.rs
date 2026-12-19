@@ -87,7 +87,7 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     let s = Suite::new();
     s.with_bob();
     s.pr(REPO, 10, "OPEN", "main", SHA);
-    s.slot_with_reviewer();
+    s.slot_in_db();
     s.db()
         .conn()
         .execute(
@@ -115,7 +115,8 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     assert!(
         new.iter().any(|t| t.ends_with(
             "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and fix what comes \
-             back; overlord marks it ready once approved and green, and lands it once it is called."
+             back; overlord marks it ready once its head is self-reviewed clean (`merge_review`) and green, and lands \
+             it once it is called."
         )),
         "{new:?}"
     );

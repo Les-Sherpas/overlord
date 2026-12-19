@@ -115,7 +115,6 @@ pub async fn spawn_ticket_session(
         |name| LaunchOptions {
             profile: LaunchProfile::Session(profile),
             role: custom.map(|c| c.name.clone()),
-            instance: None,
             key: key.to_owned(),
             name: name.to_owned(),
             label: custom.map_or_else(

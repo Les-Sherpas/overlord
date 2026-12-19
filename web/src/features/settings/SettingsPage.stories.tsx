@@ -75,7 +75,7 @@ export const Appearance: Story = { args: { section: "appearance" } };
 /** Models open: the models no role holds, then the providers' rows (the fallback). */
 export const Models: Story = { args: { section: "models" } };
 
-/** Sessions open: the reviewers' pool, then the timers folded under Advanced. */
+/** Sessions open: the session settings, then the timers folded under Advanced. */
 export const Sessions: Story = { args: { section: "sessions" } };
 
 /** Roles open: the roles, the main session's parts in reading order. */
@@ -104,12 +104,12 @@ export const RolesWorkerModel: Story = {
   },
 };
 
-/** The reviewer's Model tab: a model and an effort of its own, the effort picker open on omp's levels. */
-export const RolesReviewerEffort: Story = {
+/** The orchestrator's Model tab: the effort picker open on omp's levels. */
+export const RolesOrchestratorEffort: Story = {
   args: { section: "roles" },
   play: async () => {
     const roles = await screen.findByRole("list", { name: "Roles" });
-    await userEvent.click(within(roles).getByRole("button", { name: /^Reviewer/u }));
+    await userEvent.click(within(roles).getByRole("button", { name: /^Orchestrator/u }));
     await userEvent.click(await screen.findByRole("tab", { name: "Model" }));
     await userEvent.click(await screen.findByRole("combobox", { name: "Effort" }));
     await screen.findByRole("option", { name: "xhigh" });
@@ -163,7 +163,7 @@ export const RolesSharedConfirm: Story = {
     await userEvent.click(await screen.findByRole("button", { name: "Edit rule voice" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Rule voice: text" }), " Always.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByRole("dialog", { name: "Change “Common prompt” for 5 roles?" });
+    await screen.findByRole("dialog", { name: "Change “Common prompt” for 4 roles?" });
   },
 };
 

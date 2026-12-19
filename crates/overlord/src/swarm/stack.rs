@@ -6,7 +6,6 @@
 //! Main session   Common → Delegate to omp → Lead System → Lead Personality
 //! Worker         Common → Merge → Peers → Delivery basics → Delegate to omp → Worker
 //! Documentalist  Common → Peers → Documentalist
-//! Reviewer       Common → Merge → Peers → Delivery basics → Reviewer
 //! Orchestrator   Common → Merge → Peers → Delivery basics → Orchestrator
 //! ```
 //!
@@ -69,7 +68,7 @@ pub fn shipped_stack(role: Profile) -> Vec<Include> {
         Profile::Lead => &[DELEGATE_TO_OMP],
         Profile::Worker => &[MERGE, PEERS, DELIVERY_BASICS, DELEGATE_TO_OMP],
         Profile::Documentalist => &[PEERS],
-        Profile::Reviewer | Profile::Orchestrator => &[MERGE, PEERS, DELIVERY_BASICS],
+        Profile::Orchestrator => &[MERGE, PEERS, DELIVERY_BASICS],
     };
     let own: &[&str] = match role {
         Profile::Lead => &[Profile::Lead.prompt_id(), LEAD_PERSONALITY_PROMPT_ID],
@@ -286,7 +285,6 @@ fn check_values(db: &Db, key: &str, role: Profile) -> Result<Values, Error> {
         workspace_label: None,
         vocab: &vocab,
         profile: role,
-        instance: None,
     }))
 }
 
@@ -878,12 +876,18 @@ mod tests {
             ["common", "peers", "documentalist"]
         );
         assert_eq!(
-            ids(&shipped_stack(Profile::Reviewer)),
-            ["common", "merge", "peers", "delivery-basics", "reviewer"]
+            ids(&shipped_stack(Profile::Orchestrator)),
+            [
+                "common",
+                "merge",
+                "peers",
+                "delivery-basics",
+                "orchestrator"
+            ]
         );
         assert_eq!(
             readers_of(&db, KEY, "merge").unwrap(),
-            [Profile::Worker, Profile::Reviewer, Profile::Orchestrator]
+            [Profile::Worker, Profile::Orchestrator]
         );
     }
 
@@ -923,8 +927,8 @@ mod tests {
             .contains("twice")
         );
         assert!(
-            refusal(&db, w, &[inc("common", &[]), inc("reviewer", &[])])
-                .contains("the reviewer's own")
+            refusal(&db, w, &[inc("common", &[]), inc("orchestrator", &[])])
+                .contains("the orchestrator's own")
         );
         assert!(
             refusal(&db, w, &[inc("common", &["session"]), inc("worker", &[])])

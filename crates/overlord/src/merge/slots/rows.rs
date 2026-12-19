@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 pub enum SlotState {
     /// The session knows it will open a pull request: no pull request attached yet.
     Ordered,
-    /// The pull request is attached, and its review is asked; the gate runs.
+    /// The pull request is attached; its gate, CI and self-review run.
     Preparing,
-    /// Gate green on the attached head: callable.
+    /// Gate and CI green and a self-review recorded on the attached head: callable.
     Ready,
     /// The orchestrator called it: overlord lands it ([`crate::merge::land`]) until its deadline.
     Called,
@@ -145,18 +145,12 @@ pub struct Slot {
     pub depends: Vec<i64>,
     /// Why it was revoked or cancelled, what last happened to it, or the step its land is at.
     pub note: Option<String>,
-    pub reviewer: Option<String>,
     pub called_ts: Option<f64>,
     pub expires_ts: Option<f64>,
     /// The minutes its call or last extension named; `None` for a slot never called since the column exists.
     pub call_ttl_minutes: Option<i64>,
     pub ordered_ts: f64,
     pub updated_ts: f64,
-    /// Called while its review was still pending, on a head the low-risk rule lets merge first: its verdict follows
-    /// the merge (`crate::merge::followup`).
-    pub async_review: bool,
-    /// When the verdict that followed such a merge was acted on.
-    pub async_settled_ts: Option<f64>,
     /// The repository's default branch as GitHub said at the order; empty for a slot ordered before it was recorded.
     pub default_base: String,
     /// Why its session holds it back (`merge update --hold`): a held slot is never marked ready, by overlordd
@@ -207,16 +201,11 @@ impl Slot {
     pub fn called_at(&self, now: f64) -> bool {
         self.state == SlotState::Called && self.expires_ts.is_some_and(|e| now < e)
     }
-
-    /// Merged ahead of its review, whose verdict is still to come or still to be acted on.
-    pub fn async_pending(&self) -> bool {
-        self.state == SlotState::Merged && self.async_review && self.async_settled_ts.is_none()
-    }
 }
 
 const COLUMNS: &str = "workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size, eta_minutes, \
-                       depends, note, reviewer, called_ts, expires_ts, ordered_ts, updated_ts, \
-                       async_review, async_settled_ts, default_base, call_ttl_minutes, hold_reason";
+                       depends, note, called_ts, expires_ts, ordered_ts, updated_ts, default_base, call_ttl_minutes, \
+                       hold_reason";
 
 pub(super) fn json_list<T: Serialize>(items: &[T]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_owned())
@@ -259,14 +248,11 @@ fn slot_row(r: &Row<'_>) -> rusqlite::Result<Slot> {
         eta_minutes: r.get("eta_minutes")?,
         depends: list_of(&depends),
         note: r.get("note")?,
-        reviewer: r.get("reviewer")?,
         called_ts: r.get("called_ts")?,
         expires_ts: r.get("expires_ts")?,
         call_ttl_minutes: r.get("call_ttl_minutes")?,
         ordered_ts: r.get("ordered_ts")?,
         updated_ts: r.get("updated_ts")?,
-        async_review: r.get("async_review")?,
-        async_settled_ts: r.get("async_settled_ts")?,
         default_base: r.get("default_base")?,
         hold: r.get("hold_reason")?,
     })
@@ -315,7 +301,7 @@ pub fn slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Slot
         .optional()?)
 }
 
-/// The newest slot of `repo#pr`, whatever its state: what a verdict names when no live slot holds it.
+/// The newest slot of `repo#pr`, whatever its state.
 pub fn newest_slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Slot>, Error> {
     Ok(db
         .conn()
@@ -328,15 +314,6 @@ pub fn newest_slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Opti
             slot_row,
         )
         .optional()?)
-}
-
-/// The slot a review of `repo#pr` is for: its live slot, else its newest slot merged ahead of its review whose verdict
-/// is still to come (`Slot::async_pending`).
-pub fn reviewed_slot_of_pr(db: &Db, key: &str, repo: &str, pr: i64) -> Result<Option<Slot>, Error> {
-    if let Some(s) = slot_of_pr(db, key, repo, pr)? {
-        return Ok(Some(s));
-    }
-    Ok(newest_slot_of_pr(db, key, repo, pr)?.filter(Slot::async_pending))
 }
 
 /// Every live slot (`ordered` … `expired`) of the workspace, by repository, base then id.
@@ -369,31 +346,6 @@ pub fn rename_live_slots_session(
     )
 }
 
-/// The workspace's slots merged ahead of their review whose verdict is not yet acted on.
-pub fn async_pending_slots(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
-    slots_where(
-        db,
-        "workspace=?1 AND state=?2 AND async_review=1 AND async_settled_ts IS NULL",
-        &[&key, &SlotState::Merged.as_str()],
-    )
-}
-
-/// The late verdict of a slot merged ahead of its review was acted on: `kind` is its event.
-pub fn mark_async_settled(
-    db: &Db,
-    key: &str,
-    slot: &Slot,
-    kind: &str,
-    detail: &str,
-    now: f64,
-) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE merge_slot SET async_settled_ts=?1 WHERE workspace=?2 AND slot_no=?3",
-        params![now, key, slot.slot_no],
-    )?;
-    event(db, key, slot.slot_no, now, kind, detail)
-}
-
 /// The `merge_event.kind`s: the slot writers log them under these names, and their readers match the same names.
 pub mod event_kind {
     /// The slot's land merged its pull request.
@@ -410,14 +362,10 @@ pub mod event_kind {
     pub const ORDERED: &str = "ordered";
     /// Its pull request was attached.
     pub const ATTACHED: &str = "attached";
-    /// Its review was asked.
-    pub const REVIEW_ASKED: &str = "review-asked";
-    /// Its review approved the attached head.
-    pub const GRANTED: &str = "granted";
+    /// Its holder recorded a self-review of the attached head; the detail is `omp-review on abc1234, 2 findings`.
+    pub const SELF_REVIEW: &str = "self-review";
     /// The orchestrator called it.
     pub const CALLED: &str = "called";
-    /// It was called while its review was still pending (logged beside [`CALLED`]).
-    pub const CALLED_BEFORE_REVIEW: &str = "called-before-review";
     /// The user approved a call of its head under `merge.auto-merge: ask`; the detail is the head approved.
     pub const APPROVED: &str = "approved";
     /// Its head moved: it went back to `preparing`.
@@ -430,8 +378,8 @@ pub mod event_kind {
     pub const NO_CI: &str = "no-ci";
     /// Its gate was green on the attached head: callable.
     pub const READY: &str = "ready";
-    /// overlordd marked it ready itself (logged beside [`READY`]): its gate passed and its head was approved while its
-    /// session did nothing ([`crate::merge::auto_ready`]); the detail is the head.
+    /// overlordd marked it ready itself (logged beside [`READY`]): its gate passed and its head held a clean
+    /// self-review while its session did nothing ([`crate::merge::auto_ready`]); the detail is the head.
     pub const READY_AUTO: &str = "ready-auto";
     /// Its session held it back (`merge update --hold`); the detail is the reason.
     pub const HELD: &str = "held";
@@ -504,7 +452,7 @@ pub fn event(
         }
         Ok(())
     })?;
-    // A merge, a push, a call, a close, a ready: each moves what the `prs`, `reviewers`, `orchestrator` and
+    // A merge, a push, a call, a close, a ready: each moves what the `prs`, `orchestrator` and
     // `tickets` passes compute, so they run now instead of at the round's own wait. The event a round writes
     // while it runs is dropped there, not here (`daemon::events::publish`).
     crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::SlotMoved);

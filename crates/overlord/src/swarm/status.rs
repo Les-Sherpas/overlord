@@ -2,8 +2,7 @@
 //! read, keys in TS's order.
 //!
 //! Its parts that later layers own are [`StatusSections`], whose default methods answer as the baseline does for a
-//! workspace without the part: the `scouts` and `jobs` sections (11), `incidents` (13),
-//! the review pool's sessions and `review_waiting` (14), `upgrade_behind` (17). [`Sections`] is the registry the verb runs with; each
+//! workspace without the part: the `scouts` and `jobs` sections (11), `incidents` (13), `upgrade_behind` (17). [`Sections`] is the registry the verb runs with; each
 //! later layer overrides its method there.
 
 use std::collections::BTreeMap;
@@ -21,11 +20,10 @@ use super::Swarm;
 use crate::cron::run::{RunView, job_run};
 use crate::future::BoxFuture;
 use crate::merge::policy::{AutoMerge, auto_merge};
-use crate::merge::slots::{Size, Slot, SlotState, live_slots, review_gate, review_label};
+use crate::merge::slots::{SelfReview, Size, Slot, SlotState, live_slots, self_review_on};
 use crate::merge::train::{TrainState, TrainView, carried_slot_rows};
 use crate::pins::{EndedPin, PinView, Store};
 use crate::profile::Profile;
-use crate::reviewer::show::{ReviewerView, pool_view};
 use crate::session_host::{SessionNode, SessionPane};
 use crate::store::job_state::{cron_fire, last_end};
 use crate::store::sessions::{
@@ -38,13 +36,6 @@ use crate::store::workspaces::{read_workspace, workspace_label};
 use crate::supervisor::incidents::{Incident, incidents};
 use crate::vigie::merge::ScoutItem;
 use crate::watcher::store::{WatchersView, watchers_view};
-
-/// The reviewer pool: its reviewers, by slot, and how many requests wait for one.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ReviewerPool {
-    pub reviewers: Vec<ReviewerView>,
-    pub waiting: usize,
-}
 
 /// What the session host says of one home.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -70,8 +61,6 @@ pub struct WorkerSession {
     #[schema(required = true)]
     pub profile: Option<Profile>,
     #[schema(required = true)]
-    pub instance: Option<String>,
-    #[schema(required = true)]
     pub pane: Option<String>,
     #[schema(required = true)]
     pub home: Option<String>,
@@ -92,42 +81,10 @@ pub struct StandingSession {
     #[schema(required = true)]
     pub profile: Option<Profile>,
     #[schema(required = true)]
-    pub instance: Option<String>,
-    #[schema(required = true)]
     pub pane: Option<String>,
     #[schema(required = true)]
     pub home: Option<String>,
     /// Null: it runs the workspace's model.
-    #[schema(required = true)]
-    pub model: Option<String>,
-    #[schema(required = true)]
-    pub last_activity: Option<String>,
-    #[serde(flatten)]
-    pub view: HomeView,
-}
-
-/// One reviewer of the pool.
-#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
-pub struct ReviewerSession {
-    pub name: String,
-    pub profile: Profile,
-    /// Its slot.
-    pub instance: String,
-    #[schema(required = true)]
-    pub pane: Option<String>,
-    #[schema(required = true)]
-    pub home: Option<String>,
-    pub slot: String,
-    /// `idle` or `reviewing`.
-    pub state: String,
-    /// What it reviews (`owner/repo#12 abc1234`); null while idle.
-    #[schema(required = true)]
-    pub reviewing: Option<String>,
-    /// Whole minutes it has held that review without a verdict; null while idle.
-    #[schema(required = true)]
-    pub held_minutes: Option<i64>,
-    #[schema(required = true)]
-    pub idle_since: Option<String>,
     #[schema(required = true)]
     pub model: Option<String>,
     #[schema(required = true)]
@@ -154,9 +111,6 @@ pub struct UnrecordedSession {
 #[serde(untagged)]
 pub enum StatusSession {
     Worker(WorkerSession),
-    // Before `Standing`: the generated union tries its members in order and strips the keys a member does not name,
-    // and a reviewer carries every key of a standing session, so the wider variant goes first.
-    Reviewer(ReviewerSession),
     Standing(StandingSession),
 }
 
@@ -170,7 +124,7 @@ pub struct Landed {
     pub at: Option<String>,
 }
 
-/// One merge slot as the panel reads it: its state, the review label on its head, its place in the plan and the train
+/// One merge slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train
 /// it carries or rides.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct SlotRow {
@@ -196,7 +150,9 @@ pub struct SlotRow {
     pub position: Option<usize>,
     /// One line on what it waits for, or why it is not callable.
     pub waiting: String,
-    pub review: String,
+    /// The self-review its holder recorded on its current head; null while none is.
+    #[schema(required = true)]
+    pub self_review: Option<SelfReview>,
     #[schema(required = true)]
     pub expires: Option<String>,
     pub carries: Vec<i64>,
@@ -246,9 +202,6 @@ pub struct SwarmStatus {
     /// Vigie's scouts; null while Vigie is off or does not answer.
     #[schema(required = true)]
     pub scouts: Option<Vec<ScoutItem>>,
-    /// Absent while the workspace runs no pool.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub review_waiting: Option<usize>,
     pub merge_slots: Vec<SlotRow>,
     pub merge_trains: Vec<TrainView>,
     /// `merge.auto-merge`: whether the orchestrator calls a ready slot (`yes`), never (`no`) or asks first (`ask`).
@@ -283,11 +236,6 @@ pub trait StatusSections: Send + Sync + fmt::Debug {
     /// answer.
     fn scouts<'a>(&'a self, _s: &'a Swarm) -> BoxFuture<'a, Option<Vec<ScoutItem>>> {
         Box::pin(async { Ok(Some(Vec::new())) })
-    }
-
-    /// 14: the reviewer pool; none (or no reviewer) prints no `reviewers` and no `review_waiting`.
-    fn reviewers(&self, _db: &Db, _key: &str, _now: f64) -> Result<Option<ReviewerPool>, Error> {
-        Ok(None)
     }
 
     /// 11: the scheduled jobs the workspace runs (their cron row exists), by job; empty prints no `jobs`.
@@ -332,19 +280,6 @@ impl StatusSections for Sections {
             }
         }
         Ok(out)
-    }
-
-    /// `poolView`: each reviewer of the pool by slot, and how many requests wait for an idle one.
-    fn reviewers(&self, db: &Db, key: &str, now: f64) -> Result<Option<ReviewerPool>, Error> {
-        let pool = pool_view(db, key, now)?;
-        Ok(Some(ReviewerPool {
-            reviewers: pool.reviewers,
-            waiting: pool
-                .waiting
-                .iter()
-                .filter(|w| w.reviewer_minutes.is_some())
-                .count(),
-        }))
     }
 
     /// The supervisor's incidents still open.
@@ -415,7 +350,7 @@ async fn view(s: &Swarm, pane: Option<&str>) -> Result<HomeView, Error> {
 
 /// Every live slot (`ordered` … `expired`), and each slot a train carries: what the orchestrator has to decide or
 /// watch, and which train carries the ones that are not called on their own. Each row carries its base, its head, the
-/// verdict on it, its plan position and what it carries or rides (`merge::train`), so the panel draws one row per
+/// self-review on it, its plan position and what it carries or rides (`merge::train`), so the panel draws one row per
 /// train rather than N unrelated requests.
 fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
     let mut rows: Vec<Slot> = live_slots(db, key)?;
@@ -431,7 +366,7 @@ fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
             .then(a.ordered_ts.total_cmp(&b.ordered_ts))
             .then(a.slot_no.cmp(&b.slot_no))
     });
-    let board = crate::merge::slots::plan(db, key, now)?;
+    let board = crate::merge::slots::plan(db, key)?;
     let places: std::collections::HashMap<i64, &crate::merge::slots::Place> =
         board.places.iter().map(|p| (p.slot_no, p)).collect();
     rows.into_iter()
@@ -439,7 +374,7 @@ fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
         .collect()
 }
 
-/// One slot as the panel reads it: its state, the review label on its head, its place in the plan and the train it
+/// One slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train it
 /// carries or rides.
 fn slot_row_of(
     db: &Db,
@@ -448,7 +383,6 @@ fn slot_row_of(
     now: f64,
     place: Option<&crate::merge::slots::Place>,
 ) -> Result<SlotRow, Error> {
-    let gate = review_gate(db, key, &s.repo)?;
     let carries = match s.pr {
         Some(pr) => crate::merge::train::carried_prs(db, key, &s.repo, pr)?,
         None => Vec::new(),
@@ -472,7 +406,7 @@ fn slot_row_of(
         depends: s.depends.clone(),
         position: place.and_then(|p| p.position),
         waiting: place.map_or_default(|p| p.waiting.clone()),
-        review: review_label(db, key, s, gate)?,
+        self_review: self_review_on(db, key, s)?,
         expires: iso(s.expires_ts),
         carries,
         carried_by: train.as_ref().and_then(|r| r.train_pr),
@@ -548,7 +482,6 @@ async fn worker_sessions(s: &Swarm, rows: &[SessionLoad]) -> Result<Vec<StatusSe
         out.push(StatusSession::Worker(WorkerSession {
             name: w.name.clone(),
             profile: w.profile,
-            instance: w.instance.clone(),
             pane: w.pane.clone(),
             home: w.home.clone(),
             tab: None,
@@ -560,20 +493,16 @@ async fn worker_sessions(s: &Swarm, rows: &[SessionLoad]) -> Result<Vec<StatusSe
     Ok(out)
 }
 
-/// The standing sessions but the reviewers (whose rows the review pool gives), each with its pane's view.
+/// The standing sessions, each with its pane's view.
 async fn standing_sessions_view(
     s: &Swarm,
     standing: &[Session],
 ) -> Result<Vec<StatusSession>, Error> {
     let mut out = Vec::new();
-    for a in standing
-        .iter()
-        .filter(|a| a.profile != Some(Profile::Reviewer))
-    {
+    for a in standing {
         out.push(StatusSession::Standing(StandingSession {
             name: a.name.clone(),
             profile: a.profile,
-            instance: a.instance.clone(),
             pane: a.pane.clone(),
             home: a.home.clone(),
             model: a.model.clone(),
@@ -584,39 +513,8 @@ async fn standing_sessions_view(
     Ok(out)
 }
 
-/// The review pool's reviewers by slot, each with its pane's view and the model and last activity of its standing
-/// session row in `standing`.
-async fn reviewer_sessions(
-    s: &Swarm,
-    reviewers: Vec<ReviewerView>,
-    standing: &[Session],
-) -> Result<Vec<StatusSession>, Error> {
-    let mut out = Vec::new();
-    for r in reviewers {
-        let own: Option<&Session> = standing.iter().find(|a| a.name == r.session);
-        out.push(StatusSession::Reviewer(ReviewerSession {
-            view: view(s, r.pane.as_deref()).await?,
-            name: r.session,
-            profile: Profile::Reviewer,
-            instance: r.slot.clone(),
-            pane: r.pane,
-            home: r.home,
-            slot: r.slot,
-            state: r.state.to_owned(),
-            reviewing: r.reviewing,
-            held_minutes: r.held_minutes,
-            idle_since: r.idle_since,
-            model: own.and_then(|a| a.model.clone()),
-            last_activity: own.and_then(|a| iso(a.last_activity_ts)),
-        }));
-    }
-    Ok(out)
-}
-
 /// The session map: db rows joined with the session host's view of each home, the
-/// later layers' parts, and the open pins. `sessions` lists every session but the main one, each with its `profile`
-/// and `instance`: the workers and bare sessions in creation order, then the standing ones (the orchestrator, the
-/// review pool by slot), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
+/// later layers' parts, and the open pins. `sessions` lists every session but the main one, each with its `profile`: the workers and bare sessions in creation order, then the standing one (the orchestrator), each with its `model` and `last_activity`. `merge_slots` lists the live merge slots.
 pub async fn status(
     s: &Swarm,
     key: &str,
@@ -632,9 +530,6 @@ pub async fn status(
     let standing = standing_sessions(&s.db(), key)?;
     sessions.extend(standing_sessions_view(s, &standing).await?);
     let unrecorded = unrecorded_sessions(s, key).await?;
-    let pool = sections.reviewers(&s.db(), key, now)?.unwrap_or_default();
-    let pooled = !pool.reviewers.is_empty();
-    sessions.extend(reviewer_sessions(s, pool.reviewers, &standing).await?);
 
     let jobs = sections.jobs(&s.db(), key, now)?;
     let (r, main) = {
@@ -662,7 +557,6 @@ pub async fn status(
         sessions,
         unrecorded: (!unrecorded.is_empty()).then_some(unrecorded),
         scouts,
-        review_waiting: pooled.then_some(pool.waiting),
         merge_slots: merge_slots(&db, key, now)?,
         merge_trains: merge_trains(&db, key, now)?,
         auto_merge: auto_merge(&db, key)?,

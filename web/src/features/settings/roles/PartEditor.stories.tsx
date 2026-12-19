@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { SETTINGS_API } from "../fixtures";
 import { PartEditor } from "./PartEditor";
 
-const TITLES = { lead: "Main session", reviewer: "Reviewer", worker: "Worker" };
+const TITLES = { lead: "Main session", orchestrator: "Orchestrator", worker: "Worker" };
 
 const meta = {
   title: "Organisms/Settings/PartEditor",
@@ -29,7 +29,7 @@ export const Shared: Story = {
     id: "common",
     readers: {
       fork: null,
-      roles: ["lead", "worker", "reviewer"],
+      roles: ["lead", "worker", "orchestrator"],
       sessions: 5,
       shared: true,
       titles: TITLES,

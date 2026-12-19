@@ -137,7 +137,7 @@ fn emits_rows_written_after_the_first_cursor_at_their_recorded_times_and_never_t
         .unwrap();
     merge(&db, 7, T0 + 400.0, "ordered", "");
     merge(&db, 7, T0 + 450.0, "attached", "o/r#7 abc");
-    merge(&db, 7, T0 + 500.0, "review-asked", "");
+    merge(&db, 7, T0 + 500.0, "self-review", "");
     merge(&db, 7, T0 + 550.0, "ready", "abd");
     merge(&db, 7, T0 + 600.0, "called", "");
     merge(&db, 7, T0 + 700.0, "merged", "def");
@@ -170,7 +170,7 @@ fn emits_rows_written_after_the_first_cursor_at_their_recorded_times_and_never_t
     // From its order, since the slot last ended: every event after it is an event of the same span.
     assert_eq!(
         events.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
-        ["attached", "review-asked", "ready", "called"]
+        ["attached", "self-review", "ready", "called"]
     );
     assert!((events[0].1 - (T0 + 450.0)).abs() < 1e-3);
     assert!((events[3].1 - (T0 + 600.0)).abs() < 1e-3);

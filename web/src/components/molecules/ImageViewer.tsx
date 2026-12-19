@@ -137,22 +137,8 @@ export function ViewableImage({
   readonly children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   return (
-    <DialogPrimitive.Root
-      onOpenChange={(next, details) => {
-        if (!next && expanded && details.reason === "escape-key") {
-          details.cancel();
-          setExpanded(false);
-          return;
-        }
-        setOpen(next);
-        if (!next) {
-          setExpanded(false);
-        }
-      }}
-      open={open}
-    >
+    <ImageViewerDialog name={name} onOpenChange={setOpen} open={open} src={src}>
       <DialogPrimitive.Trigger
         aria-label={`Open ${name.toLowerCase()} full size`}
         className={cn(
@@ -162,6 +148,44 @@ export function ViewableImage({
       >
         {children}
       </DialogPrimitive.Trigger>
+    </ImageViewerDialog>
+  );
+}
+
+/**
+ * The viewer, opened and closed by its owner: for a picture whose trigger the app does not draw (a lens frame's picture,
+ * which the frame posts). `children` may hold a `DialogPrimitive.Trigger`.
+ */
+export function ImageViewerDialog({
+  src,
+  name,
+  open,
+  onOpenChange,
+  children,
+}: {
+  readonly src: string;
+  readonly name: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly children?: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <DialogPrimitive.Root
+      onOpenChange={(next, details) => {
+        if (!next && expanded && details.reason === "escape-key") {
+          details.cancel();
+          setExpanded(false);
+          return;
+        }
+        onOpenChange(next);
+        if (!next) {
+          setExpanded(false);
+        }
+      }}
+      open={open}
+    >
+      {children}
       <DialogPrimitive.Portal>
         <Viewer expanded={expanded} name={name} setExpanded={setExpanded} src={src} />
       </DialogPrimitive.Portal>

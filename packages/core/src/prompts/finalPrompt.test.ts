@@ -197,7 +197,7 @@ describe("a role's preview", () => {
 
   it("is a worker's for a session with no profile", () => {
     expect(promptRoleOf(null)).toBe("worker");
-    expect(promptRoleOf("reviewer")).toBe("reviewer");
+    expect(promptRoleOf("orchestrator")).toBe("orchestrator");
   });
 });
 

@@ -23,7 +23,7 @@ pub enum Stage {
     Writing,
     /// A pull request exists (a link or a slot that names one).
     PullRequest,
-    /// Its review approved the head the slot holds (a `granted` merge event, or an `approved` verdict on that head).
+    /// A self-review with no open finding is recorded on the head the slot holds.
     Reviewed,
     /// Its merge slot was called: the merge belongs to the orchestrator's queue, not the session.
     Called,
@@ -60,7 +60,7 @@ impl Stage {
     }
 }
 
-/// The ticket's stage, read from `subjects`, `task_links`, `merge_slot`, `merge_event` and `merge_reviews`: the furthest
+/// The ticket's stage, read from `subjects`, `task_links`, `merge_slot`, `merge_event` and `merge_self_reviews`: the furthest
 /// fact any of them holds. A ticket the db does not hold is [`Stage::Writing`]: nothing has happened yet.
 pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
     let found: Option<i64> = db
@@ -76,10 +76,7 @@ pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
                 slots::ticket_slot_event_sql!("('called')"),
                 " THEN 3
                 WHEN ",
-                slots::ticket_slot_event_sql!("('granted')"),
-                "
-                  OR ",
-                slots::ticket_slot_approved_sql!(),
+                slots::ticket_slot_self_reviewed_sql!(),
                 " THEN 2
                 WHEN EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
                   OR ",
@@ -182,15 +179,15 @@ mod tests {
 
         db.conn()
             .execute(
-                "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
-                 VALUES (?, 'o/r', 7, 'abc', 'Riv', 'approved', 30)",
+                "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+                 VALUES (?, 'o/r', 7, 'abc', 'omp-review', 0, 'clean', 'Ann', 30)",
                 [KEY],
             )
             .unwrap();
         assert_eq!(
             clamped(&db, 0.99),
             0.9,
-            "the review approved the head the slot holds"
+            "an approving self-review on the head the slot holds"
         );
 
         event(&db, slot_no, "called");
@@ -201,20 +198,20 @@ mod tests {
     }
 
     #[test]
-    fn a_verdict_on_another_head_does_not_count_as_reviewed() {
+    fn a_self_review_on_another_head_does_not_count_as_reviewed() {
         let db = world();
         slot(&db, Some(7), "new-head", "ready");
         db.conn()
             .execute(
-                "INSERT INTO merge_reviews (workspace, repo, pr, sha, reviewer, verdict, ts)
-                 VALUES (?, 'o/r', 7, 'old-head', 'Riv', 'approved', 30)",
+                "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+                 VALUES (?, 'o/r', 7, 'old-head', 'omp-review', 0, 'clean', 'Ann', 30)",
                 [KEY],
             )
             .unwrap();
         assert_eq!(
             stage(&db, KEY, SLUG).unwrap(),
             Stage::PullRequest,
-            "the approved sha is not the slot's"
+            "the self-reviewed sha is not the slot's"
         );
     }
 

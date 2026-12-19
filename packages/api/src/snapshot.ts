@@ -6,7 +6,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { getApiSnapshotQueryKey } from "./client/@tanstack/react-query.gen";
 import { getApiSnapshot } from "./client/sdk.gen";
-import type { ReviewerSession, Snapshot, StandingSession, StatusSession } from "./client/types.gen";
+import type { Snapshot, StandingSession, StatusSession } from "./client/types.gen";
 import { sdkQuery } from "./query";
 
 const readSnapshot = sdkQuery(getApiSnapshot, getApiSnapshotQueryKey);
@@ -26,28 +26,14 @@ export function snapshotQuery(project: string) {
   return queryOptions({ ...readSnapshot({ query: { project } }), staleTime: LOADER_FRESH_MS });
 }
 
-/** Whether a profile is a standing role's (a reviewer or the orchestrator), which no ticket is dispatched to. */
-function standing(profile: StatusSession["profile"]): boolean {
-  return profile === "reviewer" || profile === "orchestrator";
-}
-
-/** The sessions of `status` that tickets go to: every one but the standing roles' (reviewers, the orchestrator). */
+/** The sessions of `status` that tickets go to: every one but the orchestrator, which no ticket is dispatched to. */
 export function workSessions(status: Snapshot["status"]): StatusSession[] {
-  return (status?.sessions ?? []).filter((s) => !standing(s.profile));
+  return (status?.sessions ?? []).filter((s) => s.profile !== "orchestrator");
 }
 
-/** The standing roles' sessions of `status`: the orchestrator, then the review pool by slot. */
-export function standingSessions(
-  status: Snapshot["status"],
-): (StandingSession | ReviewerSession)[] {
-  return (status?.sessions ?? []).filter((s): s is StandingSession | ReviewerSession =>
-    standing(s.profile),
-  );
-}
-
-/** A standing session that is a reviewer of the pool: the one that carries a slot, a state and a request. */
-export function isReviewer(session: StandingSession | ReviewerSession): session is ReviewerSession {
-  return session.profile === "reviewer";
+/** The standing role's sessions of `status`: the orchestrator. */
+export function standingSessions(status: Snapshot["status"]): StandingSession[] {
+  return (status?.sessions ?? []).filter((s): s is StandingSession => s.profile === "orchestrator");
 }
 
 /**

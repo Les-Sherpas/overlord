@@ -1,7 +1,7 @@
 //! What an open ticket waits on, as the Tasks page says it under its status: the first fact overlord holds that keeps
 //! it from moving, read from the stores that own each fact (the session's queue, its start prompt, its asks, its
-//! dependency links and Blockers cards, its pull request's checks, its merge slot, review and base). A ticket
-//! none of them explains reads `unknown`, so a stale one stands out. Read only: nothing here queues, merges or reviews.
+//! dependency links and Blockers cards, its pull request's checks, its merge slot and base). A ticket
+//! none of them explains reads `unknown`, so a stale one stands out. Read only: nothing here queues or merges.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,11 +13,8 @@ use crate::idleness::cases::Case;
 use crate::idleness::json::{BlockerJson, blocker_card_json};
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
-use crate::merge::slots::{
-    ReviewState, Slot, SlotState, live_slots, minutes, review_gate, review_state,
-};
+use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
-use crate::reviewer::requests::{RequestState, open_merge_request};
 use crate::sha::short;
 use crate::store::asks::pending_asks;
 use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
@@ -52,18 +49,12 @@ pub enum WaitingKind {
     MergeCalled,
     /// Its merge slot's call ran out: its session marks it ready again to requeue it.
     MergeExpired,
-    /// Its review asked for changes.
-    ReviewChanges,
-    /// Its review waits for a pool reviewer.
-    ReviewWaiting,
-    /// A pool reviewer reviews it now.
-    InReview,
     /// Another slot holds its base's call.
     BaseBusy,
-    /// Its pull request is attached to its slot and approved (or needs no review): its session marks it ready once its
-    /// gate is green.
+    /// Its pull request is attached to its slot: its session marks it ready once its gate is green and its self-review
+    /// is recorded on the head.
     MergePreparing,
-    /// Ready and approved (or no review needed): the orchestrator calls it in its turn.
+    /// Ready: the orchestrator calls it in its turn.
     MergeCall,
     /// Its pull request's checks still run.
     CiRunning,
@@ -407,7 +398,7 @@ fn slot_red_fact(
         WaitingKind::CiFailing,
         format!("CI red: {} · {slot_pr}", names(&red)),
         format!(
-            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither reviewed nor called.",
+            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither marked ready nor called.",
             names(&red),
             short(&m.head_sha)
         ),
@@ -437,7 +428,7 @@ fn live_and_carried(db: &Db, key: &str) -> Result<Vec<Slot>, Error> {
     Ok(all)
 }
 
-/// A merge slot's fact: its train (declared or live), what `merge.auto-merge` holds, its call, its review, then its
+/// A merge slot's fact: its train (declared or live), what `merge.auto-merge` holds, its call, then its
 /// base's other call.
 fn merge_fact(
     db: &Db,
@@ -463,9 +454,6 @@ fn merge_fact(
     };
     if let Some(call) = call_fact(slot, &pr, session, now) {
         return Ok(call);
-    }
-    if let Some(review) = review_fact(db, key, slot, &pr, session, now)? {
-        return Ok(review);
     }
     Ok(turn_fact(slot, &pr, session, facts))
 }
@@ -570,65 +558,14 @@ fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn
     }
 }
 
-/// `slot`'s review when it holds the merge: changes asked, or waiting for (or under) a pool reviewer.
-fn review_fact(
-    db: &Db,
-    key: &str,
-    slot: &Slot,
-    pr: &str,
-    session: &str,
-    now: f64,
-) -> Result<Option<WaitingOn>, Error> {
-    let gate = review_gate(db, key, &slot.repo)?;
-    match review_state(db, key, slot, gate)? {
-        ReviewState::Changes => Ok(Some(fact(
-            WaitingKind::ReviewChanges,
-            format!("Changes requested · {pr}"),
-            format!(
-                "The review asked for changes on {pr}'s head: {session} fixes them and asks again."
-            ),
-        ))),
-        ReviewState::Pending => {
-            let request =
-                open_merge_request(db, key, &slot.repo, slot.pr.unwrap_or(0), &slot.head_sha)?;
-            Ok(Some(match request {
-                Some(r) if r.state == RequestState::Assigned => {
-                    let who = r.reviewer.unwrap_or_else(|| "a reviewer".to_owned());
-                    fact(
-                        WaitingKind::InReview,
-                        format!("Under review by {who} · {pr}"),
-                        format!("{who} reviews {pr} at {}.", short(&slot.head_sha)),
-                    )
-                }
-                waiting => {
-                    let waited = waiting
-                        .as_ref()
-                        .map_or(0, |r| crate::reviewer::requests::waited_minutes(r, now));
-                    let detail = if waited >= 1 {
-                        format!("{pr}'s review has waited {waited} min for a reviewer.")
-                    } else {
-                        format!("{pr}'s review waits for a free pool reviewer.")
-                    };
-                    fact(
-                        WaitingKind::ReviewWaiting,
-                        format!("Waiting for a reviewer · {pr}"),
-                        detail,
-                    )
-                }
-            }))
-        }
-        ReviewState::Approved => Ok(None),
-    }
-}
-
-/// Approved `slot` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
+/// `slot` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
 fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
     if slot.state == SlotState::Preparing {
         return fact(
             WaitingKind::MergePreparing,
             format!("Slot {} attached · {pr}", slot.label()),
             format!(
-                "{pr} is attached to slot {}: {session} marks it ready once its gate is green.",
+                "{pr} is attached to slot {}: {session} marks it ready once its gate is green and its self-review is recorded.",
                 slot.label()
             ),
         );
@@ -682,12 +619,8 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::merge::policy::{AUTO_MERGE, ReviewGate};
-    use crate::merge::slots::{
-        Call, NewOrder, NewVerdict, Size, Slot, Verdict, ask_review, call, order,
-        reassign_reviewer_of_pr, record_verdict, slot_of_pr,
-    };
-    use crate::reviewer::requests::assign;
+    use crate::merge::policy::AUTO_MERGE;
+    use crate::merge::slots::{Call, NewOrder, Size, Slot, call, order, slot_of_pr};
     use crate::store::blockers::NewBlocker;
     use crate::store::stored::store_value;
     use crate::store::task_links::link_of_task_pr;
@@ -796,25 +729,6 @@ mod tests {
             },
             T0,
         )
-    }
-
-    fn approve(db: &Db) {
-        reassign_reviewer_of_pr(db, KEY, REPO, 10, Some("Rev"), T0).unwrap();
-        record_verdict(
-            db,
-            KEY,
-            &NewVerdict {
-                severe: false,
-                repo: REPO,
-                pr: 10,
-                sha: SHA,
-                reviewer: "Rev",
-                verdict: Verdict::Approved,
-                note: "ok",
-            },
-            T0,
-        )
-        .unwrap();
     }
 
     #[test]
@@ -968,7 +882,6 @@ mod tests {
         assert_eq!(one, of(&db, "w"), "the one ticket's read is the table's");
 
         requested(&db, "i");
-        approve(&db);
         let called = waiting_on_one(&db, KEY, "i", NOW).unwrap().unwrap();
         assert_eq!(called.kind, WaitingKind::MergeCall);
         assert_eq!(called, of(&db, "i"));
@@ -1082,7 +995,7 @@ mod tests {
         checks(&db, "i", 10, Some(CheckState::Pending));
         assert_eq!(
             of(&db, "i").kind,
-            WaitingKind::ReviewWaiting,
+            WaitingKind::MergeCall,
             "the merge slot says more than running checks"
         );
     }
@@ -1093,7 +1006,7 @@ mod tests {
 
         let db = fresh();
         let slot = requested(&db, "i");
-        assert_eq!(of(&db, "i").kind, WaitingKind::ReviewWaiting);
+        assert_eq!(of(&db, "i").kind, WaitingKind::MergeCall);
         let red = rollup_of(&["linux-rust", "linux-web"], &[]);
         record_ci(&db, KEY, slot.slot_no, SHA, &red, T0).unwrap();
         let waiting = of(&db, "i");
@@ -1115,27 +1028,15 @@ mod tests {
             (moved.kind, moved.text.as_str()),
             (WaitingKind::CiFailing, "CI failing · #10")
         );
-        // Green again on the slot's head: the slot is waiting on its review as before.
+        // Green again on the slot's head: the slot waits for its call as before.
         record_ci(&db, KEY, slot.slot_no, SHA, &[], T0).unwrap();
-        assert_eq!(of(&db, "i").kind, WaitingKind::ReviewWaiting);
+        assert_eq!(of(&db, "i").kind, WaitingKind::MergeCall);
     }
 
     #[test]
-    fn a_ready_slot_waits_for_a_reviewer_then_its_review_then_its_call() {
+    fn a_ready_slot_waits_for_its_call_with_no_review_between() {
         let db = fresh();
-        let m = requested(&db, "i");
-        assert_eq!(of(&db, "i").text, "Waiting for a reviewer · #10");
-        ask_review(&db, KEY, &m, ReviewGate::Required, T0).unwrap();
-        assert_eq!(of(&db, "i").kind, WaitingKind::ReviewWaiting);
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (workspace, name, profile, instance, pane, created_ts) VALUES (?, 'Rev', 'reviewer', '1', 'p9', ?)",
-                params![KEY, T0],
-            )
-            .unwrap();
-        assert_eq!(assign(&db, KEY, T0).unwrap().len(), 1);
-        assert_eq!(of(&db, "i").text, "Under review by Rev · #10");
-        approve(&db);
+        requested(&db, "i");
         assert_eq!(of(&db, "i").text, "Waiting to be called · #10");
     }
 
@@ -1169,7 +1070,6 @@ mod tests {
             "an ordered slot holds no pull request: nothing of the merge explains a wait"
         );
         requested(&db, "i");
-        approve(&db);
         db.conn()
             .execute("UPDATE merge_slot SET state='preparing' WHERE pr=10", [])
             .unwrap();
@@ -1191,33 +1091,9 @@ mod tests {
     }
 
     #[test]
-    fn a_review_asking_for_changes_waits_on_its_session() {
-        let db = fresh();
-        requested(&db, "i");
-        reassign_reviewer_of_pr(&db, KEY, REPO, 10, Some("Rev"), T0).unwrap();
-        record_verdict(
-            &db,
-            KEY,
-            &NewVerdict {
-                severe: false,
-                repo: REPO,
-                pr: 10,
-                sha: SHA,
-                reviewer: "Rev",
-                verdict: Verdict::Changes,
-                note: "fix",
-            },
-            T0,
-        )
-        .unwrap();
-        assert_eq!(of(&db, "i").kind, WaitingKind::ReviewChanges);
-    }
-
-    #[test]
     fn a_called_slot_waits_on_overlords_land_and_the_slots_of_its_base_wait_behind_it() {
         let db = fresh();
         let slot = requested(&db, "i");
-        approve(&db);
         call(
             &db,
             KEY,
@@ -1252,22 +1128,6 @@ mod tests {
             },
             T0,
         );
-        reassign_reviewer_of_pr(&db, KEY, REPO, 11, Some("Rev"), T0).unwrap();
-        record_verdict(
-            &db,
-            KEY,
-            &NewVerdict {
-                severe: false,
-                repo: REPO,
-                pr: 11,
-                sha: SHA,
-                reviewer: "Rev",
-                verdict: Verdict::Approved,
-                note: "ok",
-            },
-            T0,
-        )
-        .unwrap();
         let mate = of(&db, "mate");
         assert_eq!(mate.kind, WaitingKind::BaseBusy);
         assert_eq!(mate.ticket.as_deref(), Some("i"));
@@ -1278,7 +1138,6 @@ mod tests {
     fn auto_merge_no_or_an_unapproved_ask_waits_for_the_user_before_the_call() {
         let db = fresh();
         let slot = requested(&db, "i");
-        approve(&db);
         store_value(&db, KEY, AUTO_MERGE, "no", T0).unwrap();
         let held = of(&db, "i");
         assert_eq!(

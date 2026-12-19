@@ -1,5 +1,6 @@
 import { lensQuery } from "@overlord/api/lenses/query";
 import { useQuery } from "@tanstack/react-query";
+import type { LensHost } from "./LensBody";
 import { LensFrame } from "./LensFrame";
 
 /** What stands where a lens was drawn once its owner removed it. */
@@ -12,11 +13,11 @@ export function LensGone({ className }: { readonly className?: string }) {
  * lens its session set again redraws, and one removed says so.
  */
 export function LiveLensFrame({
-  className,
+  host,
   id,
   project,
 }: {
-  readonly className?: string | undefined;
+  readonly host: LensHost;
   readonly id: string;
   readonly project: string;
 }) {
@@ -24,9 +25,5 @@ export function LiveLensFrame({
   if (lens === undefined) {
     return null;
   }
-  return lens === null ? (
-    <LensGone />
-  ) : (
-    <LensFrame className={className} lens={lens} project={project} />
-  );
+  return lens === null ? <LensGone /> : <LensFrame host={host} lens={lens} project={project} />;
 }

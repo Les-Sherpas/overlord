@@ -7,7 +7,7 @@ const meta = {
   args: {
     main: false,
     phone: false,
-    session: "reviewer-fix-login",
+    session: "worker-fix-login-redirect",
     task: { id: "H", title: "Review the login redirect fix" },
     whyHandle: createPopoverHandle<unknown>(),
     words: {},
