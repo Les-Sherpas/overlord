@@ -13,7 +13,17 @@ import { browserHtmlParser } from "@/htmlParser";
 import { startVisualViewport } from "@/lib/visualViewport";
 import { webPlatform } from "@/platform";
 
-setPlatform(webPlatform);
+// `src/main.tsx`'s platform, except that no event stream reaches out: each one opens and stays silent, as an idle
+// overlordd's does. A stream that failed (no server answers `/events` here) would make a chat rejoin every 3 s and
+// reread its transcript fixture, which ignores the cursor and answers the whole conversation again: the thread would
+// grow by its whole conversation every 3 s and scroll whatever a story selected out of view (`scripts/chat-room.ts`).
+setPlatform({
+  ...webPlatform,
+  openEventStream: (_url, _names, handlers) => {
+    queueMicrotask(handlers.onOpen);
+    return { close: () => undefined };
+  },
+});
 setHtmlParser(browserHtmlParser);
 // The colour theme this browser chose, as `src/main.tsx` draws it.
 startColourTheme();

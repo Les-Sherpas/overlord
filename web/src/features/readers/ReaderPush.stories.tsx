@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ReactNode, useEffect, useState } from "react";
+import { expect, waitFor } from "storybook/test";
 import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
 import { useDockReaders } from "@/features/dock/DockProvider";
@@ -226,3 +227,33 @@ export const Empty: Story = { args: { entries: [] } };
 
 /** Nothing waits, dark. */
 export const EmptyDark: Story = { args: { entries: [] }, globals: { theme: "dark" } };
+
+/** Push: a row opens its reader, sliding in from the right as the list recedes and dims; Escape plays it back, the row tinted. */
+export const PushAndBack: Story = {
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: /search re-index/u }));
+    await canvas.findByRole("region");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(canvas.queryByRole("region")).toBeNull());
+  },
+};
+
+/** ↓ and ↑ in the reader: the next entry rises from below (the previous drops from above), and "N of M" rolls. */
+export const StepThrough: Story = {
+  args: { openAt: "ask:2" },
+  play: async ({ canvas, userEvent }) => {
+    await canvas.findByRole("region");
+    await userEvent.keyboard("{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}");
+    await userEvent.keyboard("{ArrowUp}");
+    await waitFor(() =>
+      expect(canvas.getByRole("heading", { level: 2 }).textContent).toBe(TITLES[2]),
+    );
+  },
+};
+
+/** A row answered elsewhere fades out of the list and the rows below close up. */
+export const RowResolves: Story = { args: { gone: "ask:2" } };
+
+/** The last row answered elsewhere: the list fades out and the empty state fades in. */
+export const LastRowResolves: Story = { args: { entries: SIX.slice(0, 1), gone: "ask:1" } };

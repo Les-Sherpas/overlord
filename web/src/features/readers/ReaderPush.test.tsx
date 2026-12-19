@@ -1,6 +1,8 @@
 import { LIST_PLACE, type ReaderPlace, type ReaderTab } from "@overlord/core/dock/readers";
+import { MOTION_PUSH_PX } from "@overlord/core/tokens/motion";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { domMax, LazyMotion } from "motion/react";
 import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { notifications } from "@/lib/notify";
@@ -172,7 +174,8 @@ describe("ReaderPush reader", () => {
   it("moves between entries with arrows, J/K and the buttons; N of M", async () => {
     const user = userEvent.setup();
     render(<Harness entries={ENTRIES} initial={open} />);
-    expect(screen.getByText("2 of 4")).toBeTruthy();
+    // Its numbers are separate rolling counts: read the whole "N of M".
+    expect(document.querySelector("[data-reader-position]")?.textContent).toBe("2 of 4");
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
     await user.keyboard("k");
@@ -248,6 +251,65 @@ describe("ReaderPush reader", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "Merge billing? was answered elsewhere.",
     );
+  });
+});
+
+/** The px the element is shifted along X by its inline transform, 0 when it has none. */
+function shiftOf(el: Element | null): number {
+  const transform = el instanceof HTMLElement ? el.style.transform : "";
+  return Number(/translateX\((-?[\d.]+)px\)/u.exec(transform)?.[1] ?? 0);
+}
+
+describe("ReaderPush push", () => {
+  // Motion's animation features, loaded at once (the app loads them after the first paint): the surfaces really move.
+  const animated = (entries: readonly Entry[]) => (
+    <LazyMotion features={domMax}>
+      <Harness entries={entries} />
+    </LazyMotion>
+  );
+
+  it("slides the reader in from the right over the leaving list, then leaves focus on its heading", async () => {
+    render(animated(ENTRIES));
+    await userEvent.click(screen.getByRole("button", { name: /Merge billing/u }));
+    const reader = document.querySelector("[data-surface=reader]");
+    const list = document.querySelector("[data-surface=list]");
+    expect(shiftOf(reader)).toBeGreaterThan(0);
+    expect(shiftOf(reader)).toBeLessThanOrEqual(MOTION_PUSH_PX);
+    // The list is still drawn while it recedes, but out of reach: no pointer, no focus, no screen reader.
+    expect(list?.getAttribute("aria-hidden")).toBe("true");
+    expect(list?.hasAttribute("inert")).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector("[data-surface=list]")).toBeNull());
+    await vi.waitFor(() =>
+      expect(shiftOf(document.querySelector("[data-surface=reader]"))).toBe(0),
+    );
+    const region = screen.getByRole("region", { name: "Merge billing?" });
+    expect(document.activeElement).toBe(within(region).getByRole("heading"));
+  });
+
+  it("only cross-fades for a reader who asked for less motion", async () => {
+    stubMatchMedia(true);
+    render(animated(ENTRIES));
+    await userEvent.click(screen.getByRole("button", { name: /Merge billing/u }));
+    const reader = document.querySelector<HTMLElement>("[data-surface=reader]");
+    expect(shiftOf(reader)).toBe(0);
+    expect(Number(reader?.style.opacity)).toBeLessThan(1);
+    await vi.waitFor(() => expect(document.querySelector("[data-surface=list]")).toBeNull());
+    const region = screen.getByRole("region", { name: "Merge billing?" });
+    expect(document.activeElement).toBe(within(region).getByRole("heading"));
+  });
+
+  it("goes back with focus on the row just read, the reader leaving out of reach", async () => {
+    const user = userEvent.setup();
+    render(animated(ENTRIES));
+    await user.click(screen.getByRole("button", { name: /Triage tests/u }));
+    await vi.waitFor(() => expect(document.querySelector("[data-surface=list]")).toBeNull());
+    await user.keyboard("{Escape}");
+    expect(document.querySelector("[data-surface=reader]")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Triage tests/u }));
+    await vi.waitFor(() => expect(document.querySelector("[data-surface=reader]")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Triage tests/u }));
   });
 });
 

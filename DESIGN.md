@@ -333,10 +333,13 @@ overlord is an Operate surface: motion explains where something came from or wen
 | `--ease-out` | `cubic-bezier(0.16, 1, 0.3, 1)` | fades and shifts under 24px that arrive |
 | `--ease-move` | `cubic-bezier(0.4, 0, 0.2, 1)` | anything that travels or resizes, and every exit |
 | spring | `{ type: "spring", visualDuration: 0.24, bounce: 0 }` | Motion `layout` only |
+| push distance | 40px in, 16px recede | a surface pushed over another (the dock's reader over its list) |
+| nudge distance | 8px | a swap between siblings: a dock tab's body, the next item in a reader |
 
 - **Exits run faster than entrances.** No bounce, no elastic, no linear.
 - **A width or height that moves uses `--ease-move`.** `--ease-out` jumps a 250px panel 130px in its first frame.
 - **A column and its neighbour move on one clock**, never one after the other.
+- **Two surfaces in one place fade through, never cross-fade**: the one going fades out on `--motion-fast`, the one coming fades in after it on `--motion-duration` while it travels, so two texts never show over each other. The one going is out of the flow, inert and hidden from assistive tech; focus lands on the one coming at once.
 - **Reduced motion keeps the change and drops the movement**: fades and colour stay, slides and layout go (the rule in `index.css`; Motion's `reducedMotion="user"` does the same).
 - **Stay still where it would hurt**: the streaming reply (no per-token motion), layout animation inside the transcript, a fold that opens a group taller than a screen, whole tables on a refetch, and anything that ticks (ages, "Working for 12s"). Rolling digits are for discrete counts only.
 
@@ -483,7 +486,7 @@ One dock on the right of every page of a workspace, on the `sidebar` surface beh
 
 **Folded.** The page head's outer edge holds the dock's button: the icon alone. A new question moves nothing in the dock: it counts on the Questions button.
 
-**Motion.** Unfolding, the dock slides in over the page's edge (240ms, `--ease-move`; 150ms out) and docks, the page narrowing once at rest. A tab switch fades its body in (150ms); nothing slides. Inside a reader tab, list to reader is a 150ms cross-fade with an 8px x-shift (`--ease-out`), back the reverse in 100ms, and a change of item with ↑ or ↓ a 150ms cross-fade, skipped on key repeat; reduced motion keeps the fades only.
+**Motion.** Unfolding, the dock slides in over the page's edge (240ms, `--ease-move`; 150ms out) and docks, the page narrowing once at rest. A tab switch fades the body through: the one left fades out 8px away from the tab picked, then the one picked fades in from 8px on its side of the strip; the underline travels to the tab picked (the spring). A tab that opens fades into the strip; one that closes fades out of the flow and the tabs after it close up. Inside a reader tab, list to reader is a push on the X axis: the list recedes 16px and fades out, the reader travels 40px in from the right (240ms) and fades in after it; back is the reverse, and the row just read takes a 1.2s accent tint, the list at its scroll. ↑ or ↓ moves the item on the Y axis (the next rises from below, the previous drops from above, 8px), and the "N of M" digits roll; key repeat swaps at once. A row that resolves fades out and the rows below close up; one that arrives opens its gap and fades in; the last one leaving fades the list out and the empty state in. Dashboard cards that come or go fade, and the others glide to their new cells (`layout="position"`, the spring), only while the Dashboard is the tab shown. Reduced motion keeps the fades, the tint and the rolling count as a fade, and drops every shift and glide.
 
 ### Dashboard
 
@@ -497,7 +500,7 @@ The Dashboard is the right dock's resident tab: a column of cards that say how t
 
 The Questions button sits at the page head's outer edge on every page, before the dock's button and after the chat's Terminal icon: a question mark and a count. At rest it is quiet and carries no count; while anything waits on the owner (every session's open asks and the user and node approvals still waiting) it takes the warn triplet and the count. It is a toggle for the dock's **Questions** tab (pressed while that tab shows): it opens the tab at the list, and pressed again, or on Esc in the list or the tab's ×, closes it and puts the dock back as it was (see Right dock, Size). A phone gets the same push in the dock's full-screen sheet.
 
-**Push.** The tab shows either the list or the reader of one item, never both, at the dock's full reading width (600px); only one surface is in the accessibility tree. The tab panel is named "Questions".
+**Push.** The tab shows either the list or the reader of one item, never both at rest (the one leaving is drawn only while it fades), at the dock's full reading width (600px); only one surface is in the accessibility tree. The tab panel is named "Questions".
 
 **List.** A 36px head row (`DockRow`): the counts ("5 asks · 1 approvals", adding up to the button's) and "↑↓ move · ↵ open". Sticky group heads ASKS and APPROVALS (section labels with their counts), the main session's first, each group oldest first. Above 12 items a filter field matches who, ticket and title (`/` focuses it). A row: who asks and the ticket, its age (tabular; warn and semibold past a day), the question on up to two lines, the kind of answer ("Form · 4 questions", "Triage · 3 of 7 answered", "Merge now · Wait", `urgent` in the destructive tone) and a chevron; 44px on a coarse pointer. A plain choice of two or three short options that is neither urgent nor stale is answered in its row, its buttons carrying the ask's own labels; every other ask, and every approval, opens its reader. A row's left edge carries a 4px bar when the question needs a second look: red (`destructive-core`) and the reason under the question when the asker marked it urgent, amber (`warn-core`) once it is past a day; red wins. The asker reads "session · ticket" for a worker's question. Empty, it says "Nothing waits on you." (`role="status"`) with a "Back to the Dashboard" button; the tab stays open until the owner leaves it.
 

@@ -537,3 +537,70 @@ describe("the dock's width", () => {
     expect(screen.queryByTestId("dock")).toBeNull();
   });
 });
+
+describe("the dock's tab switch", () => {
+  /** Records each `animate` call; the runs end when the test says. */
+  function stubAnimate() {
+    const calls: { el: Element; frames: Keyframe[]; end: () => void }[] = [];
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value(this: Element, frames: Keyframe[]) {
+        let end: () => void = () => undefined;
+        const finished = new Promise<void>((resolve) => {
+          end = resolve;
+        });
+        calls.push({ el: this, end, frames });
+        return { cancel: () => undefined, finished };
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    });
+    return calls;
+  }
+
+  const panel = (name: string) => document.getElementById(`dock-panel-${name}`);
+
+  it("fades the tab picked in from its side of the strip while the one left fades out of reach, then hides it", async () => {
+    layOut(1400);
+    renderDock({ file: CODE, line: null });
+    await screen.findByTestId("file-lines");
+    const calls = stubAnimate();
+    await userEvent.click(screen.getByRole("tab", { name: "Dashboard" }));
+    const files = panel("files");
+    // The Dashboard sits left of Files in the strip: it comes in from the left, Files leaves to the right.
+    expect(calls.find((c) => c.el === panel("dashboard"))?.frames[0]).toEqual({
+      opacity: 0,
+      transform: "translateX(-8px)",
+    });
+    expect(calls.find((c) => c.el === files)?.frames[1]).toEqual({
+      opacity: 0,
+      transform: "translateX(8px)",
+    });
+    expect(files?.classList.contains("hidden")).toBe(false);
+    expect(files?.hasAttribute("inert")).toBe(true);
+    expect(files?.getAttribute("aria-hidden")).toBe("true");
+    for (const c of calls) {
+      c.end();
+    }
+    await waitFor(() => expect(panel("files")?.classList.contains("hidden")).toBe(true));
+    expect(panel("files")?.hasAttribute("inert")).toBe(false);
+  });
+
+  it("only fades for a reader who asked for less motion", async () => {
+    const answer = window.matchMedia;
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      ...answer(media),
+      matches: media === "(prefers-reduced-motion: reduce)" || answer(media).matches,
+    }));
+    layOut(1400);
+    renderDock({ file: CODE, line: null });
+    await screen.findByTestId("file-lines");
+    const calls = stubAnimate();
+    await userEvent.click(screen.getByRole("tab", { name: "Dashboard" }));
+    expect(calls.map((c) => c.frames.map((f) => f.transform))).toEqual([
+      ["translateX(0px)", "none"],
+      ["none", "translateX(0px)"],
+    ]);
+  });
+});
