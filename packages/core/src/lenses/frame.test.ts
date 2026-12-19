@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   LENS_CSP,
   LENS_HEIGHT,
+  LENS_IMAGE,
   type LensTheme,
   lensBaseSheet,
   lensHeightOf,
+  lensImageOf,
+  lensLoopGuard,
   lensSrcDoc,
 } from "./frame";
 

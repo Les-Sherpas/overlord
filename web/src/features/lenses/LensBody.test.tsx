@@ -1,0 +1,109 @@
+import { LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
+import { act, render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { LensBody, type LensHost } from "./LensBody";
+
+/** The frame reports `height` to its host as its own window would. */
+function report(frame: HTMLIFrameElement, height: number) {
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { height, kind: LENS_HEIGHT },
+        source: frame.contentWindow,
+      }),
+    );
+  });
+}
+
+function mount(host: LensHost) {
+  const view = render(<LensBody host={host} html="<p>hi</p>" title="Report" />);
+  return view.container.querySelector("iframe") as HTMLIFrameElement;
+}
+
+describe("a lens frame's height", () => {
+  it.each([
+    ["chat", 60],
+    ["dashboard", 1800],
+    ["pin", 90],
+    ["reader", 5000],
+  ] as const)(
+    "follows its content in the %s, with no cap of its own on the frame (%ipx)",
+    (host, height) => {
+      const frame = mount(host);
+      report(frame, height);
+      expect(frame.style.height).toBe(`${height}px`);
+      expect(frame.className).not.toMatch(/max-h/u);
+      report(frame, 40);
+      expect(frame.style.height).toBe("40px");
+    },
+  );
+
+  it("does not draw a tiny fixed strip before the first report that a later report then jumps from", () => {
+    const frame = mount("reader");
+    expect(Number.parseInt(frame.style.height, 10)).toBeGreaterThanOrEqual(96);
+  });
+
+  it("ignores a report from another window", () => {
+    const frame = mount("reader");
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data: { height: 777, kind: LENS_HEIGHT }, source: window }),
+      );
+    });
+    expect(frame.style.height).not.toBe("777px");
+  });
+
+  it("stops following a frame that grows on every resize, keeping the height it had", () => {
+    const frame = mount("reader");
+    for (let at = 1; at <= 100; at += 1) {
+      report(frame, 100 + at);
+    }
+    const kept = Number.parseInt(frame.style.height, 10);
+    expect(kept).toBeLessThan(200);
+    report(frame, 9000);
+    expect(frame.style.height).toBe(`${kept}px`);
+  });
+});
+
+describe("a long lens", () => {
+  it("is folded in the chat past its generous height, whole again on Show all", async () => {
+    const frame = mount("chat");
+    report(frame, 400);
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+    report(frame, 3000);
+    const more = screen.getByRole("button", { name: "Show all" });
+    expect(frame.parentElement?.hasAttribute("data-lens-folded")).toBe(true);
+    act(() => more.click());
+    expect(frame.parentElement?.hasAttribute("data-lens-folded")).toBe(false);
+    expect(screen.getByRole("button", { name: "Show less" })).toBeTruthy();
+  });
+
+  it.each(["reader", "dashboard"] as const)(
+    "is never folded in the %s: the reader or the tile scrolls",
+    (host) => {
+      const frame = mount(host);
+      report(frame, 6000);
+      expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+      expect(frame.parentElement?.hasAttribute("data-lens-folded")).toBe(false);
+    },
+  );
+});
+
+describe("a picture in a lens", () => {
+  it("opens in the image viewer when the frame posts it, and not when it is not a raster picture", async () => {
+    const frame = mount("reader");
+    const post = (src: string) =>
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { kind: LENS_IMAGE, name: "Graph", src },
+            source: frame.contentWindow,
+          }),
+        );
+      });
+    post("data:image/svg+xml,<svg/>");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    post("data:image/png;base64,iVBORw0KGgo=");
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+});

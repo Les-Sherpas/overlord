@@ -281,7 +281,7 @@ function LensCard({
         </p>
       ) : null}
       <div className="px-3 py-2">
-        <LensFrame lens={live} project={project} />
+        <LensFrame host="dashboard" lens={live} project={project} />
       </div>
       <AlertDialog onOpenChange={setConfirming} open={confirming}>
         <AlertDialogContent>

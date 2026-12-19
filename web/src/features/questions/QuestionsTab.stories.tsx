@@ -7,7 +7,23 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { DOCK_API, STORY_PROJECT, withDock } from "../../../.storybook/dock";
-import { BREW, MERGE, manyAsks, TAB_ASKS } from "./fixtures";
+import {
+  BREW,
+  GROWING_ASK,
+  GROWING_READ,
+  LENS_READ,
+  LONG_ASK,
+  LONG_READ,
+  MERGE,
+  manyAsks,
+  SHOT_ASK,
+  SHOT_READ,
+  SHOTS_ASK,
+  SHOTS_READ,
+  TAB_ASKS,
+  TINY_ASK,
+  TINY_READ,
+} from "./fixtures";
 import { QuestionsTab } from "./QuestionsTab";
 
 /** The tab opened at `item`'s reader, or at the list: what the head's ? button and a row's link do. */
@@ -51,6 +67,12 @@ const withBox: Decorator = (Story, { parameters }) => (
 
 const world = (asks: readonly unknown[], approvals: readonly unknown[] = [MERGE, BREW]) => ({
   ...DOCK_API,
+  "GET /api/lenses/growing": GROWING_READ,
+  "GET /api/lenses/one-line": TINY_READ,
+  "GET /api/lenses/slot-table": LONG_READ,
+  "GET /api/lenses/tasks-graph": SHOT_READ,
+  "GET /api/lenses/tasks-graphs": SHOTS_READ,
+  "GET /api/lenses/tasks-panel": LENS_READ,
   "GET /api/approvals": { approvals: approvals.filter((a) => a === MERGE) },
   "GET /api/node-approvals": { approvals: approvals.filter((a) => a === BREW) },
   "GET /api/snapshot": { ...fixture, asks },
@@ -102,6 +124,39 @@ export const ReaderUrgentPhone: Story = {
 
 /** A card: its themed body at the reader's width, a note, and the card's own buttons in the bar. */
 export const ReaderCard: Story = { parameters: { item: askEntryId(25) } };
+
+/** A lens of a paragraph and a wide screenshot: the lens is the reader's content, the image at the reader's width. */
+export const ReaderLensShot: Story = {
+  parameters: { api: world([SHOT_ASK]), item: askEntryId(SHOT_ASK.id) },
+};
+
+/** The same in the dark. */
+export const ReaderLensShotDark: Story = { ...ReaderLensShot, globals: { theme: "dark" } };
+
+/** The same on a phone. */
+export const ReaderLensShotPhone: Story = {
+  parameters: { ...ReaderLensShot.parameters, box: "phone" },
+};
+
+/** Two screenshots: both whole, one under the other; the reader scrolls, never the frame. */
+export const ReaderLensShots: Story = {
+  parameters: { api: world([SHOTS_ASK]), item: askEntryId(SHOTS_ASK.id) },
+};
+
+/** A 24-row table: the lens as tall as the table, the reader scrolling over the pinned bar. */
+export const ReaderLensLong: Story = {
+  parameters: { api: world([LONG_ASK]), item: askEntryId(LONG_ASK.id) },
+};
+
+/** A one-line lens: the note right under it, no empty block. */
+export const ReaderLensTiny: Story = {
+  parameters: { api: world([TINY_ASK]), item: askEntryId(TINY_ASK.id) },
+};
+
+/** A lens whose content grows after it is drawn: the frame follows it. */
+export const ReaderLensGrowing: Story = {
+  parameters: { api: world([GROWING_ASK]), item: askEntryId(GROWING_ASK.id) },
+};
 
 /** A booldeck: neutral cards, "3 of 7 answered" over a bar, ← No and Yes → on each card. */
 export const ReaderTriage: Story = { parameters: { item: askEntryId(24) } };

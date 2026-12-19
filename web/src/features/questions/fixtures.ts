@@ -1,6 +1,7 @@
 /** Asks and approvals waiting on the owner, for the Questions stories. */
 import type { AskJson, NodeApproval, UserApproval } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { GRAPH_PNG } from "./graphPng";
 
 const PROJECT = "/test/workspace";
 const MINUTE = 60_000;

@@ -9,15 +9,41 @@ import {
   type LensTheme,
   lensBaseSheet,
   lensHeightOf,
+  lensImageOf,
+  lensLoopGuard,
   lensSrcDoc,
 } from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "@/components/atoms/Button";
+import { ImageViewerDialog } from "@/components/molecules/ImageViewer";
 import { LENS_KIT_SHEET } from "./lensKit";
 
 /** Before the frame reports its height: about four lines of text, so a lens does not jump from nothing. */
 const FIRST_HEIGHT = 96;
+
+/**
+ * Where a lens is drawn, and how tall it may be there. The frame is always as tall as its content and never scrolls
+ * itself; what holds it scrolls (the reader, the chat, the dashboard card's body). `foldAtRem`: past this height (and a
+ * quarter more, so a fold never hides a few lines) the lens is folded at it, faded out, with "Show all" under it.
+ * `still`: the frame takes its new height at once instead of easing to it, where layout motion would hurt.
+ */
+export const LENS_HOSTS = {
+  /** In the chat flow: a generous fold, so a long table does not bury the conversation; still, as the transcript is. */
+  chat: { foldAtRem: 40, still: true },
+  /** On a dashboard card: whole; the card's body scrolls inside its tile. */
+  dashboard: { foldAtRem: null, still: false },
+  /** Under a pinned message in the Pins list: a short fold, the list holds many. */
+  pin: { foldAtRem: 20, still: false },
+  /** A Questions or Blockers reader: the lens is the content, whole; the reader scrolls. */
+  reader: { foldAtRem: null, still: false },
+} as const satisfies Record<string, { foldAtRem: number | null; still: boolean }>;
+
+export type LensHost = keyof typeof LENS_HOSTS;
+
+/** A fold shows its lens whole only past this ratio of the fold's height: folding off a few lines helps nobody. */
+const FOLD_SLACK = 1.25;
 
 /** The theme as the page resolves it where the frame sits: inside `.reading`, the chat's own tokens apply. */
 function themeAt(element: Element): LensTheme {
@@ -40,17 +66,19 @@ function themeAt(element: Element): LensTheme {
  * alone gives it an opaque origin, so it reads none of this app's storage or cookies and cannot reach its DOM or submit
  * forms, and the CSP closes the network (`LENS_CSP`). The buttons are never in the body: the host draws them outside
  * the frame (`LensMessage`). The body is drawn on the chat's theme (`lensBaseSheet`), a change of theme is posted to the
- * frame without reloading it, and the frame is as tall as its content, up to a cap past which it scrolls.
+ * frame without reloading it, and the frame is exactly as tall as its content, which it reports each time it changes
+ * (`LENS_HEIGHT`); `host` says whether it folds there (`LENS_HOSTS`). A picture the frame posts (`LENS_IMAGE`) opens
+ * full size in the app's image viewer.
  */
 export function LensBody({
   html,
   title,
-  className,
+  host,
   onRequest,
 }: {
   readonly html: string;
   readonly title: string;
-  readonly className?: string | undefined;
+  readonly host: LensHost;
   /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
   readonly onRequest?: (
     request: LensRequest,
@@ -62,14 +90,25 @@ export function LensBody({
   const bridged = onRequest !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
-  const [height, setHeight] = useState(FIRST_HEIGHT);
+  /** The content's height as last reported; null until the frame first reports. */
+  const [height, setHeight] = useState<number | null>(null);
+  const shown = useRef<number | null>(null);
+  const guard = useRef(lensLoopGuard());
+  const [picture, setPicture] = useState<{ readonly src: string; readonly name: string } | null>(
+    null,
+  );
+  const [unfolded, setUnfolded] = useState(false);
+  const foldId = useId();
   const sheet = useRef("");
+  const { foldAtRem, still } = LENS_HOSTS[host];
 
   useLayoutEffect(() => {
     if (frame.current === null) {
       return;
     }
     sheet.current = lensBaseSheet(themeAt(frame.current));
+    // A new document may change height as often as it needs again.
+    guard.current = lensLoopGuard();
     setSrcDoc(lensSrcDoc(html, sheet.current, LENS_KIT_SHEET, bridged ? LENS_BRIDGE : undefined));
   }, [html, bridged]);
 
@@ -94,8 +133,13 @@ export function LensBody({
         return;
       }
       const reported = lensHeightOf(event.data);
-      if (reported !== null) {
+      if (reported !== null && reported !== shown.current && guard.current(event.timeStamp)) {
+        shown.current = reported;
         setHeight(reported);
+      }
+      const opened = lensImageOf(event.data);
+      if (opened !== null) {
+        setPicture(opened);
       }
       const request = lensRequestOf(event.data);
       if (request !== null) {
@@ -111,15 +155,64 @@ export function LensBody({
     };
   }, []);
 
+  // `rem` as the page sets its root font size now.
+  const foldPx =
+    foldAtRem === null
+      ? null
+      : foldAtRem * (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+  const folds = foldPx !== null && height !== null && height > foldPx * FOLD_SLACK;
+  const folded = folds && !unfolded;
   return (
-    <iframe
-      className={cn("block max-h-[min(40rem,70svh)] w-full bg-transparent", className)}
-      ref={frame}
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts"
-      srcDoc={srcDoc ?? undefined}
-      style={{ height }}
-      title={title}
-    />
+    <>
+      <div
+        className={cn(
+          "min-w-0 shrink-0",
+          folded &&
+            "overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
+        )}
+        data-lens-folded={folded ? "" : undefined}
+        id={foldId}
+        style={folded ? { maxHeight: foldPx } : undefined}
+      >
+        <iframe
+          className={cn(
+            "block w-full bg-transparent",
+            height !== null &&
+              !still &&
+              "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
+          )}
+          ref={frame}
+          referrerPolicy="no-referrer"
+          sandbox="allow-scripts"
+          srcDoc={srcDoc ?? undefined}
+          style={{ height: height ?? FIRST_HEIGHT }}
+          title={title}
+        />
+      </div>
+      {folds ? (
+        <Button
+          aria-controls={foldId}
+          aria-expanded={unfolded}
+          className="self-start"
+          onClick={() => setUnfolded(!unfolded)}
+          size="xs"
+          variant="ghost"
+        >
+          {unfolded ? "Show less" : "Show all"}
+        </Button>
+      ) : null}
+      {picture === null ? null : (
+        <ImageViewerDialog
+          name={picture.name}
+          onOpenChange={(open) => {
+            if (!open) {
+              setPicture(null);
+            }
+          }}
+          open
+          src={picture.src}
+        />
+      )}
+    </>
   );
 }
