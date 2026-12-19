@@ -460,6 +460,12 @@ impl SlotsPass {
             );
         }
         let sequenced = self.check_and_land(s, key, &t, now).await;
+        if let Some(view) = view {
+            super::rebase_needed::tell_if_conflicting(
+                s, &self.exec, key, t.slot_no, view, &sequenced, now,
+            )
+            .await;
+        }
         if let Some(read) = heads.get_mut(&t.slot_no) {
             read.sequenced = sequenced;
         }
