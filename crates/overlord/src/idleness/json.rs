@@ -109,7 +109,8 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
         Case::OutsidePrMerged => ClearsJson::new("outside-pr", pr),
         Case::NodeOnline => ClearsJson::new("node", target_owned),
         Case::OverlordLive => ClearsJson::new("live", target_owned),
-        Case::DatetimeReached => ClearsJson::new("time", target_owned),
+        // The delay, like `30m`: "clears when 30m passes".
+        Case::DatetimeReached | Case::Timeout => ClearsJson::new("time", target_owned),
         Case::WindowOpened => ClearsJson::new("window", target_owned),
         // Its target is the omp child's pid, which no reader needs: the card names the session ([`card_clears`]).
         Case::LocalJobsDone => ClearsJson::new("local-jobs", None),

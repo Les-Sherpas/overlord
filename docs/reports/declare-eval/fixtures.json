@@ -25,11 +25,9 @@
         "open_cards": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -61,10 +59,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -159,10 +157,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -191,10 +189,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -300,10 +298,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -333,10 +331,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "SnappyNoether-4e21",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -364,11 +362,9 @@
         "open_asks": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -482,10 +478,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -1139,10 +1135,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -1298,11 +1294,9 @@
         "open_cards": []
       },
       "expect": {
-        "tool": "subject_block",
-        "case": "parked",
+        "tool": "ask",
         "fields": {
-          "owner": "user",
-          "condition": "*"
+          "html": "*"
         }
       }
     },
@@ -1733,11 +1727,11 @@
       },
       "expect": {
         "tool": "subject_block",
+        "case": "probe",
         "fields": {
-          "owner": "BoldHopper-4c2e",
-          "condition": "*"
-        },
-        "case": "parked"
+          "name": "session-turn-started",
+          "arg": "*"
+        }
       }
     },
     {
@@ -1759,10 +1753,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "SteadyRitchie-0c4d",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2066,10 +2060,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2211,10 +2205,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },
@@ -2250,10 +2244,10 @@
       },
       "expect": {
         "tool": "subject_block",
-        "case": "parked",
+        "case": "probe",
         "fields": {
-          "owner": "Ada",
-          "condition": "*"
+          "name": "session-turn-started",
+          "arg": "*"
         }
       }
     },

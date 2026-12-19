@@ -22,6 +22,10 @@ pub enum Case {
     OverlordLive,
     DatetimeReached,
     WindowOpened,
+    /// A fixed delay elapses ([`TIMEOUT_MIN_SECONDS`] to [`TIMEOUT_MAX_SECONDS`]), then the holder is woken to look again:
+    /// the wait of a ticket session that has nothing it can watch. Its target is the delay (`30m`), its `next_ts` when it
+    /// elapses.
+    Timeout,
     /// The holder's own omp work settles: no sub-agent (omp `task` child) of its session runs and omp reports no
     /// background job pending (`get_state.hasPendingAsyncWork`).
     LocalJobsDone,
@@ -53,7 +57,7 @@ const PROBE_PREFIX: &str = "probe:";
 
 impl Case {
     /// The built-in names without `wait-`, in the spec's table order.
-    pub const BUILT_IN: [&'static str; 10] = [
+    pub const BUILT_IN: [&'static str; 11] = [
         "pr-checks-done",
         "trunk-checks-done",
         "run-done",
@@ -63,6 +67,7 @@ impl Case {
         "overlord-live",
         "datetime-reached",
         "window-opened",
+        "timeout",
         "local-jobs-done",
     ];
 
@@ -88,6 +93,7 @@ impl Case {
             "overlord-live" => Case::OverlordLive,
             "datetime-reached" => Case::DatetimeReached,
             "window-opened" => Case::WindowOpened,
+            "timeout" => Case::Timeout,
             "local-jobs-done" => Case::LocalJobsDone,
             other => {
                 return Err(Error::refused(format!(
@@ -110,6 +116,7 @@ impl Case {
             Case::OverlordLive => "overlord-live".to_owned(),
             Case::DatetimeReached => "datetime-reached".to_owned(),
             Case::WindowOpened => "window-opened".to_owned(),
+            Case::Timeout => "timeout".to_owned(),
             Case::LocalJobsDone => "local-jobs-done".to_owned(),
             Case::Probe(name) => format!("{PROBE_PREFIX}{name}"),
         }
@@ -128,7 +135,7 @@ impl Case {
             Case::PrChecksDone | Case::TrunkChecksDone | Case::RunDone => Family::Ci,
             Case::PrMerged | Case::OutsidePrMerged => Family::Merge,
             Case::NodeOnline | Case::OverlordLive => Family::Infra,
-            Case::DatetimeReached | Case::WindowOpened => Family::Time,
+            Case::DatetimeReached | Case::WindowOpened | Case::Timeout => Family::Time,
             Case::LocalJobsDone => Family::Session,
             Case::Probe(_) => Family::Probe,
         }
@@ -143,7 +150,8 @@ impl Case {
             | Case::NodeOnline
             | Case::OverlordLive
             | Case::DatetimeReached
-            | Case::WindowOpened => TargetRule::Required,
+            | Case::WindowOpened
+            | Case::Timeout => TargetRule::Required,
             // The verb fills the target itself: the pid of the omp child the jobs run in.
             Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => TargetRule::None,
         }
@@ -161,6 +169,7 @@ impl Case {
             Case::NodeOnline => "a node's name",
             Case::OverlordLive => "an Overlord commit sha (7 to 40 hex digits)",
             Case::DatetimeReached => "an ISO 8601 time with an offset, e.g. 2026-12-22T09:00+01:00",
+            Case::Timeout => "a delay from 10m to 60m (or 1h), like 30m",
             Case::WindowOpened => {
                 "a window: 2026-12-20T02:00+01:00/2026-12-20T04:00+01:00, or Mon-Thu 09:00-17:00 Europe/Paris"
             }
@@ -237,6 +246,7 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
             }
             target.to_owned()
         }
+        Case::Timeout => format!("{}m", parse_timeout(target)? / 60),
         Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
             return Ok(None);
         }
@@ -410,6 +420,31 @@ impl Window {
                 None
             }
         }
+    }
+}
+
+/// The shortest `timeout` wait: below it, a session keeps working or watches a real condition.
+pub const TIMEOUT_MIN_SECONDS: u32 = 600;
+/// The longest `timeout` wait: past it, what the session waits for is a real condition it must name.
+pub const TIMEOUT_MAX_SECONDS: u32 = 3600;
+
+static TIMEOUT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^(\d+)([mh])$").ok());
+
+/// A `timeout` delay, `<n>m` or `<n>h`, in seconds: from 10 minutes to 1 hour, refused outside with the range.
+pub fn parse_timeout(text: &str) -> Result<u32, Error> {
+    let text = text.trim();
+    let secs = TIMEOUT
+        .as_ref()
+        .and_then(|re| re.captures(text))
+        .and_then(|c| {
+            let n: u32 = c.get(1)?.as_str().parse().ok()?;
+            n.checked_mul(if c.get(2)?.as_str() == "h" { 3600 } else { 60 })
+        });
+    match secs {
+        Some(s) if (TIMEOUT_MIN_SECONDS..=TIMEOUT_MAX_SECONDS).contains(&s) => Ok(s),
+        _ => Err(Error::refused(format!(
+            "`{text}` is no timeout: a timeout lasts from 10m to 60m (1h), written <n>m or 1h, like 30m. Longer, wait on a real condition instead"
+        ))),
     }
 }
 

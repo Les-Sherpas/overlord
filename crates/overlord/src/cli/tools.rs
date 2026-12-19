@@ -145,7 +145,7 @@ const fn shaped(
 /// The options a call fills with the caller's own name: a session speaks and reads as itself.
 const CALLER: [&str; 2] = ["from", "session"];
 /// The verbs whose `CALLER` option is the caller's own.
-const CALLER_FILLED: [&str; 2] = ["subject depend", "subject block"];
+const CALLER_FILLED: [&str; 3] = ["subject depend", "subject block", "subject park"];
 /// How a file option's help ends: the CLI reads a path or stdin, the tool takes the text itself, so the schema drops it.
 pub const FILE_HELP_SUFFIX: &str = " (the CLI reads it from a file path, or - for stdin)";
 
@@ -158,6 +158,8 @@ const TABLE: &[Entry] = &[
     entry("subject close", TICKET_SESSIONS),
     entry("subject depend", TICKET_SESSIONS),
     entry("subject block", TICKET_SESSIONS),
+    // Parking is the main session's (and the user's): a ticket session waits on a condition or a `timeout` instead.
+    entry("subject park", MAIN),
     entry("subject list", MAIN),
     entry("subject reassign", MAIN),
     entry("blocker clear", MAIN),
@@ -1238,8 +1240,9 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        // 78 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them.
-        assert!(size < 78_000, "the main session's tools are {size} bytes");
+        // 80 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
+        // (about 1.2 KB), which parking moved out of `subject_block`.
+        assert!(size < 80_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

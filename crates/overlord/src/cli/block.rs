@@ -1,8 +1,10 @@
 //! `overlord subject depend|block|block-rule`: the verbs that record why an agent stopped
 //! (docs/specs/2026-12-17-agent-idleness.md):
 //! - `subject depend --slug S --on T --reason R` (or `--clear`): a task link, S waits on task T.
-//! - `subject block --slug S --case C …` (or `--clear B<id>`): a Blockers card, a named wait, a probe wait or a parked
-//!   card.
+//! - `subject block --slug S --case C …` (or `--clear B<id>`): a Blockers card, a named wait (`timeout` included) or a
+//!   probe wait.
+//! - `subject park --slug S --owner O --condition C …`: a parked card, a hold only its owner ends. The main session's
+//!   and the user's alone (access class `Main`): a ticket session never parks, it waits on a condition or a `timeout`.
 //! - hidden `subject block-rule`: the guard extension's record of a refusal, stdin `{slug, rule, call, reason}`.
 //! - hidden `subject clear-rule`: the guard extension's end of those records, once the session moved on (a tool call
 //!   gated after the refusal succeeded, or its turn ended).
@@ -27,7 +29,7 @@ use crate::conditions::watch::{
 use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
 use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
-    parse_window,
+    parse_timeout, parse_window,
 };
 use crate::idleness::local_jobs::{self, LocalJobs};
 use crate::idleness::probes::ProbeRun;
@@ -207,6 +209,7 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
         Case::OverlordLive => format!("Waits for Overlord commit {t} to be live"),
         Case::DatetimeReached => format!("Waits until {t}"),
         Case::WindowOpened => format!("Waits for the window {t} to open"),
+        Case::Timeout => format!("Waits {t}, then its session looks again"),
         Case::LocalJobsDone => "Waits for its sub-agents and background jobs to settle".to_owned(),
         Case::Probe(name) => format!("Waits for {name}"),
     }
@@ -519,12 +522,21 @@ fn admit(watch: &Watch, run: Option<&ProbeRun>) -> Result<(), Error> {
     Ok(())
 }
 
-/// `--case parked`, up to its condition: who owns it and what it watches. A session's hold must watch a condition;
+/// A `subject park` option that must be given.
+fn require_park<'a>(ctx: &'a Ctx, what: &str) -> Result<&'a str, Error> {
+    ctx.args
+        .str(what)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::refused(format!("`subject park` needs `--{what}`")))
+}
+
+/// `subject park`, up to its condition: who owns it and what it watches. A session's hold must watch a condition;
 /// only the user's may watch none, and then shows a Done button.
 fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
-    let owner = require(ctx, "owner", "parked")?;
-    let condition = require(ctx, "condition", "parked")?;
+    let owner = require_park(ctx, "owner")?;
+    let condition = require_park(ctx, "condition")?;
     if owner != "user" && find_session(db, owner, Some(key))?.is_none() {
         return Err(Error::refused(format!(
             "--owner `{owner}` is no session of this workspace: name the session that ends the wait, or `user`"
@@ -550,22 +562,7 @@ fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Err
         .filter(|w| !w.is_empty())
     {
         Some(name) => resolve_watch(ctx, who, slug, name, "5m").map(Some),
-        // Parking on the user is discouraged, not refused: one nudge per session and ticket, and the next park passes.
-        // The user parking a ticket on themselves is not nudged.
-        None if owner == "user" && who.user => Ok(None),
-        None if owner == "user" => nudge_once(
-            db,
-            key,
-            &who.name,
-            slug,
-            Nudge::ParkOnUser,
-            || format!(
-                "parking {slug} on the user is the surest way to let it rot and be forgotten. If anything else can hold it, choose that: your own check script (`--case probe` with `--script`: a release containing a commit, a node's version, a DNS record resolving), a catalog condition ({}, as `--watch` or `--case probe`), `subject_depend` on the ticket that must finish, `--case local-jobs-done` when you wait on your own sub-agents or background jobs, or doing the step yourself. If parking really is the only option, park again: this nudge comes once",
-                catalog_names()
-            ),
-            ctx.now,
-        )
-        .map(|()| None),
+        None if owner == "user" => Ok(None),
         None => Err(Error::refused(format!(
             "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `session-turn-started` fits \"{owner} must look at this first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
             catalog_names()
@@ -585,8 +582,8 @@ fn parked_raise(
         admit(w, run)?;
     }
     let (db, key) = (ctx.db()?, ctx.key()?);
-    let owner = require(ctx, "owner", "parked")?;
-    let condition = require(ctx, "condition", "parked")?;
+    let owner = require_park(ctx, "owner")?;
+    let condition = require_park(ctx, "condition")?;
     let name = watch.map_or_else(|| "parked".to_owned(), Watch::card_name);
     let target = watch.and_then(Watch::target);
     let (id, fresh) = blockers::raise(
@@ -673,6 +670,7 @@ fn named(
     let target = check_case(db, key, slug, &case, target, sha_known)?;
     let next_ts = match (&case, target.as_deref()) {
         (Case::DatetimeReached, Some(t)) => Some(parse_datetime(t)?),
+        (Case::Timeout, Some(t)) => Some(ctx.now + f64::from(parse_timeout(t)?)),
         (Case::WindowOpened, Some(t)) => parse_window(t)?.next(ctx.now).map(|(open, _)| open),
         _ => None,
     };
@@ -787,32 +785,13 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
     require_declarer(db, key, slug, &who)?;
     match case_name {
         "" => Err(Error::refused(format!(
-            "`subject_block` needs `--case`: one of {}, `probe` or `parked` (or `--clear B<id>`)",
+            "`subject_block` needs `--case`: one of {} or `probe` (or `--clear B<id>`)",
             crate::idleness::cases::Case::BUILT_IN.join(", ")
         ))),
-        "parked" => {
-            let watch = parked_watch(&ctx, &who, slug)?;
-            let run = match watch
-                .as_ref()
-                .map(|w| plan_first_run(&ctx, w))
-                .transpose()?
-                .flatten()
-            {
-                Some(plan) => {
-                    let run = run_first(
-                        &plan,
-                        watch
-                            .as_ref()
-                            .ok_or_else(|| Error::internal("a first run without a watch"))?,
-                    )
-                    .await;
-                    end_first_run(&ctx, &plan)?;
-                    Some(run)
-                }
-                None => None,
-            };
-            parked_raise(&ctx, &who, slug, watch.as_ref(), run.as_ref())
-        }
+        "parked" | "park" if who.any_slug => Err(Error::refused(
+            "parking is its own verb: `subject park` (`--owner`, `--condition`, `--watch`)",
+        )),
+        "parked" | "park" => Err(no_park_for(&who.name)),
         "probe" => {
             let watch = probe_watch(&ctx, &who, slug)?;
             let run = match plan_first_run(&ctx, &watch)? {
@@ -836,6 +815,46 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
             named(&ctx, &who, slug, name, &sha_known)
         }
     }
+}
+
+/// Why a ticket session cannot park, and what it does instead.
+fn no_park_for(name: &str) -> Error {
+    Error::refused(format!(
+        "{name} cannot park a ticket: only the main session and the user do. Wait on what you actually wait for: a built-in case ({}), a condition (`--case probe`), `subject_depend` on another ticket, or an `ask` when only the user can act. When nothing can be watched, `--case timeout --target <10m to 60m>` wakes you to look again",
+        Case::BUILT_IN.join(", ")
+    ))
+}
+
+/// `subject park`: a parked card on `--slug`, the main session's or the user's alone. Overlordd's access class refuses
+/// any other caller first; the verb refuses one again for a call that reaches it another way.
+async fn park(ctx: Ctx) -> Result<Output, Error> {
+    let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
+    let who = actor(db, key, ctx.args.str("session"), &ctx.caller())?;
+    if !who.any_slug {
+        return Err(no_park_for(&who.name));
+    }
+    require_declarer(db, key, slug, &who)?;
+    let watch = parked_watch(&ctx, &who, slug)?;
+    let run = match watch
+        .as_ref()
+        .map(|w| plan_first_run(&ctx, w))
+        .transpose()?
+        .flatten()
+    {
+        Some(plan) => {
+            let run = run_first(
+                &plan,
+                watch
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("a first run without a watch"))?,
+            )
+            .await;
+            end_first_run(&ctx, &plan)?;
+            Some(run)
+        }
+        None => None,
+    };
+    parked_raise(&ctx, &who, slug, watch.as_ref(), run.as_ref())
 }
 
 const RULE_GATE: Gate = Gate {
@@ -1001,6 +1020,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("blocker clear", Handler::async_fn(blocker_clear))?;
     registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
     registry.set("subject block", Handler::async_fn(block))?;
+    registry.set("subject park", Handler::async_fn(park))?;
     registry.add_hidden(
         "subject block-rule",
         LeafKind::Keyed,
@@ -1632,8 +1652,6 @@ mod tests {
         let first = [
             "--slug",
             "ann-work",
-            "--case",
-            "parked",
             "--owner",
             "Bob",
             "--condition",
@@ -1643,18 +1661,16 @@ mod tests {
             "--arg",
             "session=Bob",
         ];
-        let a = s.verb("Ann", "block", &first);
-        let b = s.verb("Ann", "block", &first);
+        let a = s.verb("Q", "park", &first);
+        let b = s.verb("Q", "park", &first);
         assert_eq!(a.code, 0, "{}{}", a.out, a.err);
         assert_eq!(a.json()["id"], b.json()["id"]);
         let other = s.verb(
-            "Ann",
-            "block",
+            "Q",
+            "park",
             &[
                 "--slug",
                 "ann-work",
-                "--case",
-                "parked",
                 "--owner",
                 "user",
                 "--condition",
@@ -1817,25 +1833,59 @@ mod tests {
     }
 
     #[test]
-    fn the_first_park_on_the_user_is_nudged_once_per_session_and_ticket_and_the_next_goes_through()
-    {
+    fn a_timeout_lasts_from_ten_minutes_to_an_hour_and_is_due_when_it_elapses() {
         let s = Suite::new();
-        let park = || {
+        let timeout = |slug: &str, delay: &str| {
             s.verb(
-                "Bob",
+                "Ann",
                 "block",
-                &[
-                    "--slug",
-                    "bob-work",
-                    "--case",
-                    "parked",
-                    "--owner",
-                    "user",
-                    "--condition",
-                    "Loup signs the form",
-                ],
+                &["--slug", slug, "--case", "timeout", "--target", delay],
             )
         };
+        for delay in ["9m", "61m", "2h", "0m", "30", "30s"] {
+            let refused = timeout("ann-work", delay);
+            assert_ne!(refused.code, 0, "{delay}: {}", refused.out);
+            assert!(
+                refused.error().contains("from 10m to 60m"),
+                "{delay}: {}",
+                refused.error()
+            );
+        }
+        let db = open_db(&s);
+        assert!(
+            blockers::open_of(&db, KEY, "ann-work").unwrap().is_empty(),
+            "a refused timeout raises no card"
+        );
+        for (delay, stored, seconds) in [
+            ("10m", "10m", 600.0),
+            ("60m", "60m", 3600.0),
+            ("1h", "60m", 3600.0),
+        ] {
+            let ok = timeout("ann-work", delay);
+            assert_eq!(ok.code, 0, "{delay}: {}{}", ok.out, ok.err);
+            let id: i64 = ok.json()["id"].as_str().unwrap()[1..].parse().unwrap();
+            let row = blockers::get(&db, KEY, id).unwrap().unwrap();
+            assert_eq!(
+                (row.kind, row.name.as_str(), row.target.as_deref()),
+                (BlockerKind::Wait, "timeout", Some(stored))
+            );
+            let due = row.next_ts.unwrap() - row.raised_ts;
+            assert!((due - seconds).abs() < 1.0, "{delay}: due after {due}s");
+            blockers::clear(&db, KEY, id, "Q", "cleared", row.raised_ts).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_ticket_session_cannot_park_and_the_main_session_and_the_user_park_at_once() {
+        let s = Suite::new();
+        let on_user = [
+            "--slug",
+            "bob-work",
+            "--owner",
+            "user",
+            "--condition",
+            "Loup signs the form",
+        ];
         let db = || {
             overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
                 .unwrap()
@@ -1859,16 +1909,15 @@ mod tests {
             crate::store::blockers::open_of(&db(), KEY, "bob-work")
                 .unwrap()
                 .is_empty(),
-            "a nudged park raises no card"
+            "a refused park raises no card"
         );
-        let parked = park();
-        assert_eq!(parked.code, 0, "{}{}", parked.out, parked.err);
+        // The main session parks on the user at once: no nudge.
+        let main = s.verb("Q", "park", &on_user);
+        assert_eq!(main.code, 0, "{}{}", main.out, main.err);
+        let cards = crate::store::blockers::open_of(&db(), KEY, "bob-work").unwrap();
         assert_eq!(
-            crate::store::blockers::open_of(&db(), KEY, "bob-work")
-                .unwrap()
-                .len(),
-            1,
-            "the second park goes through"
+            (cards.len(), cards[0].kind, cards[0].owner.as_deref()),
+            (1, BlockerKind::Parked, Some("user"))
         );
     }
 
@@ -2065,26 +2114,34 @@ mod tests {
     fn a_parked_card_needs_an_owner_a_condition_and_a_watch_unless_the_user_owns_it() {
         let s = Suite::new();
         let bare = s.verb(
-            "Ann",
-            "block",
+            "Q",
+            "park",
             &[
                 "--slug",
                 "ann-work",
-                "--case",
-                "parked",
                 "--condition",
                 "when Bob says",
             ],
         );
-        assert!(bare.error().contains("--owner"), "{}", bare.out);
-        let free_text = s.verb(
+        assert_ne!(bare.code, 0, "{}{}", bare.out, bare.err);
+        assert!(bare.err.contains("--owner"), "{}{}", bare.out, bare.err);
+        let no_owner_on_block = s.verb(
             "Ann",
             "block",
+            &["--slug", "ann-work", "--case", "parked", "--owner", "Bob"],
+        );
+        assert!(
+            no_owner_on_block.err.contains("--owner"),
+            "a ticket session's verb has no park option: {}{}",
+            no_owner_on_block.out,
+            no_owner_on_block.err
+        );
+        let free_text = s.verb(
+            "Q",
+            "park",
             &[
                 "--slug",
                 "ann-work",
-                "--case",
-                "parked",
                 "--owner",
                 "Bob",
                 "--condition",
@@ -2097,13 +2154,11 @@ mod tests {
             free_text.out
         );
         let watched = s.verb(
-            "Ann",
-            "block",
+            "Q",
+            "park",
             &[
                 "--slug",
                 "ann-work",
-                "--case",
-                "parked",
                 "--owner",
                 "Bob",
                 "--condition",
@@ -2116,13 +2171,11 @@ mod tests {
         );
         assert_eq!(watched.code, 0, "{}{}", watched.out, watched.err);
         let ghost = s.verb(
-            "Ann",
-            "block",
+            "Q",
+            "park",
             &[
                 "--slug",
                 "ann-work",
-                "--case",
-                "parked",
                 "--owner",
                 "Zed",
                 "--condition",
@@ -2141,16 +2194,12 @@ mod tests {
         let park_on_user = [
             "--slug",
             "bob-work",
-            "--case",
-            "parked",
             "--owner",
             "user",
             "--condition",
             "Loup signs the form",
         ];
-        let nudged = s.verb("Bob", "block", &park_on_user);
-        assert!(nudged.error().contains("park again"), "{}", nudged.out);
-        let user = s.verb("Bob", "block", &park_on_user);
+        let user = s.verb("Q", "park", &park_on_user);
         assert_eq!(user.code, 0, "{}{}", user.out, user.err);
         let listed = crate::idleness::json::blockers_json(&db, KEY, 0.0).unwrap();
         let by_slug = |slug: &str| listed.iter().find(|b| b.slug == slug).unwrap();

@@ -211,15 +211,13 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
             ])),
             ("block", keyed_verb("Record what your ticket waits for as a Blockers card Overlord checks by itself, then end your turn; free-text-only conditions are refused.
 
-`case`: a built-in event (argument in `target`), `probe` (a named condition run on a schedule) or `parked` (a hold its owner ends, or a rule that refused you).
+`case`: a built-in event (argument in `target`) or `probe` (a named condition run on a schedule). Wait on the real condition: a fact a command or an API can read is your own probe. Only when nothing can watch it, `timeout` (`target` 10m to 60m) ends the card and wakes you to look again.
 
-Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first.
-
-`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused. Parking on the user lets a ticket rot: your first is refused once.", vec![
+Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first. A condition already true or naming nothing is refused.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
-                Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
-                Opt::string("target").help("the case's argument: a pull request or run URL, a session or node name, a commit sha, a time (2026-12-22T09:00+01:00) or a window (Mon-Thu 09:00-17:00 Europe/Paris)"),
+                Opt::string("case").help("a built-in case name or `probe`; required unless `clear`"),
+                Opt::string("target").help("the case's argument: a pull request or run URL, a session or node name, a commit sha, a time (2026-12-22T09:00+01:00), a window (Mon-Thu 09:00-17:00 Europe/Paris) or a timeout's delay (10m to 60m)"),
                 Opt::string("name").help("probe: a catalog name, or your own in kebab-case ending in a past tense"),
                 Opt::strings("arg").help("one param=value per param, like pr=https://github.com/o/r/pull/7"),
                 Opt::string("title").help("your own condition: a few words"),
@@ -228,10 +226,23 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("script").help("your own condition: #! python3 or bun"),
                 Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
                 Opt::string("every").help("probe: run interval, 5m to 24h, like 15m; default 5m"),
-                Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),
-                Opt::string("condition").help("parked: the step the owner takes"),
-                Opt::string("watch").help("parked: the condition (with `arg`) showing the owner acted"),
                 Opt::string("clear").help("end the card with this id, like B12"),
+            ])),
+            ("park", keyed_verb("Park a ticket: a hold only its owner ends (the user, or a session), shown as a parked card. Main session or the user only: a ticket session never parks, it waits on a condition or a timeout instead.
+
+`watch` names the condition showing the owner acted (catalog `name` or your own, params as `arg`); only `owner` user may omit it, and the card then shows a Done button. A condition already true or naming nothing is refused. Returns {id, new}.", vec![
+                Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
+                Opt::string("slug").required().help(TICKET_SLUG),
+                Opt::string("owner").required().help("the session, or `user`, that ends the wait"),
+                Opt::string("condition").required().help("the step the owner takes"),
+                Opt::string("watch").help("the condition (with `arg`) showing the owner acted"),
+                Opt::strings("arg").help("one param=value per param of `watch`, like session=Lead"),
+                Opt::string("title").help("your own condition: a few words"),
+                Opt::string("description").help("your own condition: one line saying what it checks"),
+                Opt::strings("params").help("your own condition: its param names"),
+                Opt::string("script").help("your own condition: #! python3 or bun"),
+                Opt::string("first").help("first run of `watch`, ISO 8601 with offset; default now"),
+                Opt::string("every").help("run interval of `watch`, 5m to 24h, like 15m; default 5m"),
             ])),
             ("note", keyed_verb("Add a milestone note to your ticket's record: a decision made, a pull request opened, a blocker hit, a fix verified, what you checked and what you did not.\n\nThe note is shown with the ticket (`subject_show`) and on the panel's timeline; it is sent to nobody and never parsed, so a question or a blocker goes to the main session as a message instead. Refused unless the caller holds the ticket. Returns the note.", vec![
                 Opt::string("slug").required().help(TICKET_SLUG),
