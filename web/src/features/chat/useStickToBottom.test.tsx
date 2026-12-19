@@ -38,7 +38,7 @@ function fakeScroller(el: HTMLElement, height: { px: number }) {
   });
 }
 
-type Place = { readonly top: number | null; readonly keep: (top: number | null) => void };
+type Place = { readonly top: () => number | null; readonly keep: (top: number | null) => void };
 
 function Log({ height, place }: { readonly height: { px: number }; readonly place?: Place }) {
   const view = useRef<HTMLDivElement | null>(null);
@@ -219,6 +219,20 @@ describe("useStickToBottom", () => {
         <Log height={{ px: 2000 }} place={{ keep: (top) => (held.top = top), top: held.top }} />,
       );
     }
+
+    it("opens where the log it replaces left the reader, though it was drawn before that log kept its place", () => {
+      // A route change: the new page's log renders while the old one is still up, and replaces it in one commit.
+      const held: { top: number | null } = { top: null };
+      const place: Place = { keep: (top) => (held.top = top), top: () => held.top };
+      const view = render(<Log height={{ px: 2000 }} key="old" place={place} />);
+      const log = screen.getByTestId("log");
+      fireEvent.wheel(log, { deltaY: -1000 });
+      log.scrollTop = 600;
+      fireEvent.scroll(log);
+      view.rerender(<Log height={{ px: 2000 }} key="new" place={place} />);
+      expect(screen.getByTestId("log").scrollTop).toBe(600);
+      expect(screen.getByRole("button", { name: "Latest" })).not.toBeNull();
+    });
 
     it("opens where the reader left it, off the end, with the way back showing", () => {
       const held: { top: number | null } = { top: null };

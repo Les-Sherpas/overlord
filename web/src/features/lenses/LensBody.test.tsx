@@ -1,6 +1,6 @@
 import { LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
 import { act, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lensDocumentOf } from "@/test/lensFrame";
 import { LensBody, type LensHost } from "./LensBody";
 
@@ -130,5 +130,67 @@ describe("a picture in a lens", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     post("data:image/png;base64,iVBORw0KGgo=");
     expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+});
+
+describe("a chat lens away from the view", () => {
+  /** The IntersectionObservers the frames made, and a way to say whether their box is near the view. */
+  let seen: { callback: IntersectionObserverCallback; target: Element | null }[] = [];
+  function nearView(near: boolean) {
+    act(() => {
+      for (const one of seen) {
+        one.callback(
+          [{ isIntersecting: near, target: one.target } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      }
+    });
+  }
+
+  beforeEach(() => {
+    seen = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        readonly one: { callback: IntersectionObserverCallback; target: Element | null };
+        constructor(callback: IntersectionObserverCallback) {
+          this.one = { callback, target: null };
+          seen.push(this.one);
+        }
+        observe(target: Element) {
+          this.one.target = target;
+        }
+        disconnect() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("drops its frame while away and keeps the room it took, then runs it again at that height", () => {
+    const view = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    nearView(true);
+    report(view.container.querySelector("iframe") as HTMLIFrameElement, 640);
+    nearView(false);
+    expect(view.container.querySelector("iframe")).toBeNull();
+    const room = view.container.querySelector<HTMLElement>("[data-lens-asleep]");
+    expect(room?.style.height).toBe("640px");
+    nearView(true);
+    expect(view.container.querySelector("iframe")?.style.height).toBe("640px");
+  });
+
+  it("opens at the height it last reported when its row is drawn again, before the new frame reports", () => {
+    const first = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    nearView(true);
+    report(first.container.querySelector("iframe") as HTMLIFrameElement, 640);
+    first.unmount();
+    const again = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    expect(again.container.querySelector<HTMLElement>("[data-lens-asleep]")?.style.height).toBe(
+      "640px",
+    );
+    nearView(true);
+    expect(again.container.querySelector("iframe")?.style.height).toBe("640px");
   });
 });

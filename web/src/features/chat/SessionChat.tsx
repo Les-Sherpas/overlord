@@ -214,8 +214,9 @@ export function SessionChat({
           loadEarlier={chat.loadEarlier}
           loading={!chat.loaded}
           place={{
+            held: conversations.heldWindow(project, session),
             keep: (top) => conversations.keepScroll(project, session, top),
-            top: conversations.scrollTop(project, session),
+            top: () => conversations.scrollTop(project, session),
           }}
           project={project}
           resend={resend}
