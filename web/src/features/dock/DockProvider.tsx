@@ -5,13 +5,15 @@
  * opener for a path in a message. An artifact the change stream says was published opens in the Artifacts tab, the focus
  * left where it is. Everything the dock draws and everything that drives it reads `useDock()`; a consumer
  * of one concern reads its narrow hook instead (`useDockLayoutOrNull`, `useDockItemsOrNull`, `useDockTerminalsOrNull`,
- * `useDockBrowsersOrNull`, `useDockPromptsOrNull`, `useDockCites`), which changes only when that concern does.
+ * `useDockBrowsersOrNull`, `useDockPromptsOrNull`, `useDockCites`, `useDockReaders`), which changes only when that
+ * concern does. A request to show an ask or a blocker (`readerRequests.ts`) opens its reader tab here.
  */
 
 import type { ResolvedFile } from "@overlord/api/files/resolve";
 import { pluginsQuery } from "@overlord/api/plugins/query";
 import { onStreamHeard } from "@overlord/api/shell/topicBus";
 import type { Citation, CiteChannel, CiteSink } from "@overlord/core/chat/cite";
+import type { ReaderPlace, ReaderTab } from "@overlord/core/dock/readers";
 import {
   type BrowserTab,
   type DockItem,
@@ -26,7 +28,11 @@ import {
   type Tab,
   type TerminalTab,
 } from "@overlord/core/dock/state";
-import { type FocusTarget, useDockController } from "@overlord/core/dock/useDockController";
+import {
+  type DockSidebar,
+  type FocusTarget,
+  useDockController,
+} from "@overlord/core/dock/useDockController";
 import type { OpenParam } from "@overlord/core/files/search";
 import type { ScreenRegistry } from "@overlord/core/plugins/registry";
 import { useQuery } from "@tanstack/react-query";
@@ -47,8 +53,31 @@ import { FileOpener } from "@/components/atoms/FileLink";
 import { browserStore } from "@/lib/storage";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useWidth } from "@/lib/useWidth";
+import { subscribeReaderRequests, takeReaderRequest } from "./readerRequests";
 
 /** The dock's state is remembered in this browser's storage. */
+
+/** The Questions and Blockers tabs: each shows its list or the reader of one entry (variant A, "Push"). */
+export type DockReaders = {
+  /** The tab's place; null while its tab is closed. */
+  readonly placeOf: (tab: ReaderTab) => ReaderPlace | null;
+  /**
+   * Opens (or shows) the tab; with `item`, at that entry's reader, else at the list. Remembers what the dock showed
+   * before (tab, width, folded or sheet state, the sidebar) when it was not already on a reader tab. On a desk frame
+   * that would be a sheet only because the sidebar is open, folds the sidebar to its icon rail first.
+   */
+  readonly open: (tab: ReaderTab, item?: string | null) => void;
+  /**
+   * Closes the tab and puts back what open() remembered (tab, width, folded/sheet, sidebar). The head button, Esc on
+   * the list, and the strip's × all call this. With the focus in the dock, it moves to the tab put back, or to the
+   * page head's dock button when the dock is folded again.
+   */
+  readonly close: (tab: ReaderTab) => void;
+  /** The head button: close when this tab is the one showing, else open at the list. */
+  readonly toggle: (tab: ReaderTab) => void;
+  /** Moves within a tab: list ⇄ reader, cursor, scroll, filter. */
+  readonly setPlace: (tab: ReaderTab, patch: Partial<ReaderPlace>) => void;
+};
 
 export type DockApi = {
   /** The workspace is one overlordd records: there is a dock to draw. */
@@ -140,6 +169,10 @@ export type DockApi = {
     readonly open: (session: string) => void;
     readonly close: (key: PromptTab) => void;
   };
+  /** The Questions and Blockers tabs. */
+  readonly readers: DockReaders;
+  /** The app sidebar a reader tab folds to its icon rail on a narrow desk (`DockSidebarLink`). Registers until the returned function runs. */
+  readonly registerSidebar: (sidebar: DockSidebar) => () => void;
   /** A mounted chat's cite function and unsent citations by session, registered by `SessionChat`. */
   readonly citeChannels: ReadonlyMap<string, CiteChannel>;
   readonly registerCiteChannel: (session: string, channel: CiteChannel) => () => void;
@@ -199,6 +232,7 @@ const DockBrowsersContext = createContext<DockBrowsers | null>(null);
 const DockPromptsContext = createContext<DockPrompts | null>(null);
 const DockCitesContext = createContext<DockCites | null>(null);
 const DockFocusContext = createContext<DockFocus | null>(null);
+const DockReadersContext = createContext<DockReaders | null>(null);
 
 function inShell<T>(value: T | null, hook: string): T {
   if (value === null) {
@@ -242,6 +276,16 @@ export function useDockBrowsersOrNull(): DockBrowsers | null {
 /** The dock's system-prompt tabs, or null outside the shell. */
 export function useDockPromptsOrNull(): DockPrompts | null {
   return use(DockPromptsContext);
+}
+
+/** The dock's Questions and Blockers tabs; throws outside the shell. */
+export function useDockReaders(): DockReaders {
+  return inShell(use(DockReadersContext), "useDockReaders");
+}
+
+/** The dock's Questions and Blockers tabs, or null outside the shell (a story or a test of one control). */
+export function useDockReadersOrNull(): DockReaders | null {
+  return use(DockReadersContext);
 }
 
 /** The chats' cite channels; throws outside the shell. */
@@ -294,6 +338,15 @@ export function DockProvider({
   const frameWidth = useWidth(frame);
   const [itemHosts, setItemHosts] = useState<ReadonlyMap<ItemTab, HTMLElement>>(new Map());
   const pages = useRef(new Map<ItemKind, ItemPage>());
+  const sidebar = useRef<DockSidebar | null>(null);
+  const registerSidebar = useCallback((link: DockSidebar) => {
+    sidebar.current = link;
+    return () => {
+      if (sidebar.current === link) {
+        sidebar.current = null;
+      }
+    };
+  }, []);
 
   const pushSearch = useCallback(
     (patch: Record<string, unknown>, replace: boolean) =>
@@ -307,6 +360,7 @@ export function DockProvider({
     phone,
     project,
     pushSearch,
+    sidebar,
     store: browserStore,
     url: { artifact: search.artifact ?? null, file: search.file, line: search.line },
     view: plugins.data,
@@ -368,6 +422,33 @@ export function DockProvider({
     });
   }, [enabled]);
 
+  const { close: closeReader, open: openReader, placeOf, setPlace, toggle } = dock.readers;
+  const readers = useMemo<DockReaders>(() => {
+    const focusInDock = () => document.activeElement?.closest("[data-dock]") != null;
+    return {
+      close: (tab) => closeReader(tab, focusInDock()),
+      open: (tab, item = null) => openReader(tab, item),
+      placeOf,
+      setPlace,
+      toggle: (tab) => toggle(tab, focusInDock()),
+    };
+  }, [closeReader, openReader, placeOf, setPlace, toggle]);
+
+  // An ask or a blocker named elsewhere (a pop-up, the centre, a page) opens at its reader, here.
+  const takeRequest = useEffectEvent(() => {
+    const request = takeReaderRequest();
+    if (request !== null) {
+      readers.open(request.tab, request.item);
+    }
+  });
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    takeRequest();
+    return subscribeReaderRequests(() => takeRequest());
+  }, [enabled]);
+
   const { activate, items, state } = dock;
   // A tab shown by the user selects its row on the page that owns it; the page draws the panel in the tab's body.
   const activateTab = useCallback(
@@ -406,6 +487,8 @@ export function DockProvider({
       },
       main,
       project,
+      readers,
+      registerSidebar,
       setFrame,
       workspace: workspace ?? project,
     }),
@@ -420,7 +503,9 @@ export function DockProvider({
       items,
       main,
       project,
+      readers,
       registerItemPage,
+      registerSidebar,
       setItemHost,
       workspace,
     ],
@@ -466,7 +551,9 @@ export function DockProvider({
               <DockPromptsContext value={dock.prompts}>
                 <DockCitesContext value={cites}>
                   <DockFocusContext value={focusRequest}>
-                    <FileOpener value={opener}>{children}</FileOpener>
+                    <DockReadersContext value={readers}>
+                      <FileOpener value={opener}>{children}</FileOpener>
+                    </DockReadersContext>
                   </DockFocusContext>
                 </DockCitesContext>
               </DockPromptsContext>

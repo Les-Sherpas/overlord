@@ -23,6 +23,11 @@ export function dropSettledDrafts(project: string, live: readonly { readonly id:
   }
 }
 
+/** The parts the owner left in ask `id`'s form, or undefined when none were touched. */
+export function peekAskDraft(project: string, id: number): readonly AskPart[] | undefined {
+  return drafts.get(project)?.get(id);
+}
+
 /** Forgets every draft, as signing out does. */
 export function clearDrafts(): void {
   drafts.clear();

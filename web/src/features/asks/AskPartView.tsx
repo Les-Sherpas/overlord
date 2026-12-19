@@ -197,11 +197,8 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
     onChange({ ...control, value: control.value === value ? null : value });
   return (
     <fieldset
-      className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-sm",
-        control.value === true ? "border-ok-border bg-ok-soft" : null,
-        control.value === false ? "border-destructive-border bg-destructive-soft" : null,
-      )}
+      className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-sm"
+      data-booldeck=""
       onKeyDown={(e) => {
         if (disabled || e.target instanceof HTMLInputElement) {
           return;
@@ -376,7 +373,10 @@ export function AskPartView({
       if (part.markdown !== undefined) {
         return (
           <div
-            className={cn("min-w-0 text-sm", lead ? "text-foreground" : "text-muted-foreground")}
+            className={cn(
+              "min-w-0 text-sm [&_p]:max-w-[68ch]",
+              lead ? "text-foreground" : "text-muted-foreground",
+            )}
           >
             <Markdown image={ImageThumb} text={part.markdown} />
           </div>
@@ -385,7 +385,9 @@ export function AskPartView({
       return part.heading ? (
         <h3 className={cn("font-medium text-foreground", WRAP)}>{part.text}</h3>
       ) : (
-        <p className={cn(lead ? "text-foreground" : "text-muted-foreground", WRAP)}>{part.text}</p>
+        <p className={cn("max-w-[68ch]", lead ? "text-foreground" : "text-muted-foreground", WRAP)}>
+          {part.text}
+        </p>
       );
     case "hidden":
       return null;

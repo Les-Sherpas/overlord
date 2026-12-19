@@ -427,7 +427,7 @@ async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a
             "mimic/claude-opus-5-5",
         ),
         ("vocab.session", "knight", "knight"),
-        ("merge.ecluse-repos", " a/b, c/d ", "a/b, c/d"),
+        ("merge.conventional-owners", " acme, globex ", "acme, globex"),
         ("sessions.mcp.lead", "hindsight", "hindsight"),
         ("sessions.mcp.orchestrator", "-slack", "-slack"),
         ("sessions.skills.worker", "git-*,-lavish", "git-*,-lavish"),

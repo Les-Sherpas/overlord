@@ -1,4 +1,4 @@
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -7,13 +7,11 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DockProvider } from "@/features/dock/DockProvider";
-import { lastNotice } from "@/test/notices";
+import { beforeEach, describe, expect, it } from "vitest";
+import { DockProvider, useDock } from "@/features/dock/DockProvider";
 import { QuestionsButton } from "./QuestionsButton";
-import { openQuestionsAt, setQuestionsOpen } from "./questionsMenu";
 
 const PROJECT = "/test/workspace";
 
@@ -68,15 +66,12 @@ const approval = (id: number, requester: string) => ({
 
 let snapshot: unknown = ASKING;
 let approvals: unknown[] = [];
-let calls: Call[] = [];
-
-afterEach(() => act(() => setQuestionsOpen(false)));
 
 beforeEach(() => {
   window.localStorage.clear();
   snapshot = ASKING;
   approvals = [];
-  calls = serve({
+  serve({
     "GET /api/approvals": () => ({ approvals }),
     "GET /api/node-approvals": () => ({ approvals: [] }),
     "GET /api/snapshot": () => snapshot,
@@ -85,11 +80,24 @@ beforeEach(() => {
   });
 });
 
+/** What the dock shows, for the tests to read: the active tab, and the Questions tab's place. */
+function DockProbe() {
+  const dock = useDock();
+  const place = dock.readers.placeOf("questions");
+  return (
+    <output data-testid="dock">
+      {dock.visible ? dock.active : "folded"}
+      {place === null ? "" : ` ${place.view}`}
+    </output>
+  );
+}
+
 function renderButton() {
   const root = createRootRoute({
     component: () => (
       <DockProvider main="Lead" project={PROJECT}>
         <QuestionsButton />
+        <DockProbe />
       </DockProvider>
     ),
   });
@@ -105,11 +113,6 @@ function renderButton() {
       />
     </QueryClientProvider>,
   );
-}
-
-async function openList() {
-  await userEvent.click(await screen.findByRole("button", { name: /waiting on you$/u }));
-  return await screen.findByRole("dialog", { name: "Questions" });
 }
 
 describe("the Questions button", () => {
@@ -134,236 +137,15 @@ describe("the Questions button", () => {
     expect(button.textContent).toBe("");
   });
 
-  it("says in one line that nothing waits when opened empty", async () => {
-    snapshot = { ...fixture, asks: [] };
+  it("toggles the dock's Questions tab at its list: pressed it opens, pressed again it closes", async () => {
     renderButton();
-    await userEvent.click(await screen.findByRole("button", { name: "Questions" }));
-    expect(await screen.findByText("Nothing waits on you.")).toBeTruthy();
-  });
-});
-
-describe("the Questions list", () => {
-  it("lists the main session's asks first, each oldest first, then the approvals, with each question in prose only", async () => {
-    approvals = [approval(7, "Ann")];
-    renderButton();
-    const list = await openList();
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows.map((r) => r.querySelector("p")?.textContent)).toEqual([
-      "Stripe's test key expired. Paste the new one?",
-      "Billing v2 is merged. Deploy it to production now?",
-      "Ship it?",
-      "Run merge admin ask for you?",
-    ]);
-    expect(rows[0]?.textContent).toMatch(/^Lead/u);
-    expect(rows[2]?.textContent).toMatch(/^Ann/u);
-  });
-
-  it("turns a question's age warn and semibold past a day only", async () => {
-    renderButton();
-    const list = await openList();
-    const age = (row: number) =>
-      within(within(list).getAllByRole("listitem")[row] as HTMLElement).getByText(/ago$/u);
-    expect(age(0)?.className).toMatch(/text-warn/u);
-    expect(age(0)?.className).toMatch(/font-semibold/u);
-    expect(age(1)?.className).not.toMatch(/text-warn/u);
-  });
-
-  it("draws a red bar and the reason on an urgent ask, an amber bar past a day, and red wins", async () => {
-    snapshot = {
-      ...ASKING,
-      asks: ASKING.asks.map((a) =>
-        a.id === 3 ? { ...a, slug: "billing-v2", urgent: "The key expires at noon." } : a,
-      ),
-    };
-    renderButton();
-    const list = await openList();
-    const rows = within(list).getAllByRole("listitem");
-    // Row 0 is the two-day-old urgent ask: stale and urgent, so red.
-    expect(rows[0]?.getAttribute("data-bar")).toBe("danger");
-    expect(rows[0]?.textContent).toContain("Urgent: The key expires at noon.");
-    expect(rows[1]?.getAttribute("data-bar")).toBeNull();
-  });
-
-  it("draws the amber bar on a stale ask that is not urgent", async () => {
-    renderButton();
-    const list = await openList();
-    expect(within(list).getAllByRole("listitem")[0]?.getAttribute("data-bar")).toBe("warn");
-  });
-
-  it("names the worker and its ticket in the asker line", async () => {
-    snapshot = {
-      ...ASKING,
-      asks: ASKING.asks.map((a) => (a.id === 1 ? { ...a, slug: "fix-login" } : a)),
-    };
-    renderButton();
-    const list = await openList();
-    expect(within(list).getByText("Ann · fix-login")).toBeTruthy();
-  });
-
-  it("answers a plain choice in one tap", async () => {
-    renderButton();
-    const list = await openList();
-    await userEvent.click(within(list).getByRole("button", { name: /^Now: /u }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { data: { go: "now" } },
-        path: "/api/asks/2/answer",
-      }),
-    );
-  });
-
-  it("says beside its choices why a one-tap answer was refused, without a toast", async () => {
-    serve({
-      "GET /api/approvals": () => ({ approvals: [] }),
-      "GET /api/node-approvals": () => ({ approvals: [] }),
-      "GET /api/snapshot": () => snapshot,
-      "POST /api/asks/:id/answer": () =>
-        Response.json({ error: "Lead's session is gone" }, { status: 409 }),
-    });
-    renderButton();
-    const list = await openList();
-    await userEvent.click(within(list).getByRole("button", { name: /^Now: /u }));
-    expect((await within(list).findByRole("alert")).textContent).toMatch(/^Couldn't send “Now”: /u);
-    expect(lastNotice()?.kind).not.toBe("error");
-  });
-
-  it("answers a form in its row, with Send and Decline, and opens no dialog and no second Answer", async () => {
-    renderButton();
-    const list = await openList();
-    const row = within(list).getAllByRole("listitem")[0] as HTMLElement;
-    expect(within(row).queryByRole("button", { name: /^Answer/u })).toBeNull();
-    expect(within(row).getByRole("button", { name: "Decline to answer…" })).toBeTruthy();
-    await userEvent.type(within(row).getByRole("textbox", { name: /key/iu }), "sk_test_1");
-    await userEvent.click(within(row).getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { data: { key: "sk_test_1" } },
-        path: "/api/asks/3/answer",
-      }),
-    );
-    expect(screen.queryByRole("dialog", { name: /^Answer/u })).toBeNull();
-  });
-
-  it("opens at the ask a pop-up, the centre or a task points at, its row scrolled to and focused", async () => {
-    renderButton();
-    await screen.findByRole("button", { name: /waiting on you$/u });
-    act(() => openQuestionsAt(3));
-    const list = await screen.findByRole("dialog", { name: "Questions" });
-    const row = within(list).getAllByRole("listitem")[0] as HTMLElement;
-    expect(row.hasAttribute("data-pointed")).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(within(row).getByRole("textbox")));
-    act(() => setQuestionsOpen(false));
-  });
-
-  it("approves an approval from its row", async () => {
-    approvals = [approval(7, "Ann")];
-    renderButton();
-    const list = await openList();
-    await userEvent.click(within(list).getByRole("button", { name: /^Approve: /u }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.path === "/api/approvals/7")).toMatchObject({
-        body: { decision: "approve" },
-        method: "POST",
-      }),
-    );
-  });
-
-  it("offers Cite on every row", async () => {
-    approvals = [approval(7, "Ann")];
-    renderButton();
-    const list = await openList();
-    expect(within(list).getAllByRole("button", { name: /^Cite/u })).toHaveLength(4);
-  });
-
-  it("answers a card with buttons in place: its body in a script-only frame, its buttons by emphasis, a tap sends the action", async () => {
-    const card = {
-      actions: [
-        { danger: false, default: true, id: "install", label: "Install" },
-        { danger: false, default: false, id: "revise", label: "Revise" },
-        { danger: true, default: false, id: "drop", label: "Drop it" },
-      ],
-      body: "<p>Tasks panel</p><button>Fake install</button>",
-      id: "tasks-panel",
-      title: "Tasks panel v2",
-    };
-    snapshot = {
-      ...fixture,
-      asks: [
-        {
-          slug: null,
-          urgent: null,
-          call: "toolu_9",
-          card,
-          created: iso(HOUR),
-          html: "<form></form>",
-          id: 9,
-          session: "Lead",
-        },
-      ],
-    };
-    renderButton();
-    const list = await openList();
-    const row = within(list).getByRole("listitem");
-    expect(within(row).getByRole("heading", { name: "Tasks panel v2" })).toBeTruthy();
-    expect(row.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(row.querySelector("iframe")?.getAttribute("title")).toBe("Tasks panel v2");
-    expect(row.querySelector("section")?.getAttribute("aria-label")).toBe("Card: Tasks panel v2");
-    expect(within(row).queryByText("Fake install")).toBeNull();
-    expect(within(row).getByRole("button", { name: /^Install: /u }).className).toMatch(
-      /\bbg-primary\b/u,
-    );
-    expect(within(row).getByRole("button", { name: /^Drop it: /u }).className).toMatch(
-      /\btext-destructive\b/u,
-    );
-    expect(within(row).queryByRole("button", { name: /^Answer/u })).toBeNull();
-    await userEvent.type(within(row).getByRole("textbox", { name: /^Note/u }), "  soon ");
-    await userEvent.click(within(row).getByRole("button", { name: /^Revise: /u }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { data: { action: "revise", note: "soon" }, lines: "Revise" },
-        path: "/api/asks/9/answer",
-      }),
-    );
-  });
-
-  it("declines a card from its row, ending the ask", async () => {
-    snapshot = {
-      ...fixture,
-      asks: [
-        {
-          slug: null,
-          urgent: null,
-          call: "toolu_9",
-          card: {
-            actions: [
-              { danger: false, default: true, id: "go", label: "Go" },
-              { danger: false, default: false, id: "no", label: "No" },
-            ],
-            id: "c",
-            title: "Go?",
-          },
-          created: iso(HOUR),
-          html: "<form></form>",
-          id: 9,
-          session: "Lead",
-        },
-      ],
-    };
-    renderButton();
-    const list = await openList();
-    await userEvent.click(within(list).getByRole("button", { name: "Decline to answer…" }));
-    await userEvent.click(within(list).getByRole("button", { name: "Decline" }));
-    await waitFor(() =>
-      expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { cancelled: true },
-        path: "/api/asks/9/answer",
-      }),
-    );
-  });
-
-  it("has no ×: a question is dismissed only by Decline", async () => {
-    renderButton();
-    const list = await openList();
-    expect(within(list).queryByRole("button", { name: /^Dismiss/u })).toBeNull();
+    const button = await screen.findByRole("button", { name: "3 asks waiting on you" });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(button);
+    expect(screen.getByTestId("dock").textContent).toBe("questions list");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(button);
+    expect(screen.getByTestId("dock").textContent).toBe("dashboard");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
   });
 });
