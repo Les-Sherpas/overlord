@@ -493,6 +493,11 @@ mod tests {
             (1, 1, expected),
             "the queue line counts the same jobs, with the usual time its earlier builds of that job set"
         );
+        assert_eq!(
+            ejected(&db),
+            1,
+            "a red écluse check is an ejection: it stays a failure of the head"
+        );
     }
 
     #[test]
