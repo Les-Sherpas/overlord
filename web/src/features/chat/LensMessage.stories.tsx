@@ -38,6 +38,7 @@ function read(id: string, title: string, html: string, ask: Ask | null) {
       session: "Ann",
       set_by: "Ann",
       set_ts: 1,
+      created_ts: 1,
       template: null,
       title,
     },

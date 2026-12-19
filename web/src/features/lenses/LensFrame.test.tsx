@@ -19,6 +19,7 @@ const LENS: Lens = {
   session: null,
   set_by: "builder-1",
   set_ts: 1,
+  created_ts: 1,
   template: null,
   title: "Deploys",
 };

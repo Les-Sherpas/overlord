@@ -295,6 +295,7 @@ describe("a session's chat lenses", () => {
         session: SESSION,
         set_by: SESSION,
         set_ts: 1,
+        created_ts: 1,
         template: null,
         title: "Ship the release?",
       }),
@@ -312,6 +313,60 @@ describe("a session's chat lenses", () => {
     });
     expect(lensDocumentOf(frame)).toContain("<p>Ready to ship</p>");
     expect(lenses[0]?.querySelector("iframe")).toBeNull();
+  });
+});
+
+describe("a chat lens set outside a tool call", () => {
+  it("draws in the chat at its first set time though no lens_set call of the transcript anchors it", async () => {
+    serve({
+      "GET /api/snapshot": () => snapshotFixture,
+      "GET /api/egress": () => ({ hosts: [], secrets: [] }),
+      "GET /api/lenses": () => ({
+        lenses: [
+          {
+            actions: [],
+            ask: null,
+            created_ts: (AT + 45_000) / 1000,
+            html: "<p>From a shell</p>",
+            id: "from-bash",
+            placement: "chat",
+            script: null,
+            session: SESSION,
+            set_by: SESSION,
+            set_ts: (AT + 45_000) / 1000,
+            template: null,
+            title: "Set from bash",
+          },
+        ],
+      }),
+      "GET /api/lenses/:id": () => ({
+        actions: [],
+        ask: null,
+        created_ts: (AT + 45_000) / 1000,
+        html: "<p>From a shell</p>",
+        id: "from-bash",
+        placement: "chat",
+        script: null,
+        session: SESSION,
+        set_by: SESSION,
+        set_ts: (AT + 45_000) / 1000,
+        template: null,
+        title: "Set from bash",
+      }),
+      "GET /api/sessions": () => [],
+    });
+    const log = await renderTranscript();
+    const lens = await within(log).findByRole("article", { name: "Lens: Set from bash" });
+    const reply = within(log).getByText("It is moving.");
+    const next = within(log).getByText("And the review?");
+    expect(reply.compareDocumentPosition(lens) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lens.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const frame = await waitFor(() => {
+      const found = lens.querySelector("iframe");
+      expect(found).toBeTruthy();
+      return found as HTMLIFrameElement;
+    });
+    expect(lensDocumentOf(frame)).toContain("<p>From a shell</p>");
   });
 });
 

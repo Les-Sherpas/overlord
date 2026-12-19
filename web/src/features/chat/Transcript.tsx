@@ -1,3 +1,4 @@
+import { type Lens, lensesQuery } from "@overlord/api/lenses/query";
 import type { Citation } from "@overlord/core/chat/cite";
 import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fold";
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
@@ -11,6 +12,7 @@ import {
   MOTION_EASE_MOVE,
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -263,6 +265,9 @@ function SessionRow({
   );
 }
 
+/** No stored chat lens: one array, so the model's memo holds while the read is pending or failed. */
+const NO_LENSES: readonly Lens[] = [];
+
 /**
  * The conversation: persisted entries, then the messages streaming live. A tool line and its result are one folded
  * call; a result whose call is out of view is drawn alone. Each run of thinking and calls between two messages folds
@@ -286,7 +291,14 @@ export function Transcript({
   loadEarlier,
   place,
 }: TranscriptProps) {
-  const { revised, streaming, turns } = useTranscriptModel(state);
+  // The chat's stored lenses: one set from a shell or a script has no `lens_set` call to draw it in place of, so the
+  // model draws it where it was first set.
+  const stored = useQuery(lensesQuery(project, { placement: "chat", session }));
+  const { revised, streaming, turns } = useTranscriptModel(
+    state,
+    stored.data?.lenses ?? NO_LENSES,
+    !history.more,
+  );
   // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
   // that any absence is a wait.
   const blank = turns.length === 0 && sent.length === 0 && !history.more;
