@@ -15,11 +15,12 @@ const SOURCES: Record<string, string> = import.meta.glob(
   { eager: true, import: "default", query: "?raw" },
 );
 
-const HEADER_SIZED = /size=["']((?:icon-)?header)["']|\bCOMPACT_ICON\b/u;
+const HEADER_SIZED = /size=\{?[^}>]*["'](?:icon-)?header["']|\bCOMPACT_ICON\b/u;
 
 const ALLOWED: Record<string, string> = {
   "components/atoms/Input.tsx": "the field's header size",
   "components/molecules/Dialog.tsx": "the dialog's close",
+  "components/molecules/HeaderIconButton.tsx": "the header icon button itself",
   "components/molecules/ImageViewer.tsx": "the viewer's own bar",
   "components/molecules/Sheet.tsx": "the sheet's close",
   "features/dock/DockTabs.tsx": "the tab strip's close",
@@ -53,5 +54,8 @@ describe("header buttons", () => {
     expect(offenders({ "/src/x.tsx": '<Button size="header">' })).toEqual(["x.tsx"]);
     expect(offenders({ "/src/x.tsx": "<Button className={COMPACT_ICON}>" })).toEqual(["x.tsx"]);
     expect(offenders({ "/src/x.tsx": '<Button size="sm">' })).toEqual([]);
+    expect(offenders({ "/src/x.tsx": '<Button size={c ? "icon-header" : "sm"}>' })).toEqual([
+      "x.tsx",
+    ]);
   });
 });

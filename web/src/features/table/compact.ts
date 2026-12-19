@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
  * border, so it reaches 5px past the padding edge. A page's own tools use it too, so they fold the same way.
  */
 export const COMPACT_ICON =
-  "relative @max-3xl/toolbar:text-muted-foreground @max-3xl/toolbar:hover:text-foreground @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 pointer-coarse:@max-3xl/toolbar:mx-[3px] pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-[5px] pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
+  "relative @max-3xl/toolbar:text-muted-foreground @max-3xl/toolbar:hover:text-foreground @max-3xl/toolbar:aria-expanded:text-foreground @max-3xl/toolbar:size-header-control @max-3xl/toolbar:gap-0 @max-3xl/toolbar:px-0 pointer-coarse:@max-3xl/toolbar:mx-[3px] pointer-coarse:@max-3xl/toolbar:w-9 pointer-coarse:@max-3xl/toolbar:after:absolute pointer-coarse:@max-3xl/toolbar:after:-inset-x-[5px] pointer-coarse:@max-3xl/toolbar:after:inset-y-0";
 
 /**
  * A page tool that can step aside: drawn as a header button (the label from `@3xl`, an icon under it) where the toolbar
