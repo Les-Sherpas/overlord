@@ -149,6 +149,7 @@ jobs:
       - name: nextest, partition ${{ matrix.partition }} of ${{ strategy.job-total }}
         run: |
           . scripts/ci/linux-env-rust.sh
+          mkdir -p target/llvm-cov-target
           scripts/ci/isolated-env.sh cargo llvm-cov nextest --archive-file "$RUNNER_TEMP/rust-tests.tar.zst" \
             --partition "hash:${{ matrix.partition }}/${{ strategy.job-total }}" --no-fail-fast --no-report
       - name: merge the partition's profiles
