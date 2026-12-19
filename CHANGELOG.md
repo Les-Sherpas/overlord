@@ -2,6 +2,29 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [15.5.0](https://github.com/Les-Sherpas/overlord/compare/v15.4.0...v15.5.0) (2026-12-19)
+
+
+### Features
+
+* **blockers:** end a broken-agent card when its session works again ([#378](https://github.com/Les-Sherpas/overlord/issues/378)) ([7cae771](https://github.com/Les-Sherpas/overlord/commit/7cae7718f9ff61e8f60d379d150cd1b0eb604e32))
+* **ci:** catch missing .synthetic markers in check-light before push ([#383](https://github.com/Les-Sherpas/overlord/issues/383)) ([feca637](https://github.com/Les-Sherpas/overlord/commit/feca6373f4a372f387f97e4a49238f4802afa2e1))
+* **lenses:** `lens_set` refuses `actions` and the `decision` template; ask with `question` ([#386](https://github.com/Les-Sherpas/overlord/issues/386)) ([5d939c2](https://github.com/Les-Sherpas/overlord/commit/5d939c2794e7bb34c918f52a5ee1e56c608b5d3e))
+* **panel:** Agentation annotations on the panel and mockups (experimental) ([#379](https://github.com/Les-Sherpas/overlord/issues/379)) ([89e110a](https://github.com/Les-Sherpas/overlord/commit/89e110a9a3ec153746130c7ccb566efd2b145f08))
+* **questions:** one templated question tool, lenses only show ([#386](https://github.com/Les-Sherpas/overlord/issues/386)) ([5d939c2](https://github.com/Les-Sherpas/overlord/commit/5d939c2794e7bb34c918f52a5ee1e56c608b5d3e))
+
+
+### Bug Fixes
+
+* **chat:** returning to a chat no longer drops its cached conversation ([#377](https://github.com/Les-Sherpas/overlord/issues/377)) ([a083335](https://github.com/Les-Sherpas/overlord/commit/a0833356bdc9ca57eaf509777dbd8cf5b0a0887f))
+* **chat:** show a chat lens set from a shell or script ([#382](https://github.com/Les-Sherpas/overlord/issues/382)) ([a52a247](https://github.com/Les-Sherpas/overlord/commit/a52a2472fcc46e403df98ed6189b32ed940dc065))
+* **chat:** the chat scrolls with the pointer over a lens ([#385](https://github.com/Les-Sherpas/overlord/issues/385)) ([b1f72c9](https://github.com/Les-Sherpas/overlord/commit/b1f72c93e696f19c6a79c54386cfdcc10389908e))
+
+
+### Performance Improvements
+
+* **chat:** draw only the turns near the view, so returning to a long chat is instant ([#384](https://github.com/Les-Sherpas/overlord/issues/384)) ([a4b1e45](https://github.com/Les-Sherpas/overlord/commit/a4b1e459749eb3806dcd339fcd66572d68ba3221))
+
 ## [15.4.0](https://github.com/Les-Sherpas/overlord/compare/v15.3.0...v15.4.0) (2026-12-19)
 
 
