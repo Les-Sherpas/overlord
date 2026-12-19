@@ -116,6 +116,10 @@ async fn run(
     let attempt = async {
         let _one_at_a_time = SLUG_PICK.lock().await;
         let slug = free_slug(s, key, &run_slug(name, now))?;
+        // Tests poll two runs on one thread: let the other one run here, between the pick and the ticket's record, as
+        // a multi-threaded daemon can, so a run that skips `SLUG_PICK` collides deterministically.
+        #[cfg(test)]
+        tokio::task::yield_now().await;
         let title = ticket_title(&args.title);
         let body = format!(
             "{}\n\n---\nScheduled run of `{name}` (`{schedule}`), fired {}.",
