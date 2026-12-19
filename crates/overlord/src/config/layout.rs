@@ -230,6 +230,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("panel.section.todos"),
             id("chat.internal-notices"),
             id("panel.section.progress"),
+            id("panel.section.graph"),
             id("panel.usage-reset"),
             id("chantiers.file"),
             id("chantiers.done-file"),
