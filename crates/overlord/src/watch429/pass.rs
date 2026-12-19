@@ -487,6 +487,7 @@ fn worker_dispatch(d: &TicketDispatch) -> Dispatch<'_> {
         opened_by: None,
         follows: None,
         profile: crate::profile::Profile::Worker,
+        custom: None,
         model: Some(&d.model),
         placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
     }

@@ -227,3 +227,10 @@ POST /api/plugins/{id}/allow added the new `l` enum value to the `screens/items/
 GET /api/plugins added `subschema #9` to the `plugins/items/permissions/items` response property `oneOf` list for the response status `200`
 POST /api/plugins/{id}/allow added `subschema #9` to the `permissions/items` response property `oneOf` list for the response status `200`
 POST /api/task-deps/clear API path removed without deprecation
+GET /api/schedules removed the enum constraint from the `roles/items/id` response property for the response status `200`
+GET /api/schedules removed the enum constraint from the `schedules/items/profile` response property for the response status `200`
+POST /api/schedules removed the enum constraint from the `profile` response property for the response status `200`
+PUT /api/schedules/{name} removed the enum constraint from the `profile` response property for the response status `200`
+POST /api/schedules/{name}/pause removed the enum constraint from the `profile` response property for the response status `200`
+POST /api/schedules/{name}/resume removed the enum constraint from the `profile` response property for the response status `200`
+POST /api/schedules/{name}/run removed the enum constraint from the `schedule/profile` response property for the response status `200`

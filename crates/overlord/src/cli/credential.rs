@@ -66,10 +66,15 @@ fn asker(k: &Keyed) -> Result<Option<String>, Error> {
     }
     let session = require_session(&k.db, &k.key, &GATE, &k.caller)?;
     let role = Role::of(profile_in(&k.db(), &k.key, &session)?);
-    if !matches!(role, Role::Builder | Role::Main) {
+    // A custom role (`crate::roles`) uses the vault exactly when its row says so, whatever its placement's built-in.
+    let custom = crate::roles::session_role(&k.db(), &k.key, &session)?;
+    let allowed = custom
+        .as_ref()
+        .map_or(matches!(role, Role::Builder | Role::Main), |c| c.vault);
+    if !allowed {
+        let name = custom.as_ref().map_or(role.name(), |c| c.name.as_str());
         return Err(Error::refused(format!(
-            "{session} is a {} session, and only builders and the main session use the vault",
-            role.name()
+            "{session} is a {name} session, and only builders, the main session and the custom roles that use the vault use it"
         )));
     }
     Ok(Some(session))

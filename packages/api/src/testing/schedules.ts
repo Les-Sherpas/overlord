@@ -6,7 +6,7 @@ import type {
   UserSchedule,
 } from "../client/types.gen";
 
-/** The two roles a schedule may run as, as `GET /api/schedules` lists them. */
+/** The roles a schedule may run as, as `GET /api/schedules` lists them: the two built-ins, then a custom role. */
 export const SCHEDULE_ROLES: readonly ScheduleRole[] = [
   {
     about: "Changes code: a worktree, a branch and a pull request through the merge queue.",
@@ -19,6 +19,12 @@ export const SCHEDULE_ROLES: readonly ScheduleRole[] = [
     default_model: "mimic/claude-haiku-5-5",
     id: "documentalist",
     label: "documentalist",
+  },
+  {
+    about: "runs a task: no repository, no pull request",
+    default_model: "mimic/claude-haiku-5-5",
+    id: "generic",
+    label: "generic",
   },
 ];
 

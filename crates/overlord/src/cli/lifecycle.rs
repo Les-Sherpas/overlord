@@ -130,15 +130,9 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
     }
     let todos = ctx.args.strs("todo").unwrap_or_default().to_vec();
     let repo = ctx.inputs.repo_arg(ctx.args.str("repo"))?;
-    let profile = match ctx.args.str("profile") {
-        None => Profile::Worker,
-        Some(name) => Profile::parse(name)
-            .filter(|p| p.is_ticket_session())
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "no ticket profile {name:?}: dispatch to `worker` (code, fixes, features) or `documentalist` (reports, documents, research, audits)"
-                ))
-            })?,
+    let role = match ctx.args.str("profile") {
+        None => crate::roles::TicketRole::builtin(Profile::Worker),
+        Some(name) => crate::roles::ticket_role(&k.swarm.db(), &k.key, name)?,
     };
     let placement = PlacementInputs {
         target: ctx.args.str("on").map(Target::named),
@@ -165,7 +159,8 @@ async fn dispatch_verb(mut ctx: Ctx) -> Result<Output, Error> {
         todos: &todos,
         opened_by: by.as_deref(),
         follows: ctx.args.str("follows"),
-        profile,
+        profile: role.profile,
+        custom: role.custom.as_ref(),
         model: None,
         placement: &placement,
     };

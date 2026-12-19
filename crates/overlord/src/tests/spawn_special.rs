@@ -105,13 +105,14 @@ struct Sessions {
 }
 
 /// What `/api/mcp`'s `tools/list` answers `token`: the gate's `token_owner`, then the caller's role
-/// (`caller::profile_in`) and its tools, Vigie off. None for a token that proves no session.
+/// (`caller::profile_in`), the custom role it runs, and its tools, Vigie off. None for a token that proves no session.
 fn mcp_tools_of(db: &Db, env: &Env, token: &str) -> BTreeSet<String> {
     let Some(TokenOwner::Session { workspace, session }) = token_owner(db, token).unwrap() else {
         return BTreeSet::new();
     };
     let role = Role::of(profile_in(db, &workspace, &session).unwrap());
-    for_role(tools(env).unwrap(), role, false)
+    let custom = crate::roles::session_role(db, &workspace, &session).unwrap();
+    crate::cli::tools::for_session(tools(env).unwrap(), role, custom.as_ref(), false, false)
         .map(|t| t.name.clone())
         .collect()
 }
@@ -469,7 +470,7 @@ fn started_prompt(fx: &Fx, n: usize) -> String {
 #[tokio::test]
 async fn a_spawned_documentalist_has_no_merge_tools_no_merge_procedure_and_the_truth_first_brief() {
     let fx = Fx::new();
-    let spawned = spawn_ticket_session(&fx.swarm, KEY, None, Profile::Documentalist, None)
+    let spawned = spawn_ticket_session(&fx.swarm, KEY, None, Profile::Documentalist, None, None)
         .await
         .unwrap();
     let found = fx.sessions.mcp_at_start.lock().unwrap().clone();
@@ -526,6 +527,7 @@ fn documentalist_dispatch<'a>(slug: &'a str, to: Option<&'a str>) -> Dispatch<'a
         opened_by: None,
         follows: None,
         profile: Profile::Documentalist,
+        custom: None,
         model: None,
         placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
     }
@@ -581,6 +583,7 @@ async fn a_worker_ticket_needs_a_repository_and_a_documentalist_one_does_not() {
     let exec = overlord_core::exec::FakeExec::new();
     let worker = Dispatch {
         profile: Profile::Worker,
+        custom: None,
         ..documentalist_dispatch("fix-guard", None)
     };
     let refused = dispatch(&fx.swarm, &exec, KEY, &worker).await.unwrap_err();
@@ -596,6 +599,115 @@ async fn a_worker_ticket_needs_a_repository_and_a_documentalist_one_does_not() {
     )
     .await
     .unwrap();
+}
+
+/// `generic`, made the way the main session makes it: a scratch custom role with the memory tools, no vault.
+fn make_generic(fx: &Fx) -> crate::roles::CustomRole {
+    crate::roles::set(
+        &fx.db(),
+        KEY,
+        &crate::roles::RoleSet {
+            name: "generic",
+            description: "runs a task: no repository, no pull request",
+            icon: Some("🧰"),
+            placement: crate::roles::Placement::Scratch,
+            tools: &[crate::roles::ToolGroup::Memory],
+            vault: false,
+            model: None,
+            prompt: "You are {{ W }}, a generic session: do the task with the tools and skills you have, report the result in your ticket note, and close the ticket with `subject_close` when done.",
+            by: "Lead",
+            now: T,
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_generic_ticket_runs_in_a_scratch_directory_with_no_repository_worktree_or_slot_on_its_own_prompt()
+ {
+    let fx = Fx::new();
+    let generic = make_generic(&fx);
+    let exec = overlord_core::exec::FakeExec::new();
+    let d = Dispatch {
+        custom: Some(&generic),
+        ..documentalist_dispatch("free-disk", None)
+    };
+    let out = dispatch(&fx.swarm, &exec, KEY, &d).await.unwrap();
+    let name = out["session"].as_str().unwrap().to_owned();
+    let ticket = crate::store::tickets::record_of(&fx.db(), KEY, "free-disk").unwrap();
+    assert_eq!(
+        (
+            &ticket.repo,
+            &ticket.worktree,
+            &ticket.branch,
+            crate::store::task_links::primary_pr(&fx.db(), KEY, "free-disk").unwrap()
+        ),
+        (&None, &None, &None, None),
+        "no repository, worktree, branch or pull request"
+    );
+    let row = crate::store::sessions::read_session(&fx.db(), KEY, &name)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.profile,
+        Some(Profile::Documentalist),
+        "it runs with the documentalist's standing, which the guard refuses the delivery cycle"
+    );
+    assert_eq!(
+        crate::roles::session_role_name(&fx.db(), KEY, &name)
+            .unwrap()
+            .as_deref(),
+        Some("generic")
+    );
+    assert!(
+        fx.label(&row.pane.clone().unwrap())
+            .unwrap()
+            .starts_with("🧰 "),
+        "its home shows the role's icon"
+    );
+    assert_eq!(
+        fx.rpc.lock().unwrap().specs[0]["env"]["OVERLORD_PROFILE"],
+        json!("documentalist"),
+        "the guard reads the documentalist's standing: no commit, push, pull request or merge"
+    );
+    let prompt = started_prompt(&fx, 0);
+    assert!(
+        prompt.contains(&format!("You are {name}, a generic session")),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("find the truth, NOT to please"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("<rule id=\"slot-roles\">"), "{prompt}");
+    assert!(!prompt.contains("<rule id=\"gate\">"), "{prompt}");
+    let tools = fx.sessions.mcp_at_start.lock().unwrap().clone();
+    let tools = &tools[0];
+    for kept in ["subject_note", "subject_close", "memory_retain"] {
+        assert!(tools.contains(kept), "{kept}: {tools:?}");
+    }
+    for withheld in ["merge_order", "lens_set", "credential_grant"] {
+        assert!(!tools.contains(withheld), "{withheld}: {tools:?}");
+    }
+
+    let worker = spawn_session(&fx.swarm, KEY, None).await.unwrap();
+    let refused = dispatch(
+        &fx.swarm,
+        &exec,
+        KEY,
+        &Dispatch {
+            custom: Some(&generic),
+            ..documentalist_dispatch("free-disk-2", Some(&worker.name))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("is a worker session and this ticket is for a generic one"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
