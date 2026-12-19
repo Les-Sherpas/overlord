@@ -193,7 +193,9 @@ jobs:
           . scripts/ci/linux-env-rust.sh
           archive="$RUNNER_TEMP/rust-tests.tar.zst"
           mkdir -p target/llvm-cov-target
-          tar --zstd -xf "$archive" -C target/llvm-cov-target
+          # The extraction is nextest's own (`--extract-to`); no test is selected, so no profile is written.
+          cargo llvm-cov nextest --archive-file "$archive" --no-report -E 'none()' --no-tests=pass
+          rm -f target/llvm-cov-target/*.profraw
           ls -l "$RUNNER_TEMP"/profiles
           time scripts/ci/llvm-profdata.sh merge -sparse "$RUNNER_TEMP"/profiles/*.profdata \
             -o "target/llvm-cov-target/$(basename "$PWD").profdata"
