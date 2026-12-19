@@ -2,7 +2,8 @@
  * Overlord's service worker: the app shell, and nothing else. `vite-plugin-pwa.ts` fills in the two placeholders for
  * each production build; the dev server never registers it.
  *
- * - `/api/*`, `/lavish/*` (an artifact's frame, whose load is a navigation), `/healthz`, the worker itself and every
+ * - `/api/*`, `/lavish/*` (an artifact's frame, whose load is a navigation), `/lens-frame.html` (a lens frame's shell,
+ *   a navigation the SPA's `index.html` must never answer), `/healthz`, the worker itself and every
  *   path it does not know go to the network untouched: no read, no event stream, no auth answer is ever cached.
  * - A page load asks the network first, so a running Mac always serves the shell it has now; only when the Mac
  *   cannot be reached (or takes longer than `NAVIGATION_TIMEOUT_MS`) does this build's cached `index.html` answer.
@@ -28,6 +29,7 @@ function policy(pathname, mode) {
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname.startsWith("/lavish/") ||
+    pathname === "/lens-frame.html" ||
     pathname === "/healthz" ||
     pathname === "/sw.js"
   ) {

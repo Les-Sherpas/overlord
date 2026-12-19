@@ -2,7 +2,16 @@
  * The document a lens's HTML is drawn in (`LensBody`): the CSP, the base sheet that makes an
  * unstyled body look like the chat around it, and the script that reports its height to the host. The frame has an
  * opaque origin and reads nothing of the page, so the theme reaches it as literal values written into the sheet.
+ *
+ * The frame loads `LENS_FRAME_URL`, never a `srcdoc`: a `srcdoc` (like a `blob:` or `data:` document) inherits the
+ * page's CSP, whose `script-src` admits no inline script, so none of the frame's scripts would run (no height report,
+ * no bridge, no theme) and the frame would stay at its first height. The shell at that URL is served with
+ * `LENS_FRAME_CSP`; it posts `LENS_READY`, the host answers with `LENS_DOCUMENT` carrying `lensDocument(…)`, and the
+ * shell writes it over itself (`document.write`), so the lens's document runs under the frame's own CSP.
  */
+
+/** The lens frame's shell (`web/public/lens-frame.html`), served by overlordd with `LENS_FRAME_CSP`. */
+export const LENS_FRAME_URL = "/lens-frame.html";
 
 /**
  * `sandbox="allow-scripts"` alone gives the frame an opaque origin; this CSP closes the network (no `connect-src` and no
@@ -11,6 +20,17 @@
  */
 export const LENS_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:";
+
+/**
+ * The header overlordd sends with `LENS_FRAME_URL` (`crates/overlord/src/api/static_files.rs` holds the same text):
+ * `LENS_CSP`, opaque even when opened outside a frame (`sandbox allow-scripts`), framed by the app alone.
+ */
+export const LENS_FRAME_CSP = `sandbox allow-scripts; ${LENS_CSP}; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
+
+/** The message the shell posts once it listens: the host answers with `LENS_DOCUMENT`. */
+export const LENS_READY = "overlord-lens-ready";
+/** The message the host posts to the shell: `html`, the whole document (`lensDocument`), written over the shell. */
+export const LENS_DOCUMENT = "overlord-lens-document";
 
 /** The message the frame posts each time its content changes height. */
 export const LENS_HEIGHT = "overlord-card-height";
@@ -122,11 +142,11 @@ const OPENABLE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|avif);/u;
 const FRAME_SCRIPT = `(()=>{const r=document.documentElement;new ResizeObserver(()=>parent.postMessage({kind:"${LENS_HEIGHT}",height:Math.ceil(r.getBoundingClientRect().height)},"*")).observe(r);const ok=${OPENABLE_IMAGE.toString()};const mark=()=>{for(const i of document.images){if(!i.hasAttribute("data-lens-open")&&ok.test(i.currentSrc||i.src)){i.setAttribute("data-lens-open","");i.tabIndex=0;i.setAttribute("role","button");i.setAttribute("aria-label","Open "+(i.alt||"the picture")+" full size")}}};new MutationObserver(mark).observe(r,{childList:true,subtree:true,attributes:true,attributeFilter:["src"]});const open=e=>{const i=e.target instanceof Element?e.target.closest("img[data-lens-open]"):null;if(!i)return;if(e.type==="keydown"&&e.key!=="Enter"&&e.key!==" ")return;e.preventDefault();parent.postMessage({kind:"${LENS_IMAGE}",src:i.currentSrc||i.src,name:i.alt||"Picture"},"*")};addEventListener("click",open);addEventListener("keydown",open);addEventListener("message",e=>{const d=e.data;if(e.source===parent&&d&&d.kind==="${LENS_THEME}"&&typeof d.sheet==="string"){const s=document.getElementById("${SHEET_ID}");if(s)s.textContent=d.sheet}})})()`;
 
 /**
- * The frame's `srcdoc`: the CSP, the design-system kit (`kit`: its layer order, tokens and classes), the theme's base
- * sheet and the frame's script ahead of the lens's HTML, which the parser puts after them, so a `<style>` of the lens's
- * comes later and wins any tie.
+ * The frame's document, posted to the shell (`LENS_DOCUMENT`): the CSP, the design-system kit (`kit`: its layer order,
+ * tokens and classes), the theme's base sheet and the frame's script ahead of the lens's HTML, which the parser puts
+ * after them, so a `<style>` of the lens's comes later and wins any tie.
  */
-export function lensSrcDoc(html: string, sheet: string, kit: string, bridge?: string): string {
+export function lensDocument(html: string, sheet: string, kit: string, bridge?: string): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
   return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${html}`;
 }
@@ -168,6 +188,11 @@ export function lensLoopGuard(
     tripped = changes.length > limit;
     return !tripped;
   };
+}
+
+/** Whether a frame's message is the shell's `LENS_READY`. */
+export function isLensReady(data: unknown): boolean {
+  return typeof data === "object" && data !== null && "kind" in data && data.kind === LENS_READY;
 }
 
 /** The height a frame's message reports, or null for any other message. */

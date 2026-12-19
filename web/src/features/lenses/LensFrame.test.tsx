@@ -1,6 +1,7 @@
 import { configureApi } from "@overlord/api/client";
 import type { Lens } from "@overlord/api/lenses/query";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
+import { LENS_DOCUMENT, LENS_FRAME_URL, LENS_READY } from "@overlord/core/lenses/frame";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -65,7 +66,13 @@ describe("a lens frame's bridge", () => {
   it("answers a GET through the lens's read route, and ignores a message from another window", async () => {
     const { calls, frame, posted, target } = mount();
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(frame.getAttribute("srcdoc")).toContain("window.overlord");
+    expect(frame.getAttribute("src")).toBe(LENS_FRAME_URL);
+    fromFrame({ kind: LENS_READY }, target);
+    expect(posted).toHaveBeenCalledWith(
+      { html: expect.stringContaining("window.overlord"), kind: LENS_DOCUMENT },
+      "*",
+    );
+    posted.mockClear();
 
     fromFrame(request(1, "GET", "/api/snapshot"), window);
     fromFrame(request(2, "GET", "/api/snapshot"), target);

@@ -165,6 +165,7 @@ describe("the service worker", () => {
     "/lavish/v/c4p/artifact/k3y/img/chart.png",
     "/lavish/v/c4p/sdk.js?key=k3y",
     "/lavish/v/c4p/_overlord/theme.css",
+    "/lens-frame.html",
   ])("leaves %s to the network, untouched and uncached", async (path) => {
     const worker = boot();
     await worker.lifecycle("install");

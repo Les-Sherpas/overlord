@@ -58,6 +58,39 @@ async fn serves_index_html_for_root_and_unknown_spa_paths_files_as_themselves() 
 }
 
 #[tokio::test]
+async fn serves_the_lens_frame_shell_under_its_own_csp_that_runs_inline_scripts() {
+    let f = Fixture::new();
+    let dist = bundle();
+    fs::write(
+        dist.path().join("lens-frame.html"),
+        "<script>shell</script>",
+    )
+    .unwrap();
+    let api = serve(&f, Some(dist.path()));
+    let shell = send(&api, Method::GET, "/lens-frame.html", &As::Nobody, None).await;
+    assert_eq!(shell.status, StatusCode::OK, "{}", shell.text);
+    assert!(shell.text.contains("shell"), "{}", shell.text);
+    // The page's CSP would block every inline script of the lens document the shell is handed.
+    assert_eq!(
+        shell.header("content-security-policy"),
+        Some(
+            "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; \
+script-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        )
+    );
+    // Every other page keeps the app's CSP.
+    let root = send(&api, Method::GET, "/", &As::Nobody, None).await;
+    assert!(
+        !root
+            .header("content-security-policy")
+            .unwrap()
+            .contains("'unsafe-inline'; img-src data:"),
+        "{:?}",
+        root.header("content-security-policy")
+    );
+}
+
+#[tokio::test]
 async fn leaves_api_and_healthz_to_the_api() {
     let f = Fixture::new();
     let dist = bundle();

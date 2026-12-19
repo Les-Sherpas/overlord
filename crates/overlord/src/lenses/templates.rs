@@ -227,7 +227,7 @@ fn link(label: &str, href: &str) -> String {
     )
 }
 
-/// `raw` as inline HTML: `code`, **bold** and [label](https://…); every other character escaped. A link that is no
+/// `raw` as inline HTML: `code`, **bold**, *italic* and [label](https://…); every other character escaped. A link that is no
 /// https link is refused, never drawn.
 fn inline(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
@@ -243,6 +243,15 @@ fn inline(raw: &str) -> Result<String, String> {
         {
             let _ = write!(out, "<strong>{}</strong>", inline(&after[..end])?);
             rest = &after[end + 2..];
+        } else if c == '*'
+            && let Some(after) = rest.strip_prefix('*')
+            && !after.starts_with(|n: char| n.is_whitespace() || n == '*')
+            && let Some(end) = after
+                .find('*')
+                .filter(|end| *end > 0 && !after[..*end].ends_with(char::is_whitespace))
+        {
+            let _ = write!(out, "<em>{}</em>", inline(&after[..end])?);
+            rest = &after[end + 1..];
         } else if c == '['
             && let Some(mid) = rest.find("](")
             && let Some(end) = rest[mid + 2..].find(')')
@@ -263,17 +272,14 @@ fn inline(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn rows(items: &[String], inline_text: bool) -> Result<String, String> {
+/// Prose rows: wrap to as many lines as they need, Markdown inline like `text`.
+fn rows(items: &[String]) -> Result<String, String> {
     let mut html = String::from("<ul class=\"ov-list\">");
     for item in items {
-        let item = if inline_text {
-            inline(item)?
-        } else {
-            escape(item)
-        };
+        let item = inline(item)?;
         let _ = write!(
             html,
-            "<li class=\"ov-row\"><span class=\"ov-row-title\">{item}</span></li>"
+            "<li class=\"ov-row\"><span class=\"ov-row-title ov-row-prose\">{item}</span></li>"
         );
     }
     html.push_str("</ul>");
@@ -301,7 +307,7 @@ fn markdown(text: &str) -> Result<String, String> {
             })
             .collect();
         match bullets {
-            Some(items) => html.push_str(&rows(&items, true)?),
+            Some(items) => html.push_str(&rows(&items)?),
             None => {
                 let _ = write!(html, "<p>{}</p>", inline(&lines.join(" "))?);
             }
@@ -315,7 +321,7 @@ fn render_card(fields: &Fields) -> Result<String, String> {
     let mut html = format!("<section class=\"ov-section\">{}", markdown(&markup)?);
     let items = strings(fields, "items")?;
     if !items.is_empty() {
-        html.push_str(&rows(&items, false)?);
+        html.push_str(&rows(&items)?);
     }
     if let Some(note) = text(fields, "note")? {
         let _ = write!(html, "<p class=\"ov-label\">{}</p>", escape(&note));
@@ -332,7 +338,7 @@ fn render_decision(fields: &Fields) -> Result<String, String> {
     );
     let context = strings(fields, "context")?;
     if !context.is_empty() {
-        html.push_str(&rows(&context, false)?);
+        html.push_str(&rows(&context)?);
     }
     if let Some(advice) = text(fields, "recommendation")? {
         let _ = write!(
@@ -458,7 +464,9 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("<li class=\"ov-row\"><span class=\"ov-row-title\">two</span></li>"),
+            html.contains(
+                "<li class=\"ov-row\"><span class=\"ov-row-title ov-row-prose\">two</span></li>"
+            ),
             "{html}"
         );
         assert!(
@@ -471,6 +479,28 @@ mod tests {
         )
         .unwrap();
         assert!(!raw.contains("<script>"), "{raw}");
+    }
+
+    #[test]
+    fn card_items_and_text_render_bold_italic_and_code_in_wrapping_rows() {
+        let html = render(
+            "card",
+            &fields(json!({
+                "text": "A *slow* and **sure** `run`, 2 * 3 * 4",
+                "items": ["B2 · **chosen**, *built*: `force` sim, a very long sentence that must wrap"]
+            })),
+        )
+        .unwrap();
+        assert!(
+            html.contains(
+                "<p>A <em>slow</em> and <strong>sure</strong> <code>run</code>, 2 * 3 * 4</p>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"ov-row-title ov-row-prose\">B2 · <strong>chosen</strong>, <em>built</em>: <code>force</code> sim,"),
+            "{html}"
+        );
     }
 
     #[test]

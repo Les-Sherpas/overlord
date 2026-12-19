@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- The lens frame's shell (`LENS_FRAME_URL` in packages/core/src/lenses/frame.ts): overlordd serves it with the lens
+CSP, so the lens document the host posts (`overlord-lens-document`) runs its inline scripts, which a srcdoc frame,
+holding the page's CSP, could not. It takes the document from its parent only and writes it over itself. -->
+<script>
+addEventListener("message", (e) => {
+  if (e.source !== parent || !e.data || e.data.kind !== "overlord-lens-document" || typeof e.data.html !== "string") {
+    return;
+  }
+  document.open();
+  document.write(e.data.html);
+  document.close();
+});
+parent.postMessage({ kind: "overlord-lens-ready" }, "*");
+</script>

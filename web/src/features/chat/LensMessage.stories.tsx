@@ -21,6 +21,10 @@ const DECISION_HTML =
 const STATUS_HTML =
   "<p>3 of 5 checks passed</p><ul><li>build: passed</li><li>lint: passed</li><li>unit: passed</li><li>e2e: running</li><li>deploy: waiting</li></ul>";
 
+/** A `card` template's output with long items, as overlordd renders it: every row wraps, the frame holds it all. */
+const LONG_CARD_HTML =
+  '<section class="ov-section"><p>Three proposals for the <strong>tasks graph</strong>, recalled from <em>earlier tickets</em>; <code>B2</code> was chosen.</p><p>Each was scored on readability, motion and how well it scales past forty tasks on one screen.</p><ul class="ov-list"><li class="ov-row"><span class="ov-row-title ov-row-prose">B2 · Obsidian-style graph, 27/40, <strong>chosen and built</strong>: a live force simulation of dots, colour = state, size = open pull requests, edges = dependencies, hover shows the title and a click opens the ticket.</span></li><li class="ov-row"><span class="ov-row-title ov-row-prose">A1 · Swimlanes by repository, 22/40: <em>clear for few tasks</em>, crowded past twenty, and dependencies across lanes turn into long crossing lines.</span></li><li class="ov-row"><span class="ov-row-title ov-row-prose">C3 · Timeline with <code>depends</code> arrows, 19/40: honest about order but hides what runs in parallel.</span></li></ul><p class="ov-label">Recalled 2026-12-19</p></section>';
+
 /** A lens as `GET /api/lenses/{id}` answers it. */
 function read(id: string, title: string, html: string, ask: Ask | null) {
   return {
@@ -80,6 +84,14 @@ export const Status: Story = {
 
 /** The same in the dark. */
 export const StatusDark: Story = { ...Status, globals: { theme: "dark" } };
+
+/** A card lens with long items: rows wrap to as many lines as they need, the frame is as tall as its content. */
+export const LongCard: Story = {
+  parameters: { api: read("release", "Tasks graph proposals", LONG_CARD_HTML, null) },
+};
+
+/** The same in the dark. */
+export const LongCardDark: Story = { ...LongCard, globals: { theme: "dark" } };
 
 /** Answered: the buttons stay, disabled, and the chosen one is marked. */
 export const Answered: Story = {
