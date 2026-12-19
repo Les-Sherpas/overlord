@@ -258,32 +258,30 @@ fn release_question() -> Question {
 async fn a_question_is_read_as_a_chat_lens_and_its_answer_reaches_the_agent() {
     let f = Fixture::new();
     let now = T0 + 5.0;
-    let go = go_or_wait();
-    let lens = NewLens {
-        placement: LensPlacement::Chat,
-        session: Some("Lead"),
-        actions: &go,
-        ..plain("ship", "<p>Ship v2?</p>")
-    };
-    store::set(&f.open_db(), KEY, &lens, "Lead", T0).unwrap();
+    let row =
+        store::set_question(&f.open_db(), KEY, "Lead", &release_question(), None, T0).unwrap();
     let mut deps = f.deps_at(now);
     deps.web = Some(Fixture::web());
     let api = app(deps);
-    let shown = send(
-        &api,
-        Method::GET,
-        &format!("/api/lenses/ship?{}", q()),
-        &As::Bearer,
-        None,
-    )
-    .await
-    .json();
+    let read = || async {
+        send(
+            &api,
+            Method::GET,
+            &format!("/api/lenses/ship?{}", q()),
+            &As::Bearer,
+            None,
+        )
+        .await
+        .json()
+    };
+    let shown = read().await;
     assert_eq!(
-        shown["actions"],
-        json!([
-            {"id": "go", "label": "Go", "default": true, "danger": false},
-            {"id": "wait", "label": "Wait", "default": false, "danger": true}
-        ])
+        (
+            shown["placement"].clone(),
+            shown["session"].clone(),
+            shown["template"].clone()
+        ),
+        (json!("chat"), json!("Lead"), json!("question"))
     );
     assert_eq!(shown["question"]["row"], json!(row));
     assert_eq!(shown["question"]["state"], json!("open"));
@@ -300,20 +298,19 @@ async fn a_question_is_read_as_a_chat_lens_and_its_answer_reaches_the_agent() {
     )
     .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
-    assert_eq!(
-        f.rpc.calls().last().cloned(),
-        Some(json!([
-            "steer",
-            "Lead",
-            "[ask ship] Card \"Deploys\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
-            []
-        ]))
+    let steered = f.rpc.calls().last().cloned().unwrap();
+    let text = steered[2].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "[ask ship] the user answered \"Ship v2?\":\nChose: Wait (`wait`)\nNote: after the demo"
+        ),
+        "{text}"
     );
     let after = read().await;
     assert_eq!(after["question"]["state"], json!("answered"));
     assert_eq!(
-        after["ask"],
-        json!({"id": "ship", "row": row, "state": "answered", "choice": "wait", "note": "after the demo"})
+        after["question"]["answer"],
+        json!({"choice": "wait", "note": "after the demo"})
     );
 }
 

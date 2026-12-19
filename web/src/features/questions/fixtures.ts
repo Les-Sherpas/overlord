@@ -82,6 +82,160 @@ export const GO_Q: Question = {
   title: "Release 13.2.0 to production?",
 };
 
+export const CHOICE_Q: Question = {
+  context: [
+    "The staging copy measured all three last night.",
+    "*Downtime* is the search being down.",
+  ],
+  id: "reindex-plan",
+  options: [
+    option("shadow", "Shadow, then switch", "No downtime, twice the disk for 6 h"),
+    option("rolling", "Rolling by shard", "No downtime, mixed rankings for 9 h"),
+    option("stop", "Stop and rebuild", "38 min of downtime, 2 h in all"),
+  ],
+  recommendation: "Shadow: the only plan with no downtime and no mixed rankings.",
+  recommended: "shadow",
+  template: "choice",
+  title: "How should the catalogue search be re-indexed?",
+};
+
+/** A choice of five options: too many for a button row, so it opens in its reader. */
+export const CHOICE_FIVE_Q: Question = {
+  ...CHOICE_Q,
+  id: "reindex-window",
+  options: [
+    option("mon", "Monday night"),
+    option("tue", "Tuesday night"),
+    option("wed", "Wednesday night", "Matches the billing freeze"),
+    option("thu", "Thursday night"),
+    option("fri", "Friday night"),
+  ],
+  recommended: "wed",
+  title: "Which night should the re-index run?",
+};
+
+export const MULTI_Q: Question = {
+  context: ["Three settings decide how the new queue behaves; each has a safe default."],
+  decisions: [
+    {
+      id: "retries",
+      options: [
+        option("3", "3 retries"),
+        option("5", "5 retries", "Slower to fail"),
+        option("0", "None"),
+      ],
+      recommended: "3",
+      title: "How many retries?",
+    },
+    {
+      id: "backoff",
+      options: [option("linear", "Linear"), option("expo", "Exponential", "Kinder to the API")],
+      recommended: "expo",
+      title: "Which backoff?",
+    },
+    {
+      id: "dead",
+      options: [option("keep", "Keep dead jobs 7 days"), option("drop", "Drop at once")],
+      recommended: "keep",
+      title: "What happens to dead jobs?",
+    },
+  ],
+  id: "queue-settings",
+  recommendation: null,
+  template: "multi",
+  title: "Settle the new job queue's behaviour",
+};
+
+export const VALUE_Q: Question = {
+  context: ["The nightly export is capped; the current cap is 200."],
+  default: "250",
+  id: "export-cap",
+  input: "number",
+  label: "Rows per export",
+  recommendation: "250 covers the largest account with room to spare.",
+  template: "value",
+  title: "What cap should the nightly export use?",
+};
+
+export const VALUE_DATE_Q: Question = {
+  ...VALUE_Q,
+  default: null,
+  id: "freeze-end",
+  input: "date",
+  label: "Freeze ends on",
+  recommendation: null,
+  title: "When does the billing freeze end?",
+};
+
+export const DRAFT_Q: Question = {
+  attachments: [
+    { name: "release-13-2.png", url: "https://example.com/acme/overlord/release-13-2.png" },
+    { name: "changelog.md", url: null },
+  ],
+  context: ["Posted as you, so read it once."],
+  id: "release-post",
+  recommendation: "Send as drafted: it names no customer.",
+  template: "draft",
+  text: "Release 13.2.0 is live: billing v2, faster search, and the new job queue. Rollback is one command if you see anything odd.",
+  title: "Post the release note?",
+  to: "#releases on Slack, as Loup",
+};
+
+export const DONE_Q: Question = {
+  command: "op signin --account acme.1password.com",
+  context: ["The vault is locked; only you can unlock it."],
+  id: "unlock-vault",
+  recommendation: null,
+  template: "done",
+  title: "Unlock the vault so the deploy can read its keys",
+};
+
+/** An ask on `question`, as the snapshot carries it: `call` is the question id, `html` its read-only render. */
+export function questionAsk(question: Question, id: number, extra: Partial<AskJson> = {}): AskJson {
+  return {
+    call: question.id,
+    created: ago(12),
+    html: `<p>${question.title}</p>`,
+    id,
+    question,
+    session: "Lead",
+    slug: null,
+    urgent: null,
+    ...extra,
+  };
+}
+
+/** A go question, as the Questions tab and its button stories carry it. */
+export const GO_ASK: AskJson = questionAsk(GO_Q, 5);
+
+/** How a fixture question's ask stands: open, not urgent, unanswered unless named. */
+export type QuestionLensState = {
+  readonly state?: QuestionState;
+  readonly answer?: Record<string, unknown> | null;
+  readonly urgent?: string | null;
+};
+
+/** A question as `GET /api/lenses/<id>` answers it: a chat lens of template `question`, its ask on row `row`. */
+export function questionLens(
+  question: Question,
+  row: number,
+  { state = "open", answer = null, urgent = null }: QuestionLensState = {},
+): Lens {
+  return {
+    created_ts: 1,
+    html: `<p>${question.title}</p>`,
+    id: question.id,
+    placement: "chat",
+    question: { answer, question, row, state, urgent },
+    script: null,
+    session: "Lead",
+    set_by: "Lead",
+    set_ts: 1,
+    template: "question",
+    title: question.title,
+  };
+}
+
 const HOUR = 60 * MINUTE;
 
 /** A plain two-option choice, which a list row answers in place while it is fresh. */

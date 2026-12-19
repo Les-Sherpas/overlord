@@ -252,8 +252,11 @@ describe("the Questions tab reader", () => {
     };
     renderTab(askEntryId(16));
     const region = await screen.findByRole("region", { name: "Ship 0.9.2?" });
-    await waitFor(() =>
-      expect(region.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts"),
+    expect(region.querySelector("iframe")).toBeNull();
+    expect(within(region).getByText("Both reviews are in.")).toBeTruthy();
+    await user().type(
+      within(region).getByRole("textbox", { name: "Note (optional)" }),
+      "after lunch",
     );
     await user().click(within(region).getByRole("button", { name: "Go" }));
     await passHold();

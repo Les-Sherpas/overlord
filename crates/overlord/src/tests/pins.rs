@@ -1397,16 +1397,7 @@ fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
         serde_json::from_value::<Question>(serde_json::json!({"id": id, "title": title, "context": [], "recommendation": null, "template": "done", "command": "true"})).unwrap()
     };
     let db = world();
-    let a = raise_tool_ask(
-        &db,
-        KEY,
-        "Q",
-        "toolu_a",
-        "<form><p>Ship?</p></form>",
-        None,
-        T0,
-    )
-    .unwrap();
+    let a = raise_question(&db, KEY, "Q", &ask("ship", "Ship?"), None, T0).unwrap();
     let pending = || pending_ask_json(&db, &["Q".to_owned()]).unwrap().len();
     assert_eq!(pending(), 1);
     settle_ask(
@@ -1419,16 +1410,7 @@ fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
     )
     .unwrap();
     assert_eq!(pending(), 0);
-    let b = raise_tool_ask(
-        &db,
-        KEY,
-        "Q",
-        "toolu_b",
-        "<form><p>Name?</p></form>",
-        None,
-        T0,
-    )
-    .unwrap();
+    let b = raise_question(&db, KEY, "Q", &ask("name", "Name?"), None, T0).unwrap();
     assert_eq!(pending(), 1);
     settle_ask(
         &db,

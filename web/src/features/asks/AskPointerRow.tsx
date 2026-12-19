@@ -1,6 +1,7 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { usePanel } from "@overlord/core/panel/context";
+import { askLine } from "@overlord/core/questions/waiting";
 
 import { word } from "@overlord/core/vocab";
 import { ChevronRightIcon, MessageCircleQuestionIcon } from "lucide-react";

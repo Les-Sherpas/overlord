@@ -1,6 +1,6 @@
-import type { TranscriptEntry } from "@overlord/api/events";
 import type { AskAnswerBody } from "@overlord/api/asks/answer";
 import { messageOf } from "@overlord/api/errors";
+import type { TranscriptEntry } from "@overlord/api/events";
 import { type Lens, type LensQuestion, lensesKey, lensQuery } from "@overlord/api/lenses/query";
 import { answerAskOrThrow } from "@overlord/core/home/answerAsk";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,38 +36,19 @@ function ChatQuestion({
     onSettled: () => queryClient.invalidateQueries({ queryKey: lensesKey(project) }),
   });
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {choices.map((choice, index) => {
-          const action = lens.actions[index];
-          const picked = !open && action?.id === ask.choice;
-          return (
-            <Button
-              aria-pressed={open ? undefined : picked}
-              disabled={!open || answer.isPending}
-              key={action?.id ?? choice.label}
-              onClick={() => answer.mutate(choice)}
-              size="xs"
-              variant={open || picked ? variantOf(choice) : "outline"}
-            >
-              {choice.label}
-            </Button>
-          );
-        })}
-      </div>
-      {open ? null : (
-        <p className="text-(length:--chat-meta) text-muted-foreground">
-          {ask.state === "cancelled"
-            ? "Dismissed without an answer"
-            : `You chose "${chosen?.label ?? ask.choice ?? ""}"`}
-        </p>
-      )}
-      {failure === null ? null : (
-        <p className="text-(length:--chat-meta) text-destructive" role="alert">
-          {failure}
-        </p>
-      )}
-    </div>
+    <QuestionCard
+      answer={question.answer}
+      failure={send.error === null ? null : `Your answer didn't land: ${messageOf(send.error)}`}
+      onDismiss={() => send.mutate({ cancelled: true })}
+      onSend={(data) => send.mutate({ data })}
+      pending={send.isPending}
+      question={question.question}
+      session={ask.session}
+      state={question.state}
+      urgent={question.urgent}
+      hideTitle
+      framed={false}
+    />
   );
 }
 

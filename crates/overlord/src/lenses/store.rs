@@ -698,6 +698,22 @@ pub struct Lenses {
 
 /// `row` as it is shown, its script's review read from its probe.
 pub fn lens(db: &Db, key: &str, row: LensRow) -> Result<Lens, Error> {
+    let question = match row.session.as_deref() {
+        Some(session) if row.is_question() => asks::latest_question(db, session, &row.id)?
+            .and_then(|a| {
+                Some(LensQuestion {
+                    question: a.question()?,
+                    row: a.id,
+                    state: QuestionState::of(a.state),
+                    answer: a
+                        .answer
+                        .as_deref()
+                        .and_then(|t| serde_json::from_str(t).ok()),
+                    urgent: a.urgent,
+                })
+            }),
+        _ => None,
+    };
     let script = match row.every_s {
         None => None,
         Some(every_s) => {

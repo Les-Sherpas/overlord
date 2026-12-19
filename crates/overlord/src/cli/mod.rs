@@ -32,6 +32,7 @@ pub(crate) mod omp;
 mod plugin;
 mod project;
 mod prompt;
+mod question;
 mod restore_sync;
 mod review;
 mod role;

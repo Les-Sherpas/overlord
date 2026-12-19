@@ -14,8 +14,7 @@ use super::schema::{
 };
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, lens_answer_text, reopen_ask, settle_ask, tool_answer_text,
-    undelivered_ask,
+    AskKind, AskState, ask_of, reopen_ask, settle_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;

@@ -103,9 +103,10 @@ export const ReaderUrgentPhone: Story = {
 /** A go question: what a yes sets going, how it is undone, Go and Not now in the card, a note and Dismiss. */
 export const ReaderGo: Story = { parameters: { item: askEntryId(25) } };
 
-/** A lens of a paragraph and a wide screenshot: the lens is the reader's content, the image at the reader's width. */
-export const ReaderLensShot: Story = {
-  parameters: { api: world([SHOT_ASK]), item: askEntryId(SHOT_ASK.id) },
+/** The go question in the dark. */
+export const ReaderGoDark: Story = {
+  globals: { theme: "dark" },
+  parameters: { item: askEntryId(25) },
 };
 
 /** The go question on a phone. */

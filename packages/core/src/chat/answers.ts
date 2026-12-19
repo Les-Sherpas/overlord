@@ -9,6 +9,11 @@ import type { TranscriptEntry } from "@overlord/api/events";
 
 type Answer =
   | {
+      readonly kind: "answered";
+      readonly lines: readonly string[];
+      readonly question: string | null;
+    }
+  | {
       readonly kind: "dismissed";
       readonly card: string | null;
       readonly question: string | null;
