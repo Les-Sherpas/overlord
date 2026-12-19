@@ -14,6 +14,7 @@ function slot(slot: number, over: object = {}) {
     eta_minutes: null,
     expires: null,
     head: "",
+    hold: null,
     landed: null,
     off_default: false,
     pr: slot + 100,
@@ -62,6 +63,12 @@ describe("autoMergeLine", () => {
 });
 
 describe("slotEntry", () => {
+  it("reads held for a slot its session holds back, and only then", () => {
+    expect(slotEntry(slot(1), NOW).held).toBe(false);
+    expect(slotEntry(slot(2, { hold: "the release waits", state: "preparing" }), NOW).held).toBe(
+      true,
+    );
+  });
   it("names the base of a pull request that is not on the default branch and says nothing otherwise", () => {
     expect(slotEntry(slot(1), NOW).offDefault).toBe("");
     expect(slotEntry(slot(2, { base: "release", off_default: true }), NOW).offDefault).toBe(

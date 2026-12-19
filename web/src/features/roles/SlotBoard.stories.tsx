@@ -34,6 +34,13 @@ const SLOTS = [
     waiting: "its pull request does not exist yet",
   }),
   slot(456, { base: "release-1.2", off_default: true, pr: 915 }),
+  slot(457, {
+    hold: "the release waits for #912",
+    pr: 916,
+    session: "Eve",
+    state: "preparing",
+    waiting: "held by its session: the release waits for #912",
+  }),
   carriage(316, {}),
   carriage(317, {}),
 ];
@@ -55,7 +62,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** One slot called, one ready behind it, one preparing, one ordered, one off the default base, two on a train. */
+/** One slot called, one ready behind it, one preparing, one ordered, one off the default base, one held, two on a train. */
 export const Queue: Story = {};
 
 /** The same in the dark. */

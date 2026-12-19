@@ -186,10 +186,13 @@ fn place_queue(
             });
         let waiting = match (slot.state, blocker) {
             (SlotState::Ordered, _) => String::from("no pull request attached yet"),
-            (SlotState::Preparing, _) => format!(
-                "attached: its gate, CI and self-review run (self-review: {})",
-                self_review_label(db, key, &slot)?
-            ),
+            (SlotState::Preparing, _) => match slot.hold.as_deref() {
+                Some(reason) => format!("held by its session: {reason}"),
+                None => format!(
+                    "attached: its gate, CI and self-review run (self-review: {})",
+                    self_review_label(db, key, &slot)?
+                ),
+            },
             (SlotState::Expired, _) => {
                 String::from("its call ran out: its session marks it ready again to requeue it")
             }

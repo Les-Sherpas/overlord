@@ -86,6 +86,7 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         "migrations": sequenced_text(db, slot)?,
         "ci_override": standing_ci_override(db, slot)?,
         "no_ci": standing_no_ci(db, slot)?,
+        "hold": slot.hold,
         "carries": match slot.pr {
             Some(pr) => crate::merge::train::carried_prs(db, &slot.workspace, &slot.repo, pr)?,
             None => Vec::new(),
@@ -148,6 +149,10 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
     };
     let note = match sequenced_text(db, slot)? {
         Some(text) => format!("{note} · {text}"),
+        None => note,
+    };
+    let note = match slot.hold.as_deref() {
+        Some(reason) => format!("{note} · held: {reason}"),
         None => note,
     };
     let carried = match slot.pr {

@@ -33703,6 +33703,7 @@
           "train",
           "train_state",
           "landed",
+          "hold",
           "age_seconds",
           "checks"
         ],
@@ -33829,6 +33830,13 @@
                 "type": "null"
               }
             ]
+          },
+          "hold": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why its session holds it back (`merge update --hold`): overlordd never marks it ready until released; null when\nnot held."
           },
           "age_seconds": {
             "type": "number"

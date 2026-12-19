@@ -6,8 +6,11 @@ A pull request merges only through a merge slot, and only overlord merges it.
 [[rule]]
 id = "slot-roles"
 text = '''
-- The {{ t_session }} whose {{ t_ticket }} opens a pull request orders its slot, attaches the pull request, reviews its
-  own head and marks the slot ready once its gate, checks and self-review pass (step 3); it never merges.
+- The {{ t_session }} whose {{ t_ticket }} opens a pull request orders its slot, pushes until its gate and checks are
+  green, reviews its own head and records that review (step 3), and holds the slot back when it must wait; it never
+  merges.
+- Overlord marks a slot ready by itself once a self-review with no open finding is recorded on its exact head and every
+  check on it is green.
 - The {{ t_orchestrator }} alone calls a slot, extends or revokes a call, and forms merge trains; it never merges or orders.
 - Overlord lands a called slot: it brings the branch up to date, waits for its checks and merges it.
 - A session with no pull request never orders, calls or merges.
@@ -49,25 +52,29 @@ text = '''
 [[rule]]
 id = "slot-ready"
 text = '''
-3. Ready, on the exact head you pushed, in this order:
-   - Gate and checks: your gate is green (your local checks, run through `run_process` on the head you push), your push
-     landed (`git ls-remote origin refs/heads/<branch>` prints your `git rev-parse HEAD`), every check on the head is
-     green and every check the base requires reported.
+3. Ready, on the exact head you pushed:
+   - Gate and checks: run your gate (your local checks, through `run_process`) on the head you push, push it, and make
+     sure the push landed (`git ls-remote origin refs/heads/<branch>` prints your `git rev-parse HEAD`).
    - Self-review that head: omp's reviewer, the `task` tool with `agent: "reviewer"` over `git diff
      origin/<base>...HEAD` (what omp's `/review` runs), or the `open-code-review-delegate` skill when you have it. Fix
      every real finding and push; a fix is a new head, so the gate, the checks and the self-review run again on it.
-     Repeat until a review of the current head leaves no finding open.
+     Repeat until a review of the current head leaves no finding open. Never wait for any reviewer: there is none.
    - Record it: `merge_review` (`slot`, `tool` `omp-review` or `ocr`, `head` the sha reviewed, `findings` the number of
      findings still open on that head after your fixes, `summary` what the reviews found, what you fixed and what you
      dismissed and why).
-   - `merge_update` (`slot`, `ready: true`). It refuses a head with no self-review with 0 open findings recorded on
-     it (one on an older head does not count), a red or running check, a missing required one, a head no check ran on
-     (unless its repository runs no CI at all: no workflow, no required check and no check on its base; the board then
-     says "no CI on this repository"), and a head that conflicts with its base; `ci_override` with a reason covers only
-     red checks or a head no check ran on, the rare exception for a CI outage or a check the pull request cannot affect.
-   A ready slot whose head turns red goes back to `preparing` and you are told; a red head is never called. Message nobody
-   and end your turn: the {{ t_orchestrator }} calls ready slots in the order that lands work fastest, and you are not
-   told when yours is called. From then on you push only to fix what is sent back to you (step 5).
+   Overlord then marks the slot ready by itself, and tells you, once a self-review with 0 open findings is recorded on
+   its exact head (one on an older head does not count), every check on it is green, every check the base requires
+   reported and it merges cleanly; a red or running check, a missing required one, a head no check ran on and a conflict
+   keep it `preparing` (a repository that runs no CI at all, no workflow, no required check and no check on its base,
+   takes a head no check ran on, and the board says "no CI on this repository"). You need not call `merge_update` with
+   `ready`; it runs the same checks and refuses what they refuse. A slot that must wait for other work (a release
+   behind another pull request): `merge_update` (`slot`, `hold: true`, `reason`) before it turns ready; overlord never
+   readies a held slot, and a ready one goes back to `preparing`. `hold: false` releases it. `ci_override` stays yours
+   alone, the rare exception for red checks or a head no check ran on that no change can fix (a CI outage, a check the
+   pull request cannot affect): `merge_update` (`slot`, `ready: true`, `ci_override` the reason); overlord never marks a
+   red head ready. A ready slot whose head turns red goes back to `preparing` and you are told; a red head is never
+   called. Message nobody and end your turn: the {{ t_orchestrator }} calls slots in the order that lands work fastest,
+   and you are not told when yours is called. From then on you push only to fix what is sent back to you (step 5).
 '''
 
 [[rule]]
@@ -75,7 +82,8 @@ id = "before-call"
 text = '''
 4. While your slot is ready or called, never rebase onto the base, push, merge or turn on auto-merge: overlord brings the
    branch up to date itself. A push moves the head and takes the slot back to `preparing`, even mid-land; push new work
-   only when it must ship in this pull request, then `ready` again once step 3 passes on the new head.
+   only when it must ship in this pull request, then self-review the new head and record it (step 3): overlord marks it
+   ready again once that head is self-reviewed and green.
 '''
 
 [[rule]]
@@ -90,7 +98,10 @@ text = '''
    head to be green, re-checks the mass-deletion gate and the squash message, and merges it as the repository's merge
    account, pinned to that head (a squash's subject is the title with `(#n)`, its body the `Changelog:` lines).
    `merge_status` shows the land's current step in the slot's note. What it cannot land comes back to you by notice, the slot
-   `preparing`; fix it, then `merge_update` (`slot`, `head`) and `ready: true` once step 3 passes on the new head:
+   `preparing`; fix it and push (`merge_update` with `head` makes the new head immediate), self-review the new head and
+   record it (step 3); overlord marks it ready once it is self-reviewed and green. A fix that pushes nothing (a title, a
+   draft) leaves the head the land sent back, which overlord never readies again by itself: `merge_update` (`slot`,
+   `ready: true`) once fixed:
    - a conflict with the base: `git fetch origin`, `git rebase origin/<base>`, resolve every conflict, rerun your gate,
      `git push --force-with-lease`;
    - a red check on the landing head: fix it and push;
@@ -107,7 +118,8 @@ id = "slot-trouble"
 text = '''
 6. Anything you cannot fix (a red gate, an unresolvable conflict, a sent-back reason you do not understand): `merge_status`,
    then message the {{ t_orchestrator }} what happened and what you need, and end your turn. Never work around the land.
-   After an expired or revoked call, fix what its notice names and `merge_update` (`slot`, `ready: true`) requeues the slot.
+   After an expired or revoked call, fix what its notice names and `merge_update` (`slot`, `ready: true`) requeues the slot:
+   overlord never requeues an expired or revoked call by itself.
 '''
 
 [[rule]]
@@ -130,12 +142,12 @@ text = '''
    is attached, resolving conflicts; push, and open one pull request whose body starts `Carries #<pr a>, #<pr b>` and whose
    title is a Conventional Commit header for the whole train, then `merge_attach` it. Run the full gate, add fix commits
    until green; a slot you cannot fix: `merge_train_drop` (`slot`, `carried`, `note`) and remove its commits. Then
-   self-review the train's head and mark it ready (step 3): your self-review covers every carried slot, and the train's
-   slot is called and landed like any other (steps 5 to 7). A carried slot that gains commits: merge them in, push,
-   `merge_train_add` (`carried`). You never merge the train: overlord lands it and closes the carried pull requests;
-   never close them yourself, and each carried slot's
-   session still closes its own {{ t_ticket }}. If a train carries your own slot, keep attaching it and marking it ready;
-   the train lands it. A train you cannot finish: `merge_train_end`.
+   self-review the train's head and record it (step 3): your self-review covers every carried slot. Once it is
+   self-reviewed and green, overlord marks the train's slot ready: it is called and landed like any other (steps 5 to 7).
+   A carried slot that gains commits: merge them in, push, `merge_train_add` (`carried`). You never merge the train:
+   overlord lands it and closes the carried pull requests; never close them yourself, and each carried slot's session
+   still closes its own {{ t_ticket }}. If a train carries your own slot, keep attaching it; the train lands it. A train
+   you cannot finish: `merge_train_end`.
 '''
 
 [[rule]]

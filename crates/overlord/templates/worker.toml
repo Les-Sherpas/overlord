@@ -70,7 +70,7 @@ Every stop leaves exactly one record, then you end your turn:
   first shell proposal on a {{ t_ticket }} is refused once with that advice, the next passes), `title`, `description` and `params`;
   it reads overlord only through its public API with a read-only token (GET only; a write or a path outside the public API
   is refused), is idempotent and ends in seconds (exit 0 the wait is over, 1 not yet, 3 it names something that does not
-  exist, 4 it can no longer hold). A pool reviewer reads it before it runs; accepted, it is stored and any later card names
+  exist, 4 it can no longer hold). {{ MAIN }} reviews it before it runs; accepted, it is stored and any later card names
   it alone; rejected, the reasons come back to you. A condition already true, naming something that does not exist, or that
   can no longer hold is refused when you park, and a free-text condition is never accepted.
   `case: parked`: a hold only its owner ends, or a rule of overlord's that refused you (the refusal names it; only
@@ -92,7 +92,7 @@ A stop with none of these is a broken-agent stop and overlord treats it as one. 
 provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
 is overlord's to record, never `parked` and never your `ask`: do not retry it, kill anything or work around it; declare
 nothing and keep working on what you can. Not a stop:
-work you can still do, do (a slot still to mark `ready`, a red check to fix); end your turn only when none is left, with no
+work you can still do, do (a red check to fix, a head still to push); end your turn only when none is left, with no
 tool call to make up. `You stopped without a record` means you stopped with none: take your next step or declare.
 `[<slug>] supervisor nudge:` means a check is red and you are not on it.
 '''
@@ -141,9 +141,10 @@ id = "merge"
 text = '''
 Your pull request merges only through the merge procedure above. Beyond it:
 - No other session reviews your pull request: you self-review, fix, push and re-review until the current head leaves no
-  finding open, record it with `merge_review`, then mark ready (merge step 3). A push of yours, a rebase included, needs
-  a new self-review on its head; nobody waits on a review, and no review reaches you as a notice.
-- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and marked ready the same way. A
+  finding open, then record it with `merge_review` (merge step 3); overlord marks the slot ready once that head is also
+  green (or `merge_update` `ready` yourself). A push of yours, a rebase included, needs a new self-review on its head;
+  never wait for any reviewer, and no review reaches you as a notice.
+- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and self-reviewed the same way. A
   migration numbered after a step the base took meanwhile is never yours to renumber: the {{ t_orchestrator }} does it at
   the call.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
@@ -158,8 +159,8 @@ Your pull request merges only through the merge procedure above. Beyond it:
 id = "follow-ups"
 text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
-merge, your self-review, its findings and a fix of what the land sends back are yours: same slug and worktree, push, mark
-ready again.
+merge, your self-review, its findings and a fix of what the land sends back are yours: same slug and worktree, push,
+self-review the new head; overlord marks it ready again.
 Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with an `ask` naming the
 merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
@@ -182,7 +183,7 @@ secret ...`: a value it prints would land in your transcript.
 Work only in the worktree your prompt names, with absolute paths for edits; never touch the shared checkout it names. When
 a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` after a pull that changed `bun.lock` or
 `package.json`.
-A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Only the main session's lens carries `actions`. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
+A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Every lens's HTML passes the design-system kit lint: `var(--foreground)`-style tokens and the `ov-*` classes, never a raw colour, length or font size. Only the main session's lens carries `actions`. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: {{ MAIN }} accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
 '''
 
 [[rule]]

@@ -27,12 +27,11 @@ use crate::merge::attach::{
     AttachCtx, attach_pr, merge_auth, not_conventional, queue_lines, read_now, read_repo_now,
     squash_subject_required,
 };
-use crate::merge::gh::ignored_checks;
 use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
-use crate::merge::ready_gate::{Checkless, NotReady, ReadyFacts, not_ready, read_ready};
+use crate::merge::ready_gate::{CiOverride, gate_ready};
 use crate::merge::slots::{
-    Call, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, SlotState, Update,
+    Call, HoldEdit, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, Update,
     approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
     live_slots, message_orchestrator, minutes, plan, record_self_review, require_orchestrator,
     revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
@@ -401,95 +400,26 @@ async fn default_branch(
     .map_err(Error::internal)
 }
 
-/// The ready gate of `--ready` (`merge::ready_gate`): the slot's pull request on GitHub now. [`GatePassed::Green`] when
-/// its head is ready, or the slot is not about to become ready; [`GatePassed::NoCi`] when no check ran on it because
-/// its repository runs no CI; refused when it is not ready and no `--ci-override` stands in; the override's reason, the
-/// names of the red checks it covers and the refusal it bypassed when one does. An override covers red checks, or a
-/// head no check ran on (it then names no check); never a running or missing required one, nor a conflict.
-async fn ci_gate(
-    k: &Keyed,
-    exec: &Arc<dyn Exec>,
-    github: &DaemonGithub,
-    slot: &Slot,
-    ci_override: Option<&str>,
-) -> Result<GatePassed, Error> {
-    let Some(pr) = slot
-        .pr
-        .filter(|_| matches!(slot.state, SlotState::Preparing | SlotState::Expired))
-    else {
-        return Ok(GatePassed::Green);
-    };
-    let read = read_ready(&k.db, exec, github, &k.key, &slot.repo, pr)
-        .await
-        .map_err(|e| {
-            Error::refused(format!(
-                "slot {} cannot be marked ready: its pull request's checks cannot be read ({}); retry, or `merge_update` \
-                 with `ready` and `ci_override` naming why GitHub cannot be read",
-                slot.label(),
-                e.message()
-            ))
-        })?;
-    let ignored = ignored_checks(&k.db(), &k.key)?;
-    let head = read.view.head.as_str();
-    let verdict = |covered: &[String], checkless: Checkless| {
-        not_ready(&ReadyFacts {
-            mergeable: &read.view.mergeable,
-            rollup: &read.view.rollup,
-            ignored: &ignored,
-            required: &read.required,
-            covered,
-            admission: None,
-            checkless,
-        })
-    };
-    let Some(problem) = verdict(&[], Checkless::of(read.no_ci, false)) else {
-        return Ok(if read.no_ci {
-            GatePassed::NoCi
-        } else {
-            GatePassed::Green
-        });
-    };
-    let refusal = problem.refusal(&slot.label(), &slot.base, head);
-    let Some(reason) = ci_override else {
-        return Err(Error::refused(refusal));
-    };
-    // What the override covers: the checks red now, or "no check ran" (no check named).
-    let covered: Vec<String> = match &problem {
-        NotReady::Red(red_checks) => red_checks.iter().map(|c| c.name.clone()).collect(),
-        NotReady::NoChecks => Vec::new(),
-        _ => return Err(Error::refused(refusal)),
-    };
-    let checkless = Checkless::of(false, matches!(problem, NotReady::NoChecks));
-    if let Some(other) = verdict(&covered, checkless) {
-        return Err(Error::refused(other.refusal(
-            &slot.label(),
-            &slot.base,
-            head,
-        )));
+/// What `--hold` and `--reason` ask: hold the slot for a reason, release it, or neither. A hold names its reason; a
+/// reason goes with `--hold=true` only.
+fn hold_of(ctx: &Ctx) -> Result<Option<HoldEdit>, Error> {
+    let reason = ctx.args.str("reason").map(js_trim);
+    match (ctx.args.bool("hold"), reason) {
+        (Some(true), Some(reason)) if !reason.is_empty() => {
+            Ok(Some(HoldEdit::Hold(reason.to_owned())))
+        }
+        (Some(true), _) => Err(Error::refused(
+            "--hold=true names why the slot is held with --reason, e.g. \"the release waits for #331\"",
+        )),
+        (Some(false), None) => Ok(Some(HoldEdit::Release)),
+        (Some(false), Some(_)) => Err(Error::refused(
+            "--reason goes with --hold=true: a release (--hold=false) names none",
+        )),
+        (None, Some(_)) => Err(Error::refused(
+            "--reason goes with --hold=true: it names why the slot is held",
+        )),
+        (None, None) => Ok(None),
     }
-    Ok(GatePassed::Override(CiOverride {
-        reason: reason.to_owned(),
-        covered,
-        refusal,
-    }))
-}
-
-/// How a `--ready` head passed the ready gate.
-enum GatePassed {
-    /// Its checks are green, or the slot is not about to become ready.
-    Green,
-    /// No check ran on it, and its repository runs no CI on its base (`ready_gate::NO_CI`).
-    NoCi,
-    /// A `--ci-override` stands in.
-    Override(CiOverride),
-}
-
-/// A `--ci-override` that stands: why, which red checks it covers (none for a head no check ran on), and what the gate
-/// would have said.
-struct CiOverride {
-    reason: String,
-    covered: Vec<String>,
-    refusal: String,
 }
 
 async fn update(mut ctx: Ctx) -> Result<Output, Error> {
@@ -524,14 +454,21 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
             Update::default()
         };
         edits.ready = ctx.args.flag("ready");
+        edits.hold = hold_of(&ctx)?;
         if ci_override.is_some() && !edits.ready {
             return Err(Error::refused(
                 "--ci-override goes with --ready: it names why the slot is marked ready over its CI",
             ));
         }
-        if given_head.is_none() && !edits.ready && !names_edit(&ctx) {
+        if matches!(edits.hold, Some(HoldEdit::Hold(_))) && edits.ready {
+            return Err(Error::refused(
+                "--hold=true and --ready contradict each other: a held slot is never ready",
+            ));
+        }
+        if given_head.is_none() && !edits.ready && edits.hold.is_none() && !names_edit(&ctx) {
             return Err(Error::refused(format!(
-                "name what changes on slot {}: --ready, --head, --areas, --size, --eta-minutes, --depends or --note",
+                "name what changes on slot {}: --ready, --hold, --head, --areas, --size, --eta-minutes, --depends or \
+                 --note",
                 slot.label()
             )));
         }
@@ -543,30 +480,22 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         edits.head = Some(full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?);
     }
     let passed = if edits.ready {
-        ci_gate(&k, &ctx.exec, &github, &slot, ci_override.as_deref()).await?
-    } else {
-        GatePassed::Green
-    };
-    edits.no_ci = matches!(passed, GatePassed::NoCi);
-    let bypassed = match passed {
-        GatePassed::Override(o) => Some(o),
-        GatePassed::Green | GatePassed::NoCi => None,
-    };
-    if edits.ready
-        && matches!(slot.state, SlotState::Preparing | SlotState::Expired)
-        && let Some(refusal) = mass_deletion::gate(
+        let head = edits.head.as_deref().unwrap_or(&slot.head_sha);
+        gate_ready(
             &k.db,
             &ctx.exec,
             &github,
             &k.key,
             &slot,
-            Some(edits.head.as_deref().unwrap_or(&slot.head_sha)),
-            "cannot be marked ready",
+            head,
+            ci_override.as_deref(),
         )
         .await?
-    {
-        return Err(Error::refused(refusal));
-    }
+    } else {
+        None
+    };
+    edits.no_ci = passed.as_ref().is_some_and(|p| p.no_ci);
+    let bypassed = passed.and_then(|pass| pass.ci_override);
     edits.ci_override = bypassed
         .as_ref()
         .map(|o| (o.reason.clone(), o.covered.clone()));
@@ -625,7 +554,8 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
 
 /// `merge review`: the slot's holder (or the main session) records the self-review it ran on the slot's attached head:
 /// `tool` (`omp-review` or `ocr`), `head` as GitHub shows it now (it must be the slot's head), the `findings` still
-/// open on it and a `summary` of what was found and fixed or dismissed. `merge update --ready` needs one on the head.
+/// open on it and a `summary` of what was found and fixed or dismissed. A slot is marked ready (by overlordd's
+/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only with one on its head and 0 findings.
 async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let slot_no = named_slot(&ctx)?;
@@ -934,8 +864,9 @@ fn require_orchestrator_caller(
 ) -> Result<String, Error> {
     let gate = Gate {
         does,
-        instead: "the orchestrator decides every merge: order your slot with `merge order`, attach your pull request, \
-                  mark it ready, then end your turn: overlord tells you when it is called",
+        instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request \
+                  and push until its checks are green, self-review its head and record it with `merge review`, then end \
+                  your turn: overlord marks it ready once self-reviewed and green, and lands it once called",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;
@@ -1442,8 +1373,8 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head. Fix what the train found, push, self-review the new head (`merge_review`) and mark it ready again \
-         (`merge_update` with `ready: true`); `merge_status` says where it stands.",
+         head. Fix what the train found and push, self-review the new head (`merge_review`): overlord marks it ready \
+         again once that head is self-reviewed and green; `merge_status` says where it stands.",
         back.label(),
         back.name(),
         train.name()

@@ -107,22 +107,23 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     let told = s.told_to(ORCH);
     assert!(
         told.iter().any(|t| t.contains(
-            "Slot #1 of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and marks it ready."
+            "Slot #1 of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and fixes what comes back."
         )),
         "{told:?}"
     );
     let new = s.told(&format!("prompt {BOB} [fix-one] merge slot: #1 "));
     assert!(
         new.iter().any(|t| t.ends_with(
-            "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and mark it ready; \
-             overlord lands it once it is called."
+            "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and fix what comes \
+             back; overlord marks it ready once its head is self-reviewed clean (`merge_review`) and green, and lands \
+             it once it is called."
         )),
         "{new:?}"
     );
     let old = s.told(&format!("prompt {ANN} [fix-one] merge slot: #1 "));
     assert!(
         old.iter().any(|t| t.ends_with(
-            "Slot #1 of `fix-one` moved to Bob with its ticket: Bob now updates it and marks it ready, not you."
+            "Slot #1 of `fix-one` moved to Bob with its ticket: Bob now updates it and fixes what comes back, not you."
         )),
         "{old:?}"
     );
@@ -214,7 +215,7 @@ fn a_reassigned_ticket_moves_its_live_slots_to_the_new_session_and_leaves_finish
     let told = s.told_to(ORCH);
     assert!(
         told.iter().any(|t| t.contains(&format!(
-            "Slot #{live} of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and marks it ready."
+            "Slot #{live} of `fix-one` moved from Ann to Bob with its ticket: Bob now updates it and fixes what comes back."
         ))),
         "{told:?}"
     );

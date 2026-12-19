@@ -463,8 +463,13 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
         ),
     };
     Ok(format!(
-        "slot {}: {by} attached `{name}` on {head}.\n\n- {line}{train}{carried}\n\nIt is called once its session \
-         marks it ready (`merge_update` with `ready: true`): gate and CI green and its head self-reviewed.",
+        "slot {}: {by} attached `{name}` on {head}.
+
+- {line}{train}{carried}
+
+Overlord marks it ready once \
+         its head is self-reviewed with no finding open (`merge_review`) and every check on it is green; \
+         `merge_update` with `hold: true` keeps it back.",
         slot.label(),
         name = slot.name(),
         head = short(&slot.head_sha),
@@ -517,9 +522,10 @@ pub async fn attach_found(
     match attach_pr(c, slot, pr, OVERLORD).await {
         Ok(attached) => {
             let body = format!(
-                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Once your gate \
-                 and its CI are green, self-review the head (omp's reviewer or open-code-review), fix what it finds, \
-                 record it (`merge_review`), then mark the slot ready (`merge_update` with `ready: true`).",
+                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Self-review \
+                 the head (omp's reviewer or open-code-review), fix what it finds and record it (`merge_review`): \
+                 overlord marks the slot ready once that head is reviewed clean and every check on it is green \
+                 (`merge_update` with `hold: true` and a `reason` keeps it back).",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

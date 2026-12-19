@@ -405,6 +405,7 @@ impl Train {
             ordered_ts: self.created_ts,
             updated_ts: self.updated_ts,
             default_base: String::new(),
+            hold: None,
         }
     }
 }

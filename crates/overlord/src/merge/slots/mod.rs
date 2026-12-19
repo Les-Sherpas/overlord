@@ -1,5 +1,6 @@
 //! Merge slots: a session orders one as soon as it knows it will open a pull request ([`order`]), attaches the pull
-//! request when it exists ([`attach`]), refreshes it and marks it ready when its gate is green ([`refresh`]), and the
+//! request when it exists ([`attach`]) and refreshes or holds it ([`refresh`]); overlordd marks it ready once its head
+//! is self-reviewed clean and green ([`auto_ready`], `merge::auto_ready`), its session only to requeue or override CI, and the
 //! orchestrator alone calls it ([`call`]) for a while ([`extend`] renews it, [`revoke`] takes it back). A call starts
 //! overlord's land of the slot ([`super::land`]): overlordd brings its branch up to date, waits for its checks and merges
 //! it through the GitHub API. No session ever merges, and the guard refuses every `gh pr merge`.

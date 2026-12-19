@@ -165,6 +165,10 @@ pub struct SlotRow {
     pub train_state: Option<TrainState>,
     #[schema(required = true)]
     pub landed: Option<Landed>,
+    /// Why its session holds it back (`merge update --hold`): overlordd never marks it ready until released; null when
+    /// not held.
+    #[schema(required = true)]
+    pub hold: Option<String>,
     pub age_seconds: f64,
     /// Its pull request's checks as last read (`swarm::links`); empty while it has none.
     pub checks: crate::swarm::links::LinkChecks,
@@ -413,6 +417,7 @@ fn slot_row_of(
             sha,
             at: iso(Some(at)),
         }),
+        hold: s.hold.clone(),
         age_seconds: (now - s.ordered_ts).max(0.0).round(),
         checks: match crate::store::task_links::link_of_slot(db, key, s.slot_no)? {
             Some(link) => crate::swarm::links::link_checks(

@@ -545,7 +545,7 @@ fn built(registry: &Registry, row: &Entry) -> Result<Tool, Error> {
                 | OptKind::Strings { required, .. }
                 | OptKind::Int { required, .. } => *required,
                 OptKind::Positional { optional, .. } => !optional,
-                OptKind::Flag => false,
+                OptKind::Flag | OptKind::Bool => false,
             };
         shown.push(Shown {
             property: property_of(key, file),
@@ -707,7 +707,7 @@ impl Tool {
                     }
                     ("integer", None)
                 }
-                OptKind::Flag => ("boolean", None),
+                OptKind::Flag | OptKind::Bool => ("boolean", None),
             };
             prop.insert("type".into(), Value::from(kind));
             let choices = choices.map(|c| Value::from(c.clone()));
@@ -786,6 +786,10 @@ impl Tool {
                     if value.as_bool().ok_or_else(|| wrong("a boolean"))? {
                         words.push(flag);
                     }
+                }
+                OptKind::Bool => {
+                    let b = value.as_bool().ok_or_else(|| wrong("a boolean"))?;
+                    words.push(format!("{flag}={b}"));
                 }
                 OptKind::Int { .. } => {
                     let n = value.as_i64().ok_or_else(|| wrong("an integer"))?;

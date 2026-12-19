@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 128, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 129, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 127;
+const BEFORE_POOL_GONE: usize = 128;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -5372,11 +5372,28 @@ fn step_125_records_each_nudge_once_per_session_and_ticket() {
     assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
 }
 
-/// Step 128: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 128: a slot is held by nobody until its session holds it, with a reason.
+#[test]
+fn step_128_adds_a_slot_hold_reason() {
+    let c = two_tickets(127);
+    migrate(&c, &MIGRATIONS[..128]).unwrap();
+    assert_eq!(version(&c), 128);
+    c.execute_batch(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'o/r', 'main', 'a', 'Ada', '', 'ordered', 1, 1);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT coalesce(hold_reason, 'none') FROM merge_slot"),
+        ["none"]
+    );
+}
+
+/// Step 129: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_128_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(127);
+fn step_129_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(128);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5403,8 +5420,8 @@ fn step_128_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..128]).unwrap();
-    assert_eq!(version(&c), 128);
+    migrate(&c, &MIGRATIONS[..129]).unwrap();
+    assert_eq!(version(&c), 129);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(

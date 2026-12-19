@@ -239,8 +239,9 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
 /// The orchestrator's notice of a head that moved from `from` to `to`.
 fn head_moved_body(slot: &Slot, from: &str, to: &str) -> String {
     format!(
-        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again; its session self-reviews the new head and \
-         marks it ready once its gate and CI are green on it.",
+        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again; its session self-reviews the new head \
+         (`merge_review`), and overlord marks it ready once that review left no finding open and every check on it \
+         is green.",
         slot.label(),
         slot.name(),
         short(from),
@@ -461,6 +462,18 @@ impl SlotsPass {
         let sequenced = self.check_and_land(s, key, &t, now).await;
         if let Some(read) = heads.get_mut(&t.slot_no) {
             read.sequenced = sequenced;
+        }
+        if let Some(view) = view {
+            super::auto_ready::ready_if_gate_passes(
+                s,
+                &self.exec,
+                key,
+                t.slot_no,
+                view,
+                &round.ignored,
+                now,
+            )
+            .await;
         }
         Ok(())
     }

@@ -623,7 +623,7 @@ async fn a_conflict_sends_the_slot_back_to_its_session_with_the_rebase_to_do() {
         told(&fx, "Orch"),
         [format!(
             "slot #1 (`{MERGE_REPO}#5`) came back from its land to its session: it conflicts with main. It is \
-             preparing until its session fixes it and marks it ready again; call it then."
+             preparing until its session fixes it and it is ready again; call it then."
         )]
     );
     round(&fx, &mut pass, T0 + 60.0).await;

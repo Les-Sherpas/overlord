@@ -130,7 +130,7 @@ pub struct Slot {
     pub repo: String,
     pub base: String,
     pub slug: String,
-    /// The session that ordered it, fixes what comes back and marks it ready; '' for a slot nobody held when the merge
+    /// The session that ordered it, fixes what comes back and holds it back; '' for a slot nobody held when the merge
     /// tickets were converted to slots.
     pub session: String,
     /// The attached pull request; `None` while only ordered.
@@ -153,6 +153,9 @@ pub struct Slot {
     pub updated_ts: f64,
     /// The repository's default branch as GitHub said at the order; empty for a slot ordered before it was recorded.
     pub default_base: String,
+    /// Why its session holds it back (`merge update --hold`): a held slot is never marked ready, by overlordd
+    /// ([`crate::merge::auto_ready`]) or by `ready`, until `--release`. `None` when not held.
+    pub hold: Option<String>,
 }
 
 /// `#452`: slot `slot_no`'s order id, as every mail, line and the board show it.
@@ -201,7 +204,8 @@ impl Slot {
 }
 
 const COLUMNS: &str = "workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size, eta_minutes, \
-                       depends, note, called_ts, expires_ts, ordered_ts, updated_ts, default_base, call_ttl_minutes";
+                       depends, note, called_ts, expires_ts, ordered_ts, updated_ts, default_base, call_ttl_minutes, \
+                       hold_reason";
 
 pub(super) fn json_list<T: Serialize>(items: &[T]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_owned())
@@ -250,6 +254,7 @@ fn slot_row(r: &Row<'_>) -> rusqlite::Result<Slot> {
         ordered_ts: r.get("ordered_ts")?,
         updated_ts: r.get("updated_ts")?,
         default_base: r.get("default_base")?,
+        hold: r.get("hold_reason")?,
     })
 }
 
@@ -373,6 +378,13 @@ pub mod event_kind {
     pub const NO_CI: &str = "no-ci";
     /// Its gate was green on the attached head: callable.
     pub const READY: &str = "ready";
+    /// overlordd marked it ready itself (logged beside [`READY`]): its gate passed and its head held a clean
+    /// self-review while its session did nothing ([`crate::merge::auto_ready`]); the detail is the head.
+    pub const READY_AUTO: &str = "ready-auto";
+    /// Its session held it back (`merge update --hold`); the detail is the reason.
+    pub const HELD: &str = "held";
+    /// Its session released its hold (`merge update --release`).
+    pub const RELEASED: &str = "released";
     /// The orchestrator took its call back.
     pub const REVOKED: &str = "revoked";
     /// Its call was extended.

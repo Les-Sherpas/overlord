@@ -30,6 +30,7 @@ export function slot(n: number, over: Partial<SlotRow>): SlotRow {
     eta_minutes: null,
     expires: null,
     head: "6df827ff",
+    hold: null,
     landed: null,
     position: null,
     pr: null,

@@ -32,6 +32,8 @@ export type SlotEntry = {
   /** The session holding it and the ticket it orders for, `Ann · fix-login`; the ticket alone with no session. */
   readonly owner: string;
   readonly state: SlotRow["state"];
+  /** Its session holds it back (`merge update --hold`): overlordd never marks it ready; the reason is in `waiting`. */
+  readonly held: boolean;
   /** Its turn in its queue's calling order (`1st`), or why it is out of it. */
   readonly place: string;
   /** The call deadline while called, how long ago it expired, else the estimate; "" for none. */
@@ -90,6 +92,7 @@ export function slotEntry(slot: SlotRow, now: number): SlotEntry {
   const called = slot.state === "called" && instant(slot.expires) !== null;
   return {
     clock: clockOf(slot, now),
+    held: slot.hold !== null,
     number: `#${slot.slot}`,
     offDefault: slot.off_default ? `${slot.base}, not ${slot.default_base}` : "",
     owner: slot.session === "" ? slot.slug : `${slot.session} · ${slot.slug}`,
