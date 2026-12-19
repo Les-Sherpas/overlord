@@ -48,7 +48,9 @@ pub fn needs_approval(path: &str, setting: Option<&str>) -> Option<&'static str>
     Some(match path {
         "merge admin ask" => "an admin merge past the base branch policy is the user's yes",
         "merge push ask" => "a push to a protected branch is the user's yes",
-        "merge approve" => "calling a slot under `merge.auto-merge: ask` is the user's yes",
+        "merge approve" => {
+            "calling a slot under `merge.auto-merge: ask` (or `deploys-ask` where it deploys) is the user's yes"
+        }
         "merge allow-mass-deletion" => {
             "landing a pull request that deletes most of a repository is the user's yes"
         }

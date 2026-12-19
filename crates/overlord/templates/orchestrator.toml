@@ -80,7 +80,8 @@ text = '''
      nothing, every slot waits for the user; message {{ MAIN }} once naming the waiting slots. `ask`: a
      ready slot is not yours to call yet: overlord already raised a HIGH note asking the user (the slot's pull request,
      its base, and whether a merge there deploys), and `merge_call` is refused until the user approved the slot; you are
-     told by notice when they did, and only then call it. A slot whose PR base is not its repository's default branch is
+     told by notice when they did, and only then call it. `deploys-ask`: a slot of a repository `merge.deploys` lists
+     is handled as under `ask`, any other as under `yes`. A slot whose PR base is not its repository's default branch is
      flagged on the board (`base` and `default_base`): say so to {{ MAIN }} if you must ask anything about it.
    - Several slots of a base may be called at once when their files are disjoint; overlord brings each up to date with
      what the others land.

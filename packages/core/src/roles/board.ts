@@ -1,4 +1,4 @@
-import type { SlotRow } from "@overlord/api/client/types.gen";
+import type { AutoMerge, SlotRow } from "@overlord/api/client/types.gen";
 import { ago, instant } from "../time";
 
 /** The slots merging into one branch as the board shows them: `o/r#main` and its slots in calling order. */
@@ -8,7 +8,7 @@ export type SlotQueue = {
 };
 
 /** What `merge.auto-merge` means for the queue, in a line: who decides that a ready slot is called. */
-export function autoMergeLine(mode: "yes" | "no" | "ask"): string {
+export function autoMergeLine(mode: AutoMerge): string {
   switch (mode) {
     case "yes":
       return "Auto-merge is yes: the orchestrator calls a ready slot.";
@@ -16,6 +16,8 @@ export function autoMergeLine(mode: "yes" | "no" | "ask"): string {
       return "Auto-merge is no: every ready slot waits for you.";
     case "ask":
       return "Auto-merge is ask: the orchestrator asks you before it calls each slot.";
+    case "deploys-ask":
+      return "Auto-merge is deploys-ask: the orchestrator calls a ready slot, but asks you first on a repository whose merge deploys.";
     default:
       return mode satisfies never;
   }

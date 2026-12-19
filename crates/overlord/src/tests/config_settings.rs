@@ -1385,12 +1385,14 @@ fn the_rows_come_in_their_fixed_order_with_the_schedules_in_their_place() {
         "{order:?} at {positions:?}"
     );
     assert_eq!(all.last(), Some(&"OVERLORD_WEB_DIST"));
-    // `merge.auto-merge` is `no` until set, takes yes, no or ask, and its unset gives `no` back.
+    // `merge.auto-merge` is `no` until set, takes yes, no, ask or deploys-ask, and its unset gives `no` back.
     assert_eq!(ws.row(AUTO_MERGE).value.as_deref(), Some("no"));
-    assert_eq!(
-        ws.set(AUTO_MERGE, "ask").unwrap().value.as_deref(),
-        Some("ask")
-    );
+    for option in ["yes", "ask", "deploys-ask", "no"] {
+        assert_eq!(
+            ws.set(AUTO_MERGE, option).unwrap().value.as_deref(),
+            Some(option)
+        );
+    }
     assert!(ws.set(AUTO_MERGE, "maybe").is_err());
     assert_eq!(ws.unset(AUTO_MERGE).unwrap().value.as_deref(), Some("no"));
     let mut sections: Vec<Section> = Vec::new();

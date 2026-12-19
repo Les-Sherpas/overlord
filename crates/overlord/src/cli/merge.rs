@@ -1064,7 +1064,7 @@ async fn revoke(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 /// `merge approve`: the main session, on the user's word, or the user approves the call of a ready slot under
-/// `merge.auto-merge: ask`. The orchestrator is told it may call it.
+/// `merge.auto-merge: ask` (or `deploys-ask` on a repository that deploys). The orchestrator is told it may call it.
 async fn approve(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let notify = RpcNotify::new(ctx.rpc()?);
