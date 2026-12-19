@@ -121,11 +121,7 @@ export type HeldWindow = {
 };
 
 /** The anchor of a view whose top edge is `y` px into the list; null when the list has no rows. */
-export function anchorAt(
-  keys: readonly string[],
-  tops: Float64Array,
-  y: number,
-): RowAnchor | null {
+export function anchorAt(keys: readonly string[], tops: Float64Array, y: number): RowAnchor | null {
   const row = rowAt(tops, y);
   const key = keys[row];
   return key === undefined ? null : { key, offset: y - (tops[row] ?? 0) };

@@ -1,4 +1,10 @@
-import { LENS_ANNOTATE, LENS_ELEMENT, LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
+import {
+  LENS_ANNOTATE,
+  LENS_ELEMENT,
+  LENS_HEIGHT,
+  LENS_IMAGE,
+  LENS_READY,
+} from "@overlord/core/lenses/frame";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -199,6 +205,21 @@ describe("a chat lens away from the view", () => {
 describe("a lens frame's annotation", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("turns the picker on in a frame drawn again while Annotate is on, as a chat lens back near the view is", async () => {
+    const view = render(
+      <LensBody annotate="/w-lens" host="chat" html="<p>hi</p>" lensId="deploys" title="Report" />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Annotate" }));
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    const posted = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data: { kind: LENS_READY }, source: frame.contentWindow }),
+      );
+    });
+    expect(posted).toHaveBeenCalledWith({ kind: LENS_ANNOTATE, on: true }, "*");
   });
 
   it("offers no Annotate and no picker while the flag is off", () => {

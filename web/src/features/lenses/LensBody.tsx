@@ -246,6 +246,10 @@ export function LensBody({
       }
       if (isLensReady(event.data)) {
         target.postMessage({ html: documentFor.current(), kind: LENS_DOCUMENT }, "*");
+        // A frame drawn again (a chat lens back near the view) starts with its picker off: on, while Annotate is.
+        if (annotatingNow.current) {
+          target.postMessage({ kind: LENS_ANNOTATE, on: true }, "*");
+        }
         return;
       }
       const reported = lensHeightOf(event.data);
