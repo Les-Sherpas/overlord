@@ -343,15 +343,17 @@ own schema (decisions D10). The host fixes everything it controls:
   token, section 7), else Overlord's GitHub App's read-only installation token on the owner, else the `gh` account
   `github.accounts` names for it. The answer says whose token read: `token` is `{kind: "plugin"}`, `{kind: "app",
   name}` (the App's slug) or `{kind: "account", name}` (null: the active `gh` account).
-- **Typed failures.** A missing token scope comes back as `upstream` with a typed `reason: {kind: "missing_scope",
-  granted, needed, token}`: the token's scopes (GitHub's `X-OAuth-Scopes`), the scopes GitHub's error names, each once
-  (contract 1.10; empty when its prose names none), and whose token it was, so Chantiers can show its `read:project`
-  note without parsing text. Contract 1.10 adds `bad_credentials {token}` (GitHub refused the token: revoked or
-  expired), `no_token` (no App installation, no signed-in `gh` account, no token of the plugin's), `rate_limit
-  {reset_ts}` (the token's quota is spent, or kept for overlord and the sessions, until that epoch second) and
-  `app_permissions {app, owner, missing}` (the App is installed on `owner` without the `missing` permissions, as
-  `issues: read`, `organization_projects: read`: an owner grants them in the App's settings, or the user gives the plugin
-  a token of its own). GitHub repeats one error per field it refused; the message says each thing once.
+- **Typed failures.** A missing token scope comes back as `upstream` with the typed `reason: {kind: "missing_scope",
+  granted}` of contract 1.3, which keeps that one kind (a new `reason` kind would break every client of contract 1).
+  Every GitHub detail goes in the optional `github` beside `code`, `message` and `reason` (contract 1.10), tagged by
+  `kind`: `missing_scope {granted, needed, token}` (the token's scopes, GitHub's `X-OAuth-Scopes`; the scopes GitHub's
+  error names, each once, empty when its prose names none; and whose token it was, so Chantiers can show its
+  `read:project` note without parsing text), `bad_credentials {token}` (GitHub refused the token: revoked or expired),
+  `no_token` (no App installation, no signed-in `gh` account, no token of the plugin's), `rate_limit {reset_ts}` (the
+  token's quota is spent, or kept for overlord and the sessions, until that epoch second) and `app_permissions {app,
+  owner, missing}` (the App is installed on `owner` without the `missing` permissions, as `issues: read`,
+  `organization_projects: read`: an owner grants them in the App's settings, or the user gives the plugin a token of its
+  own). GitHub repeats one error per field it refused; the message says each thing once.
 - **Shape (contract 1.3).** `POST /api/plugin/v1/github/graphql` with `{owner, query, variables?}`: `owner` is the
   GitHub owner whose account reads (the grant's `owners` must cover it; an owner `github.accounts` does not list reads as
   the active `gh` account), and the answer is `{data}`. The bridge's error gains the optional `reason` beside `code`.
@@ -591,9 +593,9 @@ Two sections of the "MCP, skills & plugins" tab, `Section::Plugins` and `Section
   field. Each plugin's settings carry the anchor `plugin-settings-<id>` (`openSettings` lands there) and the row
   `plugin-github-token-<id>`.
 - **Suggestion problems (contract 1.10):** beside its `notes`, a setting's suggestions answer `problems[]`, one per
-  source that could not be read: `{source, token, code, reason, message}`. Settings shows each distinct one once
+  source that could not be read: `{source, token, code, github, message}`. Settings shows each distinct one once
   (`packages/core/src/plugins/githubProblem.ts`): the title names whose token failed (`Can't list projects for
-  octocat`), the cause is the reason in words, and the fix is an action: for a `gh` account's missing scope the
+  octocat`), the cause is the `github` failure in words, and the fix is an action: for a `gh` account's missing scope the
   `gh auth refresh -h github.com -s read:project` command to copy (behind `gh auth switch -u <name> &&` for a named
   account), for `app_permissions` the App's installation page, and Use another token, which opens the plugin's GitHub
   token dialog. GitHub's own words stay under Details.
@@ -635,8 +637,10 @@ Les-Sherpas omp that has it (`plugins=` of omp's row in `packaging/pins.lock`).
 
 **Contract 1.10** (a GitHub token of the plugin's own):
 
-- `github.graphql`'s answer gains `token`, whose token read (section 4); its failures gain the reasons
-  `bad_credentials`, `no_token`, `rate_limit` and `app_permissions`, and `missing_scope` gains `needed` and `token`.
+- `github.graphql`'s answer gains `token`, whose token read (section 4); its failures gain the optional
+  `github` (`missing_scope`, `bad_credentials`, `no_token`, `rate_limit`, `app_permissions`), on the HTTP error body and
+  on the bridge's error; `reason` stays contract 1.3's `missing_scope {granted}`. The kit's and the SDK's
+  `PluginRequestError` gain `github`.
 - The kit gains `openSettings()` (the action `{a: "openSettings"}`, open to every screen): Settings → Integrations
   opens, scrolled to the plugin's own settings, where a screen whose read failed sends the user to set its token.
 - Settings → Plugins gains the GitHub token row and the typed suggestion problems (section 7).

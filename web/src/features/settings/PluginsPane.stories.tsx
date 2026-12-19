@@ -308,7 +308,7 @@ export const SuggestionProblems: Story = {
           (): SuggestionProblem => ({
             code: "permission_denied",
             message: SCOPE_MESSAGE,
-            reason: {
+            github: {
               granted: ["repo", "read:org"],
               kind: "missing_scope",
               needed: ["read:project"],
@@ -321,7 +321,7 @@ export const SuggestionProblems: Story = {
         {
           code: "permission_denied",
           message: "Resource not accessible by integration",
-          reason: {
+          github: {
             app: "overlord-acme",
             kind: "app_permissions",
             missing: ["issues: read", "organization_projects: read"],

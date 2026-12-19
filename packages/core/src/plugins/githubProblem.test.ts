@@ -9,7 +9,7 @@ function scopeProblem(name: string | null, message = SCOPE_MESSAGE): SuggestionP
   return {
     code: "permission_denied",
     message,
-    reason: {
+    github: {
       granted: ["repo", "read:org"],
       kind: "missing_scope",
       needed: ["read:project"],
@@ -57,7 +57,7 @@ describe("githubProblems", () => {
         {
           code: "permission_denied",
           message: "Resource not accessible by integration",
-          reason: {
+          github: {
             app: "overlord-acme",
             kind: "app_permissions",
             missing: ["issues: read", "organization_projects: read"],
@@ -80,14 +80,14 @@ describe("githubProblems", () => {
     });
   });
 
-  it("says each other reason and, without one, the code in plain words", () => {
+  it("says each other GitHub failure and, without one, the code in plain words", () => {
     const problem = (
       code: SuggestionProblem["code"],
-      reason: SuggestionProblem["reason"],
+      github: SuggestionProblem["github"],
     ): SuggestionProblem => ({
       code,
       message: code,
-      reason,
+      github,
       source: "s",
       token: { kind: "plugin" },
     });

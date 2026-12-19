@@ -175,7 +175,7 @@ describe("Settings → Plugins' settings of each plugin", () => {
     const SCOPE: SuggestionProblem = {
       code: "permission_denied",
       message: "The 'projectsV2' field requires one of the following scopes: ['read:project']",
-      reason: {
+      github: {
         granted: ["repo"],
         kind: "missing_scope",
         needed: ["read:project"],

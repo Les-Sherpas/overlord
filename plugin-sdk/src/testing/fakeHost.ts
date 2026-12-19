@@ -11,6 +11,7 @@ import type {
   PluginBridgeErrorCode,
   PluginBridgeErrorReason,
   PluginContext,
+  PluginGithubFailure,
   PluginHostInfo,
   PluginOperation,
   PluginSessionEvent,
@@ -69,6 +70,7 @@ export type FakeHost = PluginHost & {
     code: PluginBridgeErrorCode,
     message: string,
     reason?: PluginBridgeErrorReason,
+    github?: PluginGithubFailure,
   ) => void;
   /** Each call the host ran, in order: refused ones are left out. */
   readonly calls: readonly FakeCall[];
@@ -171,7 +173,12 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
       throw refused;
     }
     if (denied !== null) {
-      throw new PluginRequestError(denied.code, denied.message, denied.reason ?? null);
+      throw new PluginRequestError(
+        denied.code,
+        denied.message,
+        denied.reason ?? null,
+        denied.github ?? null,
+      );
     }
     return await run();
   }
@@ -274,8 +281,8 @@ export function fakeHost(options: FakeHostOptions = {}): FakeHost {
       return openedSettings;
     },
     openedUrls,
-    refuseNext: (code, message, reason) => {
-      refusal = new PluginRequestError(code, message, reason ?? null);
+    refuseNext: (code, message, reason, github) => {
+      refusal = new PluginRequestError(code, message, reason ?? null, github ?? null);
     },
     get subscribed() {
       return subscribed;

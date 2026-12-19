@@ -57,10 +57,10 @@ function localTime(ts: number): string {
 }
 
 function causeOf(problem: SuggestionProblem, timeOf: (ts: number) => string): string {
-  const reason = problem.reason;
-  switch (reason?.kind) {
+  const github = problem.github;
+  switch (github?.kind) {
     case "missing_scope": {
-      const scope = reason.needed?.[0];
+      const scope = github.needed[0];
       return scope === undefined
         ? "its GitHub token lacks a scope this read needs"
         : `its GitHub token lacks the ${scope} scope`;
@@ -70,11 +70,11 @@ function causeOf(problem: SuggestionProblem, timeOf: (ts: number) => string): st
     case "no_token":
       return "no GitHub token is signed in";
     case "rate_limit":
-      return reason.reset_ts == null
+      return github.reset_ts == null
         ? "GitHub's quota is spent for now"
-        : `GitHub's quota is spent until ${timeOf(reason.reset_ts)}`;
+        : `GitHub's quota is spent until ${timeOf(github.reset_ts)}`;
     case "app_permissions":
-      return `Overlord's GitHub App lacks Issues/Projects read on ${reason.owner}`;
+      return `Overlord's GitHub App lacks Issues/Projects read on ${github.owner}`;
     case undefined:
       break;
   }
@@ -90,10 +90,10 @@ function causeOf(problem: SuggestionProblem, timeOf: (ts: number) => string): st
 
 /** The `gh` command that grants a gh account the scope it lacks; none for another token or another failure. */
 function commandOf(problem: SuggestionProblem): string | null {
-  if (problem.reason?.kind !== "missing_scope" || problem.token.kind !== "account") {
+  if (problem.github?.kind !== "missing_scope" || problem.token.kind !== "account") {
     return null;
   }
-  const refresh = `gh auth refresh -h github.com -s ${problem.reason.needed?.[0] ?? PROJECT_SCOPE}`;
+  const refresh = `gh auth refresh -h github.com -s ${problem.github.needed[0] ?? PROJECT_SCOPE}`;
   return problem.token.name == null
     ? refresh
     : `gh auth switch -u ${problem.token.name} && ${refresh}`;
@@ -101,7 +101,7 @@ function commandOf(problem: SuggestionProblem): string | null {
 
 /**
  * Each distinct problem of `problems`, in their order, as Settings shows it. Two problems are the same when their
- * token, code and reason are; their messages are kept once each. `timeOf` formats a reset time (default: local `HH:MM`).
+ * token, code and GitHub failure are; their messages are kept once each. `timeOf` formats a reset time (default: local `HH:MM`).
  */
 export function githubProblems(
   problems: readonly SuggestionProblem[],
@@ -109,7 +109,7 @@ export function githubProblems(
 ): GithubProblemView[] {
   const seen = new Map<string, { view: GithubProblemView; messages: string[] }>();
   for (const problem of problems) {
-    const key = JSON.stringify([problem.token, problem.code, problem.reason]);
+    const key = JSON.stringify([problem.token, problem.code, problem.github]);
     const known = seen.get(key);
     if (known !== undefined) {
       if (!known.messages.includes(problem.message)) {
@@ -117,7 +117,7 @@ export function githubProblems(
       }
       continue;
     }
-    const reason = problem.reason;
+    const github = problem.github;
     seen.set(key, {
       messages: [problem.message],
       view: {
@@ -125,15 +125,15 @@ export function githubProblems(
         command: commandOf(problem),
         key,
         link:
-          reason?.kind === "app_permissions"
+          github?.kind === "app_permissions"
             ? {
-                href: `https://github.com/organizations/${encodeURIComponent(reason.owner)}/settings/installations`,
+                href: `https://github.com/organizations/${encodeURIComponent(github.owner)}/settings/installations`,
                 steps: "grant Issues: Read-only and Projects: Read-only in the App's permissions",
               }
             : null,
         message: problem.message,
         title: `Can't list projects for ${whoOf(problem.token)}`,
-        tokenHelps: reason !== null || problem.code !== "unavailable",
+        tokenHelps: github !== null || problem.code !== "unavailable",
       },
     });
   }
