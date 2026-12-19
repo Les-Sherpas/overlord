@@ -96,7 +96,7 @@ fn wake_body(t: &Unstarted, v: &Vocabulary) -> String {
     ));
     lines.push(String::new());
     lines.push(
-        "Start it now. Anything only the user can decide is an `ask`; every stop leaves one record (brief rule \
+        "Start it now. Anything only the user can decide is a `question`; every stop leaves one record (brief rule \
          `ticket`); Overlord reads when it is done."
             .to_owned(),
     );

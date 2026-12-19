@@ -141,6 +141,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "ask list"
         // The caller's own ask, refused unless it is a session placed on a node (checked in the verb).
         | "node ask-approval"
+        // A question to the user: the verb admits the main session and the holder of an open ticket.
+        | "question ask"
+        | "question withdraw"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
         // session (the orchestrator, documentalists).
         | "credential grant"
@@ -150,8 +153,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
         "plugin check" | "plugin lint" | "plugin screenshot" => Access::LocalOrTool,
 
-        "ask raise"
-        | "create"
+        "create"
         | "spawn"
         | "wait-joined"
         | "retire"
@@ -324,7 +326,7 @@ pub fn client_inputs(path: &str) -> ClientInputs {
             secret: true,
             ..none
         },
-        "ask raise" | "subject block-rule" => ClientInputs {
+        "subject block-rule" => ClientInputs {
             stdin: true,
             ..none
         },

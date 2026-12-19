@@ -486,7 +486,11 @@ fn the_ticket_body_carries_the_episode_the_five_evidence_steps_and_the_rule_verb
     let body = ticket_body(&episode(&db), &NO_MAC, &vocabulary(&db, KEY).unwrap()).unwrap();
     assert!(body.contains("# Task: why did Anthropic refuse"), "{body}");
     assert!(body.contains("as a note on this task (`subject_note`)"));
-    assert!(body.contains("`ask` it; never message the main session a\nquestion."));
+    assert!(
+        body.contains(
+            "put it to them with `question`; never message the\nmain session a question."
+        )
+    );
     assert!(body.contains("- Account: a@x.test (mimic:acct-a1b2c3d4)"));
     assert!(body.contains("Sightings by source: session 1, mimic-status 1"));
     assert!(body.contains("Check credential refusals first"));

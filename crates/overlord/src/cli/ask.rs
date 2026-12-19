@@ -1,8 +1,4 @@
-//! A session's asks to the user:
-//! - `overlord ask raise`, the hidden verb its `ask` tool calls: stdin one JSON request `{"call": <tool call id>,
-//!   "html": <form>, "urgent": <reason, optional>}`, stdout `{"id": <ask id>}`. The ask is kept until the user answers it
-//!   (`store::asks::raise_tool_ask`), under that tool call id; the workspace's main session, or a session holding an open
-//!   ticket, proven, may raise one. `urgent` is one sentence saying why the user must act now.
+//! A session's asks to the user, read back (a session asks with `question`, [`super::question`]):
 //! - `ask show --id <id>` and `ask list`: an ask read back by that id, the one its `[ask <id>]` message names, so the
 //!   main session knows which question an answer or a dismissal settles without guessing. The workspace's main session,
 //!   the session that asked and the user read them; any other session is refused.
@@ -10,49 +6,10 @@
 use overlord_core::Error;
 use overlord_core::json::repr;
 use overlord_db::Db;
-use serde_json::{Value, json};
-
-use super::{Ctx, Handler, Keyed, LeafKind, Output, Registry};
-use crate::caller::{Caller, Gate, require_session};
-use crate::store::asks::{
-    AskLine, AskRecord, AskRow, asks_by_request, asks_of_session, raise_tool_ask,
-};
+use super::{Ctx, Handler, Output, Registry};
+use crate::caller::Caller;
+use crate::store::asks::{AskLine, AskRecord, AskRow, asks_by_request, asks_of_session};
 use crate::store::sessions::{find_session, main_name};
-
-/// What the ask gate says to a caller that is no session.
-const ASK_GATE: Gate = Gate {
-    does: "asks the user",
-    instead: "only a ticket's session or the main session asks the user",
-};
-
-async fn ask_raise(mut ctx: Ctx) -> Result<Output, Error> {
-    let text = ctx.inputs.stdin_text()?;
-    let request: Value = serde_json::from_str(&text)
-        .map_err(|e| Error::refused(format!("ask raise: stdin is no JSON: {e}")))?;
-    let field = |name: &str| request.get(name).and_then(Value::as_str).unwrap_or("");
-    let (call, html) = (field("call").to_owned(), field("html").to_owned());
-    let urgent = match request.get("urgent") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(reason)) => Some(reason.clone()),
-        Some(_) => {
-            return Err(Error::refused(
-                "ask raise: urgent is a reason string, or absent",
-            ));
-        }
-    };
-    let k = Keyed::of(&mut ctx)?;
-    let session = require_session(&k.db, &k.key, &ASK_GATE, &k.caller)?;
-    let id = raise_tool_ask(
-        &k.db(),
-        &k.key,
-        &session,
-        &call,
-        &html,
-        urgent.as_deref(),
-        ctx.clock.now(),
-    )?;
-    Ok(Output::Json(json!({ "id": id })))
-}
 
 /// Whose asks a caller reads: every ask of the workspace (the user, overlordd, the main session), or its own alone.
 enum Reader {
@@ -92,7 +49,7 @@ fn ask_show(ctx: &Ctx) -> Result<Output, Error> {
     let rows = asks_by_request(db, id)?;
     let Some(owner) = rows.first().map(|row| row.session.clone()) else {
         return Err(Error::NotFound(format!(
-            "no ask {}: an ask's id is its `ask` tool call's, as [ask <id>] names it",
+            "no ask {}: an ask's id is its question's id, as [ask <id>] names it",
             repr(id)
         )));
     };
@@ -145,12 +102,5 @@ fn ask_list(ctx: &Ctx) -> Result<Output, Error> {
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("ask show", Handler::sync(|ctx| ask_show(&ctx)))?;
-    registry.set("ask list", Handler::sync(|ctx| ask_list(&ctx)))?;
-    registry.add_hidden(
-        "ask raise",
-        LeafKind::Keyed,
-        "a session's ask, kept for the user until they answer it (stdin: {\"call\": …, \"html\": …, \"urgent\": <reason, optional>}; stdout: {\"id\": …})",
-        Vec::new(),
-        Handler::async_fn(ask_raise),
-    )
+    registry.set("ask list", Handler::sync(|ctx| ask_list(&ctx)))
 }

@@ -43,7 +43,7 @@ export function useAskDraft(
     readonly id: number;
     readonly html: string;
     readonly call?: string | null;
-    readonly lens?: unknown;
+    readonly question?: unknown;
   },
 ): {
   readonly parts: readonly AskPart[];
@@ -53,7 +53,7 @@ export function useAskDraft(
   const [parts, setParts] = useState<readonly AskPart[]>(
     () =>
       drafts.get(project)?.get(ask.id) ??
-      parseAsk(ask.html, { other: ask.call != null && ask.lens == null }),
+      parseAsk(ask.html, { other: ask.call != null && ask.question == null }),
   );
   const setPart = (at: number, next: AskPart) => {
     const nextParts = parts.map((p, i) => (i === at ? next : p));

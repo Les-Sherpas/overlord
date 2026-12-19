@@ -140,8 +140,7 @@ describe("the dashboard grid", () => {
 
 describe("an agent's lens", () => {
   const DEPLOYS = {
-    actions: [],
-    ask: null,
+    question: null,
     html: "<p><b>12</b> deploys</p>",
     id: "deploys",
     placement: "dashboard",

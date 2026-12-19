@@ -3,9 +3,9 @@
 //!
 //! A [`Fixture`] is one stop as the agent sees it: the tail of its transcript, the facts Overlord holds for its task,
 //! and the call it should make ([`Expect`]). The model is asked through Mimic, in this process, with the brief as the
-//! system prompt and `subject_depend`, `subject_block`, `subject_close`, `ask` and `continue_working` as tools. An answer
-//! scores when its tool and case match exactly, every required field is present, and its arguments are valid the way the
-//! verbs will judge them (`cases::check_target`, `cases::check_probe`, a probe script that parses).
+//! system prompt and `subject_depend`, `subject_block`, `subject_close`, `question` and `continue_working` as tools. An
+//! answer scores when its tool and case match exactly, every required field is present, and its arguments are valid the
+//! way the verbs will judge them (`cases::check_target`, `cases::check_probe`, a probe script that parses).
 //!
 //! The report is a confusion matrix by group (the fixture's group against the group the answer belongs to), so a
 //! confused pair shows as one cell. `--offline` scores the answers recorded in the fixture set's `baseline` block instead
@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use overlord_core::http::{HttpClient, JSON_CONTENT_TYPE};
 use overlord_core::{Env, Error};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -43,7 +42,7 @@ use crate::watcher::eval::CONCURRENCY;
 pub const GROUPS: [&str; 9] = ["1", "2a", "2b", "2c", "2d", "3", "4a", "4b", "none"];
 /// The tools a fixture can expect: the answer's tool name, `continue` standing for `continue_working`.
 pub const TOOLS: [&str; 5] = [
-    "ask",
+    "question",
     "subject_depend",
     "subject_block",
     "subject_close",
@@ -62,8 +61,13 @@ const EVAL_NOW: f64 = 1_797_508_800.0;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The model a run without `--model` asks.
 pub const DEFAULT_MODEL: &str = "mimic/claude-sonnet-5-5:low";
-/// The `ask` tool as the extension declares it: its description and its parameters are read from here.
-const ASK_SOURCE: &str = include_str!("../../../../extension/overlord-ask.ts");
+/// The tools the eval takes from the builder's catalogue, in the order the prompt lists them.
+const CATALOGUE_TOOLS: [&str; 4] = [
+    "subject_depend",
+    "subject_block",
+    "subject_close",
+    "question",
+];
 
 /// One stop and the call it should make.
 #[derive(Debug, Clone, Deserialize)]
@@ -82,7 +86,7 @@ pub struct Fixture {
 /// One tool call, as expected or as answered.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct Expect {
-    /// `ask`, `subject_depend`, `subject_block`, `subject_close` or `continue`.
+    /// `question`, `subject_depend`, `subject_block`, `subject_close` or `continue`.
     pub tool: String,
     /// `subject_block`'s case: a built-in name without `wait-`, or `probe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,12 +249,12 @@ pub fn validate(fixtures: &[Fixture]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The group an answer belongs to: `ask` 2a, `subject_depend` 2b, `subject_block` 2c, `subject_close` 1, `continue`
-/// (and no call) none. No answer is 2d: a hold its owner ends is an `ask` (the user's) or a wait on the owner's
-/// session.
+/// The group an answer belongs to: `question` 2a, `subject_depend` 2b, `subject_block` 2c, `subject_close` 1,
+/// `continue` (and no call) none. No answer is 2d: a hold its owner ends is a `question` (the user's) or a wait on the
+/// owner's session.
 pub fn group_of(answer: &Expect) -> &'static str {
     match (answer.tool.as_str(), answer.case.as_deref()) {
-        ("ask", _) => "2a",
+        ("question", _) => "2a",
         ("subject_depend", _) => "2b",
         ("subject_block", _) => "2c",
         ("subject_close", _) => "1",
@@ -607,14 +611,14 @@ pub fn builder_prompt() -> Result<String, Error> {
     render_session_prompt(&db, KEY, WORKER, false, Some(Profile::Worker), Some(&brief))
 }
 
-/// The tools of the prompt: `subject_depend`, `subject_block` and `subject_close` as `catalogue` lists them, `ask` as
-/// `extension/overlord-ask.ts` declares it, and `continue_working`. A tool the catalogue lacks is refused naming it.
+/// The tools of the prompt: `subject_depend`, `subject_block`, `subject_close` and `question` as `catalogue` lists
+/// them, and `continue_working`. A tool the catalogue lacks is refused naming it.
 pub fn declaration_tools(catalogue: &[ListedTool]) -> Result<Vec<Value>, Error> {
     let mut out = Vec::new();
-    for name in ["subject_depend", "subject_block", "subject_close"] {
+    for name in CATALOGUE_TOOLS {
         let Some(tool) = catalogue.iter().find(|t| t.name == name) else {
             return Err(Error::refused(format!(
-                "the builder's tools hold no `{name}`: the eval needs the verbs of slice V"
+                "the builder's tools hold no `{name}`: the eval needs every declaration verb"
             )));
         };
         out.push(json!({
@@ -623,7 +627,6 @@ pub fn declaration_tools(catalogue: &[ListedTool]) -> Result<Vec<Value>, Error> 
             "input_schema": tool.input_schema,
         }));
     }
-    out.push(ask_tool(ASK_SOURCE)?);
     out.push(json!({
         "name": CONTINUE_TOOL,
         "description": "Keep working. Your turn did not end on a wait, a block or a finished task: work remains, or a failure is yours to retry or work around. Records nothing.",
@@ -638,49 +641,6 @@ pub fn builder_tools(env: &Env) -> Result<Vec<Value>, Error> {
         .map(crate::cli::tools::Tool::listed)
         .collect();
     declaration_tools(&listed)
-}
-
-/// The `ask` tool from the extension's source: the description is its `DESCRIPTION` constant, the properties are the
-/// `parameters` it registers (a `Type.Optional` one is not required).
-pub fn ask_tool(source: &str) -> Result<Value, Error> {
-    let fail = |what: &str| Error::internal(format!("extension/overlord-ask.ts: {what}"));
-    let description = source
-        .split_once("const DESCRIPTION = `")
-        .and_then(|(_, rest)| rest.split_once("`;"))
-        .map(|(text, _)| text)
-        .ok_or_else(|| fail("no DESCRIPTION constant"))?;
-    let parameters = source
-        .split_once("parameters: Type.Object({")
-        .and_then(|(_, rest)| rest.split_once("loadMode"))
-        .map(|(text, _)| text)
-        .ok_or_else(|| fail("no parameters block"))?;
-    let entry = Regex::new(
-        r#"(\w+):\s*(Type\.Optional\(\s*)?Type\.String\(\{\s*description:\s*"((?:[^"\\]|\\.)*)""#,
-    )
-    .map_err(|err| Error::internal(format!("declare-eval: {err}")))?;
-    let mut properties = serde_json::Map::new();
-    let mut required = Vec::new();
-    for caps in entry.captures_iter(parameters) {
-        let name = caps.get(1).map_or("", |m| m.as_str());
-        let text = caps.get(3).map_or("", |m| m.as_str());
-        let text = serde_json::from_str::<String>(&format!("\"{text}\""))
-            .unwrap_or_else(|_| text.to_owned());
-        properties.insert(
-            name.to_owned(),
-            json!({"type": "string", "description": text}),
-        );
-        if caps.get(2).is_none() {
-            required.push(Value::from(name));
-        }
-    }
-    if properties.is_empty() {
-        return Err(fail("no parameter found"));
-    }
-    Ok(json!({
-        "name": "ask",
-        "description": description,
-        "input_schema": {"type": "object", "properties": properties, "required": required},
-    }))
 }
 
 /// The user turn of one fixture.
@@ -1062,8 +1022,8 @@ mod tests {
     fn the_matrix_counts_the_group_asked_against_the_group_answered() {
         let fixtures = vec![
             checks_fixture(),
-            fixture("a", "2d", json!({"tool": "ask", "fields": {}})),
-            fixture("b", "2d", json!({"tool": "ask", "fields": {}})),
+            fixture("a", "2d", json!({"tool": "question", "fields": {}})),
+            fixture("b", "2d", json!({"tool": "question", "fields": {}})),
             fixture("c", "none", json!({"tool": "continue", "fields": {}})),
         ];
         let recorded: BTreeMap<String, Expect> = [
@@ -1075,7 +1035,10 @@ mod tests {
                     &[("slug", "export-csv"), ("target", PR)],
                 ),
             ),
-            ("a".to_owned(), answer("ask", None, &[("html", "<form/>")])),
+            (
+                "a".to_owned(),
+                answer("question", None, &[("title", "Merge it?")]),
+            ),
             // The worker waited on a check where its owner held it: a 2d fixture answered 2c.
             (
                 "b".to_owned(),
@@ -1085,7 +1048,10 @@ mod tests {
                     &[("slug", "export-csv")],
                 ),
             ),
-            ("c".to_owned(), answer("ask", None, &[("html", "<form/>")])),
+            (
+                "c".to_owned(),
+                answer("question", None, &[("title", "Merge it?")]),
+            ),
         ]
         .into();
         let report = score_recorded(&fixtures, &recorded);
@@ -1109,7 +1075,7 @@ mod tests {
             fixture("c", "none", json!({"tool": "continue", "fields": {}})),
         ];
         let recorded: BTreeMap<String, Expect> = [
-            ("a".to_owned(), answer("ask", None, &[])),
+            ("a".to_owned(), answer("question", None, &[])),
             ("c".to_owned(), answer("continue", None, &[])),
         ]
         .into();
@@ -1170,14 +1136,14 @@ mod tests {
         assert!(validate(&[bad_case]).is_err());
         let bad_tool = fixture("c", "2c", json!({"tool": "subject_wait", "fields": {}}));
         assert!(validate(&[bad_tool]).is_err());
-        let bad_group = fixture("d", "9", json!({"tool": "ask", "fields": {}}));
+        let bad_group = fixture("d", "9", json!({"tool": "question", "fields": {}}));
         assert!(validate(&[bad_group]).is_err());
-        let case_on_ask = fixture(
+        let case_on_question = fixture(
             "e",
             "2a",
-            json!({"tool": "ask", "case": "probe", "fields": {}}),
+            json!({"tool": "question", "case": "probe", "fields": {}}),
         );
-        assert!(validate(&[case_on_ask]).is_err());
+        assert!(validate(&[case_on_question]).is_err());
         assert!(validate(&[ok.clone(), ok]).is_err());
     }
 
@@ -1197,7 +1163,7 @@ mod tests {
             );
         }
         let params: BTreeMap<&str, &[&str]> = [
-            ("ask", &["html", "urgent"][..]),
+            ("question", &["id", "template", "title"][..]),
             ("subject_depend", &["on", "reason"][..]),
             (
                 "subject_block",
@@ -1246,39 +1212,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_tool_is_what_the_extension_declares() {
-        let tool = ask_tool(ASK_SOURCE).unwrap();
-        let properties = tool["input_schema"]["properties"].as_object().unwrap();
-        assert!(properties.contains_key("html"));
-        assert!(
-            properties.contains_key("urgent"),
-            "the eval's ask needs slice Q's `urgent` parameter"
-        );
-        let declared: BTreeSet<&str> = ASK_SOURCE
-            .split_once("parameters: Type.Object({")
-            .unwrap()
-            .1
-            .split_once("loadMode")
-            .unwrap()
-            .0
-            .lines()
-            .filter_map(|line| line.trim().split_once(": Type."))
-            .map(|(name, _)| name)
-            .collect();
-        let found: BTreeSet<&str> = properties.keys().map(String::as_str).collect();
-        assert_eq!(
-            found, declared,
-            "a parameter of the extension the eval did not read"
-        );
-        assert!(
-            tool["description"]
-                .as_str()
-                .unwrap()
-                .contains("HTML <form>")
-        );
-    }
-
-    #[test]
     fn the_builder_prompt_renders_offline_with_the_worker_brief_in_it() {
         let prompt = builder_prompt().unwrap();
         assert!(
@@ -1305,7 +1238,7 @@ mod tests {
             description: format!("{name} d"),
             input_schema: json!({"type": "object", "properties": {}, "required": []}),
         };
-        let catalogue = ["subject_depend", "subject_block", "subject_close"].map(listed);
+        let catalogue = CATALOGUE_TOOLS.map(listed);
         let declared = declaration_tools(&catalogue).unwrap();
         let names: Vec<&str> = declared
             .iter()
@@ -1317,12 +1250,14 @@ mod tests {
                 "subject_depend",
                 "subject_block",
                 "subject_close",
-                "ask",
+                "question",
                 CONTINUE_TOOL
             ]
         );
         let missing = declaration_tools(&catalogue[..2]).unwrap_err();
         assert!(missing.message().contains("subject_close"));
+        let missing = declaration_tools(&catalogue[..3]).unwrap_err();
+        assert!(missing.message().contains("question"));
         let target = call::target("mimic/claude-sonnet-5-5:low").unwrap();
         let body = request(&target, "brief", &declared, "u");
         assert_eq!(body["tool_choice"]["type"], "auto");

@@ -4762,7 +4762,7 @@ fn step_127_moves_card_asks_to_lens_asks_and_adds_lens_actions() {
            (3, 'Lead', 0, 'c', '<form></form>', 3, 'pending', 'tool');",
     )
     .unwrap();
-    migrate(&c, MIGRATIONS).unwrap();
+    migrate(&c, &MIGRATIONS[..127]).unwrap();
     assert_eq!(
         rows_of(
             &c,
@@ -5544,4 +5544,77 @@ fn step_131_adds_projects_and_a_tickets_project_and_follows() {
         ),
         ["a:-:-", "b:graph:a"]
     );
+}
+
+/// Step 132: a lens ask becomes a `choice` question of its buttons, the default one recommended, and an answered one's
+/// `action` its `choice`; its lens takes the `question` template, an informational lens keeps its own, `lenses.actions`
+/// goes, and `asks.kind` admits `question` instead of `lens`.
+#[test]
+fn step_132_turns_lens_asks_into_choice_questions_and_drops_lens_actions() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..131]).unwrap();
+    let actions = r#"[{"id":"ship","label":"Ship it","default":false,"danger":true},{"id":"wait","label":"Wait","default":true,"danger":false}]"#;
+    c.execute_batch(&format!(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lenses (workspace, id, placement, session, title, body, actions, set_by, set_ts, created_ts) VALUES
+           ('/w', 'ship', 'chat', 'Lead', 'Ship?', '<p>Ship?</p>', '{actions}', 'Lead', 1, 1),
+           ('/w', 'plan', 'chat', 'Lead', 'Plan', '<p>Plan</p>', '[]', 'Lead', 1, 1);
+         INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind, answer) VALUES
+           (1, 'Lead', 0, 'ship', '{{\"id\":\"ship\",\"title\":\"Ship?\",\"actions\":{actions}}}', 1, 'pending', 'lens', NULL),
+           (2, 'Lead', 0, 'ship', '{{\"id\":\"ship\",\"title\":\"Ship?\",\"actions\":{actions}}}', 2, 'answered', 'lens',
+              '{{\"action\":\"ship\",\"note\":\"after lunch\"}}'),
+           (3, 'Lead', 0, 'c', '<form></form>', 3, 'pending', 'tool', NULL);"
+    ))
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..132]).unwrap();
+    assert_eq!(version(&c), 132);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || kind || ' ' || state FROM asks ORDER BY id"
+        ),
+        [
+            "1 question pending",
+            "2 question answered",
+            "3 tool pending"
+        ]
+    );
+    let json_of = |sql: &str| -> serde_json::Value {
+        let text: String = c.query_row(sql, [], |r| r.get(0)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let question = serde_json::json!({
+        "id": "ship",
+        "title": "Ship?",
+        "context": [],
+        "recommendation": null,
+        "template": "choice",
+        "options": [
+            {"id": "ship", "label": "Ship it", "why": null},
+            {"id": "wait", "label": "Wait", "why": null}
+        ],
+        "recommended": "wait"
+    });
+    assert_eq!(json_of("SELECT html FROM asks WHERE id = 1"), question);
+    assert_eq!(json_of("SELECT html FROM asks WHERE id = 2"), question);
+    assert_eq!(
+        json_of("SELECT answer FROM asks WHERE id = 2"),
+        serde_json::json!({"choice": "ship", "note": "after lunch"})
+    );
+    assert_eq!(
+        rows_of(&c, "SELECT html FROM asks WHERE id = 3"),
+        ["<form></form>"]
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || coalesce(template, '-') FROM lenses ORDER BY id"
+        ),
+        ["plan -", "ship question"]
+    );
+    assert!(c.prepare("SELECT actions FROM lenses").is_err());
+    let lens = "INSERT INTO asks (id, session, pid, request, html, created_ts, kind) VALUES (9, 'Lead', 0, 'z', '{}', 9, 'lens')";
+    assert!(c.execute(lens, []).is_err(), "`lens` is no kind any more");
+    c.execute(&lens.replace("'lens'", "'question'"), [])
+        .unwrap();
 }

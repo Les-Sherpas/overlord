@@ -239,7 +239,17 @@ async fn mcp_analytics_leaves_every_tool_answer_as_the_verb_gave_it() {
 /// open first then newest first. Another session reads none of them.
 #[tokio::test]
 async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_does() {
-    use crate::store::asks::{AskState, raise_tool_ask, settle_ask};
+    use crate::store::asks::{AskState, settle_ask};
+    // The retired `ask` tool's rows (kind `tool`) still read back: kept by hand, as they were.
+    let raise_tool_ask = |db: &overlord_db::Db, call: &str, html: &str, now: f64| -> i64 {
+        db.conn()
+            .execute(
+                "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES ('Lead', 0, ?, ?, ?, 'tool')",
+                rusqlite::params![call, html, now],
+            )
+            .unwrap();
+        db.conn().last_insert_rowid()
+    };
     let a = api();
     let db = a.f.open_db();
     let open =
@@ -257,7 +267,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1500.0,
     )
     .unwrap();
-    let c = raise_tool_ask(&db, KEY, "Lead", "toolu_c", deploy, None, T0 + 1200.0).unwrap();
+    let c = raise_tool_ask(&db, "toolu_c", deploy, T0 + 1200.0);
     settle_ask(
         &db,
         c,
@@ -267,7 +277,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
         T0 + 1800.0,
     )
     .unwrap();
-    raise_tool_ask(&db, KEY, "Lead", "toolu_a", open, None, T0).unwrap();
+    raise_tool_ask(&db, "toolu_a", open, T0);
     let main = a.session("Lead");
     let shown = |texts: Vec<String>| serde_json::from_str::<Value>(&texts[0]).unwrap();
     let (texts, is_error) = a.call(&main, "ask_show", json!({"id": "toolu_b"})).await;
@@ -325,6 +335,9 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
     );
 }
 
+/// A question is asked with `question` alone: a `lens_set` carrying `actions` is refused toward it, the main session's
+/// `question` shows a templated card in its chat (a chat lens holding the question), the same id revises that card in
+/// place, and a session holding no ticket is refused.
 #[tokio::test]
 async fn the_protocol_answers_initialize_notifications_and_strangers() {
     let a = api();

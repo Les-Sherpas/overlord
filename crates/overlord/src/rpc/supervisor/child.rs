@@ -35,8 +35,7 @@ const NOTHING_TO_RESUME: &str = "Nothing to resume";
 const LOAD_FAILURE: &str = "Failed to load extension";
 /// The Overlord extensions an omp child should run, each by the status command it registers once active, and what the
 /// child lacks without it. Missing from `get_available_commands` is a log line, never a refusal.
-const OVERLORD_EXTENSIONS: [(&str, &str); 6] = [
-    ("overlord-ask", "no ask tool"),
+const OVERLORD_EXTENSIONS: [(&str, &str); 5] = [
     ("overlord-merge-guard", "no merge guard"),
     ("overlord-processes", "no processing queue"),
     ("overlord-ticket-card", "no ticket cards"),
@@ -1412,7 +1411,7 @@ mod tests {
             "--config",
             "/r/omp/config.yml",
             "-e",
-            "/x/overlord-ask.ts",
+            "/x/overlord-peers.ts",
             "-e",
             "/x/overlord-merge-guard.ts",
             "-e",

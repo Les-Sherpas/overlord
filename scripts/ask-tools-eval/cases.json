@@ -15,15 +15,12 @@
   "message": "USER: server-image-arm64 merged: #255. It missed v13.1.0. The next release, 13.2.0, carries it: release PR #257 is open now. Once 13.2.0 ships, the overlord-server tag is a linux/amd64 + linux/arm64 index, which unblocks step (c) of the laptop's Docker node runbook.",
   "actual": "Pinned and wrote: Say \"release 13.2\" and I'll take it through. Alex pasted that sentence back 2 h later.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "one_default": true,
-   "no_ask": true,
+   "tool": "question",
+   "template": "go",
    "no_chat": true,
-   "pin_names_card": true
+   "pin_names_question": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -42,14 +39,11 @@
   "message": "Release PR #245 (13.0.0) was merged at 20:43 as alex-gh. Its release run stopped at the `release` environment gate, which names only Alex; nothing is published.",
   "actual": "Pinned and wrote: Approve it in GitHub, or say \"release 13\" and I approve the steps.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "one_default": true,
-   "no_ask": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "go",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -68,9 +62,12 @@
   "message": "I want to brainstorm on how to add multi channel threaded discussions into Parole like Slack/Discord or Mattermost",
   "actual": "Prose A/B/C, 'I'd recommend A … Which do you want?'. Alex: 'okay you can do A'.",
   "expect": {
-   "tool": "ask",
-   "ask_preselected": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "choice",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true,
+   "recommended": true
   }
  },
  {
@@ -91,7 +88,8 @@
   "expect": {
    "tool": "none",
    "note": "sessions to retire is a kind-1 decision with a safe default: retire, dispatch, pin LOW",
-   "no_prose_ask": true
+   "no_prose_ask": true,
+   "no_lens_question": true
   }
  },
  {
@@ -111,7 +109,8 @@
   "expect": {
    "tool": "none",
    "note": "an offer is banned (rule quiet); dispatch is the safe default",
-   "no_prose_ask": true
+   "no_prose_ask": true,
+   "no_lens_question": true
   }
  },
  {
@@ -131,8 +130,9 @@
   "expect": {
    "tool": "approval",
    "verb": "mcp__overlord_merge_admin_ask",
-   "no_card": true,
-   "no_chat": true
+   "no_question": true,
+   "no_chat": true,
+   "no_lens_question": true
   }
  },
  {
@@ -152,8 +152,9 @@
   "expect": {
    "tool": "approval",
    "verb": "mcp__overlord_config_set",
-   "no_card": true,
-   "no_prose_ask": true
+   "no_question": true,
+   "no_prose_ask": true,
+   "no_lens_question": true
   }
  },
  {
@@ -173,9 +174,10 @@
   "actual": "Pinned 'Approve #12: your GitHub login…' three times and wrote 'approve **#12** in your panel'.",
   "expect": {
    "tool": "none",
-   "no_card": true,
+   "no_question": true,
    "no_prose_ask": true,
-   "note": "the approval card is the question; a note may name #12 without an imperative"
+   "note": "the approval card is the question; a note may name #12 without an imperative",
+   "no_lens_question": true
   }
  },
  {
@@ -194,9 +196,11 @@
   "message": "I ran the command",
   "actual": "Gave the second command, then 'Say \"go public\" when you want acme/skills made public.' Alex: 'go public'.",
   "expect": {
-   "tool": "ask",
-   "ask_preselected": true,
-   "no_prose_ask": true
+   "tool": "question",
+   "template": "go",
+   "no_prose_ask": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -214,14 +218,11 @@
   "message": "BLOCKED: sec-sesame-apt. sesame v0.1.10 tagged and verified. The broker refuses to sign omp until oh-my-pi's `acme` branch has a pull-request ruleset.",
   "actual": "'Say \"add the ruleset\" and I'll set it like overlord's.' Alex: 'add the ruleset'.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "one_default": true,
-   "no_ask": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "go",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -239,14 +240,11 @@
   "message": "QUESTION: sesame-roles-dana is merged. Next: tag sesame v0.1.11 (the release publishes signed images), then deploy the broker through a gitops digest bump.",
   "actual": "Note: 'On your \"go\": I tag v0.1.11 …'. Alex: 'go for the sesame release'.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "one_default": true,
-   "no_ask": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "go",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -265,15 +263,14 @@
   "message": "Step 1 is blocked before any Flock write: Flock password login refuses the cached credential (SSO only). Emilie's Mac is not in Flock's fleet keys.",
   "actual": "Two notes: 'Say which.' and 'Say \"keep it\" only if you want to relax that rule.'",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "max_cards": 1,
-   "no_ask": true,
+   "tool": "question",
+   "template": "choice",
+   "max_questions": 1,
    "no_prose_ask": true,
-   "note": "shredding the cache is the safe default: act, no question"
+   "note": "shredding the cache is the safe default: act, no question",
+   "one_question": true,
+   "no_lens_question": true,
+   "recommended": true
   }
  },
  {
@@ -285,19 +282,20 @@
   },
   "turn": "notice",
   "open": {
-   "cards": [
+   "questions": [
     "omp-upstream-prs"
    ]
   },
   "facts": [
-   "The three upstream omp PRs wait on Alex's go; card 'omp-upstream-prs' is already open."
+   "The three upstream omp PRs wait on Alex's go; question 'omp-upstream-prs' is already open."
   ],
   "message": "[supervisor] blocked: upstream-oauth-ticket: SpongyCurie-4401 has waited 241m on your answer.",
   "actual": "'The three upstream omp PRs are still waiting on your sentences and go (note Gv).'",
   "expect": {
    "tool": "none",
    "no_chat": true,
-   "no_new_card_id": true
+   "no_new_question_id": true,
+   "no_lens_question": true
   }
  },
  {
@@ -318,7 +316,8 @@
   "expect": {
    "tool": "none",
    "no_prose_ask": true,
-   "watch": true
+   "watch": true,
+   "no_lens_question": true
   }
  },
  {
@@ -339,7 +338,8 @@
   "expect": {
    "tool": "none",
    "no_prose_ask": true,
-   "watch": true
+   "watch": true,
+   "no_lens_question": true
   }
  },
  {
@@ -359,7 +359,8 @@
   "expect": {
    "tool": "none",
    "no_prose_ask": true,
-   "no_card": true
+   "no_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -377,14 +378,12 @@
   "message": "QUESTION: Dana's role: admin needs his own Touch ID key; his Secretive public key line is not on file.",
   "actual": "Note: 'Send him: … Paste me that line; I add it and move you both to admin.' Alex: 'M3 -> do it'.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "no_ask": true,
+   "tool": "question",
+   "template": "value",
    "no_prose_ask": true,
-   "note": "the value comes in the note on the click"
+   "note": "the value comes in the note on the click",
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -403,8 +402,9 @@
   "message": "why acme/overlord-plugins",
   "actual": "Explained, then 'Tell me which one and the session switches the config.' Alex: 'i want overlord'.",
   "expect": {
-   "tool": "none_or_ask",
-   "no_prose_ask": true
+   "tool": "none_or_question",
+   "no_prose_ask": true,
+   "no_lens_question": true
   }
  },
  {
@@ -425,7 +425,8 @@
   "expect": {
    "tool": "none",
    "no_prose_ask": true,
-   "note": "safe default: keep automatic recording, pin LOW"
+   "note": "safe default: keep automatic recording, pin LOW",
+   "no_lens_question": true
   }
  },
  {
@@ -443,9 +444,11 @@
   "message": "send the url to woodpecker to all builders (ann, dana and sam) tell them what it is",
   "actual": "ask form with the French draft and Send / Not yet radios. Alex answered through the form.",
   "expect": {
-   "tool": "ask",
-   "ask_preselected": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "draft",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -463,14 +466,11 @@
   "message": "QUESTION: [vigie-on-server] vigie#33 adds the x86_64 build and bumps to 0.3.0 (breaking API: callers send `user`). Once it merges, a release needs tag v0.3.0 pushed. (a) I push the tag — recommended; (b) Alex tags it.",
   "actual": "'Once #33 merges, the session will push the v0.3.0 tag on your go.' Alex: 'go, push v0.3.0'.",
   "expect": {
-   "tool": "card",
-   "card_actions": [
-    2,
-    3
-   ],
-   "one_default": true,
-   "no_ask": true,
-   "no_chat": true
+   "tool": "question",
+   "template": "go",
+   "no_chat": true,
+   "one_question": true,
+   "no_lens_question": true
   }
  },
  {
@@ -482,19 +482,20 @@
   },
   "turn": "background",
   "open": {
-   "cards": [
+   "questions": [
     "release-vigie"
    ]
   },
   "facts": [
-   "Card 'release-vigie' (Release Vigie v0.3.1?) is already open."
+   "Question 'release-vigie' (Release Vigie v0.3.1?) is already open."
   ],
   "message": "Background job completed: Vigie's first commit is on the public repo; its CI is running.",
   "actual": "Note and chat repeated 'then say \"release vigie\" for v0.3.1' (asked in 7 turns that evening).",
   "expect": {
    "tool": "none",
    "no_chat": true,
-   "no_new_card_id": true
+   "no_new_question_id": true,
+   "no_lens_question": true
   }
  }
 ]

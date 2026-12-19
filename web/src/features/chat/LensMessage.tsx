@@ -1,56 +1,40 @@
 import type { TranscriptEntry } from "@overlord/api/events";
-import { type Lens, lensesKey, lensQuery } from "@overlord/api/lenses/query";
+import type { AskAnswerBody } from "@overlord/api/asks/answer";
+import { messageOf } from "@overlord/api/errors";
+import { type Lens, type LensQuestion, lensesKey, lensQuery } from "@overlord/api/lenses/query";
 import { answerAskOrThrow } from "@overlord/core/home/answerAsk";
-import { lensChoices, type QuickChoice } from "@overlord/core/home/needs";
-import { refusedLine } from "@overlord/core/home/useQuickAnswer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { memo } from "react";
-import { Button } from "@/components/atoms/Button";
 import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { LensGone } from "@/features/lenses/LiveLensFrame";
+import { QuestionCard } from "@/features/questions/QuestionCard";
 import { FLASH } from "./flash";
 import { citeData, MessageActions } from "./MessageActions";
 import { CHAT_TEXT } from "./text";
 
-function variantOf(choice: QuickChoice): "default" | "destructive" | "outline" {
-  if (choice.emphasis === "danger") {
-    return "destructive";
-  }
-  return choice.emphasis === "default" ? "default" : "outline";
-}
-
 /**
- * A lens's buttons, drawn by the host under its frame. Open, each answers the session (`useQuickAnswer`, the path of a
- * question's row); answered, they stay as they were, disabled, and the one chosen is marked.
+ * A question's card in the chat: the same `QuestionCard` the Questions dock draws, answering through the same route
+ * (`answerAskOrThrow`: `POST /api/asks/{row}/answer`; a dismissal is the same route's decline). The lens is read again
+ * once the answer settles, so the card shows what was sent.
  */
-function LensButtons({
+function ChatQuestion({
   lens,
+  question,
   project,
 }: {
-  readonly lens: Lens & { readonly ask: NonNullable<Lens["ask"]> };
+  readonly lens: Lens;
+  readonly question: LensQuestion;
   readonly project: string;
 }) {
   const queryClient = useQueryClient();
-  const { ask } = lens;
-  const choices = lensChoices(lens.actions);
-  // The reply is the Questions list's own (`answerAskOrThrow`: the same `POST /api/asks/{id}/answer`, the same body).
-  const answer = useMutation({
-    mutationFn: (choice: QuickChoice) =>
-      answerAskOrThrow(
-        { id: ask.row, session: lens.session ?? "" },
-        { data: choice.data, lines: choice.lines },
-      ),
+  const ask = { id: question.row, session: lens.session ?? "" };
+  const send = useMutation({
+    mutationFn: (body: AskAnswerBody) => answerAskOrThrow(ask, body),
     onSettled: () => queryClient.invalidateQueries({ queryKey: lensesKey(project) }),
   });
-  const failure =
-    answer.error === null || answer.variables === undefined
-      ? null
-      : refusedLine(answer.variables.label, answer.error);
-  const open = ask.state === "open";
-  const chosen = lens.actions.find((action) => action.id === ask.choice);
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -89,7 +73,8 @@ function LensButtons({
 
 /**
  * A lens its session set in the chat (`lens_set`, placement chat), drawn in the flow with no card around it: its title as
- * a quiet line, its HTML in the frame on the chat's own theme and as tall as it is, then its buttons, if it has any. The
+ * a quiet line, its HTML in the frame on the chat's own theme and as tall as it is; a question (`lens.question`) is drawn natively as the
+ * `QuestionCard` instead, no frame. The
  * lens is read live by id, so setting it again redraws it in place; an earlier entry of the same id (`revised`) keeps only
  * its title and says it was replaced, the newest entry holding the lens. A lens removed since says so.
  */
@@ -137,9 +122,10 @@ export const LensMessage = memo(function LensMessage({
         <LensGone className="text-(length:--chat-meta) text-muted-foreground" />
       ) : (
         <>
-          <LensFrame annotate={annotate} host="chat" lens={lens} project={project} />
-          {lens.ask === null ? null : (
-            <LensButtons lens={{ ...lens, ask: lens.ask }} project={project} />
+          {lens.question === null ? (
+            <LensFrame annotate={annotate} host="chat" lens={lens} project={project} />
+          ) : (
+            <ChatQuestion lens={lens} project={project} question={lens.question} />
           )}
           <EgressAccess owner={`lens:${id}`} project={project} />
         </>

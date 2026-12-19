@@ -1,5 +1,4 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
-import { askSummary } from "@overlord/core/asks/parseForm";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { usePanel } from "@overlord/core/panel/context";
 
@@ -37,7 +36,7 @@ export function AskPointerRow({
           type="button"
         >
           <span className="line-clamp-4 min-w-0 flex-1 text-pretty [overflow-wrap:anywhere]">
-            {askSummary(ask.html)}
+            {askLine(ask)}
           </span>
           <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0" />
         </button>
@@ -62,7 +61,7 @@ export function AskPointerRow({
         <span aria-hidden="true" className="text-muted-foreground">
           ·{" "}
         </span>
-        {askSummary(ask.html)}
+        {askLine(ask)}
       </span>
       <Age at={ask.created} className="text-2xs" now={now} verb="asked" />
       <Button

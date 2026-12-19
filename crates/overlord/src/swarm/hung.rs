@@ -4,7 +4,7 @@
 //! hang of an episode relaunches the agent on the model it runs; a relaunch that fails, a session still hung
 //! [`STALL_SECONDS`] after it, or hung again on a turn the relaunched agent started, is logged once for the main session
 //! (a quiet kind: never sent, the episode marked told). A
-//! tool with no timeout of its own (a subagent `task`, a `wait`, an `ask`) is never called hung: nothing bounds it, so
+//! tool with no timeout of its own (a subagent `task`, a `wait`) is never called hung: nothing bounds it, so
 //! nothing here may kill it.
 
 use overlord_core::json::js_number;
@@ -195,7 +195,7 @@ pub fn session_state(path: &Path, now: f64, clocks: HungClocks) -> SessionState 
         if open.is_empty() {
             break;
         }
-        // An unbounded call (an exclusive `wait` or `ask`) holds back every later call of its message: until it
+        // An unbounded call (an exclusive `wait`) holds back every later call of its message: until it
         // answers, nothing in the turn has started its clock.
         let Some(since) = entry_ts(e) else {
             return SessionState { hung: None, newest };

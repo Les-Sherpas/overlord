@@ -1,5 +1,4 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
-import { askSummary } from "@overlord/core/asks/parseForm";
 import { useNeeds } from "@overlord/core/home/useNeeds";
 import { askKey } from "@overlord/core/notify/centre";
 import { firstSentence } from "@overlord/core/notify/words";
@@ -27,7 +26,7 @@ function useAsksPopUp(asks: readonly AskJson[] | null): void {
     for (const ask of now) {
       if (!was.has(ask.id)) {
         notifications.notify({
-          ...firstSentence(askSummary(ask.html)),
+          ...firstSentence(askLine(ask)),
           action: { label: "Open", run: () => openAsk(ask.id) },
           area: "Ask",
           cause: "agent",

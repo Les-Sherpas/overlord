@@ -268,8 +268,8 @@ async fn recovered(
         return Ok(());
     }
     let body = format!(
-        "B{} ({}) ended: {reason}. When you stop, record what you wait on (`ask`, `subject_depend`, `subject_block`) \
-         or close the ticket: a stop without a record opens it again.",
+        "B{} ({}) ended: {reason}. When you stop, record what you wait on (`question`, `subject_depend`, \
+         `subject_block`) or close the ticket: a stop without a record opens it again.",
         card.id, card.prose
     );
     if let Err(e) = ops

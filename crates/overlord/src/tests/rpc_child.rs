@@ -519,22 +519,22 @@ async fn logged_extensions(fake: &Fake, last: &str) -> Logs {
 async fn the_extensions_the_child_runs_are_logged_and_the_missing_ones_named_with_what_is_lost() {
     let all = Fake::new().with(
         "FAKE_AGENT_COMMANDS",
-        "overlord-ask,other-ext,overlord-merge-guard,skill:x,overlord-processes,overlord-ticket-card,overlord-peers,overlord-clean",
+        "other-ext,overlord-merge-guard,skill:x,overlord-processes,overlord-ticket-card,overlord-peers,overlord-clean",
     );
     let logs = logged_extensions(
         &all,
-        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-merge-guard, overlord-processes, overlord-ticket-card, overlord-peers, overlord-clean",
+        "rpc: ProbeAgent extensions loaded: overlord-merge-guard, overlord-processes, overlord-ticket-card, overlord-peers, overlord-clean",
     )
     .await;
     assert!(!logs.lines().iter().any(|l| l.contains("MISSING")));
-    let some = Fake::new().with("FAKE_AGENT_COMMANDS", "overlord-ask,overlord-peers");
+    let some = Fake::new().with("FAKE_AGENT_COMMANDS", "overlord-peers,overlord-clean");
     let logs = logged_extensions(
         &some,
         "rpc: ProbeAgent extension MISSING overlord-ticket-card (no ticket cards)",
     )
     .await;
     for line in [
-        "rpc: ProbeAgent extensions loaded: overlord-ask, overlord-peers",
+        "rpc: ProbeAgent extensions loaded: overlord-peers, overlord-clean",
         "rpc: ProbeAgent extension MISSING overlord-merge-guard (no merge guard)",
         "rpc: ProbeAgent extension MISSING overlord-processes (no processing queue)",
     ] {
@@ -544,7 +544,7 @@ async fn the_extensions_the_child_runs_are_logged_and_the_missing_ones_named_wit
         !logs
             .lines()
             .iter()
-            .any(|l| l.contains("MISSING overlord-ask"))
+            .any(|l| l.contains("MISSING overlord-peers"))
     );
     let none = Fake::new();
     let logs = logged_extensions(

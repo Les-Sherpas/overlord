@@ -1,15 +1,18 @@
 /**
- * The user's answers to the main session's asks and lens buttons, read from the conversation itself: overlordd sends each to
+ * The user's answers to the main session's asks and questions, read from the conversation itself: overlordd sends each to
  * the main session as a message opening with `[ask <call id>]` (`crates/overlord/src/store/asks.rs` `tool_answer_text`,
- * `card_answer_text`): their answers line by line, then the form data; a lens button's click and note; or a dismissal. An
- * ask's form is answered in the head's Questions list; a lens's buttons in the chat or there. The chat draws the answer
+ * `card_answer_text`, `answer_text` in `lenses/questions.rs`): their answers line by line, then the data; or a dismissal.
+ * An ask's form is answered in the head's Questions list; a question in the chat or there. The chat draws the answer
  * as the user's message, in their words (`answerWords`).
  */
 import type { TranscriptEntry } from "@overlord/api/events";
 
 type Answer =
-  | { readonly kind: "answered"; readonly lines: readonly string[] }
-  | { readonly kind: "dismissed"; readonly card: string | null };
+  | {
+      readonly kind: "dismissed";
+      readonly card: string | null;
+      readonly question: string | null;
+    };
 
 /** An answer message's opening: the ask's call id, then what follows it. */
 const MARKER = /^\[ask (\S+)\] /u;
@@ -23,12 +26,15 @@ export function answeredCall(text: string): string | null {
 const CARD_CLICK =
   /^Card "(.*)": the user chose "(.*)" \([a-z0-9-]+\)\.(?:\nTheir note: ([\s\S]*))?$/u;
 
+/** A question's answer opens `the user answered "<title>":` (`answer_text` in `crates/overlord/src/lenses/questions.rs`). */
+const ASKED = /^the user answered "(.*)":/u;
+
 /** One answer message read: the answer lines above its data, or a dismissal. */
 function answerOf(text: string): Answer {
   const body = text.replace(MARKER, "");
-  const dismissed = /^[^\n]*dismissed your (?:ask|card "(.*)")/u.exec(body);
+  const dismissed = /^[^\n]*dismissed your (?:ask|card "(.*)"|question "(.*)")/u.exec(body);
   if (dismissed !== null) {
-    return { card: dismissed[1] ?? null, kind: "dismissed" };
+    return { card: dismissed[1] ?? null, kind: "dismissed", question: dismissed[2] ?? null };
   }
   const click = CARD_CLICK.exec(body);
   if (click !== null) {
@@ -36,6 +42,7 @@ function answerOf(text: string): Answer {
     return {
       kind: "answered",
       lines: [`${title}: chose "${label}"`, ...(note ? [`Note: ${note}`] : [])],
+      question: null,
     };
   }
   const [words = ""] = body.split("\n```json");
@@ -44,7 +51,7 @@ function answerOf(text: string): Answer {
     .slice(1)
     .map((line) => line.replace(/^- /u, "").trim())
     .filter((line) => line !== "");
-  return { kind: "answered", lines };
+  return { kind: "answered", lines, question: ASKED.exec(body)?.[1] ?? null };
 }
 
 /**
@@ -73,9 +80,13 @@ export function answerWords(text: string): string | null {
   }
   const answer = answerOf(text);
   if (answer.kind === "dismissed") {
+    if (answer.question !== null) {
+      return `Dismissed your question "${answer.question}" without answering it.`;
+    }
     return answer.card === null
       ? "Dismissed your ask without answering it."
       : `Dismissed your card "${answer.card}" without choosing.`;
   }
-  return ["Answered your ask:", ...answer.lines.map((line) => `- ${line}`)].join("\n");
+  const head = answer.question === null ? "Answered your ask:" : `Answered "${answer.question}":`;
+  return [head, ...answer.lines.map((line) => `- ${line}`)].join("\n");
 }

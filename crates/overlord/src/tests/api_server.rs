@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 
 use crate::api::ApiDeps;
 use crate::api::token::ensure_api_token;
+use crate::lenses::questions::{Question, QuestionKind, QuestionOption, answer_text, render_html};
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::watch::WatchCursor;
 use crate::store::asks::{
-    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_lens_ask, raise_tool_ask,
-    withdraw_ask,
+    Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_question, withdraw_ask,
+    withdraw_question,
 };
 use crate::store::overrides::{ModelOverride, override_of, put_override};
 use crate::store::sessions::{NewSession, add_worker, session_load};
@@ -1464,21 +1465,48 @@ async fn lets_the_users_web_session_prompt_steer_and_abort_the_main_session() {
     );
 }
 
-/// The main session's own `ask` returned at once: the user's answer reaches her as a message (steered into her turn, or starting
-/// one), opening with the ask's marker, his answers as he read them, then the data; a dismissal says so. A message that
-/// never reached her leaves the ask pending, to send again. Her child's exit leaves it pending too.
+/// A small `go` question of id `id`.
+fn go_question(id: &str) -> Question {
+    Question {
+        id: id.to_owned(),
+        title: "Ship 13.2?".to_owned(),
+        context: vec!["PR #257 is green".to_owned()],
+        recommendation: None,
+        kind: QuestionKind::Go {
+            sets_going: "the release".to_owned(),
+            reversal: "a revert".to_owned(),
+        },
+    }
+}
+
+/// A `choice` question of id `id`: ship or wait, ship recommended.
+fn choice_question(id: &str) -> Question {
+    let option = |id: &str, label: &str| QuestionOption {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        why: None,
+    };
+    Question {
+        id: id.to_owned(),
+        title: "Tasks panel v2: ship it?".to_owned(),
+        context: Vec::new(),
+        recommendation: Some("Ship: the demo is tomorrow.".to_owned()),
+        kind: QuestionKind::Choice {
+            options: vec![option("ship", "Ship it"), option("wait", "Wait")],
+            recommended: "ship".to_owned(),
+        },
+    }
+}
+
+/// The main session's question returned at once: the snapshot lists it with the question, its id as `call` and its
+/// read-only render as `html`; the user's answer reaches her as a message (steered into her turn, or starting one),
+/// worded from the question, then the data; a dismissal says so. Her child's exit leaves it pending.
 #[tokio::test]
-async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a_lost_one_can_be_sent_again()
- {
+async fn the_users_answer_to_the_main_sessions_question_reaches_it_as_a_message() {
     let f = Fixture::new();
     let now = T0 + 10.0;
-    let html = "<form><input type=\"radio\" name=\"go\" value=\"now\"></form>";
-    let id = raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_1", html, None, T0).unwrap();
-    // The tool retried with the same call: the same row.
-    assert_eq!(
-        raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_1", html, None, T0).unwrap(),
-        id
-    );
+    let q = go_question("ship-13-2");
+    let id = raise_question(&f.open_db(), KEY, "Lead", &q, None, T0).unwrap();
     gone_asks(&f.open_db(), T0, Some(("Lead", 0))).unwrap();
     gone_asks(&f.open_db(), T0, None).unwrap();
     let mut deps = f.deps_at(now);
@@ -1489,58 +1517,63 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         .json();
     assert_eq!(
         snap["asks"],
-        json!([{ "session": "Lead", "call": "toolu_1", "created": "2027-01-15T08:00:00Z", "html": html, "id": id, "slug": null, "urgent": null }])
+        json!([{
+            "session": "Lead",
+            "call": "ship-13-2",
+            "created": "2027-01-15T08:00:00Z",
+            "html": render_html(&q),
+            "id": id,
+            "question": serde_json::to_value(&q).unwrap(),
+            "slug": null,
+            "urgent": null
+        }])
+    );
+    assert!(
+        !snap["asks"][0]["html"].as_str().unwrap().contains("<input"),
+        "the render has no control"
     );
     let browser = As::Session(sign_in(&f.open_db(), now));
-    let answer = |body: Value| {
-        let api = api.clone();
-        let browser = browser.clone();
-        async move {
-            send(
-                &api,
-                Method::POST,
-                &format!("/api/asks/{id}/answer"),
-                &browser,
-                Some(&body.to_string()),
-            )
-            .await
-        }
-    };
-    f.rpc
-        .0
-        .lock()
-        .unwrap()
-        .refuse
-        .insert("steer".into(), "rpc Lead is not running".into());
-    let lost =
-        answer(json!({ "data": { "go": "now", "ok": true }, "lines": "- Deploy: Now" })).await;
-    assert!(!lost.status.is_success(), "{}", lost.text);
-    assert_eq!(
-        ask_of(&f.open_db(), id).unwrap().unwrap().state,
-        AskState::Pending
-    );
-    f.rpc.0.lock().unwrap().refuse.clear();
-    let res =
-        answer(json!({ "data": { "go": "now", "ok": true }, "lines": "- Deploy: Now" })).await;
+    let path = format!("/api/asks/{id}/answer");
+    let data = json!({ "action": "go", "note": "after lunch" });
+    let res = post_as(
+        &api,
+        &browser,
+        &path,
+        &json!({ "data": data, "lines": "ignored" }),
+    )
+    .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
     assert_eq!(res.json(), json!({ "id": id, "state": "answered" }));
-    let said = "[ask toolu_1] the user answered your ask:\n- Deploy: Now\n\n```json\n{\n  \"go\": \"now\",\n  \"ok\": true\n}\n```";
+    let said = answer_text(&q, data.as_object()).unwrap();
+    assert!(said.starts_with("[ask ship-13-2] "), "{said}");
     assert_eq!(
         f.rpc.calls().last().cloned(),
         Some(json!(["steer", "Lead", said, []]))
     );
+    let row = ask_of(&f.open_db(), id).unwrap().unwrap();
     assert_eq!(
-        answer(json!({ "cancelled": true })).await.status,
-        StatusCode::CONFLICT
+        (
+            row.state,
+            row.answer
+                .map(|a| serde_json::from_str::<Value>(&a).unwrap())
+        ),
+        (AskState::Answered, Some(data))
+    );
+    assert_eq!(
+        post_as(&api, &browser, &path, &json!({ "cancelled": true }))
+            .await
+            .status,
+        StatusCode::CONFLICT,
+        "an answered question moves no more"
     );
 
-    let dismissed = raise_tool_ask(&f.open_db(), KEY, "Lead", "toolu_2", html, None, T0).unwrap();
-    let res = send(
+    let other = go_question("ship-13-3");
+    let dismissed = raise_question(&f.open_db(), KEY, "Lead", &other, None, T0).unwrap();
+    let res = post_as(
         &api,
-        Method::POST,
-        &format!("/api/asks/{dismissed}/answer"),
         &browser,
-        Some(&json!({ "cancelled": true }).to_string()),
+        &format!("/api/asks/{dismissed}/answer"),
+        &json!({ "cancelled": true }),
     )
     .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
@@ -1549,49 +1582,27 @@ async fn the_users_answer_to_the_main_sessions_ask_reaches_it_as_a_message_and_a
         Some(json!([
             "steer",
             "Lead",
-            "[ask toolu_2] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            answer_text(&other, None).unwrap(),
             []
         ]))
     );
 }
 
-/// The main session's chat lens with buttons: the snapshot lists its ask with the lens, a bearer or client token cannot
-/// click it (`user_only`, 409), an unknown button leaves it open, and the user's click reaches the main session as a
-/// message naming the button and their note; a click that never reached her leaves the ask open, to click again.
+/// The main session's question: a bearer or client token cannot answer it (`user_only`, 409), an answer that does not
+/// fit it (an unknown choice) leaves it open and tells her nothing, and an answer that never reached her leaves it open,
+/// to send again; then the user's answer reaches her worded from the question.
 #[tokio::test]
-async fn the_users_click_on_the_main_sessions_lens_reaches_it_as_a_message() {
+async fn an_answer_to_a_question_is_the_users_alone_fits_it_and_a_lost_one_can_be_sent_again() {
     let f = Fixture::new();
     let now = T0 + 10.0;
-    let buttons: Vec<crate::lenses::actions::LensAction> = serde_json::from_value(json!([
-        {"id": "ship", "label": "Ship it", "default": true, "danger": false},
-        {"id": "wait", "label": "Wait", "default": false, "danger": false}
-    ]))
-    .unwrap();
-    let id = raise_lens_ask(
-        &f.open_db(),
-        "Lead",
-        "tasks-panel",
-        "Tasks panel v2",
-        &buttons,
-        T0,
-    )
-    .unwrap()
-    .unwrap();
+    let q = choice_question("tasks-panel");
+    let id = raise_question(&f.open_db(), KEY, "Lead", &q, None, T0).unwrap();
     let mut deps = f.deps_at(now);
     deps.web = Some(Fixture::web());
     let api = app(deps);
-    let snap = get(&api, &format!("/api/snapshot?{}", project()))
-        .await
-        .json();
-    assert_eq!(snap["asks"][0]["call"], json!("tasks-panel"));
-    assert_eq!(snap["asks"][0]["lens"]["id"], json!("tasks-panel"));
-    assert_eq!(snap["asks"][0].get("card"), None);
-    assert_eq!(
-        snap["asks"][0]["lens"]["actions"][0],
-        json!({"id": "ship", "label": "Ship it", "default": true, "danger": false})
-    );
     let path = format!("/api/asks/{id}/answer");
-    let click = json!({ "data": { "action": "wait", "note": "after the demo" }, "lines": "Wait" });
+    let data = json!({ "choice": "wait", "note": "after the demo" });
+    let click = json!({ "data": data });
     let user = crate::store::tokens::mint_user_token(&f.open_db(), "laptop", now).unwrap();
     for who in [As::Bearer, As::Header(format!("Bearer {user}"))] {
         let refused = post_as(&api, &who, &path, &click).await;
@@ -1602,11 +1613,15 @@ async fn the_users_click_on_the_main_sessions_lens_reaches_it_as_a_message() {
         &api,
         &browser,
         &path,
-        &json!({ "data": { "action": "drop" } }),
+        &json!({ "data": { "choice": "drop" } }),
     )
     .await;
-    assert!(!unknown.status.is_success(), "{}", unknown.text);
+    assert!(unknown.status.is_client_error(), "{}", unknown.text);
     assert_eq!(f.rpc.calls(), Vec::<Value>::new());
+    assert_eq!(
+        ask_of(&f.open_db(), id).unwrap().unwrap().state,
+        AskState::Pending
+    );
     f.rpc
         .0
         .lock()
@@ -1615,66 +1630,45 @@ async fn the_users_click_on_the_main_sessions_lens_reaches_it_as_a_message() {
         .insert("steer".into(), "rpc Lead is not running".into());
     let lost = post_as(&api, &browser, &path, &click).await;
     assert!(!lost.status.is_success(), "{}", lost.text);
+    let row = ask_of(&f.open_db(), id).unwrap().unwrap();
     assert_eq!(
-        ask_of(&f.open_db(), id).unwrap().unwrap().state,
-        AskState::Pending
+        (row.state, row.answer, row.answered_by),
+        (AskState::Pending, None, None)
     );
     f.rpc.0.lock().unwrap().refuse.clear();
     let res = post_as(&api, &browser, &path, &click).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
     assert_eq!(res.json(), json!({ "id": id, "state": "answered" }));
+    let said = answer_text(&q, data.as_object()).unwrap();
+    assert!(said.contains("Chose: Wait (`wait`)"), "{said}");
     assert_eq!(
         f.rpc.calls().last().cloned(),
-        Some(json!([
-            "steer",
-            "Lead",
-            "[ask tasks-panel] Card \"Tasks panel v2\": the user chose \"Wait\" (wait).\nTheir note: after the demo",
-            []
-        ]))
+        Some(json!(["steer", "Lead", said, []]))
     );
 }
 
-/// The main session asks twice: the second ask supersedes the first, which leaves the snapshot and refuses an answer
-/// (409) without telling the main session anything; the second is answered as usual, by its own row and tool call id.
+/// A question its asker withdrew leaves the snapshot and refuses an answer or a dismissal (409) without telling the main
+/// session anything; her other question is answered as usual, by its own row and id.
 #[tokio::test]
-async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
+async fn a_withdrawn_question_refuses_an_answer_and_the_main_session_hears_nothing() {
     let f = Fixture::new();
     let now = T0 + 1200.0;
-    let first = raise_tool_ask(
+    let first = raise_question(
         &f.open_db(),
         KEY,
         "Lead",
-        "toolu_a",
-        "<form><p>Privileged access for agents: proposed design.</p><input name=\"go\"></form>",
+        &go_question("ship-13-2"),
         None,
         T0,
     )
     .unwrap();
-    let second = raise_tool_ask(&f.open_db(), KEY, "Lead",
-        "toolu_b",
-        "<form><fieldset><legend>Privileged access, v2</legend><input name=\"go\"></fieldset></form>",
-        None,
-        T0 + 600.0,
-    )
-    .unwrap();
+    let kept = go_question("ship-13-3");
+    let second = raise_question(&f.open_db(), KEY, "Lead", &kept, None, T0 + 600.0).unwrap();
+    assert!(withdraw_question(&f.open_db(), "Lead", "ship-13-2", T0 + 700.0).unwrap());
     let mut deps = f.deps_at(now);
     deps.web = Some(Fixture::web());
     let api = app(deps);
     let browser = As::Session(sign_in(&f.open_db(), now));
-    let dismiss = |id: i64| {
-        let api = api.clone();
-        let browser = browser.clone();
-        async move {
-            send(
-                &api,
-                Method::POST,
-                &format!("/api/asks/{id}/answer"),
-                &browser,
-                Some(&json!({ "cancelled": true }).to_string()),
-            )
-            .await
-        }
-    };
     let snap = get(&api, &format!("/api/snapshot?{}", project()))
         .await
         .json();
@@ -1685,89 +1679,61 @@ async fn a_newer_ask_supersedes_the_open_one_which_refuses_an_answer() {
             .iter()
             .map(|a| a["call"].clone())
             .collect::<Vec<_>>(),
-        [json!("toolu_b")],
-        "only the newest ask is open"
+        [json!("ship-13-3")],
+        "only the open question is listed"
     );
-    let superseded = ask_of(&f.open_db(), first).unwrap().unwrap();
-    assert_eq!(
-        (
-            superseded.state,
-            superseded.answered_ts,
-            superseded.outcome()
-        ),
-        (AskState::Superseded, Some(T0 + 600.0), "superseded")
-    );
-    let calls = f.rpc.calls().len();
-    let res = send(
+    let res = post_as(
         &api,
-        Method::POST,
-        &format!("/api/asks/{first}/answer"),
         &browser,
-        Some(&json!({ "data": { "go": "now" }, "lines": "- Go: now" }).to_string()),
+        &format!("/api/asks/{first}/answer"),
+        &json!({ "data": { "action": "go" } }),
     )
     .await;
     assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
     assert!(res.text.contains("is superseded"), "{}", res.text);
     assert_eq!(
-        dismiss(first).await.status,
+        post_as(
+            &api,
+            &browser,
+            &format!("/api/asks/{first}/answer"),
+            &json!({ "cancelled": true })
+        )
+        .await
+        .status,
         StatusCode::CONFLICT,
         "nor can it be dismissed"
     );
     assert_eq!(
-        f.rpc.calls().len(),
-        calls,
+        f.rpc.calls(),
+        Vec::<Value>::new(),
         "the main session hears nothing of it"
     );
-    assert_eq!(
-        ask_of(&f.open_db(), first).unwrap().unwrap().state,
-        AskState::Superseded
-    );
-    let res = dismiss(second).await;
+    let res = post_as(
+        &api,
+        &browser,
+        &format!("/api/asks/{second}/answer"),
+        &json!({ "data": { "action": "hold" } }),
+    )
+    .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text);
     assert_eq!(
         f.rpc.calls().last().cloned(),
         Some(json!([
             "steer",
             "Lead",
-            "[ask toolu_b] the user dismissed your ask without answering it. Don't ask it again unless something changed.",
+            answer_text(&kept, json!({ "action": "hold" }).as_object()).unwrap(),
             []
         ]))
     );
-    let dismissed = ask_of(&f.open_db(), second).unwrap().unwrap();
+    let answered = ask_of(&f.open_db(), second).unwrap().unwrap();
     assert_eq!(
         (
-            dismissed.request.as_str(),
-            dismissed.state,
-            dismissed.answered_by.as_deref()
+            answered.request.as_str(),
+            answered.state,
+            answered.answered_by.as_deref()
         ),
-        ("toolu_b", AskState::Cancelled, Some("the user"))
+        ("ship-13-3", AskState::Answered, Some("the user"))
     );
-}
-
-/// Only the main session or a session holding an open ticket puts questions to the user: anyone else's `ask` is refused
-/// before it is kept.
-#[test]
-fn only_the_main_or_a_ticket_holder_raises_an_ask_and_its_form_has_a_size() {
-    let f = Fixture::new();
-    let db = f.open_db();
-    let refused = raise_tool_ask(
-        &db,
-        KEY,
-        "Cid",
-        "toolu_1",
-        "<form><input name=\"a\"></form>",
-        None,
-        T0,
-    );
-    assert!(
-        refused
-            .unwrap_err()
-            .message()
-            .contains("only a ticket's session or the main session asks the user"),
-    );
-    let huge = format!("<form><input name=\"a\">{}</form>", "x".repeat(70_000));
-    assert!(raise_tool_ask(&db, KEY, "Lead", "toolu_1", &huge, None, T0).is_err());
-    assert!(raise_tool_ask(&db, KEY, "Lead", " ", "<form></form>", None, T0).is_err());
 }
 
 /// What the user types to the main session reaches it as typed: the `brief` field an old web app still sends is ignored, as

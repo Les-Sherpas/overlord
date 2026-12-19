@@ -1,14 +1,15 @@
-//! The asks table: which forms are kept, how each reads once settled, the answer messages, and the supervisor's sink.
+//! The asks table: which forms and questions are kept, how each reads once settled, the answer messages, and the
+//! supervisor's sink.
 
 use std::sync::Arc;
 
-use crate::lenses::actions::LensAction;
+use crate::lenses::questions::{Question, QuestionKind, render_html};
 use crate::rpc::backend::AskSink;
 use crate::store::asks::{
-    Ask, AskKind, AskLine, AskRecord, AskState, MAX_TOOL_FORM, StoreAsks, ask_of, asks_by_request,
-    asks_of_session, gone_asks, gone_tool_asks, keep_ask, lens_answer_text, pending_ask_json,
-    pending_asks, raise_lens_ask, raise_tool_ask, reopen_ask, settle_ask, tool_answer_text,
-    undelivered_ask, withdraw_ask,
+    Ask, AskKind, AskLine, AskRecord, AskState, StoreAsks, ask_of, asks_by_request,
+    asks_of_session, gone_asks, gone_ticket_asks, gone_tool_asks, keep_ask, latest_question,
+    pending_ask_json, pending_asks, raise_question, reopen_ask, settle_ask, tool_answer_text,
+    undelivered_ask, withdraw_ask, withdraw_question,
 };
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::tickets::{self, NewTicket};
@@ -119,36 +120,72 @@ fn a_worker_with_two_tickets_asks_under_its_head_and_a_name_two_workspaces_hold_
     assert_eq!(rows.last().unwrap().slug, None);
 }
 
+/// A small `go` question of id `id`, titled `title`.
+fn go(id: &str, title: &str) -> Question {
+    Question {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        context: vec!["PR #257 is green".to_owned()],
+        recommendation: Some("Ship it: the window is open.".to_owned()),
+        kind: QuestionKind::Go {
+            sets_going: "the release".to_owned(),
+            reversal: "a revert".to_owned(),
+        },
+    }
+}
+
+/// `session` of `KEY` asks question `id` (title `Ship?`), not urgent.
+fn ask(db: &Db, session: &str, id: &str, now: f64) -> Result<i64, overlord_core::Error> {
+    raise_question(db, KEY, session, &go(id, "Ship?"), None, now)
+}
+
+/// A retired `ask` tool's form, as an older overlordd left it.
+fn legacy_tool_ask(db: &Db, session: &str, call: &str, now: f64) -> i64 {
+    db.conn()
+        .execute(
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind) VALUES (?,0,?,'<p>q</p>',?,'tool')",
+            rusqlite::params![session, call, now],
+        )
+        .unwrap();
+    db.conn().last_insert_rowid()
+}
+
 #[test]
-fn a_tool_ask_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
+fn a_question_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
     let db = world();
     hold(&db, "Ann", "fix-it");
-    let id = raise_tool_ask(
+    let id = raise_question(
         &db,
         KEY,
         "Ann",
-        "toolu_w",
-        "<p>q</p>",
+        &go("ship-it", "Ship?"),
         Some("  the window closes at noon "),
         T0,
     )
     .unwrap();
     let row = ask_of(&db, id).unwrap().unwrap();
     assert_eq!(
-        (row.slug.as_deref(), row.urgent.as_deref(), row.kind),
+        (
+            row.slug.as_deref(),
+            row.urgent.as_deref(),
+            row.kind,
+            row.request.as_str()
+        ),
         (
             Some("fix-it"),
             Some("the window closes at noon"),
-            AskKind::Tool
+            AskKind::Question,
+            "ship-it"
         )
     );
+    assert_eq!(row.question(), Some(go("ship-it", "Ship?")));
     let json = pending_ask_json(&db, &["Ann".to_owned()]).unwrap();
     assert_eq!(
         (json[0].slug.as_deref(), json[0].urgent.as_deref()),
         (Some("fix-it"), Some("the window closes at noon"))
     );
     // The main session asks under no ticket, and not urgent unless it says so.
-    let main = raise_tool_ask(&db, KEY, "Lead", "toolu_m", "<p>q</p>", None, T0).unwrap();
+    let main = ask(&db, "Lead", "ship-it", T0).unwrap();
     let main = ask_of(&db, main).unwrap().unwrap();
     assert_eq!((main.slug, main.urgent), (None, None));
 }
@@ -156,7 +193,7 @@ fn a_tool_ask_carries_the_askers_ticket_and_its_urgent_reason_to_the_user() {
 #[test]
 fn a_session_holding_no_ticket_that_is_not_main_is_refused_and_a_blank_urgent_reason_too() {
     let db = world();
-    let err = raise_tool_ask(&db, KEY, "Ann", "toolu_x", "<p>q</p>", None, T0).unwrap_err();
+    let err = ask(&db, "Ann", "ship-it", T0).unwrap_err();
     assert!(
         err.message()
             .contains("only a ticket's session or the main session asks the user"),
@@ -164,7 +201,7 @@ fn a_session_holding_no_ticket_that_is_not_main_is_refused_and_a_blank_urgent_re
         err.message()
     );
     hold(&db, "Ann", "fix-it");
-    let err = raise_tool_ask(&db, KEY, "Ann", "toolu_x", "<p>q</p>", Some("  "), T0).unwrap_err();
+    let err = raise_question(&db, KEY, "Ann", &go("ship-it", "Ship?"), Some("  "), T0).unwrap_err();
     assert!(
         err.message().contains("urgent needs a reason"),
         "{}",
@@ -223,12 +260,30 @@ fn an_asks_outcome_names_how_it_ended_for_whoever_reads_it() {
         "the child's exit takes its every pending form"
     );
 
-    let tool = raise_tool_ask(&db, KEY, "Lead", "call-9", "<p>q</p>", None, T0).unwrap();
+    let question = ask(&db, "Lead", "dismissed-q", T0).unwrap();
+    settle_ask(
+        &db,
+        question,
+        AskState::Cancelled,
+        None,
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    assert_eq!(
+        outcome(question),
+        "dismissed",
+        "a question is cancelled no other way"
+    );
+    let withdrawn_q = ask(&db, "Lead", "withdrawn-q", T0).unwrap();
+    assert!(withdraw_question(&db, "Lead", "withdrawn-q", T0 + 1.0).unwrap());
+    assert_eq!(outcome(withdrawn_q), "superseded");
+    let tool = legacy_tool_ask(&db, "Lead", "call-9", T0);
     settle_ask(&db, tool, AskState::Cancelled, None, None, T0 + 1.0).unwrap();
     assert_eq!(
         outcome(tool),
         "dismissed",
-        "a tool ask is cancelled no other way"
+        "a legacy tool ask reads as before"
     );
 }
 
@@ -273,47 +328,37 @@ fn a_settled_ask_moves_once_and_a_form_never_settles_back_to_pending() {
 }
 
 #[test]
-fn a_tool_ask_is_kept_once_per_call_and_refused_for_anyone_but_a_main_session() {
-    let db = world();
-    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
-    assert_eq!(
-        raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0 + 1.0).unwrap(),
-        first
-    );
-    assert_ne!(
-        raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0).unwrap(),
-        first
-    );
-    let err = raise_tool_ask(&db, KEY, "Ann", "call-3", "<p>q</p>", None, T0).unwrap_err();
-    assert!(
-        err.message()
-            .contains("only a ticket's session or the main session asks the user"),
-        "{}",
-        err.message()
-    );
-    let err = raise_tool_ask(&db, KEY, "Lead", "  ", "<p>q</p>", None, T0).unwrap_err();
-    assert_eq!(err.message(), "the ask names no tool call");
-    let big = "x".repeat(MAX_TOOL_FORM + 1);
-    let err = raise_tool_ask(&db, KEY, "Lead", "call-4", &big, None, T0).unwrap_err();
-    assert_eq!(
-        err.message(),
-        format!("the form is over {MAX_TOOL_FORM} bytes")
-    );
-}
-
-#[test]
-fn pending_forms_are_listed_oldest_first_with_the_call_of_a_tool_ask() {
+fn pending_asks_are_listed_oldest_first_a_question_with_its_id_as_call_and_its_render_as_html() {
     let db = world();
     assert_eq!(pending_ask_json(&db, &[]).unwrap(), vec![]);
-    raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>tool</p>", None, T0 + 2.0).unwrap();
+    raise_question(
+        &db,
+        KEY,
+        "Lead",
+        &go("ship-it", "Ship 13.2?"),
+        None,
+        T0 + 2.0,
+    )
+    .unwrap();
     keep_ask(&db, &form("Lead", 7, "native"), T0 + 1.0).unwrap();
+    legacy_tool_ask(&db, "Lead", "call-1", T0 + 3.0);
     let json = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
     assert_eq!(
         json.iter().map(|a| a.call.as_deref()).collect::<Vec<_>>(),
-        [None, Some("call-1")]
+        [None, Some("ship-it"), Some("call-1")]
     );
-    assert_eq!(json[1].html, "<p>tool</p>");
+    let q = go("ship-it", "Ship 13.2?");
+    assert_eq!(json[1].html, render_html(&q));
+    assert_eq!(json[1].question.as_ref(), Some(&q));
     assert_eq!(json[1].created.as_deref(), Some("2027-01-15T08:00:02Z"));
+    assert_eq!(
+        (json[0].question.as_ref(), json[0].html.as_str()),
+        (None, "<p>Which <b>name</b>?</p>")
+    );
+    assert_eq!(
+        (json[2].question.as_ref(), json[2].html.as_str()),
+        (None, "<p>q</p>")
+    );
 }
 
 #[test]
@@ -354,9 +399,26 @@ fn a_session_s_asks_list_the_open_ones_first_and_each_reads_as_a_record_and_a_li
 }
 
 #[test]
+fn a_question_reads_as_a_record_by_its_id_and_as_a_line_by_its_title() {
+    let db = world();
+    let id = raise_question(&db, KEY, "Lead", &go("ship-it", "Ship 13.2 now?"), None, T0).unwrap();
+    let row = ask_of(&db, id).unwrap().unwrap();
+    let line = AskLine::from(&row);
+    assert_eq!(
+        (line.id.as_str(), line.outcome, line.excerpt.as_str()),
+        ("ship-it", "open", "Ship 13.2 now?")
+    );
+    let record = AskRecord::from(row);
+    assert_eq!(
+        (record.id.as_str(), record.kind, record.outcome),
+        ("ship-it", "question", "open")
+    );
+}
+
+#[test]
 fn an_answer_that_is_not_json_reads_as_the_text_it_is() {
     let db = world();
-    let id = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let id = ask(&db, "Lead", "ship-it", T0).unwrap();
     settle_ask(
         &db,
         id,
@@ -369,14 +431,14 @@ fn an_answer_that_is_not_json_reads_as_the_text_it_is() {
     let record = AskRecord::from(ask_of(&db, id).unwrap().unwrap());
     assert_eq!(
         (record.kind, record.answer),
-        ("tool", Some(json!("plain words")))
+        ("question", Some(json!("plain words")))
     );
 }
 
 #[test]
-fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
+fn an_undelivered_answer_goes_gone_and_a_reopened_question_waits_again() {
     let db = world();
-    let id = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let id = ask(&db, "Lead", "ship-it", T0).unwrap();
     settle_ask(
         &db,
         id,
@@ -409,67 +471,77 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_tool_ask_waits_again() {
     );
 }
 
-/// A session holds one open `tool` ask, its newest: a second ask supersedes the first, which no answer settles any more;
-/// a retried call supersedes nothing, and another session's asks and a native form are untouched.
+/// A session holds one open question per id: the same id again revises it in place (same row, the new question), and
+/// another id is another question beside it, superseding nothing; another session's question of the same id is its own.
 #[test]
-fn a_newer_tool_ask_supersedes_the_open_one_of_its_session_alone() {
+fn the_same_id_revises_the_open_question_in_place_and_other_ids_coexist() {
     let db = world();
     init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
-    let theirs =
-        raise_tool_ask(&db, "/test/other", "Other", "call-o", "<p>q</p>", None, T0).unwrap();
+    let theirs = raise_question(
+        &db,
+        "/test/other",
+        "Other",
+        &go("ship-it", "Ship?"),
+        None,
+        T0,
+    )
+    .unwrap();
     keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
-    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
-    let second = raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0 + 5.0).unwrap();
-    assert_eq!(
-        raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0 + 6.0).unwrap(),
-        first,
-        "a retry keeps its row"
-    );
+    let first = ask(&db, "Lead", "ship-it", T0).unwrap();
+    let other = ask(&db, "Lead", "pick-name", T0 + 1.0).unwrap();
+    let revised = raise_question(
+        &db,
+        KEY,
+        "Lead",
+        &go("ship-it", "Ship 13.2.1?"),
+        Some("the window closes"),
+        T0 + 2.0,
+    )
+    .unwrap();
+    assert_eq!(revised, first, "a revision keeps its row");
+    assert_ne!(other, first);
     let row = ask_of(&db, first).unwrap().unwrap();
     assert_eq!(
-        (row.state, row.answered_ts, row.outcome()),
-        (AskState::Superseded, Some(T0 + 5.0), "superseded")
-    );
-    assert_eq!(
-        ask_of(&db, second).unwrap().unwrap().state,
-        AskState::Pending
-    );
-    assert!(
-        !settle_ask(
-            &db,
-            first,
-            AskState::Answered,
-            Some("{}"),
-            Some("user"),
-            T0 + 7.0
+        (
+            row.state,
+            row.question().map(|q| q.title),
+            row.urgent.as_deref(),
+            row.created_ts
+        ),
+        (
+            AskState::Pending,
+            Some("Ship 13.2.1?".to_owned()),
+            Some("the window closes"),
+            T0
         )
-        .unwrap(),
-        "a superseded ask takes no answer"
     );
     assert_eq!(
-        ask_of(&db, first).unwrap().unwrap().state,
-        AskState::Superseded
+        pending_asks(&db, &["Lead".to_owned()])
+            .unwrap()
+            .iter()
+            .map(|r| r.request.as_str())
+            .collect::<Vec<_>>(),
+        ["native", "ship-it", "pick-name"]
     );
+    assert_ne!(theirs, first);
     assert_eq!(
-        ask_of(&db, theirs).unwrap().unwrap().state,
-        AskState::Pending
-    );
-    assert_eq!(
-        asks_by_request(&db, "native").unwrap()[0].state,
-        AskState::Pending
-    );
-    assert_eq!(
-        AskLine::from(&ask_of(&db, first).unwrap().unwrap()).outcome,
-        "superseded"
+        ask_of(&db, theirs)
+            .unwrap()
+            .unwrap()
+            .question()
+            .map(|q| q.title),
+        Some("Ship?".to_owned())
     );
 }
 
-/// An answer that never reached the main session reopens its ask, unless a newer ask came meanwhile: then it is
-/// superseded, so the session still holds one open ask.
+/// A settled question asked again opens a new row; an answer to the older one that never reached its session then
+/// leaves it superseded, so the session still holds one open question of that id. Another id's newer question is no
+/// newer ask of its own.
 #[test]
-fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
+fn a_settled_question_asked_again_is_a_new_row_and_a_lost_answer_to_the_older_one_is_superseded() {
     let db = world();
-    let first = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let first = ask(&db, "Lead", "ship-it", T0).unwrap();
+    let other = ask(&db, "Lead", "pick-name", T0).unwrap();
     settle_ask(
         &db,
         first,
@@ -479,12 +551,34 @@ fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
         T0 + 1.0,
     )
     .unwrap();
-    let second = raise_tool_ask(&db, KEY, "Lead", "call-2", "<p>q</p>", None, T0 + 2.0).unwrap();
+    settle_ask(
+        &db,
+        other,
+        AskState::Answered,
+        Some("{}"),
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    let second = ask(&db, "Lead", "ship-it", T0 + 2.0).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        latest_question(&db, "Lead", "ship-it")
+            .unwrap()
+            .map(|r| r.id),
+        Some(second)
+    );
     reopen_ask(&db, first).unwrap();
     let row = ask_of(&db, first).unwrap().unwrap();
     assert_eq!(
         (row.state, row.answer, row.answered_by),
         (AskState::Superseded, None, None)
+    );
+    reopen_ask(&db, other).unwrap();
+    assert_eq!(
+        ask_of(&db, other).unwrap().unwrap().state,
+        AskState::Pending,
+        "a question of another id is no newer ask of its own"
     );
     assert_eq!(
         pending_asks(&db, &["Lead".to_owned()])
@@ -492,22 +586,63 @@ fn a_lost_answer_to_an_ask_a_newer_one_followed_leaves_it_superseded() {
             .iter()
             .map(|r| r.id)
             .collect::<Vec<_>>(),
-        [second]
+        [other, second]
     );
 }
 
 #[test]
-fn a_moved_main_session_leaves_its_tool_asks_gone_and_a_restart_every_form_but_not_tool_asks() {
+fn withdrawing_a_question_closes_the_open_one_as_superseded_and_answers_false_when_none_is_open() {
     let db = world();
-    let tool = raise_tool_ask(&db, KEY, "Lead", "call-1", "<p>q</p>", None, T0).unwrap();
+    let id = ask(&db, "Lead", "ship-it", T0).unwrap();
+    let kept = ask(&db, "Lead", "pick-name", T0).unwrap();
+    assert!(withdraw_question(&db, "Lead", "ship-it", T0 + 1.0).unwrap());
+    let row = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answered_ts, row.outcome()),
+        (AskState::Superseded, Some(T0 + 1.0), "superseded")
+    );
+    assert!(
+        !settle_ask(
+            &db,
+            id,
+            AskState::Answered,
+            Some("{}"),
+            Some("user"),
+            T0 + 2.0
+        )
+        .unwrap(),
+        "a withdrawn question takes no answer"
+    );
+    assert!(!withdraw_question(&db, "Lead", "ship-it", T0 + 3.0).unwrap());
+    assert!(!withdraw_question(&db, "Lead", "never-asked", T0 + 3.0).unwrap());
+    assert!(
+        !withdraw_question(&db, "Ann", "pick-name", T0 + 3.0).unwrap(),
+        "only its asker withdraws it"
+    );
+    assert_eq!(ask_of(&db, kept).unwrap().unwrap().state, AskState::Pending);
+}
+
+#[test]
+fn a_moved_main_session_leaves_its_questions_gone_and_a_restart_every_form_but_not_questions() {
+    let db = world();
+    let question = ask(&db, "Lead", "ship-it", T0).unwrap();
+    let tool = legacy_tool_ask(&db, "Lead", "call-1", T0);
     keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
     gone_asks(&db, T0 + 1.0, None).unwrap();
+    assert_eq!(
+        ask_of(&db, question).unwrap().unwrap().state,
+        AskState::Pending
+    );
     assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Pending);
     assert_eq!(
         asks_by_request(&db, "native").unwrap()[0].state,
         AskState::Gone
     );
     gone_tool_asks(&db, "Lead").unwrap();
+    assert_eq!(
+        ask_of(&db, question).unwrap().unwrap().state,
+        AskState::Gone
+    );
     assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Gone);
 }
 
@@ -569,193 +704,12 @@ fn the_supervisors_sink_keeps_every_form_withdraws_it_and_loses_it_with_its_chil
     assert_eq!(state("c").0, AskState::Pending);
 }
 
-fn buttons() -> Vec<LensAction> {
-    vec![
-        LensAction {
-            id: "ship".into(),
-            label: "Ship it".into(),
-            default: true,
-            danger: false,
-        },
-        LensAction {
-            id: "wait".into(),
-            label: "Wait".into(),
-            default: false,
-            danger: false,
-        },
-    ]
-}
-
+/// A session's question is raised in its own workspace: another workspace's main session asks there, never here.
 #[test]
-fn the_main_sessions_lens_with_buttons_is_kept_as_a_lens_ask_and_lists_like_any_ask() {
-    let db = world();
-    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
-        .unwrap()
-        .unwrap();
-    let row = ask_of(&db, id).unwrap().unwrap();
-    assert_eq!(
-        (row.kind, row.state, row.request.as_str()),
-        (AskKind::Lens, AskState::Pending, "tasks")
-    );
-    assert_eq!(row.lens().map(|l| l.actions), Some(buttons()));
-    let pending = pending_ask_json(&db, &["Lead".to_owned()]).unwrap();
-    assert_eq!(pending[0].call.as_deref(), Some("tasks"));
-    assert_eq!(
-        pending[0]
-            .lens
-            .as_ref()
-            .map(|l| (l.id.as_str(), l.title.as_str())),
-        Some(("tasks", "Tasks v1"))
-    );
-    assert!(
-        pending[0]
-            .html
-            .contains("name=\"action\" value=\"ship\" checked"),
-        "{}",
-        pending[0].html
-    );
-    let record = AskRecord::from(row.clone());
-    assert_eq!((record.kind, record.outcome), ("lens", "open"));
-    assert_eq!(AskLine::from(&row).excerpt, "Tasks v1");
-}
-
-#[test]
-fn a_lens_set_again_keeps_its_ask_for_the_same_buttons_and_replaces_it_for_other_ones() {
-    let db = world();
-    let first = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
-        .unwrap()
-        .unwrap();
-    let other = raise_lens_ask(&db, "Lead", "notes", "Notes", &buttons(), T0 + 1.0)
-        .unwrap()
-        .unwrap();
-    // Same buttons, a new title: the same row, the new title.
-    let again = raise_lens_ask(&db, "Lead", "tasks", "Tasks v2", &buttons(), T0 + 2.0)
-        .unwrap()
-        .unwrap();
-    assert_eq!(again, first);
-    assert_ne!(other, first);
-    assert_eq!(
-        ask_of(&db, first).unwrap().unwrap().lens().unwrap().title,
-        "Tasks v2"
-    );
-    // Other buttons: the old ask is superseded and a new one opens.
-    let mut changed = buttons();
-    changed.pop();
-    changed.push(LensAction {
-        id: "drop".into(),
-        label: "Drop".into(),
-        default: false,
-        danger: true,
-    });
-    let replaced = raise_lens_ask(&db, "Lead", "tasks", "Tasks v2", &changed, T0 + 3.0)
-        .unwrap()
-        .unwrap();
-    assert_ne!(replaced, first);
-    assert_eq!(
-        ask_of(&db, first).unwrap().unwrap().state,
-        AskState::Superseded
-    );
-    let open: Vec<String> = pending_asks(&db, &["Lead".to_owned()])
-        .unwrap()
-        .into_iter()
-        .map(|a| a.request)
-        .collect();
-    assert_eq!(open, ["notes", "tasks"]);
-    // A tool ask beside the lens asks supersedes none of them.
-    raise_tool_ask(&db, KEY, "Lead", "call-4", "<p>q</p>", None, T0 + 4.0).unwrap();
-    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 3);
-    // Setting it without buttons closes its open ask: nothing to answer any more.
-    assert_eq!(
-        raise_lens_ask(&db, "Lead", "tasks", "Tasks shipped", &[], T0 + 5.0).unwrap(),
-        None
-    );
-    assert_eq!(
-        ask_of(&db, replaced).unwrap().unwrap().state,
-        AskState::Superseded
-    );
-    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap().len(), 2);
-}
-
-#[test]
-fn a_worker_s_lens_carries_no_buttons() {
-    let db = world();
-    assert_eq!(
-        raise_lens_ask(&db, "Ann", "tasks", "Tasks", &[], T0).unwrap(),
-        None
-    );
-    let refused = raise_lens_ask(&db, "Ann", "tasks", "Tasks", &buttons(), T0)
-        .unwrap_err()
-        .message()
-        .to_owned();
-    assert!(
-        refused.contains("only the main session asks Loup; mail your question to it"),
-        "{refused}"
-    );
-    assert_eq!(
-        pending_asks(&db, &["Ann".to_owned(), "Lead".to_owned()]).unwrap(),
-        vec![]
-    );
-}
-
-#[test]
-fn a_lens_ask_s_answer_names_the_button_the_note_and_a_dismissal_and_refuses_an_unknown_button() {
-    let db = world();
-    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks v1", &buttons(), T0)
-        .unwrap()
-        .unwrap();
-    let lens = ask_of(&db, id).unwrap().unwrap().lens().unwrap();
-    let chose = |data: serde_json::Value| lens_answer_text("tasks", &lens, data.as_object());
-    assert_eq!(
-        chose(json!({"action": "ship"})).unwrap(),
-        "[ask tasks] Card \"Tasks v1\": the user chose \"Ship it\" (ship)."
-    );
-    assert_eq!(
-        chose(json!({"action": "wait", "note": "  after lunch  "})).unwrap(),
-        "[ask tasks] Card \"Tasks v1\": the user chose \"Wait\" (wait).\nTheir note: after lunch"
-    );
-    assert_eq!(
-        lens_answer_text("tasks", &lens, None).unwrap(),
-        "[ask tasks] the user dismissed your lens \"Tasks v1\" without choosing. Don't raise it again unless something changed."
-    );
-    assert!(chose(json!({"action": "drop"})).is_err());
-    assert!(chose(json!({"action": "ship", "note": "x".repeat(4_001)})).is_err());
-    settle_ask(&db, id, AskState::Cancelled, None, Some("user"), T0 + 1.0).unwrap();
-    assert_eq!(ask_of(&db, id).unwrap().unwrap().outcome(), "dismissed");
-}
-
-#[test]
-fn a_lens_ask_whose_click_never_reached_the_main_session_is_open_again() {
-    let db = world();
-    let id = raise_lens_ask(&db, "Lead", "tasks", "Tasks", &buttons(), T0)
-        .unwrap()
-        .unwrap();
-    raise_lens_ask(&db, "Lead", "notes", "Notes", &buttons(), T0 + 1.0).unwrap();
-    settle_ask(
-        &db,
-        id,
-        AskState::Answered,
-        Some(r#"{"action":"ship"}"#),
-        Some("user"),
-        T0 + 2.0,
-    )
-    .unwrap();
-    reopen_ask(&db, id).unwrap();
-    let row = ask_of(&db, id).unwrap().unwrap();
-    assert_eq!(
-        (row.state, row.answer),
-        (AskState::Pending, None),
-        "an ask of another lens is no newer ask of its own"
-    );
-    gone_tool_asks(&db, "Lead").unwrap();
-    assert_eq!(pending_asks(&db, &["Lead".to_owned()]).unwrap(), vec![]);
-}
-
-/// A session's tool ask is raised in its own workspace: another workspace's main session asks there, never here.
-#[test]
-fn a_tool_ask_is_raised_in_the_askers_own_workspace() {
+fn a_question_is_raised_in_the_askers_own_workspace() {
     let db = world();
     init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
-    let refused = raise_tool_ask(&db, KEY, "Other", "call-o", "<p>q</p>", None, T0).unwrap_err();
+    let refused = ask(&db, "Other", "ship-it", T0).unwrap_err();
     assert!(
         refused
             .message()
@@ -763,16 +717,26 @@ fn a_tool_ask_is_raised_in_the_askers_own_workspace() {
         "{}",
         refused.message()
     );
-    assert!(raise_tool_ask(&db, "/test/other", "Other", "call-o", "<p>q</p>", None, T0).is_ok());
+    assert!(
+        raise_question(
+            &db,
+            "/test/other",
+            "Other",
+            &go("ship-it", "Ship?"),
+            None,
+            T0
+        )
+        .is_ok()
+    );
 }
 
-/// A worker's pending tool ask goes with its ticket: once the ticket closes, no answer reaches anyone working on it.
+/// A worker's pending question goes with its ticket: once the ticket closes, no answer reaches anyone working on it.
 #[test]
-fn a_workers_pending_tool_ask_is_gone_once_its_ticket_closes() {
+fn a_workers_pending_question_is_gone_once_its_ticket_closes() {
     let db = world();
     hold(&db, "Ann", "fix-it");
-    let id = raise_tool_ask(&db, KEY, "Ann", "call-a", "<p>q</p>", None, T0).unwrap();
-    // Handed to another session before it closes: the ask its earlier holder raised for it goes all the same.
+    let id = ask(&db, "Ann", "ship-it", T0).unwrap();
+    // Handed to another session before it closes: the question its earlier holder raised for it goes all the same.
     add_worker(
         &db,
         KEY,
@@ -784,8 +748,16 @@ fn a_workers_pending_tool_ask_is_gone_once_its_ticket_closes() {
     )
     .unwrap();
     tickets::assign(&db, KEY, "fix-it", "Bob", T0 + 1.0).unwrap();
-    let lead = raise_tool_ask(&db, KEY, "Lead", "call-l", "<p>q</p>", None, T0).unwrap();
+    let lead = ask(&db, "Lead", "ship-it", T0).unwrap();
     tickets::close(&db, KEY, "fix-it", "Lead", "done", T0 + 5.0).unwrap();
     assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);
     assert_eq!(ask_of(&db, lead).unwrap().unwrap().state, AskState::Pending);
+    // Another workspace's ticket of the same slug takes nothing here.
+    hold(&db, "Ann", "again");
+    let again = ask(&db, "Ann", "pick-name", T0 + 6.0).unwrap();
+    gone_ticket_asks(&db, "/test/elsewhere", "again").unwrap();
+    assert_eq!(
+        ask_of(&db, again).unwrap().unwrap().state,
+        AskState::Pending
+    );
 }

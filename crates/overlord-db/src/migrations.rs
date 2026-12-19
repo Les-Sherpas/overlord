@@ -1493,7 +1493,44 @@ END;",
     // composite reference, so the store checks it (a project is never deleted, only closed). `subjects.follows` is the
     // slug of the ticket a dispatch's `follows` named, kept as text: that ticket may be deleted later.
     &|c: &Connection| c.execute_batch(PROJECTS),
+    // 132: questions replace a chat lens's buttons (`overlord::lenses::questions`): a session asks the user only through
+    // the templated `question` verb, an ask of kind `question` whose `html` is the question as JSON. Every `lens` ask
+    // becomes a `choice` question of its buttons (the default one recommended; an answer's `action` becomes its
+    // `choice`), so an open one stays answerable; its lens row takes the `question` template, and `lenses.actions` goes.
+    &|c: &Connection| {
+        c.execute_batch(LENS_ASKS_TO_QUESTIONS)?;
+        edit_table_sql(
+            c,
+            "asks",
+            "CHECK (kind IN ('form','tool','lens'))",
+            "CHECK (kind IN ('form','tool','question'))",
+            132,
+        )?;
+        c.execute_batch("UPDATE asks SET kind = 'question' WHERE kind = 'lens';")
+    },
 ];
+
+/// Step 132's SQL before the `asks.kind` check changes: each lens ask's `{id, title, actions}` as a `choice` question,
+/// its answer's `action` as `choice`; the lenses those asks belong to as `question` lenses; `lenses.actions` dropped.
+const LENS_ASKS_TO_QUESTIONS: &str = "
+    UPDATE asks SET
+      html = json_object(
+        'id', json_extract(html, '$.id'),
+        'title', json_extract(html, '$.title'),
+        'context', json('[]'),
+        'recommendation', NULL,
+        'template', 'choice',
+        'options', json((SELECT json_group_array(json_object('id', json_extract(a.value, '$.id'),
+                                                             'label', json_extract(a.value, '$.label'),
+                                                             'why', NULL))
+                         FROM json_each(asks.html, '$.actions') a)),
+        'recommended', (SELECT json_extract(a.value, '$.id') FROM json_each(asks.html, '$.actions') a
+                        WHERE json_extract(a.value, '$.default') = 1 LIMIT 1)),
+      answer = CASE WHEN answer IS NULL OR json_valid(answer) = 0 THEN answer
+                    ELSE json_remove(json_set(answer, '$.choice', json_extract(answer, '$.action')), '$.action') END
+    WHERE kind = 'lens' AND json_valid(html);
+    UPDATE lenses SET template = 'question' WHERE actions <> '[]';
+    ALTER TABLE lenses DROP COLUMN actions;";
 
 /// Step 131's SQL: the `projects` table and the two `subjects` columns.
 const PROJECTS: &str = "CREATE TABLE projects (

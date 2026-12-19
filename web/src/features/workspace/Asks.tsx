@@ -1,5 +1,4 @@
 import type { AskJson } from "@overlord/api/client/types.gen";
-import { askSummary } from "@overlord/core/asks/parseForm";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { usePanel } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
@@ -47,7 +46,7 @@ export function Asks({
     <Section anchor="panel-asks" count={asks.length} title="Asks" tone="accent">
       <ul className="flex flex-col divide-y divide-accent-border text-sm">
         {asks.map((ask, i) => {
-          const summary = askSummary(ask.html);
+          const summary = askLine(ask);
           const oldest = i === 0;
           const task = taskOf?.(ask.session) ?? null;
           return (

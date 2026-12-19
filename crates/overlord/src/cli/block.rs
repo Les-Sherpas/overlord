@@ -820,7 +820,7 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
 /// Why a ticket session cannot park, and what it does instead.
 fn no_park_for(name: &str) -> Error {
     Error::refused(format!(
-        "{name} cannot park a ticket: only the main session and the user do. Wait on what you actually wait for: a built-in case ({}), a condition (`--case probe`), `subject_depend` on another ticket, or an `ask` when only the user can act. When nothing can be watched, `--case timeout --target <10m to 60m>` wakes you to look again",
+        "{name} cannot park a ticket: only the main session and the user do. Wait on what you actually wait for: a built-in case ({}), a condition (`--case probe`), `subject_depend` on another ticket, or a `question` when only the user can act. When nothing can be watched, `--case timeout --target <10m to 60m>` wakes you to look again",
         Case::BUILT_IN.join(", ")
     ))
 }

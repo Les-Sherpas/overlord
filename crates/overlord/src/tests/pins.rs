@@ -1391,7 +1391,11 @@ fn the_done_list_says_why_each_pin_ended_as_it_ended_not_as_things_stand_now() {
 
 #[test]
 fn an_answered_or_dismissed_ask_leaves_the_main_sessions_open_questions() {
-    use crate::store::asks::{AskState, pending_ask_json, raise_tool_ask, settle_ask};
+    use crate::lenses::questions::Question;
+    use crate::store::asks::{AskState, pending_ask_json, raise_question, settle_ask};
+    let ask = |id: &str, title: &str| -> Question {
+        serde_json::from_value::<Question>(serde_json::json!({"id": id, "title": title, "context": [], "recommendation": null, "template": "done", "command": "true"})).unwrap()
+    };
     let db = world();
     let a = raise_tool_ask(
         &db,

@@ -949,6 +949,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     jobs::register(&mut registry)?;
     cron::register(&mut registry)?;
     lens::register(&mut registry)?;
+    question::register(&mut registry)?;
     schedule::register(&mut registry)?;
     memory::register(&mut registry)?;
     backup::register(&mut registry)?;

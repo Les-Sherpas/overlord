@@ -1,3 +1,4 @@
+import type { Question, QuestionState } from "@overlord/api/client/types.gen";
 import type { TranscriptEntry } from "@overlord/api/events";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
@@ -12,34 +13,44 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
+import { questionLens } from "@/features/questions/fixtures";
 import { lensDocumentOf } from "@/test/lensFrame";
 import { LensMessage } from "./LensMessage";
 
 const PROJECT = "/test/workspace";
 
-const ACTIONS = [
-  { danger: false, default: true, id: "ship", label: "Ship it" },
-  { danger: true, default: false, id: "drop", label: "Drop it" },
-];
+const QUESTION: Question = {
+  context: ["Both reviews are in."],
+  id: "release",
+  recommendation: "Go now.",
+  reversal: "revert the tag",
+  sets_going: "0.9.2 goes out",
+  template: "go",
+  title: "Ship the release?",
+};
 
-const lensRead = (state: "open" | "answered" | "cancelled", choice: string | null = null) => ({
-  actions: ACTIONS,
-  ask: { choice, id: "release", note: null, row: 12, state },
+const lensRead = (state: QuestionState, answer: Record<string, unknown> | null = null) => ({
+  ...questionLens(QUESTION, 12, { answer, state }),
+  session: "Ann",
+});
+
+const infoRead = () => ({
+  created_ts: 1,
   html: "<p>Ready to ship</p>",
   id: "release",
   placement: "chat",
+  question: null,
   script: null,
   session: "Ann",
   set_by: "Ann",
   set_ts: 1,
-  created_ts: 1,
   template: null,
   title: "Ship the release?",
 });
 
 const entry = (call: string): TranscriptEntry & { lens: { id: string; title: string } } => ({
   at: 1_000,
-  call: { id: call, name: "mcp__overlord_lens_set" },
+  call: { id: call, name: "mcp__overlord_question" },
   id: call,
   key: `assistant:${call}`,
   lens: { id: "release", title: "Ship the release?" },
@@ -89,6 +100,7 @@ function renderLens(revised = false) {
 
 describe("a lens in the chat", () => {
   it("draws the lens live: its title as a heading line and its HTML in the sandboxed frame", async () => {
+    read = infoRead;
     renderLens();
     const article = await screen.findByRole("article", { name: "Lens: Ship the release?" });
     const frame = await waitFor(() => {
@@ -104,31 +116,41 @@ describe("a lens in the chat", () => {
     ).toBe(true);
   });
 
-  it("answers the ask with the clicked action through the ask answer route", async () => {
+  it("draws a question as the native card, with no frame, and answers through the ask answer route", async () => {
     renderLens();
-    const ship = await screen.findByRole("button", { name: "Ship it" });
-    expect(ship.className).toMatch(/\bbg-primary\b/u);
-    expect(screen.getByRole("button", { name: "Drop it" }).className).toMatch(
-      /\btext-destructive\b/u,
-    );
-    await userEvent.click(ship);
+    const article = await screen.findByRole("article", { name: "Lens: Ship the release?" });
+    const go = await within(article).findByRole("button", { name: "Go" });
+    expect(article.querySelector("iframe")).toBeNull();
+    expect(within(article).getByText("Both reviews are in.")).toBeTruthy();
+    await userEvent.click(go);
     await waitFor(() =>
       expect(calls.find((c) => c.method === "POST")).toMatchObject({
-        body: { data: { action: "ship" }, lines: "Ship it" },
+        body: { data: { action: "go" } },
         path: "/api/asks/12/answer",
       }),
     );
   });
 
-  it("disables the buttons once the ask is answered and says what was chosen", async () => {
-    read = () => lensRead("answered", "drop");
+  it("dismisses through the same route's decline", async () => {
     renderLens();
-    const drop = await screen.findByRole("button", { name: "Drop it" });
-    expect((drop as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Ship it" }) as HTMLButtonElement).disabled).toBe(
-      true,
+    await userEvent.click(await screen.findByRole("button", { name: "Dismiss…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Decline" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: { cancelled: true },
+        path: "/api/asks/12/answer",
+      }),
     );
-    expect(screen.getByText('You chose "Drop it"')).toBeTruthy();
+  });
+
+  it("disables the controls once the question is answered and says what was sent", async () => {
+    read = () => lensRead("answered", { action: "hold" });
+    renderLens();
+    const hold = await screen.findByRole("button", { name: "Not now" });
+    expect((hold as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Go" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Your answer")).toBeTruthy();
+    expect(screen.getAllByText("Not now").length).toBeGreaterThan(1);
   });
 
   it("marks an entry a newer one of the same id replaced, and draws no frame or buttons for it", async () => {
