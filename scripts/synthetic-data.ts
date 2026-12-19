@@ -107,6 +107,22 @@ export function parseNameStatus(raw: string): DiffEntry[] {
   return entries;
 }
 
+/** `text` as one POSIX shell word: single-quoted, any `'` inside closed, escaped and reopened. */
+function shellWord(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * The command that writes `sidecar`, to run only once the subject is confirmed synthetic: the marker is an attestation,
+ * so the gate prints it and never writes it, and its placeholder must be replaced by how the data was made.
+ */
+export function markerCommand(sidecar: string): string {
+  return `printf '%s\\n' ${shellWord(MARKER_PLACEHOLDER)} > ${shellWord(sidecar)}`;
+}
+
+/** The text markerCommand prints for the author to replace; a marker still holding it attests nothing. */
+export const MARKER_PLACEHOLDER = "<how it was made: generator, seed, invented names>";
+
 /** One line per problem, each naming the file and the fix; empty when the pull request passes. */
 export function syntheticMarkerProblems(entries: readonly DiffEntry[], tree: HeadTree): string[] {
   const problems: string[] = [];
@@ -133,11 +149,11 @@ export function syntheticMarkerProblems(entries: readonly DiffEntry[], tree: Hea
     const marker = tree.readText(sidecar);
     if (marker === null) {
       problems.push(
-        `${path}: an image or fixture without ${sidecar}; replace real data with synthetic data, then add the marker saying how it was made`,
+        `${path}: an image or fixture without ${sidecar}; replace real data with synthetic data, then, once you confirmed it is synthetic, add the marker saying how it was made: ${markerCommand(sidecar)}`,
       );
-    } else if (marker.trim() === "") {
+    } else if (marker.trim() === "" || marker.includes(MARKER_PLACEHOLDER)) {
       problems.push(
-        `${sidecar}: empty; write how ${path} was made (seed, generator, invented names)`,
+        `${sidecar}: empty or still the placeholder; write how ${path} was made (seed, generator, invented names)`,
       );
     }
   }
