@@ -76,6 +76,7 @@ pub struct BlockerJson {
 /// - `task` (the slug waited on): that task closes.
 /// - `moved-on` (the session that was refused): its next call passes or its turn ends.
 /// - `declared` (the session): it records what it waits on.
+/// - `declared-or-works` (the session): it records what it waits on, or works again after the card opened.
 /// - `moves` (the session): it takes a turn on the task again.
 /// - `recovers` (the session): its agent runs again.
 /// - `provider` (the session): its model provider's incident ends.
@@ -122,7 +123,8 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
 /// fact no longer stands. A cause no pass clears is the main session's or the user's to end.
 fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
     let kind = match cause {
-        super::gate::UNDECLARED_STOP | "provider-refusal" => "declared",
+        super::gate::UNDECLARED_STOP => "declared-or-works",
+        "provider-refusal" => "declared",
         "stalled" | "lost-wake" | "no-turn" => "moves",
         "hung" | "pane-gone" | "host-failed" => "recovers",
         "provider-incident" => "provider",
@@ -374,7 +376,7 @@ mod tests {
         let ann = Some("Ann");
         assert_eq!(
             broken_clears("undeclared-stop", ann),
-            clears("declared", ann)
+            clears("declared-or-works", ann)
         );
         assert_eq!(
             broken_clears("provider-refusal", ann),

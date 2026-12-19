@@ -1,15 +1,19 @@
 //! The end-of-turn gate: a settled session holding a ticket must leave a record (an ask, a link, a wait or parked card,
 //! a derived wait, or every pull request merged). A turn that ended with none opens the broken-agent card
 //! `undeclared-stop` once `idleness.gate-grace-seconds` have passed, and each further undeclared stop of that session
-//! climbs one rung of the ladder ([`super::ladder`]). A declared stop clears the card. Owned by slice G1.
+//! climbs one rung of the ladder ([`super::ladder`]). A declared stop clears the card, and so does a recovery: the
+//! session working again after the card opened or its last rung ran ([`recovered`]), which tells the session once. The
+//! next undeclared stop after a recovery reopens the card on the rung the recovered one reached, so a relaunch that
+//! loops into a stop still climbs the ladder; a declared stop forgets that rung. Owned by slice G1.
 
 use overlord_core::Error;
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
 use super::records::{Covered, clear_broken, covered, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
-use crate::store::blockers::{self, BlockerKind};
+use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::host_alerts;
 use crate::store::sessions::{ListOptions, sessions};
 use crate::store::stored::stored_seconds;
@@ -20,6 +24,12 @@ use crate::swarm::reconcile::{Live, live_of};
 
 /// The cause code of the card a gate opens.
 pub const UNDECLARED_STOP: &str = "undeclared-stop";
+
+/// What a recovered `undeclared-stop` card's `outcome` starts with: the next undeclared stop carries its rung on.
+const RECOVERED: &str = "recovered: ";
+
+/// What a declared stop puts before a recovered card's `outcome`: its rung no longer carries on.
+const DECLARED_AFTER: &str = "declared after ";
 
 /// What the gate makes of one session's head ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,14 +198,15 @@ async fn gate_session(
     let settled = (live == Live::Idle).then_some(last);
     let cov = covered(&s.db(), key, &slug, Some(&h.name), now)?;
     match verdict(&cov, settled, grace, now) {
-        // A working session keeps its cards: the ladder needs `undeclared-stop` open across the turn it provokes, and
-        // the hung pass clears `hung` when the session recovers.
-        GateVerdict::Busy | GateVerdict::Grace => {}
+        // The hung pass clears `hung` when the session recovers.
+        GateVerdict::Busy => recovered(s, ops, key, &slug, &h.name, last, now).await?,
+        GateVerdict::Grace => {}
         GateVerdict::Declared | GateVerdict::Done => {
             let db = s.db();
             for cause in [UNDECLARED_STOP, "hung"] {
                 clear_broken(&db, key, &slug, cause, now)?;
             }
+            forget_carried_rung(&db, key, &slug)?;
         }
         GateVerdict::Undeclared => {
             if cleared_at(s, key, &slug)?.is_some_and(|cleared| last <= cleared) {
@@ -215,6 +226,7 @@ async fn gate_session(
             let Some(card) = blockers::get(&s.db(), key, id)? else {
                 return Ok(());
             };
+            let card = carry_rung(&s.db(), key, card)?;
             // One rung per undeclared stop: the first at the card's opening, each next on a turn the session took
             // after the previous rung and settled again.
             let new_stop = card.last_ts.is_none_or(|ran| last > ran);

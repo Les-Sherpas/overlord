@@ -26,8 +26,14 @@ pub trait LadderOps: Send + Sync {
     fn compact<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ()>;
     /// Relaunch the agent on the model it runs, as the hung pass does.
     fn restart<'a>(&'a self, key: &'a str, name: &'a str) -> BoxFuture<'a, ()>;
-    /// Tell `session` (holding `slug`) `body`.
-    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()>;
+    /// Tell `session` (holding `slug`) `body` under the notice header `subject`.
+    fn tell<'a>(
+        &'a self,
+        session: &'a str,
+        slug: &'a str,
+        subject: &'a str,
+        body: &'a str,
+    ) -> BoxFuture<'a, ()>;
     /// The enabled `provider/id` catalog now.
     fn catalog(&self) -> BoxFuture<'_, Vec<String>>;
     /// Switch `name` to `model` for now, its row keeping its own model.
@@ -54,11 +60,17 @@ impl LadderOps for SwarmLadder<'_> {
         })
     }
 
-    fn tell<'a>(&'a self, session: &'a str, slug: &'a str, body: &'a str) -> BoxFuture<'a, ()> {
+    fn tell<'a>(
+        &'a self,
+        session: &'a str,
+        slug: &'a str,
+        subject: &'a str,
+        body: &'a str,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let notice = Notice {
                 tag: slug,
-                subject: "You stopped without a record",
+                subject,
                 from: OVERLORD,
                 body,
             };
@@ -266,7 +278,10 @@ pub fn alert_prefix(key: &str) -> String {
 async fn tell_to_declare(ops: &dyn LadderOps, key: &str, session: &str, slug: &str) -> bool {
     let body = "You stopped without a record. Declare what you wait on (`ask`, `subject_depend`, `subject_block`) or \
                 continue.";
-    match ops.tell(session, slug, body).await {
+    match ops
+        .tell(session, slug, "You stopped without a record", body)
+        .await
+    {
         Ok(()) => true,
         Err(e) => {
             tracing::info!("idleness: {key} {session}: not told: {}", e.message());

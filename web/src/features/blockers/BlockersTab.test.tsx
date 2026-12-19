@@ -96,7 +96,7 @@ describe("the Blockers list", () => {
       "clears when probe staging-green passes",
       "clears when Cy's next call passes or its turn ends",
       "clears only by hand (your call)",
-      "clears when Ann records what it waits on",
+      "clears when Ann records what it waits on or works again",
     ]);
     expect(rows[0]?.textContent).toContain("B11");
     expect(rows[0]?.textContent).toContain("waits on task");

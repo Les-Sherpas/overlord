@@ -102,6 +102,8 @@ export function clearsLabel(clears: ClearsJson, vocab: Vocab): string | null {
       return `${session}'s next call passes or its turn ends`;
     case "declared":
       return `${session} records what it waits on`;
+    case "declared-or-works":
+      return `${session} records what it waits on or works again`;
     case "moves":
       return `${session} takes a turn again`;
     case "recovers":
