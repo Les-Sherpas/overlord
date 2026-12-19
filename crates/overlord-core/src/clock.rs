@@ -253,9 +253,8 @@ mod fake {
 mod tests {
     //! New tests (no TS counterpart): `SystemClock` and `FakeClock`.
 
-    use super::{Clock, FakeClock, SystemClock, clock_from_env};
+    use super::{Clock, SystemClock, clock_from_env};
     use crate::Env;
-    use std::time::Duration;
 
     #[test]
     fn clock_from_env_is_fixed_only_under_test() {
@@ -276,6 +275,9 @@ mod tests {
     #[cfg(feature = "rt")]
     #[test]
     fn a_fake_sleep_is_pending_until_advanced_past_its_deadline() {
+        use super::FakeClock;
+        use std::time::Duration;
+
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
