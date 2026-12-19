@@ -103,7 +103,7 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
 #[tokio::test]
 async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() {
     let fx = Fx::new();
-    add(&fx, "digest", ScheduleProfile::Documentalist);
+    add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     let exec = FakeExec::new();
     let (a, b) = tokio::join!(
