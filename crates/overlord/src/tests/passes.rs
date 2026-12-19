@@ -168,11 +168,8 @@ impl SessionHost for Host {
 }
 
 /// `git` and `gh`: the first rule whose text the command line contains, else exit 1. Rules change between passes. A
-/// batched read of pull requests (`merge::gh_batch`) no rule names is answered from the per-command rules, as GitHub
-/// would answer both from the same pull requests: a pull request from `gh pr view <n> --repo <repo>`, a pending branch's
-/// open one and a ticket branch's newest one from `gh pr list --repo <repo> --head <branch>` (none when no rule names
-/// it), the open list from `gh pr list --repo <repo> --state open` (null when that rule fails), the repository's id from
-/// a `repo-id <repo>` rule (absent when none answers).
+/// REST read of pull requests (`merge::gh_rest`) is answered from the per-command rules (`rest_fake::PrSource`), as
+/// GitHub would answer both from the same pull requests.
 #[derive(Debug, Default)]
 struct Script {
     rules: Mutex<Vec<(String, Ran)>>,
@@ -218,104 +215,53 @@ impl Script {
             .find(|(c, _)| line.contains(c.as_str()))
             .map(|(_, ran)| ran.clone())
     }
-
-    /// `gh_batch`'s query answered from the per-command rules: each `p<n>` from `gh pr view <n> --repo <repo>` (null
-    /// when no rule answers it), each `b<i>` and `n<i>` from `gh pr list --repo <repo> --head <branch>`, `open` from
-    /// `gh pr list --repo <repo> --state open`.
-    fn batch_reply(&self, argv: &[String]) -> Ran {
-        let arg = |name: &str| {
-            argv.iter()
-                .find_map(|a| a.strip_prefix(&format!("{name}=")))
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let repo = format!("{}/{}", arg("owner"), arg("name"));
-        let query = arg("query");
-        let reply = |line: &str| {
-            self.answer(line)
-                .filter(|ran| ran.code == 0)
-                .and_then(|ran| serde_json::from_str::<Value>(&ran.out).ok())
-        };
-        let mut repository = serde_json::Map::new();
-        let numbers: Vec<i64> = query
-            .match_indices("pullRequest(number: ")
-            .map(|(at, found)| {
-                query[at + found.len()..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse()
-                    .unwrap()
-            })
-            .collect();
-        for n in numbers {
-            let node = reply(&format!("gh pr view {n} --repo {repo} --json"))
-                .map_or(Value::Null, |view| pr_node(view, Some(n)));
-            repository.insert(format!("p{n}"), node);
-        }
-        for (prefix, full) in [("b", false), ("n", true)] {
-            for i in 0.. {
-                let branch = arg(&format!("{prefix}{i}"));
-                if branch.is_empty() {
-                    break;
-                }
-                let found = reply(&format!("gh pr list --repo {repo} --head {branch} "))
-                    .and_then(|list| list.as_array().cloned())
-                    .unwrap_or_default();
-                let nodes: Vec<Value> = if full {
-                    found
-                        .into_iter()
-                        .take(1)
-                        .map(|v| pr_node(v, None))
-                        .collect()
-                } else {
-                    found
-                };
-                repository.insert(format!("{prefix}{i}"), json!({ "nodes": nodes }));
-            }
-        }
-        if query.contains(" open: pullRequests(") {
-            let open = self
-                .answer(&format!("gh pr list --repo {repo} --state open"))
-                .filter(|ran| ran.code == 0)
-                .map_or(Value::Null, |ran| {
-                    let list: Vec<Value> = serde_json::from_str::<Value>(&ran.out)
-                        .ok()
-                        .and_then(|v| v.as_array().cloned())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|p| p.get("headRefName").is_some())
-                        .collect();
-                    json!({ "nodes": list })
-                });
-            repository.insert("open".to_owned(), open);
-        }
-        if let Some(id) = reply(&format!("repo-id {repo}")) {
-            repository.insert("databaseId".to_owned(), id);
-        }
-        Ran::ok(json!({ "data": { "repository": repository, "rateLimit": { "cost": 1, "remaining": 4999 } } }).to_string())
-    }
 }
 
-/// A `gh pr view`/`gh pr list` pull request as the batched query's `...F` fragment answers it, numbered `number` when
-/// given; the fields a rule leaves out are empty.
-fn pr_node(mut view: Value, number: Option<i64>) -> Value {
-    let rollup = view
-        .get("statusCheckRollup")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let files = view.get("files").cloned().unwrap_or_else(|| json!([]));
-    if let Some(n) = number {
-        view["number"] = json!(n);
+/// The REST reads (`merge::gh_rest`) answered from the per-command rules: a pull request from `gh pr view <n> --repo
+/// <repo>`, a branch's from `gh pr list --repo <repo> --head <branch>`, the open list from `gh pr list --repo <repo>
+/// --state open` (failing when that rule fails), the checks of a head from the `gh pr view` rule showing it, the
+/// repository's id from a `repo-id <repo>` rule (404 when none answers).
+impl crate::tests::rest_fake::PrSource for Script {
+    fn view(&self, repo: &str, number: i64) -> Option<Value> {
+        self.answer(&format!("gh pr view {number} --repo {repo} --json"))
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| serde_json::from_str(&ran.out).ok())
     }
-    for field in ["title", "headRefOid", "headRefName", "baseRefName"] {
-        if view.get(field).is_none() {
-            view[field] = json!("");
-        }
+    fn on_branch(&self, repo: &str, branch: &str) -> Vec<Value> {
+        self.answer(&format!("gh pr list --repo {repo} --head {branch} "))
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| serde_json::from_str::<Value>(&ran.out).ok())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
     }
-    view["files"] = json!({ "nodes": files });
-    view["commits"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": rollup } } } }] });
-    view
+    fn open(&self, repo: &str) -> Option<Vec<Value>> {
+        self.answer(&format!("gh pr list --repo {repo} --state open"))
+            .filter(|ran| ran.code == 0)
+            .map(|ran| {
+                serde_json::from_str::<Value>(&ran.out)
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| p.get("headRefName").is_some())
+                    .collect()
+            })
+    }
+    fn every_view(&self) -> Vec<Value> {
+        self.rules
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, ran)| c.contains("pr view") && ran.code == 0)
+            .filter_map(|(_, ran)| serde_json::from_str(&ran.out).ok())
+            .collect()
+    }
+    fn repo(&self, repo: &str) -> Option<Value> {
+        self.answer(&format!("repo-id {repo}"))
+            .filter(|ran| ran.code == 0)
+            .and_then(|ran| serde_json::from_str::<Value>(&ran.out).ok())
+            .map(|id| json!({ "id": id }))
+    }
 }
 
 impl Exec for Script {
@@ -343,11 +289,25 @@ impl Exec for Script {
                 ..Ran::default()
             });
         }
+        // A rule naming a REST read (`--include …`) answers it as written; any other REST read is answered from the
+        // per-command rules, never from a broad one (`pulls/`) meant for a diff.
+        if let Some(path) = crate::tests::rest_fake::rest_get_path(&call.argv) {
+            if let Some(ran) = self
+                .rules
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(c, _)| c.contains("--include") && line.contains(c.as_str()))
+                .map(|(_, ran)| ran.clone())
+            {
+                return ran;
+            }
+            if let Some(ran) = crate::tests::rest_fake::rest_answer(path, self) {
+                return ran;
+            }
+        }
         if let Some(ran) = self.answer(&line) {
             return ran;
-        }
-        if line.starts_with("gh api graphql") && line.contains("repository(owner: $owner") {
-            return self.batch_reply(&call.argv);
         }
         Ran::code(1)
     }
@@ -1654,9 +1614,18 @@ async fn prs(fx: &Fx, memory: &mut PrMemory, t: f64) {
         .unwrap();
 }
 
-/// The batched GitHub reads the passes made (`merge::gh_batch`).
+/// The GraphQL calls the passes made: none, every pull request read is REST's (`merge::gh_rest`).
 fn graphql_calls(fx: &Fx) -> Vec<String> {
     fx.exec.calls("gh api graphql")
+}
+
+/// The REST reads the passes made whose path contains `contains`.
+fn rest_reads(fx: &Fx, contains: &str) -> Vec<String> {
+    fx.exec
+        .calls("gh api --include")
+        .into_iter()
+        .filter(|c| c.contains(contains))
+        .collect()
 }
 
 #[tokio::test]
@@ -1666,22 +1635,18 @@ async fn a_tickets_pull_request_is_read_by_its_branch_at_most_once_per_ttl() {
     fx.ticket("s", "Ann", T0, Some("/wt/s"));
     prs(&fx, &mut memory, T0).await;
     assert_eq!(recorded(&fx, "s"), (Some(7), Some(PR.to_owned())));
-    let calls = graphql_calls(&fx);
+    none(&graphql_calls(&fx));
+    let branch = "repos/o/r/pulls?head=o:feat/s&state=all";
+    assert_eq!(rest_reads(&fx, branch).len(), 1, "its branch");
     assert_eq!(
-        calls.len(),
+        rest_reads(&fx, "repos/o/r/pulls?state=open").len(),
         1,
-        "its branch and its set in one call: {calls:?}"
-    );
-    assert!(
-        calls[0].contains("-f owner=o -f name=r -f n0=feat/s")
-            && calls[0].contains(" open: pullRequests("),
-        "{}",
-        calls[0]
+        "its set"
     );
     prs(&fx, &mut memory, T0 + 10.0).await;
-    assert_eq!(graphql_calls(&fx).len(), 1);
+    assert_eq!(rest_reads(&fx, branch).len(), 1);
     prs(&fx, &mut memory, T0 + PR_TTL_SECONDS + 1.0).await;
-    assert_eq!(graphql_calls(&fx).len(), 2);
+    assert_eq!(rest_reads(&fx, branch).len(), 2);
 }
 
 #[tokio::test]
@@ -1692,12 +1657,13 @@ async fn the_tickets_of_one_repository_are_read_in_one_github_call() {
     fx.ticket("u", "Ann", T0, Some("/wt/u"));
     fx.exec.on("-C /wt/u rev-parse", Ran::ok("feat/u\n"));
     prs(&fx, &mut memory, T0).await;
-    let calls = graphql_calls(&fx);
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(
-        calls[0].contains("-f n0=feat/s -f n1=feat/u"),
-        "{}",
-        calls[0]
+    none(&graphql_calls(&fx));
+    assert_eq!(rest_reads(&fx, "head=o:feat/s&state=all").len(), 1);
+    assert_eq!(rest_reads(&fx, "head=o:feat/u&state=all").len(), 1);
+    assert_eq!(
+        rest_reads(&fx, "repos/o/r/pulls?state=open").len(),
+        1,
+        "the repository's open list is read once for both tickets"
     );
     assert_eq!(recorded(&fx, "s").0, Some(7));
     assert_eq!(
@@ -1950,18 +1916,12 @@ async fn a_worktree_removed_after_its_merge_is_read_by_the_pull_request_it_recor
          VALUES ('{KEY}', 's', 'o/r', 7, 'merged', 'branch', 0)"
     ));
     prs(&fx, &mut memory, T0).await;
-    let calls = graphql_calls(&fx);
-    assert_eq!(calls.len(), 1, "{calls:?}");
+    none(&graphql_calls(&fx));
     assert!(
-        calls[0].contains("p7: pullRequest(number: 7)"),
-        "{}",
-        calls[0]
+        !rest_reads(&fx, "repos/o/r/pulls/7").is_empty(),
+        "read by its number"
     );
-    assert!(
-        !calls[0].contains(" n0="),
-        "no branch to read it by: {}",
-        calls[0]
-    );
+    none(&rest_reads(&fx, "pulls?head="));
     assert_eq!(
         memory[&(KEY.to_owned(), "s".to_owned())].1,
         Some(overlord_core::github::PrState::Merged)
@@ -1979,12 +1939,10 @@ async fn a_ticket_with_no_worktree_is_read_on_its_slots_repository_and_one_with_
          VALUES ('{KEY}', 1, 'o/r', 'main', 7, 's', 'Ann', 'abc', 'ready', {T0}, {T0})"
     ));
     prs(&fx, &mut memory, T0).await;
-    let calls = graphql_calls(&fx);
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(
-        calls[0].contains("-f owner=o -f name=r -f n0=feat/s"),
-        "{}",
-        calls[0]
+    none(&graphql_calls(&fx));
+    assert_eq!(
+        rest_reads(&fx, "repos/o/r/pulls?head=o:feat/s&state=all").len(),
+        1
     );
     assert_eq!(recorded(&fx, "s").0, Some(7));
     assert_eq!(recorded(&fx, "t"), (None, None));
@@ -2005,12 +1963,12 @@ async fn a_repository_whose_read_fails_waits_its_ttl_and_never_holds_back_anothe
         Ran::ok("git@github.com:o/z.git\n"),
     );
     fx.exec
-        .on("-f owner=o -f name=r -f", Ran::code(1).with_err("HTTP 502"));
+        .on("--include repos/o/r", Ran::code(1).with_err("HTTP 502"));
     prs(&fx, &mut memory, T0).await;
     assert_eq!(
-        fx.exec.calls("-f name=r -f").len(),
+        rest_reads(&fx, "repos/o/r").len(),
         1,
-        "one call for o/r's three tickets"
+        "the first failed read ends o/r's read for its three tickets"
     );
     assert_eq!(recorded(&fx, "f1"), (None, None));
     assert_eq!(
@@ -2019,7 +1977,7 @@ async fn a_repository_whose_read_fails_waits_its_ttl_and_never_holds_back_anothe
     );
     prs(&fx, &mut memory, T0 + 60.0).await;
     assert_eq!(
-        fx.exec.calls("-f name=r -f").len(),
+        rest_reads(&fx, "repos/o/r").len(),
         1,
         "a failed read waits its TTL like any other"
     );
@@ -2550,18 +2508,17 @@ async fn one_round_reads_every_slot_of_a_repository_in_one_github_call() {
         Ran::ok(open(HEAD_B)),
     );
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    let reads = fx.exec.calls("gh api graphql");
-    assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(
-        reads[0].contains("p5: pullRequest(number: 5)")
-            && reads[0].contains("p6: pullRequest(number: 6)"),
-        "{}",
-        reads[0]
-    );
-    assert!(
-        fx.exec.calls("gh pr view").is_empty(),
-        "no slot is read on its own"
-    );
+    none(&fx.exec.calls("gh api graphql"));
+    none(&fx.exec.calls("gh pr view"));
+    for pr in [5, 6] {
+        let pull = format!("repos/{MERGE_REPO}/pulls/{pr}");
+        let reads = fx.exec.calls("gh api --include");
+        assert_eq!(
+            reads.iter().filter(|c| c.ends_with(&pull)).count(),
+            1,
+            "#{pr} is read once in the round: {reads:?}"
+        );
+    }
 }
 
 #[tokio::test]

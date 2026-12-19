@@ -498,9 +498,11 @@ fn train_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<Waitin
     )))
 }
 
-/// Ready `slot` held for the user by `merge.auto-merge`: `no`, or `ask` with its call not yet approved.
+/// Ready `slot` held for the user by `merge.auto-merge`: `no`, or `ask` (also `deploys-ask` on a repository
+/// `merge.deploys` lists) with its call not yet approved.
 fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<WaitingOn>, Error> {
-    let held = match auto_merge(db, key)? {
+    let mode = auto_merge(db, key)?;
+    let held = match mode.for_repo(db, key, &slot.repo)? {
         AutoMerge::No if slot.state == SlotState::Ready => Some(format!(
             "merge.auto-merge is no: {pr} waits for you to set it to yes or ask."
         )),
@@ -508,11 +510,12 @@ fn auto_merge_fact(db: &Db, key: &str, slot: &Slot, pr: &str) -> Result<Option<W
             if slot.state == SlotState::Ready && !crate::merge::slots::approved(db, key, slot)? =>
         {
             Some(format!(
-                "merge.auto-merge is ask: {pr} waits for your approval of its call (`overlord merge approve --slot {}`).",
+                "{}: {pr} waits for your approval of its call (`overlord merge approve --slot {}`).",
+                mode.asks_because(),
                 slot.slot_no
             ))
         }
-        AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask => None,
+        AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask | AutoMerge::DeploysAsk => None,
     };
     Ok(held.map(|detail| {
         fact(

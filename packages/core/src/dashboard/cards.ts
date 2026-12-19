@@ -66,7 +66,7 @@ export function lensStatus(lens: Lens): string | null {
     return null;
   }
   if (script.review === "pending") {
-    return "Its refresh script waits for a reviewer.";
+    return "Its refresh script waits for the main session's review.";
   }
   if (script.review === "rejected") {
     return script.reasons === null

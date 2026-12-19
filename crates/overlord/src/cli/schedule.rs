@@ -10,18 +10,15 @@ use serde_json::{Value, json};
 use super::{Ctx, Handler, Output, Registry};
 use crate::cron::explain::explain;
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{self, Author, ScheduleChange, ScheduleDraft, ScheduleProfile};
+use crate::cron::user::{self, Author, DEFAULT_PROFILE, ScheduleChange, ScheduleDraft};
 use crate::model::Omp;
 
 fn author(ctx: &Ctx) -> Author {
     Author::of(ctx.caller().claimed_session())
 }
 
-fn profile(ctx: &Ctx) -> Result<Option<ScheduleProfile>, Error> {
-    ctx.args
-        .str("profile")
-        .map(ScheduleProfile::parse)
-        .transpose()
+fn profile(ctx: &Ctx) -> Option<String> {
+    ctx.args.str("profile").map(str::to_owned)
 }
 
 fn prompt(ctx: &Ctx) -> Result<Option<String>, Error> {
@@ -44,7 +41,7 @@ fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
         title: ctx.required("title")?.to_owned(),
         name: ctx.args.str("name").map(str::to_owned),
         schedule: ctx.required("schedule")?.to_owned(),
-        profile: profile(ctx)?.unwrap_or(ScheduleProfile::Worker),
+        profile: profile(ctx).unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
         model: ctx.args.str("model").map(str::to_owned),
         prompt: prompt(ctx)?.unwrap_or_default(),
         enabled: !ctx.args.flag("paused"),
@@ -62,7 +59,7 @@ fn edit_verb(ctx: &Ctx) -> Result<Output, Error> {
     let change = ScheduleChange {
         title: ctx.args.str("title").map(str::to_owned),
         schedule: ctx.args.str("schedule").map(str::to_owned),
-        profile: profile(ctx)?,
+        profile: profile(ctx),
         model: ctx.args.str("model").map(|m| Some(m.to_owned())),
         prompt: prompt(ctx)?,
         enabled: None,

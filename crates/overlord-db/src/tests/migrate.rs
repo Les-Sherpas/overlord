@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 126, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 127, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 125;
+const BEFORE_POOL_GONE: usize = 126;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -5450,11 +5450,11 @@ fn step_125_records_each_nudge_once_per_session_and_ticket() {
     assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
 }
 
-/// Step 126: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 127: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_126_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(125);
+fn step_127_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(126);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5481,8 +5481,8 @@ fn step_126_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..126]).unwrap();
-    assert_eq!(version(&c), 126);
+    migrate(&c, &MIGRATIONS[..127]).unwrap();
+    assert_eq!(version(&c), 127);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(

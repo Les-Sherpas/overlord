@@ -4,7 +4,6 @@
 #           linux/amd64 (the servers) and linux/arm64 (Mac nodes, docs/specs/2026-12-15-mac-node-compose.md), each
 #           built natively on its own architecture (BuildKit's TARGETARCH picks the pins)
 #   chrome  the server image plus Chrome, Xvfb and fonts, for `overlord __browser-host`; linux/amd64 only
-#   ecluse  the merge queue alone (git, its binary), for the shared GKE cluster; linux/amd64 only
 # Build context: this directory. Two inputs are not in git:
 #   dist/    the /opt/overlord tree of the release (bin/overlord, web/dist, version.json): the `overlord` deb's, unpacked
 #            by scripts/ci/linux-server-image.sh
@@ -277,9 +276,7 @@ RUN chmod 0755 /usr/local/lib/overlord-server/* /usr/local/bin/aws-admin-run /us
  && bash -n /usr/local/bin/aws-admin-run && bash -n /usr/local/bin/k3s-shell \
  && aws --version >/dev/null && session-manager-plugin --version >/dev/null \
  && test -x /opt/overlord/bin/overlord \
- && test -x /opt/overlord/bin/ecluse \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
- && ln -s /opt/overlord/bin/ecluse /usr/local/bin/ecluse \
  && install -d -o overlord -g overlord -m 0750 /var/lib/overlord \
  && install -d -o overlord -g overlord -m 0700 /run/overlord-mac-helper \
  && install -d -m 0755 /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
@@ -307,22 +304,3 @@ RUN [ "$TARGETARCH" = amd64 ] || { echo "the chrome image is linux/amd64 only (C
 COPY chrome/overlord-policy.json /etc/opt/chrome/policies/managed/overlord.json
 RUN chmod 0644 /etc/opt/chrome/policies/managed/overlord.json
 CMD ["chrome"]
-
-# ---------------------------------------------------------------- ecluse
-# écluse, the merge queue (crates/ecluse), for the shared GKE cluster (sherpas-gitops gke/apps/ecluse): the release's
-# binary, git and the CA roots, nothing else; no secret, no state. It writes only /var/lib/ecluse (the PVC) and reads
-# its config and the App's key from the mounts the manifests name (ECLUSE_CONFIG, ECLUSE_APP_DIR). linux/amd64.
-FROM ${DEBIAN_IMAGE} AS ecluse
-SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git tini \
- && rm -rf /var/lib/apt/lists/* \
- && groupadd -g 2600 ecluse && useradd -r -u 2600 -g ecluse -d /var/lib/ecluse -M -s /usr/sbin/nologin ecluse \
- && install -d -o ecluse -g ecluse -m 0700 /var/lib/ecluse
-COPY dist/bin/ecluse /usr/local/bin/ecluse
-RUN chmod 0755 /usr/local/bin/ecluse
-ENV HOME=/var/lib/ecluse ECLUSE_STATE_DIR=/var/lib/ecluse LANG=C.UTF-8
-USER 2600:2600
-WORKDIR /var/lib/ecluse
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/ecluse"]
-CMD ["serve"]

@@ -25,11 +25,6 @@ contents:
     dst: /opt/overlord/bin/overlord
     file_info:
       mode: 0755
-  # écluse, the merge queue (crates/ecluse): the server stack's `ecluse` service runs it; nothing starts it otherwise.
-  - src: ${ECLUSE_BIN}
-    dst: /opt/overlord/bin/ecluse
-    file_info:
-      mode: 0755
   - src: ${OVERLORD_WEB}
     dst: /opt/overlord/web/dist
     type: tree

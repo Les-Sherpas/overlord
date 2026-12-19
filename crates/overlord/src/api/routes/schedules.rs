@@ -16,9 +16,7 @@ use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::cron::explain::{CronExplain, explain as explain_text};
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{
-    self, Author, ScheduleChange, ScheduleDraft, ScheduleProfile, ScheduleRole, UserSchedule,
-};
+use crate::cron::user::{self, Author, ScheduleChange, ScheduleDraft, ScheduleRole, UserSchedule};
 use crate::model::{Omp, OneShot};
 use crate::store::workspaces::assert_workspace;
 
@@ -61,7 +59,8 @@ pub struct UserScheduleInput {
     #[serde(deserialize_with = "extract::text::<_, 1, 500>")]
     #[schema(min_length = 1, max_length = 500)]
     pub schedule: String,
-    pub profile: ScheduleProfile,
+    /// The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`).
+    pub profile: String,
     /// `provider/id`; absent or null: the role's model at run time.
     #[serde(default)]
     pub model: Option<String>,

@@ -294,6 +294,7 @@ async fn read_repositories(
                 prs: &prs,
                 newest_on: &newest_on,
                 open_list: a.open_list,
+                repo_id: true,
                 ..RepoAsk::default()
             };
             read_repo_prs(reader.as_ref(), &a.repo, &ask, &auth)
@@ -303,11 +304,10 @@ async fn read_repositories(
         .and_then(|r| r);
         if let Ok(r) = &read {
             tracing::info!(
-                "prs: {}: {} pull requests, {} branches read; GitHub cost {}, {} left",
+                "prs: {}: {} pull requests, {} branches read; GitHub REST {} left",
                 read_key.1,
                 r.prs.len(),
                 r.newest.len(),
-                r.cost.map_or_else(|| "?".to_owned(), |c| c.to_string()),
                 r.remaining
                     .map_or_else(|| "?".to_owned(), |c| c.to_string())
             );

@@ -11,9 +11,7 @@ use crate::cron::index::{CronRowInput, add as cron_add};
 use crate::cron::row::{find_row, format_row};
 use crate::cron::scheduler::FireDeps;
 use crate::cron::settings::cron_rows;
-use crate::cron::user::{
-    self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft, ScheduleProfile,
-};
+use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft};
 use crate::model::{OneShot, model_failed};
 use crate::rpc::BoxFuture;
 use crate::store::stored::store_value;
@@ -135,7 +133,7 @@ fn draft(name: &str) -> ScheduleDraft {
         title: "Summarise yesterday's merged PRs".to_owned(),
         name: Some(name.to_owned()),
         schedule: "0 9 * * 1-5".to_owned(),
-        profile: ScheduleProfile::Documentalist,
+        profile: "documentalist".to_owned(),
         model: None,
         prompt: "Read yesterday's merged pull requests and write a one-page summary.".to_owned(),
         enabled: true,

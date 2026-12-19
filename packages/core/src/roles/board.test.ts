@@ -55,6 +55,9 @@ describe("autoMergeLine", () => {
     expect(autoMergeLine("ask")).toBe(
       "Auto-merge is ask: the orchestrator asks you before it calls each slot.",
     );
+    expect(autoMergeLine("deploys-ask")).toBe(
+      "Auto-merge is deploys-ask: the orchestrator calls a ready slot, but asks you first on a repository whose merge deploys.",
+    );
   });
 });
 

@@ -39,9 +39,9 @@ pub struct Call<'a> {
 }
 
 /// Call a `ready` slot: overlord lands it ([`crate::merge::land`]) until `expires_ts`. Refused for a slot that is not ready, `merge.auto-merge`
-/// being `no` (or `ask` while the user has not approved the slot), a head that is no longer the PR's, a dependency that
-/// has not merged, a slot of the same base already called whose files this one's share, a slot riding a merge train,
-/// and a slot the calling session holds itself.
+/// being `no` (or `ask`, or `deploys-ask` on a repository `merge.deploys` lists, while the user has not approved the
+/// slot), a head that is no longer the PR's, a dependency that has not merged, a slot of the same base already called
+/// whose files this one's share, a slot riding a merge train, and a slot the calling session holds itself.
 pub fn call(db: &Db, key: &str, c: &Call<'_>, now: f64) -> Result<Slot, Error> {
     db.tx(|_| call_in(db, key, c, now))
 }
@@ -232,16 +232,25 @@ pub fn approved(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
 }
 
 /// Record the user's approval to call a ready slot's head, read from the main session or the user. Refused unless
-/// `merge.auto-merge` is `ask`, and for a slot that is not ready.
+/// `merge.auto-merge` asks for this slot (`ask`, or `deploys-ask` on a repository `merge.deploys` lists), and for a
+/// slot that is not ready.
 pub fn approve(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<Slot, Error> {
     db.tx(|_| {
         let s = live_or_refused(db, key, slot_no)?;
         let mode = auto_merge(db, key)?;
-        if mode != AutoMerge::Ask {
-            return Err(Error::refused(format!(
-                "merge.auto-merge is {}: only `ask` waits for an approval",
-                mode.as_str()
-            )));
+        if mode.for_repo(db, key, &s.repo)? != AutoMerge::Ask {
+            return Err(Error::refused(if mode == AutoMerge::DeploysAsk {
+                format!(
+                    "merge.auto-merge is deploys-ask and merge.deploys does not list {}: its slots are called \
+                     without an approval",
+                    s.repo
+                )
+            } else {
+                format!(
+                    "merge.auto-merge is {}: only `ask` waits for an approval",
+                    mode.as_str()
+                )
+            }));
         }
         if s.state != SlotState::Ready {
             return Err(Error::refused(format!(
@@ -256,21 +265,24 @@ pub fn approve(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<Slot, Error
 }
 
 /// What holds a ready slot's call by policy rather than by stall: the states the supervisor's stuck rule must not
-/// count. `no` holds every slot, `ask` holds one until the user approved its head.
+/// count. `no` holds every slot, `ask` holds one until the user approved its head, and `deploys-ask` holds one the
+/// same way only on a repository `merge.deploys` lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallHeld {
     /// `merge.auto-merge` is `no`: no slot is called until the user sets it to `yes` or `ask`.
     AutoMergeOff,
-    /// `merge.auto-merge` is `ask` and the user has not approved this head's call.
+    /// `merge.auto-merge` asks for this slot (`ask`, or `deploys-ask` on a repository that deploys) and the user has
+    /// not approved this head's call.
     AwaitingApproval,
 }
 
 /// What `merge.auto-merge` holds of a call of `slot`, if anything: `no` for any slot, `ask` until the user approved this
-/// head. The one place the policy is decided: [`auto_merge_allows`] refuses on it, and the supervisor's stuck rule
-/// reads it (`ready_held_by_policy`), so the two can never disagree.
+/// head, `deploys-ask` as `ask` on a repository `merge.deploys` lists and as `yes` elsewhere. The one place the policy
+/// is decided: [`auto_merge_allows`] refuses on it, and the supervisor's stuck rule reads it (`ready_held_by_policy`),
+/// so the two can never disagree.
 pub fn call_held_by_policy(db: &Db, key: &str, slot: &Slot) -> Result<Option<CallHeld>, Error> {
-    Ok(match auto_merge(db, key)? {
-        AutoMerge::Yes => None,
+    Ok(match auto_merge(db, key)?.for_repo(db, key, &slot.repo)? {
+        AutoMerge::Yes | AutoMerge::DeploysAsk => None,
         AutoMerge::No => Some(CallHeld::AutoMergeOff),
         AutoMerge::Ask if approved(db, key, slot)? => None,
         AutoMerge::Ask => Some(CallHeld::AwaitingApproval),
@@ -288,8 +300,9 @@ pub fn ready_held_by_policy(db: &Db, key: &str, slot_no: i64) -> Result<bool, Er
     Ok(s.state == SlotState::Ready && call_held_by_policy(db, key, &s)?.is_some())
 }
 
-/// `merge.auto-merge` lets the orchestrator call this slot: `yes` always, `ask` once the user approved it; `no` never.
-/// The refusal names the option and what the user does.
+/// `merge.auto-merge` lets the orchestrator call this slot: `yes` always, `ask` once the user approved it, `deploys-ask`
+/// as `ask` on a repository that deploys and as `yes` elsewhere; `no` never. The refusal names the option and what the
+/// user does.
 fn auto_merge_allows(db: &Db, key: &str, slot: &Slot) -> Result<(), Error> {
     match call_held_by_policy(db, key, slot)? {
         None => Ok(()),
@@ -298,8 +311,9 @@ fn auto_merge_allows(db: &Db, key: &str, slot: &Slot) -> Result<(), Error> {
             slot.label()
         ))),
         Some(CallHeld::AwaitingApproval) => Err(Error::refused(format!(
-            "merge.auto-merge is ask: slot {} is called once the user approved it; message the main session a \
+            "{}: slot {} is called once the user approved it; message the main session a \
              `QUESTION:` naming {}, its base {} and {}, and call it when told it was approved",
+            auto_merge(db, key)?.asks_because(),
             slot.label(),
             slot.name(),
             slot.base,

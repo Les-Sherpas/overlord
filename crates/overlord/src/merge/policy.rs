@@ -1,4 +1,4 @@
-//! What a merge slot lands by: the workspace's `merge.auto-merge` option (`yes`, `no`, `ask`), the `gh` account that reads
+//! What a merge slot lands by: the workspace's `merge.auto-merge` option (`yes`, `no`, `ask`, `deploys-ask`), the `gh` account that reads
 //! and merges each owner's repositories (`github.accounts`), the merge method, and the repositories
 //! whose merge deploys (`merge.deploys`).
 
@@ -22,8 +22,9 @@ pub const CONVENTIONAL_OWNERS: &str = "merge.conventional-owners";
 /// `merge.deploys`: `owner/repo` or `owner/*` patterns, comma separated, of the repositories whose merge deploys or
 /// applies to machines; empty for none.
 pub const DEPLOYS: &str = "merge.deploys";
-/// `merge.auto-merge`: whether the orchestrator calls a ready merge slot (`yes`), never does (`no`), or asks the user
-/// before each call (`ask`). Read live, so a change applies to the next call.
+/// `merge.auto-merge`: whether the orchestrator calls a ready merge slot (`yes`), never does (`no`), asks the user
+/// before each call (`ask`), or asks only for a slot whose repository deploys (`deploys-ask`). Read live, so a change
+/// applies to the next call.
 pub const AUTO_MERGE: &str = "merge.auto-merge";
 /// The row the move from merge lanes to `merge.auto-merge` left its one-line account under (migration 71).
 pub const AUTO_MERGE_MIGRATED: &str = "merge.auto-merge.migrated";
@@ -156,16 +157,26 @@ pub enum AutoMerge {
     No,
     /// The orchestrator asks the user before calling each slot, and calls it only once the user approved it.
     Ask,
+    /// `ask` for a slot whose repository `merge.deploys` lists, `yes` for any other: decided per slot by
+    /// [`AutoMerge::for_repo`].
+    #[serde(rename = "deploys-ask")]
+    DeploysAsk,
 }
 
 impl AutoMerge {
-    pub const ALL: [AutoMerge; 3] = [AutoMerge::Yes, AutoMerge::No, AutoMerge::Ask];
+    pub const ALL: [AutoMerge; 4] = [
+        AutoMerge::Yes,
+        AutoMerge::No,
+        AutoMerge::Ask,
+        AutoMerge::DeploysAsk,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             AutoMerge::Yes => "yes",
             AutoMerge::No => "no",
             AutoMerge::Ask => "ask",
+            AutoMerge::DeploysAsk => "deploys-ask",
         }
     }
 
@@ -173,12 +184,39 @@ impl AutoMerge {
     pub fn parse(text: &str) -> Option<AutoMerge> {
         AutoMerge::ALL.into_iter().find(|a| a.as_str() == text)
     }
+
+    /// The option that decides a call of a slot of `repo`: `deploys-ask` is `ask` where `merge.deploys` lists `repo`,
+    /// `yes` elsewhere; never `deploys-ask` itself. Every other option applies as it is.
+    pub fn for_repo(self, db: &Db, key: &str, repo: &str) -> Result<AutoMerge, Error> {
+        Ok(match self {
+            AutoMerge::DeploysAsk if deploys(db, key, repo)? => AutoMerge::Ask,
+            AutoMerge::DeploysAsk => AutoMerge::Yes,
+            mode => mode,
+        })
+    }
+
+    /// How a message names this workspace option when it holds a slot's call for the user's approval. Only `ask` and
+    /// `deploys-ask` ever hold one (`yes` and `no` never ask), so those two are the only callers' cases.
+    pub const fn asks_because(self) -> &'static str {
+        match self {
+            AutoMerge::DeploysAsk => {
+                "merge.auto-merge is deploys-ask and merge.deploys lists its repository"
+            }
+            AutoMerge::Yes | AutoMerge::No | AutoMerge::Ask => "merge.auto-merge is ask",
+        }
+    }
 }
 
 /// The workspace's `merge.auto-merge`, read now: a stored value that names no option counts as unset.
 pub fn auto_merge(db: &Db, key: &str) -> Result<AutoMerge, Error> {
     let text = stored_text(db, key, AUTO_MERGE, AUTO_MERGE_DEFAULT.as_str())?;
     Ok(AutoMerge::parse(&text).unwrap_or(AUTO_MERGE_DEFAULT))
+}
+
+/// The workspace's `merge.auto-merge` as it decides a call of a slot of `repo` ([`AutoMerge::for_repo`]): `yes`, `no`
+/// or `ask`.
+pub fn auto_merge_for(db: &Db, key: &str, repo: &str) -> Result<AutoMerge, Error> {
+    auto_merge(db, key)?.for_repo(db, key, repo)
 }
 
 /// How a pull request lands.
@@ -201,7 +239,8 @@ impl MergeMethod {
 }
 
 /// Whether a merge into `repo` deploys or applies to machines: `merge.deploys` lists it (GitHub names ignore case).
-/// GitHub cannot say so itself.
+/// GitHub cannot say so itself. `deploys-ask` reads it to decide whether a slot's call asks the user
+/// ([`AutoMerge::for_repo`]).
 pub fn deploys(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
     let name = repo.to_lowercase();
     Ok(list(&stored_text(db, key, DEPLOYS, "")?)
@@ -347,11 +386,43 @@ mod tests {
     }
 
     #[test]
+    fn deploys_ask_asks_for_a_repo_merge_deploys_lists_by_owner_or_name_and_says_yes_elsewhere() {
+        let db = fresh();
+        set(&db, DEPLOYS, "Widgets/*, acme/dotfiles");
+        set(&db, AUTO_MERGE, "deploys-ask");
+        assert_eq!(auto_merge(&db, KEY).unwrap(), AutoMerge::DeploysAsk);
+        assert_eq!(
+            auto_merge_for(&db, KEY, "widgets/api").unwrap(),
+            AutoMerge::Ask
+        );
+        assert_eq!(
+            auto_merge_for(&db, KEY, "acme/dotfiles").unwrap(),
+            AutoMerge::Ask
+        );
+        assert_eq!(
+            auto_merge_for(&db, KEY, "acme/app").unwrap(),
+            AutoMerge::Yes
+        );
+        // The other options apply alike to a repository that deploys and one that does not.
+        for option in [AutoMerge::Yes, AutoMerge::No, AutoMerge::Ask] {
+            set(&db, AUTO_MERGE, option.as_str());
+            assert_eq!(auto_merge_for(&db, KEY, "widgets/api").unwrap(), option);
+            assert_eq!(auto_merge_for(&db, KEY, "acme/app").unwrap(), option);
+        }
+    }
+
+    #[test]
     fn the_wire_names_are_lowercase() {
         assert_eq!(
             serde_json::to_string(&MergeMethod::Squash).unwrap(),
             "\"squash\""
         );
         assert_eq!(serde_json::to_string(&AutoMerge::Ask).unwrap(), "\"ask\"");
+        for option in AutoMerge::ALL {
+            assert_eq!(
+                serde_json::to_string(&option).unwrap(),
+                format!("\"{}\"", option.as_str())
+            );
+        }
     }
 }

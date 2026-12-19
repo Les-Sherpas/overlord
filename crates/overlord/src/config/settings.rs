@@ -339,7 +339,6 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(crate::merge::policy::CONVENTIONAL_OWNERS),
     Stored(crate::merge::policy::DEPLOYS),
     Stored(crate::ci_main::pass::REPO_SETTING),
-    Stored(crate::merge::ecluse::REPOS),
     Stored(crate::merge::ecluse::URL),
     Stored(DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING),
     Daemon(super::daemon::BACKUP_TARGET),

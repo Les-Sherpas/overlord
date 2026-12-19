@@ -21127,7 +21127,8 @@
         "enum": [
           "yes",
           "no",
-          "ask"
+          "ask",
+          "deploys-ask"
         ]
       },
       "Axis": {
@@ -27695,7 +27696,7 @@
           },
           {
             "type": "object",
-            "description": "Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).",
+            "description": "Read the queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7).",
             "required": [
               "kind"
             ],
@@ -31477,14 +31478,6 @@
           "no_commit"
         ]
       },
-      "ScheduleProfile": {
-        "type": "string",
-        "description": "The profile of the session a schedule's ticket is dispatched to.",
-        "enum": [
-          "worker",
-          "documentalist"
-        ]
-      },
       "ScheduleRemoved": {
         "type": "object",
         "description": "The schedule removed.",
@@ -31508,7 +31501,8 @@
         ],
         "properties": {
           "id": {
-            "$ref": "#/components/schemas/ScheduleProfile"
+            "type": "string",
+            "description": "The name a schedule's `profile` holds."
           },
           "label": {
             "type": "string"
@@ -37226,7 +37220,8 @@
             "description": "The crontab expression, Europe/Paris."
           },
           "profile": {
-            "$ref": "#/components/schemas/ScheduleProfile"
+            "type": "string",
+            "description": "The ticket role it dispatches to: `worker`, `documentalist` or a custom role (`role_list`)."
           },
           "model": {
             "type": [
@@ -37307,7 +37302,8 @@
             "minLength": 1
           },
           "profile": {
-            "$ref": "#/components/schemas/ScheduleProfile"
+            "type": "string",
+            "description": "The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`)."
           },
           "model": {
             "type": [

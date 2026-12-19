@@ -352,7 +352,8 @@ fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due>
     if row.covered {
         return None;
     }
-    // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` without the user's approval) is blocked by
+    // A ready slot `merge.auto-merge` holds by policy (`no`, or `ask` or `deploys-ask` on a repository that deploys,
+    // without the user's approval) is blocked by
     // design: nothing the orchestrator, the session or the user could do now would move it, so it is no stall. The
     // same rule the call reads decides it, so a stall is reported exactly when a call would be allowed.
     if derived.ready_held_by_policy {

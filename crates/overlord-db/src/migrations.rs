@@ -1428,7 +1428,13 @@ END;",
     // 125: the nudges a session was given once on a ticket (`overlord::store::nudges`): the first call a nudge applies
     // to is refused with its advice and recorded here; every later one by that session on that ticket goes through.
     &|c: &Connection| c.execute_batch(NUDGES),
-    // 126: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // 126: custom roles (`overlord::roles`): a ticket role the main session creates at runtime with `role set`, on the
+    // user's approval. `roles` holds each workspace's (its placement, `scratch` or `worktree`, its tool groups as a JSON
+    // array, whether it uses the vault, its model and prompt); `session_roles` names the custom role a ticket session
+    // runs, written before its brief so the brief is the role's prompt. A session's `sessions.profile` stays the
+    // built-in its placement runs on (`documentalist` for scratch, `worker` for worktree).
+    &|c: &Connection| c.execute_batch(ROLES),
+    // 127: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
     // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
     // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
     // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
@@ -1442,10 +1448,34 @@ END;",
             "sessions",
             "'triager','reviewer','orchestrator'",
             "'triager','orchestrator'",
-            126,
+            127,
         )
     },
 ];
+
+/// Step 126's tables: the custom roles, and the custom role each session runs.
+const ROLES: &str = "
+    CREATE TABLE roles (
+      workspace   TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      name        TEXT NOT NULL,
+      description TEXT NOT NULL,
+      icon        TEXT NOT NULL,
+      placement   TEXT NOT NULL CHECK (placement IN ('scratch','worktree')),
+      tools       TEXT NOT NULL,
+      vault       INTEGER NOT NULL CHECK (vault IN (0,1)),
+      model       TEXT,
+      prompt      TEXT NOT NULL,
+      created_by  TEXT NOT NULL,
+      created_ts  REAL NOT NULL,
+      updated_ts  REAL NOT NULL,
+      PRIMARY KEY (workspace, name)
+    ) WITHOUT ROWID;
+    CREATE TABLE session_roles (
+      workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      session   TEXT NOT NULL,
+      role      TEXT NOT NULL,
+      PRIMARY KEY (workspace, session)
+    ) WITHOUT ROWID;";
 
 /// Step 122: number every task link in the `blockers` id sequence.
 fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
@@ -1518,7 +1548,7 @@ const DROP_WATCHER_STATUS: &str = "
        AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
             OR json_type(state, '$.waiting_on') IS NOT NULL);";
 
-/// Step 126's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// Step 127's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
 /// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
 const REVIEWER_POOL_GONE: &str = "
     CREATE TABLE merge_self_reviews (

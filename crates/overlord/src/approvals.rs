@@ -48,11 +48,16 @@ pub fn needs_approval(path: &str, setting: Option<&str>) -> Option<&'static str>
     Some(match path {
         "merge admin ask" => "an admin merge past the base branch policy is the user's yes",
         "merge push ask" => "a push to a protected branch is the user's yes",
-        "merge approve" => "calling a slot under `merge.auto-merge: ask` is the user's yes",
+        "merge approve" => {
+            "calling a slot under `merge.auto-merge: ask` (or `deploys-ask` where it deploys) is the user's yes"
+        }
         "merge allow-mass-deletion" => {
             "landing a pull request that deletes most of a repository is the user's yes"
         }
         "rule set" | "rule clear" => "a rule reaches every session's prompt",
+        "role set" | "role remove" => {
+            "a role decides what its sessions may do: their directory, their tools, the vault, their prompt"
+        }
         "prompt set" | "prompt unset" => "a prompt reaches every session",
         "config set" | "config unset" if setting.is_some_and(crate::config::user_decides) => {
             "this setting decides the guard, the merge ladder, what sessions run with, or where data and code come from"
@@ -576,6 +581,8 @@ mod tests {
             "merge allow-mass-deletion",
             "rule set",
             "rule clear",
+            "role set",
+            "role remove",
             "prompt set",
             "secret set",
             "secret authorize",

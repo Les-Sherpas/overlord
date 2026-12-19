@@ -33,6 +33,7 @@ mod plugin;
 mod prompt;
 mod restore_sync;
 mod review;
+mod role;
 mod rule;
 mod schedule;
 pub mod secret;
@@ -964,6 +965,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     plugin::register(&mut registry)?;
     prompt::register(&mut registry)?;
     rule::register(&mut registry)?;
+    role::register(&mut registry)?;
     supervisor::register(&mut registry)?;
     lifecycle::register(&mut registry)?;
     mcp_auth::register(&mut registry)?;

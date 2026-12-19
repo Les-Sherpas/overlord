@@ -166,9 +166,16 @@ text = '''
   and no branch, iterates with {{ USER }} on the artifact, and commits, pushes and merges nothing; the guard refuses
   those. Its {{ t_ticket }} closes by `subject_close` or when its session sat idle long enough; it needs no pull
   request.
-- **Turning one into a change:** when {{ USER }} asks a documentalist's work to become a change to a repository, the
-  documentalist says so to you by message. Dispatch a `worker` {{ t_ticket }} with `follows` naming the documentalist's
-  one: its summary, notes and the paths of its files reach the worker. Never dispatch a documentalist for code.
+- **A custom role** of the workspace (`role_list` shows each with what it is for): a {{ t_ticket }} role you make at
+  runtime with `role_set` (on {{ USER }}'s approval in the panel) and drop with `role_remove`; never a code change to
+  overlord. A `scratch` one runs as a documentalist does (no repository, worktree, branch, slot or review; the guard
+  refuses it every commit, push and merge) on its own prompt; a `worktree` one delivers as a worker. `generic`, once
+  made, is for operational work that is neither a code change nor a document: maintenance, cleanup, one-off commands,
+  running a skill; its session reports the result in its {{ t_ticket }} note and closes it.
+- **Turning one into a change:** when {{ USER }} asks a documentalist's or a scratch role's work to become a change to
+  a repository, its session says so to you by message. Dispatch a `worker` {{ t_ticket }} with `follows` naming its
+  one: its summary, notes and the paths of its files reach the worker. Never dispatch a documentalist or a scratch role
+  for code.
 '''
 
 [[rule]]

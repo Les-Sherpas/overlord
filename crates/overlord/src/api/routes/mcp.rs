@@ -167,12 +167,17 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
         }
         None => None,
     };
+    // The custom role it runs (`crate::roles`) narrows its role's tools, and gives it the vault's when it uses it.
+    let custom = match &session {
+        Some((name, workspace)) => crate::roles::session_role(&call.deps.db(), workspace, name)?,
+        None => None,
+    };
     let catalogue = tools(&call.deps.env)?;
     match method {
         "initialize" => Ok(rpc(&id, initialized(&params, role))?.unaudited(true)),
         "ping" => Ok(rpc(&id, schema::McpResult::Empty(schema::McpEmpty {}))?.unaudited(true)),
         "tools/list" => {
-            let listed = listed_tools(&call, session.as_ref(), role, catalogue)?;
+            let listed = listed_tools(&call, session.as_ref(), role, custom.as_ref(), catalogue)?;
             Ok(rpc(
                 &id,
                 schema::McpResult::Tools(schema::McpToolList { tools: listed }),
@@ -180,7 +185,9 @@ async fn answer(call: Call, RawBody(body): RawBody) -> Result<Reply, ApiError> {
             .unaudited(true))
         }
         "tools/call" => {
-            let answer = tracked_call_tool(&call, &params, session, role, catalogue).await?;
+            let answer =
+                tracked_call_tool(&call, &params, session, role, custom.as_ref(), catalogue)
+                    .await?;
             Ok(rpc(&id, tool_result(&answer.said, answer.failed))?
                 .refused(answer.failed)
                 .detail(answer.detail))
@@ -223,12 +230,13 @@ fn listed_tools(
     call: &Call,
     session: Option<&(String, String)>,
     role: Option<Role>,
+    custom: Option<&crate::roles::CustomRole>,
     catalogue: &[Tool],
 ) -> Result<Vec<ListedTool>, ApiError> {
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
     Ok(role.map_or_else(Vec::new, |role| {
         let session = session.map(|(name, _)| name.as_str());
-        for_session(catalogue, role, vigie, on_node(call, session))
+        for_session(catalogue, role, custom, vigie, on_node(call, session))
             .map(Tool::listed)
             .collect()
     }))
@@ -240,6 +248,7 @@ async fn tracked_call_tool(
     params: &Value,
     session: Option<(String, String)>,
     role: Option<Role>,
+    custom: Option<&crate::roles::CustomRole>,
     catalogue: &[Tool],
 ) -> Result<ToolAnswer, ApiError> {
     let name = params
@@ -249,7 +258,7 @@ async fn tracked_call_tool(
     let tracked = call.deps.mcp_analytics.as_deref().map(|analytics| {
         mcp_analytics::start_call(analytics, name, session.as_ref().map(|(s, _)| s.as_str()))
     });
-    let answered = call_tool(call, params, session, role, catalogue).await;
+    let answered = call_tool(call, params, session, role, custom, catalogue).await;
     if let Some(tracked) = tracked {
         let failure = match &answered {
             Ok(answer) => answer.failed.then(|| answer.said.join("\n")),
@@ -273,6 +282,7 @@ fn pick_tool<'c>(
     params: &Value,
     session: &str,
     role: Role,
+    custom: Option<&crate::roles::CustomRole>,
     catalogue: &'c [Tool],
     vigie: bool,
     on_node: impl FnOnce() -> bool,
@@ -290,10 +300,10 @@ fn pick_tool<'c>(
              where the machine is, by the session placed on it"
         ));
     }
-    if !tool.roles.contains(&role) {
+    if !crate::cli::tools::holds(tool, role, custom) {
+        let role_name = custom.map_or(role.name(), |c| c.name.as_str());
         return Err(format!(
-            "`{name}` is not a {}'s tool (you are {session})",
-            role.name()
+            "`{name}` is not a {role_name}'s tool (you are {session})"
         ));
     }
     let empty = Map::new();
@@ -311,6 +321,7 @@ async fn call_tool(
     params: &Value,
     session: Option<(String, String)>,
     role: Option<Role>,
+    custom: Option<&crate::roles::CustomRole>,
     catalogue: &[Tool],
 ) -> Result<ToolAnswer, ApiError> {
     let refuse = |why: String| {
@@ -324,7 +335,7 @@ async fn call_tool(
         return refuse("overlord's tools are a workspace session's, by its token".to_owned());
     };
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
-    let (tool, built) = match pick_tool(params, &session, role, catalogue, vigie, || {
+    let (tool, built) = match pick_tool(params, &session, role, custom, catalogue, vigie, || {
         on_node(call, Some(&session))
     }) {
         Ok(picked) => picked,

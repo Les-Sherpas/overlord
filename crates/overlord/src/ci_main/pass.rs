@@ -584,6 +584,7 @@ impl CiHost for SwarmHost<'_> {
                     opened_by: None,
                     follows: None,
                     profile: crate::profile::Profile::Worker,
+                    custom: None,
                     model: None,
                     placement: &overlord_core::placement::NO_PLACEMENT_INPUTS,
                 },

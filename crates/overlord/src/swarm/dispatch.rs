@@ -55,7 +55,10 @@ pub struct Dispatch<'a> {
     /// The profile of the session that works it: the worker (the default) delivers through a pull request; the
     /// documentalist produces an artifact and has no worktree, branch or pull request.
     pub profile: Profile,
-    /// The model the session this dispatch spawns runs on (no `to`); none, the workspace's.
+    /// The custom role the ticket is for (`crate::roles`), run on `profile`, its placement's built-in; none for a
+    /// built-in's ticket.
+    pub custom: Option<&'a crate::roles::CustomRole>,
+    /// The model the session this dispatch spawns runs on (no `to`); none, the custom role's, else the workspace's.
     pub model: Option<&'a str>,
     /// Where the session this dispatch spawns runs (no `to`): what placement reads, and what the ticket records.
     pub placement: &'a PlacementInputs,
@@ -290,10 +293,13 @@ pub async fn dispatch(
             .session
             .profile
             .unwrap_or(Profile::Worker);
-        if held != d.profile {
+        let held_role = crate::roles::session_role_name(&db, key, to)?;
+        let wanted_role = d.custom.map(|c| c.name.as_str());
+        if held != d.profile || held_role.as_deref() != wanted_role {
             return Err(Error::refused(format!(
-                "{to} is a {held} session and this ticket is for a {} one: dispatch with no --to for a fresh session",
-                d.profile
+                "{to} is a {} session and this ticket is for a {} one: dispatch with no --to for a fresh session",
+                held_role.as_deref().unwrap_or(held.name()),
+                wanted_role.unwrap_or(d.profile.name())
             )));
         }
         require_live(&db, key, to)?;
@@ -393,7 +399,10 @@ async fn session_for(
         inputs: d.placement,
         replica,
     };
-    match spawn_ticket_session(s, key, d.model, d.profile, Some(placing)).await {
+    let model = d
+        .model
+        .or_else(|| d.custom.and_then(|c| c.model.as_deref()));
+    match spawn_ticket_session(s, key, model, d.profile, d.custom, Some(placing)).await {
         Ok(spawned) => {
             let on_node = spawned.node.map(|node| NodePlace {
                 node,

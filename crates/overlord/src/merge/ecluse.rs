@@ -1,30 +1,26 @@
-//! The écluse lanes: a repository écluse, the merge queue, lands is never landed by a call. Everything up to `ready` is
-//! unchanged (order, attach, checks, self-review). Its lane is decided per slot, each slots pass reading it once per
-//! repository ([`Lanes`]):
+//! The écluse lane: a repository écluse, the merge queue (Les-Sherpas/ecluse), lands is never landed by a call.
+//! Everything up to `ready` is unchanged (order, attach, checks, self-review). Its lane is decided per slot, each slots
+//! pass reading it once per repository ([`Lanes`]):
 //!
 //! - **label lane**: [`LANE_FILE`] exists on the repository's default branch and the slot's base is that branch. The
-//!   round a slot is callable (ready, green; [`super::callable`]), overlordd adds the file's label as its own GitHub
-//!   App ([`label`]); écluse admits the labelled, green pull request and merges it. Whether the head is green is judged
-//!   as écluse admits it: on the file's `admission_checks` ([`LaneFile`], `ci::admission_ci`), never on écluse's own
-//!   check run, a red one left by an ejection or a queue-run outage included;
-//! - **POST lane**: else `merge.ecluse-repos` names the repository: the round a slot is callable overlordd puts its pull
-//!   request in écluse's queue (`POST /v1/entries`, pinned to the head), once per head ([`QUEUED`]). The mass-deletion
-//!   gate and the ready gate (`super::ready_gate`) run first: a head that fails the ready gate (no check, a required
-//!   check missing, a red one, a conflict) goes back to `preparing` ([`NOT_READY`]), one whose checks still run waits a
-//!   round. Its checks are judged on every check but écluse's own (écluse's queue config is not in the repository); the
-//!   squash title and body are the Conventional Commit message the land would have written;
+//!   round a slot is callable (ready, green; [`super::callable`]), overlordd runs the mass-deletion gate and the ready
+//!   gate (`super::ready_gate`; a head that fails it goes back to `preparing`, [`NOT_READY`], one whose checks still
+//!   run waits a round) and adds the file's label as its own GitHub App ([`label`]); écluse admits the labelled, green
+//!   pull request and merges it. Whether the head is green is judged as écluse admits it: on the file's
+//!   `admission_checks` ([`LaneFile`], `ci::admission_ci`), never on écluse's own check run, a red one left by an
+//!   ejection or a queue-run outage included;
 //! - else Overlord's own land.
 //!
-//! Overlord posts no GitHub review in either lane. `merge_call` refuses a slot of an écluse lane, and the land does
-//! nothing for one (a call made before the repository joined the lane waits for its call to end): only écluse merges
-//! there. When [`LANE_FILE`] cannot be read the lane is unknown and nothing is called, landed or labelled for the
-//! repository that pass. The slot settles `merged` from GitHub as any merged pull request does, and an ejection
-//! (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes a fix, or
-//! marks it ready again on the same head with a `ci_override` covering `écluse`, and it is labelled or queued again,
-//! since neither lane reads écluse's check. A `ci_override` on the head covers, there too, only the checks it names.
+//! Overlord posts no GitHub review. `merge_call` refuses a slot of the label lane, and the land does nothing for one (a
+//! call made before the repository joined the lane waits for its call to end): only écluse merges there. When
+//! [`LANE_FILE`] cannot be read the lane is unknown and nothing is called, landed or labelled for the repository that
+//! pass. The slot settles `merged` from GitHub as any merged pull request does, and an ejection (écluse's check run
+//! `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes a fix, or marks it ready
+//! again on the same head with a `ci_override` covering `écluse`, and it is labelled again, since the lane does not
+//! read écluse's check. A `ci_override` on the head covers, there too, only the checks it names.
 //!
-//! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
-//! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
+//! écluse's API answers at `merge.ecluse-url` ([`URL_DEFAULT`], the shared GKE cluster), with the bearer token in the
+//! state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
 //!
 //! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
 //! browser never talks to écluse, which sits behind an IP allowlist and this token.
@@ -33,21 +29,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use overlord_core::conventional::{MergedPr, required_for, squash_message};
 use overlord_core::exec::Ran;
 use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use utoipa::ToSchema;
 
-use super::attach::{not_conventional, repo_auth};
+use super::attach::repo_auth;
 use super::ci::slot_ci;
-use super::facts::list;
 use super::gh::{call_with, file_at, ignored_checks};
-use super::policy::conventional_owners;
 use super::ready_gate::{NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
 use super::renumber::{ask_renumber, renumber_asked_on};
 use super::sequenced::{Claim, Sequenced, logged_claims};
@@ -55,23 +48,19 @@ use super::slots::{
     Slot, SlotState, event, event_logged, set_state, slot_of_no, tell_orchestrator, tell_worker,
 };
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
-use crate::locks::lock;
 use crate::sha::short;
 use crate::store::stored::stored_text;
 use crate::store::task_link_checks::TrunkCiKind;
 use crate::swarm::Swarm;
 
-/// `merge.ecluse-repos`: the repositories écluse lands (`owner/repo`, comma separated; empty for none).
-pub const REPOS: &str = "merge.ecluse-repos";
 /// `merge.ecluse-url`: where écluse's API answers.
 pub const URL: &str = "merge.ecluse-url";
-pub const URL_DEFAULT: &str = "http://127.0.0.1:8791";
-/// The slot's head went to écluse's queue: detail, the head.
-pub const QUEUED: &str = "ecluse-queued";
-/// écluse, or the gates before it, refused the slot's head: detail, the head. Asked again only on a new head.
+pub const URL_DEFAULT: &str = "https://ecluse.sherpas.com";
+/// The gates before écluse, or overlordd's App, refused the slot's head: detail, the head. Labelled again only on a
+/// new head.
 pub const REFUSED: &str = "ecluse-refused";
-/// The slot's head failed the ready gate as écluse would queue it, so the slot went back to `preparing`: detail,
-/// `<head> <why>`. Queued once its session marks it ready again, on that head too.
+/// The slot's head failed the ready gate as écluse would admit it, so the slot went back to `preparing`: detail,
+/// `<head> <why>`. Labelled once its session marks it ready again, on that head too.
 pub const NOT_READY: &str = "ecluse-not-ready";
 
 /// The file whose presence on a repository's default branch puts the repository in the label lane: écluse reads its
@@ -90,21 +79,11 @@ pub struct LaneFile {
     pub admission_checks: Vec<String>,
 }
 
-/// Whether `merge.ecluse-repos` names `repo` in workspace `key`: the POST lane, unless [`LANE_FILE`] puts it in the
-/// label lane.
-pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
-    Ok(list(&stored_text(db, key, REPOS, "")?)
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(repo)))
-}
-
 /// How a slot's pull request lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lane {
     /// écluse admits it once it carries the file's label, on the file's admission checks ([`label`]).
     Label(LaneFile),
-    /// overlordd posts it to écluse's API ([`enqueue`]).
-    Post,
     /// Overlord's own land, after the orchestrator's call.
     Land,
 }
@@ -115,12 +94,11 @@ impl Lane {
         !matches!(self, Lane::Land)
     }
 
-    /// The check names écluse admits a head on in this lane (`ci::admission_ci`): the label lane's file's, the POST
-    /// lane's none named (every check but écluse's own); `None` for Overlord's own land, which reads every check.
+    /// The check names écluse admits a head on in this lane (`ci::admission_ci`): the label lane's file's; `None` for
+    /// Overlord's own land, which reads every check.
     pub fn admission(&self) -> Option<&[String]> {
         match self {
             Lane::Label(file) => Some(&file.admission_checks),
-            Lane::Post => Some(&[]),
             Lane::Land => None,
         }
     }
@@ -169,11 +147,7 @@ impl Lanes {
                 Some(Ok(None)) | None => {}
             }
         }
-        Ok(if in_post_lane(&lock(db), key, &slot.repo)? {
-            Lane::Post
-        } else {
-            Lane::Land
-        })
+        Ok(Lane::Land)
     }
 }
 
@@ -301,44 +275,8 @@ pub(super) async fn label_auth(
     app_of(github, repo, "label its pull requests").await
 }
 
-/// What an enqueue asks écluse.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
-    pub repo: String,
-    pub base: String,
-    pub pr: i64,
-    pub head: String,
-    pub title: String,
-    pub message: String,
-    pub requested_by: String,
-}
-
-/// écluse's answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    /// Queued (or already was): its entry id.
-    Queued(i64),
-    /// 409, 401, 400: écluse will not queue it, in its words.
-    Refused(String),
-}
-
-/// How a lane names what it does with a slot's head, in its notes and notices.
-#[derive(Debug, Clone, Copy)]
-struct Doing {
-    /// `queued in écluse`, `labelled for écluse`.
-    done: &'static str,
-    /// The mass-deletion gate's words: `cannot be queued`.
-    refused: &'static str,
-}
-
-const QUEUING: Doing = Doing {
-    done: "queued in écluse",
-    refused: "cannot be queued",
-};
-const LABELLING: Doing = Doing {
-    done: "labelled for écluse",
-    refused: "cannot be labelled",
-};
+/// What the label lane does with a slot's head, in its notes and notices.
+const DONE: &str = "labelled for écluse";
 
 /// What runs before écluse gets a slot's head, as the land runs it before a merge: the mass-deletion gate, then the
 /// ready gate, its checks judged on `admission` as écluse admits the head (`Lane::admission`). `Some` with the pull
@@ -350,16 +288,22 @@ async fn gates(
     slot: &Slot,
     pr: i64,
     admission: &[String],
-    doing: Doing,
     now: f64,
 ) -> Result<Option<ReadyRead>, Error> {
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
-    if let Some(refusal) =
-        super::mass_deletion::gate(&s.db, exec, &s.github, key, slot, Some(head), doing.refused)
-            .await?
+    if let Some(refusal) = super::mass_deletion::gate(
+        &s.db,
+        exec,
+        &s.github,
+        key,
+        slot,
+        Some(head),
+        "cannot be labelled",
+    )
+    .await?
     {
-        refuse(s, slot, &refusal, doing, now).await?;
+        refuse(s, slot, &refusal, now).await?;
         return Ok(None);
     }
     let read = read_ready(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
@@ -379,82 +323,11 @@ async fn gates(
     }) {
         // Still settling on GitHub: the next round reads it again.
         if !matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
-            unready(s, slot, &problem, doing, now).await?;
+            unready(s, slot, &problem, now).await?;
         }
         return Ok(None);
     }
     Ok(Some(read))
-}
-
-/// Put `slot`'s head in écluse's queue, once per head. Every refusal is told to the
-/// orchestrator once per head; a failure to reach GitHub or écluse is returned, and the next round tries again.
-pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> Result<(), Error> {
-    let key = slot.workspace.as_str();
-    let head = slot.head_sha.as_str();
-    let Some(pr) = slot.pr else { return Ok(()) };
-    {
-        let db = s.db();
-        if event_logged(&db, key, slot.slot_no, QUEUED, head)?
-            || event_logged(&db, key, slot.slot_no, REFUSED, head)?
-        {
-            return Ok(());
-        }
-    }
-    let Some(read) = gates(s, exec, slot, pr, &[], QUEUING, now).await? else {
-        return Ok(());
-    };
-    let view = &read.view;
-    let owners = conventional_owners(&s.db(), key)?;
-    let (title, message) = if owners.is_some_and(|o| required_for(&slot.repo, &o)) {
-        let own = MergedPr {
-            number: pr,
-            title: &view.title,
-            body: &view.body,
-        };
-        match squash_message(&own, &[]) {
-            Ok(m) => (m.subject, m.body),
-            Err(e) => {
-                return refuse(s, slot, &not_conventional(&slot.repo, &e), QUEUING, now).await;
-            }
-        }
-    } else {
-        (format!("{} (#{pr})", view.title), String::new())
-    };
-    let url = stored_text(&s.db(), key, URL, URL_DEFAULT)?;
-    let token_file = s.state_dir()?.ecluse_token_file();
-    let Ok(token) = std::fs::read_to_string(&token_file) else {
-        return refuse(
-            s,
-            slot,
-            &format!(
-                "{} is missing: write écluse's API token there (0600), the value of Secret Manager's gke-apps-ecluse-api-token",
-                token_file.display()
-            ),
-            QUEUING,
-            now,
-        )
-        .await;
-    };
-    let request = Request {
-        repo: slot.repo.clone(),
-        base: slot.base.clone(),
-        pr,
-        head: head.to_owned(),
-        title,
-        message,
-        requested_by: format!("slot {} ({})", slot.label(), slot.session),
-    };
-    match post(&s.env, &url, token.trim(), &request).await? {
-        Answer::Queued(id) => {
-            event(&s.db(), key, slot.slot_no, now, QUEUED, head)?;
-            tracing::info!(
-                "overlordd: slots {key}: {} queued in écluse as entry {id}",
-                slot.label()
-            );
-            Ok(())
-        }
-        Answer::Refused(why) => refuse(s, slot, &why, QUEUING, now).await,
-    }
 }
 
 /// The slot's head carries écluse's label: detail, `<head> <label>`. Its label is on while it was logged more often than
@@ -538,7 +411,7 @@ pub async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, &lane.admission_checks, LABELLING, now)
+    if gates(s, exec, slot, pr, &lane.admission_checks, now)
         .await?
         .is_none()
     {
@@ -546,7 +419,7 @@ pub async fn label(
     }
     let auth = match label_auth(&s.github, &slot.repo).await? {
         Ok(auth) => auth,
-        Err(why) => return refuse(s, slot, &why, LABELLING, now).await,
+        Err(why) => return refuse(s, slot, &why, now).await,
     };
     add_label(exec, &auth, &slot.repo, pr, label).await?;
     event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
@@ -649,13 +522,7 @@ async fn withdraw(
 /// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would get it: the slot goes back to `preparing`
 /// with `problem` as its note, its session told what to fix and the orchestrator that it came back. Nothing when the
 /// row changed since it was read.
-async fn unready(
-    s: &Swarm,
-    slot: &Slot,
-    problem: &NotReady,
-    doing: Doing,
-    now: f64,
-) -> Result<(), Error> {
+async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result<(), Error> {
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
     let reason = problem.reason(head, &slot.base);
@@ -667,7 +534,7 @@ async fn unready(
             else {
                 return Ok(false);
             };
-            let note = format!("not {}: {reason}", doing.done);
+            let note = format!("not {DONE}: {reason}");
             set_state(&db, &current, SlotState::Preparing, Some(&note), now)?;
             event(
                 &db,
@@ -685,8 +552,7 @@ async fn unready(
     }
     let label = slot.label();
     let body = format!(
-        "slot {label} was not {} and is preparing again: {}",
-        doing.done,
+        "slot {label} was not {DONE} and is preparing again: {}",
         problem.refusal(&label, &slot.base, head)
     );
     if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &body).await {
@@ -696,10 +562,9 @@ async fn unready(
         );
     }
     let body = format!(
-        "slot {label} (`{}`) was ready but not {}: {reason}. It is preparing until its session fixes it and marks it \
-         ready again.",
-        slot.name(),
-        doing.done
+        "slot {label} (`{}`) was ready but not {DONE}: {reason}. It is preparing until its session fixes it and marks \
+         it ready again.",
+        slot.name()
     );
     if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
@@ -710,7 +575,7 @@ async fn unready(
     Ok(())
 }
 
-async fn refuse(s: &Swarm, slot: &Slot, why: &str, doing: Doing, now: f64) -> Result<(), Error> {
+async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {
     event(
         &s.db(),
         &slot.workspace,
@@ -720,11 +585,10 @@ async fn refuse(s: &Swarm, slot: &Slot, why: &str, doing: Doing, now: f64) -> Re
         &slot.head_sha,
     )?;
     let body = format!(
-        "slot {} ({}) is callable but écluse lands {} and it was not {}: {why}. Nothing is retried on this head.",
+        "slot {} ({}) is callable but écluse lands {} and it was not {DONE}: {why}. Nothing is retried on this head.",
         slot.label(),
         slot.name(),
-        slot.repo,
-        doing.done
+        slot.repo
     );
     if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(
@@ -735,53 +599,6 @@ async fn refuse(s: &Swarm, slot: &Slot, why: &str, doing: Doing, now: f64) -> Re
         );
     }
     Ok(())
-}
-
-/// `POST {url}/v1/entries`, through `env`'s HTTP routes (a test answers it in process).
-pub async fn post(env: &Env, url: &str, token: &str, r: &Request) -> Result<Answer, Error> {
-    let body = json!({
-        "repo": r.repo,
-        "base": r.base,
-        "pr": r.pr,
-        "head_sha": r.head,
-        "title": r.title,
-        "message": r.message,
-        "requested_by": r.requested_by,
-    });
-    let auth = format!("Bearer {token}");
-    let headers = [
-        ("content-type", "application/json"),
-        ("authorization", auth.as_str()),
-    ];
-    let endpoint = format!("{}/v1/entries", url.trim_end_matches('/'));
-    let reply = HttpClient::new(env)?
-        .send("POST", &endpoint, &headers, Some(body.to_string()), None)
-        .await
-        .map_err(|e| Error::Unavailable(format!("écluse at {url}: {e}")))?;
-    let answer: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
-    let said = || {
-        answer
-            .get("error")
-            .and_then(Value::as_str)
-            .map_or_else(|| reply.body.clone(), str::to_owned)
-    };
-    match reply.status {
-        200 | 201 => answer
-            .get("id")
-            .and_then(Value::as_i64)
-            .map(Answer::Queued)
-            .ok_or_else(|| {
-                Error::internal(format!(
-                    "écluse queued it but named no entry: {}",
-                    reply.body
-                ))
-            }),
-        400 | 401 | 409 => Ok(Answer::Refused(said())),
-        other => Err(Error::Unavailable(format!(
-            "écluse answered {other}: {}",
-            said()
-        ))),
-    }
 }
 
 /// How long a read of écluse's queues may take before it counts as unreachable.
@@ -1053,17 +870,10 @@ pub async fn workspace_queues(
 /// while, and the bar should end on its verdict.
 const QUEUE_BUILD_WATCH_SECONDS: f64 = 86_400.0;
 
-/// Whether this round reads écluse for workspace `key`: one of `slots` (its live slots) is of a repository in the lane,
-/// or a link's queue build recorded within [`QUEUE_BUILD_WATCH_SECONDS`] still runs. Never with no lane at all.
-pub fn queue_builds_watched(db: &Db, key: &str, slots: &[Slot], now: f64) -> Result<bool, Error> {
-    let repos = list(&stored_text(db, key, REPOS, "")?);
-    if repos.is_empty() {
-        return Ok(false);
-    }
-    if slots
-        .iter()
-        .any(|t| repos.iter().any(|r| r.eq_ignore_ascii_case(&t.repo)))
-    {
+/// Whether this round reads écluse for workspace `key`: a pull request overlordd labelled for écluse still carries the
+/// label ([`labels_on`]), or a link's queue build recorded within [`QUEUE_BUILD_WATCH_SECONDS`] still runs.
+pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error> {
+    if !labels_on(db, key)?.is_empty() {
         return Ok(true);
     }
     crate::store::task_link_checks::trunk_running(
@@ -1183,105 +993,9 @@ fn own_build(entry: &EcluseEntry) -> Option<QueueBuild<'_>> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-    use std::sync::{Arc, Mutex};
-
-    use overlord_core::http::{HttpRoute, HttpRoutes};
+    use serde_json::json;
 
     use super::*;
-
-    /// Each request écluse got: its `authorization` header and its body.
-    type Got = Arc<Mutex<Vec<(String, Value)>>>;
-
-    /// An environment where `http://ecluse.test` answers `status` with `reply`, keeping each request it got.
-    fn routed(status: u16, reply: Value) -> (Env, Got) {
-        let got = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&got);
-        let routes = HttpRoutes::sealed().with(
-            "http://ecluse.test",
-            HttpRoute::from_fn(move |req: http::Request<Vec<u8>>| {
-                let auth = req
-                    .headers()
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                kept.lock()
-                    .unwrap()
-                    .push((auth, serde_json::from_slice(req.body()).unwrap()));
-                http::Response::builder()
-                    .status(status)
-                    .header("content-type", "application/json")
-                    .body(reply.to_string().into_bytes())
-                    .unwrap()
-            }),
-        );
-        (Env::empty().with_http_routes(routes), got)
-    }
-
-    fn request() -> Request {
-        Request {
-            repo: "Les-Sherpas/mimic".into(),
-            base: "main".into(),
-            pr: 12,
-            head: "abc".into(),
-            title: "feat(x): y (#12)".into(),
-            message: "Changelog: fix(db): z".into(),
-            requested_by: "slot #3 (s)".into(),
-        }
-    }
-
-    #[tokio::test]
-    async fn a_queued_entry_answers_its_id_and_the_request_carries_the_token_and_squash_message() {
-        let (env, got) = routed(201, json!({"id": 7, "state": "queued"}));
-        assert_eq!(
-            post(&env, "http://ecluse.test/", "tok", &request())
-                .await
-                .unwrap(),
-            Answer::Queued(7)
-        );
-        let (auth, sent) = got.lock().unwrap()[0].clone();
-        assert_eq!(auth, "Bearer tok");
-        assert_eq!(
-            (sent["head_sha"].as_str(), sent["pr"].as_i64()),
-            (Some("abc"), Some(12))
-        );
-        assert_eq!(sent["message"], "Changelog: fix(db): z");
-    }
-
-    #[tokio::test]
-    async fn a_refusal_is_ecluses_reason_and_an_outage_is_an_error_to_retry() {
-        let (env, _) = routed(
-            409,
-            json!({"error": "the queue Les-Sherpas/mimic#main is halted: tree"}),
-        );
-        assert_eq!(
-            post(&env, "http://ecluse.test", "tok", &request())
-                .await
-                .unwrap(),
-            Answer::Refused("the queue Les-Sherpas/mimic#main is halted: tree".into())
-        );
-        let (env, _) = routed(503, json!({"error": "busy"}));
-        assert!(matches!(
-            post(&env, "http://ecluse.test", "tok", &request()).await,
-            Err(Error::Unavailable(_))
-        ));
-        let (env, _) = routed(201, json!({}));
-        assert!(matches!(
-            post(&env, "http://elsewhere.test", "tok", &request()).await,
-            Err(Error::Unavailable(_))
-        ));
-    }
-
-    #[test]
-    fn a_repository_is_in_the_post_lane_once_named_in_any_case() {
-        use crate::store::workspaces::{WorkspaceFields, init_workspace};
-        let db = overlord_db::testdb();
-        init_workspace(&db, "/k", "K", 0.0, &WorkspaceFields::default()).unwrap();
-        assert!(!in_post_lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
-        crate::store::stored::store_value(&db, "/k", REPOS, "les-sherpas/MIMIC, o/r", 0.0).unwrap();
-        assert!(in_post_lane(&db, "/k", "Les-Sherpas/mimic").unwrap());
-        assert!(!in_post_lane(&db, "/k", "Les-Sherpas/overlord").unwrap());
-    }
 
     /// An écluse `/v1/queues` entry of pull request `pr` in `state`, with candidate `c<pr>` unless queued and one
     /// `pr / rust` check in `checks` (`none`: no checks).

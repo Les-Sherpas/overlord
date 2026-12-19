@@ -322,7 +322,7 @@ The boundary in v1 is the sandbox plus the bridge host, and nothing else:
 | `network` `{origins: string[]}` | none: it adds the origins to the frame's `img-src` and `connect-src` | none | Chantiers (avatars) |
 | `links` `{origins: string[]}` | the `openUrl` action, to these origins only: https ones, or the host's own loopback over http with a port (`http://localhost:4387`, contract 1.4) | none | Chantiers, Actions (`https://github.com`), Decisions (`http://localhost:4387`, the user's lavish-axi) |
 | `chat.cite` | the `cite` action | none | none of the five; for a future Brief or Files |
-| `ecluse.read` | `ecluse.queues` (contract 1.7): `{configured, error, queues}`, each queue of the workspace's `merge.ecluse-repos` with its health, its `mode` (`stack`, `batch`, or `unknown` for a mode this overlordd does not know), its `batch_size` and, in batch mode, its `batch` (`passed`, `building`, `carries`, `suspects`, `queued`, as pull request numbers; null in stack mode), its entries in order (each with its queue checks on its candidate; `state` in contract 1.0's five values, a batch-mode `batched` or `red` entry reading `building`, and `ecluse_state` in écluse's own words, `unknown` for a state this overlordd does not know; `mode` and `ecluse_state` are `x-extensible-enum`: a screen shows a value it does not know as is) and its last landings and ejections. overlordd reads écluse at `merge.ecluse-url` with the host's `ecluse-token`, which never reaches the frame; écluse unreachable is `error`, not a failure | none: the screen polls | écluse (in Les-Sherpas/overlord-plugins) |
+| `ecluse.read` | `ecluse.queues` (contract 1.7): `{configured, error, queues}`, each queue écluse's token sees with its health, its `mode` (`stack`, `batch`, or `unknown` for a mode this overlordd does not know), its `batch_size` and, in batch mode, its `batch` (`passed`, `building`, `carries`, `suspects`, `queued`, as pull request numbers; null in stack mode), its entries in order (each with its queue checks on its candidate; `state` in contract 1.0's five values, a batch-mode `batched` or `red` entry reading `building`, and `ecluse_state` in écluse's own words, `unknown` for a state this overlordd does not know; `mode` and `ecluse_state` are `x-extensible-enum`: a screen shows a value it does not know as is) and its last landings and ejections. overlordd reads écluse at `merge.ecluse-url` with the host's `ecluse-token`, which never reaches the frame; écluse unreachable is `error`, not a failure | none: the screen polls | écluse (in Les-Sherpas/overlord-plugins) |
 | `storage` (implicit, no consent) | `storage.get`, `storage.set`, `storage.delete`, `storage.list` (≤ 1 MiB per plugin per workspace) | `plugin:<id>` | Chantiers (cache), Actions (snooze) |
 | `settings` (implicit, read only) | `settings.get` | `plugin:<id>` | Chantiers |
 
@@ -333,6 +333,11 @@ own schema (decisions D10). The host fixes everything it controls:
   `invalid_params` any document that holds a `mutation` or a `subscription`, or more than one operation.
 - **Which token.** The account is chosen as described in the table. The token never reaches the frame.
 - **Limits.** A per-plugin rate bucket (60 calls a minute by default), a 10 s timeout and a 5 MiB cap.
+- **The account's GraphQL hour is shared.** The same query with the same variables from one plugin answers from its
+  last reply for 60 s, without reaching GitHub or counting in the bucket: a screen that reads again on every snapshot
+  is cheap. The host notes GitHub's `x-ratelimit-*` headers of every reply; once fewer than 1000 points remain in the
+  account's hour, or none, a call is `rate_limited` until GitHub's reset, named in its message, without reaching GitHub:
+  the last points are overlord's and the sessions'.
 - **Typed failures.** A missing token scope comes back as `upstream` with a typed `reason: {kind: "missing_scope",
   granted}` (the token's scopes, from GitHub's `X-OAuth-Scopes`), so Chantiers can show its `read:project` note without
   parsing text. GitHub names the missing scope only in its error's prose, so the reason does not repeat it: the screen

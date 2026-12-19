@@ -114,8 +114,8 @@ services:
         target: ${OVERLORD_NODE_HOST_HOME}
         read_only: true
         bind: { create_host_path: false }
-    extra_hosts:
-      - host.docker.internal:host-gateway
+    # No extra_hosts: Docker refuses them on a container sharing node's network namespace; node maps
+    # host.docker.internal, which this one inherits.
     entrypoint:
       - /usr/bin/tini
       - --

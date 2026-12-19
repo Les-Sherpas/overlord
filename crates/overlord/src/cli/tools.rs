@@ -269,6 +269,11 @@ const TABLE: &[Entry] = &[
     entry("rule show", MAIN),
     entry("rule set", MAIN),
     entry("rule clear", MAIN),
+    // Roles: the main session makes the custom ticket roles; `role set` and `role remove` wait for the user's approval.
+    entry("role list", MAIN),
+    entry("role show", MAIN),
+    entry("role set", MAIN),
+    entry("role remove", MAIN),
     // Nodes of distributed Overlord; enrolling and revoking one are the user's (`access`).
     entry("node list", MAIN),
     entry("node spawn", MAIN),
@@ -592,20 +597,31 @@ pub fn tools(env: &overlord_core::Env) -> Result<&'static [Tool], Error> {
 /// (`vigie`). A [`node_only`](Tool::node_only) tool is not here: a session that runs on a node holds it
 /// ([`for_session`]).
 pub fn for_role(tools: &[Tool], role: Role, vigie: bool) -> impl Iterator<Item = &Tool> {
-    for_session(tools, role, vigie, false)
+    for_session(tools, role, None, vigie, false)
+}
+
+/// Whether a session of `role` running custom role `custom` (`crate::roles`) holds `tool`: its role's tools, less the
+/// tool groups the custom role lacks; the vault tools exactly when the custom role uses the vault.
+pub fn holds(tool: &Tool, role: Role, custom: Option<&crate::roles::CustomRole>) -> bool {
+    match custom {
+        Some(c) if tool.path.starts_with("credential ") => c.vault,
+        Some(c) if !c.allows_tool(tool.path) => false,
+        _ => tool.roles.contains(&role),
+    }
 }
 
 /// [`for_role`] for a session that runs on a node (`on_node`): it also holds the node-only tools, which no other
-/// session's list carries.
-pub fn for_session(
-    tools: &[Tool],
+/// session's list carries. `custom` is the custom role it runs ([`holds`]).
+pub fn for_session<'t>(
+    tools: &'t [Tool],
     role: Role,
+    custom: Option<&'t crate::roles::CustomRole>,
     vigie: bool,
     on_node: bool,
-) -> impl Iterator<Item = &Tool> {
+) -> impl Iterator<Item = &'t Tool> {
     tools.iter().filter(move |t| {
         (on_node || !t.node_only)
-            && t.roles.contains(&role)
+            && holds(t, role, custom)
             && (vigie || !crate::vigie::verbs::is_vigie_leaf(t.path))
     })
 }

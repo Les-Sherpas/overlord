@@ -44,6 +44,8 @@ impl LaunchProfile {
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     pub profile: LaunchProfile,
+    /// The custom role a ticket session runs (`crate::roles`), recorded before its brief is written.
+    pub role: Option<String>,
     pub key: String,
     pub name: String,
     pub label: String,
@@ -105,6 +107,9 @@ pub async fn launch_session(
         let home = s.host.open_home(&dir, &o.label, &o.name).await?;
         let brief = {
             let db = s.db();
+            if let Some(role) = &o.role {
+                crate::roles::record_session_role(&db, &o.key, &o.name, role)?;
+            }
             let vocab = vocabulary(&db, &o.key)?;
             let profile = o.profile.profile();
             let label = workspace_label(&workspace.key, workspace.name.as_deref());
@@ -274,6 +279,7 @@ pub async fn spawn_special(
         s,
         |name| LaunchOptions {
             profile: LaunchProfile::Special(profile),
+            role: None,
             key: key.to_owned(),
             name: name.to_owned(),
             label,

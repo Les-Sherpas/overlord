@@ -332,7 +332,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Read the queues of écluse, the merge queue, for the workspace's `merge.ecluse-repos` (contract 1.7).",
+          "description": "Read the queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7).",
           "type": "object",
           "properties": {
             "kind": {

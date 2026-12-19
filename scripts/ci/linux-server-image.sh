@@ -4,7 +4,6 @@
 #   overlord-server  one multi-arch index of linux/amd64 (the servers) and linux/arm64 (Mac nodes,
 #                    docs/specs/2026-12-15-mac-node-compose.md), each built natively on a runner of its architecture
 #   overlord-chrome  linux/amd64 alone (Chrome ships no linux arm64 deb)
-#   overlord-ecluse  linux/amd64 alone (the merge queue, for the shared GKE cluster: crates/ecluse/README.md)
 # Each published digest (overlord-server's index, and its two per-architecture manifests too) is signed with the KMS key
 # alias/overlord-release-signing (no transparency log) and attested with its SLSA provenance. Servers and Mac nodes pull
 # a tag and verify the digest docker records for it (an index's own digest; the engine picks its platform's manifest)
@@ -18,13 +17,13 @@
 #                 docker/server/vendor/ (docker/server/fetch-vendor): the private ones (proxyd, omp) each with a 1 h
 #                 sesame token reading that repository alone, the public Vigie with the workflow's read token (GH_TOKEN)
 #   context       dist, then vendor
-#   build         builds this runner's architecture's images (amd64: server, chrome, ecluse; arm64: server) to docker-archive
+#   build         builds this runner's architecture's images (amd64: server, chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
-#                 each digest to $GITHUB_OUTPUT as <server|chrome|ecluse>_<arch>; nothing is signed or tagged vX.Y.Z yet
+#                 each digest to $GITHUB_OUTPUT as <server|chrome>_<arch>; nothing is signed or tagged vX.Y.Z yet
 #   publish       (any one runner, after both architectures pushed) takes the digests the push jobs handed over
-#                 (SERVER_AMD64, SERVER_ARM64, CHROME_AMD64, ECLUSE_AMD64), checks each is what its vX.Y.Z-<arch> tag
-#                 holds, pushes overlord-server's index of both under vX.Y.Z and tags the others vX.Y.Z, signs and
+#                 (SERVER_AMD64, SERVER_ARM64, CHROME_AMD64), checks each is what its vX.Y.Z-<arch> tag
+#                 holds, pushes overlord-server's index of both under vX.Y.Z and tags overlord-chrome vX.Y.Z, signs and
 #                 attests each (role overlord-signer), tags each latest, and writes dist-images/IMAGES, also handed on
 #                 as the step output `images` (the `images` job attaches it to the release)
 #   A dry run (DRY_RUN=1) builds, and stops before push and publish.
@@ -49,7 +48,7 @@ ctx=docker/server
 # cosign v3.1.6 and crane v0.22.1 (go-containerregistry), per architecture.
 case $(uname -m) in
   x86_64)
-    arch=amd64 images="overlord-server overlord-chrome overlord-ecluse"
+    arch=amd64 images="overlord-server overlord-chrome"
     cosign_asset=cosign-linux-amd64 cosign_sha256=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
     crane_asset=go-containerregistry_Linux_x86_64.tar.gz
     crane_sha256=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
@@ -166,7 +165,7 @@ digest_of() {
   printf %s "$2"
 }
 
-# Each dist-images/<image>-<arch>.tar under <image>:vX.Y.Z-<arch>; a `<server|chrome|ecluse>_<arch>=<digest>` line on
+# Each dist-images/<image>-<arch>.tar under <image>:vX.Y.Z-<arch>; a `<server|chrome>_<arch>=<digest>` line on
 # stdout each.
 push() {
   dry_run && return
@@ -213,7 +212,7 @@ release() {
 
 publish() {
   dry_run && return
-  local server_amd64 server_arm64 chrome ecluse index platforms
+  local server_amd64 server_arm64 chrome index platforms
   login
   sign=(--key awskms:///alias/overlord-release-signing --signing-config "$work/signing-config.json" --yes)
   echo '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json","rekorTlogConfig":{},"tsaConfig":{}}' \
@@ -221,7 +220,6 @@ publish() {
   server_amd64=$(handed overlord-server amd64 SERVER_AMD64)
   server_arm64=$(handed overlord-server arm64 SERVER_ARM64)
   chrome=$(handed overlord-chrome amd64 CHROME_AMD64)
-  ecluse=$(handed overlord-ecluse amd64 ECLUSE_AMD64)
   # crane takes each manifest's platform from its image config. Under vX.Y.Z before its signature, as every image always
   # was: overlord-stack refuses an unsigned digest.
   index=$(crane index append --docker-empty-base -t "$registry/overlord-server:$tag" \
@@ -235,11 +233,9 @@ publish() {
   attest "$registry/overlord-server@$server_amd64"
   attest "$registry/overlord-server@$server_arm64"
   crane tag "$registry/overlord-chrome@$chrome" "$tag"
-  crane tag "$registry/overlord-ecluse@$ecluse" "$tag"
   mkdir -p dist-images && : >dist-images/IMAGES
   release overlord-server "$index"
   release overlord-chrome "$chrome"
-  release overlord-ecluse "$ecluse"
   cat dist-images/IMAGES
   { echo 'images<<IMAGES'; cat dist-images/IMAGES; echo IMAGES; } >>"${GITHUB_OUTPUT:-/dev/null}"
   rm -rf "$work"

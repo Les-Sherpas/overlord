@@ -93,7 +93,7 @@ fn names(pattern: &str, entry: &str) -> bool {
         .map_or(pattern == entry, |prefix| entry.starts_with(prefix))
 }
 
-/// What `gh pr view` says of a pull request's size and ends.
+/// What GitHub says of a pull request's size and ends (`GET repos/{repo}/pulls/{n}`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrSize {
@@ -181,29 +181,19 @@ pub fn refusal(slot_label: &str, doing: &str, e: &Examined) -> Option<String> {
     ))
 }
 
-fn read_size(exec: &dyn Exec, env: &Env, repo: &str, pr: i64) -> Result<PrSize, Error> {
-    let number = pr.to_string();
-    let read = exec.run(&call_with(
-        &[
-            "gh",
-            "pr",
-            "view",
-            &number,
-            "--repo",
-            repo,
-            "--json",
-            "baseRefName,baseRefOid,headRefOid,additions,deletions,changedFiles",
-        ],
-        env,
-    ));
-    if read.code != 0 {
-        return Err(Error::internal(format!(
-            "gh pr view {repo}#{pr}: {}",
-            js_trim(&read.err)
-        )));
-    }
-    serde_json::from_str(&read.out)
-        .map_err(|e| Error::internal(format!("gh pr view {repo}#{pr}: malformed reply: {e}")))
+fn read_size(exec: &dyn Exec, auth: &GhAuth, repo: &str, pr: i64) -> Result<PrSize, Error> {
+    let found = super::gh_rest::pull(exec, auth, repo, pr, crate::github_quota::wall_now())?
+        .ok_or_else(|| {
+            Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
+        })?;
+    Ok(PrSize {
+        base_ref_name: found.base.name,
+        base_ref_oid: found.base.sha,
+        head_ref_oid: found.head.sha,
+        additions: found.additions,
+        deletions: found.deletions,
+        changed_files: found.changed_files,
+    })
 }
 
 #[derive(Deserialize)]
@@ -252,7 +242,7 @@ pub fn examine(
     auth: &GhAuth,
 ) -> Result<Examined, Error> {
     let env = auth.env();
-    let size = read_size(exec, env, repo, pr)?;
+    let size = read_size(exec, auth, repo, pr)?;
     let head = head.map_or_else(|| size.head_ref_oid.clone(), str::to_owned);
     let base_tree = read_tree(exec, env, repo, &size.base_ref_oid)?;
     let head_tree = read_tree(exec, env, repo, &head)?;
