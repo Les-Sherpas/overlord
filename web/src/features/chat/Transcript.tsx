@@ -4,6 +4,7 @@ import type { ChatState, Spoken, ToolGroup, Turn } from "@overlord/core/chat/fol
 import { type IrcNames, IrcNamesContext, useIrcNames } from "@overlord/core/chat/ircNames";
 import { type OpenRows, OpenRowsContext, openRows } from "@overlord/core/chat/openRows";
 import type { Sent } from "@overlord/core/chat/outbox";
+import type { HeldWindow } from "@overlord/core/chat/transcriptWindow";
 import type { History } from "@overlord/core/chat/useSessionEvents";
 import { useTranscriptModel } from "@overlord/core/chat/useTranscriptModel";
 import {
@@ -17,7 +18,7 @@ import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Skeleton } from "@/components/atoms/Skeleton";
 import { EmptyState } from "@/components/molecules/EmptyState";
@@ -35,6 +36,7 @@ import { TicketCard } from "./TicketCard";
 import { Unsent } from "./Unsent";
 import { useLogScrollbar } from "./useLogScrollbar";
 import { userScrolls, useStickToBottom } from "./useStickToBottom";
+import { useTranscriptWindow, WINDOW_ROW_ATTR, type WindowRow } from "./useTranscriptWindow";
 
 /**
  * How much a turn pulls up under the one before it, so the one-line rows behind the conversation sit close: 4 px
@@ -141,9 +143,36 @@ type TranscriptProps = {
   readonly history: History;
   /** Reads the page above what the log holds. */
   readonly loadEarlier: () => void;
-  /** Where the log was scrolled when the reader last left this conversation, and where to report the one it leaves. */
-  readonly place?: { readonly top: number | null; readonly keep: (top: number | null) => void };
+  /**
+   * Where the log was scrolled when the reader last left this conversation (read as it mounts: `useStickToBottom`), and
+   * where to report the one it leaves; and its window as the last log of it left it (`useTranscriptWindow`), which this
+   * one fills in turn.
+   */
+  readonly place?: {
+    readonly top: () => number | null;
+    readonly keep: (top: number | null) => void;
+    readonly held: HeldWindow;
+  };
 };
+
+/** A log with no place kept opens on its end. */
+const opensOnEnd = (): null => null;
+
+/** The window's view of the log's turns: each turn's key, and the keys of the rows inside it a jump may name. */
+function windowRowsOf(turns: readonly Turn[]): readonly WindowRow[] {
+  return turns.map((turn) => {
+    if (turn.kind === "one") {
+      const cite = turn.row.entry.key;
+      return { citeKeys: cite == null ? [] : [cite], key: turn.row.key, navKeys: [turn.row.key] };
+    }
+    const said = turn.rows.filter((row) => row.kind !== "group");
+    return {
+      citeKeys: said.flatMap((row) => (row.entry.key == null ? [] : [row.entry.key])),
+      key: turn.key,
+      navKeys: said.map((row) => row.key),
+    };
+  });
+}
 
 /**
  * The top of a log that does not hold the whole conversation: the way to the page above, and why the log was read again
@@ -312,12 +341,24 @@ export function Transcript({
 
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const [spinoff, setSpinoff] = useState<Citation | null>(null);
   // The floating buttons, while they show.
   const bar = useRef<HTMLDivElement>(null);
   // The jump button shows while the user reads above the end, the view no longer following it.
   const { away, following, scrollToEnd } = useStickToBottom(view, content, place);
+  // Only the turns near the view are drawn; after `useStickToBottom`, which sets the scroll the log opens at.
+  const windowRows = useMemo(() => windowRowsOf(turns), [turns]);
+  const ownWindow = useRef<HeldWindow | null>(null);
+  ownWindow.current ??= { anchor: null, heights: new Map() };
+  const { holdPlace, measure, spans, tail } = useTranscriptWindow({
+    held: place?.held ?? ownWindow.current,
+    list,
+    openAt: place?.top ?? opensOnEnd,
+    rows: windowRows,
+    view,
+  });
   useLogScrollbar(view);
   // Sending a message always brings the view back to the end and follows the reply.
   const sendsSeen = useRef(sends);
@@ -334,50 +375,19 @@ export function Transcript({
   // The navigator's own button, bottom left, while the pane is too narrow for its column: room kept for it too.
   const [navButton, setNavButton] = useState(false);
   const padded = floating || navButton;
-  // The row the reader sees at the top when they ask for the page above, and where: it stays there once the page lands
+  // The user asks for the page above: they read at the top, and the row they read stays where it is once the page lands
   // above it.
-  const kept = useRef<{ readonly key: string; readonly top: number } | null>(null);
-  const keepTopRow = useCallback(() => {
-    const log = view.current;
-    const row = content.current?.querySelector<HTMLElement>(`[${NAV_KEY_ATTR}]`);
-    const key = row?.getAttribute(NAV_KEY_ATTR);
-    if (log !== null && row != null && key != null) {
-      kept.current = {
-        key,
-        top: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
-      };
-    }
-  }, []);
-  // The user asks for the page above: they read at the top, and stay there.
   const earlier = useCallback(() => {
-    keepTopRow();
+    holdPlace();
     loadEarlier();
-  }, [keepTopRow, loadEarlier]);
+  }, [holdPlace, loadEarlier]);
   // The minimap reads the page above to fill its column: a view following the end stays on the end.
   const fillMinimap = useCallback(() => {
     if (!following()) {
-      keepTopRow();
+      holdPlace();
     }
     loadEarlier();
-  }, [following, keepTopRow, loadEarlier]);
-  const above = history.above;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a page above landing is what moves the rows, and only `above` says it landed.
-  useLayoutEffect(() => {
-    const log = view.current;
-    const was = kept.current;
-    if (log === null || was === null) {
-      return;
-    }
-    kept.current = null;
-    const row = [...log.querySelectorAll<HTMLElement>(`[${NAV_KEY_ATTR}]`)].find(
-      (one) => one.getAttribute(NAV_KEY_ATTR) === was.key,
-    );
-    if (row !== undefined) {
-      // A row kept for the reader above the end: not the view following it.
-      userScrolls(log);
-      log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - was.top;
-    }
-  }, [above]);
+  }, [following, holdPlace, loadEarlier]);
 
   return (
     <RowContexts irc={irc} open={open}>
@@ -390,10 +400,11 @@ export function Transcript({
           // The reading column (docs/research/chat-readability.md), shared with the composer below (`chat-column`): the
           // rows fill the pane by default (Fluid); a capped width centres them at the measure, so a side panel opening
           // narrows the margins before the lines.
-          className="@container chat-column min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset scrollbar-thin text-(length:--chat-text) leading-(--chat-leading)"
+          // Positioned, so its rows' offsets are their place in its content (`useTranscriptWindow`).
+          className="@container chat-column relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset scrollbar-thin text-(length:--chat-text) leading-(--chat-leading)"
           role="log"
           onScroll={(event) => {
-            const rows = content.current;
+            const rows = list.current;
             setInside(
               rows === null
                 ? null
@@ -433,30 +444,51 @@ export function Transcript({
                 title="No messages yet"
               />
             ) : (
-              turns.map((turn, i) =>
-                turn.kind === "one" ? (
-                  <Anchored className={pullUp(turns, i)} key={turn.row.key} navKey={turn.row.key}>
-                    <Message session={session} entry={turn.row.entry} />
-                  </Anchored>
-                ) : (
-                  <section
-                    className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}
-                    key={turn.key}
-                  >
-                    {turn.rows.map((row, j) => (
-                      <SessionRow
-                        key={row.key}
-                        opens={j === 0}
-                        project={project}
-                        revised={revised}
-                        row={row}
-                        session={session}
-                        streaming={streaming}
-                      />
-                    ))}
-                  </section>
-                ),
-              )
+              // The turns near the view (`useTranscriptWindow`), each run after a spacer as tall as the turns left out
+              // before it. Each turn's box holds the log's gap above it, so its measured height is the room it takes.
+              <div className="flex min-w-0 flex-col" ref={list} role="none">
+                {spans.flatMap((span) => [
+                  span.skip > 0 ? (
+                    <div
+                      aria-hidden="true"
+                      key={`skip:${span.from}`}
+                      style={{ height: span.skip }}
+                    />
+                  ) : null,
+                  ...turns.slice(span.from, span.to).map((turn, offset) => {
+                    const i = span.from + offset;
+                    return (
+                      <div
+                        className={cn("flex min-w-0 flex-col", i > 0 && "pt-8")}
+                        key={turn.kind === "one" ? turn.row.key : turn.key}
+                        ref={measure}
+                        {...{ [WINDOW_ROW_ATTR]: turn.kind === "one" ? turn.row.key : turn.key }}
+                      >
+                        {turn.kind === "one" ? (
+                          <Anchored className={pullUp(turns, i)} navKey={turn.row.key}>
+                            <Message session={session} entry={turn.row.entry} />
+                          </Anchored>
+                        ) : (
+                          <section className={cn("flex min-w-0 flex-col gap-3", pullUp(turns, i))}>
+                            {turn.rows.map((row, j) => (
+                              <SessionRow
+                                key={row.key}
+                                opens={j === 0}
+                                project={project}
+                                revised={revised}
+                                row={row}
+                                session={session}
+                                streaming={streaming}
+                              />
+                            ))}
+                          </section>
+                        )}
+                      </div>
+                    );
+                  }),
+                ])}
+                {tail > 0 ? <div aria-hidden="true" style={{ height: tail }} /> : null}
+              </div>
             )}
             {sent.map((one) => (
               <Unsent

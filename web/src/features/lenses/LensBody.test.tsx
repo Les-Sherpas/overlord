@@ -1,7 +1,13 @@
-import { LENS_ANNOTATE, LENS_ELEMENT, LENS_HEIGHT, LENS_IMAGE } from "@overlord/core/lenses/frame";
+import {
+  LENS_ANNOTATE,
+  LENS_ELEMENT,
+  LENS_HEIGHT,
+  LENS_IMAGE,
+  LENS_READY,
+} from "@overlord/core/lenses/frame";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lensDocumentOf } from "@/test/lensFrame";
 import { LensBody, type LensHost } from "./LensBody";
 
@@ -134,9 +140,86 @@ describe("a picture in a lens", () => {
   });
 });
 
+describe("a chat lens away from the view", () => {
+  /** The IntersectionObservers the frames made, and a way to say whether their box is near the view. */
+  let seen: { callback: IntersectionObserverCallback; target: Element | null }[] = [];
+  function nearView(near: boolean) {
+    act(() => {
+      for (const one of seen) {
+        one.callback(
+          [{ isIntersecting: near, target: one.target } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      }
+    });
+  }
+
+  beforeEach(() => {
+    seen = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        readonly one: { callback: IntersectionObserverCallback; target: Element | null };
+        constructor(callback: IntersectionObserverCallback) {
+          this.one = { callback, target: null };
+          seen.push(this.one);
+        }
+        observe(target: Element) {
+          this.one.target = target;
+        }
+        disconnect() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("drops its frame while away and keeps the room it took, then runs it again at that height", () => {
+    const view = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    nearView(true);
+    report(view.container.querySelector("iframe") as HTMLIFrameElement, 640);
+    nearView(false);
+    expect(view.container.querySelector("iframe")).toBeNull();
+    const room = view.container.querySelector<HTMLElement>("[data-lens-asleep]");
+    expect(room?.style.height).toBe("640px");
+    nearView(true);
+    expect(view.container.querySelector("iframe")?.style.height).toBe("640px");
+  });
+
+  it("opens at the height it last reported when its row is drawn again, before the new frame reports", () => {
+    const first = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    nearView(true);
+    report(first.container.querySelector("iframe") as HTMLIFrameElement, 640);
+    first.unmount();
+    const again = render(<LensBody host="chat" html="<p>table</p>" title="Report" />);
+    expect(again.container.querySelector<HTMLElement>("[data-lens-asleep]")?.style.height).toBe(
+      "640px",
+    );
+    nearView(true);
+    expect(again.container.querySelector("iframe")?.style.height).toBe("640px");
+  });
+});
+
 describe("a lens frame's annotation", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("turns the picker on in a frame drawn again while Annotate is on, as a chat lens back near the view is", async () => {
+    const view = render(
+      <LensBody annotate="/w-lens" host="chat" html="<p>hi</p>" lensId="deploys" title="Report" />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Annotate" }));
+    const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
+    const posted = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data: { kind: LENS_READY }, source: frame.contentWindow }),
+      );
+    });
+    expect(posted).toHaveBeenCalledWith({ kind: LENS_ANNOTATE, on: true }, "*");
   });
 
   it("offers no Annotate and no picker while the flag is off", () => {

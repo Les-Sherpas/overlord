@@ -15,16 +15,20 @@ import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
 import { scrollBehavior } from "@/lib/motion";
 import { flashRow } from "../flash";
 import { userScrolls } from "../useStickToBottom";
+import { revealRow, undrawnBoxes } from "../useTranscriptWindow";
 
 /** The attribute that marks an anchored row with its entry key: the rows the navigator measures and jumps to. */
 export const NAV_KEY_ATTR = "data-nav-key";
 
 const EMPTY: LogLayout = { boxes: new Map(), gutter: 0, height: 0, view: 0 };
 
-/** One pass over the log: every anchored row's box, its heights and its gutter. */
+/**
+ * One pass over the log: every anchored row's box, its heights and its gutter. A row the log's window does not draw
+ * takes the place the window counts for it.
+ */
 function measure(log: HTMLElement, fluid: boolean): LogLayout {
   const frame = log.getBoundingClientRect();
-  const boxes = new Map<string, Box>();
+  const boxes = new Map<string, Box>(undrawnBoxes(log));
   for (const row of log.querySelectorAll<HTMLElement>(`[${NAV_KEY_ATTR}]`)) {
     const key = row.getAttribute(NAV_KEY_ATTR);
     if (key !== null) {
@@ -103,9 +107,12 @@ export function useScrollTop(log: RefObject<HTMLElement | null>): number {
   return top;
 }
 
-/** Scroll `log` to the row `key` names and tint it a moment: instant for one who asked for less motion. */
+/**
+ * Scroll `log` to the row `key` names and tint it a moment: instant for one who asked for less motion. A row the log's
+ * window does not draw is drawn first.
+ */
 export function jumpTo(log: HTMLElement, key: string): void {
-  const row = log.querySelector<HTMLElement>(`[${NAV_KEY_ATTR}="${CSS.escape(key)}"]`);
+  const row = revealRow(NAV_KEY_ATTR, key, log);
   if (row === null) {
     return;
   }

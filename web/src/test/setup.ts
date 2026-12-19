@@ -3,6 +3,7 @@ import { serve, takeUnmatched } from "@overlord/api/testing/fakeOverlordd";
 import { setHtmlParser } from "@overlord/core/asks/htmlParser";
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
+import { forgetLensHeights } from "@/features/lenses/LensBody";
 import { notifications } from "@/lib/notify";
 import { composerDrafts } from "../features/chat/drafts";
 import { conversations, transcriptDepths } from "../features/chat/transcriptDepths";
@@ -44,6 +45,7 @@ afterEach(() => {
     composerDrafts.clearVisit();
     transcriptDepths.clearVisit();
     conversations.clear();
+    forgetLensHeights();
   }
   const missed = takeUnmatched();
   if (missed.length > 0) {

@@ -21,21 +21,15 @@ import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
 import { flashRow } from "./flash";
 import { userScrolls } from "./useStickToBottom";
+import { revealRow } from "./useTranscriptWindow";
 
 /** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */
 const CLAMP_CHARS = 240;
 const TIGHT_CHARS = 140;
 
-/** The row a citation's source is drawn in, found by its entry key; null when it is out of view. */
-function citedRow(key: string | null): HTMLElement | null {
-  return key === null
-    ? null
-    : document.querySelector<HTMLElement>(`[data-cite-key="${CSS.escape(key)}"]`);
-}
-
-/** Scroll to the cited message and flash it, so the user sees which one it was. */
+/** Scroll to the cited message and flash it, so the user sees which one it was: drawn first if the log left it out. */
 function showCited(key: string | null): void {
-  const row = citedRow(key);
+  const row = key === null ? null : revealRow("data-cite-key", key);
   if (row === null) {
     return;
   }

@@ -20,7 +20,7 @@ import {
 } from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { ImageViewerDialog } from "@/components/molecules/ImageViewer";
 import { lensPage } from "@/features/agentation/agentationClient";
@@ -34,22 +34,83 @@ import { LENS_KIT_SHEET } from "./lensKit";
 /** Before the frame reports its height: about four lines of text, so a lens does not jump from nothing. */
 const FIRST_HEIGHT = 96;
 
+/** Lens documents whose height is kept once their frame is gone: past it, the least recently reported is dropped. */
+const KEPT_HEIGHTS = 256;
+
+/**
+ * The height each lens document last reported, by host and HTML: a frame drawn again (its chat row back in view, the
+ * chat opened again) opens at it instead of `FIRST_HEIGHT`, so the rows around it do not move when it reports.
+ */
+const reportedHeights = new Map<string, number>();
+
+function keepHeight(key: string, height: number): void {
+  reportedHeights.delete(key);
+  reportedHeights.set(key, height);
+  for (const oldest of reportedHeights.keys()) {
+    if (reportedHeights.size <= KEPT_HEIGHTS) {
+      break;
+    }
+    reportedHeights.delete(oldest);
+  }
+}
+
+/** Forgets every height a lens reported: a test starts from a fresh page. */
+export function forgetLensHeights(): void {
+  reportedHeights.clear();
+}
+
+/**
+ * How far past the edges of the scroller holding a frame (as a share of its height) the frame is still near enough to
+ * run: it is loaded before the reader reaches it, and dropped once well out of view.
+ */
+const NEAR_MARGIN = "50% 0px";
+
+/**
+ * Whether `box` is within `NEAR_MARGIN` of the view of the log scrolling it (`[role="log"]`, else the window). Always
+ * true where `watch` is off or the browser has no IntersectionObserver (jsdom).
+ */
+function useNearView(box: RefObject<HTMLElement | null>, watch: boolean): boolean {
+  const [near, setNear] = useState(!watch || typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const el = box.current;
+    if (!watch || el === null || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const seen = new IntersectionObserver(
+      (entries) => {
+        const last = entries.at(-1);
+        if (last !== undefined) {
+          setNear(last.isIntersecting);
+        }
+      },
+      { root: el.closest('[role="log"]'), rootMargin: NEAR_MARGIN },
+    );
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [box, watch]);
+  return near;
+}
+
 /**
  * Where a lens is drawn, and how tall it may be there. The frame is always as tall as its content and never scrolls
  * itself; what holds it scrolls (the reader, the chat, the dashboard card's body). `foldAtRem`: past this height (and a
  * quarter more, so a fold never hides a few lines) the lens is folded at it, faded out, with "Show all" under it.
- * `still`: the frame takes its new height at once instead of easing to it, where layout motion would hurt.
+ * `still`: the frame takes its new height at once instead of easing to it, where layout motion would hurt. `near`: the
+ * frame runs only while it is near the view (`useNearView`), a box of its last height standing in for it otherwise.
  */
 export const LENS_HOSTS = {
-  /** In the chat flow: a generous fold, so a long table does not bury the conversation; still, as the transcript is. */
-  chat: { foldAtRem: 40, still: true },
+  /**
+   * In the chat flow: a generous fold, so a long table does not bury the conversation; still, as the transcript is; and
+   * run only near the view, as a long conversation holds many lenses.
+   */
+  chat: { foldAtRem: 40, near: true, still: true },
   /** On a dashboard card: whole; the card's body scrolls inside its tile. */
-  dashboard: { foldAtRem: null, still: false },
+  dashboard: { foldAtRem: null, near: false, still: false },
   /** Under a pinned message in the Pins list: a short fold, the list holds many. */
-  pin: { foldAtRem: 20, still: false },
+  pin: { foldAtRem: 20, near: false, still: false },
   /** A Questions or Blockers reader: the lens is the content, whole; the reader scrolls. */
-  reader: { foldAtRem: null, still: false },
-} as const satisfies Record<string, { foldAtRem: number | null; still: boolean }>;
+  reader: { foldAtRem: null, near: false, still: false },
+} as const satisfies Record<string, { foldAtRem: number | null; near: boolean; still: boolean }>;
 
 export type LensHost = keyof typeof LENS_HOSTS;
 
@@ -132,9 +193,12 @@ export function LensBody({
       annotate: annotatable,
       bridge: bridged ? LENS_BRIDGE : undefined,
     });
-  /** The content's height as last reported; null until the frame first reports. */
-  const [height, setHeight] = useState<number | null>(null);
-  const shown = useRef<number | null>(null);
+  const kept = `${host}\n${html}`;
+  /** The content's height as last reported, by this frame or an earlier one of the same document; null until then. */
+  const [height, setHeight] = useState<number | null>(() => reportedHeights.get(kept) ?? null);
+  const shown = useRef<number | null>(height);
+  const keptKey = useRef(kept);
+  keptKey.current = kept;
   const guard = useRef(lensLoopGuard());
   const [picture, setPicture] = useState<{ readonly src: string; readonly name: string } | null>(
     null,
@@ -142,9 +206,11 @@ export function LensBody({
   const [unfolded, setUnfolded] = useState(false);
   const foldId = useId();
   const sheet = useRef("");
-  const { foldAtRem, still } = LENS_HOSTS[host];
+  const { foldAtRem, near: onlyNear, still } = LENS_HOSTS[host];
+  const room = useRef<HTMLDivElement>(null);
+  const near = useNearView(room, onlyNear);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each new shell (`drawn.generation`) starts a new guard
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each new shell (a new `drawn.generation`, or the frame drawn again once near) starts a new guard
   useLayoutEffect(() => {
     if (frame.current === null) {
       return;
@@ -152,7 +218,7 @@ export function LensBody({
     sheet.current = lensBaseSheet(themeAt(frame.current));
     // A new document may change height as often as it needs again.
     guard.current = lensLoopGuard();
-  }, [drawn.generation]);
+  }, [drawn.generation, near]);
 
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ kind: LENS_ANNOTATE, on: annotating }, "*");
@@ -180,11 +246,16 @@ export function LensBody({
       }
       if (isLensReady(event.data)) {
         target.postMessage({ html: documentFor.current(), kind: LENS_DOCUMENT }, "*");
+        // A frame drawn again (a chat lens back near the view) starts with its picker off: on, while Annotate is.
+        if (annotatingNow.current) {
+          target.postMessage({ kind: LENS_ANNOTATE, on: true }, "*");
+        }
         return;
       }
       const reported = lensHeightOf(event.data);
       if (reported !== null && reported !== shown.current && guard.current(event.timeStamp)) {
         shown.current = reported;
+        keepHeight(keptKey.current, reported);
         setHeight(reported);
       }
       const picked = lensElementOf(event.data);
@@ -244,24 +315,34 @@ export function LensBody({
         )}
         data-lens-folded={folded ? "" : undefined}
         id={foldId}
+        ref={room}
         style={folded ? { maxHeight: foldPx } : undefined}
       >
-        <iframe
-          className={cn(
-            "block w-full bg-transparent",
-            height !== null &&
-              !still &&
-              "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
-          )}
-          data-lens-id={lensId}
-          key={drawn.generation}
-          ref={frame}
-          referrerPolicy="no-referrer"
-          sandbox="allow-scripts"
-          src={LENS_FRAME_URL}
-          style={{ height: height ?? FIRST_HEIGHT }}
-          title={title}
-        />
+        {near ? (
+          <iframe
+            className={cn(
+              "block w-full bg-transparent",
+              height !== null &&
+                !still &&
+                "transition-[height] duration-(--motion-duration) ease-(--ease-out)",
+            )}
+            data-lens-id={lensId}
+            key={drawn.generation}
+            ref={frame}
+            referrerPolicy="no-referrer"
+            sandbox="allow-scripts"
+            src={LENS_FRAME_URL}
+            style={{ height: height ?? FIRST_HEIGHT }}
+            title={title}
+          />
+        ) : (
+          // The frame away from the view: its room, at the height it last reported.
+          <div
+            className="block w-full"
+            data-lens-asleep=""
+            style={{ height: height ?? FIRST_HEIGHT }}
+          />
+        )}
       </div>
       {folds ? (
         <Button

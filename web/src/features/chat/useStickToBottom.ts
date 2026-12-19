@@ -106,14 +106,16 @@ function watchUserScroll(el: HTMLElement): { byUser: () => boolean; stop: () => 
  * the end never shows late and drifts. Only the user leaves the end: a wheel turn, a touch, a key or a scrollbar or
  * selection drag on the view, or a control that says so (`userScrolls`); any other scroll that takes the view off its end
  * while it follows is put back. `away` is true while the user reads above the end; `scrollToEnd` goes back to it and
- * follows again; `following` reads the state as it is now, between renders. `place` says where the view was when the
- * reader last left it: a mount with an offset opens there, off its end; without one it opens on the end. Unmounting
- * hands `place.keep` the offset, or null while the view followed its end.
+ * follows again; `following` reads the state as it is now, between renders. `place.top` says where the view was when
+ * the reader last left it: a mount with an offset opens there, off its end; without one it opens on the end. It is read
+ * as the log mounts, after any log it replaces in the same commit unmounted and kept its own (a route change renders
+ * the new page before the old one leaves). Unmounting hands `place.keep` the offset, or null while the view followed
+ * its end.
  */
 export function useStickToBottom(
   view: RefObject<HTMLElement | null>,
   content: RefObject<HTMLElement | null>,
-  place?: { readonly top: number | null; readonly keep: (top: number | null) => void },
+  place?: { readonly top: () => number | null; readonly keep: (top: number | null) => void },
 ): {
   readonly away: boolean;
   readonly following: () => boolean;
@@ -121,13 +123,13 @@ export function useStickToBottom(
 } {
   // Read once, at mount: the place the view opens at, and where it reports the one it leaves.
   const opened = useRef(place);
-  const followingNow = useRef(place?.top == null);
+  const followingNow = useRef(true);
   // The view's height at the last scroll or pin: a scroll that comes with a new height is the layout moving the view.
   const lastHeight = useRef(0);
   const lastTop = useRef(0);
   // A smooth scroll to the end is under way: the frames on its way down are not the view leaving the end.
   const towardEnd = useRef(false);
-  const [away, setAway] = useState(place?.top != null);
+  const [away, setAway] = useState(false);
   const follow = useCallback((next: boolean) => {
     followingNow.current = next;
     setAway(!next);
@@ -160,17 +162,33 @@ export function useStickToBottom(
     if (el === null || rows === null) {
       return;
     }
-    const top = opened.current?.top;
-    if (top == null) {
+    const top = opened.current?.top() ?? null;
+    // The place to open at while the rows do not reach it yet (the conversation still being drawn): the view goes there
+    // as they grow, until the reader scrolls, and it is the place kept if the log leaves first.
+    let wanted: number | null = null;
+    const reach = () => {
+      if (wanted !== null) {
+        el.scrollTop = wanted;
+        lastTop.current = el.scrollTop;
+        if (Math.abs(el.scrollTop - wanted) < 1) {
+          wanted = null;
+        }
+      }
+    };
+    if (top === null) {
       pin();
     } else {
-      el.scrollTop = top;
-      lastTop.current = el.scrollTop;
+      follow(false);
+      wanted = top;
+      reach();
       lastHeight.current = el.clientHeight;
     }
     const watch = watchUserScroll(el);
     const onScroll = () => {
       const user = watch.byUser();
+      if (user) {
+        wanted = null;
+      }
       // The view got shorter or taller (a band opened under it, the keyboard, a rotation): the browser keeps its
       // offset or nudges it by a pixel, and neither is the reader leaving the end. The resize observer pins it.
       const resized = el.clientHeight !== lastHeight.current;
@@ -198,13 +216,15 @@ export function useStickToBottom(
         : new ResizeObserver(() => {
             if (followingNow.current) {
               pin();
+            } else {
+              reach();
             }
           });
     sizes?.observe(el);
     // Its border box: the rows' bottom padding grows when the floating buttons show, which their content box does not see.
     sizes?.observe(rows, { box: "border-box" });
     return () => {
-      opened.current?.keep(followingNow.current ? null : lastTop.current);
+      opened.current?.keep(followingNow.current ? null : (wanted ?? lastTop.current));
       el.removeEventListener("scroll", onScroll);
       watch.stop();
       sizes?.disconnect();

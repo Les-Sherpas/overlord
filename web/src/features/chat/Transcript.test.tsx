@@ -2,6 +2,7 @@ import type { TranscriptEntry } from "@overlord/api/events";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { initial } from "@overlord/core/chat/fold";
+import { FIRST_ROW_PX, type HeldWindow } from "@overlord/core/chat/transcriptWindow";
 import { HELD_WHOLE, type History } from "@overlord/core/chat/useSessionEvents";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -11,38 +12,42 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useMemo, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lensDocumentOf } from "@/test/lensFrame";
 import { replyAbove, Transcript } from "./Transcript";
+import { revealRow } from "./useTranscriptWindow";
 
 const SESSION = "SpongyTesla";
 
-/** How far down every row sits while the "lands above" case runs: a page above pushes them all down. */
-let landing = 0;
-
 /** A log whose first page holds only the end, and whose page above lands when asked. */
 function Landing() {
-  const [history, setHistory] = useState<History>({ ...HELD_WHOLE, more: true });
+  const [page, setPage] = useState({
+    entries: ENTRIES,
+    history: { ...HELD_WHOLE, more: true } as History,
+  });
+  const state = useMemo(() => initial(page.entries), [page.entries]);
   return (
     <Transcript
       details={false}
       dismiss={() => undefined}
       empty=""
-      history={history}
-      loadEarlier={() => {
-        landing = 300;
-        setHistory({ ...HELD_WHOLE, above: 900, lines: 1_000 });
-      }}
+      history={page.history}
+      loadEarlier={() =>
+        setPage({
+          entries: [...ABOVE_PAGE.toReversed(), ...ENTRIES],
+          history: { ...HELD_WHOLE, above: 900, lines: 1_000 },
+        })
+      }
       loading={false}
       project="/p"
       resend={() => undefined}
       sends={0}
       sent={[]}
       session={SESSION}
-      state={initial(ENTRIES)}
+      state={state}
     />
   );
 }
@@ -89,6 +94,11 @@ const ENTRIES: TranscriptEntry[] = [
   entry({ at: AT + 60_000, role: "user", text: "And the review?" }),
   entry({ at: AT + 90_000, role: "assistant", text: "Approved." }),
 ];
+
+/** The user's messages of the page above the "lands above" case reads: three turns, each one row. */
+const ABOVE_PAGE: TranscriptEntry[] = [1, 2, 3].map((n) =>
+  entry({ at: AT - 100_000 * n, role: "user", text: `Earlier question ${n}` }),
+);
 
 async function renderTranscript(
   entries: TranscriptEntry[] = ENTRIES,
@@ -242,14 +252,8 @@ describe("a log that holds only the latest part of the conversation", () => {
   });
 
   it("keeps the row the reader was looking at where it was when a page lands above", async () => {
-    // The page above is 300 px of rows: every row moves down by that much, and the log takes it out of its scroll.
-    landing = 0;
-    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      const key = (this as HTMLElement).dataset.navKey;
-      return new DOMRect(0, key === undefined ? 0 : 100 + landing, 0, key === undefined ? 0 : 40);
-    });
+    // jsdom lays nothing out: every turn counts at `FIRST_ROW_PX`, so the three turns landing above push the reader's
+    // row down by three of them, and the log takes that out of its scroll.
     const root = createRootRoute();
     const page = createRoute({ component: Landing, getParentRoute: () => root, path: "/" });
     render(
@@ -266,8 +270,152 @@ describe("a log that holds only the latest part of the conversation", () => {
     );
     const log = await screen.findByRole("log");
     await userEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
-    expect(log.scrollTop).toBe(300);
-    rect.mockRestore();
+    await screen.findByText("Earlier question 1");
+    expect(log.scrollTop).toBe(3 * FIRST_ROW_PX);
+  });
+});
+
+describe("a long conversation", () => {
+  /** `count` turns, a question and its answer in turn: one row each. */
+  const long = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      entry({
+        at: AT + i * 1_000,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `Line ${i}`,
+      }),
+    );
+
+  function renderAt(
+    entries: TranscriptEntry[],
+    place: {
+      top: () => number | null;
+      keep: (top: number | null) => void;
+      held: HeldWindow;
+    },
+  ) {
+    const root = createRootRoute();
+    const page = createRoute({
+      component: () => (
+        <Transcript
+          details={false}
+          dismiss={() => undefined}
+          empty=""
+          history={HELD_WHOLE}
+          loadEarlier={() => undefined}
+          loading={false}
+          place={place}
+          project="/p"
+          resend={() => undefined}
+          sends={0}
+          sent={[]}
+          session={SESSION}
+          state={initial(entries)}
+        />
+      ),
+      getParentRoute: () => root,
+      path: "/",
+    });
+    return render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <RouterProvider
+          router={createRouter({
+            history: createMemoryHistory({ initialEntries: ["/"] }),
+            routeTree: root.addChildren([page]),
+          })}
+        />
+      </QueryClientProvider>,
+    );
+  }
+
+  const fresh = (): HeldWindow => ({ anchor: null, heights: new Map() });
+
+  /** The log is 800 px tall over `content` px of rows: jsdom lays nothing out. */
+  function sized(content: number) {
+    const log = (el: Element) => el.getAttribute("role") === "log";
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return log(this) ? 800 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return log(this) ? content : 0;
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("draws only the turns near the view, its end when it follows it", async () => {
+    renderAt(long(600), { held: fresh(), keep: () => undefined, top: () => null });
+    await screen.findByText("Line 599");
+    const drawn = document.querySelectorAll("[data-window-row]").length;
+    expect(drawn).toBeGreaterThan(0);
+    expect(drawn).toBeLessThan(100);
+    expect(screen.queryByText("Line 0")).toBeNull();
+  });
+
+  it("opens again where the reader left it, the same turns drawn, and hands back that place", async () => {
+    // Every turn measured at 100 px before: the reader left the view 30 000 px down, on turn 300.
+    sized(60_000);
+    const entries = long(600);
+    const held: HeldWindow = {
+      anchor: null,
+      heights: new Map(entries.map((e) => [`${e.key}:${e.role}::0`, 100] as const)),
+    };
+    const kept: (number | null)[] = [];
+    const first = renderAt(entries, { held, keep: (top) => kept.push(top), top: () => 30_000 });
+    const log = await screen.findByRole("log");
+    expect(log.scrollTop).toBe(30_000);
+    expect(screen.getByText("Line 300")).toBeTruthy();
+    expect(screen.queryByText("Line 599")).toBeNull();
+    expect(screen.queryByText("Line 0")).toBeNull();
+    first.unmount();
+    expect(kept).toEqual([30_000]);
+
+    renderAt(entries, { held, keep: (top) => kept.push(top), top: () => kept[0] ?? null });
+    const again = await screen.findByRole("log");
+    expect(again.scrollTop).toBe(30_000);
+    expect(screen.getByText("Line 300")).toBeTruthy();
+  });
+
+  it("opens again on the row the reader read, though the rows above it were measured anew meanwhile", async () => {
+    // The reader left on turn 300, 30 000 px down; the turns above it then measured 50 px taller each (another width).
+    sized(60_000);
+    const entries = long(600);
+    const held: HeldWindow = {
+      anchor: null,
+      heights: new Map(entries.map((e) => [`${e.key}:${e.role}::0`, 100] as const)),
+    };
+    const kept: (number | null)[] = [];
+    const first = renderAt(entries, { held, keep: (top) => kept.push(top), top: () => 30_000 });
+    await screen.findByText("Line 300");
+    first.unmount();
+    expect(held.anchor).toEqual({ key: `${entries[300]?.key}:user::0`, offset: 0 });
+    for (const e of entries.slice(0, 300)) {
+      held.heights.set(`${e.key}:${e.role}::0`, 150);
+    }
+    renderAt(entries, { held, keep: (top) => kept.push(top), top: () => kept[0] ?? null });
+    const log = await screen.findByRole("log");
+    expect(log.scrollTop).toBe(45_000);
+    expect(screen.getByText("Line 300")).toBeTruthy();
+  });
+
+  it("draws a cited turn the window left out, and scrolls to it", async () => {
+    renderAt(long(600), { held: fresh(), keep: () => undefined, top: () => null });
+    await screen.findByText("Line 599");
+    expect(screen.queryByText("Line 2")).toBeNull();
+    let row: HTMLElement | null = null;
+    act(() => {
+      row = revealRow("data-cite-key", `user:${AT + 2_000}`);
+    });
+    expect(row).not.toBeNull();
+    expect(screen.getByText("Line 2")).toBeTruthy();
   });
 });
 
