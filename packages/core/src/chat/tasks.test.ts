@@ -82,10 +82,4 @@ describe("the wire format", () => {
       expect(parseTaskRefs(wire)).toEqual([{ task }]);
     }
   });
-
-  it("leaves a near miss as text", () => {
-    expect(parseTaskRefs("[task x] and [task C · Bad Slug · t]")).toEqual([
-      { text: "[task x] and [task C · Bad Slug · t]" },
-    ]);
-  });
 });

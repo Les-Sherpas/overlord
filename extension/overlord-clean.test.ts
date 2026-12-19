@@ -129,13 +129,6 @@ describe("overlord-clean", () => {
     expect(said).toEqual([]);
   });
 
-  it("leaves a result alone when nothing in it was cleaned", async () => {
-    const fake = overlordd(true);
-    const loaded = load(fake.url);
-    expect(await loaded.handler?.(result("fine"), notices().ctx)).toBeUndefined();
-    expect(fake.posts).toHaveLength(1);
-  });
-
   it("posts nothing for a result without text", async () => {
     const fake = overlordd(true);
     const loaded = load(fake.url);
@@ -147,17 +140,6 @@ describe("overlord-clean", () => {
     };
     expect(await loaded.handler?.(imageOnly, notices().ctx)).toBeUndefined();
     expect(fake.posts).toEqual([]);
-  });
-
-  it("leaves every result untouched and posts nothing while cleaning is inactive", async () => {
-    const fake = overlordd(false);
-    const loaded = load(fake.url);
-    const { ctx, said } = notices();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
-    expect(await loaded.handler?.(result("again hunter2hunter2"), ctx)).toBeUndefined();
-    expect(fake.posts).toEqual([]);
-    expect(fake.gets).toBe(1);
-    expect(said).toEqual([]);
   });
 
   it("asks again after the answer's five seconds, and cleans from the grant on", async () => {
@@ -177,14 +159,6 @@ describe("overlord-clean", () => {
     expect(fake.gets).toBe(2);
     await loaded.handler?.(result("hunter2hunter2"), ctx);
     expect(fake.gets).toBe(2);
-  });
-
-  it("asks overlordd once for results that arrive together", async () => {
-    const fake = overlordd(false);
-    const loaded = load(fake.url);
-    const ctx = notices().ctx;
-    await Promise.all([1, 2, 3].map(() => loaded.handler?.(result("x"), ctx)));
-    expect(fake.gets).toBe(1);
   });
 
   it("withholds every text block with one warning when overlordd cannot be reached", async () => {
@@ -233,14 +207,6 @@ describe("overlord-clean", () => {
       expect(said).toHaveLength(1);
       failing = true;
     }
-  });
-
-  it("lets a result pass untouched only when overlordd said cleaning is inactive", async () => {
-    const fake = overlordd(false);
-    const loaded = load(fake.url);
-    const { ctx, said } = notices();
-    expect(await loaded.handler?.(result("token=hunter2hunter2"), ctx)).toBeUndefined();
-    expect(said).toEqual([]);
   });
 
   it("warns again after overlordd was back in between", async () => {

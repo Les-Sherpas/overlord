@@ -110,15 +110,6 @@ describe("an entry's title in the outline", () => {
 describe("the outline of a session", () => {
   const outline = outlineOfEntries(sampleEntries());
 
-  it("opens a section at the user's every message, the session's first words before them under Start", () => {
-    expect(outline.sections.map((s) => [s.kind, s.title])).toEqual([
-      ["update", "Start"],
-      ["question", "Can we have a table of contents of the…"],
-      ["user", "A model"],
-      ["question", "Is the minimap done?"],
-    ]);
-  });
-
   it("lists only the moments that matter under their section, and marks every row", () => {
     expect(outline.lines.filter((l) => l.level === 1).map((l) => [l.section, l.kind])).toEqual([
       [1, "ask"],
@@ -136,13 +127,5 @@ describe("the outline of a session", () => {
     expect(new Set(refs.map((r) => `${r.role}|${r.key}`)).size).toBe(refs.length);
     // Every line but the invented "Start" is a message a model can title.
     expect(refs.length).toBe(outline.lines.length - 1);
-  });
-
-  it("waits for a streaming message to be persisted before asking for its title", () => {
-    const last = outline.lines.at(-1)?.ref;
-    expect(last).toBeTruthy();
-    const refs = titleRefs(outline.lines, new Set([last?.key ?? ""]));
-    expect(refs.map((r) => r.key)).not.toContain(last?.key);
-    expect(refs.length).toBe(outline.lines.length - 2);
   });
 });

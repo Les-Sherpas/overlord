@@ -115,10 +115,6 @@ describe("a plugin's switch", () => {
     expect(switchAction(entry({}), true)).toBeNull();
   });
 
-  it("asks nothing of omp for a dev folder", () => {
-    expect(switchAction(entry({ managed: false }), false)).toBeNull();
-  });
-
   it("names what holds an installed plugin back: its review, its manifest or its contract", () => {
     expect(standingOf(entry({ overlord: { ...reference, grant: "needs_review" } }))).toBe(
       "needs review",

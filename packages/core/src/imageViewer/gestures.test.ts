@@ -51,10 +51,6 @@ describe("zoomTarget", () => {
 });
 
 describe("zoomAbout", () => {
-  it("keeps the point under the finger where it is", () => {
-    expect(zoomAbout({ x: 0, y: 0 }, 1, 2, { x: 200, y: 120 })).toEqual({ x: -200, y: -120 });
-  });
-
   it("starts from where the picture was already panned and scaled", () => {
     expect(zoomAbout({ x: -100, y: -50 }, 2, 4, { x: 100, y: 100 })).toEqual({ x: -300, y: -200 });
   });

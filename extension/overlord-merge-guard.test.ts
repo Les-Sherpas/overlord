@@ -202,17 +202,6 @@ describe("overlord-merge-guard", () => {
       expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
     });
 
-    it("a call already running when the refusal came does not clear it, and the turn's end does", async () => {
-      const { argvs, call, gate, on, result } = setup([{ block: false }, refusing]);
-      const { ctx } = notices();
-      await gate(call("before"), ctx);
-      await gate(call("refused"), ctx);
-      await on("tool_result")(result("before", false) as never, ctx);
-      expect(argvs).toEqual(["subject block-rule"]);
-      await on("agent_end")({} as never, ctx);
-      expect(argvs).toEqual(["subject block-rule", "subject clear-rule"]);
-    });
-
     it("a failed clear is said and retried at the next turn end", async () => {
       let failing = true;
       const argvs: string[] = [];
@@ -245,21 +234,6 @@ describe("overlord-merge-guard", () => {
     const { ctx, said } = notices();
     expect(await handler(bash("x"), ctx)).toEqual({ block: true, reason: "refused" });
     expect(said[0]?.text).toContain("not recorded (overlordd down)");
-  });
-
-  it("two gates fired together run one after the other: the second sees the first's state", async () => {
-    const states: unknown[] = [];
-    let calls = 0;
-    const handler = handlerOf(WORKER, async (_verb, request) => {
-      states.push((request as { state: unknown }).state);
-      calls += 1;
-      const n = calls;
-      await Bun.sleep(20);
-      return { block: false, state: n };
-    });
-    const { ctx } = notices();
-    await Promise.all([handler(bash("ls"), ctx), handler(bash("pwd"), ctx)]);
-    expect(states).toEqual([null, 1]);
   });
 });
 

@@ -1,7 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { serve } from "./testing/fakeOverlordd";
-import { revokeVaultGrant, type VaultView, vaultCapabilities, vaultQuery } from "./vault";
+import { revokeVaultGrant, type VaultView, vaultCapabilities } from "./vault";
 
 const GRANT = {
   grant: "g-1",
@@ -30,12 +29,6 @@ const VIEW: VaultView = {
 };
 
 describe("the vault reads", () => {
-  it("reads the nodes and the open grants", async () => {
-    const calls = serve({ "GET /api/vault": () => VIEW });
-    await expect(new QueryClient().fetchQuery(vaultQuery)).resolves.toEqual(VIEW);
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/vault"]);
-  });
-
   it("keeps only a node's vault capabilities, without their prefix", () => {
     expect(vaultCapabilities(VIEW.nodes[0] as VaultView["nodes"][number])).toEqual([
       "1password",

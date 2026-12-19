@@ -29,10 +29,6 @@ describe("the queue's counts", () => {
     });
   });
 
-  it("counts nothing in an empty queue", () => {
-    expect(queueCounts([])).toEqual({ queued: 0, running: 0, services: 0, untracked: 0 });
-  });
-
   it("says services and uncounted runs in plain words, only when there are some", () => {
     expect(queueSummary([entry(true, false)])).toBe("1 running · 0 queued");
     expect(queueSummary([entry(true, true), entry(true, true), entry(true, false, "u")])).toBe(

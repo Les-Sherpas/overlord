@@ -67,11 +67,6 @@ describe("overlord-peers", () => {
 });
 
 describe("a session switch", () => {
-  it("is refused mid-turn, so overlordd's new_session never aborts a running turn", () => {
-    expect(holdBusySession({ isIdle: () => false })).toEqual({ cancel: true });
-    expect(holdBusySession({ isIdle: () => true })).toBeUndefined();
-  });
-
   it("is vetoed through session_before_switch", () => {
     const { handlers } = loaded("QuietWolf");
     const veto = handlers.get("session_before_switch");

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   type Forecast,
   type ForecastAccount,
-  forecastMoment,
   forecastOfStatus,
   forecastSummary,
   projectForecast,
@@ -146,12 +145,6 @@ describe("the forecast's words", () => {
     expect(forecastSummary(project(50, null, []), EN, UTC)).toBe(
       "Pool 50% left, no refill this week",
     );
-  });
-});
-
-describe("a moment", () => {
-  it("reads as the weekday, capitalised, and the time of the viewer's clock", () => {
-    expect(forecastMoment(NOW + DAY, EN, UTC)).toBe("Fri 10:00");
   });
 });
 

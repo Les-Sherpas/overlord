@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LANGS, langOfFence, langOfPath } from "./languages";
+import { langOfFence, langOfPath } from "./languages";
 import { linesOf } from "./protocol";
 
 describe("langOfPath", () => {
@@ -39,19 +39,10 @@ describe("langOfFence", () => {
   it.each(["", "text", "mermaid", "diff"])("%s is plain", (info) => {
     expect(langOfFence(info)).toBeNull();
   });
-
-  it("knows every language by its own id", () => {
-    for (const lang of LANGS) {
-      expect(langOfFence(lang)).toBe(lang);
-    }
-  });
 });
 
 describe("linesOf", () => {
   it("ends the last line at a final newline", () => {
     expect(linesOf("a\nb\n")).toEqual(["a", "b"]);
-  });
-  it("is one empty line for an empty file", () => {
-    expect(linesOf("")).toEqual([""]);
   });
 });

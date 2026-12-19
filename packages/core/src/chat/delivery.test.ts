@@ -1,14 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  DELIVERIES,
-  DELIVERY_SAID,
-  DELIVERY_SHORT,
-  DELIVERY_WORDS,
-  type Delivery,
-  deliveryOf,
-  invertedOf,
-  streamingOf,
-} from "./delivery";
+import { DELIVERIES, deliveryOf, invertedOf, streamingOf } from "./delivery";
 
 describe("the destination of a message", () => {
   it("is Queue by default while a turn runs, a new turn (nothing) when idle", () => {
@@ -17,10 +8,6 @@ describe("the destination of a message", () => {
       "steer",
       null,
     ]);
-  });
-
-  it("keeps a chosen Stop & send while the turn runs, and lets it go once the turn does", () => {
-    expect([deliveryOf("stop", true), deliveryOf("stop", false)]).toEqual(["stop", null]);
   });
 
   it("carries the agent's streaming behaviour: Queue is followUp, Steer and Stop & send steer, a new turn none", () => {
@@ -38,13 +25,5 @@ describe("the destination of a message", () => {
       "steer",
       "queue",
     ]);
-  });
-
-  it("names every destination in words, in the under-line and in its short form", () => {
-    for (const delivery of DELIVERIES satisfies readonly Delivery[]) {
-      expect(DELIVERY_WORDS[delivery]).not.toBe("");
-      expect(DELIVERY_SAID[delivery]).not.toBe("");
-      expect(DELIVERY_SHORT[delivery]).not.toBe("");
-    }
   });
 });

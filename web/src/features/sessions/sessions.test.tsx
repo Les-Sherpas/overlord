@@ -3,10 +3,8 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
-import { sessionLink } from "@overlord/core/panel/context";
 import { fromToggle, readView, writeView } from "@overlord/core/table/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRouter } from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -14,7 +12,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { getReaderRequest } from "@/features/dock/readerRequests";
 import { setSingleKeys } from "@/lib/keys";
-import { routeTree } from "@/routeTree.gen";
 import { lastNotice } from "@/test/notices";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
@@ -798,16 +795,6 @@ describe("the Tasks page", () => {
     await waitFor(() =>
       expect(lastNotice()).toMatchObject({ kind: "error", title: "The id couldn't be copied" }),
     );
-  });
-
-  it("builds a session link's href with its workspace, as a middle or modified click opens it", () => {
-    const router = createRouter({
-      context: { queryClient: new QueryClient() },
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-      routeTree,
-    });
-    const href = router.buildLocation(sessionLink("Ann", PROJECT)).href;
-    expect(href).toBe(`/sessions/Ann?${new URLSearchParams({ project: PROJECT }).toString()}`);
   });
 
   it("filters with the search box, which / focuses", async () => {

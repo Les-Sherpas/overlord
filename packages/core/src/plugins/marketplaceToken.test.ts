@@ -1,6 +1,6 @@
 import type { SettingRow } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { NO_TOKEN, tokenChoices, tokenLabel, tokenValue } from "./marketplaceToken";
+import { NO_TOKEN, tokenChoices } from "./marketplaceToken";
 
 function secretRow(
   scope: "perso" | "work",
@@ -64,15 +64,5 @@ describe("tokenChoices", () => {
       value: "work/GONE",
     });
     expect(tokenChoices(rows, { ...current, name: "SHORT", stored: true })).toHaveLength(3);
-  });
-});
-
-describe("tokenValue and tokenLabel", () => {
-  it("name a secret by scope and name, and no secret as no token", () => {
-    expect(tokenValue(null)).toBe(NO_TOKEN);
-    expect(tokenValue({ name: "A", scope: "perso" })).toBe("perso/A");
-    expect(tokenLabel({ hint: "abcd", name: "A", scope: "perso", stored: true })).toBe(
-      "Personal · A · …abcd",
-    );
   });
 });

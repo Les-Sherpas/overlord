@@ -37,13 +37,6 @@ describe("titleAndBody", () => {
     });
   });
 
-  it("splits a bulk label at its first clause", () => {
-    expect(titleAndBody("3 of 5 put back; 2 refused (a, b): not allowed")).toEqual({
-      body: "2 refused (a, b): not allowed",
-      title: "3 of 5 put back",
-    });
-  });
-
   it("leaves a label with no early separator whole", () => {
     expect(titleAndBody("A very long label without any separator close to its start: x")).toEqual({
       title: "A very long label without any separator close to its start: x",

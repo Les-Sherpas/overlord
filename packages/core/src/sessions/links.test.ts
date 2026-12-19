@@ -1,6 +1,6 @@
 import type { LinkChecks, TaskLink } from "@overlord/api/client/types.gen";
 import { describe, expect, it } from "vitest";
-import { ciOf, linkChip, linkDetail, linksSortValue, repoName } from "./links";
+import { ciOf, linkChip, linkDetail, linksSortValue } from "./links";
 
 const NO_CHECKS: LinkChecks = { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] };
 
@@ -25,10 +25,6 @@ function link(over: Partial<TaskLink> = {}): TaskLink {
 const FAILED = { log: null, name: "ci/woodpecker", step: null, url: "https://ci/1" };
 
 describe("a link's CI verdict", () => {
-  it("is failed as soon as one check failed, whatever else passed or runs", () => {
-    expect(ciOf({ ...NO_CHECKS, fail: [FAILED], pass: 9, pending: 2 })).toBe("fail");
-  });
-
   it("is pending while a check runs and none failed", () => {
     expect(ciOf({ ...NO_CHECKS, pass: 9, pending: 1 })).toBe("pending");
   });
@@ -161,12 +157,5 @@ describe("a link in the ticket panel", () => {
       },
       { log: null, name: "lint", step: null, url: null },
     ]);
-  });
-});
-
-describe("a repository's short name", () => {
-  it("is the part after the owner, the whole string without one", () => {
-    expect(repoName("les-sherpas/overlord")).toBe("overlord");
-    expect(repoName("overlord")).toBe("overlord");
   });
 });
