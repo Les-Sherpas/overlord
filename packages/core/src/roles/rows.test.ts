@@ -2,11 +2,7 @@ import type { WatcherOut } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
-import {
-  roleRows,
-  watcherLines,
-  watcherState,
-} from "./rows";
+import { roleRows, watcherLines, watcherState } from "./rows";
 
 function watcher(over: Partial<WatcherOut>): WatcherOut {
   return { error: null, held: false, last_ok: null, stale: false, state: null, ...over };

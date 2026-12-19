@@ -1,5 +1,6 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { shown } from "@overlord/api/snapshot";
+import type { Vocab } from "@overlord/api/vocab";
 import { type PanelLink, sessionLink, ticketLink } from "@overlord/core/panel/context";
 import { boardSlots, type RoleRow, roleRows } from "@overlord/core/roles/rows";
 import type { View } from "@overlord/core/table/view";
