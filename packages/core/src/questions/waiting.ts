@@ -1,7 +1,7 @@
 import type { AskJson, Snapshot } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
 import { type UserApprovalCard, userApprovalCards } from "../approvals/approvals";
-import { parseAsk } from "../asks/parseForm";
+import { type AskPart, parseAsk } from "../asks/parseForm";
 import { type ApprovalCardView, approvalCards } from "../node/approval";
 import { word } from "../vocab";
 
@@ -10,6 +10,22 @@ export function workspaceSessions(panel: Snapshot): string[] {
   const names = (panel.table.sessions ?? []).map((s) => s.name);
   const main = panel.table.workspace.main ?? null;
   return main === null || names.includes(main) ? names : [...names, main];
+}
+
+/**
+ * The part of a parsed ask a reader shows as its title instead of in the body: the first visible part when it is prose,
+ * else -1 (a form opening on a field keeps every part in the body). `parts` is `parseAsk(html)`.
+ */
+export function headlinePartIndex(parts: readonly AskPart[]): number {
+  const at = parts.findIndex((part) => part.kind !== "hidden");
+  return at >= 0 && parts[at]?.kind === "prose" ? at : -1;
+}
+
+/** An ask's title for a reader: its first paragraph (`headlinePartIndex`), else its whole prose as `askProse` says it. */
+export function askHeadline(html: string): string {
+  const parts = parseAsk(html);
+  const part = parts[headlinePartIndex(parts)];
+  return part?.kind === "prose" ? part.text : askProse(html);
 }
 
 /**

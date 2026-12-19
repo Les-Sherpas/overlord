@@ -1,7 +1,9 @@
+import type { AskPart, CardControl } from "@overlord/core/asks/parseForm";
 import type { PendingAsk } from "@overlord/core/asks/reply";
-import { useAskForm } from "@overlord/core/asks/useAskForm";
+import { type AskFormState, useAskForm } from "@overlord/core/asks/useAskForm";
 import { usePanel } from "@overlord/core/panel/context";
-import { useRef, useState } from "react";
+import { headlinePartIndex } from "@overlord/core/questions/waiting";
+import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { Button } from "@/components/atoms/Button";
@@ -34,9 +36,12 @@ export function DeclineAsk({
   busy,
   declining,
   onDecline,
+  label = "Decline to answer…",
 }: {
   readonly session: string;
   readonly busy: boolean;
+  /** The closed button's words: the reader's action bar says "Decline…". */
+  readonly label?: string;
   /** Whether the decline is in flight: its button then says so. */
   readonly declining: boolean;
   readonly onDecline: () => void;
@@ -59,7 +64,7 @@ export function DeclineAsk({
         type="button"
         variant="ghost"
       >
-        Decline to answer…
+        {label}
       </Button>
     );
   }
@@ -99,7 +104,7 @@ export function DeclineAsk({
 }
 
 /** How far the form is: what to fix once Send was refused, else what is answered. */
-function Progress({
+export function Progress({
   questions,
   done,
   problems,
@@ -123,47 +128,86 @@ function Progress({
   );
 }
 
+/** The cards of a `<booldeck>` among a form's parts, in order. */
+export function cardsOf(parts: readonly AskPart[]): readonly CardControl[] {
+  return parts.filter((part): part is CardControl => part.kind === "card");
+}
+
 /**
- * A session's `ask` form, answered in place in its Questions row: read as the agent reads it, the session's own text
- * kept around its questions, every constraint checked before anything is sent, since the agent fails the whole ask on a
- * reply it refuses. A refusal leaves the answers in place and says the reply was not sent only when overlordd said so.
- * Closing the list keeps the ask waiting and its draft; Decline ends the ask, and asks first. Once overlordd took the
- * reply the row says so until the next snapshot takes it away.
+ * A booldeck's progress in one line over a single-colour bar: "3 of 7 answered · 2 Yes · 1 No". The bar fills with the
+ * answered share and is never green or red: only the chosen button of a card is tinted.
  */
-export function AskForm({ ask }: { readonly ask: PendingAsk }) {
-  const { act, project } = usePanel();
+export function TriageProgress({ cards }: { readonly cards: readonly CardControl[] }) {
+  const yes = cards.filter((card) => card.value === true).length;
+  const no = cards.filter((card) => card.value === false).length;
+  const done = yes + no;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <p className="text-xs text-muted-foreground tabular-nums" data-triage-progress="">
+        {done} of {cards.length} answered · {yes} Yes · {no} No
+        {done < cards.length ? ` · ${cards.length - done} skipped stay unanswered` : ""}
+      </p>
+      <div
+        aria-label="Cards answered"
+        aria-valuemax={cards.length}
+        aria-valuemin={0}
+        aria-valuenow={done}
+        className="h-1 overflow-hidden rounded-full bg-muted"
+        role="progressbar"
+      >
+        <div
+          className="h-full bg-primary"
+          style={{ width: `${cards.length === 0 ? 0 : (done / cards.length) * 100}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The fields of an ask's form, drawn from `state` (one `useAskForm` result, which the caller owns so its Send can sit
+ * elsewhere): the session's prose, its controls and a booldeck's progress, then the answer's trouble and `children`.
+ * `formId` lets a button outside the form submit it (`form={formId}`); `locked` shows the answers read-only and
+ * sends nothing, for an ask that was settled elsewhere.
+ */
+export function AskFormFields({
+  ask,
+  state,
+  formId,
+  locked = false,
+  headlineShown = false,
+  children,
+}: {
+  readonly ask: PendingAsk;
+  readonly state: AskFormState;
+  readonly formId?: string;
+  /** The reader shows the first paragraph as its title (`headlinePartIndex`): the form leaves it out. */
+  readonly headlineShown?: boolean;
+  readonly locked?: boolean;
+  readonly children?: ReactNode;
+}) {
   const form = useRef<HTMLFormElement>(null);
-  const {
-    answeredCount,
-    decline,
-    lead,
-    parts,
-    problemOf,
-    problems,
-    questionCount,
-    sending,
-    setPart,
-    submit,
-    taken,
-    tried,
-    trouble,
-  } = useAskForm({ act, ask, project });
-  if (taken) {
-    return <p className="text-xs text-muted-foreground">Sent to {ask.session}.</p>;
-  }
+  const { lead, parts, problemOf, setPart, submit, tried, trouble } = state;
+  const cards = cardsOf(parts);
+  const firstCard = parts.findIndex((part) => part.kind === "card");
+  const headline = headlineShown ? headlinePartIndex(parts) : -1;
   return (
     <form
       aria-label={`${ask.session}'s ask`}
       className="flex min-w-0 flex-col gap-3"
+      id={formId}
       noValidate
       onKeyDown={(event) => {
-        if (isSendChord(event)) {
+        if (!locked && isSendChord(event)) {
           event.preventDefault();
           event.currentTarget.requestSubmit();
         }
       }}
       onSubmit={(event) => {
         event.preventDefault();
+        if (locked) {
+          return;
+        }
         const bad = submit();
         if (bad !== null) {
           controlIn(form.current, `[data-part="${bad}"]`)?.focus();
@@ -172,11 +216,12 @@ export function AskForm({ ask }: { readonly ask: PendingAsk }) {
       ref={form}
     >
       {parts.map((part, at) =>
-        part.kind === "hidden" ? null : (
+        part.kind === "hidden" || at === headline ? null : (
           // biome-ignore lint/suspicious/noArrayIndexKey: the form fixes its parts, and two may share a name.
           <div className="min-w-0" data-part={at} key={at}>
+            {at === firstCard ? <TriageProgress cards={cards} /> : null}
             <AskPartView
-              disabled={false}
+              disabled={locked}
               session={ask.session}
               lead={at === lead}
               onChange={(next) => setPart(at, next)}
@@ -195,27 +240,51 @@ export function AskForm({ ask }: { readonly ask: PendingAsk }) {
           <AlertDescription className="text-pretty">{trouble.text}</AlertDescription>
         </Alert>
       )}
+      {children}
+    </form>
+  );
+}
+
+/**
+ * A session's `ask` form with its own Send and Decline under it: read as the agent reads it, the session's own text
+ * kept around its questions, every constraint checked before anything is sent, since the agent fails the whole ask on a
+ * reply it refuses. A refusal leaves the answers in place and says the reply was not sent only when overlordd said so.
+ * Decline ends the ask, and asks first. Once overlordd took the reply the form says so until the next snapshot takes
+ * the ask away. The Questions tab's reader draws `AskFormFields` itself, with Send in its pinned action bar.
+ */
+export function AskForm({ ask }: { readonly ask: PendingAsk }) {
+  const { act, project } = usePanel();
+  const state = useAskForm({ act, ask, project });
+  if (state.taken) {
+    return <p className="text-xs text-muted-foreground">Sent to {ask.session}.</p>;
+  }
+  return (
+    <AskFormFields ask={ask} state={state}>
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           aria-keyshortcuts={SEND_SHORTCUT.aria}
           className={`min-w-16 ${BUSY}`}
-          disabled={sending !== null}
+          disabled={state.sending !== null}
           focusableWhenDisabled
           size="xs"
           type="submit"
         >
-          {sending === "answer" ? "Sending…" : "Send"}
+          {state.sending === "answer" ? "Sending…" : "Send"}
         </Button>
-        <Progress done={answeredCount} problems={tried ? problems : 0} questions={questionCount} />
+        <Progress
+          done={state.answeredCount}
+          problems={state.tried ? state.problems : 0}
+          questions={state.questionCount}
+        />
         <span className="ml-auto">
           <DeclineAsk
-            busy={sending !== null}
-            declining={sending === "decline"}
-            onDecline={decline}
+            busy={state.sending !== null}
+            declining={state.sending === "decline"}
+            onDecline={state.decline}
             session={ask.session}
           />
         </span>
       </div>
-    </form>
+    </AskFormFields>
   );
 }

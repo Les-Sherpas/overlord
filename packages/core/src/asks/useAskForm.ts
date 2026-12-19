@@ -1,7 +1,28 @@
 import { useState } from "react";
 import { useAskDraft } from "./drafts";
-import { invalid } from "./parseForm";
+import { type AskPart, invalid } from "./parseForm";
 import { answered, type PendingAsk, type ReplyAct, replyOf, useAskReply } from "./reply";
+import type { ReplyTrouble } from "./replyTrouble";
+
+/** What `useAskForm` holds for one ask: its draft parts, what is wrong with each, how far it is, and its sends. */
+export type AskFormState = {
+  readonly answeredCount: number;
+  readonly decline: () => void;
+  /** Index of the paragraph that opens the ask, drawn at full contrast; -1 when none. */
+  readonly lead: number;
+  readonly parts: readonly AskPart[];
+  readonly problemOf: readonly (string | null)[];
+  readonly problems: number;
+  readonly questionCount: number;
+  readonly sending: "answer" | "decline" | null;
+  readonly setPart: (at: number, next: AskPart) => void;
+  /** Sends the answer; the index of the first part to fix when a constraint fails (nothing is sent), else null. */
+  readonly submit: () => number | null;
+  readonly taken: boolean;
+  readonly title: string | null;
+  readonly tried: boolean;
+  readonly trouble: ReplyTrouble | null;
+};
 
 /**
  * One ask's form as the Questions list draws it in place: the draft's parts and the answer's trouble, what is wrong with
@@ -16,7 +37,7 @@ export function useAskForm({
   readonly project: string;
   readonly ask: PendingAsk;
   readonly act: (a: ReplyAct) => void;
-}) {
+}): AskFormState {
   const draft = useAskDraft(project, ask);
   const { parts } = draft;
   const [taken, setTaken] = useState(false);

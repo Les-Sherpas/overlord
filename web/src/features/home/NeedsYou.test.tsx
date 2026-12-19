@@ -10,7 +10,7 @@ import {
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import { getQuestionsMenu } from "@/features/questions/questionsMenu";
+import { getReaderRequest } from "@/features/dock/readerRequests";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { NeedsYou } from "./NeedsYou";
 
@@ -146,12 +146,12 @@ describe("the home's Needs you strip", () => {
     expect(screen.getByText("Bob stopped · 1 ask")).toBeTruthy();
   });
 
-  it("only points at an ask: Open sends the owner to its row in the Questions list, and no answer is offered", async () => {
+  it("only points at an ask: Open sends the owner to its reader in the Questions tab, and no answer is offered", async () => {
     renderStrip();
     const strip = await screen.findByRole("region", { name: "Needs you" });
     expect(within(strip).queryByRole("button", { name: /^Answer/u })).toBeNull();
     await userEvent.click(within(strip).getByRole("button", { name: "Open Ann's ask" }));
-    expect(getQuestionsMenu()).toEqual({ ask: 1, open: true });
+    expect(getReaderRequest()).toMatchObject({ item: "ask:1", tab: "questions" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });

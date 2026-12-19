@@ -7,6 +7,14 @@
 import type { OpenParam } from "@overlord/core/files/search";
 import { type ScreenRegistry, screenRegistry } from "@overlord/core/plugins/registry";
 import { z } from "zod";
+import {
+  isReaderTab,
+  LIST_PLACE,
+  READER_TABS,
+  READING_WIDTH_PX,
+  type ReaderPlace,
+  type ReaderTab,
+} from "./readers";
 
 /** What a list page opens beside its table: one tab per opened item, keyed `<kind>:<id>`. */
 export type ItemKind = "todo" | "ticket" | "schedule";
@@ -103,7 +111,8 @@ export type Tab =
   | TerminalTab
   | BrowserTab
   | PromptTab
-  | ScreenTab;
+  | ScreenTab
+  | ReaderTab;
 
 export function isScreenTab(tab: string): tab is ScreenTab {
   return tab.startsWith("screen:");
@@ -164,6 +173,22 @@ export type DockState = {
   readonly screens: { readonly open: readonly ScreenTab[]; readonly order: readonly ScreenTab[] };
   /** The badge and sub-title each screen's frame set; kept across the frame's unmount, never persisted. */
   readonly screenStatus: Readonly<Partial<Record<ScreenTab, ScreenStatus>>>;
+  /** The width the two reader tabs share, null until the user drags it on one of them; persisted beside `width`. */
+  readonly readingWidth: number | null;
+  /** Each open reader tab's place (list or reader, cursor, scroll, filter); a tab is open while it has one. Never persisted. */
+  readonly readers: Readonly<Partial<Record<ReaderTab, ReaderPlace>>>;
+  /** What the dock showed before a reader tab took it, put back when that tab closes; null while none is open. Never persisted. */
+  readonly readerReturn: ReaderReturn | null;
+};
+
+/** What `open-reader` remembers of the dock it found, for `close-reader` to put back. */
+export type ReaderReturn = {
+  readonly active: Tab;
+  readonly folded: boolean;
+  readonly sheetOpen: boolean;
+  readonly full: boolean;
+  /** Opening folded the app sidebar to its icon rail: it is unfolded again when the last reader tab closes. */
+  readonly sidebarFolded: boolean;
 };
 
 export type DockAction =
@@ -219,6 +244,26 @@ export type DockAction =
       readonly badge: ScreenBadge | null;
     }
   | { readonly type: "set-screen-subtitle"; readonly key: ScreenTab; readonly text: string | null }
+  /**
+   * Opens reader tab `tab` and shows it: at `item`'s reader, or at its list (cursor kept) when `item` is null. The dock
+   * it found is remembered unless a reader tab already showed. `foldSidebar`: the caller folds the app sidebar to its
+   * icon rail so the frame fits a column, so the dock is revealed as the column it is about to become.
+   */
+  | {
+      readonly type: "open-reader";
+      readonly tab: ReaderTab;
+      readonly item: string | null;
+      readonly mode: DockMode;
+      readonly foldSidebar: boolean;
+    }
+  /** Closes reader tab `tab`; when it showed, the dock remembered by `open-reader` comes back. */
+  | { readonly type: "close-reader"; readonly tab: ReaderTab }
+  /** Moves within an open reader tab: list or reader, cursor, scroll, filter. */
+  | {
+      readonly type: "set-reader-place";
+      readonly tab: ReaderTab;
+      readonly patch: Partial<ReaderPlace>;
+    }
   /** The plugins loaded now: a screen tab none of them names is dropped. */
   | { readonly type: "prune-screens"; readonly live: readonly ScreenTab[] };
 
@@ -242,6 +287,9 @@ export const INITIAL: DockState = {
   notifications: false,
   prompts: [],
   screens: { open: [], order: [] },
+  readerReturn: null,
+  readers: {},
+  readingWidth: null,
   screenStatus: {},
   sheetOpen: false,
   terminals: [],
@@ -260,7 +308,7 @@ function fillsCore(tab: Tab): boolean {
   return tab === "files" || tab === "artifacts" || isPromptTab(tab);
 }
 
-/** The strip's tabs: Dashboard, Files, the resident plugin screens, the launcher screens opened, the items, the terminals, Artifacts, Notifications. */
+/** The strip's tabs: Dashboard, Files, the resident plugin screens, the launcher screens opened, the items, the terminals, Artifacts, Notifications, Questions, Blockers. */
 export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab[] {
   return [
     "dashboard",
@@ -273,7 +321,103 @@ export function tabsOf(state: DockState, registry: ScreenRegistry): readonly Tab
     ...state.prompts.map(promptTabOf),
     ...(state.artifact === null ? [] : (["artifacts"] as const)),
     ...(state.notifications ? (["notifications"] as const) : []),
+    ...READER_TABS.filter((tab) => state.readers[tab] !== undefined),
   ];
+}
+
+/** The open reader tab that is the active one; null when the active tab is no open reader tab. */
+export function activeReaderOf(state: Pick<DockState, "active" | "readers">): ReaderTab | null {
+  return isReaderTab(state.active) && state.readers[state.active] !== undefined
+    ? state.active
+    : null;
+}
+
+/** The width the active tab asks for, before the frame holds it (`drawnWidth`): the shared reading width on a reader tab. */
+export function wantedWidthOf(state: DockState): number {
+  return activeReaderOf(state) === null
+    ? (state.width ?? DEFAULT_WIDTH_PX)
+    : (state.readingWidth ?? READING_WIDTH_PX);
+}
+
+/**
+ * Opening a reader tab folds the app sidebar to its icon rail first when that alone keeps the dock a column: a desk
+ * frame (not a phone) under `DOCK_FITS_PX` that the fold's `gain` px (the rail's width less the icon rail's) bring to it.
+ */
+export function foldsSidebarToFit(phone: boolean, frame: number | null, gain: number): boolean {
+  return !phone && frame !== null && frame < DOCK_FITS_PX && frame + gain >= DOCK_FITS_PX;
+}
+
+/** Closing reader tab `tab` gives the app sidebar back: it is the last reader tab open and opening one folded the sidebar. */
+export function unfoldsSidebarOnClose(
+  state: Pick<DockState, "readerReturn" | "readers">,
+  tab: ReaderTab,
+): boolean {
+  return (
+    state.readers[tab] !== undefined &&
+    (state.readerReturn?.sidebarFolded ?? false) &&
+    READER_TABS.every((other) => other === tab || state.readers[other] === undefined)
+  );
+}
+
+function openReader(
+  state: DockState,
+  action: Extract<DockAction, { readonly type: "open-reader" }>,
+): DockState {
+  const was = state.readers[action.tab] ?? LIST_PLACE;
+  const place: ReaderPlace =
+    action.item === null ? { ...was, view: "list" } : { ...was, item: action.item, view: "reader" };
+  const kept = state.readerReturn;
+  const readerReturn: ReaderReturn =
+    activeReaderOf(state) !== null && kept !== null
+      ? { ...kept, sidebarFolded: kept.sidebarFolded || action.foldSidebar }
+      : {
+          active: state.active,
+          folded: state.folded,
+          full: state.full,
+          sheetOpen: state.sheetOpen,
+          sidebarFolded: action.foldSidebar || (kept?.sidebarFolded ?? false),
+        };
+  return reveal(
+    { ...state, readerReturn, readers: { ...state.readers, [action.tab]: place } },
+    action.tab,
+    action.foldSidebar ? "column" : action.mode,
+  );
+}
+
+function closeReader(state: DockState, tab: ReaderTab): DockState {
+  if (state.readers[tab] === undefined) {
+    return state;
+  }
+  const readers = { ...state.readers };
+  delete readers[tab];
+  const back = state.readerReturn;
+  const anyLeft = READER_TABS.some((other) => readers[other] !== undefined);
+  const next: DockState = { ...state, readerReturn: anyLeft ? back : null, readers };
+  if (state.active !== tab) {
+    return next;
+  }
+  return back === null
+    ? { ...next, active: "dashboard" }
+    : {
+        ...next,
+        active: back.active,
+        folded: back.folded,
+        full: back.full,
+        sheetOpen: back.sheetOpen,
+      };
+}
+
+function setReaderPlace(state: DockState, tab: ReaderTab, patch: Partial<ReaderPlace>): DockState {
+  const place = state.readers[tab];
+  if (place === undefined) {
+    return state;
+  }
+  const keys = Object.keys(patch) as (keyof ReaderPlace)[];
+  // A scroll reported again at the same offset leaves the state itself, so nothing draws again.
+  if (keys.every((key) => patch[key] === place[key])) {
+    return state;
+  }
+  return { ...state, readers: { ...state.readers, [tab]: { ...place, ...patch } } };
 }
 
 /** The tab that shows: the active one, else the Dashboard when its tab is not in the strip. */
@@ -504,7 +648,15 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
     case "set-sheet":
       return { ...state, full: action.open ? state.full : false, sheetOpen: action.open };
     case "set-width":
-      return { ...state, width: Math.round(action.width) };
+      return activeReaderOf(state) === null
+        ? { ...state, width: Math.round(action.width) }
+        : { ...state, readingWidth: Math.round(action.width) };
+    case "open-reader":
+      return openReader(state, action);
+    case "close-reader":
+      return closeReader(state, action.tab);
+    case "set-reader-place":
+      return setReaderPlace(state, action.tab, action.patch);
     case "set-full":
       return { ...state, full: action.full && action.fill };
     case "fit":
@@ -513,7 +665,10 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
   }
 }
 
-/** The column's width as drawn in a frame `frame` wide: the remembered one held between the minimum and what leaves the page its own. */
+/**
+ * The column's width as drawn in a frame `frame` wide: the wanted one (`wantedWidthOf`; null, the Dashboard's default)
+ * held between the minimum and what leaves the page its own.
+ */
 export function drawnWidth(width: number | null, frame: number | null): number {
   const wanted = width ?? DEFAULT_WIDTH_PX;
   return frame === null
@@ -558,6 +713,7 @@ const stored = z.object({
     .default([]),
   v: z.union([z.literal(1), z.literal(2)]),
   width: z.number().positive().nullable(),
+  readingWidth: z.number().positive().nullable().optional().default(null),
 });
 
 /** Where a workspace's dock is remembered in this browser. */
@@ -565,16 +721,21 @@ export function storageKey(project: string): string {
   return `overlord-dock:${project}`;
 }
 
-/** The part of `state` that survives a reload. */
+/**
+ * The part of `state` that survives a reload. A reader tab is not: while one shows, the dock it took over (its tab and
+ * fold) is what a reload comes back to.
+ */
 export function persistedOf(state: DockState): string {
+  const back = activeReaderOf(state) === null ? null : state.readerReturn;
   return JSON.stringify({
-    active: state.active,
+    active: back?.active ?? state.active,
     artifact: state.artifact,
     files: state.files,
-    folded: state.folded,
+    folded: back?.folded ?? state.folded,
     prompts: state.prompts,
     screens: state.screens,
     terminals: state.terminals.map(({ id, title }) => ({ id, title })),
+    readingWidth: state.readingWidth,
     v: 2,
     width: state.width,
   });
@@ -590,7 +751,8 @@ export function restore(raw: string | null): DockState {
     if (!read.success) {
       return INITIAL;
     }
-    const { active, artifact, files, folded, prompts, screens, terminals, width } = read.data;
+    const { active, artifact, files, folded, prompts, readingWidth, screens, terminals, width } =
+      read.data;
     const restored = {
       ...INITIAL,
       artifact,
@@ -604,6 +766,7 @@ export function restore(raw: string | null): DockState {
         key: terminalTabOf(id),
         title,
       })),
+      readingWidth,
       width,
     };
     const live = tabsOf(restored, NO_SCREENS);

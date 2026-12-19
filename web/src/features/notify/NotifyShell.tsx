@@ -5,13 +5,13 @@ import { askKey } from "@overlord/core/notify/centre";
 import { firstSentence } from "@overlord/core/notify/words";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
-import { openQuestionsAt as openAsk } from "@/features/questions/questionsMenu";
+import { openQuestionsAt as openAsk } from "@/features/dock/readerRequests";
 import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
 import { useApprovalOutcomes } from "./useApprovalOutcomes";
 
 /**
- * A session's question as it arrives pops up as a decision: who asks and what; Open opens the Questions list at it, the one place it is
+ * A session's question as it arrives pops up as a decision: who asks and what; Open opens the Questions tab at it, the one place it is
  * answered. The asks open when the page loads only count on the bell; an ask answered anywhere
  * takes its pop-up away.
  */

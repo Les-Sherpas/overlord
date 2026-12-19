@@ -6,7 +6,7 @@ import type {
   Tab,
   TerminalTab,
 } from "@overlord/core/dock/state";
-import { BellIcon, type LucideIcon } from "lucide-react";
+import { BellIcon, CircleQuestionMarkIcon, type LucideIcon, OctagonAlertIcon } from "lucide-react";
 import type { DockApi } from "../DockProvider";
 
 /** The tabs the dock always knows by name; every other tab kind is a prefixed key (item, terminal, browser, prompt, screen). */
@@ -22,6 +22,16 @@ export type BuiltinTabStrip = {
 
 /** One entry per built-in tab: a new one fails to compile until the strip knows it (the dock's bodies are `BODIES`). */
 export const BUILTIN_TABS: Readonly<Record<BuiltinTab, BuiltinTabStrip>> = {
+  blockers: {
+    close: (dock) => dock.readers.close("blockers"),
+    Icon: OctagonAlertIcon,
+    label: "Blockers",
+  },
+  questions: {
+    close: (dock) => dock.readers.close("questions"),
+    Icon: CircleQuestionMarkIcon,
+    label: "Questions",
+  },
   artifacts: {
     close: (dock) => dock.closeArtifacts(),
     Icon: null,
