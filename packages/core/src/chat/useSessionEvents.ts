@@ -291,17 +291,14 @@ export function useSessionEvents(
      * conversation drawn, so a read `after` it appends to what is on screen. A conversation the page held when it left
      * starts at its cursor: the first read is only what came after it.
      */
-    let held: string | null = committed.current.cursor;
-    if (held === null) {
+    const kept = conversations.conversation(project, session);
+    let held: string | null = kept?.cursor ?? null;
+    if (kept !== null && committed.current.cursor === null) {
       // Drawn empty, yet the cache holds the conversation: another chat of this session left it in the very commit
       // that mounted this one, after this one rendered (a route change that remounts the page renders the new chat
       // before the old one's cleanup keeps). Draw what it kept and read on from its cursor.
-      const kept = conversations.conversation(project, session);
-      if (kept !== null) {
-        held = kept.cursor;
-        dispatch({ held: kept, shows: showsKey(project, session), type: "open" });
-        setLoaded(true);
-      }
+      dispatch({ held: kept, shows: showsKey(project, session), type: "open" });
+      setLoaded(true);
     }
     /** A rewind's read of the latest page is pending: what the page held no longer stands, and leaving forgets it. */
     let rewound = false;
