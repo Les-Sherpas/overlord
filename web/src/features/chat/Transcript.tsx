@@ -296,7 +296,8 @@ export function Transcript({
   const stored = useQuery(lensesQuery(project, { placement: "chat", session }));
   const { revised, streaming, turns } = useTranscriptModel(
     state,
-    stored.data?.lenses ?? NO_LENSES,
+    // Held back until the transcript is read: before that, a lens a call anchors would show as unanchored.
+    loading ? NO_LENSES : (stored.data?.lenses ?? NO_LENSES),
     !history.more,
   );
   // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
