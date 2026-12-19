@@ -235,6 +235,21 @@ describe("overlord-merge-guard", () => {
     expect(await handler(bash("x"), ctx)).toEqual({ block: true, reason: "refused" });
     expect(said[0]?.text).toContain("not recorded (overlordd down)");
   });
+
+  it("two gates fired together run one after the other: the second sees the first's state", async () => {
+    const states: unknown[] = [];
+    let calls = 0;
+    const handler = handlerOf(WORKER, async (_verb, request) => {
+      states.push((request as { state: unknown }).state);
+      calls += 1;
+      const n = calls;
+      await Bun.sleep(20);
+      return { block: false, state: n };
+    });
+    const { ctx } = notices();
+    await Promise.all([handler(bash("ls"), ctx), handler(bash("pwd"), ctx)]);
+    expect(states).toEqual([null, 1]);
+  });
 });
 
 type Vectors = {

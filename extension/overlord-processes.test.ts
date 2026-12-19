@@ -193,6 +193,20 @@ describe("overlord-processes: the bash block", () => {
       { level: "warning", message: "overlord-processes: boom; bash is not sent to run_process" },
     ]);
   });
+
+  it("two bash gates fired together run one after the other: the second sees the first's state", async () => {
+    const states: unknown[] = [];
+    const loaded = load(SESSION, async (verb, request) => {
+      if (verb[1] === "process-queueing") {
+        return { queueing: true };
+      }
+      states.push((request as { state: unknown }).state);
+      await Bun.sleep(20);
+      return { launches: false, state: states.length };
+    });
+    await Promise.all([block(loaded.handler, "ls"), block(loaded.handler, "pwd")]);
+    expect(states).toEqual([null, 1]);
+  });
 });
 
 describe("overlord-processes: the status command", () => {

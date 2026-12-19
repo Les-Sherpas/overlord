@@ -14,7 +14,9 @@ A test goes only when both of these hold:
   cargo-mutants' for Rust.
 
 Tests that guard something no mutant reaches are kept whole: policy gates, packaging and asset checks, wire-format and
-schema contracts, and the `scripts/` gate tests. The rule also left these areas alone:
+schema contracts, the `scripts/` gate tests, and concurrency behaviour (calls run one at a time, deduplicated or
+single-flight). Neither Stryker nor cargo-mutants mutates a serialization or a `??=` into a form that only concurrent
+calls expose. The rule also left these areas alone:
 
 - `web/src/features/chat/`, which another task is changing;
 - `crates/ecluse`, which is moving to its own repository;
@@ -46,7 +48,7 @@ schema contracts, and the `scripts/` gate tests. The rule also left these areas 
 | Suite | Tests before | Tests after | Mutants checked | Killed before | Killed after | Survived (after) |
 |---|---|---|---|---|---|---|
 | vitest (`web/`, `packages/`) | 3333 | 3238 | 2217 (covered by the candidates) | 1978 | 2010 | 155 |
-| `extension/` (bun) | 135 | 111 | 1310 | 1106 | 1106 | 204 |
+| `extension/` (bun) | 135 | 114 | 1310 | 1106 | 1106 | 204 |
 | `plugin-sdk/` (bun) | 38 | 34 | 407 | 322 | 322 | 85 |
 
 - **Killed counts.** "Killed" includes Stryker's timeouts.
@@ -77,12 +79,12 @@ contract test already pins, or a second assertion on a branch an integration tes
 The removed tests, by file:
 
 - `extension/lib/overlord.test.ts`: "a reply of %s is no JSON object"; "sends no stdin when there is none"
-- `extension/overlord-ask.test.ts`: "keeps the form through `overlord ask raise` and returns at once, naming the answer's marker"; "a form overlordd refuses is not shown, and says why"
-- `extension/overlord-clean.test.ts`: "leaves a result alone when nothing in it was cleaned"; "leaves every result untouched and posts nothing while cleaning is inactive"; "asks overlordd once for results that arrive together"; "lets a result pass untouched only when overlordd said cleaning is inactive"
-- `extension/overlord-merge-guard.test.ts`: "a call already running when the refusal came does not clear it, and the turn's end does"; "two gates fired together run one after the other: the second sees the first's state"
+- `extension/overlord-ask.test.ts`: "%s gets the shadowed `ask` too, and the status command"; "keeps the form through `overlord ask raise` and returns at once, naming the answer's marker"; "a form overlordd refuses is not shown, and says why"
+- `extension/overlord-clean.test.ts`: "leaves a result alone when nothing in it was cleaned"; "leaves every result untouched and posts nothing while cleaning is inactive"; "lets a result pass untouched only when overlordd said cleaning is inactive"
+- `extension/overlord-merge-guard.test.ts`: "a call already running when the refusal came does not clear it, and the turn's end does"
 - `extension/overlord-peers.test.ts`: "is refused mid-turn, so overlordd's new_session never aborts a running turn"
-- `extension/overlord-processes.test.ts`: "two bash gates fired together run one after the other: the second sees the first's state"; "an answer without a trailing newline still counts"; "aborted, the runner still answers: its answer stands"
-- `extension/overlord-ticket-card.test.ts`: "returns at once, saying what was shown"
+- `extension/overlord-processes.test.ts`: "an answer without a trailing newline still counts"; "aborted, the runner still answers: its answer stands"
+- `extension/overlord-ticket-card.test.ts`: "%s gets the status command and no tool"; "returns at once, saying what was shown"
 - `packages/api/src/auth.test.ts`: "starts at the platform's overlordd, carrying the in-app redirect encoded"
 - `packages/api/src/contract.test.ts`: "take a compaction as the agent answers it, its file details included"; "take an open answer carrying more than it names, whatever the type of the rest"; "takes an assembly's pieces, each source tagged by its kind, overlord's own marked generated"; "takes a role's stack, a missing part tagged as such, and its generated texts in reading order"; "takes a rule with its place, and a write whose rebrief failed, named"
 - `packages/api/src/terminal/terminal.test.ts`: "opens the workspace's home when no place is named"
@@ -163,3 +165,14 @@ most:
   Only the mutants the removed tests cover were measured. Removing a test can only change those.
 - **Mutation base.** The mutation runs used the pre-rebase base `79305a5a6`. The rebase dropped every removal whose
   test changed on main.
+- **Concurrency guards.** No mutant of either tool reaches them, so a scoped mutation run cannot show their tests are
+  needed. Review found three such tests in the first cut, and they are restored:
+  - "two gates fired together run one after the other" in `extension/overlord-merge-guard.test.ts`;
+  - the same test in `extension/overlord-processes.test.ts`;
+  - "asks overlordd once for results that arrive together" in `extension/overlord-clean.test.ts`.
+
+  Each now fails under the mutation that removes its guard:
+  - `return gate(event, ctx)` in place of the `chain` in both gates;
+  - `checking = ` in place of `checking ??= ` in `overlord-clean.ts`.
+
+  No other removed test runs calls concurrently.

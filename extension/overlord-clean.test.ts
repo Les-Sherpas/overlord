@@ -161,6 +161,14 @@ describe("overlord-clean", () => {
     expect(fake.gets).toBe(2);
   });
 
+  it("asks overlordd once for results that arrive together", async () => {
+    const fake = overlordd(false);
+    const loaded = load(fake.url);
+    const ctx = notices().ctx;
+    await Promise.all([1, 2, 3].map(() => loaded.handler?.(result("x"), ctx)));
+    expect(fake.gets).toBe(1);
+  });
+
   it("withholds every text block with one warning when overlordd cannot be reached", async () => {
     const fake = overlordd(true);
     const url = fake.url;
