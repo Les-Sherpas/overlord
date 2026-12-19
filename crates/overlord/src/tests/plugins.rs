@@ -1028,9 +1028,36 @@ fn consent_rig_with(
     block_rig(&blocks, script)
 }
 
+/// An age key pair for `f`'s secrets store, so a secret can be sealed and opened.
+fn with_age_key(f: &mut Fixture) {
+    #[expect(
+        deprecated,
+        reason = "the code under test opens X25519 identities only, so test keys are X25519"
+    )]
+    let identity = age::x25519::Identity::generate();
+    let keys = f.world.root().join("keys.txt");
+    std::fs::write(
+        &keys,
+        format!(
+            "{}\n",
+            age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
+        ),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .clone()
+        .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
+        .with(
+            "OVERLORD_BACKUP_RECIPIENT",
+            identity.to_public().to_string(),
+        );
+}
+
 /// [`consent_rig_with`] for plugins given their whole Overlord block.
 fn block_rig(plugins: &[(&str, Value)], script: impl FnOnce(FakeExec) -> FakeExec) -> Consent {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    with_age_key(&mut fixture);
     let tmp = tempfile::tempdir().unwrap();
     let mut listed = Vec::new();
     for (name, block) in plugins {
@@ -1913,11 +1940,12 @@ async fn under_the_reserve_a_plugin_waits_for_the_reset_without_reaching_github(
     .await;
     assert_eq!(held.status, StatusCode::TOO_MANY_REQUESTS, "{}", held.text);
     assert_eq!(held.json()["code"], "rate_limited");
-    assert!(
-        held.error().contains("has 999 points left until")
-            && held.error().contains(&format!("(epoch {reset})")),
-        "{}",
-        held.text
+    assert!(held.error().contains("has 999 points left until"), "{}", held.text);
+    assert_eq!(held.json()["reason"]["kind"], "rate_limit");
+    assert_eq!(
+        held.json()["reason"]["reset_ts"].as_f64(),
+        Some(reset),
+        "the reset in the reason, for the screen to say when"
     );
     assert_eq!(
         seen.lock().unwrap().len(),
@@ -4064,28 +4092,7 @@ mod marketplace_token {
 
     fn rig() -> Rig {
         let mut f = Fixture::new();
-        #[expect(
-            deprecated,
-            reason = "the code under test opens X25519 identities only, so test keys are X25519"
-        )]
-        let identity = age::x25519::Identity::generate();
-        let keys = f.world.root().join("keys.txt");
-        std::fs::write(
-            &keys,
-            format!(
-                "{}\n",
-                age::secrecy::ExposeSecret::expose_secret(&identity.to_string())
-            ),
-        )
-        .unwrap();
-        f.env = f
-            .env
-            .clone()
-            .with("SOPS_AGE_KEY_FILE", keys.to_string_lossy())
-            .with(
-                "OVERLORD_BACKUP_RECIPIENT",
-                identity.to_public().to_string(),
-            );
+        super::with_age_key(&mut f);
         SecretStore::new(&f.open_db(), &f.env)
             .put(Scope::Perso, SECRET, TOKEN, T0, PutKind::Set, false)
             .unwrap();
