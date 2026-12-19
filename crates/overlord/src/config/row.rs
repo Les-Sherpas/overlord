@@ -227,21 +227,24 @@ pub enum PanelFlag {
     Todos,
     /// The watcher's progress: the Tasks table's Progress column and a task's panel Progress row.
     Progress,
+    /// The Tasks page's Graph view: its Table | Graph switch; off draws the Table whatever the URL or stored view says.
+    Graph,
 }
 
 impl PanelFlag {
-    pub const ALL: [PanelFlag; 4] = [
+    pub const ALL: [PanelFlag; 5] = [
         PanelFlag::Roles,
         PanelFlag::Pins,
         PanelFlag::Todos,
         PanelFlag::Progress,
+        PanelFlag::Graph,
     ];
 
     /// The section-visibility preferences: `Section::Panel` rows, on by default.
     pub const SECTIONS: [PanelFlag; 3] = [PanelFlag::Roles, PanelFlag::Pins, PanelFlag::Todos];
 
     /// The experimental flags, the progress flag first: `Section::Experimental` rows, off by default.
-    pub const EXPERIMENTAL: [PanelFlag; 1] = [PanelFlag::Progress];
+    pub const EXPERIMENTAL: [PanelFlag; 2] = [PanelFlag::Progress, PanelFlag::Graph];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -249,6 +252,7 @@ impl PanelFlag {
             PanelFlag::Pins => "pins",
             PanelFlag::Todos => "todos",
             PanelFlag::Progress => "progress",
+            PanelFlag::Graph => "graph",
         }
     }
 
@@ -259,6 +263,7 @@ impl PanelFlag {
             PanelFlag::Pins => "panel.section.pins",
             PanelFlag::Todos => "panel.section.todos",
             PanelFlag::Progress => "panel.section.progress",
+            PanelFlag::Graph => "panel.section.graph",
         }
     }
 
@@ -266,7 +271,7 @@ impl PanelFlag {
     pub const fn fallback(self) -> &'static str {
         match self {
             PanelFlag::Roles | PanelFlag::Pins | PanelFlag::Todos => "on",
-            PanelFlag::Progress => "off",
+            PanelFlag::Progress | PanelFlag::Graph => "off",
         }
     }
 }

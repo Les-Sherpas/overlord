@@ -51,6 +51,9 @@ function Page({
   );
 }
 
+/** The snapshot with the Graph view's experimental flag off. */
+const GRAPH_OFF = { ...SNAPSHOT, sections: { ...SNAPSHOT.sections, graph: false } };
+
 const meta = {
   args: {
     hrefOf: () => "#",
@@ -92,3 +95,6 @@ export const GraphModeEmptyDark: Story = {
   globals: { theme: "dark" },
   render: () => <Page initial="graph" snapshot={ALL_CLOSED} />,
 };
+
+/** The Graph view's experimental flag off: no switch in the header, and the table though the stored view is Graph. */
+export const GraphFlagOff: Story = { render: () => <Page initial="graph" snapshot={GRAPH_OFF} /> };

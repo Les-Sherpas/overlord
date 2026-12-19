@@ -918,6 +918,8 @@ export function graphSnapshot(
     blockers,
     status: SNAPSHOT.status === null ? null : { ...SNAPSHOT.status, merge_slots, sessions },
     projects: [],
+    // The Graph view's experimental flag on: these fixtures exist to draw it.
+    sections: { ...SNAPSHOT.sections, graph: true },
     table: { ...SNAPSHOT.table, sessions: [], subjects: [...subjects, ...closed] },
   };
   if (opts.projects !== true) {

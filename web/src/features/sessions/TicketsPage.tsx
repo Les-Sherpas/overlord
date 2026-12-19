@@ -108,6 +108,9 @@ export function TicketsPage({
   // The watcher's progress behind its experimental flag, off unless the workspace turned it on: it covers the Progress
   // column and the panel's Progress fact and nothing else.
   const progress = flagOn(snapshot, "progress", false);
+  // The Graph view behind its experimental flag: off hides the Table | Graph switch and draws the table, whatever mode
+  // the URL or the stored preference asks for.
+  const graphOn = flagOn(snapshot, "graph", false);
   const phone = useIsMobile();
   const reduced = useReducedMotion();
   const graph = useMemo(() => taskGraphOf(snapshot, rows), [snapshot, rows]);
@@ -120,7 +123,7 @@ export function TicketsPage({
         ? "project"
         : "repo";
   const [lit, setLit] = useState<PulseClass | null>(null);
-  const graphShown = mode === "graph" && rows.length > 0;
+  const graphShown = graphOn && mode === "graph" && rows.length > 0;
   const list = useDataTable<PanelRow>({
     columns: panelColumns({
       asks,
@@ -202,7 +205,7 @@ export function TicketsPage({
         </ItemSlot>
         <PageHeader
           actions={
-            onMode === undefined ? undefined : (
+            onMode === undefined || !graphOn ? undefined : (
               <ToggleGroup
                 aria-label="View"
                 onValueChange={(next) => {

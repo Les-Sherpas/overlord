@@ -122,6 +122,7 @@ Each setting keeps its meaning in every tier; a tier only picks its default.
 | `chat.brief` (per browser) | Preference, read when `feature.brief.fold` is on | — | open | open |
 | `panel.section.roles`, `panel.section.pins/todos` | Preferences | on | on | on |
 | `panel.section.progress` | Experimental, off until the feature is ready; shown on the settings page's Experimental tab | off | off | off |
+| `panel.section.graph` | Experimental, off until the Tasks page's Graph view is ready; shown on the settings page's Experimental tab | off | off | off |
 ## Closed-loop rules per tier
 
 1. **Alert remedies.** Every remedy is a message to the main session ("Switch <name> to a model that works…", `web/src/features/workspace/Alerts.tsx:89`), so no tier needs the model picker to act on one.

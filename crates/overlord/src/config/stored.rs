@@ -496,6 +496,10 @@ fn flag_note(flag: PanelFlag, v: &Vocabulary) -> String {
             many(v, TermId::Ticket),
             word(v, TermId::Ticket, Say::ONE)
         ),
+        PanelFlag::Graph => format!(
+            "Off (the default) hides the Table | Graph switch of the {} page, which always draws the table. On offers the Graph view.",
+            many(v, TermId::Ticket)
+        ),
     }
 }
 
@@ -507,6 +511,7 @@ fn flag_heading(flag: PanelFlag, v: &Vocabulary) -> String {
         PanelFlag::Pins => word(v, TermId::Pinned, sentence_many),
         PanelFlag::Todos => word(v, TermId::Todo, sentence_many),
         PanelFlag::Progress => "Progress".to_owned(),
+        PanelFlag::Graph => "Graph view".to_owned(),
     }
 }
 
@@ -1536,6 +1541,7 @@ pub const STORED: &[StoredSpec] = &[
     flag_spec!(PanelFlag::Pins),
     flag_spec!(PanelFlag::Todos),
     flag_spec!(PanelFlag::Progress),
+    flag_spec!(PanelFlag::Graph),
 ];
 
 /// The stored setting `id`.
