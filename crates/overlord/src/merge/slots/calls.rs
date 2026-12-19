@@ -19,8 +19,9 @@ pub fn require_orchestrator(db: &Db, key: &str, session: &str, does: &str) -> Re
         return Ok(());
     }
     Err(Error::refused(format!(
-        "only the orchestrator {does} (you are {session}): order a slot with `merge order`, attach your pull \
-         request, mark it ready, then end your turn: overlord tells you when it is called"
+        "only the orchestrator {does} (you are {session}): order a slot with `merge order`, open your pull \
+         request and push until its checks are green, then end your turn: overlord marks it ready once approved \
+         and green, and lands it once called"
     )))
 }
 

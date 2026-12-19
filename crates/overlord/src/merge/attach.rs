@@ -480,8 +480,8 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
         ),
     };
     Ok(format!(
-        "slot {}: {by} attached `{name}` on {head}.\n\n- {line}{train}{carried}\n\nIt is called once its gate \
-         is green (`merge_update` with `ready: true`).",
+        "slot {}: {by} attached `{name}` on {head}.\n\n- {line}{train}{carried}\n\nOverlord marks it ready once \
+         its head is approved and every check on it is green; `merge_update` with `hold: true` keeps it back.",
         slot.label(),
         name = slot.name(),
         head = short(&slot.head_sha),
@@ -538,7 +538,8 @@ pub async fn attach_found(
         Ok(attached) => {
             let body = format!(
                 "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Its review is \
-                 asked; mark the slot ready (`merge_update` with `ready: true`) once your gate is green.",
+                 asked; overlord marks the slot ready once its head is approved and every check on it is green \
+                 (`merge_update` with `hold: true` and a `reason` keeps it back).",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

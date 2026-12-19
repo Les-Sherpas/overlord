@@ -245,11 +245,11 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
 /// The orchestrator's notice of a head that moved from `from` to `to`; `carried`: its approving verdict stands.
 fn head_moved_body(slot: &Slot, from: &str, to: &str, carried: bool) -> String {
     let then = if carried {
-        "the new head changes what the reviewed one did, so its approving verdict stands: its session marks it ready \
-         once its gate is green on it"
+        "the new head keeps what the reviewed one did, so its approving verdict stands: overlord marks it ready once \
+         every check on it is green"
     } else {
-        "its review is asked again on the new head; its session marks it ready once its gate is green and the review \
-         approves it"
+        "its review is asked again on the new head; overlord marks it ready once every check on it is green and the \
+         review approves it"
     };
     format!(
         "slot {} (`{}`)'s head moved from {} to {}: {then}.",
@@ -503,6 +503,19 @@ impl SlotsPass {
         let sequenced = self.check_and_land(s, key, &t, now).await;
         if let Some(read) = heads.get_mut(&t.slot_no) {
             read.sequenced = sequenced;
+        }
+        if let Some(view) = view {
+            super::auto_ready::ready_if_gate_passes(
+                s,
+                &self.exec,
+                &mut self.lanes,
+                key,
+                t.slot_no,
+                view,
+                &round.ignored,
+                now,
+            )
+            .await;
         }
         Ok(())
     }

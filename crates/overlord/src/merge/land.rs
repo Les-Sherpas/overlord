@@ -168,19 +168,22 @@ impl SendBack {
             ),
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
-                 conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` (`merge_update`) \
-                 and mark it ready again once every check on it is green.",
+                 conflict, rerun your gate, `git push --force-with-lease` and give the slot its new `head` \
+                 (`merge_update`): overlord marks it ready again once the new head is approved and green.",
                 base = slot.base
             ),
-            SendBack::MassDeletion(refusal) => format!("{refusal} Then mark it ready again."),
+            SendBack::MassDeletion(refusal) => format!(
+                "{refusal} Then push the fix (overlord marks the new head ready once approved and green), or, once \
+                 the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
+            ),
             SendBack::NotConventional(why) => {
                 format!("{why}; then mark it ready again (`merge_update` with `ready: true`).")
             }
             SendBack::RenumberChanges => format!(
                 "the orchestrator renumbered its sequenced entries onto {base} as {head}, and that head's review asked \
                  for changes. `git fetch origin` and `git reset --hard origin/<your branch>` onto that head, read the \
-                 verdict, fix it, rerun your gate, push, give the slot its new `head` (`merge_update`) and mark it \
-                 ready again once every check on it is green.",
+                 verdict, fix it, rerun your gate, push and give the slot its new `head` (`merge_update`): overlord \
+                 marks it ready again once the new head is approved and green.",
                 base = slot.base,
                 head = short(&slot.head_sha)
             ),
@@ -188,8 +191,8 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push`, give the slot its new `head` (`merge_update`) and mark it ready again \
-                 once every check on it is green.",
+                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord marks it \
+                 ready again once every check on it is green.",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -198,8 +201,8 @@ impl SendBack {
             SendBack::NoChecks => format!(
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
-                 fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its new \
-                 `head` (`merge_update`) and mark it ready again once every check on it is green.",
+                 fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push` and give the slot its \
+                 new `head` (`merge_update`): overlord marks it ready again once every check on it is green.",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
@@ -939,7 +942,7 @@ async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(
     }
     let body = format!(
         "slot {} (`{}`) came back from its land to its session: {reason}. It is preparing until its session fixes it \
-         and marks it ready again; call it then.",
+         and it is ready again; call it then.",
         slot.label(),
         slot.name()
     );

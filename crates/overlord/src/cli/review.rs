@@ -268,8 +268,8 @@ async fn tell_verdict(
     }
     if out.verdict == Verdict::Changes {
         let fix = format!(
-            "{body}\n\nFix them, push, `merge_update` the slot with its new `head`, get your gate green, \
-             then `merge_update` it with `ready: true`."
+            "{body}\n\nFix them, get your gate green, push and `merge_update` the slot with its new `head`: \
+             overlord marks it ready once the new head is approved and every check on it is green."
         );
         if let Err(e) = tell_worker(&k.db, notify, t, Some(caller), &fix).await {
             tracing::info!("review verdict: session: {}", e.message());

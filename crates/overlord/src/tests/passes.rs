@@ -46,6 +46,7 @@ use overlord_testkit::World;
 use overlord_testkit::fake_vigie::{Answer, FakeVigie};
 use serde_json::{Value, json};
 
+mod auto_ready;
 mod callable;
 mod land;
 mod pass_wiring;

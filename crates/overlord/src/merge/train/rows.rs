@@ -408,6 +408,7 @@ impl Train {
             async_review: false,
             default_base: String::new(),
             async_settled_ts: None,
+            hold: None,
         }
     }
 }

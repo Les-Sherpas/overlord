@@ -104,6 +104,7 @@ function slot(n: number, state: string, over: object = {}) {
     eta_minutes: null,
     expires: null,
     head: `t${n}`,
+    hold: null,
     landed: null,
     off_default: false,
     position: null,

@@ -21,6 +21,8 @@ pub enum OptKind {
     },
     /// `--x`: false unless given.
     Flag,
+    /// `--x=true` or `--x=false`: absent unless given, so a verb tells "not named" from `false` ([`ParsedArgs::bool`]).
+    Bool,
     /// `--x N`.
     Int {
         required: bool,
@@ -87,6 +89,10 @@ impl Opt {
         Opt::new(key, OptKind::Flag)
     }
 
+    pub fn bool(key: &str) -> Opt {
+        Opt::new(key, OptKind::Bool)
+    }
+
     pub fn int(key: &str) -> Opt {
         Opt::new(
             key,
@@ -134,7 +140,7 @@ impl Opt {
             OptKind::String { required, .. }
             | OptKind::Strings { required, .. }
             | OptKind::Int { required, .. } => *required = true,
-            OptKind::Flag | OptKind::Positional { .. } => {
+            OptKind::Flag | OptKind::Bool | OptKind::Positional { .. } => {
                 debug_assert!(false, "required() on {:?} {}", self.kind, self.key);
             }
         }
@@ -194,7 +200,7 @@ impl Opt {
             | OptKind::Positional { choices, .. } => {
                 *choices = Some(c.into_iter().map(Into::into).collect());
             }
-            OptKind::Flag | OptKind::Int { .. } => {
+            OptKind::Flag | OptKind::Bool | OptKind::Int { .. } => {
                 debug_assert!(false, "choices() on {:?} {}", self.kind, self.key);
             }
         }
@@ -276,6 +282,14 @@ impl ParsedArgs {
         matches!(self.get(key), ArgValue::Bool(true))
     }
 
+    /// A [`OptKind::Bool`] option: `None` when not given.
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        match self.get(key) {
+            ArgValue::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
     /// Replace the value under `key`, or append it (keyed verbs add `key`).
     pub fn insert(&mut self, key: &str, value: ArgValue) {
         if let Some(slot) = self.0.iter_mut().find(|(k, _)| k == key) {
@@ -344,6 +358,10 @@ pub(crate) fn arg(opt: &Opt, index: usize) -> Arg {
     let arg = arg.long(flag.trim_start_matches('-').to_owned());
     match &opt.kind {
         OptKind::Flag => arg.action(ArgAction::SetTrue),
+        OptKind::Bool => arg
+            .value_name("true|false")
+            .action(ArgAction::Set)
+            .value_parser(value_parser!(bool)),
         OptKind::String {
             required,
             default,
@@ -399,6 +417,9 @@ pub(crate) fn parsed(opts: &[Opt], matches: &ArgMatches) -> ParsedArgs {
                 let key = opt.key.as_str();
                 let value = match &opt.kind {
                     OptKind::Flag => ArgValue::Bool(matches.get_flag(key)),
+                    OptKind::Bool => matches
+                        .get_one::<bool>(key)
+                        .map_or(ArgValue::Absent, |b| ArgValue::Bool(*b)),
                     OptKind::Int { .. } => matches
                         .get_one::<i64>(key)
                         .map_or(ArgValue::Absent, |n| ArgValue::Int(*n)),

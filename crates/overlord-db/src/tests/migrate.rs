@@ -5366,3 +5366,20 @@ fn step_125_records_each_nudge_once_per_session_and_ticket() {
     );
     assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
 }
+
+/// Step 128: a slot is held by nobody until its session holds it, with a reason.
+#[test]
+fn step_128_adds_a_slot_hold_reason() {
+    let c = two_tickets(127);
+    migrate(&c, &MIGRATIONS[..128]).unwrap();
+    assert_eq!(version(&c), 128);
+    c.execute_batch(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, head_sha, state, ordered_ts, updated_ts)
+           VALUES ('/w', 1, 'o/r', 'main', 'a', 'Ada', '', 'ordered', 1, 1);",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT coalesce(hold_reason, 'none') FROM merge_slot"),
+        ["none"]
+    );
+}

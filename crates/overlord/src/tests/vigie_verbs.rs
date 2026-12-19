@@ -190,6 +190,7 @@ fn viewed(opt: &overlord_core::cli::argv::Opt) -> Value {
         OptKind::Strings { required, choices } => ("strings", *required, choices.clone()),
         OptKind::Int { required, .. } => ("int", *required, None),
         OptKind::Flag => ("flag", false, None),
+        OptKind::Bool => ("bool", false, None),
         OptKind::Positional {
             optional, choices, ..
         } => ("positional", !*optional, choices.clone()),

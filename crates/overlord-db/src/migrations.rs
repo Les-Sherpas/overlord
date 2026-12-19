@@ -1451,6 +1451,9 @@ END;",
         )?;
         c.execute_batch("UPDATE asks SET kind = 'lens' WHERE kind = 'card';")
     },
+    // 128: a slot its session holds back (`merge update --hold`, `overlord::merge::auto_ready`): `hold_reason` is why,
+    // null when not held. A held slot is never marked ready by overlordd and refuses `ready` until released.
+    &|c: &Connection| c.execute_batch("ALTER TABLE merge_slot ADD COLUMN hold_reason TEXT;"),
 ];
 
 /// Step 126's tables: the custom roles, and the custom role each session runs.

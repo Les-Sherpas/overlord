@@ -86,7 +86,7 @@ pub async fn tell_slots_moved(
             format!(" {to} now drives merge train {} too.", ids.join(", "))
         };
         let body = format!(
-            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates it and marks it ready.{driven}",
+            "Slot {} of `{}` moved from {from} to {to} with its ticket: {to} now updates it and fixes what comes back.{driven}",
             slot.label(),
             slot.slug,
         );
@@ -122,13 +122,13 @@ pub async fn tell_moved_holders(
         };
         let shown_from = if from.is_empty() { "nobody" } else { from };
         let new = format!(
-            "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update it and mark it ready; \
-             overlord lands it once it is called.{yours}",
+            "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update it and fix what comes \
+             back; overlord marks it ready once approved and green, and lands it once it is called.{yours}",
             slot.label(),
             slot.slug,
         );
         let old = format!(
-            "Slot {} of `{}` moved to {to} with its ticket: {to} now updates it and marks it ready, not you.{theirs}",
+            "Slot {} of `{}` moved to {to} with its ticket: {to} now updates it and fixes what comes back, not you.{theirs}",
             slot.label(),
             slot.slug,
         );

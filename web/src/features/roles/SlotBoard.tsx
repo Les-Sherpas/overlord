@@ -65,8 +65,8 @@ function SlotLine({ slot, now }: { readonly slot: SlotRow; readonly now: number 
       </span>
       <span className="flex shrink-0 items-center gap-2 text-xs whitespace-nowrap max-sm:col-start-2 max-sm:row-start-1 max-sm:flex-wrap max-sm:gap-x-3">
         <span className={STATE_COLUMN}>
-          <Badge className={BRACKET_TAG} variant={STATE_TONE[entry.state]}>
-            {entry.state}
+          <Badge className={BRACKET_TAG} variant={entry.held ? "outline" : STATE_TONE[entry.state]}>
+            {entry.held ? "held" : entry.state}
           </Badge>
         </span>
         {/* With no title above it on a phone, a turn says it is one; a slot out of the order says nothing there. */}
