@@ -21,14 +21,16 @@ use overlord_core::state::iso;
 use super::readers::Ship;
 use crate::ci_main::github::RunRef;
 use crate::conditions::watch::{self, Condition, Review};
+use crate::config::stored::{LOCAL_JOBS_BOUND_MINUTES, LOCAL_JOBS_BOUND_SETTING};
 use crate::config::stored::{
     PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING, PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING,
 };
 use crate::daemon::boot::Pass;
 use crate::idleness::cases::{Case, parse_datetime, parse_window};
+use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::open_broken;
+use crate::idleness::records::{covered, open_broken};
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
@@ -36,8 +38,9 @@ use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
 use crate::store::sessions::main_name;
-use crate::store::sessions::no_record;
+use crate::store::sessions::{find_session, no_record};
 use crate::store::stored::stored_int;
+use crate::store::stored::stored_minutes;
 use crate::store::task_deps;
 use crate::store::task_link_checks::checks_of;
 use crate::store::task_links::{LinkState, links_of, primary_pr};
@@ -78,6 +81,10 @@ pub struct CaseFacts {
     pub node_online: Option<bool>,
     /// The commit runs where it ships (`overlord-live`).
     pub live: Option<bool>,
+    /// What the holder's omp child runs of its own (`local-jobs-done`).
+    pub local_jobs: Option<LocalJobs>,
+    /// The card's detail: what a `local-jobs-done` card last saw running.
+    pub detail: Option<String>,
 }
 
 /// What a decision says about a card.
@@ -169,6 +176,21 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             },
             _ => Settled::Holds,
         },
+        Case::LocalJobsDone => match facts
+            .local_jobs
+            .as_ref()
+            .map(|jobs| local_jobs::verdict(jobs, facts.target.as_deref()))
+        {
+            Some(JobsVerdict::Settled) => ended("settled"),
+            Some(JobsVerdict::Died) => ended_with(
+                "died",
+                format!(
+                    "the omp child they ran in is gone or was relaunched: they died without a result. Last seen running:\n{}",
+                    facts.detail.as_deref().unwrap_or("nothing named")
+                ),
+            ),
+            Some(JobsVerdict::Holds) | None => Settled::Holds,
+        },
         // A probe card ends on its script's exit, not on a fact ([`run_probes`]).
         Case::Probe(_) => Settled::Holds,
     }
@@ -209,6 +231,8 @@ pub trait EngineOps: Send + Sync + std::fmt::Debug {
     /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
     fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
     fn node_online(&self, node: &str) -> bool;
+    /// What the agent of `pane` runs of its own now: its sub-agents and background jobs, as omp says.
+    fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs>;
     /// One run of `condition` for `card`, on a read-scoped token minted for it.
     fn probe<'a>(
         &'a self,
@@ -297,6 +321,10 @@ impl EngineOps for RealOps {
             p.node_name == node && p.parked.is_some_and(|k| k.reason == ParkReason::Revoked)
         });
         !revoked && self.links.live().iter().any(|n| n.name == node && n.online)
+    }
+
+    fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
+        s.host.local_jobs(pane)
     }
 
     fn probe<'a>(
@@ -413,6 +441,7 @@ async fn settle_workspace(
         }
     }
     run_probes(s, ops, key, &open, now).await?;
+    clear_local_jobs_alerts(s, key, now)?;
     resolve_links(s, key, &by_slug, now).await
 }
 
@@ -633,9 +662,118 @@ async fn read_facts(
                 facts.live = ops.sha_live(s, sha).await?;
             }
         }
+        Case::LocalJobsDone => {
+            facts.detail.clone_from(&card.detail);
+            let holder = record_of(&s.db(), key, &card.slug)?.session;
+            let pane = match holder {
+                Some(name) => find_session(&s.db(), &name, Some(key))?.map(|a| a.pane),
+                None => None,
+            };
+            facts.local_jobs = match pane {
+                // No session holds it, or its record is gone: the retired pass ends the card.
+                None => None,
+                Some(None) => Some(LocalJobs::Gone),
+                Some(Some(pane)) if pane.is_empty() => Some(LocalJobs::Gone),
+                Some(Some(pane)) => Some(ops.local_jobs(s, &pane).await?),
+            };
+        }
         Case::DatetimeReached | Case::WindowOpened | Case::Probe(_) => {}
     }
     Ok(facts)
+}
+
+/// A `local-jobs-done` card that holds: its sentence and detail follow what runs now, and past
+/// `idleness.local-jobs-bound-minutes` a broken-agent [`local_jobs::CAUSE_OVERRAN`] card names what still runs, its
+/// holder told once.
+async fn keep_local_jobs(
+    s: &Swarm,
+    key: &str,
+    card: &BlockerRow,
+    jobs: &LocalJobs,
+    now: f64,
+) -> Result<(), Error> {
+    let LocalJobs::Live {
+        subagents,
+        background,
+        ..
+    } = jobs
+    else {
+        return Ok(());
+    };
+    let prose = local_jobs::prose(subagents, *background);
+    let detail = local_jobs::detail(subagents, *background, card.raised_ts);
+    let bound = stored_minutes(
+        &s.db(),
+        key,
+        LOCAL_JOBS_BOUND_SETTING,
+        LOCAL_JOBS_BOUND_MINUTES,
+    )?;
+    let fresh = {
+        let db = s.db();
+        blockers::set_text(&db, key, card.id, &prose, Some(&detail))?;
+        if !local_jobs::overran(card.raised_ts, now, bound) {
+            return Ok(());
+        }
+        let minutes = (bound / 60.0).round();
+        let alert = format!(
+            "B{} waited {minutes} min on its {} and they still run",
+            card.id,
+            local_jobs::summary(subagents, *background)
+        );
+        blockers::raise(
+            &db,
+            key,
+            &NewBlocker {
+                slug: &card.slug,
+                kind: BlockerKind::BrokenAgent,
+                name: local_jobs::CAUSE_OVERRAN,
+                target: None,
+                prose: &alert,
+                detail: Some(&detail),
+                owner: None,
+                raised_by: "overlord",
+                next_ts: None,
+                every_s: None,
+            },
+            now,
+        )?
+        .1
+    };
+    if fresh {
+        let subject = format!(
+            "B{} wait-local-jobs-done past its bound: check them (agent://, proc://), cancel or finish what hangs",
+            card.id
+        );
+        tell_holder(s, key, &card.slug, &subject, Some(&detail)).await;
+    }
+    Ok(())
+}
+
+/// The alerts a `local-jobs-done` wait leaves: an overrun one ends once no such wait holds its ticket; a died one once
+/// the ticket's stop is recorded again (its session declared, asked or linked).
+fn clear_local_jobs_alerts(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
+    let db = s.db();
+    let wait = Case::LocalJobsDone.name();
+    for card in blockers::open_all(&db, key)? {
+        if card.kind != BlockerKind::BrokenAgent {
+            continue;
+        }
+        let open = blockers::open_of(&db, key, &card.slug)?;
+        let ends = if card.name == local_jobs::CAUSE_OVERRAN {
+            !open
+                .iter()
+                .any(|c| c.kind == BlockerKind::Wait && c.name == wait)
+        } else if card.name == local_jobs::CAUSE_DIED {
+            let holder = record_of(&db, key, &card.slug)?.session;
+            covered(&db, key, &card.slug, holder.as_deref(), now)?.declared()
+        } else {
+            false
+        };
+        if ends {
+            blockers::clear(&db, key, card.id, "overlord", "cleared", now)?;
+        }
+    }
+    Ok(())
 }
 
 async fn settle_card(
@@ -664,10 +802,32 @@ async fn settle_card(
         memory.read.insert(card.id, now);
     }
     let facts = read_facts(s, ops, key, card, &case).await?;
-    if let Settled::Ended(outcome, detail) = decide(&case, &facts, now) {
-        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
-        if cleared {
-            wake(s, key, card, &outcome, detail.as_deref(), now).await;
+    match decide(&case, &facts, now) {
+        Settled::Ended(outcome, detail) => {
+            let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
+            if cleared && case == Case::LocalJobsDone && outcome == "died" {
+                open_broken(
+                    &s.db(),
+                    key,
+                    &card.slug,
+                    BlockerKind::BrokenAgent,
+                    local_jobs::CAUSE_DIED,
+                    &format!(
+                        "B{}: the sub-agents and background jobs it waited on died with their omp child",
+                        card.id
+                    ),
+                    card.detail.as_deref(),
+                    now,
+                )?;
+            }
+            if cleared {
+                wake(s, key, card, &outcome, detail.as_deref(), now).await;
+            }
+        }
+        Settled::Holds => {
+            if let Some(jobs) = &facts.local_jobs {
+                keep_local_jobs(s, key, card, jobs, now).await?;
+            }
         }
     }
     Ok(())
@@ -1343,6 +1503,8 @@ mod tests {
         trunk: Mutex<Option<ChecksVerdict>>,
         trunk_reads: Mutex<usize>,
         online: Mutex<bool>,
+        /// What every session's agent runs of its own; none fails the read.
+        jobs: Mutex<Option<LocalJobs>>,
     }
 
     impl EngineOps for FakeOps {
@@ -1380,6 +1542,15 @@ mod tests {
         }
         fn node_online(&self, _: &str) -> bool {
             *self.online.lock().unwrap()
+        }
+        fn local_jobs<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, LocalJobs> {
+            Box::pin(async move {
+                self.jobs
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| Error::Unavailable("the agent does not answer".to_owned()))
+            })
         }
         fn probe<'a>(
             &'a self,
@@ -1872,6 +2043,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lens_script_is_asked_with_the_lens_checklist_and_again_once_changed() {
+        let fx = Fixture::new();
+        let put = |script: &str, now: f64| {
+            let new = blockers::NewProbe {
+                name: "lens:deploys",
+                title: "Deploys",
+                description: "the deploys of the day",
+                script,
+                params: &[],
+            };
+            assert!(blockers::put_lens_probe(&fx.db(), KEY, &new, "Ann", now).unwrap());
+        };
+        let asked = |fx: &Fixture| {
+            fx.sent()
+                .into_iter()
+                .filter(|(_, text)| text.contains("lens script lens:deploys set by Ann"))
+                .collect::<Vec<_>>()
+        };
+        put("print('<p>1</p>')", T0);
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        let sent = asked(&fx);
+        assert_eq!(sent.len(), 1, "asked once: {:?}", fx.sent());
+        assert!(
+            sent[0].1.contains("its stdout is the lens's HTML"),
+            "{sent:?}"
+        );
+        assert!(sent[0].1.contains("`name` `lens:deploys`"), "{sent:?}");
+        put("print('<p>2</p>')", T0 + 3.0);
+        round(&fx, &ops, &mut memory, T0 + 4.0).await;
+        assert_eq!(asked(&fx).len(), 2, "a changed script is asked again");
+    }
+
+    #[tokio::test]
     async fn a_rejected_condition_ends_its_cards_and_the_holder_is_told_the_reasons() {
         let fx = Fixture::new();
         propose_probe(&fx, "skill-published");
@@ -2061,5 +2267,167 @@ mod tests {
         round(&fx, &ops, &mut memory, T0 + 20.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("online"));
         assert_eq!(fx.sent().len(), 1);
+    }
+
+    fn live(subagents: &[&str], background: bool) -> LocalJobs {
+        LocalJobs::Live {
+            pid: Some(4242),
+            subagents: subagents
+                .iter()
+                .map(|id| local_jobs::Subagent {
+                    id: (*id).to_owned(),
+                    agent: "task".to_owned(),
+                    description: Some(format!("work of {id}")),
+                    status: "running".to_owned(),
+                    started: Some(T0),
+                })
+                .collect(),
+            background,
+        }
+    }
+
+    /// Ann's agent runs as the pane `Ann`, and her ticket `a` waits on her own jobs (raised on pid 4242).
+    fn local_jobs_card(fx: &Fixture) -> i64 {
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE sessions SET pane='Ann' WHERE workspace=?1 AND name='Ann'",
+                params![KEY],
+            )
+            .unwrap();
+        card(fx, "a", "local-jobs-done", Some("4242"))
+    }
+
+    fn open_broken_named(fx: &Fixture, cause: &str) -> Vec<BlockerRow> {
+        blockers::open_of(&fx.db(), KEY, "a")
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.kind == BlockerKind::BrokenAgent && c.name == cause)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_local_jobs_card_names_what_runs_and_ends_settled_once_all_settle() {
+        let fx = Fixture::new();
+        let id = local_jobs_card(&fx);
+        let ops = FakeOps::default();
+        *ops.jobs.lock().unwrap() = Some(live(&["0-Scout", "1-Fix"], true));
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        let held = row(&fx, id);
+        assert!(held.cleared_ts.is_none());
+        assert_eq!(
+            held.prose,
+            "Waits for its 2 sub-agents and background jobs to settle"
+        );
+        let detail = held.detail.unwrap();
+        assert!(
+            detail.contains("sub-agent 0-Scout (task, running"),
+            "{detail}"
+        );
+        assert!(detail.contains("background jobs pending"), "{detail}");
+        *ops.jobs.lock().unwrap() = Some(live(&["1-Fix"], false));
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        assert!(row(&fx, id).cleared_ts.is_none());
+        assert!(fx.sent().is_empty());
+        *ops.jobs.lock().unwrap() = Some(live(&[], false));
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("settled"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]
+                .1
+                .starts_with(&format!("[a] B{id} wait-local-jobs-done ended: settled")),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_agent_holds_the_card() {
+        let fx = Fixture::new();
+        let id = local_jobs_card(&fx);
+        let ops = FakeOps::default();
+        round(&fx, &ops, &mut Memory::default(), T0 + 10.0).await;
+        assert!(row(&fx, id).cleared_ts.is_none());
+    }
+
+    #[tokio::test]
+    async fn jobs_whose_child_died_or_relaunched_end_died_with_an_alert_naming_them() {
+        for after in [LocalJobs::Gone, {
+            let LocalJobs::Live {
+                subagents,
+                background,
+                ..
+            } = live(&[], false)
+            else {
+                unreachable!()
+            };
+            LocalJobs::Live {
+                pid: Some(9999),
+                subagents,
+                background,
+            }
+        }] {
+            let fx = Fixture::new();
+            let id = local_jobs_card(&fx);
+            let ops = FakeOps::default();
+            let mut memory = Memory::default();
+            *ops.jobs.lock().unwrap() = Some(live(&["0-Scout"], false));
+            round(&fx, &ops, &mut memory, T0 + 10.0).await;
+            *ops.jobs.lock().unwrap() = Some(after.clone());
+            round(&fx, &ops, &mut memory, T0 + 20.0).await;
+            assert_eq!(row(&fx, id).outcome.as_deref(), Some("died"), "{after:?}");
+            let alert = open_broken_named(&fx, local_jobs::CAUSE_DIED);
+            assert_eq!(alert.len(), 1, "{after:?}");
+            assert!(alert[0].detail.as_deref().unwrap_or("").contains("0-Scout"));
+            let sent = fx.sent();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].1.contains("ended: died"), "{sent:?}");
+            assert!(sent[0].1.contains("0-Scout"), "{sent:?}");
+            // The holder records its stop again: the alert ends.
+            card(&fx, "a", "node-online", Some("laptop"));
+            round(&fx, &ops, &mut memory, T0 + 30.0).await;
+            assert!(open_broken_named(&fx, local_jobs::CAUSE_DIED).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wait_past_its_bound_opens_one_alert_naming_the_jobs_that_ends_with_the_wait() {
+        let fx = Fixture::new();
+        let id = local_jobs_card(&fx);
+        let ops = FakeOps::default();
+        let mut memory = Memory::default();
+        *ops.jobs.lock().unwrap() = Some(live(&["0-Scout"], true));
+        let bound = 120.0 * 60.0;
+        round(&fx, &ops, &mut memory, T0 + bound - 60.0).await;
+        assert!(open_broken_named(&fx, local_jobs::CAUSE_OVERRAN).is_empty());
+        round(&fx, &ops, &mut memory, T0 + bound + 60.0).await;
+        round(&fx, &ops, &mut memory, T0 + bound + 120.0).await;
+        let alert = open_broken_named(&fx, local_jobs::CAUSE_OVERRAN);
+        assert_eq!(alert.len(), 1);
+        assert!(
+            alert[0].prose.contains("1 sub-agent and background jobs"),
+            "{}",
+            alert[0].prose
+        );
+        assert!(alert[0].detail.as_deref().unwrap_or("").contains("0-Scout"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "the holder is told once: {sent:?}");
+        assert!(sent[0].1.contains("past its bound"), "{sent:?}");
+        *ops.jobs.lock().unwrap() = Some(live(&[], false));
+        round(&fx, &ops, &mut memory, T0 + bound + 180.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("settled"));
+        assert!(open_broken_named(&fx, local_jobs::CAUSE_OVERRAN).is_empty());
+    }
+
+    #[test]
+    fn a_session_waiting_on_its_own_jobs_is_declared_and_read_as_waiting() {
+        let fx = Fixture::new();
+        local_jobs_card(&fx);
+        let db = fx.db();
+        assert!(covered(&db, KEY, "a", Some("Ann"), T0).unwrap().declared());
+        assert!(local_jobs::waits_on_local_jobs(&db, KEY, "Ann").unwrap());
+        assert!(!local_jobs::waits_on_local_jobs(&db, KEY, "Bob").unwrap());
     }
 }

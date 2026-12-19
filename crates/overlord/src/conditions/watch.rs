@@ -8,7 +8,7 @@ use overlord_db::Db;
 
 use super::catalog;
 use crate::idleness::probes::{ConditionCall, ProbeRun, run_condition};
-use crate::store::blockers::{self, ProbeState};
+use crate::store::blockers::{self, ProbePurpose, ProbeState};
 
 /// Where a condition stands: a catalog tool ships reviewed; a custom one is as the main session left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,8 @@ pub fn lookup(db: &Db, key: &str, name: &str) -> Result<Option<Condition>, Error
             reasons: None,
         }));
     }
-    Ok(blockers::probe(db, key, name)?.map(|p| Condition {
+    let custom = blockers::probe(db, key, name)?.filter(|p| p.purpose == ProbePurpose::Condition);
+    Ok(custom.map(|p| Condition {
         review: match p.state {
             ProbeState::Pending => Review::Pending,
             ProbeState::Accepted => Review::Accepted,

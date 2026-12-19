@@ -215,7 +215,7 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
 
 Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first.
 
-`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused.", vec![
+`parked` takes `watch`, the condition showing its owner acted; only `owner` user may omit it (Done button). A condition already true or naming nothing is refused. Parking on the user lets a ticket rot: your first is refused once.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name, `probe` or `parked`; required unless `clear`"),
@@ -226,7 +226,6 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("description").help("your own condition: one line saying what it checks"),
                 Opt::strings("params").help("your own condition: its param names"),
                 Opt::string("script").help("your own condition: #! python3 or bun"),
-                Opt::flag("shell").help("keep a shell script after the nudge"),
                 Opt::string("first").help("probe: first run, ISO 8601 with offset; default now"),
                 Opt::string("every").help("probe: run interval, 5m to 24h, like 15m; default 5m"),
                 Opt::string("owner").help("parked: the session, or `user`, that ends the wait"),
@@ -419,8 +418,8 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 ])),
             ])),
         ])),
-        ("review", group("review: the main session's verdict on a proposed custom condition", vec![
-            ("condition", keyed_verb("Accept or reject a custom condition a session proposed, as the main session: the proposal's notice carries its script and the six checks; accept only if all hold. Exactly one of `accept` or `reject`; `reject` needs `reasons`. Refused for a condition that does not exist or is no longer pending.", vec![
+        ("review", group("review: the main session's verdict on a proposed custom condition or lens script", vec![
+            ("condition", keyed_verb("Accept or reject a custom condition, or a lens's refresh script (`lens:<id>`), a session proposed, as the main session. The notice carries the script and the six checks; accept only if all hold.\n\nExactly one of `accept` or `reject`; `reject` needs `reasons`. Refused for a condition that does not exist or is no longer pending.", vec![
                 Opt::string("name").required().help("the condition's name, as the ask gives it"),
                 Opt::flag("accept").help("the condition is stored as is and runs for every card that names it"),
                 Opt::flag("reject").help("the condition is refused: its proposer reads `reasons` and may propose a fixed one"),
@@ -623,6 +622,28 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ("undone", keyed_verb("Open a done pin again, its condition and expiry as they were.\n\nMain session only, or the panel's undo. Refused for a pin that is not done, that has expired, or whose document another open pin now holds. Returns the pin.", vec![
                 Opt::string("id").required().help(PIN_ID),
                 Opt::flag("panel").help("the panel's undo: the user brought it back"),
+            ])),
+        ])),
+        ("lens", group("lens: HTML an agent shows the user, on the Dashboard or in a chat", vec![
+            ("set", keyed_verb("Show the user a lens: a title and sandboxed HTML (`body`, or a `template` and its `fields`), on the Dashboard or in a chat, kept live by an optional reviewed `script`. Use it for a simple card; a plugin only for several screens, storage, settings or actions.\n\nThe same `id` replaces it whole. `script` (Python or Bun; shell only with `shell`) prints the HTML or the template's fields as JSON, every `every`, on a read-only token for the public API (OVERLORD_URL, OVERLORD_TOKEN), once the main session accepts it. A dashboard lens needs the main session, the user, or Settings → Roles `sessions.lenses.<role>`; a chat lens is any session's own. Returns the lens.", vec![
+                Opt::string("id").required().help("kebab-case, at most 64 characters"),
+                Opt::string("title").required().help("one line, at most 120 characters"),
+                Opt::string("placement").choices(["dashboard", "chat"]).help("default dashboard"),
+                Opt::string("session").help("chat: whose chat; default yours"),
+                Opt::string("body").help("HTML, at most 65536 characters"),
+                Opt::string("template").help("a template `lens_list` names, instead of `body`"),
+                Opt::string("fields").help("the template's fields as a JSON object"),
+                Opt::string("script").help("refresh script with its #! line"),
+                Opt::string("every").help("30s to 24h; default 5m"),
+                Opt::string("description").help("with `script`: what its output shows"),
+                Opt::flag("shell").help("keep a shell script after the nudge"),
+            ])),
+            ("remove", keyed_verb("Remove a lens from its Dashboard or chat, with its refresh script. Returns its id.", vec![
+                Opt::string("id").required().help("the lens's id"),
+            ])),
+            ("list", keyed_verb("List the lenses (HTML shown, script review and last error) and the templates with their fields.", vec![
+                Opt::string("placement").choices(["dashboard", "chat"]).help("only this placement"),
+                Opt::string("session").help("only this chat"),
             ])),
         ])),
         ("memory", group("the workspace's memory, by memory.backend: local (in-process keyword and meaning index), hindsight (its bank) or off", vec![

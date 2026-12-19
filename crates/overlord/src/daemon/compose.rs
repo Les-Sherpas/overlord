@@ -371,6 +371,14 @@ fn loops(
     loops.push(Box::new(|rt| {
         Ok(Box::new(crate::watcher::loop_::WatcherLoop::new(rt)?))
     }));
+    // Lenses: each accepted refresh script runs at its interval on a read-only token.
+    loops.push(Box::new(|rt| {
+        Ok(Box::new(crate::lenses::refresh::LensLoop::new(
+            (rt.open_db)()?,
+            rt.env.clone(),
+            Arc::clone(&rt.clock),
+        )))
+    }));
     // The events overlordd sends to Vigie: signed, retried until Vigie takes each. Idle with nothing queued.
     loops.push(Box::new(|rt| {
         Ok(Box::new(crate::vigie::outbox::OutboxLoop::new(

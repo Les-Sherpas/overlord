@@ -1,0 +1,1 @@
+Storybook story (Organisms/Pins/MessagePinsButton or Organisms/Chat/TicketFromMessage) rendered in Chromium with the story's invented fixtures (src/features/pins/fixtures.ts: made-up messages, no real data).

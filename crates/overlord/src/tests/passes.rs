@@ -2992,6 +2992,15 @@ fn train_of_two(fx: &Fx, train_state: &str) {
     fx.exec.on("gh auth token", Ran::ok("token"));
 }
 
+/// The called train slot's land reads, answered so it waits for checks to start on its head: its base requires no
+/// check and the head is not behind. Scripted after a test's own `compare/` answers, which would shadow them.
+fn train_land_waits(fx: &Fx) {
+    fx.exec.on("rules/branches/main", Ran::ok(""));
+    fx.exec
+        .on(&format!("repos/{MERGE_REPO}/branches/main"), Ran::ok(""));
+    fx.exec.on("--jq .behind_by", Ran::ok("0"));
+}
+
 /// The merged train's commit changes `f`'s line `x` to `y`; every carried pull request changes it to `z`: no carriage's
 /// patch is in the merge, so a `diverged` comparison leaves it behind.
 fn patches_differ(fx: &Fx) {
@@ -3163,6 +3172,7 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
     fx.exec.on("compare/", Ran::ok("ahead"));
     fx.exec
         .on(&format!("compare/{HEAD_C}"), Ran::ok("diverged"));
+    train_land_waits(&fx);
     patches_differ(&fx);
     on_pr(&fx, 30, "OPEN", HEAD_A, None);
     on_pr(&fx, 5, "OPEN", HEAD_C, None);

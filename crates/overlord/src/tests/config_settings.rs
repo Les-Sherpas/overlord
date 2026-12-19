@@ -1784,10 +1784,11 @@ fn config_set_refuses_a_secret_row_as_read_only_and_stores_nothing() {
 
 /// The idleness rows (docs/specs/2026-12-17-agent-idleness.md): counts and a list beside durations, so they are not
 /// timeout-policy rows (`TIMEOUT_STORED`), and have their own table.
-const IDLENESS_ROWS: [(&str, &str); 4] = [
+const IDLENESS_ROWS: [(&str, &str); 5] = [
     ("idleness.gate-grace-seconds", "20"),
     ("idleness.probe-timeout-seconds", "60"),
     ("idleness.probe-broken-runs", "2"),
+    ("idleness.local-jobs-bound-minutes", "120"),
     ("idleness.rescue-models", "deepseek*flash, glm*flash"),
 ];
 

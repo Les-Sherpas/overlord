@@ -131,10 +131,25 @@ export function accessRowOf(
   return found === null ? null : { kind: found[1] as AccessKind, role: found[2] ?? "" };
 }
 
-/** The role a server-browser row allows: `sessions.browser.worker` is `worker`, an on/off switch, not a list. Null for any other row. */
-export function browserRowOf(row: Pick<SettingRow, "id">): { readonly role: string } | null {
-  const found = /^sessions\.browser\.(.+)$/u.exec(row.id);
-  return found === null ? null : { role: found[1] ?? "" };
+/** What each on/off role row allows, by the word after `sessions.`: the server browser, setting lenses. */
+const SWITCHES: Readonly<Record<"browser" | "lenses", string>> = {
+  browser: "Server browser",
+  lenses: "Lenses",
+};
+
+/**
+ * The role an on/off row allows and what it is called: `sessions.browser.worker` is `worker`, `Server browser`;
+ * `sessions.lenses.worker` is `worker`, `Lenses`. A switch, not a list. Null for any other row.
+ */
+export function switchRowOf(
+  row: Pick<SettingRow, "id">,
+): { readonly role: string; readonly label: string } | null {
+  const found = /^sessions\.([^.]+)\.(.+)$/u.exec(row.id);
+  const what = found?.[1];
+  if (found === null || (what !== "browser" && what !== "lenses")) {
+    return null;
+  }
+  return { label: SWITCHES[what], role: found[2] ?? "" };
 }
 
 /** The chips a field offers: the installed names, then the entries the list holds that are none of them. */

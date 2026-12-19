@@ -183,6 +183,18 @@ supervisor's pass, the backup) are not yours: Settings → Schedules holds them.
 '''
 
 [[rule]]
+id = "dashboard"
+text = '''
+A lens is a title and HTML drawn like the `card` tool's body, on {{ USER }}'s Dashboard or in a chat: `lens_set` (`id`,
+`title`, `body`, or `template` and `fields`); the same `id` replaces it whole. To keep it current, add `script` (Python or
+Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token),
+`every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs.
+`lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A worker or
+documentalist sets a dashboard lens only while Settings → Roles allows it (`sessions.lenses.worker`,
+`sessions.lenses.documentalist`). A plugin only for more: several screens, storage, settings, actions or files.
+'''
+
+[[rule]]
 id = "scale"
 text = '''
 One session per open {{ t_ticket }}, spawned by `dispatch`, ended by overlord when it closes. Hold a non-urgent dispatch

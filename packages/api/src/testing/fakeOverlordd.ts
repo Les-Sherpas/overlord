@@ -85,7 +85,7 @@ export function serve(routes: Routes): Call[] {
   return calls;
 }
 
-/** What answers a request no route of the test names: the icons every source mark reads (none), the dashboard's layout (no card placed), the plugins the dock lists
+/** What answers a request no route of the test names: the icons every source mark reads (none), the dashboard's layout (no card placed), lenses and pinned messages (none), the plugins the dock lists
  * and the marketplaces Settings → Plugins lists (none), the nodes' machine-change requests every chat reads (none), a
  * ticket's history (empty, so a panel opens without one), else a failed fetch. */
 function unrouted(call: Call): Response {
@@ -94,6 +94,12 @@ function unrouted(call: Call): Response {
   }
   if (call.method === "GET" && call.path === "/api/dashboard/layout") {
     return Response.json({ cards: [] });
+  }
+  if (call.method === "GET" && call.path === "/api/lenses") {
+    return Response.json({ lenses: [] });
+  }
+  if (call.method === "GET" && call.path === "/api/message-pins") {
+    return Response.json([]);
   }
   if (call.method === "GET" && call.path === "/api/plugins") {
     return Response.json({

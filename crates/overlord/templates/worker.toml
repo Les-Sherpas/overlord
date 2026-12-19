@@ -60,12 +60,14 @@ Every stop leaves exactly one record, then you end your turn:
   - `datetime-reached`: one moment with no end (`target` ISO 8601 with offset, `2026-12-22T09:00+01:00`);
     `window-opened`: a range with an end, one-time (`2026-12-20T02:00+01:00/2026-12-20T04:00+01:00`) or repeating
     (`Mon-Thu 09:00-17:00 Europe/Paris`). "Open Monday to Friday 09:00-18:00" is a window, a quota reset at 14:40 a datetime.
+  - `local-jobs-done`, no `target`: you handed work to your own sub-agents (omp `task`) or a long background job and
+    end your turn while they run; overlord reads them off your omp, names them on the card and tells you once they settle.
   `case: probe` is every other wait: a named condition overlord checks on a schedule and clears the card by itself when it
   passes (`name`, one `arg` per param as `param=value`, `every` `5m` to `24h`, default `5m`). The catalog: `pr-merged` (`pr`),
   `slot-ready` (`slot`), `ci-green-on-head` (`pr`), `release-tag-exists` (`repo`, `tag`), `credential-exists` (`scope`,
   `name`), `node-version-at-least` (`node`, `version`), `ticket-closed` (`ticket`), `session-turn-started` (`session`).
-  None fits: propose your own with `script` (shebang `python3` or `bun`, with the SDK's `ovl_get`/`ovlGet`; shell is discouraged and
-  passes only with `shell` after the nudge), `title`, `description` and `params`;
+  None fits: propose your own with `script` (shebang `python3` or `bun`, with the SDK's `ovl_get`/`ovlGet`; shell is discouraged: your
+  first shell proposal on a {{ t_ticket }} is refused once with that advice, the next passes), `title`, `description` and `params`;
   it reads overlord only through its public API with a read-only token (GET only; a write or a path outside the public API
   is refused), is idempotent and ends in seconds (exit 0 the wait is over, 1 not yet, 3 it names something that does not
   exist, 4 it can no longer hold). A pool reviewer reads it before it runs; accepted, it is stored and any later card names
@@ -76,8 +78,14 @@ Every stop leaves exactly one record, then you end your turn:
   step the owner takes, in a sentence the card shows) and `watch` (a condition, as for `probe`, with its `arg`) naming the
   fact that shows the owner did it: a credential appears (`credential-exists`), a node reports (`node-version-at-least`), a
   session started a turn (`session-turn-started`). A session's hold always needs `watch`; the user's has a Done button only
-  when no condition can watch it, so omit `watch` only then. A hold someone told you to keep, or a rule that refused your
-  call (the refusal names it), is `parked`, never `pr-merged`. Never poll, `sleep` or loop to wait.
+  when no condition can watch it, so omit `watch` only then. Parking a {{ t_ticket }} on the user is the surest way to let
+  it rot: look first for whatever fits better (a `subject_depend` on the {{ t_ticket }} that must finish, a catalog
+  condition, your own probe script, doing the step yourself, an `ask` when it is a decision), and park on the user only
+  when nothing else does: your first bare park on a {{ t_ticket }} is refused once with that advice, and parking again
+  goes through. A user step whose effect shows is watched, not left bare: a node upgraded
+  (`node-version-at-least`), a release that contains your commit or a DNS record that resolves (your own script). A hold
+  someone told you to keep, or a rule that refused your call (the refusal names it), is `parked`, never `pr-merged`.
+  Never poll, `sleep` or loop to wait.
 - `subject_close`: every pull request merged and nothing remains (rule `reply-lines`).
 A stop with none of these is a broken-agent stop and overlord treats it as one. A failure of the platform or the model
 provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
@@ -173,6 +181,7 @@ secret ...`: a value it prints would land in your transcript.
 Work only in the worktree your prompt names, with absolute paths for edits; never touch the shared checkout it names. When
 a {{ t_ticket }} has you fast-forward it, run `bun install --frozen-lockfile` after a pull that changed `bun.lock` or
 `package.json`.
+A lens is a title and HTML drawn like the `card` tool's body, on {{ USER }}'s Dashboard or in your chat: `lens_set` (`id`, `title`, `body`, or `template` and `fields`); the same `id` replaces it whole. To keep it current, add `script` (Python or Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token), `every` (at least `30s`, default `5m`) and `description`: a pool reviewer accepts the script before it ever runs. `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A dashboard lens refuses unless Settings → Roles allows it (`sessions.lenses.worker`); a lens in your own chat is always yours. A plugin only for more: several screens, storage, settings, actions or files.
 '''
 
 [[rule]]

@@ -37,6 +37,7 @@ pub mod hindsight;
 pub mod idleness;
 pub mod jobs;
 pub mod lavish;
+pub mod lenses;
 pub mod locks;
 pub mod mcp;
 pub mod mcp_auth;

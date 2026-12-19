@@ -3,20 +3,25 @@
 //! repository ([`Lanes`]):
 //!
 //! - **label lane**: [`LANE_FILE`] exists on the repository's default branch and the slot's base is that branch. The
-//!   round a slot is callable (ready, green; [`super::callable`]), overlordd adds the file's label as its own GitHub App
-//!   ([`label`]); écluse admits the labelled, green pull request and merges it;
+//!   round a slot is callable (ready, green; [`super::callable`]), overlordd adds the file's label as its own GitHub
+//!   App ([`label`]); écluse admits the labelled, green pull request and merges it. Whether the head is green is judged
+//!   as écluse admits it: on the file's `admission_checks` ([`LaneFile`], `ci::admission_ci`), never on écluse's own
+//!   check run, a red one left by an ejection or a queue-run outage included;
 //! - **POST lane**: else `merge.ecluse-repos` names the repository: the round a slot is callable overlordd puts its pull
 //!   request in écluse's queue (`POST /v1/entries`, pinned to the head), once per head ([`QUEUED`]). The mass-deletion
 //!   gate and the ready gate (`super::ready_gate`) run first: a head that fails the ready gate (no check, a required
 //!   check missing, a red one, a conflict) goes back to `preparing` ([`NOT_READY`]), one whose checks still run waits a
-//!   round. The squash title and body are the Conventional Commit message the land would have written;
+//!   round. Its checks are judged on every check but écluse's own (écluse's queue config is not in the repository); the
+//!   squash title and body are the Conventional Commit message the land would have written;
 //! - else Overlord's own land.
 //!
 //! Overlord posts no GitHub review in either lane. `merge_call` refuses a slot of an écluse lane, and the land does
 //! nothing for one (a call made before the repository joined the lane waits for its call to end): only écluse merges
 //! there. When [`LANE_FILE`] cannot be read the lane is unknown and nothing is called, landed or labelled for the
 //! repository that pass. The slot settles `merged` from GitHub as any merged pull request does, and an ejection
-//! (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check.
+//! (écluse's check run `écluse` on the head turning red) settles `ci-red` as any red check: its session pushes a fix, or
+//! marks it ready again on the same head with a `ci_override` covering `écluse`, and it is labelled or queued again,
+//! since neither lane reads écluse's check. A `ci_override` on the head covers, there too, only the checks it names.
 //!
 //! écluse's API answers at `merge.ecluse-url` (`https://ecluse.sherpas.com` on the shared GKE cluster), with the bearer
 //! token in the state dir's `ecluse-token` (0600): the value Secret Manager holds as `gke-apps-ecluse-api-token`.
@@ -75,6 +80,16 @@ pub const LANE_FILE: &str = ".github/ecluse.toml";
 /// The label écluse admits pull requests by when [`LANE_FILE`] names none.
 pub const DEFAULT_LABEL: &str = "queue";
 
+/// What overlordd reads of a [`LANE_FILE`]: the label écluse admits pull requests by, and the checks it admits them on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneFile {
+    /// Its `label`, [`DEFAULT_LABEL`] without one.
+    pub label: String,
+    /// Its `admission_checks`: check names, `*` any run of characters; empty (none named) means every check but
+    /// écluse's own (`ci::admission_ci`).
+    pub admission_checks: Vec<String>,
+}
+
 /// Whether `merge.ecluse-repos` names `repo` in workspace `key`: the POST lane, unless [`LANE_FILE`] puts it in the
 /// label lane.
 pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
@@ -86,8 +101,8 @@ pub fn in_post_lane(db: &Db, key: &str, repo: &str) -> Result<bool, Error> {
 /// How a slot's pull request lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lane {
-    /// écluse admits it once it carries this label ([`label`]).
-    Label(String),
+    /// écluse admits it once it carries the file's label, on the file's admission checks ([`label`]).
+    Label(LaneFile),
     /// overlordd posts it to écluse's API ([`enqueue`]).
     Post,
     /// Overlord's own land, after the orchestrator's call.
@@ -99,13 +114,23 @@ impl Lane {
     pub fn is_ecluse(&self) -> bool {
         !matches!(self, Lane::Land)
     }
+
+    /// The check names écluse admits a head on in this lane (`ci::admission_ci`): the label lane's file's, the POST
+    /// lane's none named (every check but écluse's own); `None` for Overlord's own land, which reads every check.
+    pub fn admission(&self) -> Option<&[String]> {
+        match self {
+            Lane::Label(file) => Some(&file.admission_checks),
+            Lane::Post => Some(&[]),
+            Lane::Land => None,
+        }
+    }
 }
 
 /// The lanes one slots pass read: [`LANE_FILE`] read once per repository and default branch, an unreadable one kept
 /// unreadable until the next pass.
 #[derive(Debug, Default)]
 pub struct Lanes {
-    files: HashMap<(String, String), Result<Option<String>, String>>,
+    files: HashMap<(String, String), Result<Option<LaneFile>, String>>,
 }
 
 impl Lanes {
@@ -127,13 +152,13 @@ impl Lanes {
         if slot.base == *default {
             let at = (slot.repo.to_ascii_lowercase(), default.clone());
             if !self.files.contains_key(&at) {
-                let read = read_lane_label(db, exec, github, key, &slot.repo, default)
+                let read = read_lane_file(db, exec, github, key, &slot.repo, default)
                     .await
                     .map_err(|e| e.message().to_owned());
                 self.files.insert(at.clone(), read);
             }
             match self.files.get(&at) {
-                Some(Ok(Some(label))) => return Ok(Lane::Label(label.clone())),
+                Some(Ok(Some(file))) => return Ok(Lane::Label(file.clone())),
                 Some(Err(why)) => {
                     return Err(Error::Unavailable(format!(
                         "{}: {LANE_FILE} on {default} could not be read, so whether écluse lands it is unknown: \
@@ -152,16 +177,16 @@ impl Lanes {
     }
 }
 
-/// The label [`LANE_FILE`] on `branch` of `repo` names ([`DEFAULT_LABEL`] when none); `None` when the file does not
-/// exist there. Read as overlordd's App where it is installed.
-async fn read_lane_label(
+/// What [`LANE_FILE`] on `branch` of `repo` says ([`lane_file`]); `None` when the file does not exist there. Read as
+/// overlordd's App where it is installed.
+async fn read_lane_file(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
     github: &DaemonGithub,
     key: &str,
     repo: &str,
     branch: &str,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<LaneFile>, Error> {
     let auth = repo_auth(db, exec, github, key, repo).await?;
     let (reader, repo, branch) = (Arc::clone(exec), repo.to_owned(), branch.to_owned());
     let text = tokio::task::spawn_blocking(move || {
@@ -169,21 +194,44 @@ async fn read_lane_label(
     })
     .await
     .map_err(Error::internal)??;
-    text.as_deref().map(lane_label).transpose()
+    text.as_deref().map(lane_file).transpose()
 }
 
-/// The label a [`LANE_FILE`]'s `text` names: its `label` key, [`DEFAULT_LABEL`] without one. écluse checks the other
-/// keys.
-pub fn lane_label(text: &str) -> Result<String, Error> {
+/// What a [`LANE_FILE`]'s `text` says: its `label` key ([`DEFAULT_LABEL`] without one) and its `admission_checks` (none
+/// without one). écluse checks the other keys.
+pub fn lane_file(text: &str) -> Result<LaneFile, Error> {
     let table: toml::Table = toml::from_str(text)
         .map_err(|e| Error::internal(format!("{LANE_FILE}: {}", e.message())))?;
-    match table.get("label") {
-        None => Ok(DEFAULT_LABEL.to_owned()),
-        Some(toml::Value::String(label)) if !label.trim().is_empty() => Ok(label.clone()),
-        Some(other) => Err(Error::internal(format!(
-            "{LANE_FILE}: `label` is {other}, expected a label name"
-        ))),
-    }
+    let label = match table.get("label") {
+        None => DEFAULT_LABEL.to_owned(),
+        Some(toml::Value::String(label)) if !label.trim().is_empty() => label.clone(),
+        Some(other) => {
+            return Err(Error::internal(format!(
+                "{LANE_FILE}: `label` is {other}, expected a label name"
+            )));
+        }
+    };
+    let admission_checks = match table.get("admission_checks") {
+        None => Vec::new(),
+        Some(toml::Value::Array(names)) => names
+            .iter()
+            .map(|name| match name {
+                toml::Value::String(name) if !name.trim().is_empty() => Ok(name.clone()),
+                other => Err(Error::internal(format!(
+                    "{LANE_FILE}: `admission_checks` holds {other}, expected check names"
+                ))),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(other) => {
+            return Err(Error::internal(format!(
+                "{LANE_FILE}: `admission_checks` is {other}, expected a list of check names"
+            )));
+        }
+    };
+    Ok(LaneFile {
+        label,
+        admission_checks,
+    })
 }
 
 /// Run `gh` with `argv` as `auth`.
@@ -293,13 +341,15 @@ const LABELLING: Doing = Doing {
 };
 
 /// What runs before écluse gets a slot's head, as the land runs it before a merge: the mass-deletion gate, then the
-/// ready gate. `Some` with the pull request as read once both pass; `None` when the slot was refused, sent back to
-/// `preparing`, or waits on GitHub a round.
+/// ready gate, its checks judged on `admission` as écluse admits the head (`Lane::admission`). `Some` with the pull
+/// request as read once both pass; `None` when the slot was refused, sent back to `preparing`, or waits on GitHub a
+/// round.
 async fn gates(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
     pr: i64,
+    admission: &[String],
     doing: Doing,
     now: f64,
 ) -> Result<Option<ReadyRead>, Error> {
@@ -325,6 +375,7 @@ async fn gates(
         ignored: &ignored,
         required: &read.required,
         covered: &covered,
+        admission: Some(admission),
     }) {
         // Still settling on GitHub: the next round reads it again.
         if !matches!(problem, NotReady::Running(_) | NotReady::MergeableUnknown) {
@@ -349,7 +400,7 @@ pub async fn enqueue(s: &Swarm, exec: &Arc<dyn Exec>, slot: &Slot, now: f64) -> 
             return Ok(());
         }
     }
-    let Some(read) = gates(s, exec, slot, pr, QUEUING, now).await? else {
+    let Some(read) = gates(s, exec, slot, pr, &[], QUEUING, now).await? else {
         return Ok(());
     };
     let view = &read.view;
@@ -443,17 +494,18 @@ fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
 
 /// Label callable `slot`'s head for écluse, once per head: what the land runs before a merge runs first (a sequenced
 /// entry that collides is renumbered by the orchestrator, one another labelled slot claims waits for it to land, then
-/// the mass-deletion and ready gates), then overlordd's App adds `label`. The caller checked the plan lists it callable,
-/// its checks pass and `merge.auto-merge` lets it go.
+/// the mass-deletion and ready gates, on `lane`'s admission checks), then overlordd's App adds `lane`'s label. The
+/// caller checked the plan lists it callable, its admission checks pass and `merge.auto-merge` lets it go.
 pub async fn label(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
-    label: &str,
+    lane: &LaneFile,
     branch: &str,
     sequenced: &Sequenced,
     now: f64,
 ) -> Result<(), Error> {
+    let label = lane.label.as_str();
     let key = slot.workspace.as_str();
     let head = slot.head_sha.as_str();
     let Some(pr) = slot.pr else { return Ok(()) };
@@ -486,7 +538,10 @@ pub async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, LABELLING, now).await?.is_none() {
+    if gates(s, exec, slot, pr, &lane.admission_checks, LABELLING, now)
+        .await?
+        .is_none()
+    {
         return Ok(());
     }
     let auth = match label_auth(&s.github, &slot.repo).await? {
@@ -522,15 +577,15 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
 }
 
 /// Take écluse's label off every pull request overlordd labelled whose slot no longer holds it: cancelled or settled,
-/// its head moved, or no longer callable (`keep` names the callable slots whose label stays). A merged slot's label went
-/// with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
+/// or its head moved. A slot still ready on the head it was labelled on keeps its label, whatever the plan makes of it
+/// meanwhile: the pull request is in écluse's queue, and the plan deferring it behind another slot that shares a file
+/// would only dequeue it (and cost its build). A merged slot's label went with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
 /// failure is logged and the next round tries again.
 pub async fn withdraw_labels(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     lanes: &mut Lanes,
     key: &str,
-    keep: &std::collections::BTreeSet<i64>,
     now: f64,
 ) {
     let labels = match labels_on(&s.db(), key) {
@@ -541,7 +596,7 @@ pub async fn withdraw_labels(
         }
     };
     for (slot_no, detail) in labels {
-        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, keep, now).await {
+        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, now).await {
             tracing::info!(
                 "overlordd: slots {key}: #{slot_no}: écluse label: {}",
                 e.message()
@@ -561,7 +616,6 @@ async fn withdraw(
     key: &str,
     slot_no: i64,
     detail: &str,
-    keep: &std::collections::BTreeSet<i64>,
     now: f64,
 ) -> Result<(), Error> {
     let Some((head, label)) = detail.split_once(' ') else {
@@ -573,7 +627,7 @@ async fn withdraw(
     if slot.state == SlotState::Merged {
         return event(&s.db(), key, slot_no, now, UNLABELLED, detail);
     }
-    if slot.state == SlotState::Ready && slot.head_sha == head && keep.contains(&slot_no) {
+    if slot.state == SlotState::Ready && slot.head_sha == head {
         return Ok(());
     }
     let Some(pr) = slot.pr else { return Ok(()) };
@@ -733,12 +787,22 @@ pub async fn post(env: &Env, url: &str, token: &str, r: &Request) -> Result<Answ
 /// How long a read of écluse's queues may take before it counts as unreachable.
 const QUEUES_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One queue as `GET /v1/queues` answers it (`crates/ecluse/src/api.rs` `queues_json`); fields écluse adds later are
-/// ignored. Times are unix seconds.
+/// One queue as `GET /v1/queues` answers it (Les-Sherpas/ecluse `src/api.rs` `queues_json`); fields écluse adds later
+/// are ignored, and the batch-mode fields default for an écluse before batch mode. Times are unix seconds.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EcluseQueue {
     pub repo: String,
     pub base: String,
+    /// How the queue spends its builds; stack for an écluse before batch mode.
+    #[serde(default)]
+    pub mode: EcluseQueueMode,
+    /// Batch mode: the most entries one build carries (the configured one capped by the run-time depth); absent from
+    /// an écluse before batch mode, where it is `depth` (écluse's own default).
+    #[serde(default)]
+    pub batch_size: Option<u32>,
+    /// Batch mode: what the build in flight carries and the bisection's suspects; none in stack mode.
+    #[serde(default)]
+    pub batch: Option<EcluseBatch>,
     pub depth: u32,
     pub configured_depth: u32,
     pub paused: bool,
@@ -752,6 +816,48 @@ pub struct EcluseQueue {
     pub entries: Vec<EcluseEntry>,
     /// Landed or ejected, oldest first.
     pub recent: Vec<EcluseEntry>,
+}
+
+/// How a queue spends its builds (écluse's `mode` in `.github/ecluse.toml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EcluseQueueMode {
+    /// One build per entry, each on the candidates ahead of it, up to `depth` at once.
+    #[default]
+    Stack,
+    /// One build per batch of up to `batch_size` entries: green lands them all, red bisects for the one to eject.
+    Batch,
+    /// A mode this overlordd does not know yet (a newer écluse).
+    #[serde(other)]
+    Unknown,
+}
+
+impl EcluseQueueMode {
+    /// The wire name, as écluse writes it (`unknown` for a mode this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stack => "stack",
+            Self::Batch => "batch",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(default)]
+pub struct EcluseBatch {
+    /// Tested green, landing in order.
+    pub passed: Vec<u64>,
+    /// The pull request whose candidate builds now; none between builds.
+    #[schema(required = true)]
+    pub building: Option<u64>,
+    /// What that build tests that no green build tested yet, in order, `building` last.
+    pub carries: Vec<u64>,
+    /// While a batch is red: the pull requests one of which breaks it, in order; each bisection build halves them.
+    pub suspects: Vec<u64>,
+    /// Waiting for the next batch.
+    pub queued: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -780,24 +886,50 @@ pub struct EcluseEntry {
     pub checks: Vec<EcluseCheck>,
 }
 
-/// Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+/// Where an entry is. Stack mode: `queued → building → passed → landed`. Batch mode: `queued → batched`, the batch's
+/// last entry `building`; green makes it and every `batched` ahead of it `passed`, red makes it `red` until bisection
+/// finds the culprit. `ejected` from any active state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEntryState {
     /// Waiting for a place in the window under test.
     Queued,
+    /// Batch mode: its candidate is made but not pushed; the build of an entry behind it decides it.
+    Batched,
     /// Its candidate (it, on the entries ahead of it) is pushed and the queue's checks run on it.
     Building,
-    /// Every queue check is green on its candidate; it lands once every entry ahead of it landed.
+    /// Batch mode: its build went red; the culprit is it or a `batched` entry ahead of it, which bisection finds.
+    Red,
+    /// Every queue check is green on its candidate, or on the candidate of a batch entry behind it; it lands once
+    /// every entry ahead of it landed.
     Passed,
     /// Merged.
     Landed,
     /// Left the queue without landing.
     Ejected,
+    /// A state this overlordd does not know yet (a newer écluse): shown as is, never recorded as a build.
+    #[serde(other)]
+    Unknown,
+}
+
+impl EcluseEntryState {
+    /// The wire name, as écluse writes it (`unknown` for a state this overlordd does not know).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Batched => "batched",
+            Self::Building => "building",
+            Self::Red => "red",
+            Self::Passed => "passed",
+            Self::Landed => "landed",
+            Self::Ejected => "ejected",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Why an entry left the queue without landing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EcluseEjectReason {
     /// A queue check is red on its candidate.
@@ -814,6 +946,9 @@ pub enum EcluseEjectReason {
     Dequeued,
     /// GitHub refused the merge (a ruleset, a review it requires).
     NotMergeable,
+    /// A reason this overlordd does not know yet (a newer écluse).
+    #[serde(other)]
+    Unknown,
 }
 
 /// One queue check on a candidate.
@@ -958,36 +1093,21 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             return;
         }
     };
-    let mut latest: BTreeMap<(String, u64), &EcluseEntry> = BTreeMap::new();
-    for q in &queues {
-        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
-        for entry in q.recent.iter().rev().chain(&q.entries) {
-            if entry.candidate.is_some() {
-                latest.insert((q.repo.to_lowercase(), entry.pr), entry);
-            }
-        }
-    }
     let db = s.db();
-    for ((repo, pr), entry) in latest {
-        let Some(candidate) = entry.candidate.as_deref() else {
-            continue;
-        };
+    for ((repo, pr), build) in queue_builds(&queues) {
         let recorded = i64::try_from(pr)
             .map_err(Error::internal)
             .and_then(|pr| crate::store::task_links::link_of_pr(&db, key, &repo, pr, None))
             .and_then(|link| {
                 let Some(link_id) = link else { return Ok(()) };
-                let reads: Vec<CheckRead> = entry
-                    .checks
-                    .iter()
-                    .map(|c| c.read(entry.build_started))
-                    .collect();
+                let reads: Vec<CheckRead> =
+                    build.checks.iter().map(|c| c.read(build.started)).collect();
                 crate::store::task_link_checks::record_trunk(
                     &db,
                     key,
                     link_id,
                     TrunkCiKind::Queue,
-                    candidate,
+                    build.candidate,
                     &reads,
                     now,
                 )
@@ -999,6 +1119,65 @@ pub async fn record_queue_builds(s: &Swarm, key: &str, now: f64) {
             );
         }
     }
+}
+
+/// The build that tests one pull request in an écluse queue: the candidate the queue's checks run on, those checks,
+/// and when the build started.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct QueueBuild<'a> {
+    candidate: &'a str,
+    checks: &'a [EcluseCheck],
+    started: Option<f64>,
+}
+
+/// Each pull request's latest queue build across `queues`, keyed by lowercased repository and number: an entry still
+/// in the queue over a finished one of the same pull request, a newer finished one over an older. An entry with no
+/// build of its own to show records none, so the one recorded before stays: a `queued` one; a `batched` one not
+/// carried by the build in flight (it takes that build when it is); outside stack mode (batch, or a mode this
+/// overlordd does not know) a `passed`, `landed` or `ejected`
+/// one whose own candidate was never pushed (no checks: the batch build behind it decided it); an `unknown` one.
+fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_>> {
+    let mut latest = BTreeMap::new();
+    for q in queues {
+        let carrying = q.batch.as_ref().and_then(|b| {
+            let building = b.building?;
+            let e = q.entries.iter().find(|e| e.pr == building)?;
+            let build = own_build(e)?;
+            Some((&b.carries, build))
+        });
+        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
+        for entry in q.recent.iter().rev().chain(&q.entries) {
+            let build = match entry.state {
+                EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
+                EcluseEntryState::Batched => carrying
+                    .filter(|(carries, _)| carries.contains(&entry.pr))
+                    .map(|(_, build)| build),
+                EcluseEntryState::Passed | EcluseEntryState::Landed | EcluseEntryState::Ejected
+                    if q.mode != EcluseQueueMode::Stack && entry.checks.is_empty() =>
+                {
+                    None
+                }
+                EcluseEntryState::Building
+                | EcluseEntryState::Red
+                | EcluseEntryState::Passed
+                | EcluseEntryState::Landed
+                | EcluseEntryState::Ejected => own_build(entry),
+            };
+            if let Some(build) = build {
+                latest.insert((q.repo.to_lowercase(), entry.pr), build);
+            }
+        }
+    }
+    latest
+}
+
+/// The build of `entry`'s own candidate, when it has one.
+fn own_build(entry: &EcluseEntry) -> Option<QueueBuild<'_>> {
+    Some(QueueBuild {
+        candidate: entry.candidate.as_deref()?,
+        checks: &entry.checks,
+        started: entry.build_started,
+    })
 }
 
 #[cfg(test)]
@@ -1104,12 +1283,150 @@ mod tests {
         assert!(!in_post_lane(&db, "/k", "Les-Sherpas/overlord").unwrap());
     }
 
+    /// An écluse `/v1/queues` entry of pull request `pr` in `state`, with candidate `c<pr>` unless queued and one
+    /// `pr / rust` check in `checks` (`none`: no checks).
+    fn entry(pr: u64, state: &str, checks: &str) -> Value {
+        json!({
+            "id": pr, "pr": pr, "head_sha": format!("h{pr}"), "title": format!("t{pr}"), "requested_by": "label",
+            "state": state, "candidate": (state != "queued").then(|| format!("c{pr}")),
+            "build_started": (state != "queued").then_some(100.0), "eject_reason": null, "detail": null,
+            "created": 1.0, "updated": 2.0,
+            "checks": if checks == "none" { json!([]) } else { json!([{"name": "pr / rust", "status": checks, "url": null}]) },
+        })
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn queue(extra: Value, entries: Vec<Value>, recent: Vec<Value>) -> Value {
+        let mut q = json!({
+            "repo": "Les-Sherpas/Overlord", "base": "main", "depth": 3, "configured_depth": 3, "paused": false,
+            "halted": null, "reds": 0, "health": null, "entries": entries, "recent": recent,
+        });
+        q.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        q
+    }
+
+    #[test]
+    fn an_ecluse_before_batch_mode_reads_as_a_stack_queue_with_no_batch() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({}),
+            vec![entry(1, "building", "pending")],
+            vec![],
+        ))
+        .unwrap();
+        assert_eq!(
+            (q.mode, q.batch_size, q.batch),
+            (EcluseQueueMode::Stack, None, None)
+        );
+    }
+
+    #[test]
+    fn a_state_mode_or_reason_a_newer_ecluse_adds_reads_as_unknown_instead_of_failing_the_read() {
+        let mut ejected = entry(2, "ejected", "none");
+        ejected["eject_reason"] = json!("cosmic_ray");
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "train"}),
+            vec![entry(1, "teleporting", "none")],
+            vec![ejected],
+        ))
+        .unwrap();
+        assert_eq!(q.mode, EcluseQueueMode::Unknown);
+        assert_eq!(q.entries[0].state, EcluseEntryState::Unknown);
+        assert_eq!(q.recent[0].eject_reason, Some(EcluseEjectReason::Unknown));
+        assert!(
+            queue_builds(std::slice::from_ref(&q)).is_empty(),
+            "an unknown state records no build"
+        );
+    }
+
+    #[test]
+    fn a_batched_entry_takes_the_build_carrying_it_and_a_red_one_keeps_its_own() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch_size": 2,
+                   "batch": {"passed": [], "building": 2, "carries": [1, 2], "suspects": [], "queued": [3, 4]}}),
+            vec![
+                entry(1, "batched", "none"),
+                entry(2, "building", "pending"),
+                entry(3, "batched", "none"),
+                entry(4, "queued", "none"),
+            ],
+            vec![entry(5, "red", "failure")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        let build = |pr: u64| {
+            builds
+                .get(&("les-sherpas/overlord".to_owned(), pr))
+                .copied()
+        };
+        assert_eq!(
+            build(1),
+            build(2),
+            "a carried entry is tested by the building one's candidate"
+        );
+        assert_eq!(build(2).unwrap().candidate, "c2");
+        assert_eq!(
+            build(3),
+            None,
+            "made for the next batch, not yet in a build"
+        );
+        assert_eq!(build(4), None);
+        let red = build(5).unwrap();
+        assert_eq!(
+            (red.candidate, red.checks[0].status),
+            ("c5", EcluseCheckStatus::Failure)
+        );
+    }
+
+    #[test]
+    fn a_batch_entry_that_passed_on_the_build_behind_it_keeps_that_build() {
+        let q: EcluseQueue = serde_json::from_value(queue(
+            json!({"mode": "batch", "batch": {"passed": [1, 2], "building": null, "carries": [], "suspects": [], "queued": []}}),
+            vec![entry(1, "passed", "none"), entry(2, "passed", "success")],
+            vec![entry(9, "landed", "none")],
+        ))
+        .unwrap();
+        let builds = queue_builds(std::slice::from_ref(&q));
+        assert_eq!(
+            builds.keys().map(|(_, pr)| *pr).collect::<Vec<_>>(),
+            [2],
+            "entries whose own candidate was never pushed record nothing: {builds:?}"
+        );
+        let stack = EcluseQueue {
+            mode: EcluseQueueMode::Stack,
+            ..q
+        };
+        assert_eq!(
+            queue_builds(std::slice::from_ref(&stack)).len(),
+            3,
+            "in stack mode every built entry records its own candidate"
+        );
+    }
+
     #[test]
     fn the_ecluse_file_names_its_label_or_the_default_and_a_bad_one_is_an_error() {
-        assert_eq!(lane_label("depth = 2\n").unwrap(), DEFAULT_LABEL);
-        assert_eq!(lane_label("label = \"merge\"\n").unwrap(), "merge");
-        assert!(lane_label("label = 3\n").is_err());
-        assert!(lane_label("label = \"\"\n").is_err());
-        assert!(lane_label("label = [").is_err());
+        assert_eq!(lane_file("depth = 2\n").unwrap().label, DEFAULT_LABEL);
+        assert_eq!(lane_file("label = \"merge\"\n").unwrap().label, "merge");
+        assert!(lane_file("label = 3\n").is_err());
+        assert!(lane_file("label = \"\"\n").is_err());
+        assert!(lane_file("label = [").is_err());
+    }
+
+    #[test]
+    fn the_ecluse_file_names_its_admission_checks_or_none_and_a_bad_one_is_an_error() {
+        assert_eq!(
+            lane_file("admission_checks = [\"rust\", \"pr / *\"]\n").unwrap(),
+            LaneFile {
+                label: DEFAULT_LABEL.to_owned(),
+                admission_checks: vec!["rust".to_owned(), "pr / *".to_owned()],
+            }
+        );
+        assert_eq!(
+            lane_file("label = \"q\"\n").unwrap().admission_checks,
+            Vec::<String>::new()
+        );
+        assert!(lane_file("admission_checks = \"rust\"\n").is_err());
+        assert!(lane_file("admission_checks = [3]\n").is_err());
     }
 }

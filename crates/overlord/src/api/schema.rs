@@ -3774,3 +3774,55 @@ pub struct DashboardLayout {
     #[schema(max_items = 100)]
     pub cards: Vec<DashboardCell>,
 }
+
+/// The profile of the session that works a ticket started from a message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+pub enum TicketFromMessageProfile {
+    #[serde(rename = "worker")]
+    Worker,
+    #[serde(rename = "documentalist")]
+    Documentalist,
+}
+
+/// A chat message to start a ticket from: the message and the ticket's title.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TicketFromMessageBody {
+    /// The message's `entry.key` in the source session's transcript.
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub entry_key: String,
+    /// Who said it: `user`, else the session's name.
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub author: String,
+    /// When it was said, epoch milliseconds.
+    #[serde(
+        deserialize_with = "extract::opt_int::<_, 0, 9_007_199_254_740_991>",
+        default
+    )]
+    #[schema(minimum = 0, nullable = false)]
+    pub said_ts: Option<i64>,
+    /// The message's text, quoted into the ticket's body.
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub text: String,
+    #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
+    #[schema(min_length = 1)]
+    pub title: String,
+    /// The ticket's slug; derived from the title when absent.
+    #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
+    #[schema(min_length = 1, nullable = false)]
+    pub slug: Option<String>,
+    #[serde(default, deserialize_with = "extract::present")]
+    #[schema(inline, nullable = false)]
+    pub profile: Option<TicketFromMessageProfile>,
+}
+
+/// What dispatching a ticket answers.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketFromMessageStarted {
+    pub subject: crate::store::tickets::Ticket,
+    pub started: bool,
+    /// The session that works it.
+    pub session: String,
+}

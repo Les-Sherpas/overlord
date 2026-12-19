@@ -740,8 +740,9 @@ fn layer_11_s_job_tables_pass_the_startup_check() {
     ] {
         assert!(tables.get(kind).is_some(), "{kind}");
     }
-    // The processing queue's admission loop, the self-close loop, the watchers' loop and the Vigie outbox's sender.
-    assert_eq!(composed.loops.len(), 4);
+    // The processing queue's admission loop, the self-close loop, the watchers' loop, the lenses' refresh loop and the
+    // Vigie outbox's sender.
+    assert_eq!(composed.loops.len(), 5);
     assert!(composed.footprint_running.is_some());
     // The supervisor's row, which the `jobs` pass gives a workspace created since the start.
     assert_eq!(composed.seeds.0.len(), 1);

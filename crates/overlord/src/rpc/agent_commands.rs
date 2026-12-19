@@ -40,6 +40,8 @@ pub enum AgentCommand {
         summarize: Option<bool>,
     },
     GetState,
+    /// The sub-agents (omp `task` children) the agent runs now: omp lists only the running ones.
+    GetSubagents,
     /// Move one queued message out of `queue`, matched by its queue-chip text.
     RemoveQueuedMessage {
         message: String,
@@ -265,6 +267,10 @@ impl AgentCommand {
                 strict(fields, kind, &[])?;
                 Ok(AgentCommand::GetState)
             }
+            "get_subagents" => {
+                strict(fields, kind, &[])?;
+                Ok(AgentCommand::GetSubagents)
+            }
             "remove_queued_message" => {
                 strict(fields, kind, &["message", "queue"])?;
                 let queue = queue_of(fields, kind)?;
@@ -319,6 +325,7 @@ impl AgentCommand {
             AgentCommand::GetEntries { .. } => "get_entries",
             AgentCommand::NavigateTree { .. } => "navigate_tree",
             AgentCommand::GetState => "get_state",
+            AgentCommand::GetSubagents => "get_subagents",
             AgentCommand::RemoveQueuedMessage { .. } => "remove_queued_message",
             AgentCommand::AbortAndPrompt { .. } => "abort_and_prompt",
             AgentCommand::FollowUp { .. } => "follow_up",
@@ -381,7 +388,8 @@ impl AgentCommand {
             }
             | AgentCommand::GetAvailableCommands
             | AgentCommand::GetEntries { since: None }
-            | AgentCommand::GetState => {}
+            | AgentCommand::GetState
+            | AgentCommand::GetSubagents => {}
         }
         Value::Object(fields)
     }

@@ -29,11 +29,13 @@ use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
     parse_window,
 };
+use crate::idleness::local_jobs::{self, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, clear_entry, may_clear};
 use crate::notice::{Notice, RpcNotify, tell};
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
+use crate::store::nudges::{Nudge, nudge_once};
 use crate::store::sessions::{find_session, main_name, read_session};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
@@ -205,6 +207,7 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
         Case::OverlordLive => format!("Waits for Overlord commit {t} to be live"),
         Case::DatetimeReached => format!("Waits until {t}"),
         Case::WindowOpened => format!("Waits for the window {t} to open"),
+        Case::LocalJobsDone => "Waits for its sub-agents and background jobs to settle".to_owned(),
         Case::Probe(name) => format!("Waits for {name}"),
     }
 }
@@ -362,7 +365,13 @@ fn check_param_names(params: &[String]) -> Result<(), Error> {
 /// when `--script` comes with it: the script is stored `pending` and the main session is asked to read it; the card
 /// waits for the verdict without running. A rejected condition, a catalog tool given a script, another script under
 /// a stored name, and arguments that are not the condition's params are refused.
-fn resolve_watch(ctx: &Ctx, who: &Actor, name: &str, every_default: &str) -> Result<Watch, Error> {
+fn resolve_watch(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    name: &str,
+    every_default: &str,
+) -> Result<Watch, Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
     let script = ctx.args.str("script");
     let every = ctx
@@ -385,13 +394,21 @@ fn resolve_watch(ctx: &Ctx, who: &Actor, name: &str, every_default: &str) -> Res
         }
         let description = require(ctx, "description", "probe")?;
         let spec = check_probe(name, description, script, None, every, ctx.now)?;
-        // Shell is discouraged, not refused: one nudge, and a proposer that keeps shell says so with `--shell`.
-        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh)
-            && !ctx.args.flag("shell")
-        {
-            return Err(Error::refused(format!(
-                "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again with `--shell`"
-            )));
+        // Shell is discouraged, not refused: one nudge per session and ticket, and the next proposal passes.
+        if matches!(spec.interpreter, Interpreter::Bash | Interpreter::Sh) {
+            nudge_once(
+                db,
+                key,
+                &who.name,
+                slug,
+                Nudge::ShellCondition,
+                || {
+                    format!(
+                        "condition `{name}` is a shell script: write it in Python (`#!/usr/bin/env python3`, with `ovl_get`, `ovl_arg`, `ovl_since`) or TypeScript (`#!/usr/bin/env bun`, with `ovlGet`, `ovlArg`, `ovlSince`), which the reviewer reads more surely. To keep shell anyway, propose it again: this nudge comes once"
+                    )
+                },
+                ctx.now,
+            )?;
         }
         let params = ctx.args.strs("params").unwrap_or_default();
         check_param_names(params)?;
@@ -532,8 +549,23 @@ fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Err
         .map(str::trim)
         .filter(|w| !w.is_empty())
     {
-        Some(name) => resolve_watch(ctx, who, name, "5m").map(Some),
-        None if owner == "user" => Ok(None),
+        Some(name) => resolve_watch(ctx, who, slug, name, "5m").map(Some),
+        // Parking on the user is discouraged, not refused: one nudge per session and ticket, and the next park passes.
+        // The user parking a ticket on themselves is not nudged.
+        None if owner == "user" && who.user => Ok(None),
+        None if owner == "user" => nudge_once(
+            db,
+            key,
+            &who.name,
+            slug,
+            Nudge::ParkOnUser,
+            || format!(
+                "parking {slug} on the user is the surest way to let it rot and be forgotten. If anything else can hold it, choose that: your own check script (`--case probe` with `--script`: a release containing a commit, a node's version, a DNS record resolving), a catalog condition ({}, as `--watch` or `--case probe`), `subject_depend` on the ticket that must finish, or doing the step yourself. If parking really is the only option, park again: this nudge comes once",
+                catalog_names()
+            ),
+            ctx.now,
+        )
+        .map(|()| None),
         None => Err(Error::refused(format!(
             "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `session-turn-started` fits \"{owner} must look at this first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
             catalog_names()
@@ -578,9 +610,9 @@ fn parked_raise(
 }
 
 /// `--case probe`, up to its condition.
-fn probe_watch(ctx: &Ctx, who: &Actor) -> Result<Watch, Error> {
+fn probe_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Watch, Error> {
     let name = require(ctx, "name", "probe")?;
-    resolve_watch(ctx, who, name, "5m")
+    resolve_watch(ctx, who, slug, name, "5m")
 }
 
 /// Raise the wait card of a condition.
@@ -665,6 +697,77 @@ fn named(
     Ok(card(id, fresh))
 }
 
+/// `subject block --case local-jobs-done`, before the agent is asked: the holder of `slug` and its pane.
+fn local_jobs_holder(ctx: &Ctx, slug: &str) -> Result<(String, String), Error> {
+    if ctx.args.str("target").is_some_and(|t| !t.trim().is_empty()) {
+        return Err(Error::refused(
+            "wait-local-jobs-done takes no --target: drop it, overlord reads your own sub-agents and jobs",
+        ));
+    }
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let holder = record_of(db, key, slug)?.session.ok_or_else(|| {
+        Error::refused(format!(
+            "{slug} has no session: no sub-agent or job of its runs"
+        ))
+    })?;
+    let pane = find_session(db, &holder, Some(key))?
+        .and_then(|a| a.pane)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "{holder} has no running agent: no sub-agent or job of its runs"
+            ))
+        })?;
+    Ok((holder, pane))
+}
+
+/// `subject block --case local-jobs-done`: the holder's own omp work (its sub-agents, its background jobs), as its
+/// agent reported it (`jobs`), is what the card names; it keeps the pid of the child they run in (`target`), so a
+/// relaunch reads as its jobs dying. Refused when nothing runs: there is nothing to wait on.
+fn local_jobs_raise(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    holder: &str,
+    jobs: &LocalJobs,
+) -> Result<Output, Error> {
+    let (db, key) = (ctx.db()?, ctx.key()?);
+    let LocalJobs::Live {
+        pid,
+        subagents,
+        background,
+    } = jobs
+    else {
+        return Err(Error::refused(format!(
+            "{holder}'s omp child does not run: no sub-agent or job of its can be waited on"
+        )));
+    };
+    if !jobs.pending() {
+        return Err(Error::refused(format!(
+            "nothing of {holder}'s runs now: omp lists no running sub-agent and no pending background job. The wait is over: take your next step, or declare what you wait on instead"
+        )));
+    }
+    let target = pid.map(|p| p.to_string());
+    let (id, fresh) = blockers::raise(
+        db,
+        key,
+        &NewBlocker {
+            slug,
+            kind: BlockerKind::Wait,
+            name: &Case::LocalJobsDone.name(),
+            target: target.as_deref(),
+            prose: &local_jobs::prose(subagents, *background),
+            detail: Some(&local_jobs::detail(subagents, *background, ctx.now)),
+            owner: None,
+            raised_by: &who.name,
+            next_ts: None,
+            every_s: None,
+        },
+        ctx.now,
+    )?;
+    Ok(card(id, fresh))
+}
+
 /// `subject block`.
 async fn block(ctx: Ctx) -> Result<Output, Error> {
     // Before the db is borrowed for the turn: the sha check awaits the app's token.
@@ -711,7 +814,7 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
             parked_raise(&ctx, &who, slug, watch.as_ref(), run.as_ref())
         }
         "probe" => {
-            let watch = probe_watch(&ctx, &who)?;
+            let watch = probe_watch(&ctx, &who, slug)?;
             let run = match plan_first_run(&ctx, &watch)? {
                 Some(plan) => {
                     let run = run_first(&plan, &watch).await;
@@ -721,6 +824,12 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
                 None => None,
             };
             probe_raise(&ctx, &who, slug, &watch, run.as_ref())
+        }
+        "local-jobs-done" => {
+            let (holder, pane) = local_jobs_holder(&ctx, slug)?;
+            let rpc = ctx.rpc()?;
+            let jobs = local_jobs::read(rpc.as_ref(), &pane).await?;
+            local_jobs_raise(&ctx, &who, slug, &holder, &jobs)
         }
         name => {
             let sha_known = |sha: &str| sha_in_overlord(ctx.exec.as_ref(), app.as_ref(), sha);
@@ -1248,6 +1357,62 @@ mod tests {
         );
     }
 
+    /// `name`'s agent runs in its pane (its name) with `subagents` sub-agents and, with `background`, a pending job.
+    fn own_work(s: &Suite, name: &str, subagents: usize, background: bool) {
+        let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE sessions SET pane=?2 WHERE workspace=?1 AND name=?2",
+                rusqlite::params![KEY, name],
+            )
+            .unwrap();
+        let mut rpc = s.rpc.lock().unwrap();
+        let child = rpc.child(name);
+        child.pid = std::process::id();
+        child.settled = Some(false);
+        child.subagents = subagents;
+        child.background = background;
+    }
+
+    #[test]
+    fn a_local_jobs_wait_names_what_runs_and_is_refused_when_nothing_does() {
+        let s = Suite::new();
+        let args = ["--slug", "ann-work", "--case", "local-jobs-done"];
+        own_work(&s, "Ann", 0, false);
+        let idle = s.verb("Ann", "block", &args);
+        assert!(
+            idle.error().contains("nothing of Ann's runs now"),
+            "{}{}",
+            idle.out,
+            idle.err
+        );
+        let targeted = s.verb("Ann", "block", &[&args[..], &["--target", "x"]].concat());
+        assert!(
+            targeted.error().contains("takes no --target"),
+            "{}",
+            targeted.out
+        );
+        own_work(&s, "Ann", 2, true);
+        let r = s.verb("Ann", "block", &args);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        let cards = stored_cards(&s, "ann-work");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "local-jobs-done");
+        assert_eq!(
+            cards[0].prose,
+            "Waits for its 2 sub-agents and background jobs to settle"
+        );
+        let detail = cards[0].detail.clone().unwrap();
+        assert!(
+            detail.contains("sub-agent 0-Task (task, running"),
+            "{detail}"
+        );
+        assert!(detail.contains("sub-agent 1-Task"), "{detail}");
+        assert!(detail.contains("background jobs pending"), "{detail}");
+        assert_eq!(cards[0].target, Some(std::process::id().to_string()));
+    }
+
     fn stored_cards(s: &Suite, slug: &str) -> Vec<crate::store::blockers::BlockerRow> {
         let db = overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
             .unwrap();
@@ -1626,7 +1791,7 @@ mod tests {
     #[test]
     fn a_shell_proposal_is_nudged_once_toward_python_and_passes_when_the_proposer_keeps_shell() {
         let s = Suite::new();
-        let mut propose = vec![
+        let propose = [
             "--slug",
             "ann-work",
             "--case",
@@ -1642,10 +1807,68 @@ mod tests {
         ];
         let nudged = s.verb("Ann", "block", &propose);
         assert!(nudged.error().contains("Python"), "{}", nudged.out);
-        assert!(nudged.error().contains("--shell"), "{}", nudged.out);
-        propose.push("--shell");
+        assert!(
+            nudged.error().contains("propose it again"),
+            "{}",
+            nudged.out
+        );
         let kept = s.verb("Ann", "block", &propose);
         assert_eq!(kept.code, 0, "{}{}", kept.out, kept.err);
+    }
+
+    #[test]
+    fn the_first_park_on_the_user_is_nudged_once_per_session_and_ticket_and_the_next_goes_through()
+    {
+        let s = Suite::new();
+        let park = || {
+            s.verb(
+                "Bob",
+                "block",
+                &[
+                    "--slug",
+                    "bob-work",
+                    "--case",
+                    "parked",
+                    "--owner",
+                    "user",
+                    "--condition",
+                    "Loup signs the form",
+                ],
+            )
+        };
+        let db = || {
+            overlord_db::Db::open(&overlord_db::path_in(&s.world.state_dir()), &s.world.env)
+                .unwrap()
+        };
+        let nudged = park();
+        assert_ne!(nudged.code, 0, "{}{}", nudged.out, nudged.err);
+        for words in [
+            "surest way to let it rot",
+            "--script",
+            "subject_depend",
+            "park again",
+        ] {
+            assert!(
+                nudged.error().contains(words),
+                "names {words}: {}",
+                nudged.error()
+            );
+        }
+        assert!(
+            crate::store::blockers::open_of(&db(), KEY, "bob-work")
+                .unwrap()
+                .is_empty(),
+            "a nudged park raises no card"
+        );
+        let parked = park();
+        assert_eq!(parked.code, 0, "{}{}", parked.out, parked.err);
+        assert_eq!(
+            crate::store::blockers::open_of(&db(), KEY, "bob-work")
+                .unwrap()
+                .len(),
+            1,
+            "the second park goes through"
+        );
     }
 
     #[test]
@@ -1914,20 +2137,19 @@ mod tests {
             ("probe:session-turn-started", Some("Bob"))
         );
         assert_eq!(cards[0].prose, "when Bob says");
-        let user = s.verb(
-            "Bob",
-            "block",
-            &[
-                "--slug",
-                "bob-work",
-                "--case",
-                "parked",
-                "--owner",
-                "user",
-                "--condition",
-                "Loup signs the form",
-            ],
-        );
+        let park_on_user = [
+            "--slug",
+            "bob-work",
+            "--case",
+            "parked",
+            "--owner",
+            "user",
+            "--condition",
+            "Loup signs the form",
+        ];
+        let nudged = s.verb("Bob", "block", &park_on_user);
+        assert!(nudged.error().contains("park again"), "{}", nudged.out);
+        let user = s.verb("Bob", "block", &park_on_user);
         assert_eq!(user.code, 0, "{}{}", user.out, user.err);
         let listed = crate::idleness::json::blockers_json(&db, KEY, 0.0).unwrap();
         let by_slug = |slug: &str| listed.iter().find(|b| b.slug == slug).unwrap();

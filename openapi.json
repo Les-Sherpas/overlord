@@ -4737,6 +4737,318 @@
         ]
       }
     },
+    "/api/lenses": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lenses the query keeps, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lenses"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace, or no such placement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "placement",
+            "in": "query",
+            "description": "Only this placement's: `dashboard` or `chat`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "Only those shown in this session's chat.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/lenses/{id}": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lens"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The lens and its refresh script removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensRemoved"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/lenses/{id}/read": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The public API's answer to the frame's GET, its status inside",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensApiAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The API path the frame reads, `/api/...` with its own query; `project` is the lens's workspace.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/transcript": {
       "get": {
         "tags": [
@@ -5357,6 +5669,125 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AsideBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/sessions/{id}/ticket-from-message": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket is dispatched: its row, whether its session was started, and that session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketFromMessageStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, the path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the user's signed-in panel, or the dispatch refused it, in the CLI's own words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketFromMessageBody"
               }
             }
           },
@@ -14205,6 +14636,247 @@
         ]
       }
     },
+    "/api/message-pins": {
+      "get": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The workspace's pinned messages, newest pinned first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MessagePin"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The pin; a message already pinned answers its existing pin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PinBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/message-pins/{id}/unpin": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the pin existed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unpinned"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path or the query does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
     "/api/skills": {
       "get": {
         "tags": [
@@ -21371,7 +22043,7 @@
       },
       "ClearsJson": {
         "type": "object",
-        "description": "What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it\n(`clearsLabel`). Kinds and their `ref`:\n- `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.\n- `trunk-checks` (`o/r#n`): the checks on its merge commit finish.\n- `run` (the run's URL): that Actions run finishes.\n- `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or\n  its merge slot expired.\n- `outside-pr` (`o/r#n`): that pull request merges or closes.\n- `node` (the node): it is online. `live` (the sha): the commit runs where it ships.\n- `time` (ISO 8601): the moment passes. `window` (the window): it opens.\n- `probe` (the probe's name): its script exits 0.\n- `task` (the slug waited on): that task closes.\n- `moved-on` (the session that was refused): its next call passes or its turn ends.\n- `declared` (the session): it records what it waits on.\n- `moves` (the session): it takes a turn on the task again.\n- `recovers` (the session): its agent runs again.\n- `provider` (the session): its model provider's incident ends.\n- `hand` (the owner, or null): nothing machine-checked; its owner, the main session or the user clears it.",
+        "description": "What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it\n(`clearsLabel`). Kinds and their `ref`:\n- `checks` (`o/r#n`, null for the task's own pull request): the checks on that pull request finish, or it merges or closes.\n- `trunk-checks` (`o/r#n`): the checks on its merge commit finish.\n- `run` (the run's URL): that Actions run finishes.\n- `merged` (`o/r#n` of the task's pull request, null before it has one): every pull request of the task merged, or\n  its merge slot expired.\n- `outside-pr` (`o/r#n`): that pull request merges or closes.\n- `node` (the node): it is online. `live` (the sha): the commit runs where it ships.\n- `time` (ISO 8601): the moment passes. `window` (the window): it opens.\n- `probe` (the probe's name): its script exits 0.\n- `local-jobs` (the session): no sub-agent of its agent runs and omp reports no background job pending.\n- `task` (the slug waited on): that task closes.\n- `moved-on` (the session that was refused): its next call passes or its turn ends.\n- `declared` (the session): it records what it waits on.\n- `moves` (the session): it takes a turn on the task again.\n- `recovers` (the session): its agent runs again.\n- `provider` (the session): its model provider's incident ends.\n- `hand` (the owner, or null): nothing machine-checked; its owner, the main session or the user clears it.",
         "required": [
           "kind",
           "ref"
@@ -22231,6 +22903,60 @@
           }
         }
       },
+      "EcluseBatch": {
+        "type": "object",
+        "description": "A batch-mode queue's batch, as pull request numbers (écluse's `BatchView`).",
+        "required": [
+          "building"
+        ],
+        "properties": {
+          "passed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Tested green, landing in order.",
+            "default": []
+          },
+          "building": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The pull request whose candidate builds now; none between builds.",
+            "default": null
+          },
+          "carries": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "What that build tests that no green build tested yet, in order, `building` last.",
+            "default": []
+          },
+          "suspects": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "While a batch is red: the pull requests one of which breaks it, in order; each bisection build halves them.",
+            "default": []
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Waiting for the next batch.",
+            "default": []
+          }
+        }
+      },
       "EcluseCheck": {
         "type": "object",
         "description": "One queue check on a candidate.",
@@ -22265,7 +22991,7 @@
       },
       "EcluseEjectReason": {
         "type": "string",
-        "description": "Why an entry left the queue without landing.",
+        "description": "Why an entry left the queue without landing. Fixed for contract major 1.",
         "enum": [
           "checks_failed",
           "timeout",
@@ -22278,7 +23004,7 @@
       },
       "EcluseEntryState": {
         "type": "string",
-        "description": "Where an entry is: `queued → building → passed → landed`, or `ejected` from any of the first three.",
+        "description": "Where an entry is, in contract 1.0's states: `queued → building → passed → landed`, or `ejected` from any of the\nfirst three. Fixed for contract major 1; `EcluseEntryV1.ecluse_state` carries the states écluse added since.",
         "enum": [
           "queued",
           "building",
@@ -22295,6 +23021,7 @@
           "pr",
           "title",
           "state",
+          "ecluse_state",
           "head_sha",
           "candidate",
           "build_started_ts",
@@ -22318,7 +23045,22 @@
             "description": "The squash commit's subject écluse merges it with."
           },
           "state": {
-            "$ref": "#/components/schemas/EcluseEntryState"
+            "$ref": "#/components/schemas/EcluseEntryState",
+            "description": "Where it is, in contract 1.0's states: a batch-mode entry (`batched`, `red`) reads `building`, one in a state\nthis overlordd does not know `queued`. `ecluse_state` says which."
+          },
+          "ecluse_state": {
+            "type": "string",
+            "description": "Where it is, in écluse's own words: `queued`, `batched` (batch mode: made, not pushed; the build behind it\ndecides it), `building`, `red` (batch mode: its build went red, bisection runs), `passed`, `landed`,\n`ejected`, or `unknown` for a state this overlordd does not know. The set may grow within contract major 1\n(`x-extensible-enum`): a screen shows a value it does not know as is.",
+            "x-extensible-enum": [
+              "queued",
+              "batched",
+              "building",
+              "red",
+              "passed",
+              "landed",
+              "ejected",
+              "unknown"
+            ]
           },
           "head_sha": {
             "type": "string",
@@ -22342,7 +23084,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EcluseEjectReason",
-                "description": "Why it left without landing."
+                "description": "Why it left without landing, or (batch mode, `red`) why its build went red; none for a reason this overlordd\ndoes not know (`detail` still says it)."
               },
               {
                 "type": "null"
@@ -22383,6 +23125,9 @@
         "required": [
           "repo",
           "base",
+          "mode",
+          "batch_size",
+          "batch",
           "depth",
           "configured_depth",
           "paused",
@@ -22401,6 +23146,31 @@
           },
           "base": {
             "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "How the queue spends its builds: `stack` (one build per entry), `batch` (one build per batch), `unknown` (a\nmode this overlordd does not know yet). An écluse before batch mode is `stack`. The set may grow within\ncontract major 1 (`x-extensible-enum`): a screen shows a value it does not know as is.",
+            "x-extensible-enum": [
+              "stack",
+              "batch",
+              "unknown"
+            ]
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Batch mode: the most entries one build carries now (the configured one capped by `depth`); `depth` from an\nécluse before batch mode."
+          },
+          "batch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EcluseBatch",
+                "description": "Batch mode: the build in flight and what it carries, the bisection's suspects, what waits; none in stack mode."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "depth": {
             "type": "integer",
@@ -24268,6 +25038,167 @@
           }
         }
       },
+      "Lens": {
+        "type": "object",
+        "description": "A lens as its hosts draw it and `lens list` shows it.",
+        "required": [
+          "id",
+          "placement",
+          "session",
+          "title",
+          "template",
+          "html",
+          "script",
+          "set_by",
+          "set_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/LensPlacement"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chat a `chat` lens shows in; none on the dashboard."
+          },
+          "title": {
+            "type": "string"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The template that renders it, when one does."
+          },
+          "html": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to draw now, in the sandboxed lens frame: the script's last good output, else the body; none before\neither exists."
+          },
+          "script": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LensScript"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "set_by": {
+            "type": "string",
+            "description": "Who set it: a session's name, or the user."
+          },
+          "set_ts": {
+            "type": "number"
+          }
+        }
+      },
+      "LensApiAnswer": {
+        "type": "object",
+        "description": "What the read answered, for the frame.",
+        "required": [
+          "status",
+          "body"
+        ],
+        "properties": {
+          "status": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The HTTP status the public API answered: 403 for a path a condition token may not read."
+          },
+          "body": {
+            "type": "string",
+            "description": "Its body as text."
+          }
+        }
+      },
+      "LensPlacement": {
+        "type": "string",
+        "description": "Where a lens is drawn.",
+        "enum": [
+          "dashboard",
+          "chat"
+        ]
+      },
+      "LensRemoved": {
+        "type": "object",
+        "description": "The lens a removal took away.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "string"
+          }
+        }
+      },
+      "LensScript": {
+        "type": "object",
+        "description": "Where a lens's refresh script stands.",
+        "required": [
+          "every_s",
+          "review",
+          "reasons",
+          "refreshed_ts",
+          "error"
+        ],
+        "properties": {
+          "every_s": {
+            "type": "integer",
+            "description": "Seconds between runs."
+          },
+          "review": {
+            "type": "string",
+            "description": "`pending` until the main session reads it; only an `accepted` script runs.",
+            "example": "accepted"
+          },
+          "reasons": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's reasons, when rejected."
+          },
+          "refreshed_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it last ran well."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last run's failure (exit code or timeout, and its output's tail); none after a good run."
+          }
+        }
+      },
+      "Lenses": {
+        "type": "object",
+        "description": "Lenses of a workspace.",
+        "required": [
+          "lenses"
+        ],
+        "properties": {
+          "lenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lens"
+            }
+          }
+        }
+      },
       "Level": {
         "type": "string",
         "description": "One level of the scale; ordered as `LEVELS` (`Critical` least).",
@@ -25316,6 +26247,58 @@
               "null"
             ],
             "description": "What the hits are ordered by"
+          }
+        }
+      },
+      "MessagePin": {
+        "type": "object",
+        "description": "A pinned message.",
+        "required": [
+          "id",
+          "session",
+          "entry_key",
+          "author",
+          "said_ts",
+          "text",
+          "lens_id",
+          "pinned_ts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The transcript's key of the message, the same live and persisted."
+          },
+          "author": {
+            "type": "string",
+            "description": "`user` for the user's own message, else the session's name."
+          },
+          "said_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it was said, epoch milliseconds, as the panel read it; null when the transcript gave none."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text, cut at 4000 characters."
+          },
+          "lens_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The lens the message carried, if any."
+          },
+          "pinned_ts": {
+            "type": "number",
+            "description": "When it was pinned, epoch seconds."
           }
         }
       },
@@ -26827,6 +27810,54 @@
           }
         ],
         "description": "What a plugin may be allowed to do."
+      },
+      "PinBody": {
+        "type": "object",
+        "description": "The body of `POST /message-pins`: the message to pin, as the panel read it.",
+        "required": [
+          "session",
+          "entry_key",
+          "author",
+          "text"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The transcript's key of the message.",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "author": {
+            "type": "string",
+            "description": "`user` for the user's own message, else the session's name.",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "said_ts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "When it was said, epoch milliseconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text; the server keeps its first 4000 characters."
+          },
+          "lens_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "minLength": 1
+          }
+        }
       },
       "PinEnd": {
         "type": "string",
@@ -34169,6 +35200,76 @@
           }
         }
       },
+      "TicketFromMessageBody": {
+        "type": "object",
+        "description": "A chat message to start a ticket from: the message and the ticket's title.",
+        "required": [
+          "entry_key",
+          "author",
+          "text",
+          "title"
+        ],
+        "properties": {
+          "entry_key": {
+            "type": "string",
+            "description": "The message's `entry.key` in the source session's transcript.",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string",
+            "description": "Who said it: `user`, else the session's name.",
+            "minLength": 1
+          },
+          "said_ts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "When it was said, epoch milliseconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "The message's text, quoted into the ticket's body.",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "slug": {
+            "type": "string",
+            "description": "The ticket's slug; derived from the title when absent.",
+            "minLength": 1
+          },
+          "profile": {
+            "type": "string",
+            "description": "The profile of the session that works a ticket started from a message.",
+            "enum": [
+              "worker",
+              "documentalist"
+            ]
+          }
+        }
+      },
+      "TicketFromMessageStarted": {
+        "type": "object",
+        "description": "What dispatching a ticket answers.",
+        "required": [
+          "subject",
+          "started",
+          "session"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "started": {
+            "type": "boolean"
+          },
+          "session": {
+            "type": "string",
+            "description": "The session that works it."
+          }
+        }
+      },
       "TicketPrV1": {
         "type": "object",
         "description": "A ticket's pull request, as overlord last recorded it.",
@@ -35623,6 +36724,18 @@
           "main",
           "queue"
         ]
+      },
+      "Unpinned": {
+        "type": "object",
+        "description": "What unpinning answers: whether the pin existed.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        }
       },
       "UnrecordedSession": {
         "allOf": [

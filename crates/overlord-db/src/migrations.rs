@@ -1400,7 +1400,35 @@ END;",
     // from the `blockers` id sequence so a card and a link never share a number, and `outcome` says why it ended, as a
     // card's does. Every link stored before gets its number, oldest first; a link declared again gets a new one.
     &task_dep_cards_step,
-    // 123: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
+    // 123: lenses (`overlord::lenses`): HTML a session sets with `lens set`, shown on the dashboard (`placement`
+    // `dashboard`, `session` null) or in one session's chat (`chat`, `session` its name). `body` is drawn until its
+    // refresh script (a probe of purpose `lens`, named `lens:<id>`, reviewed like a custom condition) has run, then its
+    // last output (`shown`); `template` names the registry entry that renders `body` and each output from fields.
+    // `error` is the last failed run's, cleared by a success.
+    &|c: &Connection| c.execute_batch(LENSES),
+    // 124: the chat messages the user pinned (`overlord::store::message_pins`), one row per (session, entry key), with
+    // the text kept as it was said and the lens it carried, if any.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE message_pins (
+               workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+               id TEXT NOT NULL,
+               session TEXT NOT NULL,
+               entry_key TEXT NOT NULL,
+               author TEXT NOT NULL,
+               said_ts REAL,
+               text TEXT NOT NULL,
+               lens_id TEXT,
+               pinned_ts REAL NOT NULL,
+               PRIMARY KEY (workspace, id),
+               UNIQUE (workspace, session, entry_key)
+             ) WITHOUT ROWID;",
+        )
+    },
+    // 125: the nudges a session was given once on a ticket (`overlord::store::nudges`): the first call a nudge applies
+    // to is refused with its advice and recorded here; every later one by that session on that ticket goes through.
+    &|c: &Connection| c.execute_batch(NUDGES),
+    // 126: the reviewer pool is gone: an agent reviews its own work and records it on its slot's exact head
     // (`merge_self_reviews`, `overlord::merge::slots::record_self_review`). The pool's verdicts, requests, slot columns,
     // the head facts' clean-rebase carry, its sessions, role rows, settings and Blockers cases go ([`REVIEWER_POOL_GONE`]).
     // `sessions.instance` (a reviewer's slot, a scout's source) goes with it: every standing profile left is one live
@@ -1414,7 +1442,7 @@ END;",
             "sessions",
             "'triager','reviewer','orchestrator'",
             "'triager','orchestrator'",
-            123,
+            126,
         )
     },
 ];
@@ -1451,6 +1479,17 @@ fn task_dep_cards_step(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Step 125: one row per (workspace, session, ticket, nudge) a session was nudged on.
+const NUDGES: &str = "
+    CREATE TABLE nudges (
+        workspace TEXT NOT NULL,
+        session TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        nudge TEXT NOT NULL,
+        nudged_ts REAL NOT NULL,
+        PRIMARY KEY (workspace, session, slug, nudge)
+    );";
+
 /// Step 121: `task_link_trunk_checks`.
 const TRUNK_CHECKS: &str = "
     CREATE TABLE task_link_trunk_checks (
@@ -1479,7 +1518,7 @@ const DROP_WATCHER_STATUS: &str = "
        AND (json_type(state, '$.current_status') IS NOT NULL OR json_type(state, '$.previous_status') IS NOT NULL
             OR json_type(state, '$.waiting_on') IS NOT NULL);";
 
-/// Step 123's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
+/// Step 126's rows, columns and tables. The self-review of a head is a row of `merge_self_reviews`: the holder's own
 /// `omp-review` or `ocr` run, the findings it left open and what it found and fixed.
 const REVIEWER_POOL_GONE: &str = "
     CREATE TABLE merge_self_reviews (
@@ -1549,6 +1588,30 @@ const GUARD_RULE_GRANT: &str = "
       CHECK ((scope = 'minutes') = (expires_ts IS NOT NULL))
     );
     CREATE INDEX guard_rule_grant_open ON guard_rule_grant (workspace, session) WHERE ended_ts IS NULL;";
+
+/// Step 123's table and column.
+const LENSES: &str = "
+    ALTER TABLE probes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'condition'
+      CHECK (purpose IN ('condition','lens'));
+    CREATE TABLE lenses (
+      workspace  TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      id         TEXT NOT NULL,
+      placement  TEXT NOT NULL CHECK (placement IN ('dashboard','chat')),
+      session    TEXT,
+      title      TEXT NOT NULL,
+      template   TEXT,
+      body       TEXT,
+      every_s    INTEGER,
+      shown      TEXT,
+      shown_ts   REAL,
+      error      TEXT,
+      run_ts     REAL,
+      set_by     TEXT NOT NULL,
+      set_ts     REAL NOT NULL,
+      created_ts REAL NOT NULL,
+      PRIMARY KEY (workspace, id),
+      CHECK ((placement = 'chat') = (session IS NOT NULL))
+    ) WITHOUT ROWID;";
 
 /// Step 119: condition tokens, reviewed custom conditions and condition review requests.
 fn conditions_step(c: &Connection) -> rusqlite::Result<()> {

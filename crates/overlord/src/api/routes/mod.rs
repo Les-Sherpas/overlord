@@ -15,10 +15,12 @@ pub mod events;
 pub mod files;
 pub mod github;
 pub mod host_alerts;
+pub mod lenses;
 pub mod mcp;
 pub mod mcp_auth;
 pub mod mcp_servers;
 pub mod memory;
+pub mod message_pins;
 pub mod node_approvals;
 pub mod panel;
 pub mod plugin_v1;
@@ -55,6 +57,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(blockers::router())
         .merge(commands::router())
         .merge(conditions::router())
+        .merge(lenses::router())
         .merge(events::router())
         .merge(stream::router())
         .merge(panel::router())
@@ -82,6 +85,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(mcp_auth::router())
         .merge(mcp_servers::router())
         .merge(memory::router())
+        .merge(message_pins::router())
         .merge(skills::router())
         .merge(plugins::router())
         .merge(plugin_v1::router())

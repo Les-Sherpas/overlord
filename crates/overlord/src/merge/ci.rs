@@ -238,6 +238,82 @@ pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
     ci
 }
 
+/// Whether check `name` matches `pattern` of a [`super::ecluse::LANE_FILE`]'s `admission_checks`, as écluse matches it
+/// (`ecluse::ci::matches`): exactly, `*` any run of characters.
+pub fn admission_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else {
+        return pattern == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = rest.get(at + part.len()..).unwrap_or_default(),
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// The checks of a head's rollup that gate écluse's admission of it (`ecluse::ci::verdict`): never écluse's own check
+/// run ([`ECLUSE_CHECK`]), which says what the queue did with an earlier admission (an ejection, a queue run that lost
+/// its network), not whether the head's CI is green; then, when `admission` names checks (the lane file's
+/// `admission_checks`), only those, each named one no check reported pending, as écluse waits for it; with none named,
+/// every other check. `merge.ignored-checks` (`ignored`) is left out as everywhere.
+pub fn admission_ci(rollup: &[RollupItem], ignored: &[String], admission: &[String]) -> Ci {
+    let mut ci = Ci::default();
+    let reads: Vec<(&RollupItem, CheckRead)> = reads_of(rollup)
+        .into_iter()
+        .filter(|(item, _)| item.label() != ECLUSE_CHECK && !is_ignored(ignored, item.label()))
+        .collect();
+    for (item, read) in &reads {
+        if !admission.is_empty() && !admission.iter().any(|p| admission_matches(p, item.label())) {
+            continue;
+        }
+        ci.total += 1;
+        match read.state {
+            CheckState::Fail => ci.red.push(read.check.clone()),
+            CheckState::Pending => ci.pending.push(read.check.clone()),
+            CheckState::Pass => {}
+        }
+    }
+    for pattern in admission {
+        if is_ignored(ignored, pattern)
+            || reads
+                .iter()
+                .any(|(item, _)| admission_matches(pattern, item.label()))
+        {
+            continue;
+        }
+        ci.pending.push(CiCheck {
+            name: pattern.clone(),
+            url: String::new(),
+        });
+    }
+    ci
+}
+
+/// The verdict of `ci` once the checks a `ci_override` on the head covers (`covered`, [`SlotCi::covered_on`]) are
+/// left out of its red ones: a failure left fails, else anything unfinished is pending, else it passes; none when no
+/// check counted.
+pub fn verdict_over(ci: &Ci, covered: &[String]) -> PrChecks {
+    if !uncovered(&ci.red, covered).is_empty() {
+        PrChecks::Fail
+    } else if !ci.pending.is_empty() {
+        PrChecks::Pending
+    } else if ci.total == 0 {
+        PrChecks::None
+    } else {
+        PrChecks::Pass
+    }
+}
+
 /// The names of `checks`, `rust, web`.
 pub fn names(checks: &[CiCheck]) -> String {
     checks

@@ -1,0 +1,25 @@
+# Lens: live HTML on the Dashboard and in chat
+
+A lens is a title and sandboxed HTML that an agent shows the user with `lens_set`. Its body is either raw HTML or a
+template with its fields. An optional refresh script keeps it current. A lens is drawn on the Dashboard (`placement`
+dashboard, a card that moves and resizes like any other) or in one session's chat (`placement` chat). The chat host is
+built on this engine by ticket chat-inline-html-pins.
+
+![A dashboard with two lenses, light theme](lens/lens-light.png)
+![The same lenses, dark theme](lens/lens-dark.png)
+
+## Contract
+- Verbs: `lens_set`, `lens_remove` and `lens_list`. `lens_list` also names the templates (`stat`, `list`) and their fields.
+- Who may set a lens:
+  - The main session and the user can set any lens.
+  - Any session can set a lens in its own chat.
+  - A worker or documentalist can set a dashboard lens only while Settings → Roles `sessions.lenses.<role>` is on.
+- Refresh script:
+  - It is written in Python or Bun. A shell script is nudged once, then kept with `shell`.
+  - It is stored as the probe `lens:<id>` and reviewed by a pool reviewer through the custom-condition review before it ever runs.
+  - It runs every `every` (30s to 24h) on the condition runner, with a per-run condition token. That token allows only GETs on the public API of the lens's workspace; anything else is a 403.
+  - Its stdout is the HTML, or the template's fields as JSON. A failed run keeps the last good output and shows the error.
+- Frame: the `card` tool's sandbox (scripts only, no network, the panel's theme). A bridge gives it `overlord.get(path)`, which overlordd serves on a one-call read-only token through `/api/lenses/{id}/read`. It also gives `overlord.call(method, path, body)`, which waits for the user's Allow click and then runs as the user's own web session.
+- Plugins are for anything bigger: several screens, storage, settings, actions or files.
+
+omp has no headless script entry, so the runner execs the interpreter itself. A future `omp exec` could replace it.

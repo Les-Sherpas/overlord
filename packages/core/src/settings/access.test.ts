@@ -5,11 +5,11 @@ import {
   accessRowOf,
   allowanceOf,
   allowedOf,
-  browserRowOf,
   entryMatches,
   formatAccess,
   parseAccess,
   roleAllowance,
+  switchRowOf,
   verbAllowance,
 } from "./access";
 
@@ -108,9 +108,17 @@ describe("role access rows", () => {
   });
 
   it("knows the role of a server-browser switch, which is no list", () => {
-    expect(browserRowOf({ id: "sessions.browser.worker" })).toEqual({ role: "worker" });
-    expect(browserRowOf({ id: "sessions.mcp.worker" })).toBeNull();
+    expect(switchRowOf({ id: "sessions.browser.worker" })).toEqual({
+      label: "Server browser",
+      role: "worker",
+    });
+    expect(switchRowOf({ id: "sessions.lenses.documentalist" })).toEqual({
+      label: "Lenses",
+      role: "documentalist",
+    });
+    expect(switchRowOf({ id: "sessions.mcp.worker" })).toBeNull();
     expect(accessRowOf({ id: "sessions.browser.worker" })).toBeNull();
+    expect(accessRowOf({ id: "sessions.lenses.worker" })).toBeNull();
   });
 });
 

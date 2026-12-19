@@ -430,6 +430,8 @@ impl SlotsPass {
                     head: view.head.clone(),
                     branch: view.branch.clone(),
                     checks: call_checks(&view.rollup, &round.ignored),
+                    rollup: view.rollup.clone(),
+                    ignored: round.ignored.clone(),
                     sequenced: Sequenced::Unread,
                 },
             );

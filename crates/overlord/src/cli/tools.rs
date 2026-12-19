@@ -231,6 +231,10 @@ const TABLE: &[Entry] = &[
     shaped("pin done", MAIN, &["panel"], &[]),
     shaped("pin undone", MAIN, &["panel"], &[]),
     entry("pin list", MAIN),
+    // Lenses: the verb refuses a worker or documentalist unless Settings → Roles allows its role.
+    entry("lens set", ALL),
+    entry("lens remove", ALL),
+    entry("lens list", ALL),
     // The board.
     entry("dispatch", MAIN),
     entry("table", BOARD_READS),
@@ -1214,7 +1218,8 @@ mod tests {
             .map(Tool::listed)
             .collect();
         let size = serde_json::to_string(&listed).unwrap().len();
-        assert!(size < 72_000, "the main session's tools are {size} bytes");
+        // 78 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them.
+        assert!(size < 78_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

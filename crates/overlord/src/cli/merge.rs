@@ -437,6 +437,7 @@ async fn ci_gate(
             ignored: &ignored,
             required: &read.required,
             covered,
+            admission: None,
         })
     };
     let Some(problem) = verdict(&[]) else {

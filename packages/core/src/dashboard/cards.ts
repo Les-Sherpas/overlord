@@ -1,8 +1,10 @@
 /**
  * The dashboard's cards as data: the default ones (tasks, the week, the merge queue), each only while it has something
- * to say, then the plugin screens that opted in as cards. The page draws them; `%` and Cite read their facts.
+ * to say, then the lenses agents set (`lens_set`), then the plugin screens that opted in as cards. The page
+ * draws them; `%` and Cite read their facts.
  */
 import type { Chantier, ChantiersView, Snapshot } from "@overlord/api/client/types.gen";
+import type { Lens } from "@overlord/api/lenses/query";
 import type { Vocab } from "@overlord/api/vocab";
 import { weekly } from "../chantiers/weekly";
 import type { ScreenEntry } from "../plugins/registry";
@@ -38,6 +40,7 @@ export type DashboardCard =
       readonly now: number;
     }
   | { readonly kind: "merge"; readonly item: DashboardItem; readonly mix: MergeMix }
+  | { readonly kind: "lens"; readonly item: DashboardItem; readonly lens: Lens }
   | { readonly kind: "plugin"; readonly item: DashboardItem; readonly screen: ScreenEntry };
 
 /** What a card is before the user sizes it: both columns wide, so a narrow dock never squeezes it; a plugin card's declared `size` sets its rows. */
@@ -56,12 +59,35 @@ function counted(parts: readonly [number, string][]): string[] {
   return parts.filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
 }
 
+/** What a lens's refresh script is up to, when the user should know: waiting for review, refused, or failing. Null while all is well. */
+export function lensStatus(lens: Lens): string | null {
+  const script = lens.script;
+  if (script === null) {
+    return null;
+  }
+  if (script.review === "pending") {
+    return "Its refresh script waits for a reviewer.";
+  }
+  if (script.review === "rejected") {
+    return script.reasons === null
+      ? "Its refresh script was rejected."
+      : `Its refresh script was rejected: ${script.reasons}`;
+  }
+  return script.error === null ? null : `Its last refresh failed: ${script.error}`;
+}
+
+/** What the dashboard draws besides the snapshot: the plugin cards, the chantiers file and the dashboard lenses. */
+export type CardSources = {
+  readonly plugins: readonly ScreenEntry[];
+  readonly chantiers: ChantiersView | undefined;
+  readonly lenses: readonly Lens[];
+};
+
 /** The cards to draw now, in order; empty when there is nothing to say and no plugin card. */
 export function dashboardCards(
   snapshot: Snapshot,
-  plugins: readonly ScreenEntry[],
   now: number,
-  chantiers: ChantiersView | undefined,
+  { plugins, chantiers, lenses }: CardSources,
 ): DashboardCard[] {
   const vocab: Vocab = snapshot.vocab;
   const tasks = word(vocab, "ticket", { many: true, sentence: true });
@@ -156,6 +182,19 @@ export function dashboardCards(
       },
       kind: "merge",
       mix: merge,
+    });
+  }
+  for (const lens of lenses) {
+    const status = lensStatus(lens);
+    cards.push({
+      item: {
+        facts: [`a lens set by ${lens.set_by}`, ...(status === null ? [] : [status])],
+        kind: "card",
+        ref: `lens:${lens.id}`,
+        title: lens.title,
+      },
+      kind: "lens",
+      lens,
     });
   }
   for (const screen of plugins) {

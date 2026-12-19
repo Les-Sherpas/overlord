@@ -687,6 +687,40 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
 }
 
 #[tokio::test]
+async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overlapping_called_slot()
+{
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.sql("UPDATE merge_slot SET areas='[\"src\"]' WHERE slot_no=1");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    // Another slot of the same base is called on the same area: the plan defers #1 behind it.
+    fx.session("Bob");
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+         VALUES ('{KEY}', 'other', '', 'Bob', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, areas, ordered_ts,
+                                 called_ts, expires_ts, phase_ts, updated_ts)
+         VALUES ('{KEY}', 2, '{MERGE_REPO}', NULL, 'main', 'other', 'Bob', '{HEAD_B}', 'called', '[\"src\"]', {T0},
+                 {T0}, {T0} + 7200, {T0}, {T0})"
+    ));
+    round(&fx, T0 + 2.0).await;
+    round(&fx, T0 + 3.0).await;
+    let planned = crate::merge::slots::plan(&fx.db(), KEY).unwrap();
+    assert!(
+        !planned.callable.contains(&1),
+        "the plan defers #1 behind the called #2: {:?}",
+        planned.places
+    );
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(
+        removed_labels(&fx),
+        Vec::<String>::new(),
+        "a deferral never dequeues a pull request already in écluse's queue"
+    );
+}
+
+#[tokio::test]
 async fn the_label_comes_off_when_its_head_moves_before_it_lands() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
@@ -820,4 +854,88 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         .unwrap()
     );
     assert_eq!(posted_reviews(&fx), Vec::<String>::new());
+}
+
+/// `#5`'s head as GitHub shows it: `checks` are (name, conclusion) check runs.
+fn open_with_rollup(fx: &Fx, head: &str, checks: &[(&str, &str)]) {
+    let rollup: Vec<_> = checks
+        .iter()
+        .map(|(name, conclusion)| {
+            json!({"name": name, "status": "COMPLETED", "conclusion": conclusion})
+        })
+        .collect();
+    fx.exec.on(
+        "gh pr view",
+        Ran::ok(
+            json!({
+                "state": "OPEN",
+                "title": "fix: x",
+                "headRefOid": head,
+                "headRefName": "fix",
+                "baseRefName": "main",
+                "baseRefOid": "b".repeat(40),
+                "additions": 1,
+                "deletions": 0,
+                "changedFiles": 1,
+                "statusCheckRollup": rollup,
+            })
+            .to_string(),
+        ),
+    );
+}
+
+#[tokio::test]
+async fn a_slot_whose_only_red_check_is_ecluses_own_is_labelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    open_with_rollup(&fx, HEAD_A, &[("rust", "SUCCESS"), ("écluse", "FAILURE")]);
+    // The slot was marked ready again on this head over écluse's ejection (`ci_override` naming it).
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"écluse\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+}
+
+#[tokio::test]
+async fn a_slot_with_a_red_admission_check_is_not_labelled() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\"]\n"),
+    );
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("écluse", "SUCCESS")]);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_override_on_the_head_lets_a_red_admission_check_it_names_through() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\nadmission_checks = [\"rust\", \"web\"]\n"),
+    );
+    // `rust` is red but covered by the override on this head.
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("web", "SUCCESS")]);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1, "covered: labelled");
+}
+
+#[tokio::test]
+async fn an_override_does_not_cover_an_admission_check_it_does_not_name() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    open_with_rollup(&fx, HEAD_A, &[("rust", "FAILURE"), ("web", "FAILURE")]);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"rust\"]' WHERE slot_no=1"
+    ));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
 }

@@ -27,6 +27,10 @@ use overlord_node_proto::session::{
 const AGENT_ARGV: [&str; 4] = ["omp", "--mode", "rpc-ui", "--no-ui"];
 
 /// One session's child as the fake knows it; `running` false is a home with no process (between starts).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each switch scripts one independent fact of the child"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FakeChild {
     pub running: bool,
@@ -38,8 +42,10 @@ pub struct FakeChild {
     pub model: Option<String>,
     pub label: String,
     pub cwd: Option<String>,
-    /// The subagents its agent runs now, as omp's agent mesh would say.
+    /// The subagents its agent runs now, as omp's agent mesh would say; `get_subagents` lists them as `<n>-Task`.
     pub subagents: usize,
+    /// `get_state.hasPendingAsyncWork`: a background job of its agent is pending.
+    pub background: bool,
     /// Its `ready` frame said `supportsComposerPredictions`.
     pub composer_predictions: bool,
     /// The offer `get_composer_prediction` answers: the choices, `None` for no offer.
@@ -231,6 +237,7 @@ impl FakeRpc {
             label: spec.label.clone().unwrap_or(known.label),
             cwd: spec.cwd.clone().or(known.cwd),
             subagents: 0,
+            background: false,
             composer_predictions: false,
             prediction: None,
             failed: None,
@@ -331,7 +338,7 @@ impl FakeRpc {
         let answer = match command {
             AgentCommand::GetComposerPrediction => json!({ "choices": child.prediction }),
             AgentCommand::GetState => {
-                match child.model.as_deref().and_then(|m| m.split_once('/')) {
+                let mut state = match child.model.as_deref().and_then(|m| m.split_once('/')) {
                     Some((provider, rest)) => {
                         let (id, level) = rest.split_once(':').unzip();
                         json!({
@@ -339,9 +346,21 @@ impl FakeRpc {
                             "thinkingLevel": level,
                         })
                     }
+                    None if child.background => json!({}),
                     None => Value::Null,
+                };
+                if child.background
+                    && let Some(fields) = state.as_object_mut()
+                {
+                    fields.insert("hasPendingAsyncWork".to_owned(), Value::Bool(true));
                 }
+                state
             }
+            AgentCommand::GetSubagents => json!({
+                "subagents": (0..child.subagents)
+                    .map(|n| json!({ "id": format!("{n}-Task"), "index": n, "agent": "task", "status": "running" }))
+                    .collect::<Vec<_>>(),
+            }),
             _ => Value::Null,
         };
         let wire = command.to_json();

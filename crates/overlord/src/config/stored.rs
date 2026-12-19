@@ -317,6 +317,10 @@ pub const PROBE_TIMEOUT_SECONDS: i64 = 60;
 /// Consecutive broken runs after which a probe's card shows broken.
 pub const PROBE_BROKEN_RUNS_SETTING: &str = "idleness.probe-broken-runs";
 pub const PROBE_BROKEN_RUNS: i64 = 2;
+/// A `wait-local-jobs-done` card still waiting this long opens an alert naming the sub-agents and background jobs that
+/// still run.
+pub const LOCAL_JOBS_BOUND_SETTING: &str = "idleness.local-jobs-bound-minutes";
+pub const LOCAL_JOBS_BOUND_MINUTES: i64 = 120;
 /// The model patterns a broken-agent ladder's second rung moves a session to, first available first: the newest live
 /// catalog model matching one. Empty skips the rung.
 pub const RESCUE_MODELS_SETTING: &str = "idleness.rescue-models";
@@ -431,6 +435,16 @@ const fn skills_spec(profile: Profile) -> StoredSpec {
             empty: Empty::Value,
         },
     )
+}
+
+const fn lens_spec(id: &'static str) -> StoredSpec {
+    plain(id, Section::Roles, choice("off", ON_OFF))
+}
+
+/// What a `sessions.lenses.<role>` switch says: the main session always may, the role only while it is on.
+fn lens_note() -> String {
+    "On: its sessions set, change and remove lenses on the dashboard (`lens_set`): a title, sandboxed HTML or a template, and an optional refresh script the main session reads before it runs. Off: they are refused there; the main session always may, and every session may set a lens in its own chat. Applies at once."
+        .to_owned()
 }
 
 const fn browser_spec(profile: Profile) -> StoredSpec {
@@ -742,6 +756,16 @@ pub const STORED: &[StoredSpec] = &[
                 .to_owned()
         },
         ..browser_spec(Profile::Documentalist)
+    },
+    StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Worker)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::WORKER_SETTING)
+    },
+    StoredSpec {
+        label: |v| format!("Lenses of the {}", role_word(v, Profile::Documentalist)),
+        note: |_| lens_note(),
+        ..lens_spec(crate::lenses::store::DOCUMENTALIST_SETTING)
     },
     StoredSpec {
         label: |_| "Watch open tickets".to_owned(),
@@ -1495,6 +1519,19 @@ pub const STORED: &[StoredSpec] = &[
             PROBE_BROKEN_RUNS_SETTING,
             Section::Supervision,
             int(PROBE_BROKEN_RUNS, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| {
+            "Own jobs: minutes a session may wait on its sub-agents and background jobs".to_owned()
+        },
+        note: |_| {
+            "A wait-local-jobs-done card still waiting this long turns into an alert naming the sub-agents and background jobs still running. 120 min.".to_owned()
+        },
+        ..plain(
+            LOCAL_JOBS_BOUND_SETTING,
+            Section::Supervision,
+            int(LOCAL_JOBS_BOUND_MINUTES, 1),
         )
     },
     flag_spec!(PanelFlag::Roles),

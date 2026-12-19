@@ -12,6 +12,7 @@ pub mod eval;
 pub mod gate;
 pub mod json;
 pub mod ladder;
+pub mod local_jobs;
 pub mod probes;
 pub mod readers;
 pub mod records;

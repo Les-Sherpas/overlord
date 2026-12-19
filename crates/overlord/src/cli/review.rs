@@ -1,4 +1,4 @@
-//! `overlord review condition`: the main session's verdict on a proposed custom condition. It accepts or rejects the
+//! `overlord review condition`: the main session's verdict on a proposed custom condition or lens refresh script. It accepts or rejects the
 //! stored probe; the idleness engine then runs the cards on an accepted one and ends those on a rejected one
 //! (`conditions::review` holds the ask the main session is sent).
 
@@ -16,7 +16,7 @@ async fn condition(mut ctx: Ctx) -> Result<Output, Error> {
     let name = ctx.required("name")?.to_owned();
     let gate = Gate {
         does: "records a verdict on a condition",
-        instead: "only the main session reviews a proposed condition: it is told each one",
+        instead: "only the main session reviews a proposed condition or lens script: it is told each one",
     };
     let caller = require_main(&k.db, &k.key, &gate, &k.caller)?;
     let verdict = ConditionVerdict {
@@ -62,7 +62,7 @@ fn record_condition(
     }
     let Some(row) = probe(db, key, v.name)? else {
         return Err(Error::refused(format!(
-            "no custom condition named {}",
+            "no custom condition or lens script named {}",
             repr(v.name)
         )));
     };

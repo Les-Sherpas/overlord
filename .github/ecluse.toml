@@ -1,0 +1,10 @@
+# écluse queues this repository's main (Les-Sherpas/ecluse README.md): this file is the switch. While it is on main,
+# écluse serves the queue, a pull request enters it with the `queue` label and its admission checks green, and Overlord
+# labels callable slots instead of calling them. Deleting it hands main back to Overlord's own land.
+label = "queue"
+depth = 3
+# rust takes 12 to 19 minutes and waits behind other runs for GitHub-hosted runners.
+check_timeout_minutes = 45
+queue_checks = ["changes", "rust", "web", "leaks"]
+admission_checks = ["changes", "rust", "web", "leaks"]
+squash = "conventional"

@@ -122,6 +122,10 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "todo unlink"
         | "todo set-level"
         | "pin list"
+        // Any session reads and sets lenses; the verb refuses a dashboard lens unless the main session or the role's switch allows it.
+        | "lens set"
+        | "lens remove"
+        | "lens list"
         | "memory retain"
         | "memory recall"
         | "memory search"

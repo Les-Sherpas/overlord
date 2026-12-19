@@ -1,8 +1,9 @@
 import { dashboardLayoutQuery, useWriteDashboardLayout } from "@overlord/api/dashboard/layout";
+import { type Lens, useRemoveLens } from "@overlord/api/lenses/query";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
-import { defaultSize } from "@overlord/core/dashboard/cards";
+import { defaultSize, lensStatus } from "@overlord/core/dashboard/cards";
 import { type Layout, repair, sameLayout, stackOrder } from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
@@ -12,14 +13,24 @@ import { word } from "@overlord/core/vocab";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { PanelRightOpenIcon } from "lucide-react";
+import { PanelRightOpenIcon, Trash2Icon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Legend } from "@/components/atoms/Legend";
 import { ListRow } from "@/components/atoms/ListRow";
 import { type BarPart, SplitBar } from "@/components/atoms/SplitBar";
 import { StatLine, StatValue } from "@/components/atoms/StatLine";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/molecules/AlertDialog";
 import { useDock } from "@/features/dock/DockProvider";
+import { LensFrame } from "@/features/lenses/LensFrame";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
 import { ROW_FOCUS } from "@/lib/rowFocus";
@@ -208,6 +219,84 @@ function PluginCard({
   );
 }
 
+/** A lens an agent set (`lens_set`): its HTML in the sandboxed lens frame, what its script is up to above it, and a remove in its head. */
+function LensCard({
+  card,
+  live,
+  project,
+}: {
+  readonly card: DashboardCard;
+  readonly live: Lens;
+  readonly project: string;
+}) {
+  const remove = useRemoveLens(project);
+  const [confirming, setConfirming] = useState(false);
+  const status = lensStatus(live);
+  const failed = live.script !== null && live.script.review !== "pending";
+  return (
+    <Card
+      flush
+      actions={
+        <Button
+          aria-label={`Remove ${live.title}`}
+          className="border-transparent bg-transparent text-muted-foreground"
+          disabled={remove.isPending}
+          onClick={() => setConfirming(true)}
+          size="icon-xs"
+          title="Remove from the dashboard"
+          variant="ghost"
+        >
+          <Trash2Icon aria-hidden="true" />
+        </Button>
+      }
+      card={card}
+      title={live.title}
+    >
+      {status === null ? null : (
+        <p
+          className={cn(
+            "border-border-faint border-b px-3 py-2 text-xs",
+            failed ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {status}
+        </p>
+      )}
+      {remove.isError ? (
+        <p className="border-border-faint border-b px-3 py-2 text-destructive text-xs" role="alert">
+          It could not be removed: {remove.error.message}
+        </p>
+      ) : null}
+      <div className="px-3 py-2">
+        <LensFrame lens={live} project={project} />
+      </div>
+      <AlertDialog onOpenChange={setConfirming} open={confirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {live.title}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              It leaves the dashboard{live.script === null ? "" : " and its script stops running"}.
+              An agent can set it again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <Button
+              onClick={() => {
+                remove.mutate(live.id);
+                setConfirming(false);
+              }}
+              variant="destructive"
+            >
+              Remove
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Card>
+  );
+}
+
 function CardOf({
   card,
   project,
@@ -228,6 +317,8 @@ function CardOf({
       return <MergeCard card={card} mix={card.mix} />;
     case "chantiers":
       return <ChantiersCard card={card} project={project} />;
+    case "lens":
+      return <LensCard card={card} live={card.lens} project={project} />;
     case "plugin":
       return <PluginCard card={card} screen={card.screen} />;
   }
@@ -248,15 +339,18 @@ function Invite({
       <p className="font-semibold text-foreground">Your dashboard</p>
       <p className="text-muted-foreground">
         Numbers about your {tasks} and merges show here as they happen. To watch anything else, ask
-        the {mainWord} to build a card: it writes a small plugin and the card lands here.
+        the {mainWord} for a card: a simple one (a number, a table, kept fresh by a small script) it
+        sets with <code className="font-mono text-xs">lens_set</code>; a bigger one, with screens,
+        settings or actions, it builds as a plugin.
       </p>
       <p className="border-border border-l-2 pl-3 text-muted-foreground text-xs">
-        Try: “Build me a dashboard card that shows this week's deploys.”
+        Try: “Put a card on my dashboard that shows this week's deploys.”
       </p>
     </div>
   ) : (
     <p className="px-1 text-muted-foreground text-xs">
-      Want another card? Ask the {mainWord} to build one.
+      Want another card? Ask the {mainWord}: it sets a simple one with{" "}
+      <code className="font-mono">lens_set</code>, or builds a plugin for a bigger one.
     </p>
   );
 }

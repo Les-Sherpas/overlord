@@ -9,6 +9,7 @@ import {
   LayersIcon,
   ListTreeIcon,
   PanelRightIcon,
+  PinIcon,
   PlusIcon,
   SearchIcon,
   TriangleAlertIcon,
@@ -80,7 +81,7 @@ export const WithActions: Story = {
   },
 };
 
-/** Every edge slot the shell fills: the phone's bell, Questions, Blockers and the dock's button. */
+/** Every edge slot the shell fills: the phone's bell, Questions, Blockers, Pins and the dock's button. */
 export const WithEdgeControls: Story = {
   render: (args) => (
     <HeaderEdgeContext
@@ -93,6 +94,11 @@ export const WithEdgeControls: Story = {
         blockers: (
           <Button aria-label="Blockers" size="icon-header" variant="outline">
             <TriangleAlertIcon />
+          </Button>
+        ),
+        messagePins: (
+          <Button aria-label="Pins" size="icon-header" variant="outline">
+            <PinIcon />
           </Button>
         ),
         dockToggle: (

@@ -21,12 +21,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use overlord_core::github::PrChecks;
+use overlord_core::github::{PrChecks, RollupItem};
 use overlord_core::levels::Level;
 use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
+use super::ci::{admission_ci, slot_ci, verdict_over};
 use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge};
 use super::sequenced::Sequenced;
@@ -90,14 +91,18 @@ pub struct HeadRead {
     pub head: String,
     pub branch: String,
     pub checks: PrChecks,
+    /// The head's whole rollup and the workspace's `merge.ignored-checks`: an écluse lane judges them on its own
+    /// admission checks, never on écluse's check run (`ci::admission_ci`).
+    pub rollup: Vec<RollupItem>,
+    pub ignored: Vec<String>,
     pub sequenced: Sequenced,
 }
 
 /// Tell the workspace's orchestrator of each slot that became callable, nudge it about one left uncalled, raise the main
 /// session's pin past that, and mark done the pins of slots no longer waiting; a slot of a repository écluse lands is
-/// labelled or queued there instead ([`super::ecluse`]), and écluse's label comes off a slot no longer callable. `read`
-/// holds this round's read of each slot's pull request: a slot GitHub could not be read for is left for the next round;
-/// `lanes` the pass's reads of each repository's lane. Every failure is logged.
+/// labelled or queued there instead ([`super::ecluse`]), and écluse's label comes off a slot no longer ready on its
+/// labelled head. `read` holds this round's read of each slot's pull request: a slot GitHub could not be read for is
+/// left for the next round; `lanes` the pass's reads of each repository's lane. Every failure is logged.
 pub async fn tell_callable(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -122,7 +127,6 @@ pub async fn tell_callable(
         }
     };
     let mut waiting_pins = BTreeSet::new();
-    let mut keep_labels = BTreeSet::new();
     for slot_no in callable {
         let one = Callable {
             slot_no,
@@ -130,7 +134,7 @@ pub async fn tell_callable(
             now,
             clocks,
         };
-        match tell_one(s, exec, lanes, key, &one, &mut keep_labels).await {
+        match tell_one(s, exec, lanes, key, &one).await {
             Ok(true) => {
                 waiting_pins.insert(pin_source(slot_no));
             }
@@ -144,7 +148,7 @@ pub async fn tell_callable(
     if let Err(e) = close_pins(&s.db(), key, &waiting_pins, now) {
         tracing::info!("overlordd: slots {key}: uncalled pins: {}", e.message());
     }
-    super::ecluse::withdraw_labels(s, exec, lanes, key, &keep_labels, now).await;
+    super::ecluse::withdraw_labels(s, exec, lanes, key, now).await;
 }
 
 /// One slot the plan lists callable, as the round sees it.
@@ -156,16 +160,13 @@ struct Callable<'a> {
 }
 
 /// One slot the plan lists callable: told, nudged or pinned as its time says, or labelled or queued in écluse. True
-/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call). A slot
-/// of the label lane whose label may stay joins `keep_labels`; so does one whose lane cannot be read this pass, whose
-/// label nothing touches until it can.
+/// while its pin should stay open (it was pinned on its head and still waits uncalled on a base with no call).
 async fn tell_one(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     lanes: &mut Lanes,
     key: &str,
     one: &Callable<'_>,
-    keep_labels: &mut BTreeSet<i64>,
 ) -> Result<bool, Error> {
     let Callable {
         slot_no,
@@ -176,16 +177,7 @@ async fn tell_one(
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
-    let lane = match lanes.of(&s.db, exec, &s.github, key, &t).await {
-        Ok(lane) => lane,
-        Err(e) => {
-            keep_labels.insert(slot_no);
-            return Err(e);
-        }
-    };
-    if matches!(lane, Lane::Label(_)) {
-        keep_labels.insert(slot_no);
-    }
+    let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
     let pinned = event_logged(&s.db(), key, slot_no, PINNED, &t.head_sha)?;
     let base_busy = base_has_call(&s.db(), key, &t)?;
     let awaiting = auto_merge(&s.db(), key)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
@@ -194,7 +186,20 @@ async fn tell_one(
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
         return Ok(keep_pin);
     };
-    let green = match read.checks {
+    // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
+    // head covers the red checks it names.
+    let checks = match lane.admission() {
+        Some(admission) => {
+            let covered = slot_ci(&s.db(), key, slot_no)?
+                .map_or_else(Vec::new, |c| c.covered_on(&t.head_sha).to_vec());
+            verdict_over(
+                &admission_ci(&read.rollup, &read.ignored, admission),
+                &covered,
+            )
+        }
+        None => read.checks,
+    };
+    let green = match checks {
         PrChecks::Pass => "green",
         PrChecks::None => "no checks",
         PrChecks::Pending | PrChecks::Fail => return Ok(false),
@@ -204,8 +209,8 @@ async fn tell_one(
         return ask_user(s, &t, &why, &lane, now).await;
     }
     match &lane {
-        Lane::Label(label) => {
-            super::ecluse::label(s, exec, &t, label, &read.branch, &read.sequenced, now).await?;
+        Lane::Label(file) => {
+            super::ecluse::label(s, exec, &t, file, &read.branch, &read.sequenced, now).await?;
             return Ok(false);
         }
         Lane::Post => {

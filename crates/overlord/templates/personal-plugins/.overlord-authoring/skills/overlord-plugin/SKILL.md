@@ -1,6 +1,6 @@
 ---
 name: overlord-plugin
-description: Writes, checks, screenshots and revises an Overlord plugin (a dock panel) in the user's personal plugin workspace, then shows the result with the card tool. Use when the user asks for a plugin, a panel, a dock tab or a screen in Overlord, or to change one you built.
+description: Writes, checks, screenshots and revises an Overlord plugin (a dock panel) in the user's personal plugin workspace, then shows the result with the card tool. Use when the user asks for a plugin, a panel, a dock tab or a screen in Overlord, or to change one you built. One simple Dashboard card (a title and HTML, optionally refreshed) is `lens_set`, not a plugin.
 ---
 
 # Writing an Overlord plugin
@@ -9,6 +9,12 @@ An Overlord plugin is an omp plugin folder whose `plugin.json` carries an Overlo
 in the right dock, drawn from static files in a sandboxed iframe. The contract is
 `docs/design/plugin-system/README.md` (sections 2 to 5) in the Overlord repository; its `plugin-sdk/template/` is the
 smallest working plugin.
+
+## A plugin or a lens
+
+One card on the Dashboard (a title and HTML, optionally refreshed by a reviewed script) needs no plugin:
+`lens_set` makes it, as your prompt says. Write a plugin only for more: several screens, its own storage,
+settings, actions that change something, or files.
 
 ## Where
 
@@ -143,7 +149,10 @@ allows scripts and forms only. So:
 - `call(op, params)`: an `/api/plugin/v1` operation: `workspace.get`, `sessions.list`, `tickets.list`, `tickets.get`,
   `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
-  `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7). Rejects with `{ code, message }`:
+  `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
+  `batch` or `unknown`, `batch` is null outside batch mode; an entry's `state` keeps contract 1.0's five values and its
+  `ecluse_state` says écluse's own, `batched` and `red` included, `unknown` for one overlordd does not know).
+  Rejects with `{ code, message }`:
   `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
 - `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`
   (tickets, pins and asks: a pin done or undone arrives here, there is no `pins` topic), `sessions`, `session-status`,

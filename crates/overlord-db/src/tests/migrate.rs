@@ -69,9 +69,9 @@ fn enforcing() -> Connection {
     conn
 }
 
-/// The steps before 123, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
+/// The steps before 126, which dropped the reviewer pool: the tests of the steps that wrote its tables and columns read
 /// them on the db those steps built.
-const BEFORE_POOL_GONE: usize = 122;
+const BEFORE_POOL_GONE: usize = 125;
 
 fn foreign_keys(conn: &Connection) -> bool {
     conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -5393,11 +5393,68 @@ fn step_121_adds_the_trunk_checks_of_a_link() {
     }
 }
 
-/// Step 123: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
+/// Step 123: a probe is a condition unless it says otherwise, and a lens is stored per workspace by id, a chat lens
+/// naming its session and a dashboard lens none.
+#[test]
+fn step_123_adds_lenses_and_probe_purposes() {
+    let c = two_tickets(122);
+    c.execute_batch(
+        "INSERT INTO probes (workspace, name, description, script, created_by, created_ts)
+           VALUES ('/w', 'skill-published', 'The skill is out.', '#!/bin/sh\nexit 1', 'Ada', 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..123]).unwrap();
+    assert_eq!(version(&c), 123);
+    assert_eq!(rows_of(&c, "SELECT purpose FROM probes"), ["condition"]);
+    assert!(
+        c.execute("UPDATE probes SET purpose = 'other'", [])
+            .is_err()
+    );
+    c.execute(
+        "INSERT INTO lenses (workspace, id, placement, title, body, set_by, set_ts, created_ts)
+           VALUES ('/w', 'deploys', 'dashboard', 'Deploys', '<p>3</p>', 'Ada', 1, 1)",
+        [],
+    )
+    .unwrap();
+    for refused in [
+        "INSERT INTO lenses (workspace, id, placement, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'deploys', 'dashboard', 'Again', 'Ada', 2, 2)",
+        "INSERT INTO lenses (workspace, id, placement, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'c1', 'chat', 'No session', 'Ada', 2, 2)",
+        "INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'd1', 'dashboard', 'Ada', 'A session', 'Ada', 2, 2)",
+    ] {
+        assert!(c.execute(refused, []).is_err(), "{refused}");
+    }
+    c.execute(
+        "INSERT INTO lenses (workspace, id, placement, session, title, set_by, set_ts, created_ts)
+           VALUES ('/w', 'c1', 'chat', 'Ada', 'Ada''s', 'Ada', 2, 2)",
+        [],
+    )
+    .unwrap();
+}
+
+/// Step 125: `nudges` holds one row per workspace, session, ticket and nudge.
+#[test]
+fn step_125_records_each_nudge_once_per_session_and_ticket() {
+    let c = two_tickets(124);
+    migrate(&c, &MIGRATIONS[..125]).unwrap();
+    assert_eq!(version(&c), 125);
+    let insert = "INSERT OR IGNORE INTO nudges (workspace, session, slug, nudge, nudged_ts) VALUES (?1, 'Ann', 'a', ?2, 1)";
+    assert_eq!(c.execute(insert, ["/w", "park-on-user"]).unwrap(), 1);
+    assert_eq!(
+        c.execute(insert, ["/w", "park-on-user"]).unwrap(),
+        0,
+        "the same nudge twice is one row"
+    );
+    assert_eq!(c.execute(insert, ["/w", "shell-condition"]).unwrap(), 1);
+}
+
+/// Step 126: the reviewer pool's tables, slot columns, sessions, settings, role rows and Blockers cases go and every
 /// other row stays; a self-review is one row per recording, of a known tool and with no negative findings.
 #[test]
-fn step_123_drops_the_reviewer_pool_and_adds_self_reviews() {
-    let c = two_tickets(122);
+fn step_126_drops_the_reviewer_pool_and_adds_self_reviews() {
+    let c = two_tickets(125);
     c.execute_batch(
         "INSERT INTO sessions (workspace, name, profile, instance, created_ts) VALUES
            ('/w', 'Rev', 'reviewer', '1', 1), ('/w', 'Orch', 'orchestrator', NULL, 1);
@@ -5424,8 +5481,8 @@ fn step_123_drops_the_reviewer_pool_and_adds_self_reviews() {
            ('reviewer', 't', 's', 1), ('worker', 't', 's', 1);",
     )
     .unwrap();
-    migrate(&c, &MIGRATIONS[..123]).unwrap();
-    assert_eq!(version(&c), 123);
+    migrate(&c, &MIGRATIONS[..126]).unwrap();
+    assert_eq!(version(&c), 126);
     assert_eq!(rows_of(&c, "SELECT name FROM sessions"), ["Orch"]);
     // A ticket a reviewer held keeps its row, held by no one.
     assert_eq!(

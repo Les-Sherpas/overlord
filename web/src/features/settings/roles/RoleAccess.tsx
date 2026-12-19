@@ -9,7 +9,7 @@ import {
   type Allowance,
   accessRowOf,
   accessWords,
-  browserRowOf,
+  switchRowOf,
 } from "@overlord/core/settings/access";
 import { useRoleAllowance } from "@overlord/core/settings/accessCatalog";
 import type { Shown } from "@overlord/core/settings/rows";
@@ -179,10 +179,11 @@ export function RoleAccess({
         </p>
       )}
       {rows.map(({ row, label }) => {
-        if (browserRowOf(row) !== null) {
+        const on = switchRowOf(row);
+        if (on !== null) {
           return (
-            <ul aria-label="Server browser" className={ROW_LIST} key={row.id}>
-              <Row label={label ?? "Server browser"} project={project} row={row} />
+            <ul aria-label={on.label} className={ROW_LIST} key={row.id}>
+              <Row label={label ?? on.label} project={project} row={row} />
             </ul>
           );
         }

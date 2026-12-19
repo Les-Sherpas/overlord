@@ -76,6 +76,10 @@ pub const SENT_BACK: &str = "land-sent-back";
 pub const BLOCKED: &str = "land-blocked";
 /// GitHub refused a merge or an update the land asked for: detail, `<head> <GitHub's words>`.
 pub const REFUSED: &str = "land-refused";
+/// A land step failed before it could act (GitHub could not be read as the repository's account, an answer it could
+/// not parse): detail, `<head> <why>`. The slot stays called and the next round tries again; the orchestrator is told
+/// once per head and cause, so a land that cannot run never sits silent until its call runs out.
+pub const FAILED: &str = "land-failed";
 
 /// How long a check the base requires, or any check at all, may be missing from a head the land took (called, updated, renumbered) before
 /// the land takes it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute
@@ -401,8 +405,8 @@ fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Take called slot `slot_no` one step on its land, given what this round's check of its sequenced paths found; every
-/// failure is logged and the next round tries again.
+/// Take called slot `slot_no` one step on its land, given what this round's check of its sequenced paths found; a
+/// failure is recorded on the slot ([`failed`]) and the next round tries again.
 pub async fn land_slot(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -414,7 +418,43 @@ pub async fn land_slot(
 ) {
     if let Err(e) = land(s, exec, lanes, key, slot_no, sequenced, now).await {
         tracing::info!("overlordd: slots {key}: #{slot_no}: land: {}", e.message());
+        if let Err(e) = failed(s, key, slot_no, e.message(), now).await {
+            tracing::warn!(
+                "overlordd: slots {key}: #{slot_no}: land failure not recorded: {}",
+                e.message()
+            );
+        }
     }
+}
+
+/// Called slot `slot_no`'s land step failed (`why`): its note says so, and the first time this head fails for this
+/// cause a [`FAILED`] event is logged and the orchestrator told. A slot no longer called is left alone.
+async fn failed(s: &Swarm, key: &str, slot_no: i64, why: &str, now: f64) -> Result<(), Error> {
+    let (slot, first) = {
+        let db = s.db();
+        let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called)
+        else {
+            return Ok(());
+        };
+        note_step(&db, &slot, &format!("failed: {why}"), now)?;
+        let detail = format!("{} {why}", slot.head_sha);
+        let first = !super::slots::event_logged(&db, key, slot_no, FAILED, &detail)?;
+        if first {
+            event(&db, key, slot_no, now, FAILED, &detail)?;
+        }
+        (slot, first)
+    };
+    if first {
+        let body = format!(
+            "slot {} (`{}`): its land failed on {}: {why}. Overlord tries again each round until its call runs out; \
+             `merge_revoke` it if the cause will not clear.",
+            slot.label(),
+            slot.name(),
+            short(&slot.head_sha)
+        );
+        tell_orchestrator(&s.db, s.notify.as_ref(), &slot, None, &body).await?;
+    }
+    Ok(())
 }
 
 /// What a land step reads of a called slot before it talks to GitHub.
@@ -565,15 +605,7 @@ async fn land(
             );
         }
         Ok(_) => {}
-        Err(e) => {
-            note_step(
-                &s.db(),
-                &t,
-                "waiting to read whether écluse lands this repository",
-                now,
-            )?;
-            return Err(e);
-        }
+        Err(e) => return Err(e),
     }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;

@@ -1,0 +1,169 @@
+import type { MessagePin } from "@overlord/api/client/types.gen";
+import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it } from "vitest";
+import { DockProvider } from "@/features/dock/DockProvider";
+import { MESSAGE_PINS } from "./fixtures";
+import { MessagePinsButton } from "./MessagePinsButton";
+import { PinMessageButton } from "./PinMessageButton";
+
+const PROJECT = "/test/workspace";
+
+let pins: readonly MessagePin[] = MESSAGE_PINS;
+let calls: Call[] = [];
+
+beforeEach(() => {
+  window.localStorage.clear();
+  pins = MESSAGE_PINS;
+  calls = serve({
+    "GET /api/approvals": () => ({ approvals: [] }),
+    "GET /api/node-approvals": () => ({ approvals: [] }),
+    "GET /api/message-pins": () => pins,
+    "GET /api/snapshot": () => fixture,
+    "POST /api/message-pins": ({ body }) => ({
+      ...(body as object),
+      id: "mp-new",
+      lens_id: null,
+      pinned_ts: 1,
+    }),
+    "POST /api/message-pins/:id/unpin": () => ({ removed: true }),
+  });
+});
+
+function renderIn(ui: ReactNode) {
+  const root = createRootRoute({
+    component: () => (
+      <DockProvider main="Lead" project={PROJECT}>
+        {ui}
+      </DockProvider>
+    ),
+  });
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <RouterProvider
+        router={createRouter({
+          history: createMemoryHistory({ initialEntries: ["/"] }),
+          routeTree: root,
+        })}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+async function openList() {
+  await userEvent.click(await screen.findByRole("button", { name: /pins$/u }));
+  return await screen.findByRole("dialog", { name: "Pins" });
+}
+
+describe("the Pins button", () => {
+  it("counts the pins", async () => {
+    renderIn(<MessagePinsButton />);
+    const button = await screen.findByRole("button", { name: "3 pins" });
+    expect(button.textContent).toBe("3");
+  });
+
+  it("is hidden while nothing is pinned", async () => {
+    pins = [];
+    renderIn(<MessagePinsButton />);
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/message-pins")).toBe(true));
+    expect(screen.queryByRole("button", { name: /pins?$/u })).toBeNull();
+  });
+
+  it("lists the pins in the order the server keeps them, each with its text and session", async () => {
+    renderIn(<MessagePinsButton />);
+    const list = await openList();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector("p")?.textContent)).toEqual(
+      MESSAGE_PINS.map((p) => p.text),
+    );
+    expect(rows[0]?.textContent).toContain("You in billing-v2");
+    expect(rows[1]?.textContent).toContain("Ann");
+  });
+
+  it("draws a pin's lens under its row when the parent gives a renderer", async () => {
+    renderIn(<MessagePinsButton renderLens={(id) => <span data-testid="lens">{id}</span>} />);
+    const list = await openList();
+    expect(within(list).getByTestId("lens").textContent).toBe("lens-cost-table");
+  });
+
+  it("unpins a row through its route", async () => {
+    renderIn(<MessagePinsButton />);
+    const list = await openList();
+    await userEvent.click(within(list).getAllByRole("button", { name: "Unpin" })[1] as HTMLElement);
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/api/message-pins/mp-2/unpin",
+        query: { project: PROJECT },
+      }),
+    );
+  });
+});
+
+describe("the pin toggle on a message", () => {
+  const message = {
+    at: 1_000,
+    author: "Ann",
+    entryKey: "k-reply-2",
+    session: "billing-v2",
+    text: "Yes: the numbering stays.",
+  };
+
+  it("pins an unpinned message with the message as the panel read it", async () => {
+    pins = [];
+    renderIn(
+      <PinMessageButton
+        at={message.at}
+        author={message.author}
+        entryKey={message.entryKey}
+        session={message.session}
+        text={message.text}
+      />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Pin this message" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        body: {
+          author: "Ann",
+          entry_key: "k-reply-2",
+          said_ts: 1_000,
+          session: "billing-v2",
+          text: "Yes: the numbering stays.",
+        },
+        path: "/api/message-pins",
+        query: { project: PROJECT },
+      }),
+    );
+  });
+
+  it("unpins a pinned message through its pin's id", async () => {
+    renderIn(
+      <PinMessageButton
+        at={message.at}
+        author={message.author}
+        entryKey={message.entryKey}
+        session={message.session}
+        text={message.text}
+      />,
+    );
+    const button = await screen.findByRole("button", { name: "Unpin this message" });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(button);
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/api/message-pins/mp-2/unpin",
+      }),
+    );
+  });
+});
