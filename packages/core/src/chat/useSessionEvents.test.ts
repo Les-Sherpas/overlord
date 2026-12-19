@@ -76,6 +76,15 @@ function servePages(pages: () => number) {
   });
 }
 
+/** What the last `AnnChat` drew. */
+const chat: { current: SessionEvents | null } = { current: null };
+
+/** Ann's chat as a page mounts it: a component whose key a route change replaces. */
+function AnnChat() {
+  chat.current = useSessionEvents("Ann", "workspace", { conversations, depths });
+  return null;
+}
+
 let streams = fakeEventStreams();
 let tab = memoryStore();
 let depths: TranscriptDepths = createTranscriptDepths(tab);
@@ -674,12 +683,7 @@ describe("useSessionEvents", () => {
 
   it("keeps the conversation when a route change mounts the session's chat anew before the old one leaves", async () => {
     servePages(() => 3);
-    const chat: { current: SessionEvents | null } = { current: null };
-    function Chat() {
-      chat.current = useSessionEvents("Ann", "workspace", { conversations, depths });
-      return null;
-    }
-    const view = render(createElement(Chat, { key: "home" }));
+    const view = render(createElement(AnnChat, { key: "home" }));
     await waitFor(() => expect(streams.all).toHaveLength(1));
     act(() => streams.last().emit("entry", JSON.stringify(said(4)), "310:31:e4"));
     await waitFor(() => expect(chat.current?.state.entries).toHaveLength(2));
@@ -691,7 +695,7 @@ describe("useSessionEvents", () => {
     });
     // The router renders the page anew while it navigates: the new chat renders while the old one still holds the
     // conversation, then in one commit the old one leaves (keeping it) and the new one mounts.
-    view.rerender(createElement(Chat, { key: "remounted" }));
+    view.rerender(createElement(AnnChat, { key: "remounted" }));
     expect(texts(chat.current?.state.entries ?? [])).toEqual(["message 3", "message 4"]);
     expect(chat.current?.loaded).toBe(true);
     // The new chat leaves at once, before its first read answers: the conversation stays kept.
