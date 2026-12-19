@@ -1,8 +1,8 @@
 //! The watchers' loop: once a second, give every open ticket a row and schedule the ones a session is on (backfill),
 //! claim the due ones and run each on its own db handle, never holding the loop's handle across a model call. A
-//! ticket queued behind its session's current one, or parked on a wait, has no run: its session's conversation is
-//! another ticket's, or stands still. `next_run_ts` is the whole schedule, so a restart resumes every row; a stop
-//! aborts the runs in flight.
+//! ticket queued behind its session's current one has no run: its session's conversation is another ticket's. A
+//! ticket waiting on a card or task link still runs: a run with no new turns is a skip, with no model call.
+//! `next_run_ts` is the whole schedule, so a restart resumes every row; a stop aborts the runs in flight.
 
 use std::sync::Arc;
 use std::time::Duration;
