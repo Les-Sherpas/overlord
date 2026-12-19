@@ -117,7 +117,11 @@ pub fn missing_scopes(granted: &[String]) -> Vec<String> {
 }
 
 /// The view of a set token from GitHub's answer to `{ viewer { login } }`: the login it read, the scopes it listed.
-pub fn view_of(secret: String, hint: Option<String>, login: Result<(Value, Vec<String>), String>) -> PluginGithubTokenView {
+pub fn view_of(
+    secret: String,
+    hint: Option<String>,
+    login: Result<(Value, Vec<String>), String>,
+) -> PluginGithubTokenView {
     match login {
         Ok((data, scopes)) => {
             let classic = !scopes.is_empty();
@@ -129,7 +133,11 @@ pub fn view_of(secret: String, hint: Option<String>, login: Result<(Value, Vec<S
                     .pointer("/viewer/login")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                missing: if classic { missing_scopes(&scopes) } else { Vec::new() },
+                missing: if classic {
+                    missing_scopes(&scopes)
+                } else {
+                    Vec::new()
+                },
                 classic,
                 scopes,
                 problem: None,
@@ -192,13 +200,22 @@ mod tests {
     #[test]
     fn a_classic_token_without_read_project_is_missing_it_and_project_covers_it() {
         let scopes = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(missing_scopes(&scopes(&["repo", "read:org"])), ["read:project"]);
-        assert!(missing_scopes(&scopes(&["repo", "read:project"])).is_empty());
-        assert!(missing_scopes(&scopes(&["project"])).is_empty());
+        assert_eq!(
+            missing_scopes(&scopes(&["repo", "read:org"])),
+            ["read:project"]
+        );
+        assert_eq!(
+            missing_scopes(&scopes(&["repo", "read:project"])),
+            Vec::<String>::new()
+        );
+        assert_eq!(missing_scopes(&scopes(&["project"])), Vec::<String>::new());
         let view = view_of(
             "perso/X".to_owned(),
             Some("abcd".to_owned()),
-            Ok((json!({ "viewer": { "login": "octocat" } }), scopes(&["repo"]))),
+            Ok((
+                json!({ "viewer": { "login": "octocat" } }),
+                scopes(&["repo"]),
+            )),
         );
         assert_eq!(view.login.as_deref(), Some("octocat"));
         assert!(view.classic);

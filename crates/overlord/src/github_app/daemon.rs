@@ -157,7 +157,10 @@ pub fn account_auth(exec: &dyn Exec, account: &str) -> Result<GhAuth, Error> {
 pub enum PluginReadAuth {
     Auth(GhAuth),
     /// overlordd's App `app` is installed on the owner without `missing` (`name: level`).
-    AppLacks { app: String, missing: Vec<String> },
+    AppLacks {
+        app: String,
+        missing: Vec<String>,
+    },
 }
 
 /// overlordd's GitHub identity: overlordd's own GitHub App when it is registered here, with the fallback to `gh` accounts.
@@ -305,7 +308,9 @@ impl DaemonGithub {
             }
         }
         Ok(PluginReadAuth::Auth(
-            account_or_active(exec, account).await?.sharing(&self.ledger),
+            account_or_active(exec, account)
+                .await?
+                .sharing(&self.ledger),
         ))
     }
 

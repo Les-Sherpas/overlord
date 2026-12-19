@@ -520,7 +520,11 @@ fn the_overlord_manifest_covers_overlordds_permissions_and_writes_no_administrat
     ))
     .unwrap();
     let granted = manifest["default_permissions"].as_object().unwrap();
-    for tier in [TokenUse::Overlordd, TokenUse::OverlorddRead, TokenUse::PluginRead] {
+    for tier in [
+        TokenUse::Overlordd,
+        TokenUse::OverlorddRead,
+        TokenUse::PluginRead,
+    ] {
         for (name, level) in tier.permissions() {
             let has = granted.get(name).and_then(Value::as_str);
             assert!(
@@ -584,7 +588,11 @@ fn without_issues_or_projects(_: FakeClock) -> Answer {
 #[tokio::test]
 async fn a_plugin_read_on_an_installation_without_issues_or_projects_names_what_it_lacks() {
     let rig = rig_with(without_issues_or_projects);
-    let lacks = rig.minter.owner_token("acme", TokenUse::PluginRead).await.unwrap();
+    let lacks = rig
+        .minter
+        .owner_token("acme", TokenUse::PluginRead)
+        .await
+        .unwrap();
     assert!(
         matches!(&lacks, OwnerToken::Lacks(missing)
             if missing == &["issues: read".to_owned(), "organization_projects: read".to_owned()]),
@@ -595,7 +603,11 @@ async fn a_plugin_read_on_an_installation_without_issues_or_projects_names_what_
         .owner_token_if_installed("acme", TokenUse::PluginRead)
         .await
         .unwrap_err();
-    assert!(refused.message().contains("issues: read"), "{}", refused.message());
+    assert!(
+        refused.message().contains("issues: read"),
+        "{}",
+        refused.message()
+    );
 }
 
 #[tokio::test]
@@ -612,7 +624,11 @@ async fn a_users_installation_is_never_asked_for_organisation_projects() {
             honest(request)
         })
     });
-    let token = rig.minter.owner_token("someone", TokenUse::PluginRead).await.unwrap();
+    let token = rig
+        .minter
+        .owner_token("someone", TokenUse::PluginRead)
+        .await
+        .unwrap();
     assert!(matches!(token, OwnerToken::Token(_)), "{token:?}");
     let asked = rig.github.requests().last().unwrap().body.clone().unwrap();
     assert_eq!(asked["permissions"]["issues"], "read");

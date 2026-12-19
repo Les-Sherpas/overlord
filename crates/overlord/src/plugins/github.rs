@@ -262,7 +262,7 @@ fn rate_limited(message: String, reset_ts: Option<f64>) -> V1Failure {
         message,
     )
     .with_reason(PluginBridgeErrorReason::RateLimit {
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
         reset_ts: reset_ts.map(|at| at.ceil() as i64),
     })
 }
@@ -288,7 +288,10 @@ fn envelope(
             format!(" until {}", overlord_core::time::hhmm(reset))
         });
         return Err(rate_limited(
-            format!("GitHub's rate limit for {} is spent{until}", token_words(token)),
+            format!(
+                "GitHub's rate limit for {} is spent{until}",
+                token_words(token)
+            ),
             reset,
         ));
     }
@@ -376,9 +379,10 @@ fn refusal(
             .filter(|e| e.kind.as_deref() == Some("INSUFFICIENT_SCOPES"))
             .collect();
         let granted = granted_scopes(headers);
-        let needed = distinct(scoped.iter().flat_map(|e| {
-            bracketed_after(&e.message, "requires one of the following scopes:")
-        }));
+        let needed =
+            distinct(scoped.iter().flat_map(|e| {
+                bracketed_after(&e.message, "requires one of the following scopes:")
+            }));
         let fields = distinct(scoped.iter().filter_map(|e| refused_field(&e.message)));
         let lacks = match needed.as_slice() {
             [] => "a scope this query needs".to_owned(),
@@ -504,12 +508,11 @@ pub async fn read(
                 Some(wall_now() + wait),
             )
         })?;
-    let (exec, auth) = match plugin_auth(call, id)? {
-        Some(auth) => (None, auth),
-        None => {
-            let (exec, auth) = owner_auth(call, workspace, owner).await?;
-            (Some(exec), auth)
-        }
+    let (exec, auth) = if let Some(auth) = plugin_auth(call, id)? {
+        (None, auth)
+    } else {
+        let (exec, auth) = owner_auth(call, workspace, owner).await?;
+        (Some(exec), auth)
     };
     let token = token_of_auth(&auth);
     let quota_key = token_key(&auth);
@@ -544,10 +547,11 @@ pub async fn read(
     };
     let reply = post(call, &secret, query, variables).await?;
     note_rate(&auth, &quota_key, reply.status, &reply.headers, wall);
-    let value = read_reply(reply.status, &reply.headers, &reply.body, &token).map(|data| GithubRead {
-        data,
-        token: token.clone(),
-    });
+    let value =
+        read_reply(reply.status, &reply.headers, &reply.body, &token).map(|data| GithubRead {
+            data,
+            token: token.clone(),
+        });
     let left = auth
         .ledger()
         .quota
@@ -573,9 +577,7 @@ pub async fn read(
 pub fn plugin_auth(call: &Call, plugin_id: &str) -> Result<Option<GhAuth>, V1Failure> {
     Ok(
         super::github_token::open(&call.deps.db(), &call.deps.env, plugin_id, call.now())?
-            .map(|token| {
-                GhAuth::plugin(plugin_id, token).sharing(call.deps.swarm.github.ledger())
-            }),
+            .map(|token| GhAuth::plugin(plugin_id, token).sharing(call.deps.swarm.github.ledger())),
     )
 }
 
@@ -832,11 +834,24 @@ mod tests {
                 token: Some(SERVER),
             })
         );
-        let own = read_reply(200, &[], body.to_string().as_bytes(), &PluginGithubToken::Plugin).unwrap_err();
-        assert!(own.body.error.starts_with("the plugin's own token lacks the read:project scope"));
+        let own = read_reply(
+            200,
+            &[],
+            body.to_string().as_bytes(),
+            &PluginGithubToken::Plugin,
+        )
+        .unwrap_err();
+        assert!(
+            own.body
+                .error
+                .starts_with("the plugin's own token lacks the read:project scope")
+        );
         assert!(matches!(
             own.body.reason,
-            Some(PluginBridgeErrorReason::MissingScope { token: Some(PluginGithubToken::Plugin), .. })
+            Some(PluginBridgeErrorReason::MissingScope {
+                token: Some(PluginGithubToken::Plugin),
+                ..
+            })
         ));
     }
 
@@ -845,19 +860,30 @@ mod tests {
         let refused = read_reply(401, &[], b"{}", &PluginGithubToken::Plugin).unwrap_err();
         assert_eq!(
             refused.body.reason,
-            Some(PluginBridgeErrorReason::BadCredentials { token: Some(PluginGithubToken::Plugin) })
+            Some(PluginBridgeErrorReason::BadCredentials {
+                token: Some(PluginGithubToken::Plugin)
+            })
         );
-        assert!(refused.body.error.contains("Settings → Plugins"), "{}", refused.body.error);
+        assert!(
+            refused.body.error.contains("Settings → Plugins"),
+            "{}",
+            refused.body.error
+        );
         let spent = read_reply(
             403,
-            &headers(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1797660000")]),
+            &headers(&[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "1797660000"),
+            ]),
             b"{}",
             &SERVER,
         )
         .unwrap_err();
         assert_eq!(
             spent.body.reason,
-            Some(PluginBridgeErrorReason::RateLimit { reset_ts: Some(1_797_660_000) })
+            Some(PluginBridgeErrorReason::RateLimit {
+                reset_ts: Some(1_797_660_000)
+            })
         );
     }
 

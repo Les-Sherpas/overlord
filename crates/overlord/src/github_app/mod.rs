@@ -356,8 +356,7 @@ impl GithubAppMinter {
                 let missing = held
                     .get("permissions")
                     .and_then(Value::as_object)
-                    .map(|held| lacking(&asked, held))
-                    .unwrap_or_default();
+                    .map_or_else(Vec::new, |held| lacking(&asked, held));
                 return if missing.is_empty() {
                     Err(refused)
                 } else {

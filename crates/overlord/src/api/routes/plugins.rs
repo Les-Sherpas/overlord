@@ -18,16 +18,16 @@ use crate::api::extract::{self, ANY, Json, Path, Query};
 use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Principal, Reply, Shared, Target, ok};
 use crate::api::schema::{self, MaybeProject, Project};
+use crate::plugins::bridge::PluginGithubToken;
 use crate::plugins::frame::{self, PluginGrant};
+use crate::plugins::github as plugin_github;
+use crate::plugins::github_token::{self, PluginGithubTokenView};
 use crate::plugins::grants::{self, Components, GrantState};
 use crate::plugins::loader::{LoadedPlugin, Loader, PluginSource, PluginState};
 use crate::plugins::manage::{self, ManageError, OmpErrorCode, PluginActionOutcome};
 use crate::plugins::manifest::{
     CardDecl, ContractVersion, IconName, Placement, ScreenDecl, SettingDecl, web_relative,
 };
-use crate::plugins::bridge::PluginGithubToken;
-use crate::plugins::github as plugin_github;
-use crate::plugins::github_token::{self, PluginGithubTokenView};
 use crate::plugins::marketplace::{MarketplacesView, marketplaces_view};
 use crate::plugins::marketplace_token::{self, Token, TokenSecret, TokenView};
 use crate::plugins::permission::Permission;

@@ -346,9 +346,13 @@ mod tests {
                 ] } } },
             "errors": [{ "type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement." }]
         });
-        let (data, failed) =
-            github::read_partial_reply(200, &[], body.to_string().as_bytes(), &PluginGithubToken::Account { name: None })
-                .unwrap();
+        let (data, failed) = github::read_partial_reply(
+            200,
+            &[],
+            body.to_string().as_bytes(),
+            &PluginGithubToken::Account { name: None },
+        )
+        .unwrap();
         assert!(
             failed.unwrap().body.error.contains("SAML"),
             "the refusal is kept as a note"
