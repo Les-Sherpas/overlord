@@ -423,7 +423,14 @@ pub fn view(
     let files = files(exec, auth, repo, pr.number, &pr.head.sha, now)?;
     let rollup = checks(exec, auth, repo, &pr.head.sha, now)?;
     let body = pr.body.clone().unwrap_or_default();
+    let mergeable = match pr.mergeable {
+        Some(true) => "MERGEABLE",
+        Some(false) => "CONFLICTING",
+        None => "UNKNOWN",
+    }
+    .to_owned();
     Ok(PrView {
+        mergeable,
         state: pr.pr_state(),
         merge_sha: pr.merge_sha(),
         title: pr.title,

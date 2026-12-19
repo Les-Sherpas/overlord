@@ -795,7 +795,12 @@ async fn a_published_event_runs_the_passes_it_made_due_without_the_clock_moving(
     let ran = |names: &[PassName]| *seen.lock().unwrap() == names;
 
     events.publish(DaemonEvent::SlotMoved);
-    let slot_passes = [PassName::Prs, PassName::Orchestrator, PassName::Tickets];
+    let slot_passes = [
+        PassName::Prs,
+        PassName::Blockers,
+        PassName::Orchestrator,
+        PassName::Tickets,
+    ];
     until(|| ran(&slot_passes)).await;
     // Nothing advanced the clock: the loop woke on the bus, not on its interval.
     assert_eq!(clock.monotonic(), Duration::ZERO);

@@ -47,7 +47,6 @@ use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::swarm::Swarm;
-use crate::swarm::pr_facts::PR_TTL_SECONDS;
 use crate::swarm::waiting_on::{WaitingKind, waiting_on};
 
 /// Where a merge slot stands, for `wait-pr-merged`.
@@ -59,6 +58,8 @@ pub enum MergeFact {
     Merged,
     /// The slot's call ran out.
     Expired,
+    /// Its pull request closed unmerged: the merge can no longer happen.
+    Closed,
 }
 
 /// What [`decide`] reads: the facts one card's case needs, already read. A field a case does not use stays `None`; a
@@ -138,6 +139,10 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
         Case::PrMerged => match facts.merge {
             Some(MergeFact::Merged) => ended("merged"),
             Some(MergeFact::Expired) => ended("expired"),
+            Some(MergeFact::Closed) => ended_with(
+                "cant-hold",
+                "its pull request was closed without merging: the merge this card waited for cannot happen".to_owned(),
+            ),
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
         Case::OutsidePrMerged => {
@@ -196,7 +201,7 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
     }
 }
 
-/// Whether reading `case` asks GitHub or an outside system: read at most once per [`PR_TTL_SECONDS`] per card.
+/// Whether reading `case` asks GitHub or an outside system: read at most once per [`NETWORK_TTL_SECONDS`] per card.
 fn networked(case: &Case) -> bool {
     matches!(
         case,
@@ -533,8 +538,8 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
             &NewBlocker {
                 slug: &slug,
                 kind: BlockerKind::Wait,
-                name: &case.name(),
-                target: None,
+                name: &name,
+                target: target.as_deref(),
                 prose,
                 detail: None,
                 owner: None,
@@ -632,14 +637,27 @@ async fn read_facts(
         }
         Case::PrMerged => {
             let db = s.db();
-            let links = links_of(&db, key, &card.slug)?;
+            let mut links = links_of(&db, key, &card.slug)?;
+            // Overlord's own card names the pull request it was raised about: only that one settles it, never the
+            // ticket's other pull requests (the re-raise loop on a ticket with several).
+            let scoped = target.and_then(pr_ref);
+            if let Some((repo, n)) = &scoped {
+                links.retain(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo));
+            }
             let all_merged = links.iter().any(|l| l.state == LinkState::Merged)
                 && !links.iter().any(|l| l.state.is_left());
             facts.merge = Some(if all_merged {
                 MergeFact::Merged
+            } else if all_closed {
+                MergeFact::Closed
             } else if crate::merge::slots::live_slots(&db, key)?
                 .into_iter()
                 .filter(|slot| slot.slug == card.slug)
+                .filter(|slot| {
+                    scoped.as_ref().is_none_or(|(repo, n)| {
+                        slot.pr == Some(*n) && slot.repo.eq_ignore_ascii_case(repo)
+                    })
+                })
                 .max_by_key(|slot| slot.slot_no)
                 .is_some_and(|slot| slot.state == crate::merge::slots::SlotState::Expired)
             {
@@ -791,17 +809,29 @@ async fn settle_card(
     {
         return Ok(());
     }
-    if networked(&case) {
+    let known = match (&case, card.target.as_deref()) {
+        (Case::OutsidePrMerged, Some(url)) => settled_in_store(&s.db(), key, url)?,
+        _ => None,
+    };
+    if known.is_none() && networked(&case) {
         if memory
             .read
             .get(&card.id)
-            .is_some_and(|at| now - at < PR_TTL_SECONDS)
+            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
         {
             return Ok(());
         }
         memory.read.insert(card.id, now);
     }
-    let facts = read_facts(s, ops, key, card, &case).await?;
+    let facts = match known {
+        Some(pr) => CaseFacts {
+            slug: card.slug.clone(),
+            target: card.target.clone(),
+            pr: Some(pr),
+            ..CaseFacts::default()
+        },
+        None => read_facts(s, ops, key, card, &case).await?,
+    };
     match decide(&case, &facts, now) {
         Settled::Ended(outcome, detail) => {
             let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
@@ -1736,6 +1766,19 @@ mod tests {
         assert_eq!(fx.sent().len(), 1);
     }
 
+    /// Ticket `a`'s link to `o/r#<pr>` in `state`.
+    fn link(fx: &Fixture, pr: i64, state: &str) {
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'a', 'o/r', ?2, ?3, 'branch', 0)
+                 ON CONFLICT (workspace, repo, pr) WHERE pr IS NOT NULL DO UPDATE SET state=?3",
+                params![KEY, pr, state],
+            )
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn wake_tells_the_holder_once_and_records_it() {
         let fx = Fixture::new();
@@ -1764,7 +1807,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_outside_read_is_throttled_to_one_per_card_per_five_minutes() {
+    async fn an_outside_read_is_throttled_to_one_per_card_per_minute() {
         let fx = Fixture::new();
         fx.db()
             .conn()
@@ -1790,12 +1833,12 @@ mod tests {
         let ops = FakeOps::default();
         *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Pending);
         let mut memory = Memory::default();
-        for at in [10.0, 20.0, 299.0] {
+        for at in [10.0, 20.0, 69.0] {
             round(&fx, &ops, &mut memory, T0 + at).await;
         }
         assert_eq!(*ops.trunk_reads.lock().unwrap(), 1);
         *ops.trunk.lock().unwrap() = Some(ChecksVerdict::Failed("rust".into()));
-        round(&fx, &ops, &mut memory, T0 + 311.0).await;
+        round(&fx, &ops, &mut memory, T0 + 71.0).await;
         assert_eq!(*ops.trunk_reads.lock().unwrap(), 2);
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("failed"));
         assert_eq!(fx.sent().len(), 1);

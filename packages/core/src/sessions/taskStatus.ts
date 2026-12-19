@@ -200,6 +200,8 @@ function waitingKey(waiting: WaitingOn): TaskStatusKey {
     case "ask":
     case "merge_awaits_user":
       return "you";
+    case "rebase_needed":
+      return "merge";
     case "dep":
       return "task";
     case "blocker":

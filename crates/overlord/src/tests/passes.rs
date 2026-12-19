@@ -50,6 +50,7 @@ mod auto_ready;
 mod callable;
 mod land;
 mod pass_wiring;
+mod rebase_needed;
 mod sequenced;
 mod train_edge;
 
