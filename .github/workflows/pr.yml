@@ -66,68 +66,39 @@ jobs:
             echo "web=$web"
           } >>"$GITHUB_OUTPUT"
 
-  rust:
-    name: rust
+  # The Rust gate's jobs (.github/workflows/rust.yml) run in parallel; `rust` below is the one check branch rules and
+  # écluse (.github/ecluse.toml) read.
+  rust-gates:
+    name: rust-gates
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
+    uses: ./.github/workflows/rust.yml
+    with:
+      oasdiff-base: ${{ github.base_ref || 'main' }}
+
+  # Green when every Rust gate passed, or when `changes` skipped them all; red otherwise (a failed or cancelled gate, a
+  # failed `changes`).
+  rust:
+    name: rust
+    needs: [changes, rust-gates]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      # fetch-depth: 0: the oasdiff step diffs against the merge base of the head and the target branch.
+      # The base the gates tested, for écluse: every job of a pull_request run checks out the same merge commit
+      # (`github.sha`), so this records what rust-gates built and tested.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          fetch-depth: 0
       - name: ecluse-base
         if: github.event_name == 'pull_request'
         run: bash scripts/ci/ecluse-base.sh
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: |
-            ~/.ci-cache/rust
-            ~/.rustup/toolchains
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
-          restore-keys: rust-${{ runner.os }}-
-      # Fail fast: each step runs only when the ones before passed, so a broken tree stops at the cheap check-light
-      # instead of paying for the coverage build and the test run.
-      - name: tools
-        run: bash scripts/ci/linux-tools.sh rust
-      - name: just check-light
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just check-light
-      # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
-      # end of the build (`build.warnings`).
-      - name: build, linted
+      - name: the Rust gates passed, or none was needed
         env:
-          CARGO_BUILD_WARNINGS: deny
+          CHANGES: ${{ needs.changes.result }}
+          WANTED: ${{ needs.changes.outputs.rust }}
+          GATES: ${{ needs.rust-gates.result }}
         run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
-      - name: just test
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just test
-      # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
-      # recorded answers still score no worse (no model call).
-      - name: just declare-eval --offline
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just declare-eval --offline --max-drop 0
-      # The one exception: oasdiff reads only the committed openapi.json and runs in seconds, so a contract break is
-      # reported even when the build above failed.
-      - name: oasdiff breaking against the merge base
-        if: ${{ !cancelled() }}
-        env:
-          CI_COMMIT_TARGET_BRANCH: ${{ github.base_ref || 'main' }}
-        run: bash scripts/ci/linux-oasdiff-breaking.sh
-      # Like oasdiff, reads only Cargo.lock (and the RustSec database): every crate free of a known advisory, not yanked,
-      # from crates.io (deny.toml).
-      - name: cargo deny
-        if: ${{ !cancelled() }}
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo deny --locked check advisories sources
+          echo "changes: $CHANGES, rust wanted: $WANTED, rust-gates: $GATES"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$WANTED" = true ]; then [ "$GATES" = success ]; else [ "$GATES" = skipped ]; fi
 
   web:
     name: web

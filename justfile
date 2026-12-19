@@ -10,7 +10,9 @@ cov_floor := "85"
 default:
     @just --list --justfile "{{justfile()}}"
 
-[doc("The unit tests: the Rust workspace under nextest and llvm-cov, the omp extensions' and scripts/' bun tests; fails under the coverage floor of the Rust workspace or of extension/")]
+# CI runs the same parts in parallel jobs (.github/workflows/rust.yml): the nextest run partitioned, `test-scripts`, then
+# `coverage-rust-table` over the partitions' merged profiles.
+[doc("The unit tests: the Rust workspace under nextest and llvm-cov, then `test-scripts`; fails under the coverage floor of the Rust workspace or of extension/")]
 test:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -18,20 +20,31 @@ test:
     # process a throwaway home and drops the caller's OVERLORD_*, NTFY_*, OMP_* and PI_*.
     status=0
     scripts/ci/isolated-env.sh cargo llvm-cov nextest --locked --workspace --no-fail-fast --no-report || status=$?
-    just --justfile "{{justfile()}}" coverage-extension || status=$?
-    bun test "{{justfile_directory()}}/scripts" || status=$?
-    bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
+    just --justfile "{{justfile()}}" test-scripts || status=$?
     if [ "$status" -ne 0 ]; then exit "$status"; fi
     just --justfile "{{justfile()}}" coverage-rust-report
 
-[doc("Print the Rust coverage table of the last `just test` or `just coverage` run (product code, test modules left out), save its total in target/coverage/rust.json and fail under the floor; writes the HTML report to target/llvm-cov/html")]
-coverage-rust-report:
+[doc("The bun tests outside web/: extension/'s with its coverage floor (`coverage-extension`), scripts/' and plugin-sdk/'s; every suite runs, a non-zero exit when any failed")]
+test-scripts:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    status=0
+    just --justfile "{{justfile()}}" coverage-extension || status=$?
+    bun test "{{justfile_directory()}}/scripts" || status=$?
+    bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
+    exit "$status"
+
+[doc("Print the Rust coverage table of the last `just test` or `just coverage` run (product code, test modules left out), save its total in target/coverage/rust.json and fail under the floor; ARGS go to each `cargo llvm-cov report`")]
+coverage-rust-table *args:
     mkdir -p target/llvm-cov target/coverage
-    # -v logs the llvm-cov command, whose -object arguments are the objects this report reads: CI checks each was built by this run.
-    cargo llvm-cov report -v --lcov --output-path target/llvm-cov/lcov.info --ignore-filename-regex '{{cov_ignore}}' 2> target/llvm-cov/report.log || { cat target/llvm-cov/report.log >&2; exit 1; }
-    cargo llvm-cov report --json --output-path target/llvm-cov/export.json --ignore-filename-regex '{{cov_ignore}}'
-    cargo llvm-cov report --html --ignore-filename-regex '{{cov_ignore}}'
+    # -v logs the llvm-cov command, whose -object arguments are the objects this report reads.
+    cargo llvm-cov report {{args}} -v --lcov --output-path target/llvm-cov/lcov.info --ignore-filename-regex '{{cov_ignore}}' 2> target/llvm-cov/report.log || { cat target/llvm-cov/report.log >&2; exit 1; }
+    cargo llvm-cov report {{args}} --json --output-path target/llvm-cov/export.json --ignore-filename-regex '{{cov_ignore}}'
     bun scripts/coverage-table.ts rust target/llvm-cov/lcov.info target/llvm-cov/export.json {{cov_floor}} --save target/coverage/rust.json
+
+[doc("`coverage-rust-table`, then the HTML report in target/llvm-cov/html")]
+coverage-rust-report: coverage-rust-table
+    cargo llvm-cov report --html --ignore-filename-regex '{{cov_ignore}}'
 
 [doc("The omp extensions' bun tests with coverage: their table, the total saved in target/coverage/extension.json, a non-zero exit under the floor")]
 coverage-extension:
@@ -68,8 +81,6 @@ plugin-sdk-gen:
 check: check-light
     cargo clippy --locked --workspace --all-targets -- -D warnings
 
-# CI lints the workspace inside its test build instead (RUSTC_WORKSPACE_WRAPPER=clippy-driver, .github/workflows/pr.yml),
-# so the big crate compiles once: it runs this, not `check`.
 [doc("check without the workspace clippy: clippy on overlord-core and overlord-db alone, cargo fmt --check, overlord-db's test-only `unsynced` kept out of the shipped binary's graph, then biome over scripts/ and extension/, tsc over scripts/ and extension/")]
 check-light:
     # overlord-core and overlord-db alone, without the `rt` feature the overlord crate turns on: they must build, and

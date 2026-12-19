@@ -25,52 +25,24 @@ defaults:
     shell: bash
 
 jobs:
+  # The Rust gate's jobs (.github/workflows/rust.yml) run in parallel; `rust` below is the one check overlordd's main-CI
+  # watch reads. No oasdiff on main: it judges a pull request's contract change against its base.
+  rust-gates:
+    name: rust-gates
+    uses: ./.github/workflows/rust.yml
+
   rust:
     name: rust
+    needs: rust-gates
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: |
-            ~/.ci-cache/rust
-            ~/.rustup/toolchains
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/pins.lock', 'scripts/ci/linux-tools.sh') }}
-          restore-keys: rust-${{ runner.os }}-
-      # Fail fast: each step runs only when the ones before passed, so a broken tree stops at the cheap check-light
-      # instead of paying for the coverage build and the test run.
-      - name: tools
-        run: bash scripts/ci/linux-tools.sh rust
-      - name: just check-light
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just check-light
-      # What `just check`'s workspace clippy checks: every lint of every workspace target, any warning an error at the
-      # end of the build (`build.warnings`).
-      - name: build, linted
+      - name: every Rust gate passed
         env:
-          CARGO_BUILD_WARNINGS: deny
+          GATES: ${{ needs.rust-gates.result }}
         run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo llvm-cov nextest --locked --workspace --no-report -E 'none()' --no-tests=pass
-      - name: just test
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just test
-      # The declaration eval's committed fixtures parse and name valid tools and cases; with a recorded baseline, the
-      # recorded answers still score no worse (no model call).
-      - name: just declare-eval --offline
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          just declare-eval --offline --max-drop 0
-      # An advisory published since the last pull request turns main red here (deny.toml).
-      - name: cargo deny
-        if: ${{ !cancelled() }}
-        run: |
-          . scripts/ci/linux-env-rust.sh
-          cargo deny --locked check advisories sources
+          echo "rust-gates: $GATES"
+          [ "$GATES" = success ]
 
   web:
     name: web
