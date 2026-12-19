@@ -307,7 +307,7 @@ fn style_findings(css: &str) -> Vec<Finding> {
 }
 
 #[test]
-fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_an_error_naming_the_token() {
+fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_a_warning_naming_the_token() {
     let cases: [(&str, &str, &str); 11] = [
         ("p { color: #161a21; }", "raw-colour", "var(--"),
         (
@@ -1150,4 +1150,37 @@ async fn real_chrome_renders_the_sdk_template_in_both_schemes() {
         std::fs::copy(&shot.path, format!("/tmp/shot-{}.png", shot.scheme.name())).unwrap();
     }
     assert!(report.rendered && report.errors.is_empty(), "{report:#?}");
+}
+
+#[test]
+fn raw_style_and_emoji_only_note_while_an_undeclared_permission_still_refuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let styled = with_body("<p style=\"padding: 13px; color: #ff0000\">done \u{2705}</p>");
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", &styled), ("main.js", CLEAN_JS)],
+    );
+    let report = lint_folder(&root);
+    assert!(report.ok, "{:#?}", report.findings);
+    let rules: Vec<_> = report.findings.iter().map(|f| f.rule).collect();
+    for rule in ["raw-length", "raw-colour", "emoji"] {
+        assert!(rules.contains(&rule), "{rule}: {rules:?}");
+    }
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.severity == Severity::Warning)
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[
+            ("index.html", CLEAN_HTML),
+            ("main.js", "host.call(\"tickets.list\");"),
+        ],
+    );
+    assert!(!lint_folder(&root).ok, "an undeclared permission refuses");
 }

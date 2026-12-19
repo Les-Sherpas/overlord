@@ -180,8 +180,37 @@ pub fn lint_notes(html: &str) -> Vec<String> {
         .collect()
 }
 
-/// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the lens rule; a body
-/// and a template's rendered HTML must pass the kit lint, and only a chat lens carries actions.
+/// `script` with an interpreter line: one that has a `#!` line is returned as is; else bun for TypeScript or
+/// JavaScript text, python3 otherwise (shell is never inferred: it needs its own `#!` and `shell`).
+pub fn with_interpreter_line(script: &str) -> std::borrow::Cow<'_, str> {
+    if script.starts_with("#!") {
+        return script.into();
+    }
+    let js = [
+        "console.log",
+        "const ",
+        "let ",
+        "=>",
+        "await ",
+        "require(",
+        "process.",
+        "ovlGet",
+        "fetch(",
+    ]
+    .iter()
+    .any(|m| script.contains(m))
+        && !script.contains("ovl_get")
+        && !script.contains("def ");
+    let line = if js {
+        "#!/usr/bin/env bun"
+    } else {
+        "#!/usr/bin/env python3"
+    };
+    format!("{line}\n{script}").into()
+}
+
+/// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the lens rule; style is never
+/// refused ([`lint_notes`]), and only a chat lens carries actions.
 pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
     if !is_lens_id(lens.id) {
         return Some(format!(
@@ -1032,7 +1061,11 @@ mod tests {
             with_interpreter_line("print(ovl_get('/api/x'))"),
             "#!/usr/bin/env python3\nprint(ovl_get('/api/x'))"
         );
-        assert_eq!(ended("<p>ok</p>").unwrap(), "<p>ok</p>");
+        assert!(
+            with_interpreter_line("const r = await ovlGet('/x');")
+                .starts_with("#!/usr/bin/env bun\n")
+        );
+        assert_eq!(with_interpreter_line("#!/bin/sh\necho"), "#!/bin/sh\necho");
     }
 
     fn chat<'a>(id: &'a str, session: &'a str, actions: &'a [LensAction]) -> NewLens<'a> {
