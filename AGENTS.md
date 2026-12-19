@@ -3,8 +3,8 @@ CI runs on GitHub-hosted runners (`.github/workflows/`): `pr.yml` gates every pu
 parallel jobs of `rust.yml` (lint, declare-eval, one instrumented build, partitioned tests, the coverage floor), and `release.yml`
 cuts a release from main and ships it (`release / please` finds a merged release pull request, `release / cut` tags
 it and `release / release-pr` opens the next one, then the build `release / deb`
-(a matrix: `overlord_X.Y.Z_amd64.deb` cross-compiled on ubuntu-22.04-arm, `overlord_X.Y.Z_arm64.deb` natively on
-ubuntu-24.04-arm), attaching nothing; beside it `release / servers` (amd64 images) and `release / server-arm64` (arm64
+(a matrix: `overlord_X.Y.Z_amd64.deb` on ubuntu-22.04, `overlord_X.Y.Z_arm64.deb` on ubuntu-24.04-arm, each
+natively), attaching nothing; beside it `release / servers` (amd64 images) and `release / server-arm64` (arm64
 overlord-server) build every layer but the deb's, wait for their deb job, then build and push under `vX.Y.Z-<arch>`;
 `release / publish` attaches the debs only once every deb passed, then `release / apt` publishes the amd64 deb to
 apt.sherpas.com (`scripts/ci/linux-apt.sh`) and `release /

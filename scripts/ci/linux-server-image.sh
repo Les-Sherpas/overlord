@@ -19,8 +19,7 @@
 #   await-deb     waits until this run's `deb (<arch>)` job passed (the workflow's token, actions: read, in GH_TOKEN): the
 #                 image jobs start beside the deb build, and nothing but this wait ties them to it
 #   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
-#                 overlordd is the apt release's) and runs its overlord natively (the amd64 deb is cross-built,
-#                 scripts/ci/linux-release-deb.sh); no credential but the workflow's read token
+#                 overlordd is the apt release's) and runs its overlord; no credential but the workflow's read token
 #   build         builds this runner's architecture's images (amd64: server, chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes

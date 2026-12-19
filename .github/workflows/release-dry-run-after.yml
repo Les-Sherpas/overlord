@@ -1,7 +1,7 @@
 # Cuts a release and ships it: on each push to main, `please` looks whether a release pull request was merged; if one
 # was, `cut` tags and releases it, then `release-pr` opens or updates the next one. The tag to ship (the one `cut`
 # made, or a workflow_dispatch's) runs the downstream jobs in this same run, ordered by `needs`: deb builds the Debian
-# packages (amd64 and arm64, both on arm64 runners: amd64 cross-compiled, scripts/ci/linux-release-deb.sh), handing its
+# packages (amd64 and arm64, each on a runner of its architecture), handing its
 # files over as a run artifact and attaching nothing. servers and server-arm64 start beside it: each builds what its
 # image holds besides the deb, waits for its architecture's deb job, then builds and pushes its images under
 # vX.Y.Z-<arch> tags, which nothing installs. Only when every build passed does publish attach the debs to the release;
@@ -87,17 +87,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # glibc 2.35 (amd64: Ubuntu 22.04's amd64 cross libc) and 2.39 (arm64), older than trixie's 2.41 the deb and the
-          # image install it on, so the binary links against less. amd64 is cross-compiled on an arm64 runner: GitHub's
-          # arm64 runners compile this workspace in half the time of its x64 ones (v15.3.0's cargo build: 4m25s
-          # against 9m22s), which made the amd64 deb the release's critical path.
+          # glibc 2.35 (amd64) and 2.39 (arm64), older than trixie's 2.41 the deb and the image install it on, so the
+          # binary links against less.
           - arch: amd64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-22.04
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     env:
-      DEB_ARCH: ${{ matrix.arch }}
       CI_PIPELINE_EVENT: tag
       CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
