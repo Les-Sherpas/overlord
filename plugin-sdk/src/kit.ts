@@ -8,7 +8,40 @@ import type {
 } from "./contract.gen.ts";
 
 /** The contract version this SDK describes, and the one `fakeHost` serves by default. */
-export const CONTRACT: { readonly major: 1; readonly minor: 8 } = { major: 1, minor: 8 };
+export const CONTRACT: { readonly major: 1; readonly minor: 10 } = { major: 1, minor: 10 };
+
+/** Where `fetch` puts a secret the host holds by reference; exactly one of `header` and `query` (contract 1.10). */
+export type PluginFetchSecret = {
+  /** `op://Vault/Item/field`, `bw://<item id>/<field>`, or `secret:perso/NAME` / `secret:work/NAME`. */
+  readonly ref: string;
+  /** Puts the value in this request header ... */
+  readonly header?: string;
+  /** ... or in this query parameter. */
+  readonly query?: string;
+  /** Prepended to the value, e.g. `"Bearer "`. */
+  readonly prefix?: string;
+};
+
+/** What `fetch` takes beside the url (contract 1.10). */
+export type PluginFetchInit = {
+  /** GET (default), HEAD, POST, PUT, PATCH or DELETE. */
+  readonly method?: string;
+  /** Request headers; Host, Cookie and hop-by-hop headers are refused. */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** A text body: send JSON as a string with a content-type header. */
+  readonly body?: string;
+  /** At most one secret, injected by overlordd; its value never reaches the screen. */
+  readonly secret?: PluginFetchSecret;
+};
+
+/** The external API's answer to `fetch` (contract 1.10). */
+export type PluginFetchAnswer = {
+  readonly status: number;
+  /** Lower-cased names; `set-cookie` is dropped. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** UTF-8 text, the secret's value masked as `[secret]`. */
+  readonly body: string;
+};
 
 /** A row of a screen, as `cite` and `citeButton` take it (contract 1.6). */
 export type CiteRow = {
@@ -35,6 +68,14 @@ export type OverlordPlugin = {
   readonly onTheme: (callback: (theme: PluginThemeTokens) => void) => () => void;
   /** Runs an `/api/plugin/v1` operation: resolves with its value, rejects with the host's typed error. */
   readonly call: (op: PluginOperation, params?: unknown) => Promise<unknown>;
+  /**
+   * One HTTPS request to any public host through overlordd's egress proxy (`call("net.fetch", { url, ...init })`): no
+   * permission, logged per plugin, 60 calls a minute, answers up to 2 MiB. A secret is named by reference and injected
+   * by overlordd; the first use of one for a host asks the user once. Rejects with the host's typed error, its message
+   * saying why (a revoked host, a secret waiting for approval). The page's own global `fetch` stays refused by the
+   * frame's CSP (contract 1.10).
+   */
+  readonly fetch: (url: string, init?: PluginFetchInit) => Promise<PluginFetchAnswer>;
   /**
    * Asks for `topics` to be relayed to `onChanged`, replacing any earlier set. Rejects with `permission_denied`, and
    * subscribes to nothing, when a topic needs a permission the plugin was not allowed (contract 1.1).

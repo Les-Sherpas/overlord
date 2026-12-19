@@ -431,6 +431,12 @@ mod client {
             HttpClient::routed(self.client.clone(), env)
         }
 
+        /// `client` (built by its caller: its own redirect policy, resolver, timeouts) under `env`'s routes and
+        /// sealing, as [`HttpClient::new`]'s.
+        pub fn of_client(client: reqwest::Client, env: &Env) -> HttpClient {
+            HttpClient::routed(client, env)
+        }
+
         fn routed(client: reqwest::Client, env: &Env) -> HttpClient {
             let routes = env.http_routes().clone();
             let sealed = routes.is_sealed() || env.get("OVERLORD_UNDER_TEST").is_some();
@@ -523,6 +529,27 @@ mod client {
             })
         }
 
+        /// [`HttpClient::bytes`] whose body stops at `limit` bytes: a longer one fails the call as
+        /// [`HttpFailure::Transport`] naming the limit, read no further than one chunk past it.
+        pub async fn bytes_within(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(&str, &str)],
+            body: Option<Vec<u8>>,
+            timeout: Option<Duration>,
+            limit: usize,
+        ) -> Result<BytesReply, HttpFailure> {
+            let reply = self
+                .exchange_within(method, url, headers, body, timeout, Some(limit))
+                .await?;
+            Ok(BytesReply {
+                status: reply.status,
+                headers: reply.headers,
+                body: reply.body,
+            })
+        }
+
         /// One request, its reply whatever the status (`fetch`), with only its `Retry-After` header kept;
         /// `timeout` replaces the client's 60 s for this call. Only a refusal and the transport fail it.
         pub async fn send(
@@ -551,6 +578,20 @@ mod client {
             body: Option<Vec<u8>>,
             timeout: Option<Duration>,
         ) -> Result<Exchange, HttpFailure> {
+            self.exchange_within(method, url, headers, body, timeout, None)
+                .await
+        }
+
+        /// [`HttpClient::exchange`] whose body may not pass `limit` bytes.
+        async fn exchange_within(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(&str, &str)],
+            body: Option<Vec<u8>>,
+            timeout: Option<Duration>,
+            limit: Option<usize>,
+        ) -> Result<Exchange, HttpFailure> {
             let method = method.to_ascii_uppercase();
             let parsed =
                 url::Url::parse(url).map_err(|e| HttpFailure::Transport(format!("{url}: {e}")))?;
@@ -567,6 +608,11 @@ mod client {
                             ))
                         })?;
                     let (head, body) = answered.into_parts();
+                    if let Some(limit) = limit
+                        && body.len() > limit
+                    {
+                        return Err(over_limit(limit));
+                    }
                     Ok(Exchange {
                         status: head.status.as_u16(),
                         headers: head
@@ -589,7 +635,7 @@ mod client {
                     "a test must not {method} to {origin}: route it to an in-process handler (Env::with_http_route)"
                 ))),
                 None => {
-                    self.send_over_the_network(&method, parsed, headers, body, timeout)
+                    self.send_over_the_network(&method, parsed, headers, body, timeout, limit)
                         .await
                 }
             }
@@ -602,6 +648,7 @@ mod client {
             headers: &[(&str, &str)],
             body: Option<Vec<u8>>,
             timeout: Option<Duration>,
+            limit: Option<usize>,
         ) -> Result<Exchange, HttpFailure> {
             let method = reqwest::Method::from_bytes(method.as_bytes())
                 .map_err(|e| HttpFailure::Transport(e.to_string()))?;
@@ -615,7 +662,7 @@ mod client {
             if let Some(timeout) = timeout {
                 request = request.timeout(timeout);
             }
-            let res = request.send().await.map_err(|e| transport(&e))?;
+            let mut res = request.send().await.map_err(|e| transport(&e))?;
             let status = res.status().as_u16();
             let headers = res
                 .headers()
@@ -627,13 +674,30 @@ mod client {
                     )
                 })
                 .collect();
-            let body = res.bytes().await.map_err(|e| transport(&e))?.to_vec();
+            let body = match limit {
+                None => res.bytes().await.map_err(|e| transport(&e))?.to_vec(),
+                Some(limit) => {
+                    let mut body = Vec::new();
+                    while let Some(chunk) = res.chunk().await.map_err(|e| transport(&e))? {
+                        body.extend_from_slice(&chunk);
+                        if body.len() > limit {
+                            return Err(over_limit(limit));
+                        }
+                    }
+                    body
+                }
+            };
             Ok(Exchange {
                 status,
                 headers,
                 body,
             })
         }
+    }
+
+    /// A reply body past [`HttpClient::bytes_within`]'s limit.
+    fn over_limit(limit: usize) -> HttpFailure {
+        HttpFailure::Transport(format!("the answer is over {limit} bytes"))
     }
 
     /// The request a handler gets: the client's User-Agent, then the caller's headers over it.

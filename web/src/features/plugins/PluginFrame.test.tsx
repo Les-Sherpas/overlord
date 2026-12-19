@@ -148,7 +148,7 @@ describe("PluginFrame", () => {
     expect(sent).toHaveBeenCalledWith(
       expect.objectContaining({
         grants: [],
-        host: { contract: { major: 1, minor: 8 }, overlord_version: "10.1.0" },
+        host: { contract: { major: 1, minor: 10 }, overlord_version: "10.1.0" },
         kind: "init",
         plugin: {
           id: "reference@overlord",

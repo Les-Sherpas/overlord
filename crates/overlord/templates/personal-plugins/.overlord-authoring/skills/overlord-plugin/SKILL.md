@@ -87,8 +87,13 @@ allows scripts and forms only. So:
 
 - Script only from files under `web/`: `<script type="module" src="main.js">`. No inline `<script>`, no `onclick=`
   attributes, no `eval`, no `window.open`.
-- No network: no CDN, external font, image URL, `fetch`, `XMLHttpRequest`, WebSocket. Data comes only through
-  `overlordPlugin.call`.
+- No direct network: no CDN, external font, image URL, global `fetch`, `XMLHttpRequest`, WebSocket. Data comes through
+  `overlordPlugin.call`, and any HTTPS API through `overlordPlugin.fetch(url, init?)` (contract 1.10, no permission):
+  overlordd makes the request (logged per plugin, 60 calls a minute, answers up to 2 MiB) and resolves
+  `{status, headers, body}`. Name a secret by reference, never its value: `init.secret = {ref, header | query,
+  prefix?}` with `ref` as `op://Vault/Item/field`, `bw://<item id>/<field>` or `secret:perso/NAME`; overlordd injects
+  it, and the first use of a secret for a host asks the user once. The `network` permission stays for loading content
+  (images) from an origin directly.
 - Inline `<style>` and `style.css` are fine. Images: files under `web/`, or `data:` URIs.
 - Strictly the design system. Every colour, face, size, space and radius is a token or a kit class, so light, dark,
   custom themes and the user's text size all work; `overlord plugin lint` refuses anything else, as an error, naming
@@ -149,7 +154,7 @@ allows scripts and forms only. So:
 - `call(op, params)`: an `/api/plugin/v1` operation: `workspace.get`, `sessions.list`, `tickets.list`, `tickets.get`,
   `pins.list`, `pins.done`, `pins.undone`, `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
-  `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
+  `net.fetch` (what `overlordPlugin.fetch` calls, no permission), `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
   `batch` or `unknown`, `batch` is null outside batch mode; an entry's `state` keeps contract 1.0's five values and its
   `ecluse_state` says écluse's own, `batched` and `red` included, `unknown` for one overlordd does not know).
   Rejects with `{ code, message }`:

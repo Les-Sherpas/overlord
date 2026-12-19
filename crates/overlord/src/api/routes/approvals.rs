@@ -92,7 +92,15 @@ async fn user_approval_decide(
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's signed-in panel answers an approval: the bearer and client tokens never do")?;
     let approve = body.decision == schema::UserApprovalDecision::Approve;
-    let approval = decide(&call.deps.db(), id, approve, call.now())?;
+    let approval = {
+        let db = call.deps.db();
+        let approval = decide(&db, id, approve, call.now())?;
+        // A lens's or a plugin's secret: its consent holds from this answer on, the approval used up at once.
+        if matches!(approval.requester_kind.as_str(), "lens" | "plugin") {
+            crate::egress::store::settle(&db, id, approve, call.now())?;
+        }
+        approval
+    };
     if approval.requester_kind == "session" {
         let (subject, text) = decided_notice(&approval);
         let notice = Notice {

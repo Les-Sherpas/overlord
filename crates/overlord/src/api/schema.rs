@@ -1473,9 +1473,10 @@ pub struct UserApproval {
     pub id: i64,
     /// The workspace it acts in; empty when it names none.
     pub workspace: String,
-    /// The session's name, `the user` (a client token of theirs) or `overlordd` (the bearer).
+    /// The session's name, `the user` (a client token of theirs), `overlordd` (the bearer), or the id of the lens or
+    /// plugin asking to use a secret (`egress secret`).
     pub requester: String,
-    /// `session`, `user` or `overlordd`.
+    /// `session`, `user`, `overlordd`, `lens` or `plugin`.
     pub requester_kind: String,
     /// The verb (`merge admin ask`).
     pub verb: String,

@@ -28,6 +28,7 @@ pub mod daemon;
 pub mod date_parse;
 pub mod digest;
 pub mod doctor;
+pub mod egress;
 pub mod footprint;
 pub mod future;
 pub mod github_app;

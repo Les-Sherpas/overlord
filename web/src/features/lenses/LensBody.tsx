@@ -64,7 +64,7 @@ function themeAt(element: Element): LensTheme {
 /**
  * The only way a lens's HTML is drawn: in a frame that runs its scripts and nothing else. `sandbox="allow-scripts"`
  * alone gives it an opaque origin, so it reads none of this app's storage or cookies and cannot reach its DOM or submit
- * forms, and the CSP closes the network (`LENS_CSP`). The buttons are never in the body: the host draws them outside
+ * forms, and the CSP closes the network (`LENS_CSP`; `overlord.fetch` goes through the host to overlordd). The buttons are never in the body: the host draws them outside
  * the frame (`LensMessage`). The body is drawn on the chat's theme (`lensBaseSheet`), a change of theme is posted to the
  * frame without reloading it, and the frame is exactly as tall as its content, which it reports each time it changes
  * (`LENS_HEIGHT`); `host` says whether it folds there (`LENS_HOSTS`). A picture the frame posts (`LENS_IMAGE`) opens
@@ -82,7 +82,7 @@ export function LensBody({
   /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
   readonly onRequest?: (
     request: LensRequest,
-    reply: (status: number, body: string) => void,
+    reply: (status: number, body: string, headers?: Readonly<Record<string, string>>) => void,
   ) => void;
 }) {
   const handler = useRef(onRequest);
@@ -143,8 +143,11 @@ export function LensBody({
       }
       const request = lensRequestOf(event.data);
       if (request !== null) {
-        handler.current?.(request, (status, body) =>
-          target.postMessage({ body, call: request.call, kind: LENS_RESPONSE, status }, "*"),
+        handler.current?.(request, (status, body, headers) =>
+          target.postMessage(
+            { body, call: request.call, headers, kind: LENS_RESPONSE, status },
+            "*",
+          ),
         );
       }
     };

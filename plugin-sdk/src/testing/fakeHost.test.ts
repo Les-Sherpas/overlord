@@ -63,6 +63,15 @@ it("call runs the test's answer with the params and records each call the host r
   expect(host.calls).toEqual([{ op: "pins.done", params: { id: "p1" } }]);
 });
 
+it("fetch needs no grant, runs the net.fetch answer with the url and the init, and records the call", async () => {
+  const answer = { body: "{}", headers: {}, status: 200 };
+  const host = fakeHost({ ops: { "net.fetch": () => answer } });
+  expect(await host.fetch("https://api.example.com/x", { method: "POST" })).toEqual(answer);
+  expect(host.calls).toEqual([
+    { op: "net.fetch", params: { method: "POST", url: "https://api.example.com/x" } },
+  ]);
+});
+
 it("call refuses what the grants do not allow, as the host does, before any answer runs", async () => {
   let ran = 0;
   const host = fakeHost({

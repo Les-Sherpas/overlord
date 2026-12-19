@@ -157,6 +157,8 @@ pub struct ApiDeps {
     pub nodes: Arc<crate::node::link::Links>,
     /// Where `POST /api/github/token` gets a session's GitHub token (`github_broker::source_for_daemon`).
     pub github_tokens: Arc<dyn crate::github_broker::GithubTokenSource>,
+    /// The egress proxy's rate buckets and client (`crate::egress`): lenses' and plugins' calls to external APIs.
+    pub egress: Arc<crate::egress::Egress>,
 }
 
 impl std::fmt::Debug for ApiDeps {
@@ -245,6 +247,7 @@ impl ApiDeps {
             mcp_logins,
             mcp_analytics: None,
             nodes,
+            egress: Arc::default(),
         }
     }
 

@@ -47,3 +47,53 @@ async function ovlGet(path: string, query: Record<string, string> = {}): Promise
   }
   return JSON.parse(body);
 }
+
+type OvlFetchInit = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  /** `{ref: "secret:perso/NAME", header: "Authorization", prefix: "Bearer "}` or `{ref, query: "appid"}`. */
+  secret?: { ref: string; header?: string; query?: string; prefix?: string };
+};
+
+/**
+ * A lens's refresh script calls an external HTTPS API through overlordd's egress proxy; overlordd adds the secret's
+ * value once the user allowed this lens to send it to that host. Resolves to `{status, headers, body}` (the body as
+ * text); a refusal (no consent yet, a revoked host) ends the script with 2, saying why.
+ */
+async function ovlFetch(
+  url: string,
+  init: OvlFetchInit = {},
+): Promise<{ status: number; headers: Record<string, string>; body: string }> {
+  const lens = process.env.OVERLORD_LENS ?? "";
+  if (lens === "") {
+    console.error("ovlFetch runs in a lens's refresh script only");
+    process.exit(2);
+  }
+  const params = new URLSearchParams({ project: process.env.OVERLORD_KEY ?? "" });
+  let answer: Response;
+  try {
+    answer = await fetch(`${process.env.OVERLORD_URL}/api/lenses/${encodeURIComponent(lens)}/fetch?${params}`, {
+      body: JSON.stringify({ url, ...init }),
+      headers: {
+        authorization: `Bearer ${process.env.OVERLORD_TOKEN}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (e) {
+    console.error(`cannot reach overlordd at ${process.env.OVERLORD_URL}: ${e}`);
+    process.exit(2);
+  }
+  const text = await answer.text();
+  if (!answer.ok) {
+    let why = text.slice(0, 300);
+    try {
+      why = JSON.parse(text).error ?? why;
+    } catch {}
+    console.error(`fetch ${url}: ${why}`);
+    process.exit(2);
+  }
+  return JSON.parse(text);
+}

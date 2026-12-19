@@ -464,10 +464,11 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
 }
 
 /// Remove lens `id` and its script; false when workspace `key` has no such lens. Its open review closes by itself, and
-/// so does its open ask.
+/// so does its open ask. Its egress hosts and secret consents go with it: a later lens of the same id asks again.
 pub fn remove(db: &Db, key: &str, id: &str, now: f64) -> Result<bool, Error> {
     db.atomically(|| -> Result<bool, Error> {
         blockers::remove_probe(db, key, &probe_name(id))?;
+        crate::egress::store::forget_owner(db, key, &crate::egress::Owner::Lens(id.to_owned()))?;
         if let Some(old) = get(db, key, id)?
             && let Some(session) = old.session
         {

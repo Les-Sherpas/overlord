@@ -2,6 +2,8 @@
 //! under the ref `lens:<id>`, and a chat. The user removes one from its host. `/lenses/{id}/read` is a lens frame's
 //! `overlord.get`: one GET of the public API of the lens's workspace, made by overlordd on a condition token minted for
 //! that call and revoked after it, the gate a refresh script meets (`api::session_reads::condition_read_allowed`).
+//! `/lenses/{id}/fetch` is the lens's call to an external HTTPS API through the egress proxy (`crate::egress`), made
+//! by its frame's `overlord.fetch` (the user's web session) or its refresh script (its own lens token).
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -9,12 +11,13 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::extract::{Path, Query};
+use crate::api::extract::{Json, Path, Query};
 use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema;
 use crate::api::session_reads::condition_read_allowed;
 use crate::bind::overlord_url;
+use crate::egress::{EgressFetchAnswer, EgressFetchBody, Owner};
 use crate::lenses::store::{self, Filter, Lens, LensPlacement, Lenses};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::store::workspaces::assert_workspace;
@@ -25,6 +28,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(lens_read)))
         .routes(audited("lens.remove", Target::Param("id")).on(routes!(lens_remove)))
         .routes(read().on(routes!(lens_api_read)))
+        .routes(read().on(routes!(lens_fetch)))
 }
 
 /// Which lenses a read wants.
@@ -142,6 +146,34 @@ async fn lens_remove(
     lens_of(&call, &q.project, &id)?;
     store::remove(&call.deps.db(), &q.project, &id, call.now())?;
     ok(LensRemoved { removed: id })
+}
+
+#[utoipa::path(
+    post,
+    path = "/lenses/{id}/fetch",
+    tag = "panel",
+    params(("id" = String, Path, min_length = 1), LensQuery),
+    request_body = EgressFetchBody,
+    responses(
+        (status = 200, description = "The external API's answer, its status inside; a secret's value masked", body = EgressFetchAnswer),
+        (status = 400, description = "The request does not fit: no https URL, a private host, a refused header, a secret with no placement", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "The user revoked the host for this lens, denied the secret, or has yet to approve it (the approval's number in the message); a session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such lens", body = schema::Error),
+        (status = 409, description = "No such workspace; the secret is not set, or the vault could not give it", body = schema::Error),
+        (status = 429, description = "The lens made 60 calls in the last minute", body = schema::Error),
+        (status = 502, description = "The host did not answer within 30 s, or answered over 2 MiB", body = schema::Error)
+    )
+)]
+async fn lens_fetch(
+    call: Call,
+    Query(q): Query<LensQuery>,
+    Path(IdPath { id }): Path<IdPath>,
+    Json(body): Json<EgressFetchBody>,
+) -> Result<Reply, ApiError> {
+    lens_of(&call, &q.project, &id)?;
+    let answer = crate::egress::fetch(&call.deps, &q.project, &Owner::Lens(id), body).await?;
+    ok(answer)
 }
 
 /// A lens frame's read: which public API path.

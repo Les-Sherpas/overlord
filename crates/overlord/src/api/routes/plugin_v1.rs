@@ -49,13 +49,16 @@ pub enum ImplicitPermission {
     WorkspaceRead,
     Storage,
     Settings,
+    /// `net.fetch`: a call through the egress proxy, held to the user's revocations and secret consents instead.
+    NetFetch,
 }
 
 impl ImplicitPermission {
-    pub const ALL: [ImplicitPermission; 3] = [
+    pub const ALL: [ImplicitPermission; 4] = [
         ImplicitPermission::WorkspaceRead,
         ImplicitPermission::Storage,
         ImplicitPermission::Settings,
+        ImplicitPermission::NetFetch,
     ];
 
     /// The permission as `x-overlord-permission` writes it.
@@ -64,6 +67,7 @@ impl ImplicitPermission {
             ImplicitPermission::WorkspaceRead => "workspace.read",
             ImplicitPermission::Storage => "storage",
             ImplicitPermission::Settings => "settings",
+            ImplicitPermission::NetFetch => "net.fetch",
         }
     }
 }
@@ -95,6 +99,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(github_graphql)))
         .routes(read().on(routes!(files_read)))
         .routes(read().on(routes!(ecluse_queues)))
+        .routes(read().on(routes!(net_fetch)))
 }
 
 /// The workspace this plugin screen is shown in.
@@ -1490,4 +1495,37 @@ async fn github_graphql(
     )
     .await?;
     Ok(ok(GithubGraphqlV1 { data })?)
+}
+
+/// One HTTPS request to an external API through overlordd's egress proxy (`crate::egress`): any public host, the
+/// secret named by reference injected by overlordd once the user allowed this plugin to send it to that host
+#[utoipa::path(
+    post,
+    path = "/plugin/v1/net/fetch",
+    tag = "plugin-v1",
+    params(Project),
+    request_body = crate::egress::EgressFetchBody,
+    extensions(("x-overlord-permission" = json!(ImplicitPermission::NetFetch.as_str()))),
+    responses(
+        (status = 200, description = "The external API's answer, its status inside; a secret's value masked", body = crate::egress::EgressFetchAnswer),
+        (status = 400, description = "The body or the plugin header does not fit: no https URL, a private host, a refused header, a secret with no placement", body = PluginV1Error),
+        (status = 403, description = "The plugin is not loaded or needs the user's review; the user revoked the host for it, denied the secret, or has yet to approve it (the approval's number in the message)", body = PluginV1Error),
+        (status = 404, description = "No such workspace", body = PluginV1Error),
+        (status = 409, description = "The secret is not set, or the vault could not give it", body = PluginV1Error),
+        (status = 429, description = "The plugin made 60 calls in the last minute", body = PluginV1Error),
+        (status = 502, description = "The host did not answer within 30 s, or answered over 2 MiB", body = PluginV1Error)
+    )
+)]
+async fn net_fetch(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    RawBody(bytes): RawBody,
+) -> Answer {
+    let caller = authorize(&call, None).await?;
+    workspace_checked(&call, &project)?;
+    let body: crate::egress::EgressFetchBody =
+        extract::decode(&bytes).map_err(|e| V1Failure::invalid(e.message()))?;
+    let owner = crate::egress::Owner::Plugin(caller.plugin.id.clone());
+    let answer = crate::egress::fetch(&call.deps, &project, &owner, body).await?;
+    Ok(ok(answer)?)
 }

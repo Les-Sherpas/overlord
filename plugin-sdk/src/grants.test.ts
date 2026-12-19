@@ -35,6 +35,7 @@ describe("OPERATION_PERMISSION", () => {
       "get /api/plugin/v1/todos": "todos.list",
       "get /api/plugin/v1/workspace": "workspace.get",
       "post /api/plugin/v1/github/graphql": "github.graphql",
+      "post /api/plugin/v1/net/fetch": "net.fetch",
       "post /api/plugin/v1/pins/{id}/done": "pins.done",
       "post /api/plugin/v1/pins/{id}/undone": "pins.undone",
     };
@@ -48,7 +49,7 @@ describe("OPERATION_PERMISSION", () => {
     }
     expect(Object.keys(declared).sort()).toEqual(Object.keys(operations).sort());
     for (const [key, name] of Object.entries(operations)) {
-      const implicit = ["workspace.read", "storage", "settings"];
+      const implicit = ["workspace.read", "storage", "settings", "net.fetch"];
       const permission = implicit.includes(declared[key] as string) ? null : declared[key];
       expect(OPERATION_PERMISSION[name]).toBe(permission as never);
     }

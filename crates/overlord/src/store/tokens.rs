@@ -30,8 +30,12 @@ pub enum TokenOwner {
     Session { workspace: String, session: String },
     /// The user, through the client they enrolled under `name`.
     User { name: String },
-    /// A condition script's, GET-only on the public API of `workspace` (see [`issue_condition_token`]).
-    Condition { workspace: String },
+    /// A condition script's, GET-only on the public API of `workspace` (see [`issue_condition_token`]); a lens's
+    /// refresh script's names its `lens`, whose egress fetch it may also call ([`issue_lens_token`]).
+    Condition {
+        workspace: String,
+        lens: Option<String>,
+    },
 }
 
 fn hash(token: &str) -> String {
@@ -69,6 +73,20 @@ pub fn issue_condition_token(db: &Db, key: &str, now: f64) -> Result<String, Err
         conn.execute(
             "INSERT INTO client_tokens (hash, kind, workspace, created_ts) VALUES (?1, 'condition', ?2, ?3)",
             rusqlite::params![hashed, key, now],
+        )
+    })?;
+    Ok(token)
+}
+
+/// [`issue_condition_token`] for the refresh script of lens `lens`: the same reads, plus that lens's egress fetch
+/// (`POST /api/lenses/{lens}/fetch`), which no other token of a script reaches.
+pub fn issue_lens_token(db: &Db, key: &str, lens: &str, now: f64) -> Result<String, Error> {
+    let token = fresh(CONDITION_PREFIX)?;
+    let hashed = hash(&token);
+    db.tx(|conn| {
+        conn.execute(
+            "INSERT INTO client_tokens (hash, kind, workspace, lens, created_ts) VALUES (?1, 'condition', ?2, ?3, ?4)",
+            rusqlite::params![hashed, key, lens, now],
         )
     })?;
     Ok(token)
@@ -142,8 +160,14 @@ pub fn mint_user_token(db: &Db, name: &str, now: f64) -> Result<String, Error> {
     Ok(token)
 }
 
-/// A `client_tokens` row's kind, workspace, session and name.
-type TokenRow = (String, Option<String>, Option<String>, Option<String>);
+/// A `client_tokens` row's kind, workspace, session, name and lens.
+type TokenRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// Who `token` proves, or `None`: unknown, revoked, or a session's whose session retired or left its workspace. A token
 /// without either prefix is never looked up.
@@ -157,20 +181,22 @@ pub fn token_owner(db: &Db, token: &str) -> Result<Option<TokenOwner>, Error> {
     let row: Option<TokenRow> = db
         .conn()
         .query_row(
-            "SELECT kind, workspace, session, name FROM client_tokens WHERE hash=? AND revoked_ts IS NULL",
+            "SELECT kind, workspace, session, name, lens FROM client_tokens WHERE hash=? AND revoked_ts IS NULL",
             [hash(token)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
     Ok(match row {
-        Some((kind, Some(workspace), Some(session), _)) if kind == "session" => {
+        Some((kind, Some(workspace), Some(session), _, _)) if kind == "session" => {
             is_member(db, &workspace, &session)?
                 .then_some(TokenOwner::Session { workspace, session })
         }
-        Some((kind, Some(workspace), None, _)) if kind == "condition" => {
-            Some(TokenOwner::Condition { workspace })
+        Some((kind, Some(workspace), None, _, lens)) if kind == "condition" => {
+            Some(TokenOwner::Condition { workspace, lens })
         }
-        Some((kind, _, _, Some(name))) if kind == USER_PRINCIPAL || kind == PREVIOUS_USER_KIND => {
+        Some((kind, _, _, Some(name), _))
+            if kind == USER_PRINCIPAL || kind == PREVIOUS_USER_KIND =>
+        {
             Some(TokenOwner::User { name })
         }
         _ => None,

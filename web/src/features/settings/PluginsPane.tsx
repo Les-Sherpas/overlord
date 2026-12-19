@@ -63,6 +63,7 @@ import {
   ComboboxList,
 } from "@/components/organisms/Combobox";
 import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
+import { EgressAccess } from "@/features/egress/EgressAccess";
 import { ConsentDialog } from "@/features/plugins/ConsentDialog";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
@@ -124,6 +125,7 @@ function PluginsFilter({
 function PluginRow({
   entry,
   busy,
+  project,
   onOn,
   onReview,
   onShown,
@@ -132,6 +134,7 @@ function PluginRow({
 }: {
   readonly entry: PluginEntry;
   readonly busy: boolean;
+  readonly project: string;
   readonly onOn: (on: boolean) => void;
   readonly onReview: () => void;
   readonly onShown: (shown: boolean) => void;
@@ -194,6 +197,9 @@ function PluginRow({
             ))}
           </ul>
         ) : null}
+        {plugin === undefined ? null : (
+          <EgressAccess className="-ms-1" owner={`plugin:${plugin.id}`} project={project} />
+        )}
       </div>
       <Badge className="max-w-32 shrink-0 truncate" variant="secondary">
         {entry.from}
@@ -326,6 +332,7 @@ export function PluginsPane({
                     busy={busy}
                     entry={entry}
                     key={entry.id}
+                    project={project}
                     onOn={(on) => page.setOn(entry, on)}
                     onRemove={() => setRemoving(entry)}
                     onReview={() => setReview({ afterInstall: false, id: entry.id })}

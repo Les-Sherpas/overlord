@@ -15,6 +15,7 @@
 //! Contract 1.7: `ecluse.queues`, the merge queue écluse's queues, under `ecluse.read`.
 //! Contract 1.8: the theme's `text_scale`, and the design kit in `_overlord/plugin.css` (the tokens beyond colour, the
 //! `ov-*` components the dashboard's own cards draw with).
+//! Contract 1.10: `net.fetch`, one HTTPS request through overlordd's egress proxy (no permission).
 
 use std::collections::BTreeMap;
 
@@ -105,6 +106,10 @@ pub enum PluginOperation {
     FilesRead,
     #[serde(rename = "ecluse.queues")]
     EcluseQueues,
+    /// One HTTPS request to any public host through overlordd's egress proxy; a secret named by reference is injected
+    /// server-side, so its value never reaches the frame (no permission; contract 1.10).
+    #[serde(rename = "net.fetch")]
+    NetFetch,
 }
 
 /// A live signal a screen may subscribe to (README section 6): the reads it makes are stale. A topic carries no data, so

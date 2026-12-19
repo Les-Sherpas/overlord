@@ -14,7 +14,12 @@ import type {
   PluginTopic,
 } from "@overlord/api/client/types.gen";
 // The kit's object is built as the SDK's own type, so the SDK plugin authors use cannot drift from what the kit offers.
-import { buildCiteButton, type KitInit, type OverlordPlugin } from "@overlord/plugin-sdk";
+import {
+  buildCiteButton,
+  type KitInit,
+  type OverlordPlugin,
+  type PluginFetchAnswer,
+} from "@overlord/plugin-sdk";
 import { forwardAppShortcuts, fromParent, setSchemeAttribute } from "../../../lib/frameKit";
 
 /** A request the host refused or could not do: its code, and its reason when the host knows more (contract 1.3). */
@@ -185,6 +190,13 @@ export function install(win: Window, parent: Window = win.parent): () => void {
     done(act({ a: "cite", facts: [...facts], ref, title }));
   const api: OverlordPlugin = {
     call: (op, params = {}) => request({ kind: "call", op, params }),
+    fetch: (url, init = {}) =>
+      // The host's `call` result is the operation's value: for net.fetch, the egress answer.
+      request({
+        kind: "call",
+        op: "net.fetch",
+        params: { ...init, url },
+      }) as Promise<PluginFetchAnswer>,
     cite,
     citeButton: (row) => buildCiteButton(doc, cite, row),
     onChanged: (callback) => {

@@ -120,6 +120,29 @@ describe("the plugin kit", () => {
     await expect(done).resolves.toEqual({ items: [], total: 0 });
   });
 
+  it("fetch posts net.fetch with the url and the init, and resolves with the egress answer", async () => {
+    const done = plugin().fetch("https://api.example.com/now", {
+      method: "POST",
+      secret: { header: "Authorization", prefix: "Bearer ", ref: "op://Private/Weather/key" },
+    });
+    const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number }];
+    expect(sent).toEqual({
+      id: sent.id,
+      kind: "call",
+      op: "net.fetch",
+      params: {
+        method: "POST",
+        secret: { header: "Authorization", prefix: "Bearer ", ref: "op://Private/Weather/key" },
+        url: "https://api.example.com/now",
+      },
+      token: "tok-9",
+      v: 1,
+    });
+    const answer = { body: "{}", headers: {}, status: 200 };
+    fromHost({ id: sent.id, kind: "result", ok: true, v: 1, value: answer });
+    await expect(done).resolves.toEqual(answer);
+  });
+
   it("sends no params as an empty object, and rejects a call with the host's typed error", async () => {
     const done = plugin().call("sessions.list");
     const [sent] = parent.postMessage.mock.calls.at(-1) as [{ id: number; params: unknown }];

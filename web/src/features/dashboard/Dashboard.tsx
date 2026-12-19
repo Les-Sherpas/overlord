@@ -30,6 +30,7 @@ import {
   AlertDialogTitle,
 } from "@/components/molecules/AlertDialog";
 import { useDock } from "@/features/dock/DockProvider";
+import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
@@ -269,6 +270,7 @@ function LensCard({
       ) : null}
       <div className="px-3 py-2">
         <LensFrame host="dashboard" lens={live} project={project} />
+        <EgressAccess owner={`lens:${live.id}`} project={project} />
       </div>
       <AlertDialog onOpenChange={setConfirming} open={confirming}>
         <AlertDialogContent>

@@ -281,6 +281,7 @@ describe("a session's chat lenses", () => {
 
   it("draw the lens live in the flow, and an earlier entry of the same id as replaced", async () => {
     serve({
+      "GET /api/egress": () => ({ hosts: [], secrets: [] }),
       "GET /api/lenses/:id": () => ({
         actions: [],
         ask: null,

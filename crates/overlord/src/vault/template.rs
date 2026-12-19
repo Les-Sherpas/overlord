@@ -72,7 +72,7 @@ pub struct Template {
 
 /// Whether `text` is one ref: `op://…` or `bw://…`, something after the scheme, no brace and no control character
 /// (newline, tab). Spaces are in: vault, item and field names hold them (`op://Loup/AWS - Sherpas/one-time password`).
-fn is_ref(text: &str) -> bool {
+pub fn is_ref(text: &str) -> bool {
     Provider::of_ref(text).is_some()
         && !text["op://".len()..].trim().is_empty()
         && !text.contains(|c: char| c.is_control() || c == '{' || c == '}')

@@ -19,6 +19,9 @@ export {
   type KitInit,
   type KitWindow,
   type OverlordPlugin,
+  type PluginFetchAnswer,
+  type PluginFetchInit,
+  type PluginFetchSecret,
 } from "./kit.ts";
 export type {
   ChoiceOption,

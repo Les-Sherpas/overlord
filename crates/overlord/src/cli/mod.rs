@@ -14,7 +14,7 @@ mod ask;
 mod backup;
 mod block;
 mod config;
-mod credential;
+pub mod credential;
 mod cron;
 mod doctor;
 pub mod enroll;

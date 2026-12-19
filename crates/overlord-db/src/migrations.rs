@@ -1471,6 +1471,22 @@ END;",
             129,
         )
     },
+    // 130: the egress proxy lenses and plugins call external APIs through (`overlord::egress`). `egress_hosts` is each
+    // owner's (`lens:<id>`, `plugin:<id>`) calls by host: counts, bytes, the last status, and whether the user revoked
+    // the host. `egress_secrets` is each owner's consent to send a secret ref to a host: `pending` while its approval
+    // card (`user_approvals`, requester kind `lens` or `plugin`, which this step admits) waits, then `granted` or
+    // `denied`. `client_tokens.lens` binds a condition token to the lens whose refresh script it runs, so the script
+    // may call that lens's fetch and no other.
+    &|c: &Connection| {
+        c.execute_batch(EGRESS)?;
+        edit_table_sql(
+            c,
+            "user_approvals",
+            "CHECK (requester_kind IN ('session','user','overlordd'))",
+            "CHECK (requester_kind IN ('session','user','overlordd','lens','plugin'))",
+            130,
+        )
+    },
 ];
 
 /// Step 126's tables: the custom roles, and the custom role each session runs.
@@ -1661,6 +1677,33 @@ const LENSES: &str = "
       created_ts REAL NOT NULL,
       PRIMARY KEY (workspace, id),
       CHECK ((placement = 'chat') = (session IS NOT NULL))
+    ) WITHOUT ROWID;";
+
+/// Step 130's tables and column.
+const EGRESS: &str = "
+    ALTER TABLE client_tokens ADD COLUMN lens TEXT;
+    CREATE TABLE egress_hosts (
+      workspace   TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      owner       TEXT NOT NULL,
+      host        TEXT NOT NULL,
+      calls       INTEGER NOT NULL DEFAULT 0,
+      bytes       INTEGER NOT NULL DEFAULT 0,
+      last_status INTEGER,
+      last_ts     REAL NOT NULL,
+      revoked     INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0,1)),
+      PRIMARY KEY (workspace, owner, host)
+    ) WITHOUT ROWID;
+    CREATE TABLE egress_secrets (
+      workspace    TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+      owner        TEXT NOT NULL,
+      ref          TEXT NOT NULL,
+      host         TEXT NOT NULL,
+      placement    TEXT NOT NULL,
+      state        TEXT NOT NULL CHECK (state IN ('pending','granted','denied')),
+      approval     INTEGER,
+      requested_ts REAL NOT NULL,
+      decided_ts   REAL,
+      PRIMARY KEY (workspace, owner, ref, host)
     ) WITHOUT ROWID;";
 
 /// Step 119: condition tokens, reviewed custom conditions and condition review requests.
