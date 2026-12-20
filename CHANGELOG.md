@@ -2,6 +2,32 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [16.1.0](https://github.com/Les-Sherpas/overlord/compare/v16.0.0...v16.1.0) (2026-12-20)
+
+
+### Features
+
+* **blockers:** overlord-live waits name the user's upgrade and never hold a ticket open ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **blockers:** wait cards say when they cannot fire ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **db:** migration 136 adds `protected_force_push_grant` ([#395](https://github.com/Les-Sherpas/overlord/issues/395)) ([909e055](https://github.com/Les-Sherpas/overlord/commit/909e055e94a79078914d8878e2822bb467b28261))
+* **db:** migration 137 adds `blockers.will_not_fire` ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **dispatch:** a continuation reports what its predecessor still owns ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **guard:** guard.push-force setting for force pushes to protected branches ([#395](https://github.com/Les-Sherpas/overlord/issues/395)) ([909e055](https://github.com/Les-Sherpas/overlord/commit/909e055e94a79078914d8878e2822bb467b28261))
+* **mac-node:** vault setup seals master passwords to Touch ID and adds the vault accounts ([#397](https://github.com/Les-Sherpas/overlord/issues/397)) ([18feaba](https://github.com/Les-Sherpas/overlord/commit/18feabac7916b1f30a9df69944d89fe278c6c63c))
+* **merge:** `merge push request|ask --force` asks and gives a yes to force-push a protected branch ([#395](https://github.com/Les-Sherpas/overlord/issues/395)) ([909e055](https://github.com/Les-Sherpas/overlord/commit/909e055e94a79078914d8878e2822bb467b28261))
+* **merge:** a slot held behind a slot with no pull request says so and tells its owner ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **nodes:** `node send` delivers the node session's reply back to the sender ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+* **schedules:** a repository for worker runs ([#394](https://github.com/Les-Sherpas/overlord/issues/394)) ([4e7fb2d](https://github.com/Les-Sherpas/overlord/commit/4e7fb2d0b3f3425ef296b0bcda30a980b848ba8f))
+* **tasks:** wait labels read as one plain sentence that wraps ([#402](https://github.com/Les-Sherpas/overlord/issues/402)) ([f04b1a0](https://github.com/Les-Sherpas/overlord/commit/f04b1a03613e3c67e8f7d15e366cc919820808a5))
+* **vault:** the central vault node and its SSH unlock login on the server stack ([#391](https://github.com/Les-Sherpas/overlord/issues/391)) ([6ffd749](https://github.com/Les-Sherpas/overlord/commit/6ffd7494e3e443944882a5e6a182358062639c50))
+* **vault:** vault node, unlock windows and credential tools ([#396](https://github.com/Les-Sherpas/overlord/issues/396)) ([5093160](https://github.com/Les-Sherpas/overlord/commit/5093160f1ed165e9d13386d9e9258d757c22ade8))
+
+
+### Bug Fixes
+
+* **alerts:** tell a failing backup again for a new cause and each day it lasts ([#399](https://github.com/Les-Sherpas/overlord/issues/399)) ([9033bd4](https://github.com/Les-Sherpas/overlord/commit/9033bd4db32b3c819be067446f4b6d007b930604))
+* **tickets:** autoclose waits for the holder's turn after a hand-cleared last hold ([#400](https://github.com/Les-Sherpas/overlord/issues/400)) ([8467d68](https://github.com/Les-Sherpas/overlord/commit/8467d6808f1d9bf8f006093df8ff8a0d09eff5d3))
+
 ## [16.0.0](https://github.com/Les-Sherpas/overlord/compare/v15.5.0...v16.0.0) (2026-12-20)
 
 
