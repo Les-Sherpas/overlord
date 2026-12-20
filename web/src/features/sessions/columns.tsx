@@ -6,13 +6,7 @@ import { attentionOf } from "@overlord/core/sessions/attention";
 import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
 import { linkDetail, linkEndedUnmerged, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
-import {
-  heldAt,
-  heldMark,
-  heldOn,
-  type PanelRow,
-  type SubjectRow,
-} from "@overlord/core/sessions/rows";
+import { heldAt, heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
 import {
@@ -22,6 +16,7 @@ import {
   taskStatusOf,
   taskStatusWord,
 } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
@@ -62,6 +57,8 @@ function bandWord(band: Band, vocab: Vocab): string {
 type PanelColumnsOpts = {
   readonly vocab: Vocab;
   readonly now: number;
+  /** The page's wait context: the titles and the clock the wait sentences read (`waitContextOf`). */
+  readonly waits: WaitContext;
   readonly asks: readonly AskJson[];
   /** A ticket's panel as a link, by slug: the ticket a row waits behind. */
   readonly ticketLink: (slug: string) => InAppLink;
@@ -100,7 +97,7 @@ function TitleCell({
     at === null
       ? ""
       : row.held
-        ? (heldOn(row.subject) ?? `as of ${agoPast(heldAt(row.subject), now)}`)
+        ? `as of ${agoPast(heldAt(row.subject), now)}`
         : `updated ${agoPast(at, now)}`;
   return (
     <span className="flex min-w-0 items-start gap-2">
@@ -166,16 +163,25 @@ function ProgressCell({
   if (state === null) {
     return <span className="text-subtle-foreground">—</span>;
   }
+  // A task still held at a full bar reads as finished: its pull requests land as a count instead.
+  const links = row.subject.links;
+  const landed = links.filter((l) => l.state === "merged").length;
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <ProgressBar
-              confidence={state.confidence.value}
-              progress={state.progress}
-              tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
-            />
+            {row.subject.closed === null && state.progress >= 1 ? (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {links.length === 0 ? "waits" : `${landed}/${links.length} PRs merged`}
+              </span>
+            ) : (
+              <ProgressBar
+                confidence={state.confidence.value}
+                progress={state.progress}
+                tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
+              />
+            )}
             {watcher.stale ? (
               <TriangleAlertIcon
                 aria-label="Watcher behind or failing"
@@ -237,13 +243,15 @@ function StatusCell({
   ticketLink,
   staleMark,
   vocab,
+  waits,
 }: {
   readonly row: PanelRow;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly staleMark: boolean;
   readonly vocab: Vocab;
+  readonly waits: WaitContext;
 }) {
-  const status = taskStatusOf(row, vocab);
+  const status = taskStatusOf(row, waits);
   const stale = staleMark && row.subject.watcher?.stale === true;
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
@@ -299,6 +307,7 @@ export function panelColumns({
   ticketLink,
   progress,
   projectTitles,
+  waits,
 }: PanelColumnsOpts): Col<PanelRow>[] {
   const bandRank = (v: unknown) => BANDS.findIndex((b) => b === v);
   const statusRank = (v: unknown) => {
@@ -383,6 +392,7 @@ export function panelColumns({
           staleMark={!progress}
           ticketLink={ticketLink}
           vocab={vocab}
+          waits={waits}
         />
       ),
       filterFn: oneOf,
@@ -436,7 +446,7 @@ export function panelColumns({
     {
       // Drawn as the Status chip and its condition; searched, never a column.
       accessorFn: (r) => {
-        const status = taskStatusOf(r, vocab);
+        const status = taskStatusOf(r, waits);
         return [
           taskStatusWord(status.key, vocab),
           status.condition?.text ?? "",

@@ -8,6 +8,7 @@ import {
   type TaskGraphTask,
 } from "@overlord/core/sessions/taskGraph";
 import { TASK_STATUSES, taskStatusOf, taskStatusShort } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { word } from "@overlord/core/vocab";
 import { ChevronDownIcon, CircleHelpIcon } from "lucide-react";
 import { useState } from "react";
@@ -168,12 +169,14 @@ export function NeedsLook({
   tasks,
   graph,
   vocab,
+  waits,
   onPick,
   phone,
 }: {
   readonly tasks: readonly TaskGraphTask[];
   readonly graph: TaskGraph;
   readonly vocab: Vocab;
+  readonly waits: WaitContext;
   readonly onPick: (slug: string) => void;
   readonly phone: boolean;
 }) {
@@ -192,11 +195,11 @@ export function NeedsLook({
           >
             <span className="font-medium text-foreground">{t.title}</span>
             <TaskStatusChip
-              status={{ ...taskStatusOf(t.row, vocab), condition: null }}
+              status={{ ...taskStatusOf(t.row, waits), condition: null }}
               vocab={vocab}
             />
             <span className="min-w-0 basis-full truncate text-muted-foreground">
-              {reasonOf(t, graph, vocab) ?? ""}
+              {reasonOf(t, graph, waits) ?? ""}
             </span>
           </button>
         </li>

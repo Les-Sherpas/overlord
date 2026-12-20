@@ -6,6 +6,7 @@ import type { PanelRow } from "@overlord/core/sessions/rows";
 import { type GraphGroup, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
+import { waitContextOf } from "@overlord/core/sessions/waitSentence";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
@@ -124,6 +125,7 @@ export function TicketsPage({
         : "repo";
   const [lit, setLit] = useState<PulseClass | null>(null);
   const graphShown = graphOn && mode === "graph" && rows.length > 0;
+  const waits = waitContextOf(rows, vocab, now);
   const list = useDataTable<PanelRow>({
     columns: panelColumns({
       asks,
@@ -132,6 +134,7 @@ export function TicketsPage({
       projectTitles: graph.projectTitles,
       ticketLink,
       vocab,
+      waits,
     }),
     defaults: {
       folded: ["band:closed"],
@@ -199,6 +202,7 @@ export function TicketsPage({
               ref={peek}
               progress={progress}
               row={openRow}
+              waits={waits}
               ticketLink={ticketLink}
             />
           )}
@@ -258,6 +262,7 @@ export function TicketsPage({
           <TaskGraphView
             graph={graph}
             group={group}
+            waits={waits}
             lit={lit}
             onLit={setLit}
             onPin={show}

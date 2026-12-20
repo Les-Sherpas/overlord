@@ -76,6 +76,26 @@ export function spanShort(ms: number): string {
   return narrow(unit, options).format({ [`${unit}s`]: count });
 }
 
+/**
+ * A span of time in its two largest units, narrow: `5h 34m`, `2d 3h`, `14m`, `40s`. The second is left out when it is
+ * zero, and seconds never follow minutes. A negative span reads as its size.
+ */
+export function spanTwo(ms: number): string {
+  const s = Math.round(Math.abs(ms) / 1000);
+  const i = UNITS.findIndex(([, size]) => s >= size);
+  const first = UNITS[i] ?? UNITS[3];
+  const second = i === -1 ? undefined : UNITS[i + 1];
+  const count = Math.floor(s / first[1]);
+  const head = narrow(first[0], first[2]).format({ [`${first[0]}s`]: count });
+  if (second === undefined || first[0] === "minute") {
+    return head;
+  }
+  const rest = Math.floor((s - count * first[1]) / second[1]);
+  return rest === 0
+    ? head
+    : `${head} ${narrow(second[0], second[2]).format({ [`${second[0]}s`]: rest })}`;
+}
+
 /** `12m ago`, `in 12m`. */
 const RELATIVE = new Intl.RelativeTimeFormat(LOCALE, { style: "narrow" });
 

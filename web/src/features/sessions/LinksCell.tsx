@@ -18,6 +18,18 @@ const CI_DOT: Readonly<Record<LinkCi, "destructive" | "hollow" | "muted" | "none
 };
 
 /**
+ * A name cut out of its middle past `max` characters, its both ends kept: `les-sherpas/sherpas-front-static` reads
+ * `les-sherpas/sh…tic`, never a stub of its first letters. Shorter names are whole.
+ */
+function middleEllipsis(name: string, max: number): string {
+  if (name.length <= max) {
+    return name;
+  }
+  const head = Math.ceil((max - 1) / 2);
+  return `${name.slice(0, head)}…${name.slice(name.length - (max - 1 - head))}`;
+}
+
+/**
  * One link: its CI dot, its repository's short name, its number linked for the pointer (out of the tab order: the row's
  * one control is its panel, which lists the same links), and its merge slot copied on click.
  */
@@ -26,9 +38,9 @@ function Chip({ chip }: { readonly chip: LinkChip }) {
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex max-w-full min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">
+          <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1 font-mono text-xs text-muted-foreground">
             <StatusDot size="sm" tone={CI_DOT[chip.ci]} />
-            <span className="min-w-[4ch] truncate">{chip.repo}</span>
+            <span className="whitespace-nowrap">{middleEllipsis(chip.repo, 20)}</span>
             {chip.url === null ? (
               <span className="min-w-0 truncate">{chip.label}</span>
             ) : (

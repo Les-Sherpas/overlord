@@ -21,6 +21,7 @@ import {
   ticketFacts,
 } from "./status";
 import type { TaskStatusKey } from "./taskStatus";
+import { type WaitActor, waitSentence } from "./waitSentence";
 
 /** A ticket, its status, its session's activity and its watcher's state as every page draws them. */
 export type SubjectRow = {
@@ -84,18 +85,31 @@ const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
 };
 
 /**
- * What a held state waits on, said in place of its age: "waiting on B12" for the Blockers card that holds it, "waiting
- * on <ticket>" for a task link; null for any other hold (queued, handed back), whose age is the fact worth reading.
+ * Who a held state waits on, in words: "waits for you", "waits on a PR", "waits on a task", "waits on a session", "waits
+ * on a timer"; null for any other hold (queued, handed back), whose age is the fact worth reading.
  */
 export function heldOn(s: TableTicket): string | null {
-  if (s.waiting?.kind === "blocker" && s.waiting.card !== undefined) {
-    return `waiting on ${s.waiting.card.id}`;
+  const w = s.waiting;
+  // Only a card or a dependency says who it waits on; any other hold's age is the fact worth reading.
+  if (
+    w === undefined ||
+    (w.card === undefined && w.kind !== "dep" && w.kind !== "ask" && w.kind !== "merge_awaits_user")
+  ) {
+    return null;
   }
-  if (s.waiting?.kind === "dep" && s.waiting.ticket !== undefined) {
-    return `waiting on ${s.waiting.ticket}`;
-  }
-  return null;
+  // The actor alone: it reads neither titles nor the clock.
+  return HELD_ON[waitSentence(s, w, { now: 0, titles: new Map(), vocab: {} }).actor];
 }
+
+/** Who a held state waits on, by the actor of its wait sentence. */
+const HELD_ON: Readonly<Record<WaitActor, string | null>> = {
+  other: null,
+  pr: "waits on a PR",
+  session: "waits on a session",
+  task: "waits on a task",
+  timer: "waits on a timer",
+  you: "waits for you",
+};
 
 /**
  * When a held state was last read from new turns: the state's own stamp (overlordd writes it on every read that found
