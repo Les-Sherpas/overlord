@@ -264,10 +264,17 @@ fi
 duration_ms=$(($(now_ms) - started))
 # The sinks end when the last writer closes its end; a process the command left in the background may still hold it,
 # so they get 2 s to drain what is buffered, then stop.
-( sleep 2; kill "$sink_out" "$sink_err" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+(
+  sleep 2 &
+  s=$!
+  trap 'kill $s 2>/dev/null; exit 0' TERM
+  wait $s
+  kill "$sink_out" "$sink_err" 2>/dev/null
+) </dev/null >/dev/null 2>&1 &
 drain=$!
 wait "$sink_out" "$sink_err" 2>/dev/null
-kill "$drain" 2>/dev/null
+kill -TERM "$drain" 2>/dev/null
+wait "$drain" 2>/dev/null
 
 # stream_b64 <file>: its first $stream_cap bytes in base64.
 stream_b64() { head -c "$stream_cap" "$1" | b64; }
