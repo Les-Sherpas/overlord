@@ -165,6 +165,46 @@ describe("PluginFrame", () => {
     );
   });
 
+  it("posts the shown frame the theme `<html>` draws after a live scheme switch, with no re-render", async () => {
+    serve(pluginRoutes());
+    await renderFrame();
+    const frame = await frameEl();
+    fireEvent.load(frame);
+    const sent = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    fromFrame(frame, { kind: "ready", token: TOKEN, v: 1 });
+    const root = document.documentElement;
+    try {
+      // What next-themes and the colour theme do on a switch: the class, then the colours inline, outside React.
+      root.classList.add("dark");
+      root.style.setProperty("--background", "#0a0b0c");
+      await waitFor(() =>
+        expect(sent).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            kind: "theme",
+            theme: expect.objectContaining({
+              colours: expect.objectContaining({ background: "#0a0b0c" }),
+              scheme: "dark",
+            }),
+          }),
+          "*",
+        ),
+      );
+      root.classList.remove("dark");
+      await waitFor(() =>
+        expect(sent).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            kind: "theme",
+            theme: expect.objectContaining({ scheme: "light" }),
+          }),
+          "*",
+        ),
+      );
+    } finally {
+      root.classList.remove("dark");
+      root.style.removeProperty("--background");
+    }
+  });
+
   it("keeps the badge and sub-title a screen sets, and answers each action with its id", async () => {
     serve(pluginRoutes());
     await renderFrame();

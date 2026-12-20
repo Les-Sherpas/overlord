@@ -39,6 +39,9 @@ afterEach(() => {
   remove();
   document.documentElement.removeAttribute("style");
   document.documentElement.removeAttribute("data-overlord-scheme");
+  for (const style of document.head.querySelectorAll("style")) {
+    style.remove();
+  }
 });
 
 describe("the plugin kit", () => {
@@ -56,6 +59,7 @@ describe("the plugin kit", () => {
     expect(root.style.getPropertyValue("--font-sans")).toBe("Sans");
     expect(root.style.getPropertyValue("--ui-text-scale")).toBe("1.25");
     expect(root.getAttribute("data-overlord-scheme")).toBe("dark");
+    expect(root.style.colorScheme).toBe("dark");
     await expect(plugin().ready).resolves.toMatchObject({
       plugin: { workspace: { name: "overlord" } },
     });
@@ -73,7 +77,24 @@ describe("the plugin kit", () => {
     });
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ff00ff");
     expect(document.documentElement.getAttribute("data-overlord-scheme")).toBe("light");
+    expect(document.documentElement.style.colorScheme).toBe("light");
     expect(heard).toHaveBeenCalledOnce();
+  });
+
+  it("holds the page's transitions off while it recolours, then lets them run again", () => {
+    vi.useFakeTimers();
+    try {
+      fromHost(INIT);
+      const held = () =>
+        [...document.head.querySelectorAll("style")].some((s) =>
+          s.textContent?.includes("transition:none"),
+        );
+      expect(held()).toBe(true);
+      vi.runAllTimers();
+      expect(held()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops telling a listener that unsubscribed", () => {

@@ -1,6 +1,7 @@
 // A stand-in for the dock's host (web/src/features/plugins/PluginFrame.tsx): it frames one screen the way the dock
 // does, answers `ready` with `init`, and answers every `call` with the value `--answers` gives its operation, else an
-// empty value, or permission_denied.
+// empty value, or permission_denied. With `--live`, `config.switch` is a `theme` frame posted a second after `init`,
+// as the dock posts one when the user switches theme: the screen redraws in it without a reload.
 (async () => {
   const base = location.pathname.replace(/[^/]*$/, "");
   const report = (kind, message) =>
@@ -32,6 +33,12 @@
     if (message.kind === "ready") {
       report("ready", "");
       reply(config.init);
+      if (config.switch !== null) {
+        setTimeout(() => {
+          document.documentElement.style.background = config.switch.theme.colours.card;
+          reply(config.switch);
+        }, 1000);
+      }
     } else if (message.kind === "call") {
       const needed = config.operations[message.op];
       if (needed === undefined) {

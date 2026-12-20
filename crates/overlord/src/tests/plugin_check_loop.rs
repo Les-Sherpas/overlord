@@ -307,6 +307,31 @@ fn style_findings(css: &str) -> Vec<Finding> {
 }
 
 #[test]
+fn a_script_writing_a_literal_colour_into_a_style_is_a_raw_colour_warning() {
+    let script = "const el = document.body;\nel.style.backgroundColor = \"#123456\";\nel.style.setProperty(\"color\", 'red');\nel.style.cssText = \"border-color: rgb(1 2 3)\";\nel.style.color = \"var(--primary)\";\nel.style.width = `${40}%`;\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = plugin(
+        tmp.path(),
+        &json!([]),
+        &[("index.html", CLEAN_HTML), ("main.js", script)],
+    );
+    let got: Vec<_> = lint_folder(&root)
+        .findings
+        .into_iter()
+        .map(|f| (f.severity, f.rule, f.file, f.line))
+        .collect();
+    let at = |line| {
+        (
+            Severity::Warning,
+            "raw-colour",
+            "web/main.js".to_owned(),
+            Some(line),
+        )
+    };
+    assert_eq!(got, vec![at(2), at(3), at(4)]);
+}
+
+#[test]
 fn a_hard_coded_colour_font_size_spacing_radius_or_custom_property_is_a_warning_naming_the_token() {
     let cases: [(&str, &str, &str); 11] = [
         ("p { color: #161a21; }", "raw-colour", "var(--"),
@@ -713,6 +738,7 @@ impl Stage {
             no_sandbox,
             stamp: "7".to_owned(),
             answers: serde_json::Map::new(),
+            live: false,
         }
     }
 }
@@ -860,6 +886,41 @@ async fn the_host_page_is_served_once_to_its_token_and_the_frame_gets_the_docks_
             .as_str()
             .unwrap()
             .contains("plugin_load_token=")
+    );
+}
+
+#[tokio::test]
+async fn a_live_shot_opens_in_the_other_scheme_and_the_host_switches_it_with_a_theme_frame() {
+    let stage = Stage::new(&json!([]));
+    let chrome = Arc::new(FakeChrome::new());
+    let mut rig = stage.rig(&chrome, false);
+    rig.live = true;
+    let report = capture(&rig, &stage.root, Some("main"), &[Scheme::Dark], (420, 800))
+        .await
+        .unwrap();
+    let live = stage.out.join("fx-main-dark-live-7.png");
+    assert_eq!(
+        report
+            .shots
+            .iter()
+            .map(|s| (s.scheme, s.live, s.path.clone()))
+            .collect::<Vec<_>>(),
+        vec![(Scheme::Dark, true, live.display().to_string())]
+    );
+    let visits = chrome.visits.lock().unwrap();
+    let config = &visits[0].config;
+    assert_eq!(
+        (
+            config["init"]["theme"]["scheme"].as_str(),
+            config["switch"]["kind"].as_str(),
+            config["switch"]["theme"]["scheme"].as_str(),
+        ),
+        (Some("light"), Some("theme"), Some("dark")),
+        "{config}"
+    );
+    assert_ne!(
+        config["init"]["theme"]["colours"]["card"], config["switch"]["theme"]["colours"]["card"],
+        "the switch carries the other scheme's colours"
     );
 }
 
@@ -1061,7 +1122,7 @@ fn the_verbs_are_tools_of_the_main_session_that_take_a_dir() {
         .find(|t| t.name == "plugin_screenshot")
         .unwrap()
         .schema();
-    for property in ["screen", "scheme", "width", "height"] {
+    for property in ["screen", "scheme", "width", "height", "live"] {
         assert!(
             shot["properties"].get(property).is_some(),
             "{property}: {shot}"
@@ -1133,6 +1194,7 @@ async fn real_chrome_renders_the_sdk_template_in_both_schemes() {
         no_sandbox: rustix::process::geteuid().is_root(),
         stamp: "1".to_owned(),
         answers: serde_json::Map::new(),
+        live: false,
     };
     let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-sdk/template");
     let report = capture(

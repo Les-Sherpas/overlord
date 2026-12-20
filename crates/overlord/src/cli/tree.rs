@@ -789,13 +789,14 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ("lint", bare_verb("Lint a plugin folder: errors are what the sandbox, manifest or permissions refuse; style (colours, lengths, fonts, own CSS) is a warning only. Prints {ok, findings: [{severity, rule, file, line?, message, fix}]}; exits 1 on any error, never on a warning.", vec![
                 Opt::positional("dir").help("plugin folder"),
             ])),
-            ("screenshot", bare_verb("Render a plugin's screens to PNGs in a headless Chrome, as the dock frames them. Prints {dir, rendered, shots: [{screen, scheme, path, rendered}], errors}.", vec![
+            ("screenshot", bare_verb("Render a plugin's screens to PNGs in a headless Chrome, as the dock frames them. Prints {dir, rendered, shots: [{screen, scheme, live, path, rendered}], errors}.", vec![
                 Opt::positional("dir").help("plugin folder"),
                 Opt::string("screen").help("one screen's id; default: all"),
                 Opt::string("scheme").choices(["light", "dark", "both"]).default_str("light").help("colour scheme"),
                 Opt::int("width").default_int(420).help("CSS pixels, 200 to 4000"),
                 Opt::int("height").default_int(800).help("CSS pixels, 200 to 4000"),
                 Opt::string("answers").help("a JSON file of operation name to the value its call answers, e.g. {\"tickets.list\": [...]}; default: every call answers empty"),
+                Opt::flag("live").help("open each shot in the other scheme, then switch to --scheme live (a `theme` frame, as the dock sends on a theme switch); the PNG, named <screen>-<scheme>-live, shows whether the screen follows without a reload"),
             ])),
         ])),
         ("api", group("api: a session's read-only look at overlordd's API, for a live check after a deploy", vec![
