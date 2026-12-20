@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "VaultResultBody",
-  "description": "`vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).",
+  "description": "`vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).",
   "type": "object",
   "properties": {
     "request": {
@@ -22,6 +22,7 @@
       "description": "What a `vault_result` says.",
       "oneOf": [
         {
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -32,7 +33,6 @@
               "$ref": "#/$defs/GrantInfo"
             },
             "reused": {
-              "description": "True when the grant was open already: no prompt was shown.",
               "type": "boolean"
             }
           },
@@ -43,6 +43,7 @@
           ]
         },
         {
+          "description": "The answer to `find`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -62,7 +63,7 @@
           ]
         },
         {
-          "description": "The only answer that carries a value: each ref of the `resolve`, in its order.",
+          "description": "The only answer that carries a value: each ref of the `read`, in its order.",
           "type": "object",
           "properties": {
             "kind": {
@@ -82,6 +83,7 @@
           ]
         },
         {
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -98,7 +100,7 @@
           ]
         },
         {
-          "description": "A grant closed without being asked: at its deadline, or its session failed, or the node stopped.",
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -200,22 +202,19 @@
       ]
     },
     "GrantInfo": {
-      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "description": "An obsolete grant, as a node before the vault cutover reported it: no secret in it.",
       "type": "object",
       "properties": {
         "grant": {
-          "description": "The node's id for the grant (a ULID).",
           "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
         "items": {
-          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
           "type": "array",
           "items": {
             "type": "string"
@@ -223,16 +222,13 @@
           "default": []
         },
         "reason": {
-          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {
-          "description": "When the user approved it (epoch seconds).",
           "type": "number",
           "format": "double"
         },
         "until_ts": {
-          "description": "When it closes (epoch seconds).",
           "type": "number",
           "format": "double"
         }
@@ -247,7 +243,7 @@
       ]
     },
     "Provider": {
-      "description": "A password manager a node can grant access to.",
+      "description": "A password manager a vault node opens windows of.",
       "type": "string",
       "enum": [
         "1password",
@@ -255,7 +251,7 @@
       ]
     },
     "FoundItem": {
-      "description": "One item `search` found.",
+      "description": "One item `find` found.",
       "type": "object",
       "properties": {
         "provider": {
@@ -334,7 +330,7 @@
       ]
     },
     "ClosedWhy": {
-      "description": "Why a grant closed by itself.",
+      "description": "Why a window closed by itself.",
       "oneOf": [
         {
           "description": "Its deadline came.",
@@ -352,7 +348,7 @@
           "const": "stopped"
         },
         {
-          "description": "It resolved its [`GRANT_REFS_MAX`] refs.",
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
           "type": "string",
           "const": "exhausted"
         }
@@ -362,22 +358,22 @@
       "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
       "oneOf": [
         {
-          "description": "The user refused the approval.",
+          "description": "Obsolete (module doc): the user refused an old grant's approval.",
           "type": "string",
           "const": "denied"
         },
         {
-          "description": "The user cancelled the approval or the password prompt.",
+          "description": "The user cancelled Touch ID, the password sheet or a two-step prompt.",
           "type": "string",
           "const": "cancelled"
         },
         {
-          "description": "No answer from the user within [`APPROVAL_WITHIN_S`].",
+          "description": "No answer from the user in time.",
           "type": "string",
           "const": "timed_out"
         },
         {
-          "description": "The node cannot grant this provider now (no CLI, no account, no Touch ID).",
+          "description": "The node cannot open this provider now (no CLI, no account, no Touch ID), or opens no window this way.",
           "type": "string",
           "const": "unavailable"
         },
@@ -387,7 +383,7 @@
           "const": "sign_in_failed"
         },
         {
-          "description": "The grant named is not open on this node for the calling session.",
+          "description": "Obsolete (module doc): no such old grant.",
           "type": "string",
           "const": "no_grant"
         },
@@ -397,22 +393,22 @@
           "const": "bad_ref"
         },
         {
-          "description": "A ref names an item the grant does not cover.",
+          "description": "Obsolete (module doc): a ref outside an old grant's items.",
           "type": "string",
           "const": "out_of_scope"
         },
         {
-          "description": "The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.",
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
           "type": "string",
           "const": "exhausted"
         },
         {
-          "description": "Another approval waits on the user already.",
+          "description": "Obsolete (module doc): an old grant's prompt was under way.",
           "type": "string",
           "const": "busy"
         },
         {
-          "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
+          "description": "The call does not fit (a duration out of range, an empty reason, too many refs).",
           "type": "string",
           "const": "invalid"
         },

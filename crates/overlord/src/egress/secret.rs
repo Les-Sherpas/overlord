@@ -1,22 +1,16 @@
 //! The secret an egress call names ([`SecretRef`]) and how overlordd gets its value ([`resolve`]), through the stores
 //! that already hold secrets, never a store of its own: a `secret:<scope>/<NAME>` is the host's sealed store
-//! (`overlord secret`, [`crate::secrets::SecretStore`]); an `op://…` or `bw://…` is the vault, resolved on a node
-//! through a grant held for the owner ([`vault_session`]), which the node opens only on the user's own approval there
-//! (Touch ID), as any `credential_grant`. The value is registered with the vault's cleaner, so no output through it
-//! shows it.
-
-use std::time::Duration;
+//! (`overlord secret`, [`crate::secrets::SecretStore`]); an `op://…` or `bw://…` is the vault, read on a vault node
+//! through the provider's open window, which only the user opens (`unlock_vault`, Touch ID or an SSH login). The value
+//! is registered with the vault's cleaner, so no output through it shows it.
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
-use overlord_node_proto::vault::{Provider, VaultAnswer, VaultCall, items_cover};
+use overlord_node_proto::vault::Provider;
 
 use super::Owner;
 use crate::node::link::Links;
 use crate::secrets::{Scope, SecretStore};
-
-/// How long a vault grant opened for an owner stays open: the most a node grants.
-const GRANT_SECONDS: u32 = 6 * 3600;
 
 /// A secret by reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +60,7 @@ impl SecretRef {
     }
 }
 
-/// The item a vault grant names for `reference`: `<vault>/<item>` of an `op://` ref, the id of a `bw://` one.
+/// The item `reference` names: `<vault>/<item>` of an `op://` ref, the id of a `bw://` one.
 fn vault_item(reference: &str) -> Option<String> {
     if let Some(rest) = reference.strip_prefix("op://") {
         let mut parts = rest.split('/');
@@ -78,20 +72,18 @@ fn vault_item(reference: &str) -> Option<String> {
     (!id.is_empty() && !field.is_empty()).then(|| id.to_owned())
 }
 
-/// The session a vault grant for `owner` of workspace `key` is held under: only it resolves through that grant.
+/// Who reads through a window for `owner` of workspace `key`, as the vault node's log names the caller.
 pub fn vault_session(key: &str, owner: &Owner) -> String {
     format!("{}@{key}", owner.key())
 }
 
-/// The value of `reference` for `owner` of workspace `key`. The sealed store opens on this host; the vault resolves on
-/// the node holding the owner's grant, opening one (`GRANT_WITHIN` for the user's approval on that node) when none
-/// covers the item. Refused, naming the fix, for a secret never set, a vault no node serves, or the user's refusal.
+/// The value of `reference` for `owner` of workspace `key`. The sealed store opens on this host; the vault reads
+/// through the provider's open window. Refused, naming the fix, for a secret never set, or no window open.
 pub async fn resolve(
     deps: &crate::api::ApiDeps,
     key: &str,
     owner: &Owner,
     reference: &SecretRef,
-    host: &str,
 ) -> Result<Vec<u8>, Error> {
     let (db, env, links, now): (&std::sync::Mutex<Db>, &Env, &Links, f64) =
         (&deps.db, &deps.env, &deps.nodes, deps.now());
@@ -110,115 +102,41 @@ pub async fn resolve(
             store.mark_read(*scope, name, now);
             value.into_bytes()
         }
-        SecretRef::Vault(reference) => {
-            resolve_vault(db, links, key, owner, reference, host).await?
-        }
+        SecretRef::Vault(reference) => resolve_vault(links, key, owner, reference).await?,
     };
     crate::vault::run::hold(&links.vault.cleaner, &value);
     Ok(value)
 }
 
 async fn resolve_vault(
-    db: &std::sync::Mutex<Db>,
     links: &Links,
     key: &str,
     owner: &Owner,
     reference: &str,
-    host: &str,
 ) -> Result<Vec<u8>, Error> {
-    use crate::cli::credential::{GRANT_WITHIN, READ_WITHIN, refusal_text, routable};
     let provider = Provider::of_ref(reference)
         .ok_or_else(|| Error::refused(format!("{reference}: no vault provider")))?;
-    let item = vault_item(reference)
-        .ok_or_else(|| Error::refused(format!("{reference}: names no item")))?;
-    let session = vault_session(key, owner);
-    let items = vec![item];
-    let open = links.vault_grants().into_iter().find(|g| {
-        g.info.session == session
-            && g.info.provider == provider
-            && items_cover(&g.info.items, &items)
-    });
-    let (node, node_name, grant) = if let Some(open) = open {
-        (open.node, open.node_name, open.info.grant)
-    } else {
-        let (candidates, preference) = {
-            let db = crate::locks::lock(db);
-            let preference = crate::store::stored::stored_text(
-                &db,
-                key,
-                crate::vault::route::NODE_PREFERENCE_SETTING,
-                "",
-            )?;
-            (
-                routable(&db, links)?,
-                crate::vault::route::preference_of(&preference),
-            )
-        };
-        let (node, provider) =
-            crate::vault::route::choose_node(&candidates, &preference, Some(provider))
-                .map_err(Error::refused)?;
-        let call = VaultCall::Grant {
-            provider,
-            duration_s: GRANT_SECONDS,
-            reason: format!(
-                "{} {} sends {reference} to {host}",
-                owner.kind(),
-                owner.id()
-            )
-            .chars()
-            .take(crate::vault::template::REASON_MAX_CHARS)
-            .collect(),
-            session: session.clone(),
-            items,
-        };
-        match links.vault_call(&node.id, call, GRANT_WITHIN).await? {
-            VaultAnswer::Granted { grant, .. } => (node.id, node.name, grant.grant),
-            VaultAnswer::Refused { code, detail } => {
-                return Err(Error::refused(
-                    links
-                        .vault
-                        .cleaner
-                        .clean(&refusal_text(&node.name, provider, code, &detail)),
-                ));
-            }
-            _ => {
-                return Err(Error::internal(format!(
-                    "node {} answered no grant",
-                    node.name
-                )));
-            }
-        }
-    };
-    let call = VaultCall::Resolve {
-        grant,
-        refs: vec![reference.to_owned()],
-        session: Some(session),
-    };
-    let within: Duration = READ_WITHIN;
-    match links.vault_call(&node, call, within).await? {
-        VaultAnswer::Resolved { values } => values
-            .into_iter()
-            .map(crate::vault::value_of)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|why| Error::internal(format!("node {node_name}: {why}")))?
-            .into_iter()
-            .find(|(r, _)| r == reference)
-            .map(|(_, value)| value)
-            .ok_or_else(|| {
-                Error::internal(format!(
-                    "node {node_name} answered no value for {reference}"
-                ))
-            }),
-        VaultAnswer::Refused { code, detail } => Err(Error::refused(
-            links
-                .vault
-                .cleaner
-                .clean(&refusal_text(&node_name, provider, code, &detail)),
-        )),
-        _ => Err(Error::internal(format!(
-            "node {node_name} answered no value"
-        ))),
-    }
+    let window = links.window_node(provider).ok_or_else(|| {
+        Error::refused(format!(
+            "no_window: no {} window is open on an online node: the user opens one with unlock_vault, then the call is \
+             made again",
+            provider.as_str()
+        ))
+    })?;
+    crate::cli::credential::read_window(
+        links,
+        &window,
+        vec![reference.to_owned()],
+        &vault_session(key, owner),
+    )
+    .await?
+    .remove(reference)
+    .ok_or_else(|| {
+        Error::internal(format!(
+            "node {} answered no value for {reference}",
+            window.node_name
+        ))
+    })
 }
 
 #[cfg(test)]

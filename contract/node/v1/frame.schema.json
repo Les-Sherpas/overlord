@@ -236,7 +236,7 @@
       ]
     },
     {
-      "description": "Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`\nadvertises the provider's `vault:<provider>` capability.",
+      "description": "Central to node: a vault window's call (unlock, lock, find, read). Sent only to a vault node whose `load`\nadvertises the provider's `vault:<provider>` capability and `vault-unlock`.",
       "type": "object",
       "properties": {
         "t": {
@@ -253,7 +253,7 @@
       ]
     },
     {
-      "description": "Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.",
+      "description": "Node to central: the answer to a `vault`, by its `request`, or a window opening or closing by itself.",
       "type": "object",
       "properties": {
         "t": {
@@ -680,7 +680,7 @@
           }
         },
         "grants": {
-          "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
+          "description": "Obsolete since the vault cutover: no node holds a grant any more, so this is always empty. Kept so that\noverlord-node/1 still accepts a `load` from a node that sends it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/GrantInfo"
@@ -732,22 +732,19 @@
       ]
     },
     "GrantInfo": {
-      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "description": "An obsolete grant, as a node before the vault cutover reported it: no secret in it.",
       "type": "object",
       "properties": {
         "grant": {
-          "description": "The node's id for the grant (a ULID).",
           "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
         "items": {
-          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
           "type": "array",
           "items": {
             "type": "string"
@@ -755,16 +752,13 @@
           "default": []
         },
         "reason": {
-          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {
-          "description": "When the user approved it (epoch seconds).",
           "type": "number",
           "format": "double"
         },
         "until_ts": {
-          "description": "When it closes (epoch seconds).",
           "type": "number",
           "format": "double"
         }
@@ -779,7 +773,7 @@
       ]
     },
     "Provider": {
-      "description": "A password manager a node can grant access to.",
+      "description": "A password manager a vault node opens windows of.",
       "type": "string",
       "enum": [
         "1password",
@@ -924,7 +918,7 @@
           "const": "approve"
         },
         {
-          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode.",
           "type": "string",
           "const": "unattended"
         }
@@ -1638,7 +1632,7 @@
       "description": "What a `vault` asks.",
       "oneOf": [
         {
-          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider open already for the same\nsession, covering every item asked ([`items_cover`]), is answered as it is, `reused`.",
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1655,17 +1649,14 @@
               "maximum": 21600
             },
             "reason": {
-              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
               "type": "string",
               "minLength": 1,
               "maxLength": 200
             },
             "session": {
-              "description": "The session that asks, as the central authenticated it: shown to the user, and the only session the grant\nanswers.",
               "type": "string"
             },
             "items": {
-              "description": "The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item\nscope: the node refuses the grant `invalid`.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -1684,7 +1675,7 @@
           ]
         },
         {
-          "description": "Find items of the grant whose title matches `query`: refs only, never a value.",
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1698,7 +1689,6 @@
               "type": "string"
             },
             "session": {
-              "description": "The session that calls, as the central authenticated it; none from a central predating session binding,\nrefused `invalid`.",
               "type": [
                 "string",
                 "null"
@@ -1713,7 +1703,7 @@
           ]
         },
         {
-          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider and items.",
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1732,7 +1722,6 @@
               "maxItems": 32
             },
             "session": {
-              "description": "As in `search`.",
               "type": [
                 "string",
                 "null"
@@ -1747,7 +1736,7 @@
           ]
         },
         {
-          "description": "Close the grant now.",
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1758,7 +1747,6 @@
               "type": "string"
             },
             "session": {
-              "description": "As in `search`: the grant's own session, which the central names too when the user revokes it.",
               "type": [
                 "string",
                 "null"
@@ -1883,7 +1871,7 @@
       ]
     },
     "VaultResultBody": {
-      "description": "`vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).",
+      "description": "`vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).",
       "type": "object",
       "properties": {
         "request": {
@@ -1904,6 +1892,7 @@
       "description": "What a `vault_result` says.",
       "oneOf": [
         {
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1914,7 +1903,6 @@
               "$ref": "#/$defs/GrantInfo"
             },
             "reused": {
-              "description": "True when the grant was open already: no prompt was shown.",
               "type": "boolean"
             }
           },
@@ -1925,6 +1913,7 @@
           ]
         },
         {
+          "description": "The answer to `find`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1944,7 +1933,7 @@
           ]
         },
         {
-          "description": "The only answer that carries a value: each ref of the `resolve`, in its order.",
+          "description": "The only answer that carries a value: each ref of the `read`, in its order.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1964,6 +1953,7 @@
           ]
         },
         {
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1980,7 +1970,7 @@
           ]
         },
         {
-          "description": "A grant closed without being asked: at its deadline, or its session failed, or the node stopped.",
+          "description": "Obsolete (module doc): no node sends it.",
           "type": "object",
           "properties": {
             "kind": {
@@ -2082,7 +2072,7 @@
       ]
     },
     "FoundItem": {
-      "description": "One item `search` found.",
+      "description": "One item `find` found.",
       "type": "object",
       "properties": {
         "provider": {
@@ -2161,7 +2151,7 @@
       ]
     },
     "ClosedWhy": {
-      "description": "Why a grant closed by itself.",
+      "description": "Why a window closed by itself.",
       "oneOf": [
         {
           "description": "Its deadline came.",
@@ -2179,7 +2169,7 @@
           "const": "stopped"
         },
         {
-          "description": "It resolved its [`GRANT_REFS_MAX`] refs.",
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
           "type": "string",
           "const": "exhausted"
         }
@@ -2189,22 +2179,22 @@
       "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
       "oneOf": [
         {
-          "description": "The user refused the approval.",
+          "description": "Obsolete (module doc): the user refused an old grant's approval.",
           "type": "string",
           "const": "denied"
         },
         {
-          "description": "The user cancelled the approval or the password prompt.",
+          "description": "The user cancelled Touch ID, the password sheet or a two-step prompt.",
           "type": "string",
           "const": "cancelled"
         },
         {
-          "description": "No answer from the user within [`APPROVAL_WITHIN_S`].",
+          "description": "No answer from the user in time.",
           "type": "string",
           "const": "timed_out"
         },
         {
-          "description": "The node cannot grant this provider now (no CLI, no account, no Touch ID).",
+          "description": "The node cannot open this provider now (no CLI, no account, no Touch ID), or opens no window this way.",
           "type": "string",
           "const": "unavailable"
         },
@@ -2214,7 +2204,7 @@
           "const": "sign_in_failed"
         },
         {
-          "description": "The grant named is not open on this node for the calling session.",
+          "description": "Obsolete (module doc): no such old grant.",
           "type": "string",
           "const": "no_grant"
         },
@@ -2224,22 +2214,22 @@
           "const": "bad_ref"
         },
         {
-          "description": "A ref names an item the grant does not cover.",
+          "description": "Obsolete (module doc): a ref outside an old grant's items.",
           "type": "string",
           "const": "out_of_scope"
         },
         {
-          "description": "The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.",
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
           "type": "string",
           "const": "exhausted"
         },
         {
-          "description": "Another approval waits on the user already.",
+          "description": "Obsolete (module doc): an old grant's prompt was under way.",
           "type": "string",
           "const": "busy"
         },
         {
-          "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
+          "description": "The call does not fit (a duration out of range, an empty reason, too many refs).",
           "type": "string",
           "const": "invalid"
         },

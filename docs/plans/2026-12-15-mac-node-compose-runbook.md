@@ -124,13 +124,11 @@ started (`logs node hub-forward` shows nothing); check the hub from the node ins
 (200), and `HUB_ADDR` in `~/.local/share/overlord-mac-node/node.env` is the hub's tailnet address.
 
 The vault is set up by one command, `overlord-mac-node vault setup <code>` (the code from `overlord node enroll
-<name>-vault`): it seals each master password to a Touch ID key (the old Keychain item is the source, then deleted; else
-a sheet), joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
+<name>-vault`): it seals each master password, typed once in the helper's sheet, to a Touch ID key, joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
 Secret Key, the master password and a two-step code, each in the helper's sheet on the Mac; the tool pipes them to
 `op`/`bw` in the vault node's container (environment and stdin, never a command line). Nobody runs `op` by hand.
 
-**UNPROVEN**: whether the container's `node` hostname/`OVERLORD_NODE_HOSTNAME` is what the central's vault grants match;
-the node's `hub-forward` reaching the hub (socat 1.8 `SOCKS5-CONNECT` through `host.docker.internal:1057`: OrbStack's
+**UNPROVEN**: the node's `hub-forward` reaching the hub (socat 1.8 `SOCKS5-CONNECT` through `host.docker.internal:1057`: OrbStack's
 `host.docker.internal` must reach the Mac's loopback listener of a userspace tailscaled; if tailscaled listens only on
 `127.0.0.1`, OrbStack's gateway cannot reach it and the proxy needs `--socks5-server=0.0.0.0:1057` or a `localhost`
 alias, which is a change to the tailscaled job).
@@ -141,13 +139,11 @@ Run by the main session on the central (its `overlord` verbs; the session tools 
 the Mac for each Touch ID, each with its expected result:
 
 1. `overlord node list` shows `loup-laptop-docker` enrolled and online.
-2. A Touch ID grant. A grant goes to the first online node advertising `vault:1password`, ordered by the workspace
-   setting `vault.node-preference`, so during the trial point it at the container node first:
-   `overlord config set --id vault.node-preference --value loup-laptop-docker,loup-laptop`. Then
-   `overlord credential grant --provider 1password --items GitHub --duration 15m --reason "mac-node trial"` waits for
-   Touch ID on the Mac (the sheet names `overlord-mac-helper`); `overlord credential search GitHub` lists the item's
-   refs; `overlord credential run --command 'test -n "$T" && echo filled' --env T=op://Private/GitHub/password` prints
-   `filled`. Put the preference back (`overlord config unset --id vault.node-preference`) after the trial.
+2. A Touch ID unlock. After `overlord-mac-node vault setup <code>`, the vault node (`loup-laptop-vault`) advertises
+   `vault:1password` and `authenticate:biometric`; `overlord vault unlock --vault 1password --duration-s 1800 --reason
+   "mac-node trial"` waits for Touch ID on the Mac (the sheet names `overlord-mac-helper`) and prints the window;
+   `overlord credential search GitHub` lists the item's refs; `overlord credential run --command 'test -n "$T" && echo
+   filled' --env T=op://Private/GitHub/password` prints `filled`; `overlord vault lock --vault 1password` closes it.
 3. A node exec needing the confirm: `overlord node exec loup-laptop-docker --argv ls --argv /` (not on the read-only
    list) draws the confirm dialog on the Mac; Approve, then Touch ID; `exit_code` 0 and the listing come back. Deny
    once too: nothing runs, the answer says denied.
@@ -198,7 +194,7 @@ $S '... overlord node enroll loup-laptop ...'     # the same command as in (d), 
 overlord-mac-node rejoin loup-laptop <code>       # compose down, forget the identity and hub key, join as loup-laptop, up -d
 ```
 
-The Keychain items stay; the helper reads the same ones. Check `overlord node list` shows `loup-laptop` online and
+Then `overlord-mac-node vault setup <code>` (above). Check `overlord node list` shows `loup-laptop` online and
 repeat proofs 2 to 4. Then merge an overlord-ansible change setting `overlord_node_state: absent` in
 `host_vars/loup-laptop/vars.yml`: otherwise the next `site.yml` run reinstalls the native node beside the container.
 

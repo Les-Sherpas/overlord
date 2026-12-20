@@ -290,7 +290,7 @@ async fn a_bare_session_s_token_proves_it() {
 }
 
 #[tokio::test]
-async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane_or_a_revoke() {
+async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane() {
     let a = api();
     assert_eq!(a.as_session("GET", "/vault/clean").await, StatusCode::OK);
     // `{}` names no texts: the route answers it, the gate let it through.
@@ -303,8 +303,4 @@ async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane_
         StatusCode::BAD_REQUEST
     );
     assert_eq!(a.as_session("GET", "/vault").await, StatusCode::FORBIDDEN);
-    assert_eq!(
-        a.as_session("POST", "/vault/grants/g1/revoke").await,
-        StatusCode::FORBIDDEN
-    );
 }

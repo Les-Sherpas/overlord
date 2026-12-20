@@ -31,7 +31,7 @@
           "const": "approve"
         },
         {
-          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode.",
           "type": "string",
           "const": "unattended"
         }

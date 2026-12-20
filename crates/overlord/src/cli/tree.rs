@@ -863,23 +863,15 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::positional("code").help("the one-time code `overlord node enroll <name>` printed on the central (15 minutes, single use)"),
             ])),
         ])),
-        ("credential", group("credentials from the user's password manager, through a grant a node holds (1Password, Bitwarden)", vec![
-            ("grant", keyed_verb("Ask for time-boxed access to named items of the user's password manager and wait for Touch ID on a node. The grant is yours alone, covers only those items and up to 256 refs; your open grant covering them all is returned at once. Prints {grant, node, provider, items, opened_ts, until_ts, reused, how}.", vec![
-                Opt::string("provider").help("1password or bitwarden; default: either"),
-                Opt::strings("items").required().help("1 to 16 items the grant covers, each an item's title or id (GitHub), vault/item for 1Password (Private/GitHub), or a ref of the item (op://Private/GitHub/token covers the whole item Private/GitHub); shown on the approval"),
-                Opt::string("duration").help("5m to 360m, or 1h to 6h; default 15m"),
-                Opt::string("reason").required().help("why, short and plain, e.g. \"AWS admin for the sesame rollout\": Touch ID shows its first 60 characters (1 to 200)"),
-            ])),
-            ("search", keyed_verb("Find items of your grant by title, among the items it covers: their fields' refs, never a value. Prints {grant, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
+        ("credential", group("credentials from the user's password manager, through the open window of its vault (1Password, Bitwarden; unlock_vault opens it)", vec![
+            ("search", keyed_verb("Find items by title through every open window of a vault your role uses (unlock_vault opens one): their fields' refs, never a value; items on the vault node's blacklist are left out. Prints {windows, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
                 Opt::positional("query").help("words of the item's title"),
-                Opt::string("grant").help("the grant's id; default: the only one of yours open"),
             ])),
-            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command; values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
+            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command, read through the open window of their vault (unlock_vault opens one); values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
                 Opt::string("command").required().help("run by /bin/bash -c; it reads the values from env, files or stdin"),
                 Opt::strings("env").help("NAME=<template>, e.g. GH_TOKEN=op://Private/GitHub/token or AUTH=Bearer {{op://Private/API/token}}"),
                 Opt::strings("file").help("NAME=<template>: filled into a temporary file whose path is $NAME, removed after"),
                 Opt::string("stdin").help("a template fed to stdin, e.g. {{bw://<id>/password}}"),
-                Opt::string("grant").help("the grant's id; default: the only one of yours open"),
                 Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
                 Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),
@@ -959,7 +951,7 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("description").required().help("one line: what the role is for, shown in the dispatch help and the Schedules picker, e.g. runs a task: no repository, no pull request"),
                 Opt::string("placement").required().choices(["scratch", "worktree"]).help("scratch: its own directory, nothing committed, pushed or merged; worktree: a branch delivered through a pull request"),
                 Opt::strings("tools").help("tool groups beyond the ticket verbs, one per value: memory (memory_recall, memory_retain), lens (lens_set, lens_remove); default none"),
-                Opt::strings("vault").help("the vault providers its sessions use (unlock_vault, get_credential, credential_grant, search_credential, with_credentials): 1password, bitwarden, both comma-separated, or none; default none"),
+                Opt::strings("vault").help("the vault providers its sessions use (unlock_vault, search_credential, get_credential, with_credentials): 1password, bitwarden, both comma-separated, or none; default none"),
                 Opt::string("icon").help("one emoji its sessions' homes show; default the stored one, else 🧩"),
                 Opt::string("model").help("provider/id its sessions start on; default its placement's built-in's model"),
                 Opt::string("prompt").required().help("its role prompt, read as the brief after the common prompt and its placement's shared parts: a template, prose, no <rule> tags"),

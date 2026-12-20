@@ -23,13 +23,13 @@ use overlord_node_proto::vault::{
 };
 
 use super::blacklist::{Blacklist, ItemIds, Loaded};
-use super::matching::{Within, ref_item};
+use super::matching::ref_item;
 use super::platform::UnlockAnswer;
 use super::secret::Secret;
 use super::window::{Begin, Opened, SshRefused};
 use super::{
     Account, KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, REASON_SHOWN_CHARS, Refusal,
-    SESSION_MAX_CHARS, VaultMode, VaultSession, bitwarden, cut_at_word, duration_text, onepassword,
+    SESSION_MAX_CHARS, VaultSession, bitwarden, cut_at_word, duration_text, onepassword,
     provider_name, refusal, refused, shown,
 };
 
@@ -90,20 +90,6 @@ fn ssh_error(code: &'static str, message: impl Into<String>) -> SshError {
 }
 
 impl NodeVault {
-    /// Refused unless this node is a vault node.
-    fn vault_node(&self) -> Result<Authenticate, Refusal> {
-        match self.mode {
-            VaultMode::Windows(how) => Ok(how),
-            VaultMode::Grants => Err(refusal(
-                VaultRefusal::Unavailable,
-                format!(
-                    "{} is not a vault node (`overlord daemon --node <central> --vault-only`): it opens no window",
-                    self.node
-                ),
-            )),
-        }
-    }
-
     fn no_window(&self, provider: Provider) -> Refusal {
         refusal(
             VaultRefusal::NoWindow,
@@ -136,18 +122,14 @@ impl NodeVault {
         reason: &str,
         session: &str,
     ) -> VaultAnswer {
-        match self.vault_node() {
-            Ok(Authenticate::Biometric) => {}
-            Ok(Authenticate::Ssh) => {
-                return refused(
-                    VaultRefusal::Unavailable,
-                    format!(
-                        "{} opens a window only from an SSH login on its machine",
-                        self.node
-                    ),
-                );
-            }
-            Err(refusal) => return refusal.into(),
+        if self.authenticate == Authenticate::Ssh {
+            return refused(
+                VaultRefusal::Unavailable,
+                format!(
+                    "{} opens a window only from an SSH login on its machine",
+                    self.node
+                ),
+            );
         }
         if let Some(problem) = unlock_problem(duration_s, reason, session) {
             return refused(VaultRefusal::Invalid, problem);
@@ -385,7 +367,7 @@ impl NodeVault {
         duration_s: u32,
         password: Secret,
     ) -> Result<f64, SshError> {
-        if self.mode != VaultMode::Windows(Authenticate::Ssh) {
+        if self.authenticate != Authenticate::Ssh {
             return Err(ssh_error(
                 "provider_unavailable",
                 format!("{} opens no window from an SSH login", self.node),
@@ -475,9 +457,6 @@ impl NodeVault {
     }
 
     pub(super) async fn lock(&self, provider: Provider, session: &str) -> VaultAnswer {
-        if let Err(refusal) = self.vault_node() {
-            return refusal.into();
-        }
         let closed = self.state().windows.close(provider);
         for joiner in closed.joiners {
             let _ = joiner.send(refused(
@@ -522,7 +501,9 @@ impl NodeVault {
         }
     }
 
-    /// The window's timer: as a grant's ([`NodeVault::watch`]), on the wall clock, with 1Password's keepalive.
+    /// The window's timer: it closes `expired` at `until_ts`, and a 1Password one runs its keepalive every
+    /// [`KEEPALIVE_EVERY`] until then. Each wake reads the wall clock again: the timer runs on the monotonic clock,
+    /// which a Mac's sleep stops.
     async fn watch_window(self: Arc<Self>, provider: Provider, epoch: u64, until_ts: f64) {
         loop {
             let left = Duration::try_from_secs_f64(until_ts - self.clock.now()).unwrap_or_default();
@@ -557,8 +538,9 @@ impl NodeVault {
         }
     }
 
-    /// The node stops: every window closes, `window_closed` (`stopped`) sent; an unlock under way is refused.
-    pub(super) async fn close_windows(&self) {
+    /// The node daemon stops: every window closes and signs out, `window_closed` (`stopped`) sent; an unlock under way
+    /// is refused.
+    pub async fn close_all(&self) {
         let closed = self.state().windows.take_all();
         for one in closed {
             for joiner in one.joiners {
@@ -586,7 +568,6 @@ impl NodeVault {
         &self,
         provider: Provider,
     ) -> Result<(u64, Arc<VaultSession>), Refusal> {
-        self.vault_node()?;
         self.close_window_if_past(provider).await;
         self.state()
             .windows
@@ -624,17 +605,18 @@ impl NodeVault {
                 "an empty query: give words of the item's title",
             );
         }
-        let within = Within::Unlisted(blacklist);
         let found = match session.as_ref() {
             VaultSession::Op { account, token } => {
-                match onepassword::search(&self.clis, account, token, query, within).await {
+                match onepassword::search(&self.clis, account, token, query, blacklist).await {
                     Err(failed) if failed.signed_out => {
                         return self.window_gone(provider, epoch).await;
                     }
                     found => found.map_err(|failed| failed.why),
                 }
             }
-            VaultSession::Bw { token } => bitwarden::search(&self.clis, token, query, within).await,
+            VaultSession::Bw { token } => {
+                bitwarden::search(&self.clis, token, query, blacklist).await
+            }
         };
         match found {
             Ok(items) => VaultAnswer::Found { items },
@@ -692,10 +674,9 @@ impl NodeVault {
         Ok(Some(ids))
     }
 
+    /// The values of `refs` through their provider's open window; refused when any is empty (a field the item has,
+    /// holding nothing).
     pub(super) async fn read(&self, refs: &[String]) -> VaultAnswer {
-        if let Err(refusal) = self.vault_node() {
-            return refusal.into();
-        }
         if refs.is_empty() || refs.len() > RESOLVE_REFS_MAX {
             return refused(
                 VaultRefusal::Invalid,
@@ -761,7 +742,22 @@ impl NodeVault {
             VaultSession::Bw { token } => bitwarden::resolve(&self.clis, token, refs).await,
         };
         match values {
-            Ok(values) => VaultAnswer::Resolved { values },
+            Ok(values) => match values
+                .iter()
+                .find(|v| v.value.is_empty() && v.value_base64.is_none())
+            {
+                // An empty field is never a credential: filled as it is, the caller's command would run with an empty
+                // variable and fail without saying why.
+                Some(empty) => refused(
+                    VaultRefusal::BadRef,
+                    format!(
+                        "{}: the {} field is empty: search_credential lists the item's fields and their refs",
+                        empty.reference,
+                        provider.as_str()
+                    ),
+                ),
+                None => VaultAnswer::Resolved { values },
+            },
             Err(why) => refused(VaultRefusal::BadRef, why),
         }
     }

@@ -602,11 +602,11 @@ p = json.loads(sys.argv[1]).get("providers", {}).get(sys.argv[2], {})
 print(*("true" if p.get(k) else "false" for k in ("identity", "sealed", "rekey")))' "$1" "$2"
 }
 
-# vault_seal <provider> <capabilities JSON>: the provider's master password sealed to a Touch ID key. A new key when
-# there is none or the fingers changed; the password from the old login-keychain item (the migration: the helper
-# deletes it once the sealed copy opens), else from the helper's sheet. Already sealed with a live key: nothing.
+# vault_seal <provider> <capabilities JSON>: the provider's master password sealed to a Touch ID key: a new key when
+# there is none or the fingers changed, the password typed in the helper's sheet. Already sealed with a live key:
+# nothing.
 vault_seal() {
-  local p=$1 identity sealed rekey rc=0
+  local p=$1 identity sealed rekey
   read -r identity sealed rekey <<<"$(provider_state "$2" "$p")"
   if [ "$identity" = true ] && [ "$sealed" = true ] && [ "$rekey" = false ]; then
     say "$p: already sealed"
@@ -616,16 +616,9 @@ vault_seal() {
     vault_helper keygen "$p" >/dev/null || die "$p: keygen failed (exit $?)"
     say "$p: a new Touch ID key"
   fi
-  vault_helper seal "$p" --from-keychain >/dev/null || rc=$?
-  case $rc in
-    0) say "$p: sealed from the login keychain (its item deleted)" ;;
-    3)
-      say "$p: no login-keychain item; type the master password in the sheet on this Mac"
-      vault_helper seal "$p" >/dev/null || die "$p: sealing from the sheet failed (exit $?)"
-      say "$p: sealed"
-      ;;
-    *) die "$p: sealing from the login keychain failed (exit $rc)" ;;
-  esac
+  say "$p: type the master password in the sheet on this Mac"
+  vault_helper seal "$p" >/dev/null || die "$p: sealing failed (exit $?)"
+  say "$p: sealed"
 }
 
 # vault_ask <title> <kind> <message>: what the person types in the helper's native sheet (kind password or code), on

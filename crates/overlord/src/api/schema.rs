@@ -3599,7 +3599,7 @@ pub struct AssemblyV1 {
     pub parts: Vec<PartTextV1>,
 }
 
-/// A password manager a node grants access to.
+/// A password manager a vault node opens windows of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub enum VaultProvider {
     #[serde(rename = "1password")]
@@ -3669,30 +3669,40 @@ impl From<&overlord_node_proto::NodeUpgrade> for NodeUpgradeView {
     }
 }
 
-/// A grant a node holds open: no secret in it.
+/// How a window opened: Touch ID, the Mac's password sheet, or an SSH login on the vault node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultVia {
+    Biometric,
+    Password,
+    Ssh,
+}
+
+/// An unlock window a vault node holds open: no secret in it. Workspace-wide: every allowed session reads through it.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct VaultGrant {
-    /// The node's id for the grant.
-    pub grant: String,
+pub struct VaultWindow {
     /// The id of the node that holds it.
     pub node: String,
     pub node_name: String,
     pub provider: VaultProvider,
-    /// The session that asked for it (`user` for the user).
-    pub session: String,
-    /// Why, as the session said it.
-    pub reason: String,
-    /// When the user approved it (epoch seconds).
+    pub via: VaultVia,
+    /// The session whose `unlock_vault` opened it (`user` for the user); null when an SSH login opened it.
+    #[schema(required = true)]
+    pub opened_by: Option<String>,
+    /// Why, as the session said it; null when an SSH login opened it.
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    /// When it opened (epoch seconds).
     pub opened_ts: f64,
     /// When it closes (epoch seconds).
     pub until_ts: f64,
 }
 
-/// The nodes and the grants they hold open.
+/// The nodes and the windows they hold open.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VaultView {
     pub nodes: Vec<VaultNode>,
-    pub grants: Vec<VaultGrant>,
+    pub windows: Vec<VaultWindow>,
 }
 
 /// Whether output cleaning is on: from the first credential value handed out until overlordd restarts.

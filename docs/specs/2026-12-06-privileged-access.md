@@ -1,5 +1,15 @@
 # Privileged access: vault grants held by a node
 
+**Superseded on 2026-12-20 (vault cutover):** per-session grants are gone. `credential_grant` and the Mac helper's
+`check`, `approve`, `store` and login-Keychain item no longer exist; the node protocol's grant calls stay in
+overlord-node/1 as obsolete shapes, never sent and refused by every node. Credentials come from workspace-wide windows
+on a vault-only node: `unlock_vault` opens one with Touch ID (the master password sealed to a Secure Enclave key by
+`overlord-mac-node vault setup`), or, only where the server's SSH fallback is set up (overlord-ansible
+`vault_ssh_keys`), from `ssh overlord-vault@<server>` when no Mac is online; with no fallback, no window opens while
+no Mac vault node is online. `search_credential`, `get_credential` and `with_credentials` read through the open window
+(design artifact art-kteplztg). What still holds here: the threat model, output cleaning (§6), the secret scan (§7), the agent
+environment (§8) and guard rule `vault-habit` (§9, its text naming the window tools).
+
 Status: design approved by the owner on 2026-12-06, made node-held on 2026-12-14 (ticket `node-vault-grants`). The
 owner's requirements are fixed: a node holds the vault, the agent asks in one call and waits, Touch ID approves on the
 Mac, 1Password and Bitwarden, 1 to 6 hours. The rest is this spec's choice, each with its reason.

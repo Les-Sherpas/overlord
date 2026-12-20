@@ -213,8 +213,8 @@ describe("overlord-mac-helper", () => {
   });
 
   it("compiles once per source, signed with the fixed identifier, then reuses the binary", () => {
-    expect(call(request(["check"])).code).toBe(0);
-    expect(call(request(["check"])).code).toBe(0);
+    expect(call(request(["confirm"])).code).toBe(0);
+    expect(call(request(["confirm"])).code).toBe(0);
     expect(compiles()).toBe(1);
     expect(readFileSync(join(home, "codesigns"), "utf8")).toContain(
       "--identifier io.spare-cycles.overlord.mac-helper",
@@ -222,10 +222,10 @@ describe("overlord-mac-helper", () => {
   });
 
   it("answers 4 with the compiler's words when the compile fails, and caches nothing", () => {
-    const r = call(request(["check"]), { FAKE_SWIFTC_FAIL: "1" });
+    const r = call(request(["confirm"]), { FAKE_SWIFTC_FAIL: "1" });
     expect(r.code).toBe(4);
     expect(r.stderr).toContain("error: no SDK");
-    expect(call(request(["check"])).code).toBe(0);
+    expect(call(request(["confirm"])).code).toBe(0);
     expect(compiles()).toBe(2);
   });
 
@@ -233,22 +233,22 @@ describe("overlord-mac-helper", () => {
     ["an unknown subcommand", request(["rm", "-rf"]), "unknown subcommand"],
     [
       "a version 1 request (no token)",
-      "overlord-mac-helper/1\n1\nY2hlY2s=\n",
+      "overlord-mac-helper/1\n1\nY29uZmlybQ==\n",
       "not an overlord-mac-helper/2",
     ],
     ["no token", "overlord-mac-helper/2\n", "no token"],
-    ["a wrong token", request(["check"], "", "f".repeat(64)), "token is not this Mac's"],
-    ["an empty token", request(["check"], "", ""), "token is not this Mac's"],
-    ["the token's prefix", request(["check"], "", TOKEN.slice(0, 63)), "token is not this Mac's"],
+    ["a wrong token", request(["confirm"], "", "f".repeat(64)), "token is not this Mac's"],
+    ["an empty token", request(["confirm"], "", ""), "token is not this Mac's"],
+    ["the token's prefix", request(["confirm"], "", TOKEN.slice(0, 63)), "token is not this Mac's"],
     ["no arguments", `overlord-mac-helper/2\n${TOKEN}\n0\n`, "not 1 to 16"],
-    ["17 arguments", request(["check", ...Array(16).fill("x")]), "not 1 to 16"],
-    ["a non-numeric count", `overlord-mac-helper/2\n${TOKEN}\n1x\nY2hlY2s=\n`, "not 1 to 16"],
+    ["17 arguments", request(["confirm", ...Array(16).fill("x")]), "not 1 to 16"],
+    ["a non-numeric count", `overlord-mac-helper/2\n${TOKEN}\n1x\nY29uZmlybQ==\n`, "not 1 to 16"],
     [
       "an argument that is not base64",
-      `overlord-mac-helper/2\n${TOKEN}\n1\nch eck\n`,
+      `overlord-mac-helper/2\n${TOKEN}\n1\ncon firm\n`,
       "not base64",
     ],
-    ["a missing argument", `overlord-mac-helper/2\n${TOKEN}\n2\nY2hlY2s=\n`, "missing"],
+    ["a missing argument", `overlord-mac-helper/2\n${TOKEN}\n2\nY29uZmlybQ==\n`, "missing"],
   ])("refuses %s with 64, running nothing", (_, req, why) => {
     const r = call(req);
     expect(r.code).toBe(64);
@@ -261,7 +261,7 @@ describe("overlord-mac-helper", () => {
     const conf = join(home, ".config/overlord-mac-node");
     mkdirSync(conf, { recursive: true });
     writeFileSync(join(conf, "helper.token"), "\n");
-    const r = call(request(["check"], "", ""));
+    const r = call(request(["confirm"], "", ""));
     expect(r.code).toBe(64);
     expect(r.stderr).toContain("no token");
     expect(compiles()).toBe(0);
@@ -305,20 +305,25 @@ describe("overlord-mac-helper tokens", () => {
     },
   );
 
-  it.each(["check", "approve", "store", "confirm"])(
-    "refuses %s to the vault token, running nothing",
-    (subcommand) => {
-      const r = call(request([subcommand], "", VAULT_TOKEN));
-      expect(r.code).toBe(64);
-      expect(r.stderr).toContain(`the vault token may not call ${subcommand}`);
-      expect(compiles()).toBe(0);
-    },
-  );
+  it("refuses confirm to the vault token, running nothing", () => {
+    const r = call(request(["confirm"], "", VAULT_TOKEN));
+    expect(r.code).toBe(64);
+    expect(r.stderr).toContain("the vault token may not call confirm");
+    expect(compiles()).toBe(0);
+  });
 
-  it.each(["ask", "confirm", "check", "approve", "store"])(
-    "lets the node token call %s",
+  it.each(["ask", "confirm"])("lets the node token call %s", (subcommand) => {
+    expect(call(request([subcommand, "--x", "y"])).code).toBe(0);
+  });
+
+  it.each(["check", "approve", "store"])(
+    "refuses %s to the node token as an unknown subcommand, running nothing",
     (subcommand) => {
-      expect(call(request([subcommand, "--x", "y"])).code).toBe(0);
+      const r = call(request([subcommand, "--item", "1password"]));
+      expect(r.code).toBe(64);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`unknown subcommand '${subcommand}'`);
+      expect(compiles()).toBe(0);
     },
   );
 
@@ -360,10 +365,10 @@ describe("overlord-mac-helper tokens", () => {
   it("serves the vault token alone when the node token is not written, and the node token alone likewise", () => {
     rmSync(join(home, ".config/overlord-mac-node/helper.token"));
     expect(call(request(["capabilities"], "", VAULT_TOKEN)).code).toBe(0);
-    expect(call(request(["check"])).stderr).toContain("token is not this Mac's");
+    expect(call(request(["confirm"])).stderr).toContain("token is not this Mac's");
     writeToken();
     rmSync(join(home, ".config/overlord-mac-node/vault.token"));
-    expect(call(request(["check"])).code).toBe(0);
+    expect(call(request(["confirm"])).code).toBe(0);
     expect(call(request(["capabilities"], "", VAULT_TOKEN)).stderr).toContain(
       "token is not this Mac's",
     );
@@ -371,7 +376,7 @@ describe("overlord-mac-helper tokens", () => {
 
   it("refuses every request while both token files hold the same token", () => {
     writeFileSync(join(home, ".config/overlord-mac-node/vault.token"), `${TOKEN}\n`);
-    for (const subcommand of ["unlock", "check"]) {
+    for (const subcommand of ["unlock", "confirm"]) {
       const r = call(request([subcommand, "1password"]));
       expect(r.code).toBe(64);
       expect(r.stderr).toContain("holds the same token");
@@ -663,8 +668,8 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
   describe("vault setup", () => {
     /**
      * The helper's wrapper, faked: each request's arguments go to $HOME/helper.log, one line each; the answer is
-     * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand, `seal-keychain` for a seal
-     * --from-keychain), its stderr `says <key>`.
+     * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand), its stderr
+     * `says <key>`.
      */
     function fakeHelper(answers: Record<string, { code?: number; out?: string }>): void {
       const dir = join(home, "helper");
@@ -681,7 +686,7 @@ read -r magic; read -r token; read -r argc
 [ "$token" = "$(cat "$HOME/.config/overlord-mac-node/vault.token")" ] || { printf '64\\n\\n%s\\n' "$(printf 'wrong token' | base64)"; exit 0; }
 args=(); for _ in $(seq "$argc"); do read -r a; args+=("$(printf '%s' "$a" | base64 --decode)"); done
 echo "\${args[*]}" >>"$HOME/helper.log"
-key=\${args[0]}; [ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-keychain ] && key=seal-keychain
+key=\${args[0]}
 code=$(cat "$HOME/helper/$key.code" 2>/dev/null || echo 0)
 out=$(cat "$HOME/helper/$key.out" 2>/dev/null)
 [ "$key" = ask ] && out=$(printf '%s' "$out" | sed -n "$(grep -c '^ask' "$HOME/helper.log")p")
@@ -710,7 +715,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
         : [];
     const dockerLog = (): string => readFileSync(join(home, "docker.log"), "utf8");
 
-    it("migrates 1Password from the keychain, joins the vault node with the code, adds the account, then ups", () => {
+    it("seals 1Password from the sheet, joins the vault node with the code, adds the account, then ups", () => {
       joined(OP);
       writeFileSync(join(home, "vault-unjoined"), "");
       fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "A3-SECRET-KEY\nMASTER-PW" } });
@@ -719,7 +724,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(helperLog()).toEqual([
         "capabilities",
         "keygen 1password",
-        "seal 1password --from-keychain",
+        "seal 1password",
         "ask --title Add your 1Password account --kind password --timeout 300 --message Your Secret Key (A3-…), for me@x.com at team.1password.com.",
         "ask --title Add your 1Password account --kind password --timeout 300 --message Your 1Password master password, for me@x.com at team.1password.com.",
       ]);
@@ -735,17 +740,6 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(dockerLog()).not.toContain("A3-SECRET-KEY");
       expect(dockerLog()).not.toContain("MASTER-PW");
       expect(composeUps()).toHaveLength(1);
-    });
-
-    it("seals from the sheet when the keychain holds no item", () => {
-      joined(OP);
-      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } });
-      expect(setup().status).toBe(0);
-      expect(helperLog().slice(1, 4)).toEqual([
-        "keygen 1password",
-        "seal 1password --from-keychain",
-        "seal 1password",
-      ]);
     });
 
     it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {

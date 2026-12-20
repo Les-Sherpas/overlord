@@ -3,7 +3,7 @@
 A Mac that is an Overlord node (loup-laptop, anna-laptop, sebastien-laptop) runs the node daemon as the Linux release
 inside Docker (OrbStack on the Mac), from the same signed `overlord-server` image the servers run, as its native arm64
 build (the image is multi-arch; servers keep amd64). The one native piece
-left on the Mac is a socket-activated helper for what only macOS can do: Touch ID, the login Keychain and an AppKit
+left on the Mac is a socket-activated helper for what only macOS can do: Touch ID, the Secure Enclave (through age-plugin-se) and an AppKit
 dialog. Once every Mac node runs this way, the release stops building, signing and notarising anything for macOS.
 
 Files: `docker/mac-node/` (compose file, `overlord-mac-node` host script), `packaging/mac-node/` (the helper: a bash
@@ -14,11 +14,11 @@ socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
 
 | Today (native node, macOS build) | After |
 | --- | --- |
-| `overlord-vault-helper` (Swift, Developer ID-signed in the release): `check`, `approve` (Touch ID, then the master password from the login Keychain), `ask`, `store`, `confirm` | The same Swift source, compiled **on the Mac** by the helper's wrapper on first use (`swiftc`, Xcode Command Line Tools), reached from the container over a Unix socket launchd owns (§2) |
-| 1Password/Bitwarden grants: `op`/`bw` signed in with the master password, keepalive (#173) | Unchanged code in the container: the Linux `op`/`bw` of the image, the master password from the helper's `approve`, once per grant |
+| `overlord-vault-helper` (Swift, Developer ID-signed in the release): `check`, `approve` (Touch ID, then the master password from the login Keychain), `ask`, `store`, `confirm` | The same Swift source, reduced to `ask` and `confirm` (the vault's Keychain path is gone), compiled **on the Mac** by the helper's wrapper on first use (`swiftc`, Xcode Command Line Tools), reached from the container over a Unix socket launchd owns (§2) |
+| 1Password/Bitwarden grants: `op`/`bw` signed in with the master password, keepalive (#173) | The vault node's container (`vault`, its own account and volume): workspace-wide windows opened by the helper's `unlock` (the master password sealed to a Touch ID key, `overlord-mac-node vault setup`); the node container holds no vault |
 | `node_exec` and its Touch ID confirm (`local_approval`) | Runs in the container (Linux), the confirm drawn by the helper's `confirm`; the Mac's files are there at their own paths (§3) |
 | Approved machine changes (`node_ask_approval`), `sudo` through an `osascript` askpass (`approval::PasswordPrompt`) | **Gone on a container node**: no `sudo`, and a change to the container is not a change to the Mac. The node answers `op_failed`, as any node without a password prompt does today |
-| Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; the user's home is bind-mounted at its own path, grants and confirms go through the helper |
+| Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; only the replica home is bind-mounted, at its own path (§3), and confirms go through the helper |
 | Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets: **disproved for launchd's helper socket**, §2; unproven for Secretive's); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
 | `ssh`/`git` with the Mac's agent | OrbStack's `/run/host-services/ssh-auth.sock` |
 | Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled): `OVERLORD_NODE_HUB_ROUTE=direct`, no forwarder (§3) |
@@ -39,7 +39,7 @@ mount. The container reaches the Mac only over `host.docker.internal`, so the Ma
 compose service `helper-bridge` (socat, in the node's pod) relays a Unix socket in the volume `helper-run`
 (`/run/overlord-mac-helper/helper.sock`, which the node dials) to that port. A loopback port has none of the 0600
 socket's access control: any local process of any user, and any OrbStack container (agents' sandboxes included), can
-open it, and an `approve` returns a provider's master password to whoever asked. So every request carries a token:
+open it, and a vault `unlock` returns a provider's master password to whoever asked. So every request carries a token:
 64 hex digits in `~/.config/overlord-mac-node/helper.token` (0600 in a 0700 directory, written once by `install` or
 `up`), mounted read-only into the `node` container alone (`/etc/overlord-mac-helper.token`, never into
 `helper-bridge`, which relays bytes). The wrapper compares the SHA-256 of the given and the stored token before it
@@ -54,10 +54,8 @@ response: <exit code>\n <stdout base64>\n <stderr base64>\n
 ```
 
 Two tokens, each with its row of subcommands (the vault's biometric unlock design §4): the node token
-(`helper.token`, which the node container's sessions can read) may call `ask`, `confirm`, and until the vault cutover
-`check`, `approve`, `store`; the vault token (`vault.token`, mounted into the vault node alone, named by
-`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`. The first
-five are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
+(`helper.token`, which the node container's sessions can read) may call `ask` and `confirm`; the vault token (`vault.token`, mounted into the vault node alone, named by
+`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`. `ask` and `confirm` are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
 current-biometry access control, one identity and one sealed file per provider; the header of that script is their
 contract, exit codes included). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
 arguments, a bad magic line, a wrong token, and every request while both token files hold the same token. Secrets
@@ -69,7 +67,7 @@ The wrapper compiles `overlord-mac-helper.swift` with `swiftc` into
 (a temp file then `mv`, so two first requests do not race), signs it ad hoc with the fixed identifier
 `io.spare-cycles.overlord.mac-helper`, and execs that binary from then on.
 
-Why compiled Swift and not a script: Touch ID needs LocalAuthentication and the Keychain item needs Security;
+Why compiled Swift and not a script: Touch ID needs LocalAuthentication;
 AppleScript's `with administrator privileges` lost its Touch ID prompt in macOS 14 (it asks for the password only). The
 Swift source is the one the release signs today, so its behaviour is proven; compiling it on the Mac takes no signing
 identity and no release artifact. No 1Password desktop-app integration is used: `op` still signs in with the master
@@ -106,7 +104,7 @@ The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket 
   What a node command (`node_exec`, a session) cannot do, one test each (`scripts/mac-node.test.ts`): change what the
   container mounts (compose.yml, config, plists and the upgrade directory outside `queue/` are not mounted); make the
   follow job apply anything but a release newer than the pinned one that `pull` verified with the pinned cosign key;
-  reach the helper's privileged subcommands (the node token calls only `ask`, `confirm`, `check`, `approve`, `store`;
+  reach the helper's privileged subcommands (the node token calls only `ask` and `confirm`;
   the vault token is mounted into the vault node alone). Remaining trust: whoever can publish a release signed with the
   pinned key can change the mounts.
 - `hub-forward`: `network_mode: service:node`, socat to the hub through the Mac's proxy; `extra_hosts` points the
@@ -152,9 +150,8 @@ lists the index digest. The chrome image stays amd64.
 2. Switch, with no session placed on the native node: overlord-ansible `overlord_node_state: absent` with
    `overlord_node_revoke: true` for the Mac (its play removes the launchd jobs, the tarball, the lo0 alias, the
    forwarder, and revokes `loup-laptop`), then `overlord-mac-node rejoin loup-laptop <code>` (revoke the trial name,
-   forget its identity, join under the old name). The Keychain items stay: the helper reads the same items.
-3. The Keychain asks once, on the first `approve` (its items trusted the release's Developer ID helper, not the locally
-   built one): **Always Allow**. A change of the helper's source asks again once.
+   forget its identity, join under the old name).
+3. The vault: `overlord-mac-node vault setup <code>` (§2's vault token, the vault node's join, its accounts).
 
 ## 6. Two releases
 
@@ -174,7 +171,7 @@ lists the index digest. The chrome image stays amd64.
   caches are on the volume.
 - Approved machine changes on the Mac (`brew`, `sudo` from a node session) no longer exist.
 - The helper's first request after an install or a change of its source compiles it (a few seconds); the Touch ID sheet
-  names `overlord-mac-helper` instead of `overlord-vault-helper`; the Keychain asks once (§5.3).
+  names `overlord-mac-helper` instead of `overlord-vault-helper`.
 - `node exec` runs Linux: `sw_vers` and macOS tools are gone from its read-only allowlist's reach; `ansible-playbook`
   runs as `uvx --from ansible-core ansible-playbook`.
 - Upgrades need OrbStack, the Mac's follow job and the broker (through the Mac's tailnet proxy, or the tailnet itself

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E46",
+  "seq": 46,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "vault_result",
+  "body": {
+    "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EV1",
+    "answer": {
+      "kind": "unlocked",
+      "window": {
+        "provider": "1password",
+        "via": "biometric",
+        "opened_by": "BrightTuring-1a2b",
+        "reason": "read the registry token for the release",
+        "opened_ts": 1797700000.0,
+        "until_ts": 1797703600.0
+      },
+      "reused": false
+    }
+  }
+}

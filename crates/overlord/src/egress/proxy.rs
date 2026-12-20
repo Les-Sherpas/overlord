@@ -167,7 +167,7 @@ pub async fn fetch(
                     ));
                 }
             }
-            let value = secret::resolve(deps, key, owner, &secret.reference, &call.host).await?;
+            let value = secret::resolve(deps, key, owner, &secret.reference).await?;
             let value = String::from_utf8(value).map_err(|_| {
                 ApiError::http(
                     StatusCode::CONFLICT,

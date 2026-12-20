@@ -499,7 +499,7 @@ fn subcommand(
     }
 }
 
-/// A session's `git commit` or `git push` whose change holds a value a credential grant handed out: refused under
+/// A session's `git commit` or `git push` whose change holds a credential value the vault handed out: refused under
 /// `secret-scan`, naming each `file:line` and what the value is, never the value. A command that is not a session's
 /// is not scanned.
 fn secret_scan(kind: ScanKind, git_ctx: &Ctx<'_>) -> Check {

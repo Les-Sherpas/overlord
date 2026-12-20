@@ -268,3 +268,5 @@ POST /api/pins/{id}/done API path removed without deprecation
 POST /api/pins/{id}/undone API path removed without deprecation
 POST /api/vigie/events added `#/components/schemas/VigieEventOk` to the response body `oneOf` list for the response status `200`
 POST /api/vigie/events added `#/components/schemas/VigieEventOk` to the `oneOf[#/components/schemas/VigieEventDuplicate]/result` response property `oneOf` list for the response status `200`
+GET /api/vault removed the required property `grants` from the response with the `200` status
+POST /api/vault/grants/{grant}/revoke API path removed without deprecation
