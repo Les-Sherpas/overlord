@@ -8,7 +8,7 @@ use std::fmt;
 use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
 use serde::Deserialize;
 
-use super::blacklist::ItemIds;
+use super::blacklist::{Blacklist, ItemIds};
 use super::cli::{Clis, Tool};
 use super::matching;
 use super::secret::Secret;
@@ -55,7 +55,7 @@ pub fn pick_account(listed: &str, setting: Option<&str>) -> Result<String, Strin
             [] => return Err("`op` knows no account: `op account add` adds one".to_owned()),
             many => {
                 return Err(format!(
-                    "`op` knows {} accounts: set {ACCOUNT_SETTING} on the node to the one to grant",
+                    "`op` knows {} accounts: set {ACCOUNT_SETTING} on the node to the one to open",
                     many.len()
                 ));
             }
@@ -68,7 +68,7 @@ pub fn pick_account(listed: &str, setting: Option<&str>) -> Result<String, Strin
         .ok_or_else(|| "the 1Password account has no user uuid".to_owned())
 }
 
-/// The account the node grants: the user uuid of `op account list`'s account.
+/// The account the node opens: the user uuid of `op account list`'s account.
 pub async fn account(clis: &Clis) -> Result<String, String> {
     let ran = clis
         .run(
@@ -177,7 +177,7 @@ pub async fn keepalive(clis: &Clis, account: &str, token: &Secret) -> Result<(),
     .map(drop)
 }
 
-/// `op signout --account <account>`, best effort: what ends the grant is the node dropping the token (spec "The op
+/// `op signout --account <account>`, best effort: what ends the window is the node dropping the token (spec "The op
 /// session trap"); 1Password expires the session after 30 idle minutes in any case.
 pub async fn close(clis: &Clis, account: &str, token: &Secret) -> Result<(), String> {
     in_session(clis, account, token, &["signout", "--account", account])
@@ -227,14 +227,14 @@ fn segment<'a>(name: &'a str, id: &'a str, shared: bool) -> &'a str {
     }
 }
 
-/// Items `within` keeps whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no
+/// Items `blacklist` does not hold whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no
 /// value. An item it leaves out is never read.
 pub async fn search(
     clis: &Clis,
     account: &str,
     token: &Secret,
     query: &str,
-    within: matching::Within<'_>,
+    blacklist: &Blacklist,
 ) -> Result<Vec<FoundItem>, OpFailed> {
     let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
     let listed: Vec<OpListed> =
@@ -252,7 +252,12 @@ pub async fn search(
     }
     let covered: Vec<&OpListed> = listed
         .iter()
-        .filter(|item| within.keeps_op(&item.vault.name, &item.vault.id, &item.title, &item.id))
+        .filter(|item| {
+            !blacklist.blocks(&ItemIds::Op {
+                vault: item.vault.id.clone(),
+                item: item.id.clone(),
+            })
+        })
         .collect();
     let shown: Vec<&str> = covered.iter().map(|item| item.title.as_str()).collect();
     let mut found = Vec::new();

@@ -13,7 +13,7 @@ use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
-use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
+use overlord_node_proto::vault::{Authenticate, VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
     AskApprovalBody, Body, EventBody, ExecBody, ExecMode, ExecModeResultBody, HelloBody, HostFacts,
     LoadBody, MAJOR, NodeCaps, SendMessage, SessionEvent,
@@ -75,7 +75,7 @@ impl FakeCaps {
 }
 
 /// The fake node's `hello` and `load`: the tools and the levels its `hello` says, and its vault's capabilities and
-/// grants when it holds one.
+/// windows when it holds one.
 #[derive(Debug)]
 struct NodeProbe {
     tools: Vec<String>,
@@ -132,7 +132,6 @@ impl Probe for NodeProbe {
     fn load(&self) -> LoadBody {
         let crate::node::node_vault::NodeVaultFacts {
             capabilities,
-            grants,
             windows,
         } = self
             .vault
@@ -146,7 +145,6 @@ impl Probe for NodeProbe {
             disk_free_bytes: FAKE_NODE_FREE_BYTES,
             queue_len: 0,
             capabilities,
-            grants,
             windows,
             peers: Vec::new(),
             exec_mode: Some(*self.exec_mode.lock().unwrap()),
@@ -417,9 +415,9 @@ pub async fn link_fake_node_on(
     link(links, db, name, tools, caps, None).await
 }
 
-/// [`link_fake_node_on`] for a node that holds a vault: a real [`NodeVault`] on `world`'s [`FakePlatform`] and its
-/// fake `op` and `bw` (whose log `world.log()` reads), probed before the node connects, so its first `load` advertises
-/// what it can grant. Its grants' timers run on `world.clock`.
+/// [`link_fake_node_on`] for a vault node: a real [`NodeVault`] opening windows with Touch ID on `world`'s
+/// [`FakePlatform`] and its fake `op` and `bw` (whose log `world.log()` reads), probed before the node connects, so its
+/// first `load` advertises what it can open. Its windows' timers run on `world.clock`.
 ///
 /// [`FakePlatform`]: crate::node::node_vault::fake::FakePlatform
 pub async fn link_fake_vault_node(
@@ -444,7 +442,7 @@ async fn link(
     let vault = match world {
         Some(world) => {
             let uplink: Arc<dyn Outgoing> = late.clone();
-            let vault = world.vault(uplink);
+            let vault = world.vault_node(Authenticate::Biometric, uplink);
             vault.probe().await;
             Some(vault)
         }

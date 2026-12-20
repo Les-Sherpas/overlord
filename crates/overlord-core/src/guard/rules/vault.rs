@@ -1,8 +1,9 @@
-//! The vault habits: reading a password manager the way an agent would without a grant. Credentials come only from
-//! `credential_grant`, `search_credential` and `with_credentials`, whose node holds the vault session and whose values
-//! reach a child's environment, never a tool result. `docs/specs/2026-12-06-privileged-access.md` section 9 is the
-//! table; a refusal names what was caught, never a value. Setting a vault session variable is refused as much as
-//! expanding one: a raw session key handed to `op` or `bw` reads the vault without a grant.
+//! The vault habits: reading a password manager the way an agent would outside the vault tools. Credentials come only
+//! from `unlock_vault`, `search_credential`, `get_credential` and `with_credentials`, whose vault node holds the vault
+//! session and whose values reach a child's environment or a bash placeholder, never a tool result.
+//! `docs/specs/2026-12-06-privileged-access.md` section 9 is the table; a refusal names what was caught, never a value.
+//! Setting a vault session variable is refused as much as expanding one: a raw session key handed to `op` or `bw`
+//! reads the vault outside the vault tools.
 
 use crate::guard::shell::{Command, Segment, Word};
 use crate::guard::{Hit, Rule};

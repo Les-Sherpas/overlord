@@ -631,7 +631,7 @@ async fn a_generic_ticket_runs_in_a_scratch_directory_with_no_repository_worktre
     for kept in ["subject_note", "subject_close", "memory_retain"] {
         assert!(tools.contains(kept), "{kept}: {tools:?}");
     }
-    for withheld in ["merge_order", "lens_set", "credential_grant"] {
+    for withheld in ["merge_order", "lens_set", "unlock_vault"] {
         assert!(!tools.contains(withheld), "{withheld}: {tools:?}");
     }
 

@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
-use vault::{GrantInfo, VaultBody, VaultResultBody, WindowInfo};
+use vault::{VaultBody, VaultResultBody, WindowInfo};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
 pub const MAJOR: u32 = 1;
@@ -161,10 +161,10 @@ pub enum Body {
     /// Central to node: the central's release, which the node installs and restarts into. Sent only to a node whose
     /// `hello` names `caps.self_upgrade`.
     Upgrade(UpgradeBody),
-    /// Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`
-    /// advertises the provider's `vault:<provider>` capability.
+    /// Central to node: a vault window's call (unlock, lock, find, read). Sent only to a vault node whose `load`
+    /// advertises the provider's `vault:<provider>` capability and `vault-unlock`.
     Vault(VaultBody),
-    /// Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.
+    /// Node to central: the answer to a `vault`, by its `request`, or a window opening or closing by itself.
     VaultResult(VaultResultBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
@@ -393,9 +393,6 @@ pub struct LoadBody {
     /// Absent from a node older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
-    /// The vault grants open on the node, no secret in them: a central that restarted learns them again here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub grants: Vec<GrantInfo>,
     /// The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
     /// again here. Absent from a node older than windows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -673,7 +670,7 @@ pub enum ExecMode {
     /// only once the node's user approved it on the node.
     Approve,
     /// Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the
-    /// node. Vault grants still ask the node's user each time.
+    /// node.
     Unattended,
 }
 

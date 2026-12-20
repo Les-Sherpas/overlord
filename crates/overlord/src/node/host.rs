@@ -1,5 +1,6 @@
 //! What a node says of its machine: the `hello` facts placement reads (os, arch, cpus, memory, free disk, tools) and
-//! each `load`, with the vault grants it can open and holds. Read from the host itself ([`HostProbe`]).
+//! each `load`. Read from the host itself ([`HostProbe`]). A node that runs sessions holds no vault: its `load`
+//! advertises no `vault:` capability and no window.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -11,7 +12,6 @@ use overlord_node_proto::{
 };
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
-use super::node_vault::NodeVaultFacts;
 use super::uplink::Probe;
 use crate::doctor::host::which_on_path;
 
@@ -33,9 +33,6 @@ pub const TOOLS: [&str; 11] = [
 /// The node's sessions whose child runs now, by name.
 pub type RunningSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
-/// What the node's vault can grant and the grants open on it ([`super::node_vault::NodeVault::facts`]).
-pub type VaultFacts = Arc<dyn Fn() -> NodeVaultFacts + Send + Sync>;
-
 /// Where the node's move to the central's release stands ([`super::follow::Follow::upgrade`]).
 pub type UpgradeFacts = Arc<dyn Fn() -> Option<NodeUpgrade> + Send + Sync>;
 
@@ -48,7 +45,6 @@ pub struct HostProbe {
     /// Where the node keeps its replicas: the disk whose free space it reports.
     home: PathBuf,
     sessions: RunningSessions,
-    vault: VaultFacts,
     /// The release this process runs.
     version: String,
     upgrade: UpgradeFacts,
@@ -68,7 +64,6 @@ impl HostProbe {
         env: Env,
         home: PathBuf,
         sessions: RunningSessions,
-        vault: VaultFacts,
         version: String,
         upgrade: UpgradeFacts,
         peers: MeshPeersFacts,
@@ -77,7 +72,6 @@ impl HostProbe {
             env,
             home,
             sessions,
-            vault,
             version,
             upgrade,
             peers,
@@ -132,20 +126,14 @@ impl Probe for HostProbe {
     }
 
     fn load(&self) -> LoadBody {
-        let NodeVaultFacts {
-            capabilities,
-            grants,
-            windows,
-        } = (self.vault)();
         LoadBody {
             sessions: (self.sessions)(),
             load_average: System::load_average().map_or(0.0, |load| load.one),
             memory_free_bytes: HostProbe::memory().1,
             disk_free_bytes: self.disk_free(),
             queue_len: 0,
-            capabilities,
-            grants,
-            windows,
+            capabilities: Vec::new(),
+            windows: Vec::new(),
             upgrade: (self.upgrade)(),
             peers: (self.peers)(),
             exec_mode: Some(

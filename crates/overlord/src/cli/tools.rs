@@ -288,8 +288,8 @@ const TABLE: &[Entry] = &[
     entry("node move", MAIN),
     entry("node sessions", MAIN),
     entry("node exec", MAIN),
-    // The user's password manager, through a grant a node holds: builders and the main session alone (the spec's D11).
-    named("credential grant", "credential_grant", BUILDER_MAIN),
+    // The user's password manager, through the open window of its vault: builders and the main session alone (the
+    // spec's D11).
     named("credential search", "search_credential", BUILDER_MAIN),
     named("credential run", "with_credentials", BUILDER_MAIN),
     // The unlock window: a builder or the main session opens one and reads through it; locking it is the main
@@ -1049,10 +1049,7 @@ mod tests {
                     .map(str::to_lowercase)
                     .collect();
                 for removed in REMOVED_WORDS {
-                    // A vault grant is the credential tools' own word, not the merge grant it once named.
-                    let vault_grant =
-                        t.path.starts_with("credential ") && removed.starts_with("grant");
-                    if !vault_grant && words.iter().any(|w| w == removed) {
+                    if words.iter().any(|w| w == removed) {
                         wrong.push(format!(
                             "{}: {what} names `{removed}`, which is gone",
                             t.name

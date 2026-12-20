@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Test doubles of the node vault: [`FakePlatform`] (scripted approvals and prompts, a stored password or none) and
+//! Test doubles of the node vault: [`FakePlatform`] (scripted unlocks and prompts, a sealed password or none) and
 //! [`FakeVaultWorld`], a scratch machine with the fake `op` and `bw` of `testdata/` on its `PATH`, a home, a node state
 //! dir, a [`FakeClock`] and the fake CLIs' log. Shared by this module's tests and by `rpc::remote::fake_node`.
 
@@ -16,11 +16,9 @@ use overlord_node_proto::vault::{Authenticate, Provider};
 use tokio::sync::{Notify, mpsc};
 
 use super::cli::Tool;
-use super::platform::{
-    Approval, AskKind, Asked, HelperCapabilities, Pending, UnlockAnswer, VaultPlatform,
-};
+use super::platform::{AskKind, Asked, HelperCapabilities, Pending, UnlockAnswer, VaultPlatform};
 use super::secret::Secret;
-use super::{NodeVault, VaultConfig, VaultMode};
+use super::{NodeVault, VaultConfig};
 use crate::node::session::Outgoing;
 use crate::node::uplink::OutboxFull;
 
@@ -60,18 +58,6 @@ pub const LOG_VAR: &str = "FAKE_VAULT_LOG";
 /// once can fail `ETXTBSY`, while another test thread's fork still holds the written file open.
 const TESTDATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/node/node_vault/testdata");
 
-/// What the next approval answers.
-#[derive(Debug)]
-pub enum FakeApproval {
-    Approve,
-    Deny,
-    Cancel,
-    TimeOut,
-    Unavailable,
-    /// Approve once `Notify` is notified: the approval waits on the user meanwhile.
-    WaitFor(Arc<Notify>),
-}
-
 /// What the next helper `unlock` answers (Touch ID or the sheet, in the order they are asked).
 #[derive(Debug)]
 pub enum FakeUnlock {
@@ -90,23 +76,20 @@ pub enum FakeUnlock {
 pub enum FakeAsk {
     Give(String),
     Cancel,
-    TimeOut,
 }
 
 #[derive(Debug, Default)]
 struct FakeState {
-    unavailable: bool,
     /// What `capabilities` answers; none: no helper answers.
     capabilities: Option<HelperCapabilities>,
     unlocks: VecDeque<FakeUnlock>,
-    approvals: VecDeque<FakeApproval>,
     asks: VecDeque<FakeAsk>,
     stored: BTreeMap<&'static str, String>,
     calls: Vec<String>,
 }
 
-/// A scripted [`VaultPlatform`]: approvals answer [`FakeApproval::Approve`] and prompts [`FakeAsk::Cancel`] unless
-/// scripted otherwise; it records each call (never a secret).
+/// A scripted [`VaultPlatform`]: prompts answer [`FakeAsk::Cancel`] unless scripted otherwise; it records each call
+/// (never a secret).
 #[derive(Debug, Default)]
 pub struct FakePlatform {
     state: Mutex<FakeState>,
@@ -119,15 +102,6 @@ impl FakePlatform {
 
     fn state(&self) -> MutexGuard<'_, FakeState> {
         crate::locks::lock(&self.state)
-    }
-
-    /// No approval can be drawn: `check` says no.
-    pub fn set_unavailable(&self) {
-        self.state().unavailable = true;
-    }
-
-    pub fn then_approve(&self, answer: FakeApproval) {
-        self.state().approvals.push_back(answer);
     }
 
     pub fn then_ask(&self, answer: FakeAsk) {
@@ -145,7 +119,7 @@ impl FakePlatform {
         self.state().capabilities = capabilities;
     }
 
-    /// Hold `password` as `provider`'s stored master password.
+    /// Hold `password` as `provider`'s sealed master password.
     pub fn hold(&self, provider: Provider, password: &str) {
         self.state()
             .stored
@@ -156,8 +130,8 @@ impl FakePlatform {
         self.state().stored.get(provider.as_str()).cloned()
     }
 
-    /// Each call: `check`, `approve <item>: <text>`, `ask <kind>: <title>`, `store <item>`, `capabilities`,
-    /// `unlock <item>: <text>`, `sheet <item>: <text>`, `reseal <item>` (`reseal <item> keygen`).
+    /// Each call: `ask <kind>: <title>`, `capabilities`, `unlock <item>: <text>`, `sheet <item>: <text>`,
+    /// `reseal <item>` (`reseal <item> keygen`).
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
     }
@@ -227,63 +201,14 @@ impl VaultPlatform for FakePlatform {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn check(&self) -> Pending<'_, bool> {
-        let mut state = self.state();
-        state.calls.push("check".to_owned());
-        Box::pin(std::future::ready(!state.unavailable))
-    }
-
-    fn approve<'a>(
-        &'a self,
-        reason: &'a str,
-        _: Duration,
-        provider: Provider,
-    ) -> Pending<'a, Approval> {
-        let next = {
-            let mut state = self.state();
-            state
-                .calls
-                .push(format!("approve {}: {reason}", provider.as_str()));
-            state.approvals.pop_front().unwrap_or(FakeApproval::Approve)
-        };
-        Box::pin(async move {
-            let approved = || Approval::Approved(self.stored(provider).map(Secret::new));
-            match next {
-                FakeApproval::Approve => approved(),
-                FakeApproval::WaitFor(notify) => {
-                    notify.notified().await;
-                    approved()
-                }
-                FakeApproval::Deny => Approval::Denied,
-                FakeApproval::Cancel => Approval::Cancelled,
-                FakeApproval::TimeOut => Approval::TimedOut,
-                FakeApproval::Unavailable => Approval::Unavailable,
-            }
-        })
-    }
-
     fn ask<'a>(&'a self, title: &'a str, kind: AskKind, _: Duration) -> Pending<'a, Asked> {
         let mut state = self.state();
         state.calls.push(format!("ask {}: {title}", kind.as_str()));
         let answer = match state.asks.pop_front().unwrap_or(FakeAsk::Cancel) {
             FakeAsk::Give(text) => Asked::Given(Secret::new(text)),
             FakeAsk::Cancel => Asked::Cancelled,
-            FakeAsk::TimeOut => Asked::TimedOut,
         };
         Box::pin(std::future::ready(answer))
-    }
-
-    fn store<'a>(
-        &'a self,
-        provider: Provider,
-        secret: &'a Secret,
-    ) -> Pending<'a, Result<(), String>> {
-        let mut state = self.state();
-        state.calls.push(format!("store {}", provider.as_str()));
-        state
-            .stored
-            .insert(provider.as_str(), secret.expose().to_owned());
-        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -314,7 +239,7 @@ impl Default for FakeVaultWorld {
 }
 
 impl FakeVaultWorld {
-    /// Both fake CLIs installed; the platform approves, holding no password.
+    /// Both fake CLIs installed; the platform holds no sealed password.
     pub fn new() -> FakeVaultWorld {
         let dir = tempfile::tempdir().unwrap();
         for sub in ["bin", "home", "tmp", "state"] {
@@ -362,6 +287,7 @@ impl FakeVaultWorld {
             .with("TMPDIR", self.dir.path().join("tmp").to_string_lossy())
     }
 
+    /// A biometric vault node's config on this machine, with no blacklist.
     pub fn config(&self) -> VaultConfig {
         VaultConfig {
             env: self.env(),
@@ -371,7 +297,7 @@ impl FakeVaultWorld {
                 LOG_VAR.to_owned(),
                 self.dir.path().join("log").to_string_lossy().into_owned(),
             )],
-            mode: VaultMode::Grants,
+            authenticate: Authenticate::Biometric,
             blacklist: None,
         }
     }
@@ -393,21 +319,10 @@ impl FakeVaultWorld {
         let platform: Arc<dyn VaultPlatform> = self.platform.clone();
         NodeVault::new(
             VaultConfig {
-                mode: VaultMode::Windows(how),
+                authenticate: how,
                 blacklist: Some(self.blacklist()),
                 ..self.config()
             },
-            platform,
-            uplink,
-            Arc::new(self.clock.clone()),
-        )
-    }
-
-    /// A node vault on this machine, sending on `uplink`.
-    pub fn vault(&self, uplink: Arc<dyn Outgoing>) -> Arc<NodeVault> {
-        let platform: Arc<dyn VaultPlatform> = self.platform.clone();
-        NodeVault::new(
-            self.config(),
             platform,
             uplink,
             Arc::new(self.clock.clone()),

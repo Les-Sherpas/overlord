@@ -10,7 +10,7 @@ use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::blacklist::ItemIds;
+use super::blacklist::{Blacklist, ItemIds};
 use super::cli::{Clis, Tool};
 use super::matching;
 use super::platform::{AskKind, Asked, VaultPlatform};
@@ -272,19 +272,19 @@ fn fields_of(item: &BwItem) -> Vec<FoundField> {
     fields
 }
 
-/// Items `within` keeps whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
+/// Items `blacklist` does not hold whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
 pub async fn search(
     clis: &Clis,
     token: &Secret,
     query: &str,
-    within: matching::Within<'_>,
+    blacklist: &Blacklist,
 ) -> Result<Vec<FoundItem>, String> {
     let listed = in_session(clis, token, &["list", "items", "--search", query]).await?;
     let listed: Vec<BwItem> = serde_json::from_str(listed.trim())
         .map_err(|e| format!("`bw list items` is not JSON: {e}"))?;
     let covered: Vec<&BwItem> = listed
         .iter()
-        .filter(|item| within.keeps_bw(&item.name, &item.ids()))
+        .filter(|item| !blacklist.blocks(&item.ids()))
         .collect();
     let names: Vec<&str> = covered.iter().map(|item| item.name.as_str()).collect();
     Ok(matching::pick(&names, query)

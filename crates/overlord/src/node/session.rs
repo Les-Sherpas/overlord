@@ -23,8 +23,8 @@
 //!   approved run goes on beside the frames, which it never holds.
 //! - `exec`: one command the central runs here directly, with no session ([`NodeExecs`]): it runs beside the frames
 //!   and its `exec_result` goes back on the uplink.
-//! - `vault`: a vault grant's call, answered by the node's vault ([`NodeVault::handle`]) in a task of its own; a node
-//!   given no vault ([`NodeSessions::set_vault`]) refuses it `unavailable`.
+//! - `vault`: refused `unavailable`: a node that runs sessions holds no vault; only a vault node
+//!   (`overlord daemon --node <central> --vault-only`) answers it.
 //! - `peers`, `irc` and `irc_result`: the mesh bridge's ([`NodeMeshRelay`]): the sessions elsewhere this node's mesh
 //!   shows, and the messages between them and this node's sessions.
 //! - `tail`: the central's copy of a session's session file, fed as `transcript` events ([`NodeTails`]) on each of
@@ -55,7 +55,6 @@ use super::lease::EpochFloor;
 use super::local_approval::NodeLocal;
 use super::mesh_relay::NodeMeshRelay;
 use super::node_exec::NodeExecs;
-use super::node_vault::NodeVault;
 use super::replica;
 use super::tail::NodeTails;
 use super::transcript;
@@ -148,8 +147,6 @@ pub struct NodeSessions {
     approvals: NodeApprovals,
     /// The central's direct commands running here.
     execs: Arc<NodeExecs>,
-    /// The vault grants this node holds; none refuses every `vault` frame.
-    vault: Option<Arc<NodeVault>>,
     /// How the node moves to the central's release; none ignores the `upgrade` frames.
     follow: Option<Arc<Follow>>,
     /// The node's end of the mesh bridge; none refuses the `peers`, `irc` and `irc_result` frames.
@@ -176,8 +173,6 @@ pub struct NodeSessionsConfig {
     /// The node's own confirm of what the central asks it to run, and its `node exec` audit log
     /// ([`NodeLocal::for_node`]).
     pub local: NodeLocal,
-    /// The vault grants this node holds: the `vault` frames go to it.
-    pub vault: Option<Arc<NodeVault>>,
     /// The node's follower: the `upgrade` frames go to it.
     pub follow: Option<Arc<Follow>>,
     /// The node's end of the mesh bridge: the `peers`, `irc` and `irc_result` frames go to it.
@@ -197,7 +192,6 @@ impl NodeSessions {
             snapshots,
             sessions_root,
             local,
-            vault,
             follow,
             mesh_relay,
         } = config;
@@ -226,7 +220,6 @@ impl NodeSessions {
             state: Mutex::new(State::default()),
             approvals,
             execs,
-            vault,
             follow,
             mesh_relay,
         })
@@ -332,19 +325,16 @@ impl NodeSessions {
                 Ok(())
             }
             Body::Vault(vault) => {
-                if let Some(node_vault) = &self.vault {
-                    node_vault.handle(vault);
-                } else {
-                    let answer = Body::VaultResult(VaultResultBody {
-                        request: Some(vault.request),
-                        answer: VaultAnswer::Refused {
-                            code: VaultRefusal::Unavailable,
-                            detail: "this node holds no vault".to_owned(),
-                        },
-                    });
-                    if let Err(full) = self.uplink.send(answer) {
-                        tracing::warn!("node: a vault refusal is dropped: {full}");
-                    }
+                let answer = Body::VaultResult(VaultResultBody {
+                    request: Some(vault.request),
+                    answer: VaultAnswer::Refused {
+                        code: VaultRefusal::Unavailable,
+                        detail: "this node runs sessions and holds no vault: only a vault node (--vault-only) does"
+                            .to_owned(),
+                    },
+                });
+                if let Err(full) = self.uplink.send(answer) {
+                    tracing::warn!("node: a vault refusal is dropped: {full}");
                 }
                 Ok(())
             }

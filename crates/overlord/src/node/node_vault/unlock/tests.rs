@@ -166,11 +166,6 @@ async fn a_vault_node_advertises_its_providers_the_window_calls_and_how_it_unloc
             "authenticate:biometric"
         ]
     );
-    assert_eq!(
-        calls_starting(&rig, "check"),
-        0,
-        "a vault node never asks the node token's check"
-    );
 
     let world = FakeVaultWorld::new();
     world.platform.set_capabilities(None);
@@ -513,27 +508,6 @@ async fn the_node_stopping_closes_every_window_stopped() {
 
 #[tokio::test]
 async fn only_a_biometric_vault_node_answers_unlock() {
-    let world = FakeVaultWorld::new();
-    world.platform.hold(Provider::OnePassword, OP_PASSWORD);
-    let (tx, _sent) = mpsc::unbounded_channel();
-    let grants_node = world.vault(Arc::new(Sent(tx)));
-    grants_node.probe().await;
-    assert_eq!(
-        refusal(
-            &grants_node
-                .answer(unlock_call(Provider::OnePassword, 3600))
-                .await
-        ),
-        VaultRefusal::Unavailable
-    );
-    assert_eq!(
-        refusal(
-            &grants_node
-                .answer(read(&["op://Private/GitHub/token"]))
-                .await
-        ),
-        VaultRefusal::Unavailable
-    );
     let ssh = vault_node(FakeVaultWorld::new(), Authenticate::Ssh).await;
     assert_eq!(
         refusal(

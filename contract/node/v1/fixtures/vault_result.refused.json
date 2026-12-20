@@ -8,8 +8,8 @@
     "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EV4",
     "answer": {
       "kind": "refused",
-      "code": "denied",
-      "detail": "the user refused the approval"
+      "code": "cancelled",
+      "detail": "the user cancelled Touch ID"
     }
   }
 }

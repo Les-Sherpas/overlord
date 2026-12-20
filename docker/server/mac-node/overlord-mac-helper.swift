@@ -1,46 +1,33 @@
-// overlord-vault-helper: the macOS half of a node's vault grants (docs/specs/2026-12-06-privileged-access.md,
-// section 3) and of its own confirm of a command the central asks it to run. The node daemon runs it, one subcommand
-// per run; Rust's `unsafe` ban keeps LocalAuthentication, the Keychain and AppKit out of the daemon itself.
+// overlord-vault-helper: the macOS prompts of a node's helper: a node's confirm of a command the central asks it to
+// run, its native ask, and the vault's Touch ID state (overlord-mac-vault). The wrapper runs it, one subcommand per run;
+// Rust's `unsafe` ban keeps LocalAuthentication and AppKit out of the daemon itself.
 //
-//   check                                              exit 0 Touch ID available, 4 not
-//   approve --reason <text> --timeout <s> --item <it>  Touch ID (or the Mac password), then the item on stdout:
-//                                                      exit 0 secret on stdout; 3 approved, no item; 1 denied or
-//                                                      cancelled (stderr says which); 2 timed out; 4 unavailable
 //   ask --title <text> --kind <password|code> --timeout <s> [--message <text>]
 //                                                      a native prompt (--message its line under the title): exit 0
 //                                                      the text on stdout; 1 cancelled; 2 timed out
 //   biometry-state                                     exit 0 the enrolled fingers' domain state (base64) on stdout,
 //                                                      which changes when a finger is added or removed; 4 Touch ID
 //                                                      unavailable (none enrolled, lid closed, no sensor)
-//   forget-item --item <it>                            the keychain item deleted (absent is fine): exit 0
-//   store --item <it>                                  the item created or replaced from stdin: exit 0
 //   confirm --title <text> --timeout <s>               the full text from stdin in a dialog (scrollable, selectable,
 //                                                      never cut), Approve or Deny; Approve, then Touch ID (or the Mac
 //                                                      password): exit 0 approved; 1 denied or cancelled (stderr says
 //                                                      which); 2 timed out; 4 unavailable
 //
-// Items are login-keychain generic passwords, service `io.spare-cycles.overlord.vault`, account `1password` or
-// `bitwarden`. Secrets and a confirm's text travel only on stdin and stdout; argv holds titles, reasons and item names
-// only. Nothing here writes a secret to stderr.
+// What is typed in an ask and a confirm's text travel only on stdin and stdout; argv holds titles and messages only.
+// Nothing here writes a secret to stderr.
 //
-// The wire subcommands a token may call are the wrapper's table (overlord-mac-helper); biometry-state and forget-item
-// are on no token's row: only overlord-mac-vault, which the wrapper runs for the vault token, calls them.
+// The wire subcommands a token may call are the wrapper's table (overlord-mac-helper); biometry-state is on no token's
+// row: only overlord-mac-vault, which the wrapper runs for the vault token, calls it.
 
 import AppKit
 import Foundation
 import LocalAuthentication
-import Security
-
-let keychainService = "io.spare-cycles.overlord.vault"
-let items: Set<String> = ["1password", "bitwarden"]
 
 enum Exit {
     static let ok: Int32 = 0
     static let refused: Int32 = 1
     static let timedOut: Int32 = 2
-    static let noItem: Int32 = 3
     static let unavailable: Int32 = 4
-    static let failed: Int32 = 5
     static let usage: Int32 = 64
 }
 
@@ -50,10 +37,8 @@ func say(_ text: String) {
 
 func usage(_ why: String) -> Never {
     say("overlord-vault-helper: \(why)")
-    say("usage: overlord-vault-helper check | approve --reason <text> --timeout <s> --item <1password|bitwarden>")
-    say("       | ask --title <text> --kind <password|code> --timeout <s> | store --item <1password|bitwarden>")
+    say("usage: overlord-vault-helper ask --title <text> --kind <password|code> --timeout <s> [--message <text>]")
     say("       | confirm --title <text> --timeout <s> (the text on stdin) | biometry-state")
-    say("       | forget-item --item <1password|bitwarden>")
     exit(Exit.usage)
 }
 
@@ -73,35 +58,11 @@ func required(_ options: [String: String], _ name: String) -> String {
     return value
 }
 
-func itemName(_ options: [String: String]) -> String {
-    let value = required(options, "item")
-    guard items.contains(value) else { usage("--item is 1password or bitwarden, not \(value)") }
-    return value
-}
-
 func seconds(_ options: [String: String]) -> Double {
     guard let value = Double(required(options, "timeout")), value > 0, value <= 600 else {
         usage("--timeout is a number of seconds, 1 to 600")
     }
     return value
-}
-
-func itemQuery(_ item: String) -> [String: Any] {
-    [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: keychainService,
-        kSecAttrAccount as String: item,
-    ]
-}
-
-func readItem(_ item: String) -> Data? {
-    var query = itemQuery(item)
-    query[kSecReturnData as String] = true
-    query[kSecMatchLimit as String] = kSecMatchLimitOne
-    var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    guard status == errSecSuccess, let data = result as? Data, !data.isEmpty else { return nil }
-    return data
 }
 
 func biometryState() -> Never {
@@ -115,22 +76,6 @@ func biometryState() -> Never {
     }
     FileHandle.standardOutput.write(Data(state.base64EncodedString().utf8))
     exit(Exit.ok)
-}
-
-func forgetItem(_ options: [String: String]) -> Never {
-    let item = itemName(options)
-    let status = SecItemDelete(itemQuery(item) as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-        say("the keychain refused to delete the item: \(status)")
-        exit(Exit.failed)
-    }
-    exit(Exit.ok)
-}
-
-func check() -> Never {
-    let context = LAContext()
-    var error: NSError?
-    exit(context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) ? Exit.ok : Exit.unavailable)
 }
 
 final class Outcome: @unchecked Sendable {
@@ -150,28 +95,6 @@ final class Outcome: @unchecked Sendable {
         defer { lock.unlock() }
         return (code, note)
     }
-}
-
-func approve(_ options: [String: String]) -> Never {
-    let reason = required(options, "reason")
-    let timeout = seconds(options)
-    let item = itemName(options)
-    let context = LAContext()
-    var error: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-        say("unavailable")
-        exit(Exit.unavailable)
-    }
-    let (code, note) = authenticate(context, reason, timeout)
-    guard code == Exit.ok else {
-        say(note)
-        exit(code)
-    }
-    guard let secret = readItem(item) else {
-        exit(Exit.noItem)
-    }
-    FileHandle.standardOutput.write(secret)
-    exit(Exit.ok)
 }
 
 /// Ends the modal prompt when its time is up; `fired` tells the prompt it was the timer, not the user.
@@ -196,7 +119,7 @@ func ask(_ options: [String: String]) -> Never {
     alert.messageText = title
     alert.informativeText = options["message"] ?? (kind == "code"
         ? "Overlord uses it once to sign in."
-        : "Overlord keeps it in your login keychain and reads it only after Touch ID.")
+        : "Overlord uses it for this request only.")
     alert.alertStyle = .informational
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Cancel")
@@ -229,7 +152,7 @@ func ask(_ options: [String: String]) -> Never {
     exit(Exit.ok)
 }
 
-/// Touch ID or the Mac password for `reason`, within `timeout`: the exit code and what stderr says, as `approve` has it.
+/// Touch ID or the Mac password for `reason`, within `timeout`: the exit code and what stderr says, as `confirm` has it.
 func authenticate(_ context: LAContext, _ reason: String, _ timeout: Double) -> (Int32, String) {
     let outcome = Outcome()
     let done = DispatchSemaphore(value: 0)
@@ -328,43 +251,16 @@ func confirm(_ options: [String: String]) -> Never {
     exit(code)
 }
 
-func store(_ options: [String: String]) -> Never {
-    let item = itemName(options)
-    let secret = FileHandle.standardInput.readDataToEndOfFile()
-    guard !secret.isEmpty else {
-        say("nothing on stdin to store")
-        exit(Exit.failed)
-    }
-    SecItemDelete(itemQuery(item) as CFDictionary)
-    var attributes = itemQuery(item)
-    attributes[kSecAttrLabel as String] = "Overlord vault: \(item)"
-    attributes[kSecValueData as String] = secret
-    let status = SecItemAdd(attributes as CFDictionary, nil)
-    guard status == errSecSuccess else {
-        say("the keychain refused the item: \(status)")
-        exit(Exit.failed)
-    }
-    exit(Exit.ok)
-}
-
 let arguments = CommandLine.arguments.dropFirst()
 guard let subcommand = arguments.first else { usage("no subcommand") }
 let rest = options(arguments.dropFirst())
 switch subcommand {
-case "check":
-    check()
-case "approve":
-    approve(rest)
 case "ask":
     ask(rest)
-case "store":
-    store(rest)
 case "confirm":
     confirm(rest)
 case "biometry-state":
     biometryState()
-case "forget-item":
-    forgetItem(rest)
 default:
     usage("unknown subcommand \(subcommand)")
 }

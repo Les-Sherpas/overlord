@@ -1,9 +1,10 @@
-//! The machine's half of a grant: the user's approval, the native password prompt and the stored master password
-//! ([`VaultPlatform`]). [`MacHelper`] reaches the Mac's helper (docker/server/mac-node/overlord-mac-helper.swift), a
+//! The machine's half of a vault node's window: Touch ID on the sealed master password, the password sheet, resealing,
+//! and the native prompt for a two-step code ([`VaultPlatform`]). [`MacHelper`] reaches the Mac's helper (docker/server/mac-node/overlord-mac-helper.swift), a
 //! socket-activated launch agent, over the Unix socket `$OVERLORD_NODE_HELPER_SOCKET` ([`HELPER_SOCKET`]; wire in
 //! [`MacHelper::run`]), each request carrying the token of the file `$OVERLORD_NODE_HELPER_TOKEN_FILE` ([`HELPER_TOKEN`]):
 //! the socket's relay reaches a loopback port on the Mac that any local process could open, and the token is what
-//! keeps an approval's secret for this node alone. Without that socket, and in every test process, [`NoHelper`] grants nothing. The same helper
+//! keeps an unlock's secret for this node alone. Without that socket, and in every test process, [`NoHelper`] unlocks
+//! nothing. The same helper
 //! draws the node's local confirm of a command ([`crate::node::local_approval`]).
 
 use std::fmt;
@@ -33,18 +34,6 @@ const SOCKET_MAGIC: &str = "overlord-mac-helper/2";
 const SOCKET_ANSWER_MAX: u64 = 1 << 20;
 /// How long past its own `--timeout` the helper gets before the node kills it.
 const HELPER_GRACE: Duration = Duration::from_secs(15);
-
-/// The user's answer to an approval.
-#[derive(Debug)]
-pub enum Approval {
-    /// Approved; the stored master password of the provider, when there is one.
-    Approved(Option<Secret>),
-    Denied,
-    Cancelled,
-    TimedOut,
-    /// No approval can be drawn here (no Touch ID, no password set, no helper).
-    Unavailable,
-}
 
 /// What a native prompt asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +111,7 @@ pub enum UnlockAnswer {
     Failed(String),
 }
 
-/// The machine's approval, prompt and password store.
+/// The machine's unlock, reseal and prompt.
 pub trait VaultPlatform: Send + Sync + fmt::Debug {
     /// What a vault node can unlock here; none when no helper answers.
     fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>>;
@@ -145,29 +134,11 @@ pub trait VaultPlatform: Send + Sync + fmt::Debug {
         keygen: bool,
     ) -> Pending<'a, Result<(), String>>;
 
-    /// Whether an approval can be drawn here: what the capability probe asks.
-    fn check(&self) -> Pending<'_, bool>;
-
-    /// Draw the approval showing `reason`, at most `timeout`; approved, read `provider`'s stored master password.
-    fn approve<'a>(
-        &'a self,
-        reason: &'a str,
-        timeout: Duration,
-        provider: Provider,
-    ) -> Pending<'a, Approval>;
-
     /// A native prompt titled `title` for a `kind`, at most `timeout`.
     fn ask<'a>(&'a self, title: &'a str, kind: AskKind, timeout: Duration) -> Pending<'a, Asked>;
-
-    /// Store `secret` as `provider`'s master password, replacing the one before.
-    fn store<'a>(
-        &'a self,
-        provider: Provider,
-        secret: &'a Secret,
-    ) -> Pending<'a, Result<(), String>>;
 }
 
-/// No approval can be drawn: no helper socket, a test process.
+/// No unlock can be drawn: no helper socket, a test process.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoHelper;
 
@@ -197,22 +168,8 @@ impl VaultPlatform for NoHelper {
         )))
     }
 
-    fn check(&self) -> Pending<'_, bool> {
-        Box::pin(std::future::ready(false))
-    }
-
-    fn approve<'a>(&'a self, _: &'a str, _: Duration, _: Provider) -> Pending<'a, Approval> {
-        Box::pin(std::future::ready(Approval::Unavailable))
-    }
-
     fn ask<'a>(&'a self, _: &'a str, _: AskKind, _: Duration) -> Pending<'a, Asked> {
         Box::pin(std::future::ready(Asked::Cancelled))
-    }
-
-    fn store<'a>(&'a self, _: Provider, _: &'a Secret) -> Pending<'a, Result<(), String>> {
-        Box::pin(std::future::ready(Err(
-            "this node has no vault helper".to_owned()
-        )))
     }
 }
 
@@ -239,8 +196,8 @@ pub(crate) struct HelperRun {
 }
 
 impl MacHelper {
-    /// The node's helper: the socket [`HELPER_SOCKET`] names, with the token of the file [`HELPER_TOKEN`] names. Never in a test process (`$OVERLORD_UNDER_TEST`, or a
-    /// unit test): a test never draws a prompt nor reads the Mac's Keychain.
+    /// The node's helper: the socket [`HELPER_SOCKET`] names, with the token of the file [`HELPER_TOKEN`] names. Never
+    /// in a test process (`$OVERLORD_UNDER_TEST`, or a unit test): a test never draws a prompt nor Touch ID.
     pub(crate) fn for_node(env: &Env) -> Option<MacHelper> {
         if cfg!(test) || env.get(TEST_MARK).is_some() {
             return None;
@@ -454,47 +411,6 @@ impl VaultPlatform for MacHelper {
         })
     }
 
-    fn check(&self) -> Pending<'_, bool> {
-        Box::pin(async move {
-            self.run(&["check"], None, Duration::from_secs(10))
-                .await
-                .is_some_and(|run| run.code == Some(0))
-        })
-    }
-
-    fn approve<'a>(
-        &'a self,
-        reason: &'a str,
-        timeout: Duration,
-        provider: Provider,
-    ) -> Pending<'a, Approval> {
-        Box::pin(async move {
-            let seconds = timeout.as_secs().to_string();
-            let args = [
-                "approve",
-                "--reason",
-                reason,
-                "--timeout",
-                &seconds,
-                "--item",
-                provider.as_str(),
-            ];
-            let Some(run) = self.run(&args, None, timeout).await else {
-                return Approval::TimedOut;
-            };
-            match run.code {
-                Some(0) if !run.stdout.is_empty() => {
-                    Approval::Approved(Some(Secret::new(run.stdout)))
-                }
-                Some(0 | 3) => Approval::Approved(None),
-                Some(1) if run.stderr.contains("cancelled") => Approval::Cancelled,
-                Some(2) => Approval::TimedOut,
-                Some(4) => Approval::Unavailable,
-                _ => Approval::Denied,
-            }
-        })
-    }
-
     fn ask<'a>(&'a self, title: &'a str, kind: AskKind, timeout: Duration) -> Pending<'a, Asked> {
         Box::pin(async move {
             let seconds = timeout.as_secs().to_string();
@@ -514,31 +430,6 @@ impl VaultPlatform for MacHelper {
                 Some(0) if !run.stdout.is_empty() => Asked::Given(Secret::new(run.stdout)),
                 Some(2) => Asked::TimedOut,
                 _ => Asked::Cancelled,
-            }
-        })
-    }
-
-    fn store<'a>(
-        &'a self,
-        provider: Provider,
-        secret: &'a Secret,
-    ) -> Pending<'a, Result<(), String>> {
-        Box::pin(async move {
-            let args = ["store", "--item", provider.as_str()];
-            match self
-                .run(
-                    &args,
-                    Some(secret.expose().as_bytes()),
-                    Duration::from_secs(30),
-                )
-                .await
-            {
-                Some(run) if run.code == Some(0) => Ok(()),
-                Some(run) => Err(format!(
-                    "the vault helper did not store the password: {}",
-                    super::cli::cut(&run.stderr)
-                )),
-                None => Err("the vault helper did not run".to_owned()),
             }
         })
     }

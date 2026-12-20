@@ -1,18 +1,15 @@
-//! `overlord credential grant|search|run|get` and `overlord vault unlock|lock`: the tools `credential_grant`,
-//! `search_credential`, `with_credentials`, `get_credential`, `unlock_vault` and `lock_vault`
-//! (docs/specs/2026-12-06-privileged-access.md sections 2, 4 and 5). A grant or an unlock window is held by a node,
-//! which the user opens with Touch ID (a window: or from an SSH login); the central only asks it
+//! `overlord credential search|run|get` and `overlord vault unlock|lock`: the tools `search_credential`,
+//! `with_credentials`, `get_credential`, `unlock_vault` and `lock_vault` (design art-kteplztg). An unlock window is held
+//! by a vault node, which the user opens with Touch ID or from an SSH login; the central only asks it
 //! ([`crate::node::link::Links::vault_call`]), runs a command with the values filled ([`crate::vault::run`]), or gives a
 //! value to the calling session's agent as a `$$SECn$$` its bash fills (`get_credential`, taken back when the window
 //! closes). The callers: the user, and the sessions whose role uses the provider ([`crate::roles::vault_providers`]);
 //! any other is refused `role_denied`.
 //!
-//! A grant belongs to the caller that asked for it, as the central authenticated it (the session, or `user`), never as
-//! a tool argument names it: only that caller searches it, resolves through it or reuses it, and only for the items
-//! it names. A window is workspace-wide: a caller with no grant open reads through it.
+//! A window is workspace-wide: every allowed caller finds and reads through it until it closes.
 //!
-//! Every call leaves a `web_audit` row (`vault.grant`, `vault.search`, `vault.use`, `vault.unlock`, `vault.lock`,
-//! `vault.get`): the refs, the command, its directory and how it ended, through the cleaner; never a value.
+//! Every call leaves a `web_audit` row (`vault.search`, `vault.use`, `vault.unlock`, `vault.lock`, `vault.get`): the
+//! refs, the command, its directory and how it ended, through the cleaner; never a value.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,9 +21,7 @@ use overlord_core::clean::{Cleaner, output_transform};
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 use overlord_node_proto::vault::{
-    APPROVAL_WITHIN_S, GRANT_DEFAULT_S, GRANT_REFS_MAX, GrantInfo, Provider, UNLOCK_WITHIN_S,
-    VaultAnswer, VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S, grant_items, items_cover,
-    items_problem,
+    Provider, UNLOCK_WITHIN_S, VaultAnswer, VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S,
 };
 use serde_json::{Value, json};
 
@@ -39,22 +34,16 @@ use crate::profile::Role;
 use crate::rpc::backend::{Backend, SecretCommand};
 use crate::store::stored::stored_text;
 use crate::swarm::panes::session_home;
-use crate::vault::route::{
-    NODE_PREFERENCE_SETTING, choose_node, choose_unlock_node, preference_of,
-};
+use crate::vault::route::{NODE_PREFERENCE_SETTING, choose_unlock_node, preference_of};
 use crate::vault::run::{Run, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S};
 use crate::vault::template::{
-    COMMAND_REFUSAL, Template, check_reason, command_names_ref, parse_duration, parse_entry,
-    parse_provider, refs_of,
+    COMMAND_REFUSAL, Template, check_reason, command_names_ref, parse_entry, parse_provider,
+    refs_of,
 };
-use crate::vault::{CentralGrant, CentralWindow, Registered};
+use crate::vault::{CentralWindow, Registered};
 
-/// How long `credential grant` waits for the node: its 120 s for the user, then the sign-in.
-pub const GRANT_WITHIN: Duration = Duration::from_secs(180);
-/// How long a search or a resolve waits for the node.
+/// How long a find or a read waits for the node.
 pub const READ_WITHIN: Duration = Duration::from_secs(60);
-/// What a grant's answer tells the agent to do next.
-pub const HOW: &str = "search_credential(query) gives refs of the granted items such as op://Vault/Item/field or bw://<id>/<field>; with_credentials(command, env=[\"NAME=<ref>\"], file=…, stdin=…) runs a command with them filled. Another item needs a new credential_grant naming it.";
 
 /// How long `vault unlock` waits for the node: Touch ID, then the password sheet, each up to [`UNLOCK_WITHIN_S`], then
 /// a minute for the sign-in.
@@ -65,7 +54,6 @@ fn unlock_within() -> Duration {
 pub const WINDOW_DEFAULT_S: u32 = 3600;
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
-    registry.set("credential grant", Handler::async_fn(grant_verb))?;
     registry.set("credential search", Handler::async_fn(search_verb))?;
     registry.set("credential run", Handler::async_fn(run_verb))?;
     registry.set("credential get", Handler::async_fn(get_verb))?;
@@ -75,7 +63,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
 
 const GATE: Gate = Gate {
     does: "uses the vault",
-    instead: "a builder or the main session asks with credential_grant, search_credential and with_credentials",
+    instead: "a builder or the main session opens a window with unlock_vault, then uses search_credential, get_credential and with_credentials",
 };
 
 /// Who calls a vault verb and which providers it may use.
@@ -89,7 +77,7 @@ struct Allowance {
 }
 
 impl Allowance {
-    /// The caller a grant belongs to: the asking session, or `user`.
+    /// The caller: the asking session, or `user`.
     fn caller(&self) -> String {
         self.session
             .clone()
@@ -196,9 +184,8 @@ fn audit_vault(
 /// A node's refusal of a vault call, in words naming the node.
 pub fn refusal_text(node: &str, provider: Provider, code: VaultRefusal, detail: &str) -> String {
     match code {
-        VaultRefusal::Denied => format!("the user refused the approval on {node}"),
-        VaultRefusal::Cancelled => format!("the approval on {node} was cancelled"),
-        VaultRefusal::TimedOut => format!("no answer on {node} within {APPROVAL_WITHIN_S} s"),
+        VaultRefusal::Cancelled => format!("the unlock on {node} was cancelled"),
+        VaultRefusal::TimedOut => format!("no answer on {node} in time"),
         VaultRefusal::SignInFailed => {
             format!(
                 "{node} could not sign in to {}: {detail}",
@@ -206,21 +193,7 @@ pub fn refusal_text(node: &str, provider: Provider, code: VaultRefusal, detail: 
             )
         }
         VaultRefusal::Unavailable => {
-            format!("{node} cannot grant {} now: {detail}", provider.as_str())
-        }
-        VaultRefusal::Busy => {
-            format!("another approval waits on the user on {node}: ask again once it is answered")
-        }
-        VaultRefusal::NoGrant => {
-            format!("{node} no longer holds that grant: call credential_grant again ({detail})")
-        }
-        VaultRefusal::OutOfScope => {
-            format!("{node} refused a ref outside the grant's items: {detail}")
-        }
-        VaultRefusal::Exhausted => {
-            format!(
-                "the grant has resolved its {GRANT_REFS_MAX} refs on {node} and is closed: call credential_grant again"
-            )
+            format!("{node} cannot open {} now: {detail}", provider.as_str())
         }
         VaultRefusal::BadRef | VaultRefusal::Invalid => {
             format!("{node} refused: {}: {detail}", code.as_str())
@@ -258,11 +231,8 @@ fn window_refusal(
 /// An answer the call did not ask for.
 fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
     let kind = match answer {
-        VaultAnswer::Granted { .. } => "granted",
         VaultAnswer::Found { .. } => "found",
         VaultAnswer::Resolved { .. } => "resolved",
-        VaultAnswer::Revoked { .. } => "revoked",
-        VaultAnswer::Closed { .. } => "closed",
         VaultAnswer::Refused { .. } => "refused",
         VaultAnswer::Unlocked { .. } => "unlocked",
         VaultAnswer::Locked { .. } => "locked",
@@ -273,9 +243,9 @@ fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
     ))
 }
 
-/// The nodes a grant may go to: every node linked since overlordd started (a revoked one is unlinked), and every
+/// The nodes an unlock may go to: every node linked since overlordd started (a revoked one is unlinked), and every
 /// enrolled node that has not linked, offline.
-pub fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
+fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
     let mut nodes = links.live();
     let unlinked: Vec<LiveNode> = registry::list(db)?
         .into_iter()
@@ -294,172 +264,13 @@ pub fn routable(db: &Db, links: &Links) -> Result<Vec<LiveNode>, Error> {
     Ok(nodes)
 }
 
-/// A grant's answer.
-fn grant_answer(grant: &GrantInfo, node: &str, reused: bool) -> Value {
-    json!({
-        "grant": grant.grant,
-        "node": node,
-        "provider": grant.provider.as_str(),
-        "items": grant.items,
-        "opened_ts": grant.opened_ts,
-        "until_ts": grant.until_ts,
-        "reused": reused,
-        "how": HOW,
-    })
-}
-
-/// Open a grant, or reuse one the caller holds open of the provider (any when none named) covering every item asked.
-async fn grant_verb(mut ctx: Ctx) -> Result<Output, Error> {
-    let links = links(&ctx)?;
-    let now = ctx.now;
-    let k = Keyed::of(&mut ctx)?;
-    let provider = parse_provider(ctx.args.str("provider")).map_err(Error::refused);
-    let duration = ctx
-        .args
-        .str("duration")
-        .map_or(Ok(GRANT_DEFAULT_S), parse_duration)
-        .map_err(Error::refused);
-    let reason = ctx.required("reason")?.to_owned();
-    let items = grant_items(ctx.args.strs("items").unwrap_or_default());
-    let mut detail = json!({
-        "provider": ctx.args.str("provider"),
-        "duration": ctx.args.str("duration"),
-        "reason": reason,
-        "items": items,
-    });
-    let granted = open_grant(&links, &k, provider, duration, &reason, &items).await;
-    if let (Ok((answer, _)), Value::Object(fields)) = (&granted, &mut detail) {
-        for key in ["grant", "node", "reused", "until_ts"] {
-            fields.insert(key.to_owned(), answer[key].clone());
-        }
-    }
-    audit_vault(
-        &k,
-        &links.vault.cleaner,
-        now,
-        "vault.grant",
-        granted.as_ref().ok().map(|(_, node)| node.clone()),
-        granted.as_ref().map(|_| ()),
-        &detail,
-    );
-    Ok(Output::Json(granted?.0))
-}
-
-/// [`grant_verb`]'s work: its answer and the node's name.
-async fn open_grant(
-    links: &Links,
-    k: &Keyed,
-    provider: Result<Option<Provider>, Error>,
-    duration_s: Result<u32, Error>,
-    reason: &str,
-    items: &[String],
-) -> Result<(Value, String), Error> {
-    let (provider, duration_s) = (provider?, duration_s?);
-    check_reason(reason).map_err(Error::refused)?;
-    if let Some(problem) = items_problem(items) {
-        return Err(Error::refused(format!("items: {problem}")));
-    }
-    let allowed = allowance(k)?;
-    let provider = match provider {
-        Some(p) => {
-            allowed.require(p)?;
-            Some(p)
-        }
-        // A role of one provider grants that one.
-        None if allowed.providers.len() == 1 => allowed.providers.first().copied(),
-        None => None,
-    };
-    let session = allowed.caller();
-    // A grant open already goes back to its node, which reuses it only once its vault session still works there.
-    let open = links.vault_grants().into_iter().find(|g| {
-        g.info.session == session
-            && provider.is_none_or(|p| g.info.provider == p)
-            && items_cover(&g.info.items, items)
-    });
-    let (node_id, node_name, provider) = if let Some(open) = open {
-        (open.node, open.node_name, open.info.provider)
-    } else {
-        let (candidates, preference) = {
-            let db = k.db();
-            let preference = stored_text(&db, &k.key, NODE_PREFERENCE_SETTING, "")?;
-            (routable(&db, links)?, preference_of(&preference))
-        };
-        let (node, provider) =
-            choose_node(&candidates, &preference, provider).map_err(Error::refused)?;
-        (node.id.clone(), node.name.clone(), provider)
-    };
-    let call = VaultCall::Grant {
-        provider,
-        duration_s,
-        reason: reason.to_owned(),
-        session,
-        items: items.to_vec(),
-    };
-    match links.vault_call(&node_id, call, GRANT_WITHIN).await? {
-        VaultAnswer::Granted { grant, reused } => {
-            Ok((grant_answer(&grant, &node_name, reused), node_name))
-        }
-        VaultAnswer::Refused { code, detail } => Err(Error::refused(
-            links
-                .vault
-                .cleaner
-                .clean(&refusal_text(&node_name, provider, code, &detail)),
-        )),
-        other => Err(unexpected(&node_name, &other)),
-    }
-}
-
-/// The grant a search or a run of `session` uses, of the grants `session` holds: `named`, else the only one open.
-/// Another session's grant is never picked: named, it is refused as one not open.
-pub fn pick_grant(
-    open: Vec<CentralGrant>,
-    session: &str,
-    named: Option<&str>,
-) -> Result<CentralGrant, Error> {
-    let open: Vec<CentralGrant> = open
-        .into_iter()
-        .filter(|g| g.info.session == session)
-        .collect();
-    if let Some(id) = named {
-        return open
-            .into_iter()
-            .find(|g| g.info.grant == id)
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "no vault grant {id} is open: call credential_grant, which answers the grant's id"
-                ))
-            });
-    }
-    match open.len() {
-        0 => Err(Error::refused(
-            "no vault grant is open: call credential_grant first",
-        )),
-        1 => open
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::internal("one grant")),
-        _ => Err(Error::refused(format!(
-            "several vault grants are open ({}): name one with grant",
-            open.iter()
-                .map(|g| format!(
-                    "{} {} on {}",
-                    g.info.grant,
-                    g.info.provider.as_str(),
-                    g.node_name
-                ))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
-    }
-}
-
-/// Search the grant's vault: refs only.
+/// Find refs through the open windows: refs only.
 async fn search_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let links = links(&ctx)?;
     let now = ctx.now;
     let k = Keyed::of(&mut ctx)?;
     let query = ctx.required("query")?.to_owned();
-    let found = search(&links, &k, ctx.args.str("grant"), &query).await;
+    let found = search(&links, &k, &query).await;
     let detail = json!({
         "query": query,
         "node": found.as_ref().ok().map(|f| f.nodes.join(",")),
@@ -477,20 +288,15 @@ async fn search_verb(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(found?.answer))
 }
 
-/// What a search found, and where: the grant's id or the windows' providers, and the nodes asked.
+/// What a search found, and where: the windows' providers, and the nodes asked.
 struct Searched {
     answer: Value,
     target: String,
     nodes: Vec<String>,
 }
 
-/// Search the caller's grant; with no grant of its open and none named, every open window of a provider its role uses.
-async fn search(
-    links: &Links,
-    k: &Keyed,
-    grant: Option<&str>,
-    query: &str,
-) -> Result<Searched, Error> {
+/// Find through every open window of a provider the caller's role uses; refused when none is open.
+async fn search(links: &Links, k: &Keyed, query: &str) -> Result<Searched, Error> {
     let allowed = allowance(k)?;
     let session = allowed.caller();
     let windows: Vec<CentralWindow> = allowed
@@ -498,35 +304,12 @@ async fn search(
         .iter()
         .filter_map(|p| links.window_node(*p))
         .collect();
-    if through_window(links, &session, grant) && !windows.is_empty() {
-        return search_windows(links, &session, &windows, query).await;
+    if windows.is_empty() {
+        return Err(Error::refused(
+            "no_window: no vault window is open on an online node: call unlock_vault first",
+        ));
     }
-    let grant = pick_grant(links.vault_grants(), &session, grant)?;
-    let call = VaultCall::Search {
-        grant: grant.info.grant.clone(),
-        query: query.to_owned(),
-        session: Some(session),
-    };
-    match links.vault_call(&grant.node, call, READ_WITHIN).await? {
-        VaultAnswer::Found { items } => Ok(Searched {
-            answer: json!({ "grant": grant.info.grant, "items": items }),
-            target: grant.info.grant,
-            nodes: vec![grant.node_name],
-        }),
-        VaultAnswer::Refused { code, detail } => Err(Error::refused(links.vault.cleaner.clean(
-            &refusal_text(&grant.node_name, grant.info.provider, code, &detail),
-        ))),
-        other => Err(unexpected(&grant.node_name, &other)),
-    }
-}
-
-/// Whether `session`'s call reads through a window rather than a grant: it names no grant and holds none open.
-fn through_window(links: &Links, session: &str, grant: Option<&str>) -> bool {
-    grant.is_none()
-        && !links
-            .vault_grants()
-            .iter()
-            .any(|g| g.info.session == session)
+    search_windows(links, &session, &windows, query).await
 }
 
 /// `find` on each of `windows`' nodes: every item found, in the windows' order.
@@ -582,7 +365,7 @@ pub fn check_command(command: &str, cleaner: &Cleaner) -> Result<(), Error> {
     Ok(())
 }
 
-/// The run the options describe, before its grant and values: refused for a malformed entry or timeout.
+/// The run the options describe, before its window and values: refused for a malformed entry or timeout.
 fn run_of(ctx: &Ctx, cwd: PathBuf) -> Result<Run, Error> {
     let entries = |key: &str| -> Result<Vec<(String, Template)>, Error> {
         ctx.args
@@ -675,12 +458,9 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         }
         Err(e) => Err(e),
     };
-    let grant = ctx.args.str("grant").map(str::to_owned);
     drop(ctx);
     let ran = match prepared {
-        Ok((allowed, run)) => {
-            use_credentials(&links, run, &allowed, grant.as_deref(), &env, &mut detail).await
-        }
+        Ok((allowed, run)) => use_credentials(&links, run, &allowed, &env, &mut detail).await,
         Err(e) => Err(e),
     };
     if let (Ok(ran), Value::Object(fields)) = (&ran, &mut detail) {
@@ -694,7 +474,7 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         now,
         "vault.use",
         detail
-            .get("grant")
+            .get("window")
             .and_then(Value::as_str)
             .map(str::to_owned),
         ran.as_ref().map(|_| ()),
@@ -716,77 +496,46 @@ fn names_of(entries: Option<&[String]>) -> Vec<String> {
         .collect()
 }
 
-/// [`run_verb`]'s work once `run` is read: check, resolve on the caller's grant's node (with no grant of its open and
-/// none named, through the open window of the refs' provider), run with `env` (overlordd's) less the vault's
-/// variables. `detail` gains the grant or window, node, refs and cwd.
+/// [`run_verb`]'s work once `run` is read: check, read the refs through the open window of their provider, run with
+/// `env` (overlordd's) less the vault's variables. `detail` gains the window, node, refs and cwd.
 async fn use_credentials(
     links: &Links,
     run: Run,
     allowed: &Allowance,
-    grant: Option<&str>,
     env: &overlord_core::Env,
     detail: &mut Value,
 ) -> Result<Value, Error> {
-    let cleaner = &links.vault.cleaner;
-    check_command(&run.command, cleaner)?;
-    let session = allowed.caller();
-    let session = session.as_str();
+    check_command(&run.command, &links.vault.cleaner)?;
     let provider = run
         .templates()
         .flat_map(Template::refs)
-        .find_map(Provider::of_ref);
-    if let Some(provider) = provider
-        && through_window(links, session, grant)
-        && let Some(window) = links.window_node(provider)
-    {
-        allowed.require(provider)?;
-        return run_through_window(links, run, session, &window, env, detail).await;
-    }
-    let grant = pick_grant(links.vault_grants(), session, grant)?;
-    let refs = refs_of(run.templates(), grant.info.provider).map_err(Error::refused)?;
+        .find_map(Provider::of_ref)
+        .ok_or_else(|| {
+            Error::refused(
+                "no ref to fill: name op://Vault/Item/field or bw://<id>/<field> refs in env, file or stdin, as search_credential prints them",
+            )
+        })?;
+    allowed.require(provider)?;
+    let window = links.window_node(provider).ok_or_else(|| {
+        Error::refused(format!(
+            "no_window: no {} window is open on an online node: call unlock_vault first",
+            provider.as_str()
+        ))
+    })?;
+    let refs = refs_of(run.templates(), window.info.provider).map_err(Error::refused)?;
     if let Value::Object(fields) = detail {
-        fields.insert("grant".to_owned(), json!(grant.info.grant));
-        fields.insert("node".to_owned(), json!(grant.node_name));
+        fields.insert("window".to_owned(), json!(window.info.provider.as_str()));
+        fields.insert("node".to_owned(), json!(window.node_name));
         fields.insert("refs".to_owned(), json!(refs));
         fields.insert("cwd".to_owned(), json!(run.cwd));
     }
-    let call = VaultCall::Resolve {
-        grant: grant.info.grant.clone(),
-        refs: refs.clone(),
-        session: Some(session.to_owned()),
-    };
-    let values = match links.vault_call(&grant.node, call, READ_WITHIN).await? {
-        VaultAnswer::Resolved { values } => values,
-        VaultAnswer::Refused { code, detail } => {
-            return Err(Error::refused(cleaner.clean(&refusal_text(
-                &grant.node_name,
-                grant.info.provider,
-                code,
-                &detail,
-            ))));
-        }
-        other => return Err(unexpected(&grant.node_name, &other)),
-    };
-    let values: BTreeMap<String, Vec<u8>> = values
-        .into_iter()
-        .map(crate::vault::value_of)
-        .collect::<Result<_, _>>()
-        .map_err(|why| Error::internal(format!("node {}: {why}", grant.node_name)))?;
-    for value in values.values() {
-        crate::vault::run::hold(cleaner, value);
-    }
-    if let Some(missing) = refs.iter().find(|r| !values.contains_key(*r)) {
-        return Err(Error::internal(format!(
-            "node {} answered no value for {missing}",
-            grant.node_name
-        )));
-    }
-    let ran = crate::vault::run::run(&run, &values, env, cleaner).await?;
+    let values = read_window(links, &window, refs, &allowed.caller()).await?;
+    let ran = crate::vault::run::run(&run, &values, env, &links.vault.cleaner).await?;
     Ok(serde_json::to_value(ran)?)
 }
 
 /// The values `refs` name, read through `window` for `session`: each joins the cleaner before anything else sees it.
-async fn read_window(
+pub(crate) async fn read_window(
     links: &Links,
     window: &CentralWindow,
     refs: Vec<String>,
@@ -826,27 +575,6 @@ async fn read_window(
         )));
     }
     Ok(values)
-}
-
-/// [`use_credentials`] through an open window: the refs read on its node, then the run.
-async fn run_through_window(
-    links: &Links,
-    run: Run,
-    session: &str,
-    window: &CentralWindow,
-    env: &overlord_core::Env,
-    detail: &mut Value,
-) -> Result<Value, Error> {
-    let refs = refs_of(run.templates(), window.info.provider).map_err(Error::refused)?;
-    if let Value::Object(fields) = detail {
-        fields.insert("window".to_owned(), json!(window.info.provider.as_str()));
-        fields.insert("node".to_owned(), json!(window.node_name));
-        fields.insert("refs".to_owned(), json!(refs));
-        fields.insert("cwd".to_owned(), json!(run.cwd));
-    }
-    let values = read_window(links, window, refs, session).await?;
-    let ran = crate::vault::run::run(&run, &values, env, &links.vault.cleaner).await?;
-    Ok(serde_json::to_value(ran)?)
 }
 
 /// The provider a ref names, refused for one that is no `op://…` or `bw://…` ref.
@@ -1173,31 +901,9 @@ fn register_refusal(cleaner: &Cleaner, session: &str, e: &Error) -> Error {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use overlord_core::clean::Cleaner;
-    use overlord_node_proto::NodeId;
-    use overlord_node_proto::vault::{GrantInfo, Provider, VaultRefusal};
+    use overlord_node_proto::vault::{Provider, VaultRefusal};
 
-    use super::{check_command, pick_grant, refusal_text};
-    use crate::vault::CentralGrant;
-
-    fn open(id: &str) -> CentralGrant {
-        open_of(id, "Ann")
-    }
-
-    fn open_of(id: &str, session: &str) -> CentralGrant {
-        CentralGrant {
-            node: NodeId("n1".to_owned()),
-            node_name: "laptop".to_owned(),
-            info: GrantInfo {
-                grant: id.to_owned(),
-                provider: Provider::OnePassword,
-                session: session.to_owned(),
-                items: vec!["GitHub".to_owned()],
-                reason: "deploy".to_owned(),
-                opened_ts: 1.0,
-                until_ts: 2.0,
-            },
-        }
-    }
+    use super::{check_command, refusal_text};
 
     #[test]
     fn a_command_holding_a_ref_or_a_value_handed_out_is_refused() {
@@ -1242,64 +948,16 @@ mod tests {
     }
 
     #[test]
-    fn the_grant_is_the_one_named_else_the_only_one_open() {
-        let none = pick_grant(Vec::new(), "Ann", None).unwrap_err();
-        assert_eq!(
-            none.message(),
-            "no vault grant is open: call credential_grant first"
-        );
-        assert_eq!(
-            pick_grant(vec![open("g1")], "Ann", None)
-                .unwrap()
-                .info
-                .grant,
-            "g1"
-        );
-        let several = pick_grant(vec![open("g1"), open("g2")], "Ann", None).unwrap_err();
-        assert!(
-            several.message().contains("name one with grant"),
-            "{several:?}"
-        );
-        assert_eq!(
-            pick_grant(vec![open("g1"), open("g2")], "Ann", Some("g2"))
-                .unwrap()
-                .info
-                .grant,
-            "g2"
-        );
-        assert!(pick_grant(vec![open("g1")], "Ann", Some("g9")).is_err());
-    }
-
-    #[test]
-    fn another_session_s_grant_is_never_picked() {
-        let held = || vec![open_of("g1", "Ann"), open_of("g2", "Rex")];
-        assert_eq!(
-            pick_grant(held(), "Rex", None).unwrap().info.grant,
-            "g2",
-            "Ann's grant does not count as open for Rex"
-        );
-        let named = pick_grant(held(), "Rex", Some("g1")).unwrap_err();
-        assert_eq!(
-            named.message(),
-            "no vault grant g1 is open: call credential_grant, which answers the grant's id"
-        );
-        assert!(pick_grant(vec![open_of("g1", "Ann")], "Lead", None).is_err());
-    }
-
-    #[test]
     fn each_refusal_names_the_node() {
         let said = |code| refusal_text("laptop", Provider::OnePassword, code, "wrong password");
         assert_eq!(
-            said(VaultRefusal::Denied),
-            "the user refused the approval on laptop"
-        );
-        assert_eq!(
             said(VaultRefusal::Cancelled),
-            "the approval on laptop was cancelled"
+            "the unlock on laptop was cancelled"
         );
+        assert_eq!(said(VaultRefusal::TimedOut), "no answer on laptop in time");
         assert_eq!(
-            said(VaultRefusal::TimedOut),
-            "no answer on laptop within 120 s"
+            said(VaultRefusal::NoWindow),
+            "no 1password window is open on laptop any more: call unlock_vault again"
         );
         assert_eq!(
             said(VaultRefusal::SignInFailed),

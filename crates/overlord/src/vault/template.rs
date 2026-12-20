@@ -1,48 +1,22 @@
-//! What the credential verbs take (spec sections 2 and 5): a grant's duration and reason, a provider's name, and the
+//! What the credential verbs take (spec sections 2 and 5): an unlock's reason, a provider's name, and the
 //! templates `with_credentials` fills: text in which `{{op://…}}` or `{{bw://…}}` marks a value. An `env` or `file`
 //! entry whose whole value is one ref may name it bare (`GH_TOKEN=op://Private/GitHub/token`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use overlord_node_proto::vault::{GRANT_MAX_S, GRANT_MIN_S, Provider, RESOLVE_REFS_MAX};
+use overlord_node_proto::vault::{Provider, RESOLVE_REFS_MAX};
 
 /// The longest reason, in characters.
 pub const REASON_MAX_CHARS: usize = 200;
 /// What a refusal of a ref or a value in `command` says.
 pub const COMMAND_REFUSAL: &str = "refs go in env, file or stdin, never in the command";
 
-/// A grant's duration in seconds: `5m` to `360m` in minutes, or `1h` to `6h` in whole hours.
-pub fn parse_duration(text: &str) -> Result<u32, String> {
-    let text = text.trim();
-    let refused = || {
-        format!(
-            "duration {text}: it is 5m to 360m in minutes, or 1h to 6h in whole hours, e.g. 15m or 2h"
-        )
-    };
-    let (number, per) = if let Some(hours) = text.strip_suffix('h') {
-        (hours, 3600)
-    } else if let Some(minutes) = text.strip_suffix('m') {
-        (minutes, 60)
-    } else {
-        return Err(refused());
-    };
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(refused());
-    }
-    number
-        .parse::<u32>()
-        .ok()
-        .and_then(|n| n.checked_mul(per))
-        .filter(|s| (GRANT_MIN_S..=GRANT_MAX_S).contains(s))
-        .ok_or_else(refused)
-}
-
-/// A grant's reason: 1 to [`REASON_MAX_CHARS`] characters, not blank.
+/// An unlock's reason: 1 to [`REASON_MAX_CHARS`] characters, not blank.
 pub fn check_reason(reason: &str) -> Result<(), String> {
     let chars = reason.chars().count();
     if reason.trim().is_empty() || chars > REASON_MAX_CHARS {
         return Err(format!(
-            "reason: 1 to {REASON_MAX_CHARS} characters saying why the grant is needed (this one has {chars})"
+            "reason: 1 to {REASON_MAX_CHARS} characters saying why the window is needed (this one has {chars})"
         ));
     }
     Ok(())
@@ -188,7 +162,7 @@ pub fn refs_of<'t>(
     for reference in templates.into_iter().flat_map(Template::refs) {
         if Provider::of_ref(reference) != Some(provider) {
             return Err(format!(
-                "{reference} is not a {} ref, and the grant is of {}: its refs start {}",
+                "{reference} is not a {} ref, and the window is of {}: its refs start {}",
                 provider.as_str(),
                 provider.as_str(),
                 match provider {
@@ -232,21 +206,6 @@ mod tests {
         Template, check_reason, command_names_ref, parse_duration, parse_entry, parse_provider,
         refs_of,
     };
-
-    #[test]
-    fn a_duration_is_5m_to_360m_or_1h_to_6h() {
-        assert_eq!(parse_duration("5m").unwrap(), 300);
-        assert_eq!(parse_duration("15m").unwrap(), 900);
-        assert_eq!(parse_duration("1h").unwrap(), 3600);
-        assert_eq!(parse_duration("6h").unwrap(), 6 * 3600);
-        assert_eq!(parse_duration("90m").unwrap(), 5400);
-        assert_eq!(parse_duration("360m").unwrap(), 6 * 3600);
-        for refused in [
-            "7h", "0m", "4m", "0h", "361m", "1.5h", "h", "", "2", "2d", "-1h", "+2h",
-        ] {
-            assert!(parse_duration(refused).is_err(), "{refused}");
-        }
-    }
 
     #[test]
     fn a_reason_is_1_to_200_characters() {
@@ -308,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn refs_are_distinct_of_the_grant_s_provider_and_at_least_one() {
+    fn refs_are_distinct_of_the_window_s_provider_and_at_least_one() {
         let a = Template::of_value("op://V/I/a").unwrap();
         let b = Template::parse("{{op://V/I/a}}:{{op://V/I/b}}").unwrap();
         assert_eq!(

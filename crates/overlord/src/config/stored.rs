@@ -645,9 +645,9 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "Nodes: where a vault grant goes first".to_owned(),
+        label: |_| "Nodes: where a vault unlock goes first".to_owned(),
         note: |_| {
-            "Node names, comma-separated: a credential grant goes to the first of them that is online and can grant the password manager asked for, then to any other such node by id. Empty: by node id alone."
+            "Node names, comma-separated: an unlock_vault goes to the first of them that is online and can open the password manager asked for with Touch ID, then to any other such node by id. Empty: by node id alone."
                 .to_owned()
         },
         ..plain(
