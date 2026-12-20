@@ -3,8 +3,9 @@
 // calls it (`merge_call`), and overlord lands it itself (brings it up to date with its base, waits for its checks,
 // merges through the GitHub API). `gh pr merge` (`--admin` included) and the merge API are refused to every session. A
 // plain `git push` to a protected branch follows the user's `guard.push` ladder (refused by default; under the asking
-// levels it passes after a yes the main session gave for that repository, branch and session); a force push and a
-// deletion are always refused. This file holds no rule: every verdict is `overlord guard check`'s.
+// levels it passes after a yes the main session gave for that repository, branch and session); a force push also
+// follows `guard.push-force` (refuse by default, ask, with-lease, allow); a deletion is always refused. This file holds
+// no rule: every verdict is `overlord guard check`'s.
 //
 // In a session overlord started (`OVERLORD_SESSION`/`OVERLORD_PROFILE`/`OVERLORD_MAIN` from overlordd's session env), every `bash` command, `eval`
 // cell and other tool call is checked before it runs by `overlord guard check` (`crates/overlord/src/guard/`). These

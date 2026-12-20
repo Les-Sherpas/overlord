@@ -5,7 +5,7 @@ use overlord_db::{Db, testdb};
 use overlord_node_proto::ExecBody;
 
 use super::refusal;
-use crate::config::stored::PROTECTED_PUSH;
+use crate::config::stored::{FORCE_PUSH, PROTECTED_PUSH};
 use crate::store::stored::store_value;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
@@ -173,6 +173,34 @@ fn a_push_to_a_protected_branch_follows_the_workspace_s_push_ladder() {
     );
 }
 
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// `git push` to `main` of `o/r` by URL, with `flags` before the remote and `spec` as its refspec.
+fn push_main(flags: &[&str], spec: &str) -> ExecBody {
+    let mut argv = vec!["git", "push"];
+    argv.extend_from_slice(flags);
+    argv.extend_from_slice(&["https://github.com/o/r", spec]);
+    exec(&argv)
+}
+
+/// The pushes of `main` the audit trail holds: each `pushed` event's detail, oldest first.
+fn pushed_details(db: &Db) -> Vec<String> {
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT detail FROM protected_push_event
+              WHERE workspace=?1 AND repo='o/r' AND branch='main' AND kind='pushed' ORDER BY id",
+        )
+        .unwrap();
+    stmt.query_map([KEY], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap()
+}
+
+/// Each `guard.push-force` mode against a plain push, `--force`, `+main`, a bare lease, a pinned lease and a deletion,
+/// with `guard.push` at `off` (so a plain push goes through): what passes, and that each push let through lands in the
+/// audit trail with how it forced. A deletion is refused in every mode.
 #[test]
 fn a_command_whose_push_target_lives_in_the_node_s_git_state_is_refused_not_guessed() {
     let db = world();

@@ -29,13 +29,19 @@ fn level(s: &Suite, level: &str) {
 }
 
 #[test]
-fn the_status_reads_the_level_its_window_and_no_yes_on_by_default() {
+fn the_status_reads_the_level_its_window_the_force_mode_and_no_yes_on_by_default() {
     let s = Suite::new();
     let ran = push(&s, Some(ANN), "status", &[]);
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert_eq!(
         ran.json(),
-        json!({ "level": "on", "window_minutes": 1440, "grants": [] })
+        json!({
+            "level": "on",
+            "window_minutes": 1440,
+            "grants": [],
+            "force_mode": "refuse",
+            "force_grants": [],
+        })
     );
 }
 

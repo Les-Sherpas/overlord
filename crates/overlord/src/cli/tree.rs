@@ -418,22 +418,28 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                     Opt::flag("json").help("print the machine-readable JSON instead of the table"),
                 ])),
             ])),
-            ("push", group("a plain `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level and every live yes. A force push and a branch deletion stay refused at every level. The levels, and the main-only setting that picks one (`guard.push`), are Settings → Merge", vec![
-                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask until revoked that branch's window, under ask once until you revoke it; under off it gives nothing, none needed; under on it refuses.", vec![
+            ("push", group("a `git push` to a protected branch (main, master, the default): the user's ladder, as `admin`. A session requests (`request`); the main session, on the user's word, gives the yes (`ask`); a yes is ended with `revoke`; `status` reads the level, the force mode and every live yes. A force push also needs `guard.push-force` (refuse, ask, with-lease, allow; default refuse): under `ask` its yes is asked and given with `force`, covers one force push of that branch by that session and stands for the `guard.push` yes. A branch deletion stays refused at every level. The levels, and the main-only settings that pick them (`guard.push`, `guard.push-force`), are Settings → Merge", vec![
+                ("ask", keyed_verb("Give a session the user's yes to push to a protected branch, only on the user's word. It covers that branch of that repository for that session: under ask every time one push, under ask until revoked that branch's window, under ask once until you revoke it; under off it gives nothing, none needed; under on it refuses.\n\nWith `force`, a yes to FORCE-push that branch once (it rewrites its history), only under `guard.push-force` `ask`; the card names the old and new tips when given.", vec![
                     Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").required().help("the branch's short name, e.g. main"),
                     Opt::string("session").required().help("the session that may push with it"),
+                    Opt::flag("force").help("a yes to FORCE-push the branch once (guard.push-force ask), not a plain push"),
+                    Opt::string("old").help("with force: the tip the force push replaces, as the request named it"),
+                    Opt::string("new").help("with force: the tip the force push puts, as the request named it"),
                 ])),
-                ("request", keyed_verb("Ask the main session for a yes to `git push` to a protected branch. It gives you nothing; the yes arrives from the main session.", vec![
+                ("request", keyed_verb("Ask the main session for a yes to `git push` to a protected branch, or with `force` to FORCE-push it once (only under `guard.push-force` `ask`). It gives you nothing; the yes arrives from the main session.", vec![
                     Opt::string("repo").required().help("owner/name of the repository, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").required().help("the branch's short name, e.g. main"),
+                    Opt::flag("force").help("ask to FORCE-push the branch (it rewrites its history), not a plain push"),
+                    Opt::string("old").help("with force: the branch's current tip the force push replaces (`git ls-remote origin refs/heads/<branch>`)"),
+                    Opt::string("new").help("with force: the commit the force push puts (`git rev-parse HEAD`)"),
                 ])),
                 ("revoke", keyed_verb("End a push yes for a repository: drop your own; the main session names whose, or ends every session's.", vec![
                     Opt::string("repo").required().help("owner/name, e.g. Les-Sherpas/skills"),
                     Opt::string("branch").help("end only the yeses on this branch; default: every branch of the repository"),
                     Opt::string("session").help("whose yes to end; default: the caller's own (the main session and the user: every session's)"),
                 ])),
-                ("status", keyed_verb("Read the push level, its window and every live yes: who it is for, which repository and branch, and when it lapses.", vec![
+                ("status", keyed_verb("Read the push level, its window, the force push mode and every live yes, force yeses included: who it is for, which repository and branch, and when it lapses.", vec![
                     Opt::flag("json").help("print the machine-readable JSON instead of the table"),
                 ])),
             ])),

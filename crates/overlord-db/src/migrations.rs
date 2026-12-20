@@ -1527,6 +1527,26 @@ END;",
              ALTER TABLE roles DROP COLUMN vault;",
         )
     },
+    // 136: a force push to a protected branch becomes the user's choice too (`guard.push-force`). Under its `ask` mode
+    // the main session, on the user's word, gives a session a yes to force-push one branch, stored in
+    // `protected_force_push_grant` (one row per repository, branch and session, spent by the force push it lets
+    // through), with the old and new tips the request named, when it named them. Its requests, yeses, ends and every
+    // force push land in `protected_push_event`, as plain pushes do.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE protected_force_push_grant (
+                workspace TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                session TEXT NOT NULL,
+                granted_by TEXT NOT NULL,
+                granted_ts REAL NOT NULL,
+                old_sha TEXT,
+                new_sha TEXT,
+                PRIMARY KEY (workspace, repo, branch, session)
+            ) WITHOUT ROWID;",
+        )
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.

@@ -20,7 +20,9 @@ use serde_json::Value;
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Caller, Gate, require_main_or_user, require_session};
-use crate::config::stored::{ADMIN_MERGE, PROTECTED_PUSH, TICKET_TTL_MAX, TICKET_TTL_MIN};
+use crate::config::stored::{
+    ADMIN_MERGE, FORCE_PUSH, PROTECTED_PUSH, TICKET_TTL_MAX, TICKET_TTL_MIN,
+};
 use crate::github_app::daemon::DaemonGithub;
 use crate::locks::lock;
 use crate::merge::attach::{
@@ -1758,20 +1760,44 @@ fn admin_status(ctx: &Ctx) -> Result<Output, Error> {
     })))
 }
 
+/// The tips a force push request or yes names (`--old`, `--new`), when it names them.
+fn tips_of(ctx: &Ctx) -> (Option<String>, Option<String>) {
+    (
+        ctx.args.str("old").map(str::to_owned),
+        ctx.args.str("new").map(str::to_owned),
+    )
+}
+
 /// `merge push ask`: the main session, on the user's word, or the user gives `session` a yes to `git push` to a
 /// protected `branch` of `repo` ([`push_grants`]). A session never gives itself one (`merge push request` is what it
-/// calls). Under `off` it gives nothing and answers that no yes or approval is needed; refused under `on`.
+/// calls). Under `off` it gives nothing and answers that no yes or approval is needed; refused under `on`. With
+/// `--force` it gives a yes to FORCE-push that branch once, only under `guard.push-force` `ask`
+/// ([`push_grants::grant_force`]).
 async fn push_ask(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let repo = ctx.required("repo")?.to_owned();
     let branch = ctx.required("branch")?.to_owned();
     let session = ctx.required("session")?.to_owned();
+    let force = ctx.args.flag("force");
+    let (old, new) = tips_of(&ctx);
     let gate = Gate {
         does: "gives a push yes",
         instead: "ask the main session to relay the user's yes (`merge push request`)",
     };
     let by = require_main_or_user(&k.db, &k.key, &gate, &k.caller)?
         .unwrap_or_else(|| "the user".to_owned());
+    if force {
+        let db = k.db();
+        let tips = push_grants::Tips {
+            old: old.as_deref(),
+            new: new.as_deref(),
+        };
+        let given =
+            push_grants::grant_force(&db, &k.key, &repo, &branch, &session, tips, &by, ctx.now)?;
+        return Ok(Output::Json(
+            serde_json::to_value(given).map_err(Error::internal)?,
+        ));
+    }
     let given = {
         let db = k.db();
         if stance(push_grants::level(&db, &k.key)?) == Stance::Allow {
@@ -1794,6 +1820,8 @@ async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
     let notify = RpcNotify::new(ctx.rpc()?);
     let repo = ctx.required("repo")?.to_owned();
     let branch = ctx.required("branch")?.to_owned();
+    let force = ctx.args.flag("force");
+    let (old, new) = tips_of(&ctx);
     let gate = Gate {
         does: "requests a push yes",
         instead: "ask the session that holds the work to request it",
@@ -1803,11 +1831,11 @@ async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
         let db = k.db();
         push_grants::request(&db, &k.key, &repo, &branch, &caller, ctx.now)?
     };
-    let subject = format!("{repo}@{branch}");
-    let body = format!(
-        "{caller} asks to `git push` to `{branch}` of {repo} (a plain push: a force push and a deletion stay refused); \
-         `guard.push` is `{level}`. If the user says yes: `merge push ask --repo {repo} --branch {branch} --session {caller}`."
-    );
+    let subject = if force {
+        format!("{repo}@{branch} (force)")
+    } else {
+        format!("{repo}@{branch}")
+    };
     let notice = Notice {
         tag: "merge-push",
         subject: &subject,
@@ -1818,6 +1846,7 @@ async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(serde_json::json!({
         "repo": repo,
         "branch": branch,
+        "force": force,
         "level": level,
         "main_told": told,
     })))
@@ -1861,6 +1890,8 @@ fn push_status(ctx: &Ctx) -> Result<Output, Error> {
         "level": push_grants::level(db, key)?,
         "window_minutes": push_grants::window_minutes(db, key)?,
         "grants": grants,
+        "force_mode": push_grants::force_mode(db, key)?,
+        "force_grants": push_grants::force_grants(db, key)?,
     })))
 }
 

@@ -15,8 +15,8 @@ use overlord_core::Env;
 use overlord_core::clock::to_ms;
 use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::guard::{
-    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, Rule, ScanHit, ScanKind, Standing,
-    collect_defs,
+    Defs, FileKind, ForcePush, Forced, Probe, ProbeError, ProtectedPush, RepoForm, RowRef, Rule,
+    ScanHit, ScanKind, Standing, collect_defs,
 };
 use overlord_core::physical_path::physical_path;
 use serde_json::{Value, json};
@@ -365,6 +365,17 @@ impl<'a> HostProbe<'a> {
         super::facts::fetch(self.env, key, Some(&row)).is_some_and(|facts| facts.protected_push)
     }
 
+    /// What a force push to `branch` of `repo` may do for this session, as overlordd answers `guard facts` for that
+    /// branch: refused when overlordd cannot be reached, as the default `guard.push-force` is.
+    fn fetch_force_permission(&self, key: &str, repo: &str, branch: &str) -> ForcePush {
+        let row = RowRef {
+            repo: Some(repo.to_owned()),
+            branch: Some(branch.to_owned()),
+            ..RowRef::default()
+        };
+        super::facts::fetch(self.env, key, Some(&row)).map_or(ForcePush::Refused, |f| f.force_push)
+    }
+
     /// Whether the orchestrator may push to `branch` of `repo` for a renumber, as overlordd answers `guard facts` for
     /// that branch: false when overlordd cannot be reached.
     fn fetch_renumber_permission(&self, key: &str, repo: &str, branch: &str) -> bool {
@@ -378,21 +389,23 @@ impl<'a> HostProbe<'a> {
 
     /// Record a push to a protected branch this check let through, through overlordd (`overlord guard push-record`),
     /// which holds the db and the caller's proven identity. A refusal leaves the push allowed: it was authorised already.
-    fn send_push_record(&self, key: &str, repo: &str, branch: &str) {
-        let _ = crate::client::run_remote(
-            self.env,
-            &[
-                "guard".to_owned(),
-                "push-record".to_owned(),
-                "--project".to_owned(),
-                key.to_owned(),
-                "--repo".to_owned(),
-                repo.to_owned(),
-                "--branch".to_owned(),
-                branch.to_owned(),
-            ],
-            PROBE_TIMEOUT,
-        );
+    fn send_push_record(&self, key: &str, push: &ProtectedPush) {
+        let mut argv = vec![
+            "guard".to_owned(),
+            "push-record".to_owned(),
+            "--project".to_owned(),
+            key.to_owned(),
+            "--repo".to_owned(),
+            push.repo.clone(),
+            "--branch".to_owned(),
+            push.branch.clone(),
+        ];
+        match &push.forced {
+            None => {}
+            Some(Forced::Unpinned) => argv.push("--force=unpinned".to_owned()),
+            Some(Forced::Lease(sha)) => argv.push(format!("--force=lease:{sha}")),
+        }
+        let _ = crate::client::run_remote(self.env, &argv, PROBE_TIMEOUT);
     }
 }
 
@@ -558,10 +571,16 @@ impl Probe for HostProbe<'_> {
             .is_some_and(|key| self.fetch_renumber_permission(key, repo, branch)))
     }
 
-    fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
+    fn force_push(&self, repo: &str, branch: &str) -> Result<ForcePush, ProbeError> {
+        Ok(self.key.map_or(ForcePush::Refused, |key| {
+            self.fetch_force_permission(key, repo, branch)
+        }))
+    }
+
+    fn record_protected_push(&self, push: &ProtectedPush) -> Result<(), ProbeError> {
         if let Some(key) = self.key {
             // The push is allowed either way: a record overlordd could not write never refuses it.
-            self.send_push_record(key, repo, branch);
+            self.send_push_record(key, push);
         }
         Ok(())
     }

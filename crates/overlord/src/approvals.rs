@@ -234,9 +234,14 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
     if call.hand == Hand::Panel {
         return Ok(());
     }
-    let Some(why) = approval_why(call.path, call.setting) else {
+    let Some(mut why) = approval_why(call.path, call.setting) else {
         return Ok(());
     };
+    if call.path == "merge push ask" && call.typed.iter().any(|w| w == "--force") {
+        "a FORCE push to a protected branch rewrites its history: the user's yes, for that one push (the card's \
+         `--old` and `--new` name the tips when the request gave them)"
+            .clone_into(&mut why);
+    }
     if ladder_gives_nothing(db, call)? {
         return Ok(());
     }
@@ -308,6 +313,15 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
 /// asking level: at `off` nothing waits on a yes and at `on` none is given, so the verb answers by itself and no card asks
 /// the user for a yes that would change nothing.
 fn ladder_gives_nothing(db: &Db, call: &Call<'_>) -> Result<bool, Error> {
+    if call.path == "merge push ask" && call.typed.iter().any(|w| w == "--force") {
+        // A force yes is given only under `guard.push-force` `ask` with `guard.push` not `on`: anywhere else the verb
+        // refuses by itself.
+        let Some(key) = call.key else {
+            return Ok(false);
+        };
+        return Ok(PROTECTED_PUSH_LADDER.level(db, key)? == "on"
+            || crate::merge::push_grants::force_mode(db, key)? != "ask");
+    }
     let ladder = match call.path {
         "merge admin ask" => ADMIN_MERGE_LADDER,
         "merge push ask" => PROTECTED_PUSH_LADDER,
@@ -551,6 +565,8 @@ mod tests {
         );
     }
 
+    /// A force yes waits for the user's click, its card saying FORCE, only where one is given: `guard.push-force` at
+    /// `ask` and `guard.push` not `on`. Elsewhere the verb answers by itself (a refusal), and no card asks for nothing.
     #[test]
     fn an_approval_binds_the_exact_call_and_its_requester() {
         let db = ladder_at("ask-every-time");
@@ -651,6 +667,8 @@ mod tests {
             assert!(needs_approval(path, None).is_some(), "{path}");
         }
         assert!(needs_approval("config set", Some("guard.push")).is_some());
+        assert!(needs_approval("config set", Some("guard.push-force")).is_some());
+        assert!(needs_approval("config unset", Some("guard.push-force")).is_some());
         assert!(needs_approval("config unset", Some("sessions.mcp.worker")).is_some());
         for (path, setting) in [
             ("config set", Some("user.name")),

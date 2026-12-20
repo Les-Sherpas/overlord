@@ -25,8 +25,9 @@ land may merge past a base branch policy that blocks it (a required code-owner r
 (`merge.admin`, Settings → Merge): under `on` never, under the asking levels only after a yes the main session gives on the
 user's word (`merge_admin_request` asks it, only when the {{ t_orchestrator }} says the policy blocks your slot). A plain
 `git push` to main, master or the default branch follows the same kind of ladder (`guard.push`): ask with
-`merge_push_request` (`repo`, `branch`) and wait for the main session's answer; a force push and a branch deletion are
-always refused.
+`merge_push_request` (`repo`, `branch`) and wait for the main session's answer. A force push there also follows
+`guard.push-force` (default `refuse`; under `ask`, request it with `force`, `old` and `new` the tips; under `with-lease`
+only `--force-with-lease=<branch>:<sha>` passes); a branch deletion is always refused.
 '''
 
 [[rule]]

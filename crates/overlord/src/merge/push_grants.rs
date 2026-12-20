@@ -5,14 +5,19 @@
 //!
 //! A yes names its repository (`owner/name`), its branch and the session that will push; it covers that branch alone
 //! at every level. Under `ask-every-time` the push it lets through spends it; under `ask-until-revoked` it lasts the
-//! window, under `ask-once` until revoked. `off` lets every plain push through and records it. Whatever the level, a
-//! force push and a branch deletion stay refused: the guard's rule (`overlord_core::guard::rules::git`) never asks the
-//! ladder about them.
+//! window, under `ask-once` until revoked. `off` lets every plain push through and records it.
+//!
+//! A force push to a protected branch is `guard.push-force`'s too ([`force_allowed`]): `guard.push` must let the session
+//! push to that branch (under `on` nothing forces), and the force mode must let it force: `refuse` (the default) never,
+//! `with-lease` only a lease pinning the old tip, `allow` any, `ask` only with a force yes the user gave that session
+//! for that branch (table `protected_force_push_grant`), which stands for its `guard.push` yes and is spent by the
+//! push. Every force push let through is recorded, its lease with it. A branch deletion stays refused at every level:
+//! the guard's rule (`overlord_core::guard::rules::git`) never asks either setting about it.
 //!
 //! A session never authorises itself: it requests (`merge push request`: a notice to the main session and a line on
 //! its ticket); the main session gives the yes (`merge push ask`) on the user's word, or the user from his own shell.
-//! Tables: migration 72's `protected_push_grant` (one row per repository, branch and session) and the append-only
-//! `protected_push_event`.
+//! Tables: migration 73's `protected_push_grant` (one row per repository, branch and session), migration 136's
+//! `protected_force_push_grant` (the same keys) and the append-only `protected_push_event`.
 
 use overlord_core::Error;
 use overlord_core::ticket_history::{Kind, NewEntry, Tier};
@@ -21,7 +26,9 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::config::stored::PROTECTED_PUSH;
+use overlord_core::guard::{ForcePush, Forced};
+
+use crate::config::stored::{FORCE_PUSH, FORCE_PUSH_DEFAULT, FORCE_PUSH_MODES, PROTECTED_PUSH};
 use crate::merge::ladder::{
     GrantRow, PROTECTED_PUSH_GRANTS, PROTECTED_PUSH_LADDER, Stance, Yes, named_repo, spent_by_use,
     stance, yes_holds,
@@ -253,7 +260,29 @@ pub fn revoke(
         .into_iter()
         .filter(|g| session.is_none_or(|s| g.session == s) && branch.is_none_or(|b| g.branch == b))
         .collect();
+    let ended_force: Vec<ForceGrant> = read_force_grants(db, key, Some(repo))?
+        .into_iter()
+        .filter(|g| session.is_none_or(|s| g.session == s) && branch.is_none_or(|b| g.branch == b))
+        .collect();
     db.atomically(|| -> Result<(), Error> {
+        for g in &ended_force {
+            delete_force_grant(db, key, &g.repo, &g.branch, &g.session)?;
+            let at = Where {
+                repo: &g.repo,
+                branch: &g.branch,
+                session: &g.session,
+            };
+            let id = event(
+                db,
+                key,
+                &at,
+                by,
+                "revoked",
+                &format!("force for {}", g.session),
+                now,
+            )?;
+            ticket_line(db, key, &at, by, (now, id), Line::ForceRevoked)?;
+        }
         for g in &ended {
             PROTECTED_PUSH_GRANTS.delete(db, key, &g.repo, g.branch.as_str(), &g.session)?;
             let at = Where {
@@ -274,22 +303,43 @@ pub fn revoke(
         }
         Ok(())
     })?;
-    Ok(u32::try_from(ended.len()).unwrap_or(u32::MAX))
+    Ok(u32::try_from(ended.len() + ended_force.len()).unwrap_or(u32::MAX))
 }
 
-/// Record a push the guard let through, as the session whose token proves it ran: refused unless the ladder really
-/// allows that session this push, so the verb forges nothing. An `ask-every-time` yes is spent on it; lasting yeses
-/// stay. Its ticket records the push.
+/// Delete `session`'s force yes on `branch` of `repo`.
+fn delete_force_grant(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    branch: &str,
+    session: &str,
+) -> Result<(), Error> {
+    db.conn().execute(
+        "DELETE FROM protected_force_push_grant WHERE workspace=?1 AND repo=lower(?2) AND branch=?3 AND session=?4",
+        params![key, repo, branch, session],
+    )?;
+    Ok(())
+}
+
+/// Record a push the guard let through, as the session whose token proves it ran: refused unless the settings really
+/// allow that session this push, so the verb forges nothing. A plain push (`forced` none) is `guard.push`'s: an
+/// `ask-every-time` yes is spent on it, lasting yeses stay. A force push is `guard.push-force`'s too: under `ask` its
+/// force yes is spent, under `with-lease` only a lease is recorded, and under `with-lease` and `allow` the `guard.push`
+/// yes it needed is spent as a plain push's. Its ticket records the push, and how it forced.
 pub fn record_push(
     db: &Db,
     key: &str,
     session: &str,
-    repo: &str,
-    branch: &str,
+    at_branch: (&str, &str),
+    forced: Option<&Forced>,
     now: f64,
 ) -> Result<(), Error> {
+    let (repo, branch) = at_branch;
     named_repo(repo)?;
     named_branch(branch)?;
+    if let Some(forced) = forced {
+        return record_force_push(db, key, session, (repo, branch), forced, now);
+    }
     let level = level(db, key)?;
     let grant = match stance(level) {
         Stance::Allow => None,
@@ -321,6 +371,69 @@ pub fn record_push(
     })
 }
 
+/// [`record_push`] of a force push.
+fn record_force_push(
+    db: &Db,
+    key: &str,
+    session: &str,
+    (repo, branch): (&str, &str),
+    forced: &Forced,
+    now: f64,
+) -> Result<(), Error> {
+    let mode = force_mode(db, key)?;
+    let lets = match force_allowed(db, key, repo, branch, Some(session), now)? {
+        ForcePush::Any => true,
+        ForcePush::PinnedLease => matches!(forced, Forced::Lease(_)),
+        ForcePush::Refused => false,
+    };
+    if !lets {
+        return Err(Error::refused(format!(
+            "`{FORCE_PUSH}` `{mode}` and `{PROTECTED_PUSH}` `{}` let {session} no such force push to `{branch}` of {repo}: no push to record",
+            level(db, key)?
+        )));
+    }
+    // Under `ask` the force yes is spent; otherwise the `guard.push` yes the push needed, when it is spent by use.
+    let plain_spent = if mode == "ask" {
+        None
+    } else {
+        grant_for(db, key, repo, branch, session, now)?.filter(|g| spent_by_use(&g.level))
+    };
+    let how = match forced {
+        Forced::Lease(sha) => format!("lease on {}", sha.get(..12).unwrap_or(sha)),
+        Forced::Unpinned => "no lease".to_owned(),
+    };
+    db.atomically(|| -> Result<(), Error> {
+        if mode == "ask" {
+            delete_force_grant(db, key, repo, branch, session)?;
+        }
+        if plain_spent.is_some() {
+            PROTECTED_PUSH_GRANTS.delete(db, key, repo, branch, session)?;
+        }
+        let at = Where {
+            repo,
+            branch,
+            session,
+        };
+        let id = event(
+            db,
+            key,
+            &at,
+            session,
+            "pushed",
+            &format!("force ({how}) at {FORCE_PUSH} {mode}"),
+            now,
+        )?;
+        ticket_line(
+            db,
+            key,
+            &at,
+            session,
+            (now, id),
+            Line::ForcePushed(format!("{how}, `{FORCE_PUSH}` `{mode}`")),
+        )
+    })
+}
+
 /// The branch a line is about, and the session whose yes and push it is.
 #[derive(Debug, Clone, Copy)]
 struct Where<'a> {
@@ -347,13 +460,17 @@ fn event(
     Ok(db.conn().last_insert_rowid())
 }
 
-/// What a ticket line says happened.
-#[derive(Debug, Clone, Copy)]
+/// What a ticket line says happened; a force line carries the tips or how it forced, as shown.
+#[derive(Debug, Clone)]
 enum Line {
     Requested,
     Granted,
     Revoked,
     Pushed,
+    ForceRequested(String),
+    ForceGranted(String),
+    ForceRevoked,
+    ForcePushed(String),
 }
 
 /// The one line the pushing session's head ticket gains (the one it runs, [`crate::store::tickets::is_head`]; none
@@ -392,6 +509,18 @@ fn ticket_line(
         Line::Granted => format!("{by} gave {session} a yes to push to `{branch}` of {repo}."),
         Line::Revoked => format!("{by} ended {session}'s yes to push to `{branch}` of {repo}."),
         Line::Pushed => format!("{session} pushed to `{branch}` of {repo} (`{PROTECTED_PUSH}`)."),
+        Line::ForceRequested(tips) => {
+            format!("{session} asked for a yes to FORCE-push `{branch}` of {repo}{tips}.")
+        }
+        Line::ForceGranted(tips) => {
+            format!("{by} gave {session} a yes to FORCE-push `{branch}` of {repo}{tips}.")
+        }
+        Line::ForceRevoked => {
+            format!("{by} ended {session}'s yes to FORCE-push `{branch}` of {repo}.")
+        }
+        Line::ForcePushed(how) => {
+            format!("{session} FORCE-pushed `{branch}` of {repo} ({how}).")
+        }
     };
     crate::store::history::append(
         db.conn(),
@@ -476,7 +605,7 @@ mod tests {
             )
             .unwrap();
         set_level(&db, "off");
-        record_push(&db, KEY, ANN, REPO, "main", T0 + 120.0).unwrap();
+        record_push(&db, KEY, ANN, (REPO, "main"), None, T0 + 120.0).unwrap();
         assert_eq!(lines(&db), ["Ann pushed to `main` of o/r (`guard.push`)."]);
         let queued: i64 = db
             .conn()
@@ -501,7 +630,7 @@ mod tests {
             refused.message()
         );
         assert!(request(&db, KEY, REPO, "main", ANN, T0).is_err());
-        assert!(record_push(&db, KEY, ANN, REPO, "main", T0).is_err());
+        assert!(record_push(&db, KEY, ANN, (REPO, "main"), None, T0).is_err());
     }
 
     #[test]
@@ -511,7 +640,7 @@ mod tests {
         assert!(can(&db, "main", BOB, T0));
         assert!(allowed(&db, KEY, REPO, "main", None, T0).unwrap());
         assert!(grant(&db, KEY, REPO, "main", ANN, LEAD, T0).is_err());
-        record_push(&db, KEY, ANN, REPO, "main", T0).unwrap();
+        record_push(&db, KEY, ANN, (REPO, "main"), None, T0).unwrap();
         assert_eq!(lines(&db), ["Ann pushed to `main` of o/r (`guard.push`)."]);
     }
 
@@ -527,9 +656,9 @@ mod tests {
         assert!(allowed(&db, KEY, "O/R", "main", Some(ANN), T0).unwrap());
         assert!(!can(&db, "master", ANN, T0), "another branch");
         assert!(!can(&db, "main", BOB, T0), "another session");
-        record_push(&db, KEY, ANN, REPO, "main", T0).unwrap();
+        record_push(&db, KEY, ANN, (REPO, "main"), None, T0).unwrap();
         assert!(!can(&db, "main", ANN, T0), "spent");
-        let refused = record_push(&db, KEY, ANN, REPO, "main", T0).unwrap_err();
+        let refused = record_push(&db, KEY, ANN, (REPO, "main"), None, T0).unwrap_err();
         assert!(
             refused.message().contains("holds no yes"),
             "{}",
@@ -555,7 +684,7 @@ mod tests {
             expires,
             T0 + 60.0 * f64::from(u16::try_from(PROTECTED_PUSH_WINDOW_MINUTES).unwrap())
         );
-        record_push(&db, KEY, ANN, REPO, "main", T0).unwrap();
+        record_push(&db, KEY, ANN, (REPO, "main"), None, T0).unwrap();
         assert!(can(&db, "main", ANN, T0 + 1.0), "not spent");
         assert!(!can(&db, "main", ANN, expires), "lapsed");
         store_value(&db, KEY, PROTECTED_PUSH_WINDOW, "60", T0).unwrap();

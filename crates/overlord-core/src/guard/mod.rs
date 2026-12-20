@@ -7,7 +7,7 @@
 //! Every fact about the host — the checkout's branch, git and gh aliases, the shell's rc definitions, a script's text
 //! — comes through `Probe`. The checker has one effect, also through `Probe`: [`check_bash`] and [`check_code`]
 //! record the pushes to a protected branch a passing line makes ([`Probe::record_protected_push`], which spends an
-//! `ask-every-time` yes); only `classify_bash` checks without recording.
+//! `ask-every-time` or force yes); only `classify_bash` checks without recording.
 //!
 //! A command is interpreted, not grepped: assignments, parameters and `$(echo …)` are expanded; wrappers (`env`,
 //! `sudo`, `xargs`, `timeout`…) and shells (`bash -c`, `eval`, `source`, a script file, text piped into a shell) are
@@ -290,6 +290,43 @@ pub struct RowRef {
     pub branch: Option<String>,
 }
 
+/// What a force push to one protected branch may do for the calling session, as overlordd answers it from
+/// `guard.push-force` (and `guard.push`, which every push to a protected branch must pass too). An overlordd that
+/// predates the setting sends none: [`ForcePush::Refused`], the default setting's answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForcePush {
+    /// `refuse` (the default), `guard.push` at `on`, or `ask` with no live force yes for this session and branch.
+    #[default]
+    Refused,
+    /// `with-lease`: only a lease that pins the branch's expected sha (`--force-with-lease=<branch>:<sha>`).
+    PinnedLease,
+    /// `allow`, or `ask` with a live force yes: any force push.
+    Any,
+}
+
+/// How one push forces a protected branch, as the guard reads its command line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Forced {
+    /// `--force-with-lease=<branch>:<sha>`: git replaces the branch only while the remote still holds `sha`, the old
+    /// tip the push expects.
+    Lease(String),
+    /// `--force`, `-f`, a `+` refspec, or a lease that pins no sha (`--force-with-lease`, `--force-with-lease=<branch>`).
+    Unpinned,
+}
+
+/// One push to a protected branch a passing command line makes: what [`Probe::record_protected_push`] records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtectedPush {
+    /// `owner/name` on GitHub.
+    pub repo: String,
+    /// The branch's short name.
+    pub branch: String,
+    /// `None` for a plain (fast-forward) push.
+    pub forced: Option<Forced>,
+}
+
 /// The change a secret scan reads: what `git commit` is about to record, or what `git push` is about to send that no
 /// remote already holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,10 +430,17 @@ pub trait Probe {
     fn protected_push(&self, _repo: &str, _branch: &str) -> Result<bool, ProbeError> {
         Ok(false)
     }
-    /// Record a push to a protected branch this check let through, before it runs: the session, repository, branch
-    /// and time go on the ticket's history and the ladder's event log, and it spends an `ask-every-time` yes. A check
-    /// that cannot record refuses nothing (the push was authorised); the default records nowhere.
-    fn record_protected_push(&self, _repo: &str, _branch: &str) -> Result<(), ProbeError> {
+    /// What a force push to `branch` (its short name) of `repo` (`owner/name`) may do for the calling session: the
+    /// workspace's `guard.push-force` mode, `guard.push`, and the force yes an ask stored for that branch and session,
+    /// read at each check. The default (`refuse`) refuses it.
+    fn force_push(&self, _repo: &str, _branch: &str) -> Result<ForcePush, ProbeError> {
+        Ok(ForcePush::Refused)
+    }
+    /// Record a push to a protected branch this check let through, before it runs: the session, repository, branch,
+    /// whether and how it forces, and the time go on the ticket's history and the ladder's event log, and it spends the
+    /// `ask-every-time` or force yes that let it through. A check that cannot record refuses nothing (the push was
+    /// authorised); the default records nowhere.
+    fn record_protected_push(&self, _push: &ProtectedPush) -> Result<(), ProbeError> {
         Ok(())
     }
     /// Whether the orchestrator may push to `branch` of `repo` (`owner/name`): overlord's land asked it, during the
@@ -709,14 +753,16 @@ pub fn check_code(
 /// each branch of each repository once, in the order the line reaches them. A line a later segment refuses, or a
 /// scratch evaluation, never gets here: nothing ran, so nothing is recorded and no yes is spent.
 fn record_protected_pushes(ctx: &Ctx<'_>) -> Result<(), Stop> {
-    let mut seen: Vec<(String, String)> = Vec::new();
-    for (repo, branch) in ctx.protected_pushes.borrow().iter() {
-        if !seen
-            .iter()
-            .any(|(r, b)| r.eq_ignore_ascii_case(repo) && b == branch)
-        {
-            ctx.probe.record_protected_push(repo, branch)?;
-            seen.push((repo.clone(), branch.clone()));
+    let mut seen: Vec<&ProtectedPush> = Vec::new();
+    let queue = ctx.protected_pushes.borrow();
+    for push in queue.iter() {
+        if !seen.iter().any(|s| {
+            s.repo.eq_ignore_ascii_case(&push.repo)
+                && s.branch == push.branch
+                && s.forced == push.forced
+        }) {
+            ctx.probe.record_protected_push(push)?;
+            seen.push(push);
         }
     }
     Ok(())
