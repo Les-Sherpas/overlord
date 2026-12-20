@@ -176,7 +176,8 @@ pub struct TranscriptEntry {
     #[schema(nullable = false)]
     pub sent_named: Option<IrcSentNamed>,
     pub text: String,
-    /// The skill a user's `/skill:<name> <args>` invoked; its `text` is the `<args>` typed.
+    /// The skill a user's `/skill:<name>` invoked; its `text` is the whole message typed, `/skill:<name>` where the user
+    /// put it.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub skill: Option<String>,
@@ -782,9 +783,13 @@ fn custom_message_entries(
     };
     match e.get("customType").and_then(Value::as_str) {
         Some(SKILL_PROMPT) => {
-            // The user's `/skill:<name> <args>`: what they typed, never the skill's text the agent sends in its place.
-            let mut said = base().entry(Role::User, field("args").unwrap_or("").to_owned());
-            said.skill = field("name").map(str::to_owned);
+            // The user's `/skill:<name>` invocation: what they typed, never the skill's text the agent sends in its place.
+            let skill = field("name");
+            let mut said = base().entry(
+                Role::User,
+                skill_typed_text(field("prompt"), skill, field("args")),
+            );
+            said.skill = skill.map(str::to_owned);
             return vec![said];
         }
         Some(IRC_INCOMING) => {
@@ -825,6 +830,21 @@ fn custom_message_entries(
             }]
         }
         _ => Vec::new(),
+    }
+}
+
+/// What the user typed for a skill, each part already trimmed: omp's `prompt` (the whole message, the skill where they
+/// put it), else, from an omp that records only the skill and the words around it, `/skill:<name>` leading them.
+/// Mirrors `typedText` in `packages/core/src/chat/fold.ts`.
+fn skill_typed_text(prompt: Option<&str>, skill: Option<&str>, args: Option<&str>) -> String {
+    if let Some(typed) = prompt.filter(|p| !p.is_empty()) {
+        return typed.to_owned();
+    }
+    let words = args.unwrap_or("");
+    match skill {
+        None => words.to_owned(),
+        Some(name) if words.is_empty() => format!("/skill:{name}"),
+        Some(name) => format!("/skill:{name} {words}"),
     }
 }
 

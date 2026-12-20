@@ -140,7 +140,7 @@ export const Message = memo(function Message({
             label="Images sent"
           />
         )}
-        {body === "" && citations.length === 0 && entry.skill === undefined ? null : (
+        {body === "" && citations.length === 0 ? null : (
           // The bubble caps at the measure, so a long prompt reads at the width of the reply to it.
           // A prompt line, like a terminal's: left-aligned, the shell's `❯` in the margin, the owner's words after it.
           <Bubble align="start" className="w-full max-w-(--measure,48rem)" variant="muted">
@@ -160,16 +160,16 @@ export const Message = memo(function Message({
                 // biome-ignore lint/suspicious/noArrayIndexKey: a citation is its place in the message.
                 <Cited citation={citation} jump key={index} />
               ))}
-              {body === "" && entry.skill === undefined ? null : (
-                // The skill a `/skill:<name>` invoked leads the words typed after it, never the skill's own text.
+              {body === "" ? null : (
+                // A skill a `/skill:<name>` invoked is a chip where it was typed, never the skill's own text.
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" data-cite-text="">
-                  <ChipText session={session} skill={entry.skill} text={body} />
+                  <ChipText session={session} text={body} />
                 </p>
               )}
             </BubbleContent>
           </Bubble>
         )}
-        {entry.text === "" && entry.images === undefined && entry.skill === undefined ? (
+        {entry.text === "" && entry.images === undefined ? (
           <p className="text-(length:--chat-meta) text-muted-foreground">
             Image no longer available
           </p>

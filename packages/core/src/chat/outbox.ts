@@ -51,31 +51,18 @@ function shellLine(message: string): boolean {
 }
 
 /**
- * The skill the agent invokes for `message` (trimmed) and the words it keeps of the rest, as omp's skill command reads
- * it: one at the start, else the first standing as a word of its own in a message that is no command or shell line;
- * the words before and after it joined by one space. Null when it names none.
+ * The skill the agent invokes for `message` (trimmed), as omp's skill command reads it: one at the start, else the first
+ * standing as a word of its own in a message that is no command or shell line. Null when it names none.
  */
-function skillOf(message: string): { readonly name: string; readonly args: string } | null {
-  let from: number;
-  let to: number;
-  let name: string;
+function skillOf(message: string): string | null {
   const leading = LEADING_SKILL.exec(message);
   if (leading?.[1] !== undefined) {
-    [from, to, name] = [0, leading[0].length, leading[1]];
-  } else if (message.startsWith("/") || shellLine(message)) {
-    return null;
-  } else {
-    const inline = INLINE_SKILL.exec(message);
-    if (inline?.[1] === undefined || inline[2] === undefined) {
-      return null;
-    }
-    from = inline.index + inline[1].length;
-    to = inline.index + inline[0].length;
-    name = inline[2];
+    return leading[1];
   }
-  const before = message.slice(0, from).trim();
-  const after = message.slice(to).trim();
-  return { args: before !== "" && after !== "" ? `${before} ${after}` : before || after, name };
+  if (message.startsWith("/") || shellLine(message)) {
+    return null;
+  }
+  return INLINE_SKILL.exec(message)?.[2] ?? null;
 }
 
 /**
@@ -86,7 +73,7 @@ export function echoes(message: string): boolean {
   return !message.trim().startsWith("/") || LEADING_SKILL.test(message.trim());
 }
 
-/** The entry the agent draws for `body`: its words, a skill as the words around it and its name, its pictures. */
+/** The entry the agent draws for `body`: its words as typed (a skill's `/skill:<name>` in its place), the skill's name, its pictures. */
 function entryOf(body: PromptBody, at: number): TranscriptEntry {
   const message = body.message.trim();
   const skill = skillOf(message);
@@ -95,9 +82,9 @@ function entryOf(body: PromptBody, at: number): TranscriptEntry {
     id: null,
     key: null,
     role: "user",
-    text: skill === null ? message : skill.args,
+    text: message,
     ts: null,
-    ...(skill === null ? {} : { skill: skill.name }),
+    ...(skill === null ? {} : { skill }),
     ...(body.images === undefined || body.images.length === 0
       ? {}
       : { images: body.images.map(({ data, mimeType }) => ({ data, mimeType })) }),
@@ -105,13 +92,13 @@ function entryOf(body: PromptBody, at: number): TranscriptEntry {
 }
 
 /**
- * Whether the agent's `entry` is the echo of `sent`: its skill and words, or, for a skill the agent does not know, the
- * plain words typed.
+ * Whether the agent's `entry` is the echo of `sent`: the words typed, with the same skill, or none for a skill the agent
+ * does not know, which it shows back as plain words.
  */
 function echoOf(sent: Sent, entry: TranscriptEntry): boolean {
   return (
-    (entry.text === sent.entry.text && entry.skill === sent.entry.skill) ||
-    (entry.skill === undefined && entry.text === sent.body.message.trim())
+    entry.text === sent.entry.text &&
+    (entry.skill === undefined || entry.skill === sent.entry.skill)
   );
 }
 
