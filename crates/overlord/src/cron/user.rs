@@ -631,6 +631,17 @@ pub fn add(
     show(&db, key, &name)
 }
 
+/// `args` with the edit's role and repository applied: what the repository check reads.
+fn edited_args(mut args: ScheduleArgs, change: &ScheduleChange) -> ScheduleArgs {
+    if let Some(profile) = &change.profile {
+        args.profile.clone_from(profile);
+    }
+    if let Some(repo) = &change.repo {
+        args.repo.clone_from(repo);
+    }
+    args
+}
+
 /// Change a schedule; its name stays. An agent's edit pauses it until the user enables it. Its role and repository
 /// are checked again whatever changed (`RepoAsk`): an edit never keeps a schedule whose runs would be refused. The db
 /// is not locked while `git` resolves the repository.
@@ -643,41 +654,51 @@ pub fn edit(
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
-    let (row, mut args, ask) = {
+    let (validated, ask) = {
         let db = lock(db);
-        let row = user_row(&db, key, name)?;
-        let mut args = args_of(&row)?;
-        if let Some(profile) = &change.profile {
-            args.profile.clone_from(profile);
-        }
-        if let Some(repo) = &change.repo {
-            args.repo.clone_from(repo);
-        }
-        let ask = RepoAsk::read(&db, key, &args.profile, args.repo.as_deref())?;
-        (row, args, ask)
+        let validated = edited_args(args_of(&user_row(&db, key, name)?)?, change);
+        let ask = RepoAsk::read(&db, key, &validated.profile, validated.repo.as_deref())?;
+        (validated, ask)
     };
+    let resolved = ask.resolve(repos, key)?;
+    if let Some(title) = &change.title {
+        check_title(title)?;
+    }
+    if let Some(schedule) = &change.schedule {
+        trigger(schedule)?;
+    }
+    let model = change
+        .model
+        .as_ref()
+        .map(|m| check_model(m.as_deref()))
+        .transpose()?;
+    if let Some(prompt) = &change.prompt {
+        check_prompt(prompt)?;
+    }
+    let db = lock(db);
+    // The row as it is now, not as it was before `git` ran: a pause, a resume or an edit made meanwhile stays.
+    let row = user_row(&db, key, name)?;
+    let mut args = edited_args(args_of(&row)?, change);
+    if (&args.profile, &args.repo) != (&validated.profile, &validated.repo) {
+        return Err(Error::refused(format!(
+            "schedule {name} changed while its repository was being resolved: edit it again"
+        )));
+    }
+    args.repo = resolved;
     if let Some(title) = &change.title {
         check_title(title)?.clone_into(&mut args.title);
     }
-    let schedule = match &change.schedule {
-        Some(schedule) => {
-            trigger(schedule)?;
-            schedule.trim().to_owned()
-        }
-        None => row.schedule.clone(),
-    };
-    args.repo = ask.resolve(repos, key)?;
-    if let Some(model) = &change.model {
-        args.model = check_model(model.as_deref())?;
+    if let Some(model) = model {
+        args.model = model;
     }
     if let Some(prompt) = &change.prompt {
-        check_prompt(prompt)?;
         args.prompt.clone_from(prompt);
     }
+    let schedule = match &change.schedule {
+        Some(schedule) => schedule.trim().to_owned(),
+        None => row.schedule.clone(),
+    };
     let args = serde_json::to_value(&args)?;
-    let db = lock(db);
-    // Removed while `git` ran: answered as an unknown schedule.
-    user_row(&db, key, name)?;
     let (enabled, proposer) = match who {
         Author::User => match change.enabled {
             Some(true) => (true, None),

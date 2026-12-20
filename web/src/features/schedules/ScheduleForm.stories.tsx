@@ -64,12 +64,12 @@ export const EditingWithRepository: Story = {
   },
 };
 
-/** Save refused for a worker with no repository where the workspace names none: overlordd's words, before 04:00. */
+/** Save refused for a worker with no repository where the workspace names none: overlordd's words, before any run. */
 export const RepositoryRefused: Story = {
   parameters: {
     api: {
       "GET /api/models": MODELS,
-      [EXPLAIN]: explained("0 4 * * 1", "at 04:00, on Monday"),
+      [EXPLAIN]: explained("0 9 * * 1-5", "at 09:00, Monday to Friday"),
       "POST /api/schedules": {
         body: {
           error:
@@ -83,7 +83,7 @@ export const RepositoryRefused: Story = {
     const canvas = within(canvasElement);
     await userEvent.type(canvas.getByRole("textbox", { name: /Title/u }), "Weekly fork rebase");
     await userEvent.type(canvas.getByRole("textbox", { name: /Prompt/u }), "Rebase the fork.");
-    await userEvent.type(canvas.getByRole("textbox", { name: /When/u }), "mondays at 4{Enter}");
+    await userEvent.type(canvas.getByRole("textbox", { name: /When/u }), "weekdays at 9{Enter}");
     const save = canvas.getByRole("button", { name: "Save" });
     await waitFor(() => expect(save).toBeEnabled());
     await userEvent.click(save);
