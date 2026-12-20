@@ -44,9 +44,7 @@ import { Button } from "@/components/atoms/Button";
 import { type FrameKey, SandboxFrame } from "@/components/atoms/SandboxFrame";
 import { Skeleton } from "@/components/atoms/Skeleton";
 import { useDock } from "@/features/dock/DockProvider";
-import { useColourThemes } from "@/features/theme/colourTheme";
 import { type CiteInMain, useCiteInMain } from "@/lib/cite/useCiteInMain";
-import { useScheme } from "@/lib/useScheme";
 import { ConsentDialog } from "./ConsentDialog";
 
 /** The frame's sandbox (README section 3): scripts and forms, and nothing that opens a window or downloads. */
@@ -224,8 +222,6 @@ function Screen({
     enabled: granted,
   });
   const [reviewing, setReviewing] = useState(false);
-  const scheme = useScheme();
-  const { active } = useColourThemes();
   const frame = useRef<HTMLIFrameElement | null>(null);
   const pages = useRef(new Map<string, HTMLIFrameElement>());
   const [shown, setShown] = useState<string | null>(null);
@@ -265,16 +261,29 @@ function Screen({
     [],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of colour theme is read from the page when it happens.
+  // The shown page follows what `<html>` draws: its class (the scheme), its inline style (a colour theme), its data
+  // attributes (the Reading settings). next-themes switches the class in its provider's effect, which React runs after
+  // this component's, and the colour theme redraws in its own observer after that: a React dependency on the scheme
+  // would read the colours of the theme being left. So the frame is posted each time `<html>` changes what it draws.
   useEffect(() => {
-    if (ready && shown !== null && scheme !== undefined) {
-      post(pages.current.get(shown)?.contentWindow ?? null, {
-        kind: "theme",
-        theme: themeNow(),
-        v: 1,
-      });
+    if (!ready || shown === null) {
+      return;
     }
-  }, [ready, shown, scheme, active.id]);
+    const win = pages.current.get(shown)?.contentWindow ?? null;
+    let sent = "";
+    const send = () => {
+      const theme = themeNow();
+      const drawn = JSON.stringify(theme);
+      if (drawn !== sent) {
+        sent = drawn;
+        post(win, { kind: "theme", theme, v: 1 });
+      }
+    };
+    send();
+    const watch = new MutationObserver(send);
+    watch.observe(document.documentElement, { attributes: true });
+    return () => watch.disconnect();
+  }, [ready, shown]);
 
   // The stream's topics, filtered to what the frame subscribed to (which its grants opened), reach the frame shown.
   useEffect(

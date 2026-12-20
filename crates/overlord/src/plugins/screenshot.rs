@@ -66,6 +66,15 @@ impl Scheme {
         }
     }
 
+    /// The scheme a `--live` shot opens in before it switches to `self`.
+    #[must_use]
+    pub fn other(self) -> Scheme {
+        match self {
+            Scheme::Light => Scheme::Dark,
+            Scheme::Dark => Scheme::Light,
+        }
+    }
+
     /// The schemes `--scheme` names: `light`, `dark` or `both`.
     pub fn parse(value: &str) -> Result<Vec<Scheme>, Error> {
         match value {
@@ -389,6 +398,9 @@ pub struct Rig {
     /// What the fake host answers each operation the plugin may call, by operation name; an operation not here
     /// answers empty (`[]` for a `.list`, else `null`).
     pub answers: serde_json::Map<String, Value>,
+    /// `--live`: each shot opens in the other scheme, then the host posts a `theme` frame of its own scheme once the
+    /// screen is up, as the dock does on a theme switch; the PNG shows what the screen redrew without a reload.
+    pub live: bool,
 }
 
 /// The web build's kit folder, as `frame.rs` serves it.
@@ -414,6 +426,8 @@ pub fn kit_dir(env: &Env) -> Result<PathBuf, Error> {
 pub struct ShotFile {
     pub screen: String,
     pub scheme: Scheme,
+    /// Opened in the other scheme and switched to `scheme` live (`--live`).
+    pub live: bool,
     pub path: String,
     pub rendered: bool,
 }
@@ -504,7 +518,20 @@ impl One<'_> {
             .iter()
             .map(|(op, needed)| ((*op).to_owned(), json!(needed)))
             .collect();
-        let init = init_frame(self.manifest, self.plugin, self.version, screen, scheme);
+        let opened = if self.rig.live {
+            scheme.other()
+        } else {
+            scheme
+        };
+        let init = init_frame(self.manifest, self.plugin, self.version, screen, opened);
+        let switch = if self.rig.live {
+            json!(PluginBridgeToFrame::Theme {
+                theme: theme_of(scheme),
+                v: 1,
+            })
+        } else {
+            Value::Null
+        };
         let shot = Arc::new(Shot {
             token: token.clone(),
             cap: cap.clone(),
@@ -515,6 +542,7 @@ impl One<'_> {
                 "frame": frame_src(&cap, entry, &loaded),
                 "loadToken": loaded,
                 "init": init,
+                "switch": switch,
                 "operations": operations,
                 "answers": self.rig.answers,
             }),
@@ -531,10 +559,11 @@ impl One<'_> {
             async move { axum::serve(listener, app).await }
         });
         let out = self.rig.out_dir.join(format!(
-            "{}-{}-{}-{}.png",
+            "{}-{}-{}{}-{}.png",
             plain(self.plugin),
             plain(&screen.id),
             scheme.name(),
+            if self.rig.live { "-live" } else { "" },
             self.rig.stamp
         ));
         let profile = tempfile::tempdir().map_err(Error::internal)?;
@@ -585,6 +614,7 @@ impl One<'_> {
         Ok(ShotFile {
             screen: screen.id.clone(),
             scheme,
+            live: self.rig.live,
             path: out.display().to_string(),
             rendered,
         })

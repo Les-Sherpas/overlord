@@ -505,6 +505,14 @@ resolved values for the current scheme, the scheme, and the font stacks). The SD
 `--<token>` variables in the frame, so a plugin styled with `var(--primary)` follows any imported theme and every
 scheme switch.
 
+**Live switches.** The dock (`PluginFrame`) posts the shown frame a `theme` frame each time `<html>` changes what it
+draws (its class: the scheme; its inline style: a colour theme; its data attributes: the Reading settings), read off a
+`MutationObserver`, never off React state: next-themes switches the class in its provider's effect, after the frame's
+own, so a React dependency on the scheme would read the colours of the theme being left. The kit writes the tokens,
+`data-overlord-scheme` and `color-scheme` (the browser's own controls and scrollbars) on the frame's root, then calls
+`onTheme` listeners. `PluginFrame.test.tsx` fails when a frame misses a live switch; `overlord plugin screenshot
+--live` renders one.
+
 **The design system is strict (contract 1.8).** `_overlord/plugin.css` also carries the kit, `web/src/kit/kit.css`
 (classes `ov-*`, values from tokens only), and the tokens beyond colour: `--font-sans`, `--font-mono`, the text scale
 `--text-2xs` ... `--text-9xl` with `--text-<step>--line-height`, `--spacing` (0.25rem; a length is
@@ -541,8 +549,9 @@ the app. The theme's `text_scale` is the user's interface text size: the kit set
 </main>
 ```
 
-`overlord plugin lint` enforces it, as errors, in `.css` files, `<style>` blocks and `style=""` attributes, naming the
-token to use: `raw-colour` (hex, `rgb()`, `hsl()`, `oklch()`, `color()`..., a CSS named colour; `transparent`,
+`overlord plugin lint` flags a departure as a warning (advice that never fails the lint: design system first, deviate
+where nothing fits), in `.css` files, `<style>` blocks and `style=""` attributes (and, for `raw-colour`, a literal a
+script writes into a style: `.style.color = "#fff"`, `.style.setProperty(...)`, `.style.cssText`), naming the token to use: `raw-colour` (hex, `rgb()`, `hsl()`, `oklch()`, `color()`..., a CSS named colour; `transparent`,
 `currentcolor` and `color-mix(in oklab, var(--x) 50%, transparent)` are fine), `font-family` (only `var(--font-mono)`,
 `var(--font-sans)` or `inherit`), `font-size` (only `var(--text-<step>)` or `inherit`), `raw-length` (any px, rem, em...
 length: spacing is `calc(var(--spacing) * N)`, a radius `var(--radius-<step>)`; `0`, and `1px` or `2px` in a border,

@@ -1,10 +1,11 @@
 /**
  * The kit's behaviour, inside a plugin's page (README sections 3 and 6): it reads the load token of its URL, says
  * `ready` once it runs, and from the host's `init` and `theme` frames sets every colour token as `--<token>` on the
- * root, the scheme as `data-overlord-scheme` and the two font stacks as `--font-sans` and `--font-mono`, so a page
- * styled with `var(--primary)` follows any theme and every scheme switch. It hands Escape and the dock's fold
- * shortcut to the host, since a key pressed in the frame never reaches the app. `window.overlordPlugin` is what the
- * plugin's own script calls. A message counts only from the parent window. No dependency: it runs in the plugin's page.
+ * root, the scheme as `data-overlord-scheme` and `color-scheme`, and the two font stacks as `--font-sans` and
+ * `--font-mono`, so a page styled with `var(--primary)` follows any theme and every scheme switch. It hands Escape and
+ * the dock's fold shortcut to the host, since a key pressed in the frame never reaches the app. `window.overlordPlugin`
+ * is what the plugin's own script calls. A message counts only from the parent window. No dependency: it runs in the
+ * plugin's page.
  */
 import type {
   PluginBridgeAction,
@@ -207,7 +208,15 @@ function githubOf(value: unknown): PluginGithubFailure | null {
   }
 }
 
+/**
+ * Writes the theme on the page's root with its transitions held off, as the app's own switch does (next-themes'
+ * `disableTransitionOnChange`): a colour that eased over 150 ms would show the old theme mid-switch, and the app snaps.
+ * The hold is released on the next task, after a forced style read has drawn the new colours.
+ */
 function applyTheme(doc: Document, theme: PluginThemeTokens): void {
+  const hold = doc.createElement("style");
+  hold.textContent = "*,*::before,*::after{transition:none!important}";
+  doc.head.appendChild(hold);
   const root = doc.documentElement;
   for (const [name, value] of Object.entries(theme.colours)) {
     root.style.setProperty(`--${name}`, value);
@@ -215,7 +224,11 @@ function applyTheme(doc: Document, theme: PluginThemeTokens): void {
   root.style.setProperty("--font-sans", theme.fonts.sans);
   root.style.setProperty("--font-mono", theme.fonts.mono);
   root.style.setProperty("--ui-text-scale", String(theme.text_scale ?? 1));
+  // The browser's own parts (a select's list, a date picker, scrollbars, autofill) draw in this scheme too.
+  root.style.colorScheme = theme.scheme;
   setSchemeAttribute(doc, theme.scheme);
+  doc.defaultView?.getComputedStyle(doc.body ?? root).color;
+  setTimeout(() => hold.remove(), 1);
 }
 
 /** Settles the request a `result` frame answers: with its value, or with its typed error. */

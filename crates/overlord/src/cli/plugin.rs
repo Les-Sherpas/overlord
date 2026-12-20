@@ -144,6 +144,7 @@ async fn screenshot(ctx: Ctx) -> Result<Output, Error> {
         no_sandbox: rustix::process::geteuid().is_root(),
         stamp: format!("{:.0}", ctx.now),
         answers,
+        live: ctx.args.flag("live"),
     };
     let report = capture(&rig, &dir, ctx.args.str("screen"), &schemes, size).await?;
     let out = format!("{}\n", dumps(&to_value(&report).map_err(Error::internal)?));

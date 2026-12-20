@@ -96,14 +96,19 @@ allows scripts and forms only. So:
   (images) from an origin directly.
 - Inline `<style>` and `style.css` are fine. Images: files under `web/`, or `data:` URIs.
 - Strictly the design system. Every colour, face, size, space and radius is a token or a kit class, so light, dark,
-  custom themes and the user's text size all work; `overlord plugin lint` refuses anything else, as an error, naming
-  the token:
+  custom themes and the user's text size all work. The kit sets every token on the page's root from the host's `init`,
+  and again on each `theme` frame the host posts when the user switches scheme or colour theme: a page styled with
+  `var(--…)` redraws live, with no reload and no code of its own. It also sets `data-overlord-scheme="light|dark"` and
+  `color-scheme` on the root (native controls and scrollbars follow); `onTheme(callback)` is only for what CSS cannot
+  redraw (a canvas, a chart's colours read in JavaScript). `overlord plugin lint` flags anything else as a warning
+  (advice, never a refusal), naming the token:
   - Colours: `--background`, `--card`, `--card-foreground`, `--foreground`, `--muted`, `--muted-foreground`,
     `--subtle-foreground`, `--border`, `--border-faint`, `--border-strong`, `--primary`, `--primary-foreground`,
     `--accent`, `--accent-foreground`, `--ring`, `--destructive`, `--danger-soft`, `--danger-border`, `--danger-core`,
     and the tones `--ok`, `--warn`, `--info`, `--purple` with `-soft`, `-border` and `-core` variants. Blend with
     `color-mix(in oklab, var(--primary) 20%, transparent)`. No hex, `rgb()`, `hsl()`, `oklch()` or named colour
-    (`transparent`, `currentcolor` are fine), no emoji (`raw-colour`).
+    (`transparent`, `currentcolor` are fine), no emoji (`raw-colour`). A script sets a colour with a token too:
+    `el.style.color = "var(--warn-core)"`, never a literal, which a theme switch cannot redraw.
   - Faces: `font-family` is only `var(--font-mono)` (the page's), `var(--font-sans)` or `inherit` (`font-family`).
   - Sizes: `font-size` is `var(--text-2xs|xs|sm|base|lg|xl|2xl|...)` with `line-height: var(--text-<step>--line-height)`
     or a unitless number, or `inherit` (`font-size`).
@@ -228,11 +233,13 @@ the same `{dir}`), fix what they report, and run them again until they pass. Nev
    the manifest schema, each `entry` a file inside `web/`. Its errors are JSON pointers into `plugin.json`.
 2. `overlord plugin lint <dir>`: the check, then the page against the sandbox and the design system. Errors (external URLs,
    inline script or `on*` handlers, network calls without a `network` permission, `window.open`, emoji, files outside
-   `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above, and every style rule above: `raw-colour`, `font-family`, `font-size`,
-   `raw-length`, `custom-property`, each naming the token to use) fail it; fix the warnings too (a missing viewport meta
-   or `lang`).
+   `web/`, a `call` needing an undeclared permission, a `subscribe` to a topic outside the list above) fail it; fix the
+   warnings too: every style rule above (`raw-colour`, `font-family`, `font-size`, `raw-length`, `custom-property`, each
+   naming the token to use) and a missing viewport meta or `lang`.
 3. `overlord plugin screenshot <dir>`: renders each screen as the dock would (`--screen <id>`,
-   `--scheme light|dark|both`, `--width`, `--height`) and prints the PNG paths with the frame's console errors. Every
+   `--scheme light|dark|both`, `--width`, `--height`; `--live` opens each shot in the other scheme and switches to
+   `--scheme` the way the dock does on a theme switch, to see the screen follow without a reload) and prints the PNG
+   paths with the frame's console errors. Every
    `call` answers empty unless `--answers <file.json>` gives its operation a value (`{"tickets.list": [...]}`): use it
    to see the screen with data. Read the PNGs, light and dark; fix what looks wrong.
 

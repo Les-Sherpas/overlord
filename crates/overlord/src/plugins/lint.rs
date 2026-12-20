@@ -112,6 +112,13 @@ static OPAQUE: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)url\([^)]*\)|"[^"]*
 static CSS_COMMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)/\*.*?\*/"));
 static STYLE_BLOCK: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<style\b[^>]*>(.*?)</style>"));
 static STYLE_ATTR: LazyLock<Regex> = LazyLock::new(|| re(r#"(?is)\sstyle\s*=\s*"([^"]*)""#));
+/// A script writing a literal into an element's style: `.style.color = "#fff"` (group 1 the property, 3 the value) or
+/// `.style.setProperty("color", "#fff")` (group 4 the property, 6 the value). Values built at run time are not read.
+static SCRIPT_STYLE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"\.style\.([A-Za-z]+)\s*=\s*(["'`])([^"'`$]*)["'`]|\.style\.setProperty\(\s*["']([\w-]+)["']\s*,\s*(["'`])([^"'`$]*)["'`]"#,
+    )
+});
 static VIEWPORT: LazyLock<Regex> =
     LazyLock::new(|| re(r#"(?is)<meta\b[^>]*\bname\s*=\s*["']?viewport"#));
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"(?is)<html\b([^>]*)>"));
@@ -228,6 +235,7 @@ impl Linter<'_> {
         }
         if html || script {
             self.code(file, text);
+            self.script_colours(file, text);
         }
         if html || css {
             for (start, segment) in style_segments(text, css) {
@@ -483,6 +491,30 @@ impl Linter<'_> {
             let plain = OPAQUE.replace_all(value, |c: &regex::Captures| " ".repeat(c[0].len()));
             self.colours(file, at, &prop, &plain);
             self.lengths(file, at, &prop, &plain);
+        }
+    }
+
+    /// Colours a script writes into a style as literals: the theme's `theme` frame cannot redraw them on a switch.
+    fn script_colours(&mut self, file: &str, text: &str) {
+        for c in SCRIPT_STYLE.captures_iter(text) {
+            let (Some(prop), Some(value)) = (c.get(1).or(c.get(4)), c.get(3).or(c.get(6))) else {
+                continue;
+            };
+            // `backgroundColor` is `background-color`; a `--token` or kebab name passes through.
+            let mut kebab = String::with_capacity(prop.len() + 4);
+            for ch in prop.as_str().chars() {
+                if ch.is_ascii_uppercase() {
+                    kebab.push('-');
+                }
+                kebab.push(ch.to_ascii_lowercase());
+            }
+            if kebab == "css-text" {
+                for Declaration { at, prop, value: v } in declarations(value.as_str()) {
+                    self.colours(file, (text, value.start() + at), &prop, &v);
+                }
+            } else {
+                self.colours(file, (text, value.start()), &kebab, value.as_str());
+            }
         }
     }
 
