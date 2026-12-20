@@ -43,7 +43,9 @@ vault_row=" ask capabilities keygen seal unlock forget "
 vault_subcommands=" capabilities keygen seal unlock forget "
 
 # launchd's inetd mode may hand the connection to fd 2 too: this script's own diagnostics go to a log instead.
-log=${OVERLORD_MAC_HELPER_LOG:-$HOME/Library/Logs/overlord-mac-helper.log}
+# In a directory of its own, which the node's containers do not see (compose.yml masks it): a node that could swap the
+# file for a symlink would have the helper append, as the user, to any file of the home.
+log=${OVERLORD_MAC_HELPER_LOG:-$HOME/Library/Logs/overlord-mac-helper/helper.log}
 mkdir -p "$(dirname "$log")" 2>/dev/null && exec 2>>"$log" || exec 2>/dev/null
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-helper.XXXXXX") || exit 1

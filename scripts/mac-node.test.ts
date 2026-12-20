@@ -105,6 +105,55 @@ const compiles = (): number =>
     : 0;
 
 describe("compose.yml", () => {
+  it("hides the home's Mac-side controls from every service that mounts the home", () => {
+    type Mount = string | { type?: string; source?: string; target?: string };
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: Mount[] }>;
+    };
+    const home = "${OVERLORD_NODE_HOST_HOME}";
+    const hidden = [
+      ".config/overlord-mac-node",
+      ".local/share/overlord-mac-node",
+      ".local/state/overlord-mac-node",
+      "Library/LaunchAgents",
+      "Library/Caches/overlord-mac-helper",
+      "Library/Logs/overlord-mac-helper",
+      ".local/bin",
+      ".orbstack",
+    ];
+    // The home itself, as a long-syntax bind or a short `<home>:<target>[:<mode>]` string.
+    const homeSource = /^\$\{OVERLORD_NODE_HOST_HOME(:\?[^}]*)?\}\/?$/u;
+    const mountsHome = (m: Mount): boolean =>
+      typeof m === "string"
+        ? homeSource.test(m.split(/:(?![?])/u)[0] ?? "")
+        : m.type === "bind" && homeSource.test(m.source ?? "");
+    const homeServices = Object.entries(compose.services).filter(([, s]) =>
+      (s.volumes ?? []).some(mountsHome),
+    );
+    expect(homeServices.map(([name]) => name).sort()).toEqual(["node", "relay-forward"]);
+    for (const [name, service] of homeServices) {
+      const masked = (service.volumes ?? [])
+        .filter((m): m is Exclude<Mount, string> => typeof m === "object" && m.type === "tmpfs")
+        .map((m) => m.target);
+      expect({ name, masked }).toEqual({ name, masked: hidden.map((p) => `${home}/${p}`) });
+    }
+  });
+
+  it("gives the node only the upgrade queue to write, never the follow job's own files", () => {
+    type Bind = { type?: string; source?: string; target?: string; read_only?: boolean };
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: (string | Bind)[] }>;
+    };
+    const upgrade = (compose.services["node"]?.volumes ?? []).filter(
+      (m): m is Bind =>
+        typeof m === "object" && (m.source ?? "").includes("OVERLORD_MAC_UPGRADE_DIR"),
+    );
+    expect(upgrade.map((m) => [m.target, m.read_only === true])).toEqual([
+      ["/var/lib/overlord-node-upgrade", true],
+      ["/var/lib/overlord-node-upgrade/queue", false],
+    ]);
+  });
+
   it("no service sets extra_hosts while sharing another service's network namespace (Docker refuses the pair)", () => {
     const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
       services: Record<string, { network_mode?: string; extra_hosts?: unknown }>;
@@ -471,6 +520,29 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(readFileSync(join(home, "docker.log"), "utf8")).not.toContain("overlord-vault-home");
   });
 
+  it("makes every path compose.yml masks over the home before compose starts", () => {
+    joined("");
+    expect(up().status).toBe(0);
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: (string | { type?: string; target?: string })[] }>;
+    };
+    const targets = new Set(
+      Object.values(compose.services).flatMap((s) =>
+        (s.volumes ?? []).flatMap((m) =>
+          typeof m === "object" && m.type === "tmpfs" ? [m.target ?? ""] : [],
+        ),
+      ),
+    );
+    expect(targets.size).toBeGreaterThan(0);
+    for (const target of targets) {
+      const path = target.replace("${OVERLORD_NODE_HOST_HOME}", home);
+      expect({ path, made: existsSync(path) && statSync(path).isDirectory() }).toEqual({
+        path,
+        made: true,
+      });
+    }
+  });
+
   it("keeps the vault node at 0 until its volume holds an identity", () => {
     joined("");
     writeFileSync(join(home, "vault-unjoined"), "");
@@ -690,6 +762,47 @@ describe("overlord-mac-node follow", () => {
     expect(last().slice(1)).toEqual(["1.2.3", "0"]);
     expect(Math.abs(Number(last()[0]) - Date.now() / 1000)).toBeLessThan(60);
     expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain("upgrading");
+  });
+
+  /** A pinned image whose /opt/overlord/version.json says `version` (fake docker, first on the script's PATH). */
+  function pinned(version: string | null): void {
+    const share = join(home, ".local/share/overlord-mac-node");
+    mkdirSync(share, { recursive: true });
+    writeFileSync(join(share, "images.env"), "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n");
+    const orb = join(home, ".orbstack/bin");
+    mkdirSync(orb, { recursive: true });
+    const answer =
+      version === null ? "exit 1" : `echo '{"version": "${version}", "commit": "abc"}'`;
+    writeFileSync(
+      join(orb, "docker"),
+      `#!/bin/bash\n[ "$*" = "run --rm --entrypoint cat r/overlord-server@sha256:00 /opt/overlord/version.json" ] || exit 9\n${answer}\n`,
+    );
+    chmodSync(join(orb, "docker"), 0o755);
+  }
+
+  it("follows only a release newer than the pinned image", () => {
+    pinned("16.1.0");
+    for (const older of ["16.1.0", "16.0.9", "9.99.99"]) {
+      ask(older);
+      const run = follow();
+      expect(run.status).toBe(4);
+      expect(upgraded()).toBeNull();
+      expect(last().slice(1)).toEqual([older, "4"]);
+      expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain(
+        "not newer than the pinned 16.1.0",
+      );
+    }
+    ask("16.10.0");
+    expect(follow().status).toBe(0);
+    expect(upgraded()).toBe("v16.10.0");
+  });
+
+  it("refuses when the pinned image's version cannot be read", () => {
+    pinned(null);
+    ask("99.0.0");
+    expect(follow().status).toBe(4);
+    expect(upgraded()).toBeNull();
+    expect(last().slice(1)).toEqual(["99.0.0", "4"]);
   });
 
   it("records a failed upgrade's exit code", () => {
