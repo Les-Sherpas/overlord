@@ -281,12 +281,18 @@ pub struct BackupFailing {
     pub cause_since: f64,
 }
 
-/// What a failed run failed on, to tell one breakage from the next: the error's first line with every digit run read
-/// as `#`, so an archive name, a byte count or a duration in it does not make each hourly run a new cause. The
+/// What a failed run failed on, to tell one breakage from the next: the reason that ends the error's first line (what
+/// follows its last `": "`: `Connection timed out`, `No space left on device (os error #)`, `set backup.target`), every
+/// digit run read as `#`. What comes before it (the run's random scratch dir, rsync's temp file, an archive name) and
+/// the numbers in it (a byte count, a duration) change on every run and must not make each hourly run a new cause. The
 /// 2026-12-11 incident: "no backup target" was told, fixed, and the "ssh … Connection timed out" that followed failed
 /// for nine days under the same episode, told to nobody.
 pub fn failure_cause(error: &str) -> String {
-    let line = error.lines().next().unwrap_or("").trim();
+    let first = error.lines().next().unwrap_or("");
+    let line = first
+        .rsplit_once(": ")
+        .map_or(first, |(_, reason)| reason)
+        .trim();
     let mut cause = String::with_capacity(line.len());
     let mut in_digits = false;
     for c in line.chars() {

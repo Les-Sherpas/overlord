@@ -1633,9 +1633,11 @@ async fn a_failing_backup_is_told_again_for_a_new_cause_and_each_day_it_lasts() 
             .unwrap();
     };
     let no_target = "Error: no backup target: set backup.target";
+    // Each run's scratch dir has a random name; only the reason at the end of the line is the cause.
     let timed_out = |seconds: u32| {
+        let scratch = char::from(b'a' + u8::try_from(seconds % 26).unwrap());
         format!(
-            "BackupError: rsync exited 255: ssh: connect to host nas port 22: Connection timed out after {seconds}s\r\nrsync: connection unexpectedly closed"
+            "BackupError: rsync exited 255: ssh: connect to host nas from /tmp/overlord-backup-K{scratch}Q: Connection timed out after {seconds}s\r\nrsync: connection unexpectedly closed"
         )
     };
     for at in [T0, T0 + 3600.0, T0 + 7200.0] {
