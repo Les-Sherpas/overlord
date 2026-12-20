@@ -292,6 +292,11 @@ const TABLE: &[Entry] = &[
     named("credential grant", "credential_grant", BUILDER_MAIN),
     named("credential search", "search_credential", BUILDER_MAIN),
     named("credential run", "with_credentials", BUILDER_MAIN),
+    // The unlock window: a builder or the main session opens one and reads through it; locking it is the main
+    // session's (and the user's).
+    named("vault unlock", "unlock_vault", BUILDER_MAIN),
+    named("vault lock", "lock_vault", MAIN),
+    named("credential get", "get_credential", BUILDER_MAIN),
     // A node session's own ask: every role holds it, and only a session placed on a node does.
     node_tool("node ask-approval", ALL),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
@@ -606,10 +611,13 @@ pub fn for_role(tools: &[Tool], role: Role, vigie: bool) -> impl Iterator<Item =
 }
 
 /// Whether a session of `role` running custom role `custom` (`crate::roles`) holds `tool`: its role's tools, less the
-/// tool groups the custom role lacks; the vault tools exactly when the custom role uses the vault.
+/// tool groups the custom role lacks; the vault tools exactly when the custom role uses a vault provider (`vault lock`
+/// stays the main session's).
 pub fn holds(tool: &Tool, role: Role, custom: Option<&crate::roles::CustomRole>) -> bool {
     match custom {
-        Some(c) if tool.path.starts_with("credential ") => c.vault,
+        Some(c) if tool.path.starts_with("credential ") || tool.path == "vault unlock" => {
+            !c.vault.is_empty()
+        }
         Some(c) if !c.allows_tool(tool.path) => false,
         _ => tool.roles.contains(&role),
     }

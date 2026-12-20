@@ -12,13 +12,15 @@ use std::time::Duration;
 use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_node_proto::Body;
-use overlord_node_proto::vault::Provider;
+use overlord_node_proto::vault::{Authenticate, Provider};
 use tokio::sync::{Notify, mpsc};
 
 use super::cli::Tool;
-use super::platform::{Approval, AskKind, Asked, Pending, VaultPlatform};
+use super::platform::{
+    Approval, AskKind, Asked, HelperCapabilities, Pending, UnlockAnswer, VaultPlatform,
+};
 use super::secret::Secret;
-use super::{NodeVault, VaultConfig};
+use super::{NodeVault, VaultConfig, VaultMode};
 use crate::node::session::Outgoing;
 use crate::node::uplink::OutboxFull;
 
@@ -70,6 +72,19 @@ pub enum FakeApproval {
     WaitFor(Arc<Notify>),
 }
 
+/// What the next helper `unlock` answers (Touch ID or the sheet, in the order they are asked).
+#[derive(Debug)]
+pub enum FakeUnlock {
+    Password(String),
+    /// Answer `Password` once `Notify` is notified: the user's finger is awaited meanwhile.
+    WaitFor(Arc<Notify>, String),
+    Cancel,
+    TimeOut,
+    Unavailable,
+    Rekey,
+    Fail,
+}
+
 /// What the next prompt answers.
 #[derive(Debug)]
 pub enum FakeAsk {
@@ -81,6 +96,9 @@ pub enum FakeAsk {
 #[derive(Debug, Default)]
 struct FakeState {
     unavailable: bool,
+    /// What `capabilities` answers; none: no helper answers.
+    capabilities: Option<HelperCapabilities>,
+    unlocks: VecDeque<FakeUnlock>,
     approvals: VecDeque<FakeApproval>,
     asks: VecDeque<FakeAsk>,
     stored: BTreeMap<&'static str, String>,
@@ -116,6 +134,17 @@ impl FakePlatform {
         self.state().asks.push_back(answer);
     }
 
+    /// The next `unlock` (Touch ID or sheet) answers `answer`. With none scripted, Touch ID gives the held password
+    /// (unavailable when none is held) and the sheet is cancelled.
+    pub fn then_unlock(&self, answer: FakeUnlock) {
+        self.state().unlocks.push_back(answer);
+    }
+
+    /// `capabilities` answers `capabilities` (none: no helper answers).
+    pub fn set_capabilities(&self, capabilities: Option<HelperCapabilities>) {
+        self.state().capabilities = capabilities;
+    }
+
     /// Hold `password` as `provider`'s stored master password.
     pub fn hold(&self, provider: Provider, password: &str) {
         self.state()
@@ -127,13 +156,77 @@ impl FakePlatform {
         self.state().stored.get(provider.as_str()).cloned()
     }
 
-    /// Each call: `check`, `approve <item>: <text>`, `ask <kind>: <title>`, `store <item>`.
+    /// Each call: `check`, `approve <item>: <text>`, `ask <kind>: <title>`, `store <item>`, `capabilities`,
+    /// `unlock <item>: <text>`, `sheet <item>: <text>`, `reseal <item>` (`reseal <item> keygen`).
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
     }
 }
 
 impl VaultPlatform for FakePlatform {
+    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+        let mut state = self.state();
+        state.calls.push("capabilities".to_owned());
+        Box::pin(std::future::ready(state.capabilities.clone()))
+    }
+
+    fn unlock<'a>(
+        &'a self,
+        provider: Provider,
+        reason: &'a str,
+        _: Duration,
+        sheet: bool,
+    ) -> Pending<'a, UnlockAnswer> {
+        let next = {
+            let mut state = self.state();
+            let kind = if sheet { "sheet" } else { "unlock" };
+            state
+                .calls
+                .push(format!("{kind} {}: {reason}", provider.as_str()));
+            state.unlocks.pop_front()
+        };
+        Box::pin(async move {
+            match next {
+                None if sheet => UnlockAnswer::Cancelled,
+                None => self
+                    .stored(provider)
+                    .map_or(UnlockAnswer::Unavailable, |held| {
+                        UnlockAnswer::Password(Secret::new(held))
+                    }),
+                Some(FakeUnlock::Password(password)) => {
+                    UnlockAnswer::Password(Secret::new(password))
+                }
+                Some(FakeUnlock::WaitFor(notify, password)) => {
+                    notify.notified().await;
+                    UnlockAnswer::Password(Secret::new(password))
+                }
+                Some(FakeUnlock::Cancel) => UnlockAnswer::Cancelled,
+                Some(FakeUnlock::TimeOut) => UnlockAnswer::TimedOut,
+                Some(FakeUnlock::Unavailable) => UnlockAnswer::Unavailable,
+                Some(FakeUnlock::Rekey) => UnlockAnswer::Rekey,
+                Some(FakeUnlock::Fail) => UnlockAnswer::Failed("age: plugin failed".to_owned()),
+            }
+        })
+    }
+
+    fn reseal<'a>(
+        &'a self,
+        provider: Provider,
+        secret: &'a Secret,
+        keygen: bool,
+    ) -> Pending<'a, Result<(), String>> {
+        let mut state = self.state();
+        state.calls.push(format!(
+            "reseal {}{}",
+            provider.as_str(),
+            if keygen { " keygen" } else { "" }
+        ));
+        state
+            .stored
+            .insert(provider.as_str(), secret.expose().to_owned());
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn check(&self) -> Pending<'_, bool> {
         let mut state = self.state();
         state.calls.push("check".to_owned());
@@ -278,7 +371,36 @@ impl FakeVaultWorld {
                 LOG_VAR.to_owned(),
                 self.dir.path().join("log").to_string_lossy().into_owned(),
             )],
+            mode: VaultMode::Grants,
+            blacklist: None,
         }
+    }
+
+    /// The vault node's blacklist file on this machine (absent until a test writes it).
+    pub fn blacklist(&self) -> PathBuf {
+        self.dir.path().join("blacklist.toml")
+    }
+
+    /// A vault node (`--vault-only`) on this machine opening windows `how`, sending on `uplink`. A biometric one's
+    /// helper reports Touch ID and both providers sealed unless the test set its capabilities.
+    pub fn vault_node(&self, how: Authenticate, uplink: Arc<dyn Outgoing>) -> Arc<NodeVault> {
+        if how == Authenticate::Biometric && self.platform.state().capabilities.is_none() {
+            self.platform.set_capabilities(Some(HelperCapabilities {
+                biometric: true,
+                sealed: Provider::ALL.to_vec(),
+            }));
+        }
+        let platform: Arc<dyn VaultPlatform> = self.platform.clone();
+        NodeVault::new(
+            VaultConfig {
+                mode: VaultMode::Windows(how),
+                blacklist: Some(self.blacklist()),
+                ..self.config()
+            },
+            platform,
+            uplink,
+            Arc::new(self.clock.clone()),
+        )
     }
 
     /// A node vault on this machine, sending on `uplink`.

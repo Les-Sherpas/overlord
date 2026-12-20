@@ -557,7 +557,7 @@ fn make_generic(fx: &Fx) -> crate::roles::CustomRole {
             icon: Some("🧰"),
             placement: crate::roles::Placement::Scratch,
             tools: &[crate::roles::ToolGroup::Memory],
-            vault: false,
+            vault: &[],
             model: None,
             prompt: "You are {{ W }}, a generic session: do the task with the tools and skills you have, report the result in your ticket note, and close the ticket with `subject_close` when done.",
             by: "Lead",

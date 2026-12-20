@@ -673,7 +673,7 @@
           "minimum": 0
         },
         "capabilities": {
-          "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.\nAbsent from a node older than it.",
+          "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`, and\non a vault node `vault-unlock` and `authenticate:biometric` or `authenticate:ssh`.\nAbsent from a node older than it.",
           "type": "array",
           "items": {
             "type": "string"
@@ -684,6 +684,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/GrantInfo"
+          }
+        },
+        "windows": {
+          "description": "The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them\nagain here. Absent from a node older than windows.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowInfo"
           }
         },
         "upgrade": {
@@ -777,6 +784,57 @@
       "enum": [
         "1password",
         "bitwarden"
+      ]
+    },
+    "WindowInfo": {
+      "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "via": {
+          "$ref": "#/$defs/Via"
+        },
+        "opened_by": {
+          "description": "The session whose `unlock_vault` opened it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why, as the central said it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opened_ts": {
+          "description": "When it opened (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "provider",
+        "via",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Via": {
+      "description": "How a window was opened: Touch ID, the password typed in the Mac's sheet, or the password typed in an SSH login.",
+      "type": "string",
+      "enum": [
+        "biometric",
+        "password",
+        "ssh"
       ]
     },
     "NodeUpgrade": {
@@ -1712,6 +1770,115 @@
             "kind",
             "grant"
           ]
+        },
+        {
+          "description": "Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs\nin. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way\nis joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and\n`authenticate:biometric`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unlock"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "duration_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1800,
+              "maximum": 21600
+            },
+            "reason": {
+              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "session": {
+              "description": "The session that asks, as the central authenticated it: shown to the user.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "duration_s",
+            "reason",
+            "session"
+          ]
+        },
+        {
+          "description": "Close `provider`'s window now: the node signs out. Answered `locked` whether or not one was open.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "session": {
+              "description": "Who locks: a session, or `user` from the panel. Kept in the node's log only.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "session"
+          ]
+        },
+        {
+          "description": "Find items of `provider`'s open window whose title matches `query`, blacklisted ones left out: refs only.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "find"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "query": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "query",
+            "session"
+          ]
+        },
+        {
+          "description": "The values `refs` name, through the open window of their provider (each ref of the same one). A ref whose\nitem resolves to a blacklisted id, or whose ids cannot be resolved, refuses the whole call `blacklisted`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "refs",
+            "session"
+          ]
         }
       ]
     },
@@ -1851,6 +2018,65 @@
             "kind",
             "code",
             "detail"
+          ]
+        },
+        {
+          "description": "`provider`'s window is open: the answer to `unlock` (`reused` when it was open already), or, unprompted\n(`request` none), a window an SSH login opened on the node.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unlocked"
+            },
+            "window": {
+              "$ref": "#/$defs/WindowInfo"
+            },
+            "reused": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ]
+        },
+        {
+          "description": "The answer to `lock`: `provider` has no window open on the node now.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "locked"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            }
+          },
+          "required": [
+            "kind",
+            "provider"
+          ]
+        },
+        {
+          "description": "A window closed without a `lock`: at its deadline, its session failed, or the node stopped. Unprompted.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "window_closed"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "why": {
+              "$ref": "#/$defs/ClosedWhy"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "why"
           ]
         }
       ]
@@ -2016,6 +2242,21 @@
           "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
           "type": "string",
           "const": "invalid"
+        },
+        {
+          "description": "A ref names an item the node's blacklist holds (by its resolved id), or one whose ids could not be resolved,\nor the blacklist file does not parse: the node refuses every read then.",
+          "type": "string",
+          "const": "blacklisted"
+        },
+        {
+          "description": "No window of the provider is open on the node.",
+          "type": "string",
+          "const": "no_window"
+        },
+        {
+          "description": "The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not\nre-seal: the user runs the Mac's vault setup.",
+          "type": "string",
+          "const": "rekey"
         }
       ]
     },

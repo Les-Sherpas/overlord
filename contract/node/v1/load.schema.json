@@ -33,7 +33,7 @@
       "minimum": 0
     },
     "capabilities": {
-      "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.\nAbsent from a node older than it.",
+      "description": "What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`, and\non a vault node `vault-unlock` and `authenticate:biometric` or `authenticate:ssh`.\nAbsent from a node older than it.",
       "type": "array",
       "items": {
         "type": "string"
@@ -44,6 +44,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/GrantInfo"
+      }
+    },
+    "windows": {
+      "description": "The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them\nagain here. Absent from a node older than windows.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WindowInfo"
       }
     },
     "upgrade": {
@@ -137,6 +144,57 @@
       "enum": [
         "1password",
         "bitwarden"
+      ]
+    },
+    "WindowInfo": {
+      "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "via": {
+          "$ref": "#/$defs/Via"
+        },
+        "opened_by": {
+          "description": "The session whose `unlock_vault` opened it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why, as the central said it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opened_ts": {
+          "description": "When it opened (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "provider",
+        "via",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Via": {
+      "description": "How a window was opened: Touch ID, the password typed in the Mac's sheet, or the password typed in an SSH login.",
+      "type": "string",
+      "enum": [
+        "biometric",
+        "password",
+        "ssh"
       ]
     },
     "NodeUpgrade": {

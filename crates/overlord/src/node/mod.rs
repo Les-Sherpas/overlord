@@ -46,6 +46,7 @@ pub mod transcript;
 pub mod transfer;
 pub mod upgrade_failures;
 pub mod uplink;
+pub mod vault_only;
 pub mod wire;
 
 #[cfg(test)]

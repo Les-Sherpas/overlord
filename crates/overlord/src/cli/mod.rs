@@ -925,13 +925,31 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
         "daemon",
         LeafKind::Bare,
         "run overlordd: the API and the daemon's loops; with --node, a node of that central instead",
-        vec![Opt::string("node").help(
-            "run as a node of the central at this URL (the one `overlord node join` enrolled this machine with): no API, no board, an uplink to the central",
-        )],
+        vec![
+            Opt::string("node").help(
+                "run as a node of the central at this URL (the one `overlord node join` enrolled this machine with): no API, no board, an uplink to the central",
+            ),
+            Opt::flag("vault-only").help(
+                "with --node: a vault node, which runs no session and answers only the vault's unlock windows (Touch ID through the Mac's helper, or an SSH login with --vault-unlock-socket)",
+            ),
+            Opt::string("vault-unlock-socket").help(
+                "with --vault-only: open windows only from an SSH login, whose forced command writes to this Unix socket (made 0600)",
+            ),
+        ],
         Handler::async_fn(|ctx: Ctx| async move {
-            match ctx.args.str("node").map(str::to_owned) {
-                Some(central) => crate::node::run::main(ctx.env, &central).await,
-                None => crate::daemon::main(ctx.env).await,
+            let vault_only = ctx.args.flag("vault-only");
+            let socket = ctx.args.str("vault-unlock-socket").map(std::path::PathBuf::from);
+            match (ctx.args.str("node").map(str::to_owned), vault_only) {
+                (Some(central), true) => {
+                    crate::node::vault_only::main(ctx.env, &central, socket).await
+                }
+                (Some(central), false) if socket.is_none() => {
+                    crate::node::run::main(ctx.env, &central).await
+                }
+                (None, false) if socket.is_none() => crate::daemon::main(ctx.env).await,
+                _ => Err(Error::refused(
+                    "--vault-only needs --node <central>, and --vault-unlock-socket needs --vault-only",
+                )),
             }
             .map(|()| Output::Exit(0))
         }),

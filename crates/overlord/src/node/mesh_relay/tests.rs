@@ -81,6 +81,7 @@ impl Probe for BridgeProbe {
             queue_len: 0,
             capabilities: Vec::new(),
             grants: Vec::new(),
+            windows: Vec::new(),
             upgrade: None,
             peers: self.0.local(),
             exec_mode: None,

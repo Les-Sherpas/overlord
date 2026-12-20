@@ -5737,3 +5737,30 @@ fn step_134_turns_pins_into_artifacts_and_done_questions_and_drops_pins() {
         0
     );
 }
+
+/// Step 135: a custom role that used the vault uses both providers, one that did not none; `vault` is gone.
+#[test]
+fn step_135_turns_a_role_s_vault_flag_into_its_providers() {
+    let c = Connection::open_in_memory().unwrap();
+    migrate(&c, &MIGRATIONS[..134]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO roles (workspace, name, description, icon, placement, tools, vault, model, prompt, created_by, created_ts, updated_ts) VALUES
+           ('/w', 'keys', 'd', 'x', 'scratch', '[]', 1, NULL, 'p', 'user', 1, 1),
+           ('/w', 'plain', 'd', 'x', 'worktree', '[]', 0, NULL, 'p', 'user', 1, 1);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..135]).unwrap();
+    assert_eq!(version(&c), 135);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name || ' ' || vault_providers FROM roles ORDER BY name"
+        ),
+        ["keys [\"1password\",\"bitwarden\"]", "plain []"]
+    );
+    assert!(
+        c.prepare("SELECT vault FROM roles").is_err(),
+        "vault is dropped"
+    );
+}

@@ -269,6 +269,8 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
             dir: state.path().join("vault"),
             node: node_vault::machine_name(),
             extra_env: Vec::new(),
+            mode: node_vault::VaultMode::Grants,
+            blacklist: None,
         },
         node_vault::platform::for_node(&env),
         Arc::new(sender.clone()),

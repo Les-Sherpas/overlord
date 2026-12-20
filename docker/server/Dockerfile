@@ -226,6 +226,8 @@ RUN groupadd -g 1000 overlord && groupadd -g 2201 overlord-cdp \
  && useradd -r -u 2200 -g overlord-cdp -d /var/lib/overlord-chrome -M -s /usr/sbin/nologin overlord-chrome \
  && groupadd -g 2300 mimic && useradd -r -u 2300 -g mimic -d /var/lib/mimic -M -s /usr/sbin/nologin mimic \
  && groupadd -g 2400 caddy && useradd -r -u 2400 -g caddy -d /var/lib/caddy -M -s /usr/sbin/nologin caddy \
+ && groupadd -g 2600 overlord-vault \
+ && useradd -r -u 2600 -g overlord-vault -d /var/lib/overlord-vault -M -s /usr/sbin/nologin overlord-vault \
  && usermod -aG overlord-cdp overlord \
  && passwd -l overlord >/dev/null
 
@@ -283,6 +285,7 @@ RUN chmod 0755 /usr/local/lib/overlord-server/* /usr/local/bin/aws-admin-run /us
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
  && install -d -o overlord -g overlord -m 0750 /var/lib/overlord \
  && install -d -o overlord -g overlord -m 0700 /run/overlord-mac-helper \
+ && install -d -o overlord-vault -g overlord-vault -m 0700 /var/lib/overlord-vault /run/overlord-vault-helper \
  && install -d -m 0755 /var/lib/mimic /var/lib/caddy /var/lib/overlord-chrome /run/overlord-chrome /etc/overlord
 
 ENV PATH=/usr/local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

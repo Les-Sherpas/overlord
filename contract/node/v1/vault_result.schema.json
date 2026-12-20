@@ -137,6 +137,65 @@
             "code",
             "detail"
           ]
+        },
+        {
+          "description": "`provider`'s window is open: the answer to `unlock` (`reused` when it was open already), or, unprompted\n(`request` none), a window an SSH login opened on the node.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unlocked"
+            },
+            "window": {
+              "$ref": "#/$defs/WindowInfo"
+            },
+            "reused": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "kind",
+            "window"
+          ]
+        },
+        {
+          "description": "The answer to `lock`: `provider` has no window open on the node now.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "locked"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            }
+          },
+          "required": [
+            "kind",
+            "provider"
+          ]
+        },
+        {
+          "description": "A window closed without a `lock`: at its deadline, its session failed, or the node stopped. Unprompted.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "window_closed"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "why": {
+              "$ref": "#/$defs/ClosedWhy"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "why"
+          ]
         }
       ]
     },
@@ -356,7 +415,73 @@
           "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
           "type": "string",
           "const": "invalid"
+        },
+        {
+          "description": "A ref names an item the node's blacklist holds (by its resolved id), or one whose ids could not be resolved,\nor the blacklist file does not parse: the node refuses every read then.",
+          "type": "string",
+          "const": "blacklisted"
+        },
+        {
+          "description": "No window of the provider is open on the node.",
+          "type": "string",
+          "const": "no_window"
+        },
+        {
+          "description": "The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not\nre-seal: the user runs the Mac's vault setup.",
+          "type": "string",
+          "const": "rekey"
         }
+      ]
+    },
+    "WindowInfo": {
+      "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "via": {
+          "$ref": "#/$defs/Via"
+        },
+        "opened_by": {
+          "description": "The session whose `unlock_vault` opened it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why, as the central said it; none when it opened from an SSH login.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opened_ts": {
+          "description": "When it opened (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "description": "When it closes (epoch seconds).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "provider",
+        "via",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Via": {
+      "description": "How a window was opened: Touch ID, the password typed in the Mac's sheet, or the password typed in an SSH login.",
+      "type": "string",
+      "enum": [
+        "biometric",
+        "password",
+        "ssh"
       ]
     }
   }
