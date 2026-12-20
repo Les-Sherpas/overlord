@@ -750,12 +750,39 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
         "A3-SECRET-KEY\nMASTER-PW",
       ]);
       expect(setup().status).toBe(0);
-      expect(helperLog().slice(1, 4)).toEqual([
-        "keygen 1password",
-        "seal 1password --from-keychain",
-        "seal 1password",
+      const log = helperLog();
+      expect(log.slice(1, 3)).toEqual(["keygen 1password", "seal 1password --from-keychain"]);
+      expect(log.filter((l) => l.startsWith("ask"))).toHaveLength(1);
+      expect(log.at(-1)).toBe("seal 1password --from-stdin");
+      expect(readFileSync(join(home, "helper", "seal-stdin.stdin"), "utf8")).toBe("MASTER-PW");
+      expect(readFileSync(join(home, "op-stdin"), "utf8")).toBe("MASTER-PW");
+    });
+
+    it("without a keychain item and the account already added, one window asks the master password alone", () => {
+      joined(OP);
+      writeFileSync(join(home, "op-accounts"), '[{"url":"team.1password.com"}]');
+      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } }, [
+        "MASTER-PW",
+      ]);
+      expect(setup().status).toBe(0);
+      expect(helperLog().slice(3)).toEqual([
+        "ask --title Seal your 1Password master password --timeout 300 --message For me@x.com at team.1password.com. This Mac's Secure Enclave seals it; reading it back takes Touch ID. --field password:Master password",
+        "seal 1password --from-stdin",
       ]);
       expect(readFileSync(join(home, "helper", "seal-stdin.stdin"), "utf8")).toBe("MASTER-PW");
+    });
+
+    it("a cancelled window stops setup, adding and sealing nothing", () => {
+      joined(OP);
+      fakeHelper({
+        capabilities: { out: caps(true) },
+        "seal-keychain": { code: 3 },
+        ask: { code: 1 },
+      });
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(helperLog()).not.toContain("seal 1password --from-stdin");
+      expect(dockerLog()).not.toContain("account add");
     });
 
     it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {
