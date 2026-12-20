@@ -72,18 +72,21 @@ const LENS_INTERACTIVE =
   "a[href],area[href],button,input,select,textarea,label,summary,details,option,audio,video,iframe,[contenteditable]:not([contenteditable=false]),[tabindex],[onclick],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=option],[role=slider],[role=textbox],[role=combobox],[role=spinbutton]";
 /** How far (CSS px) the pointer may travel between press and release for a click to still count as a plain click. */
 const LENS_CLICK_SLOP = 4;
+/** How long a click waits for a second press (a double or triple click selects a word or line) before it counts as a plain click. */
+const LENS_DOUBLE_CLICK_MS = 300;
 
 /**
  * The frame's open-on-click script, in every lens document: a primary-button click the lens left alone (not
  * `defaultPrevented`, not stopped before it bubbled to the window) on a part that is not interactive (`LENS_INTERACTIVE`,
  * nor under a pointer cursor, which a lens's own clickable `<div>` sets) posts `LENS_OPEN`, unless the press moved past
- * `LENS_CLICK_SLOP` or left a text selection (a selection drag). A click with no press before it (the keyboard's Enter on
+ * `LENS_CLICK_SLOP`, left a text selection (a selection drag) or is followed by another press within `LENS_DOUBLE_CLICK_MS` (a double click). A click with no press before it (the keyboard's Enter on
  * a button) is never one. An Esc the lens left alone posts `LENS_ESCAPE`. It reaches nothing but its parent.
  */
 export const OPEN_SCRIPT = `(()=>{
 let down=null;
-addEventListener("pointerdown",e=>{down=e.isPrimary&&e.button===0?{x:e.clientX,y:e.clientY}:null},true);
-addEventListener("click",e=>{const d=down;down=null;if(e.defaultPrevented||e.button!==0||d===null||Math.hypot(e.clientX-d.x,e.clientY-d.y)>${LENS_CLICK_SLOP})return;const t=e.target instanceof Element?e.target:e.target&&e.target.parentElement;if(!t||t.closest(${JSON.stringify(LENS_INTERACTIVE)})||getComputedStyle(t).cursor==="pointer")return;const s=getSelection();if(s!==null&&!s.isCollapsed&&s.toString()!=="")return;parent.postMessage({kind:"${LENS_OPEN}"},"*")});
+let wait=0;
+addEventListener("pointerdown",e=>{clearTimeout(wait);down=e.isPrimary&&e.button===0?{x:e.clientX,y:e.clientY}:null},true);
+addEventListener("click",e=>{const d=down;down=null;if(e.defaultPrevented||e.button!==0||e.detail>1||d===null||Math.hypot(e.clientX-d.x,e.clientY-d.y)>${LENS_CLICK_SLOP})return;const t=e.target instanceof Element?e.target:e.target&&e.target.parentElement;if(!t||t.closest(${JSON.stringify(LENS_INTERACTIVE)})||getComputedStyle(t).cursor==="pointer")return;wait=setTimeout(()=>{const s=getSelection();if(s!==null&&!s.isCollapsed&&s.toString()!=="")return;parent.postMessage({kind:"${LENS_OPEN}"},"*")},${LENS_DOUBLE_CLICK_MS})});
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!e.defaultPrevented)parent.postMessage({kind:"${LENS_ESCAPE}"},"*")});
 })();`;
 /** The most characters of an element's words the picker reports. */
