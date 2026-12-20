@@ -434,6 +434,9 @@ install() {
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
   mkdir -p "$agents" "$state" "$upgrade/queue"
   ensure_token
+  # The vault's Touch ID unlock (overlord-mac-vault) runs age and age-plugin-se from the helper's PATH, $agent_path.
+  (PATH=$agent_path && command -v age && command -v age-plugin-se) >/dev/null 2>&1 \
+    || say "no age or age-plugin-se on $agent_path: the vault's Touch ID unlock needs them (brew install age age-plugin-se)"
   for label in "$helper_label" "$follow_label"; do
     render "$share/$label.plist.in" "$agents/$label.plist"
     launchctl bootout "$domain/$label" 2>/dev/null || true

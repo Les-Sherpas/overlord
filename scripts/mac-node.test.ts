@@ -67,12 +67,26 @@ function writeToken(): void {
   writeFileSync(join(conf, "helper.token"), `${TOKEN}\n`);
 }
 
+/** The vault's token (vault.token, mounted into the vault node alone), distinct from the node's. */
+const VAULT_TOKEN = "cd".repeat(32);
+function writeVaultToken(): void {
+  const conf = join(home, ".config/overlord-mac-node");
+  mkdirSync(conf, { recursive: true });
+  writeFileSync(join(conf, "vault.token"), `${VAULT_TOKEN}\n`);
+}
+
 const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const unb64 = (s: string): string => Buffer.from(s, "base64").toString();
 
 /** One connection: the raw request bytes in, the three response lines out. */
 function call(request: string, extra: Record<string, string> = {}) {
-  if (!existsSync(join(home, ".config/overlord-mac-node/helper.token"))) writeToken();
+  if (
+    !(
+      existsSync(join(home, ".config/overlord-mac-node/helper.token")) ||
+      existsSync(join(home, ".config/overlord-mac-node/vault.token"))
+    )
+  )
+    writeToken();
   const run = spawnSync("bash", [WRAPPER], { env: env(extra), input: request, timeout: 20_000 });
   expect(run.status).toBe(0);
   const lines = run.stdout.toString().split("\n");
@@ -187,6 +201,99 @@ describe("overlord-mac-helper", () => {
   });
 });
 
+// The token table (vault design §4): which subcommands each token may call.
+describe("overlord-mac-helper tokens", () => {
+  beforeEach(() => {
+    writeToken();
+    writeVaultToken();
+  });
+
+  it.each(["capabilities", "keygen", "seal", "unlock", "forget"])(
+    "refuses %s to the node token, running nothing",
+    (subcommand) => {
+      const r = call(request([subcommand, "1password"]));
+      expect(r.code).toBe(64);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`the node token may not call ${subcommand}`);
+      expect(compiles()).toBe(0);
+    },
+  );
+
+  it.each(["check", "approve", "store", "confirm"])(
+    "refuses %s to the vault token, running nothing",
+    (subcommand) => {
+      const r = call(request([subcommand], "", VAULT_TOKEN));
+      expect(r.code).toBe(64);
+      expect(r.stderr).toContain(`the vault token may not call ${subcommand}`);
+      expect(compiles()).toBe(0);
+    },
+  );
+
+  it.each(["ask", "confirm", "check", "approve", "store"])(
+    "lets the node token call %s",
+    (subcommand) => {
+      expect(call(request([subcommand, "--x", "y"])).code).toBe(0);
+    },
+  );
+
+  it("lets the vault token call ask, passed to the compiled helper unchanged", () => {
+    const args = ["ask", "--title", "t", "--kind", "code", "--timeout", "5"];
+    const r = call(request(args, "", VAULT_TOKEN));
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).args).toEqual(args);
+  });
+
+  it("runs the vault's subcommands through overlord-mac-vault for the vault token", () => {
+    const caps = call(request(["capabilities"], "", VAULT_TOKEN));
+    expect(caps.code).toBe(0);
+    expect(Object.keys(JSON.parse(caps.stdout).providers)).toEqual(["1password", "bitwarden"]);
+    const bad = call(request(["unlock", "lastpass"], "", VAULT_TOKEN));
+    expect(bad.code).toBe(64);
+    expect(bad.stderr).toContain("the provider is 1password or bitwarden");
+  });
+
+  it.each(["ask confirm", "capabilities keygen", " unlock", ""])(
+    "refuses the subcommand name '%s' that only matches a row as a substring",
+    (name) => {
+      for (const token of [TOKEN, VAULT_TOKEN]) {
+        const r = call(request([name], "", token));
+        expect(r.code).toBe(64);
+      }
+      expect(compiles()).toBe(0);
+    },
+  );
+
+  it("refuses a token that is neither, and an unknown subcommand under either", () => {
+    expect(call(request(["capabilities"], "", "e".repeat(64))).stderr).toContain(
+      "token is not this Mac's",
+    );
+    expect(call(request(["rm"], "", VAULT_TOKEN)).stderr).toContain("unknown subcommand");
+    expect(call(request(["rm"])).stderr).toContain("unknown subcommand");
+  });
+
+  it("serves the vault token alone when the node token is not written, and the node token alone likewise", () => {
+    rmSync(join(home, ".config/overlord-mac-node/helper.token"));
+    expect(call(request(["capabilities"], "", VAULT_TOKEN)).code).toBe(0);
+    expect(call(request(["check"])).stderr).toContain("token is not this Mac's");
+    writeToken();
+    rmSync(join(home, ".config/overlord-mac-node/vault.token"));
+    expect(call(request(["check"])).code).toBe(0);
+    expect(call(request(["capabilities"], "", VAULT_TOKEN)).stderr).toContain(
+      "token is not this Mac's",
+    );
+  });
+
+  it("refuses every request while both token files hold the same token", () => {
+    writeFileSync(join(home, ".config/overlord-mac-node/vault.token"), `${TOKEN}\n`);
+    for (const subcommand of ["unlock", "check"]) {
+      const r = call(request([subcommand, "1password"]));
+      expect(r.code).toBe(64);
+      expect(r.stderr).toContain("holds the same token");
+    }
+    expect(compiles()).toBe(0);
+  });
+});
+
 describe("overlord-mac-node up", () => {
   const share = (): string => join(home, ".local/share/overlord-mac-node");
   const nodeEnv = (): string => readFileSync(join(share(), "node.env"), "utf8");
@@ -260,7 +367,7 @@ describe("overlord-mac-node up", () => {
     expect(up().status).toBe(0);
     const tokenPath = join(home, ".config/overlord-mac-node/helper.token");
     const token = readFileSync(tokenPath, "utf8");
-    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(token).toMatch(/^[0-9a-f]{64}$/u);
     expect(statSync(join(home, ".config/overlord-mac-node")).mode & 0o777).toBe(0o700);
     expect(nodeEnv()).toContain(
       `OVERLORD_MAC_HELPER_PORT=47821\nOVERLORD_MAC_HELPER_TOKEN_FILE=${tokenPath}\n`,
@@ -472,7 +579,7 @@ describe("overlord-mac-node pull under launchd's bare PATH", () => {
       "io.spare-cycles.overlord.mac-node.follow",
     ]) {
       const plist = readFileSync(join(amp, `Library/LaunchAgents/${label}.plist`), "utf8");
-      const path = plist.match(/<key>PATH<\/key>\s*<string>([^<]*)<\/string>/)?.[1] ?? "";
+      const path = plist.match(/<key>PATH<\/key>\s*<string>([^<]*)<\/string>/u)?.[1] ?? "";
       expect(path.split(":")).toEqual([
         `${esc}/.orbstack/bin`,
         `${esc}/.local/bin`,
