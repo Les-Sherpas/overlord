@@ -105,6 +105,34 @@ const compiles = (): number =>
     : 0;
 
 describe("compose.yml", () => {
+  it("hides the home's Mac-side controls from every service that mounts the home", () => {
+    type Mount = string | { type?: string; source?: string; target?: string };
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: Mount[] }>;
+    };
+    const home = "${OVERLORD_NODE_HOST_HOME}";
+    const hidden = [
+      ".config/overlord-mac-node",
+      ".local/share/overlord-mac-node",
+      ".local/state/overlord-mac-node",
+      "Library/LaunchAgents",
+    ];
+    const mountsHome = (m: Mount): boolean =>
+      typeof m === "object" &&
+      m.type === "bind" &&
+      /^\$\{OVERLORD_NODE_HOST_HOME(:\?[^}]*)?\}$/u.test(m.source ?? "");
+    const homeServices = Object.entries(compose.services).filter(([, s]) =>
+      (s.volumes ?? []).some(mountsHome),
+    );
+    expect(homeServices.map(([name]) => name).sort()).toEqual(["node", "relay-forward"]);
+    for (const [name, service] of homeServices) {
+      const masked = (service.volumes ?? [])
+        .filter((m): m is Exclude<Mount, string> => typeof m === "object" && m.type === "tmpfs")
+        .map((m) => m.target);
+      expect({ name, masked }).toEqual({ name, masked: hidden.map((p) => `${home}/${p}`) });
+    }
+  });
+
   it("no service sets extra_hosts while sharing another service's network namespace (Docker refuses the pair)", () => {
     const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
       services: Record<string, { network_mode?: string; extra_hosts?: unknown }>;
