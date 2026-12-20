@@ -77,9 +77,17 @@ services:
         target: /etc/overlord-mac-helper.token
         read_only: true
         bind: { create_host_path: false }
+      # The upgrade job's directory, read-only: the follow job writes `last`, `last.tmp` and `upgrade.log` there as the
+      # user, so a node that could plant a symlink in it would have the user write through it. Only queue/, where the
+      # node stages and renames its request (crates/overlord/src/upgrade/queue.rs), is writable.
       - type: bind
         source: ${OVERLORD_MAC_UPGRADE_DIR:?OVERLORD_MAC_UPGRADE_DIR is unset in node.env}
         target: /var/lib/overlord-node-upgrade
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${OVERLORD_MAC_UPGRADE_DIR}/queue
+        target: /var/lib/overlord-node-upgrade/queue
         bind: { create_host_path: false }
       - type: bind
         source: ${OVERLORD_NODE_SECRETIVE_SOCKET:?OVERLORD_NODE_SECRETIVE_SOCKET is unset in node.env}

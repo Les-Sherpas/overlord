@@ -138,6 +138,21 @@ describe("compose.yml", () => {
     }
   });
 
+  it("gives the node only the upgrade queue to write, never the follow job's own files", () => {
+    type Bind = { type?: string; source?: string; target?: string; read_only?: boolean };
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: (string | Bind)[] }>;
+    };
+    const upgrade = (compose.services["node"]?.volumes ?? []).filter(
+      (m): m is Bind =>
+        typeof m === "object" && (m.source ?? "").includes("OVERLORD_MAC_UPGRADE_DIR"),
+    );
+    expect(upgrade.map((m) => [m.target, m.read_only === true])).toEqual([
+      ["/var/lib/overlord-node-upgrade", true],
+      ["/var/lib/overlord-node-upgrade/queue", false],
+    ]);
+  });
+
   it("no service sets extra_hosts while sharing another service's network namespace (Docker refuses the pair)", () => {
     const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
       services: Record<string, { network_mode?: string; extra_hosts?: unknown }>;
