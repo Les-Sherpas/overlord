@@ -19,7 +19,7 @@ export function toggleCentre(dock: DockApi): void {
   }
 }
 
-/** The bell's state: its exact count (9+ beyond), whether a decision waits, and its accessible name. */
+/** The bell's state: its exact count (9+ beyond), whether an ask waits, and its accessible name. */
 function useBell(project: string) {
   const state = useNotifications();
   const asks = useNeeds(project)?.needs.asks.length ?? 0;

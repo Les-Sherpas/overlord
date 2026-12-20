@@ -20,28 +20,6 @@ describe("what pops up", () => {
     expect(popup.getAttribute("data-kind")).toBe("error");
   });
 
-  it("shows a decision as an alertdialog that names who asks and offers its two buttons", async () => {
-    const answers: string[] = [];
-    render(<NotifyLayer />);
-    act(() => {
-      postNotice({
-        action: { label: "Delete", run: () => answers.push("delete") },
-        area: "Ask",
-        cause: "agent",
-        kind: "decision",
-        secondary: { label: "Keep", run: () => answers.push("keep") },
-        session: "PuzzledCarson",
-        title: "Delete 14 stale worktrees?",
-      });
-    });
-    const popup = screen.getByRole("alertdialog", { name: "Delete 14 stale worktrees?" });
-    expect(within(popup).getByText("Needs you · PuzzledCarson")).toBeTruthy();
-    await userEvent.click(within(popup).getByRole("button", { name: "Keep" }));
-    expect(answers).toEqual(["keep"]);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(posted()).toEqual([]);
-  });
-
   it("pops nothing over the main session's chat, and shows what waited once the chat is left", async () => {
     const chat = render(<NoPopUpOverChat />);
     render(<NotifyLayer />);
@@ -219,7 +197,7 @@ describe("the work lines", () => {
     expect(screen.getByTestId("notify-receipt").textContent).toContain("Paused merge-guard");
   });
 
-  it("tells a screen reader of a decision assertively and of a receipt politely, once each", () => {
+  it("tells a screen reader of a repeated failure assertively and of a receipt politely, once each", () => {
     const { container } = render(<NotifyLayer />);
     act(() => {
       postNotice({ area: "Chat", kind: "success", title: "Summarised" });
@@ -229,15 +207,10 @@ describe("the work lines", () => {
     expect(polite?.textContent).toContain("Summarised");
     expect(assertive?.textContent).toBe("");
     act(() => {
-      postNotice({
-        area: "Ask",
-        cause: "agent",
-        kind: "decision",
-        session: "Ann",
-        title: "Ship it?",
-      });
+      postFailure("Ship it failed", "", { area: "Chat" });
+      postFailure("Ship it failed", "", { area: "Chat" });
     });
-    expect(assertive?.textContent).toContain("Needs you: Ship it?");
+    expect(assertive?.textContent).toContain("Failed: Ship it failed, 2 times.");
     expect(polite?.textContent).toBe("");
   });
 });

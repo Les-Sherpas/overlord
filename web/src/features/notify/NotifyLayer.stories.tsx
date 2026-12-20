@@ -70,30 +70,6 @@ export const LongFailure: Story = {
   ),
 };
 
-/** A question from a session that waits for the owner: an alertdialog that does not take the focus. */
-export const NeedsYou: Story = {
-  play: async ({ canvasElement }) => {
-    const dialog = await within(canvasElement.ownerDocument.body).findByRole("alertdialog");
-    await expect(dialog).toHaveTextContent("Needs you · PuzzledCarson");
-  },
-  render: () => (
-    <Scenario
-      run={() =>
-        void postNotice({
-          action: { label: "Delete", run: () => undefined },
-          area: "Ask",
-          body: "They're merged and untouched for 9 days. Frees 3.1 GB.",
-          cause: "agent",
-          kind: "decision",
-          secondary: { label: "Keep", run: () => undefined },
-          session: "PuzzledCarson",
-          title: "Delete 14 stale worktrees?",
-        })
-      }
-    />
-  ),
-};
-
 /** Five at once: one pop-up (the failure), the rest counted in the centre. */
 export const Burst: Story = {
   play: async ({ canvasElement }) => {

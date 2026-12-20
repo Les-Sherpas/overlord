@@ -1,7 +1,7 @@
 /**
  * The notification store and its rules (proposal C, "the inbox", docs/design/notifications/README.md): pure, no DOM,
- * no timers. Everything lands in the centre, grouped by session and ticket; only a failure the owner caused and a
- * decision waiting on them pop up, one at a time. A success the owner caused is a short receipt and is not kept; an
+ * no timers. Everything lands in the centre, grouped by session and ticket; only a failure the owner caused pops up,
+ * one at a time. A success the owner caused is a short receipt and is not kept; an
  * action that can be undone shows its Undo bar for its window; work in flight is a progress line where the work is.
  * The view (web/src/features/notify) draws each placement and owns the countdowns; it calls back `dismiss` or `remove`
  * when one runs out. The rules are pinned by `notify.test.ts`.
@@ -9,7 +9,7 @@
 
 import type { StringStore } from "../stringStore";
 
-export type NoticeKind = "success" | "info" | "warning" | "error" | "loading" | "decision";
+export type NoticeKind = "success" | "info" | "warning" | "error" | "loading";
 
 /** Who caused it: the owner's own click, the app itself, or an agent session. */
 export type NoticeCause = "you" | "system" | "agent";
@@ -58,7 +58,6 @@ export const HISTORY_LIMIT = 100;
 
 /** The kind as a screen reader hears it before the title, and as the centre spells it for one. */
 export const KIND_WORD: Readonly<Record<NoticeKind, string>> = {
-  decision: "Needs you",
   error: "Failed",
   info: "Info",
   loading: "Working",
@@ -67,11 +66,12 @@ export const KIND_WORD: Readonly<Record<NoticeKind, string>> = {
 };
 
 /**
- * Where `notice` goes: a failure the owner caused and a decision pop up; something that can be undone shows its Undo
- * bar; work in flight is a progress line; a success the owner caused is a receipt; everything else waits in the centre.
+ * Where `notice` goes: a failure the owner caused pops up; something that can be undone shows its Undo bar; work in
+ * flight is a progress line; a success the owner caused is a receipt; everything else waits in the centre. A session's
+ * question never pops up: the Questions dock, the header's counters and the centre list it.
  */
 export function placementOf(notice: Notice): Placement {
-  if (notice.kind === "decision" || (notice.kind === "error" && notice.cause === "you")) {
+  if (notice.kind === "error" && notice.cause === "you") {
     return "pop";
   }
   if (notice.undo !== undefined) {
@@ -84,20 +84,6 @@ export function placementOf(notice: Notice): Placement {
     return "receipt";
   }
   return "centre";
-}
-
-/** The rank when only one thing can show: Needs you > Error > Undo > Warning > Loading > Info > Success. */
-export function priorityOf(notice: Notice): number {
-  if (notice.kind === "decision") {
-    return 6;
-  }
-  if (notice.kind === "error") {
-    return 5;
-  }
-  if (notice.undo !== undefined) {
-    return 4;
-  }
-  return { info: 1, loading: 2, success: 0, warning: 3 }[notice.kind];
 }
 
 export type NoticeEntry = {
@@ -148,8 +134,6 @@ export type NotifyStore = {
   readonly dismiss: (id: number) => void;
   /** Takes it away everywhere (undone, answered, a receipt shown). */
   readonly remove: (id: number) => void;
-  /** Takes away every notification of `key` (an ask answered elsewhere, a question that no longer stands). */
-  readonly removeByKey: (key: string) => void;
   /** The pop-up showing goes to the back of the queue: "+N more". */
   readonly skip: () => void;
   readonly markRead: (id: number) => void;
@@ -175,8 +159,8 @@ function announcementText(entry: NoticeEntry): { text: string; assertive: boolea
   const times = entry.count > 1 ? `, ${entry.count} times` : "";
   switch (entry.placement) {
     case "pop":
-      // An error's pop-up is `role=alert`, said as it appears; a decision's `alertdialog` is not, nor is a repeat.
-      return notice.kind === "decision" || entry.count > 1
+      // A failure's pop-up is `role=alert`, said as it appears; a repeat is not.
+      return entry.count > 1
         ? {
             assertive: true,
             text: `${KIND_WORD[notice.kind]}: ${notice.title}${times}. ${notice.body ?? ""}`.trim(),
@@ -198,25 +182,13 @@ function announcementText(entry: NoticeEntry): { text: string; assertive: boolea
   }
 }
 
-/** The queue with `id` placed by rank: before the first lower-ranked one, after its equals (the newest last among them). */
-function enqueue(pops: readonly number[], id: number, entries: readonly NoticeEntry[]): number[] {
-  const rank = (n: number) => {
-    const e = entries.find((x) => x.id === n);
-    return e === undefined ? -1 : priorityOf(e.notice);
-  };
-  const without = pops.filter((n) => n !== id);
-  const mine = rank(id);
-  const at = without.findIndex((n, i) => i > 0 && rank(n) < mine);
-  return at === -1 ? [...without, id] : [...without.slice(0, at), id, ...without.slice(at)];
-}
-
 /** A stored entry: its buttons are functions and do not survive a reload, so they are dropped; nothing is on screen. */
 function storedOf(entry: NoticeEntry): NoticeEntry {
   const { action: _a, secondary: _s, undo: _u, ...notice } = entry.notice;
   return { ...entry, live: false, notice };
 }
 
-/** The entries kept in `raw`; none when it is absent or unreadable. */
+/** The entries kept in `raw`; none when it is absent or unreadable, and none of a kind no longer known (an ask's old "decision"). */
 function restoreEntries(raw: string | null): readonly NoticeEntry[] {
   if (raw === null) {
     return [];
@@ -232,7 +204,7 @@ function restoreEntries(raw: string | null): readonly NoticeEntry[] {
         e !== null &&
         typeof e.id === "number" &&
         typeof e.notice?.title === "string" &&
-        typeof e.notice?.kind === "string" &&
+        Object.hasOwn(KIND_WORD, e.notice?.kind) &&
         typeof e.placement === "string",
     );
   } catch {
@@ -301,7 +273,9 @@ export function createNotifyStore({
       });
     const all = [entry, ...others].slice(0, HISTORY_LIMIT);
     const queue =
-      entry.placement === "pop" ? enqueue(pops, entry.id, all) : pops.filter((n) => n !== entry.id);
+      entry.placement === "pop"
+        ? [...pops.filter((n) => n !== entry.id), entry.id]
+        : pops.filter((n) => n !== entry.id);
     return { entries: all, pops: queue.filter((n) => all.some((e) => e.id === n)) };
   };
 
@@ -391,17 +365,6 @@ export function createNotifyStore({
         ...state,
         entries: state.entries.filter((e) => e.id !== id),
         pops: state.pops.filter((n) => n !== id),
-      });
-    },
-    removeByKey: (key) => {
-      const gone = state.entries.filter((e) => e.notice.key === key).map((e) => e.id);
-      if (gone.length === 0) {
-        return;
-      }
-      commit({
-        ...state,
-        entries: state.entries.filter((e) => !gone.includes(e.id)),
-        pops: state.pops.filter((n) => !gone.includes(n)),
       });
     },
     setCentreOpen: (open) => {

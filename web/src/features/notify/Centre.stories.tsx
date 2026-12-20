@@ -4,16 +4,8 @@ import { DOCK_API, STORY_PROJECT, withDock, withDockTab } from "../../../.storyb
 import { withNotices } from "../../../.storybook/notify";
 import { Centre } from "./Centre";
 
-/** What a busy hour leaves in the centre: a decision, failures, an update, a kept receipt. */
+/** What a busy hour leaves in the centre: failures, an update, a kept receipt. */
 function busyHour() {
-  postNotice({
-    action: { label: "Open", run: () => undefined },
-    area: "Ask",
-    cause: "agent",
-    kind: "decision",
-    session: "Ann",
-    title: "Open the PR now?",
-  });
   postFailure(
     "Couldn't revoke the merge call",
     "overlordd refused the request: 409 Conflict\n  slot #452 is called (expires 14:32:10Z)",

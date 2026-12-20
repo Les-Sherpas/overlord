@@ -30,10 +30,7 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
   const read = () => notifications.markRead(entry.id);
   return (
     <li
-      className={cn(
-        "relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-2 gap-y-px border-t border-border-faint py-2 pr-2 pl-2.5 text-sm first:border-t-0",
-        notice.kind === "decision" && "bg-purple-soft/55",
-      )}
+      className="relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-2 gap-y-px border-t border-border-faint py-2 pr-2 pl-2.5 text-sm first:border-t-0"
       data-kind={notice.kind}
       data-unread={entry.read ? undefined : ""}
       onFocus={read}
@@ -80,11 +77,7 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
                 key={button.label}
                 onClick={() => {
                   button.run();
-                  if (notice.kind === "decision") {
-                    notifications.remove(entry.id);
-                  } else {
-                    read();
-                  }
+                  read();
                 }}
                 size="xs"
                 variant={i === 1 ? "default" : "outline"}
@@ -120,40 +113,23 @@ function Group({ group, now }: { readonly group: CentreGroup; readonly now: numb
   );
 }
 
-/** The decisions first: the open asks as the home lists them (each opens its Questions row), then the others waiting. */
-function NeedsYouSection({
-  asks,
-  decisions,
-  now,
-}: {
-  readonly asks: ReactNode;
-  readonly decisions: readonly NoticeEntry[];
-  readonly now: number;
-}) {
+/** The open asks first, as the home lists them: each opens its Questions row. */
+function NeedsYouSection({ asks }: { readonly asks: ReactNode }) {
   return (
     <>
       <SectionHeading className={SECTION} size="2xs" tone="attention">
-        <NoticeMark className="size-3.5" kind="decision" />
+        <NoticeMark className="size-3.5" kind="needs" />
         Needs you
       </SectionHeading>
-      <div className={GROUP}>
-        {asks}
-        {decisions.length === 0 ? null : (
-          <ul>
-            {decisions.map((entry) => (
-              <Row entry={entry} key={entry.id} now={now} />
-            ))}
-          </ul>
-        )}
-      </div>
+      <div className={GROUP}>{asks}</div>
     </>
   );
 }
 
 /**
- * The notification centre, the dock's Notifications tab: All, Unread or Needs you, and Mark all read; then what needs
- * the owner (the open asks, read from the snapshot as the home lists them, and the other decisions), then everything
- * else grouped by session and ticket under a time heading. A row is read once pointed at or focused, never on open.
+ * The notification centre, the dock's Notifications tab: All, Unread or Needs you, and Mark all read; then the open
+ * asks (read from the snapshot as the home lists them), then everything else grouped by session and ticket under a
+ * time heading. A row is read once pointed at or focused, never on open.
  */
 export function Centre({ project }: { readonly project: string }) {
   const router = useRouter();
@@ -162,7 +138,7 @@ export function Centre({ project }: { readonly project: string }) {
   const [filter, setFilter] = useState<CentreFilter>("all");
   const read = useNeeds(project);
   const asks = read?.needs.asks ?? [];
-  const centre = centreOf(state.entries, filter, now);
+  const sections = centreOf(state.entries, filter, now);
   const askRows =
     read === null || asks.length === 0 ? null : (
       <WorkspacePage
@@ -179,7 +155,7 @@ export function Centre({ project }: { readonly project: string }) {
         </ul>
       </WorkspacePage>
     );
-  const empty = askRows === null && centre.decisions.length === 0 && centre.sections.length === 0;
+  const empty = askRows === null && sections.length === 0;
   const body = (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
@@ -204,10 +180,8 @@ export function Centre({ project }: { readonly project: string }) {
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-        {askRows === null && centre.decisions.length === 0 ? null : (
-          <NeedsYouSection asks={askRows} decisions={centre.decisions} now={now} />
-        )}
-        {centre.sections.map((section) => (
+        {askRows === null ? null : <NeedsYouSection asks={askRows} />}
+        {sections.map((section) => (
           <div key={section.label}>
             <SectionHeading className={SECTION} size="2xs">
               {section.label}
@@ -220,7 +194,7 @@ export function Centre({ project }: { readonly project: string }) {
         {empty ? (
           <p className="px-5 py-8 text-center text-sm text-muted-foreground">
             <b className="mb-1 block font-semibold text-foreground">All caught up</b>
-            Failures and questions for you also pop up; everything else waits here.
+            Failures you caused also pop up; everything else waits here.
           </p>
         ) : null}
       </div>

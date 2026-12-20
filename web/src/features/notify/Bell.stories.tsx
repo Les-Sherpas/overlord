@@ -5,7 +5,7 @@ import { DOCK_API, withDock } from "../../../.storybook/dock";
 import { withNotices } from "../../../.storybook/notify";
 import { NotifyBell } from "./Bell";
 
-/** Two unread notices: a failure, then a session's decision. */
+/** Two unread notices: a failure, then an agent's FYI. */
 function unread() {
   postFailure("Couldn't send", "The network dropped the request.", { area: "Chat" });
   postNotice({ area: "Ask", cause: "agent", kind: "decision", session: "Ann", title: "Ship it?" });
@@ -40,7 +40,7 @@ type Story = StoryObj<typeof meta>;
 /** A phone's page header: the bell, nothing unread. */
 export const Header: Story = {};
 
-/** With unread notices, a decision among them: the count turns purple. */
+/** With unread notices and the snapshot's open asks: the count turns purple. */
 export const HeaderUnread: Story = { parameters: { notices: unread } };
 
 /** In the rail at the desk. */

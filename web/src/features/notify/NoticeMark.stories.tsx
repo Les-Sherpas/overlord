@@ -1,8 +1,7 @@
-import type { NoticeKind } from "@overlord/core/notify/notify";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { KIND_TONE, NoticeMark } from "./NoticeMark";
+import { KIND_TONE, type MarkKind, NoticeMark } from "./NoticeMark";
 
-const KINDS: readonly NoticeKind[] = ["success", "info", "warning", "error", "loading", "decision"];
+const KINDS: readonly MarkKind[] = ["success", "info", "warning", "error", "loading", "needs"];
 
 const meta = {
   args: { kind: "error" },

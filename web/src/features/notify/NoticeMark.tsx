@@ -1,19 +1,21 @@
 import type { NoticeKind } from "@overlord/core/notify/notify";
 import { cn } from "cn";
 
-/** A kind's text tone: the AA token, never its `-core` decoration. */
-export const KIND_TONE: Readonly<Record<NoticeKind, string>> = {
-  decision: "text-purple",
+/** What a mark can show: a notice's kind, or `needs` for what waits on the owner (the centre's open asks). */
+export type MarkKind = NoticeKind | "needs";
+
+/** A mark's text tone: the AA token, never its `-core` decoration. */
+export const KIND_TONE: Readonly<Record<MarkKind, string>> = {
   error: "text-destructive",
   info: "text-info",
   loading: "text-primary",
+  needs: "text-purple",
   success: "text-ok",
   warning: "text-warn",
 };
 
 /** A kind's border, where the kind is weighty enough to draw one (the pop-up). */
 export const KIND_BORDER: Readonly<Record<NoticeKind, string>> = {
-  decision: "border-purple-border",
   error: "border-destructive-border",
   info: "border-info-border",
   loading: "border-accent-border",
@@ -43,7 +45,7 @@ export function NoticeMark({
   kind,
   className,
 }: {
-  readonly kind: NoticeKind;
+  readonly kind: MarkKind;
   readonly className?: string;
 }) {
   return (
@@ -85,7 +87,7 @@ export function NoticeMark({
           <path d="m8.8 8.8 6.4 6.4M15.2 8.8l-6.4 6.4" {...GLYPH} />
         </>
       ) : null}
-      {kind === "decision" ? (
+      {kind === "needs" ? (
         <>
           <rect fill="currentColor" height="19" rx="5.5" width="19" x="2.5" y="2.5" />
           <path d="M9.4 9.4a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.4-2.6 2.4" {...GLYPH} />

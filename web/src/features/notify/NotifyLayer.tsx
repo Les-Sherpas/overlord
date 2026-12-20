@@ -34,7 +34,7 @@ export function NotifyLayer() {
       }
       if (
         overMainChat() ||
-        document.querySelector('[role="dialog"], [role="alertdialog"]:not([data-notify])') !== null
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
       ) {
         return;
       }
