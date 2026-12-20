@@ -116,11 +116,16 @@ describe("compose.yml", () => {
       ".local/share/overlord-mac-node",
       ".local/state/overlord-mac-node",
       "Library/LaunchAgents",
+      "Library/Caches/overlord-mac-helper",
+      ".local/bin",
+      ".orbstack",
     ];
+    // The home itself, as a long-syntax bind or a short `<home>:<target>[:<mode>]` string.
+    const homeSource = /^\$\{OVERLORD_NODE_HOST_HOME(:\?[^}]*)?\}\/?$/u;
     const mountsHome = (m: Mount): boolean =>
-      typeof m === "object" &&
-      m.type === "bind" &&
-      /^\$\{OVERLORD_NODE_HOST_HOME(:\?[^}]*)?\}$/u.test(m.source ?? "");
+      typeof m === "string"
+        ? homeSource.test(m.split(/:(?![?])/u)[0] ?? "")
+        : m.type === "bind" && homeSource.test(m.source ?? "");
     const homeServices = Object.entries(compose.services).filter(([, s]) =>
       (s.volumes ?? []).some(mountsHome),
     );
