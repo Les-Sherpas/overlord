@@ -6,7 +6,7 @@ Ticket `notifications-redesign-proposals`. **What the owner asked:** "make me a 
 |---|---|---|---|
 | **A** | **The strip** | [`a-strip.html`](a-strip.html) | One line under the header. It never covers anything, shows the most important item, counts the rest, and opens only when you ask. |
 | **B** | **Where it happened** | [`b-anchored.html`](b-anchored.html) | The notification appears on the control that caused it, in that control's shape. Anything with no place on screen goes quietly to a tray behind the bell. |
-| **C** | **The inbox** | [`c-centre.html`](c-centre.html) | Everything goes to a notification centre, grouped by session and ticket, that opens as a tab of the right dock. Only two things ever pop up: something that failed because of you, and a question that needs your decision. |
+| **C** | **The inbox** | [`c-centre.html`](c-centre.html) | Everything goes to a notification centre, grouped by session and ticket, that opens as a tab of the right dock. Only one thing pops up: something that failed because of you (a session's question never does: the Questions dock lists it). |
 
 **Recommendation: C**, adding B's habit of answering at the control: a short "Copied" receipt on the button, a progress line where the work runs, and Undo next to the row you changed. C already does all three. The reasons are in [Recommendation](#6-recommendation).
 
@@ -236,11 +236,11 @@ A failure you caused whose anchor **isn't on screen** becomes a page notice at t
 
 ### C · The inbox — [`c-centre.html`](c-centre.html)
 
-*Everything goes to a notification centre, grouped by session and ticket, that opens as a tab of the right dock. Only two things ever pop up: what failed because of you, and what needs your decision.*
+*Everything goes to a notification centre, grouped by session and ticket, that opens as a tab of the right dock. Only one thing pops up: what failed because of you; a session's question is in the Questions dock, never a pop-up.*
 
 **Hierarchy.** There are three surfaces, each with one job.
 
-1. **The pop-up**, top centre under the header, far from the composer. One at a time: an error you caused (`role=alert`), or a decision (`role=alertdialog`, focus does not move). It has a kind line ("FAILED · ACCOUNT", "NEEDS YOU · PUZZLEDCARSON"), the title, 2 lines of body, up to 2 buttons, and "+N more". Dismissing it keeps it in the centre as read.
+1. **The pop-up**, top centre under the header, far from the composer. One at a time: an error you caused (`role=alert`). It has a kind line ("FAILED · ACCOUNT"), the title, 2 lines of body, up to 2 buttons, and "+N more". Dismissing it keeps it in the centre as read.
 2. **The centre**, a tab of the right dock. The repo rule (`sidePanelGuard.test.ts`) says every side panel is a dock tab, so this is not a drawer. It has filters (All, Unread, Needs you) and **Mark all read**. "Needs you" is listed first, then rows grouped by **session · ticket** with a count, each row showing its Details and actions. On a phone the dock tab takes the full screen.
 3. **Things in place.** A success you caused shows a 1.2 s **receipt** on the control and is not stored. Progress is a line where the work is (the settings row, above the composer). Undo is a dark bar above the composer for its window. None of these goes in a toast.
 

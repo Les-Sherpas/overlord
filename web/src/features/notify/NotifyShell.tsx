@@ -1,61 +1,15 @@
-import type { AskJson } from "@overlord/api/client/types.gen";
-import { useNeeds } from "@overlord/core/home/useNeeds";
-import { askKey } from "@overlord/core/notify/centre";
-import { firstSentence } from "@overlord/core/notify/words";
-import { askLine } from "@overlord/core/questions/waiting";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useDock } from "@/features/dock/DockProvider";
-import { openQuestionsAt as openAsk } from "@/features/dock/readerRequests";
 import { notifications } from "@/lib/notify";
 import { toggleCentre } from "./Bell";
 import { useApprovalOutcomes } from "./useApprovalOutcomes";
 
 /**
- * A session's question as it arrives pops up as a decision: who asks and what; Open opens the Questions tab at it, the one place it is
- * answered. The asks open when the page loads only count on the bell; an ask answered anywhere
- * takes its pop-up away.
- */
-function useAsksPopUp(asks: readonly AskJson[] | null): void {
-  const known = useRef<ReadonlySet<number> | null>(null);
-  const ids = asks?.map((ask) => ask.id).join(",") ?? null;
-  const arrived = useEffectEvent((now: readonly AskJson[]) => {
-    const was = known.current;
-    known.current = new Set(now.map((ask) => ask.id));
-    if (was === null) {
-      return;
-    }
-    for (const ask of now) {
-      if (!was.has(ask.id)) {
-        notifications.notify({
-          ...firstSentence(askLine(ask)),
-          action: { label: "Open", run: () => openAsk(ask.id) },
-          area: "Ask",
-          cause: "agent",
-          key: askKey(ask.id),
-          kind: "decision",
-          session: ask.session,
-        });
-      }
-    }
-    for (const id of was) {
-      if (!known.current.has(id)) {
-        notifications.removeByKey(askKey(id));
-      }
-    }
-  });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the ids are what changed; the effect event reads the asks.
-  useEffect(() => {
-    if (asks !== null) {
-      arrived(asks);
-    }
-  }, [ids]);
-}
-
-/**
  * The notifications' part of the shell, inside the dock: the store hears whether the centre is on screen (nothing
- * pops up over it), `Alt+N` opens and closes it, and new asks pop up.
+ * pops up over it), `Alt+N` opens and closes it, and approvals' outcomes are posted. A session's question never pops
+ * up: the Questions dock, the header's counters and the centre already show it.
  */
-export function NotifyShell({ project }: { readonly project: string }) {
+export function NotifyShell() {
   const dock = useDock();
   const open = dock.visible && dock.active === "notifications";
   useEffect(() => {
@@ -82,7 +36,5 @@ export function NotifyShell({ project }: { readonly project: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
   useApprovalOutcomes();
-  const read = useNeeds(project);
-  useAsksPopUp(read?.needs.asks ?? null);
   return null;
 }

@@ -1,25 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { askKey, bellOf, centreOf } from "./centre";
+import { bellOf, centreOf } from "./centre";
 import {
   createNotifyStore,
   type Notice,
   type NotifyStore,
   placementOf,
   popOf,
-  priorityOf,
   REPEAT_MS,
   workOf,
 } from "./notify";
 
 const base = { area: "Files", cause: "you" } as const;
 const failure: Notice = { ...base, kind: "error", title: "Couldn't sign out" };
-const decision: Notice = {
-  ...base,
-  cause: "agent",
-  kind: "decision",
-  session: "PuzzledCarson",
-  title: "Delete 14 stale worktrees?",
-};
 const copied: Notice = { ...base, key: "path", kind: "success", title: "Path copied" };
 const fyi: Notice = {
   ...base,
@@ -41,9 +33,8 @@ function fresh(): { store: NotifyStore; tick: (ms: number) => void } {
 }
 
 describe("placementOf", () => {
-  it("pops only a failure the owner caused and a decision", () => {
+  it("pops only a failure the owner caused", () => {
     expect(placementOf(failure)).toBe("pop");
-    expect(placementOf(decision)).toBe("pop");
     expect(placementOf({ ...failure, cause: "system" })).toBe("centre");
     expect(placementOf({ ...failure, cause: "agent" })).toBe("centre");
     expect(placementOf({ ...base, kind: "warning", title: "w" })).toBe("centre");
@@ -55,21 +46,6 @@ describe("placementOf", () => {
     expect(placementOf({ ...copied, undo: { ms: 10_000, run: () => undefined } })).toBe("undo");
     expect(placementOf({ ...base, kind: "loading", title: "Working…" })).toBe("progress");
     expect(placementOf({ ...copied, cause: "agent" })).toBe("centre");
-  });
-
-  it("ranks Needs you over Error over Undo over Warning over Loading over Info over Success", () => {
-    const undo = { ...copied, undo: { ms: 1, run: () => undefined } };
-    const ranked = [
-      decision,
-      failure,
-      undo,
-      { ...base, kind: "warning" as const, title: "w" },
-      { ...base, kind: "loading" as const, title: "l" },
-      fyi,
-      copied,
-    ].map(priorityOf);
-    expect(ranked).toEqual([...ranked].toSorted((a, b) => b - a));
-    expect(new Set(ranked).size).toBe(7);
   });
 });
 
@@ -120,17 +96,17 @@ describe("notify", () => {
     expect(workOf(state).receipt?.notice.title).toBe("Summarised");
   });
 
-  it("queues a second pop-up behind the first, a decision ahead of a waiting failure", () => {
+  it("queues each further pop-up behind the first, in the order they came", () => {
     const { store } = fresh();
     store.notify(failure);
     store.notify({ ...failure, title: "Couldn't copy" });
-    store.notify(decision);
+    store.notify({ ...failure, title: "Couldn't send" });
     const state = store.snapshot();
     expect(popOf(state)?.entry.notice.title).toBe("Couldn't sign out");
     expect(state.pops.map((id) => state.entries.find((e) => e.id === id)?.notice.title)).toEqual([
       "Couldn't sign out",
-      "Delete 14 stale worktrees?",
       "Couldn't copy",
+      "Couldn't send",
     ]);
     expect(popOf(state)?.more).toBe(2);
   });
@@ -203,18 +179,9 @@ describe("notify", () => {
     expect(store.snapshot().entries.map((e) => e.id)).toEqual([command]);
     store.dismiss(command);
     expect(store.snapshot().entries[0]).toMatchObject({ live: false, read: true });
-    expect(centreOf(store.snapshot().entries, "all", 1_000_000).sections).toHaveLength(1);
+    expect(centreOf(store.snapshot().entries, "all", 1_000_000)).toHaveLength(1);
     store.dismiss(plain);
     expect(store.snapshot().entries).toHaveLength(1);
-  });
-
-  it("removes every notification of a key", () => {
-    const { store } = fresh();
-    store.notify({ ...decision, key: askKey(4) });
-    store.notify(fyi);
-    store.removeByKey(askKey(4));
-    expect(store.snapshot().entries.map((e) => e.notice.title)).toEqual(["Opened PR #1204"]);
-    expect(popOf(store.snapshot())).toBeNull();
   });
 
   it("keeps one Undo bar and one receipt at a time", () => {
@@ -228,14 +195,14 @@ describe("notify", () => {
     expect(workOf(store.snapshot()).receipt?.notice.title).toBe("Copied two");
   });
 
-  it("says a failure's pop-up through its role, and a decision, a repeat and a receipt through the live region", () => {
+  it("says a failure's pop-up through its role, and its repeat and a receipt through the live region", () => {
     const { store } = fresh();
     store.notify(failure);
     expect(store.snapshot().announcement).toBeNull();
-    store.notify(decision);
+    store.notify(failure);
     expect(store.snapshot().announcement).toMatchObject({
       assertive: true,
-      text: "Needs you: Delete 14 stale worktrees?.",
+      text: "Failed: Couldn't sign out, 2 times.",
     });
     store.notify(copied);
     expect(store.snapshot().announcement).toMatchObject({ assertive: false, text: "Path copied" });
@@ -310,6 +277,19 @@ describe("history across a reload", () => {
     expect(again.notify(fyi)).toBeGreaterThan(entries[0]?.id ?? 0);
   });
 
+  it("drops a stored entry of a kind no longer known: an ask's old pop-up", () => {
+    const stored = JSON.stringify([
+      { id: 1, live: false, notice: { ...fyi, kind: "decision" }, placement: "pop" },
+      { id: 2, live: false, notice: fyi, placement: "centre" },
+    ]);
+    const store = createNotifyStore({
+      now: () => 0,
+      store: { read: () => stored, write: () => true },
+      storageKey: "n",
+    });
+    expect(store.snapshot().entries.map((e) => e.id)).toEqual([2]);
+  });
+
   it("starts empty from an unreadable store", () => {
     const store = createNotifyStore({
       now: () => 0,
@@ -321,7 +301,7 @@ describe("history across a reload", () => {
 });
 
 describe("centreOf and bellOf", () => {
-  it("groups by session and ticket, newest group first, under time headings, receipts and asks left out", () => {
+  it("groups by session and ticket, newest group first, under time headings, receipts left out", () => {
     const { store, tick } = fresh();
     store.notify({ ...fyi, session: "Old", title: "Long ago" });
     tick(20 * 60_000);
@@ -329,13 +309,10 @@ describe("centreOf and bellOf", () => {
     store.notify({ ...fyi, session: "FlimsyFranklin", ticket: "composer", title: "Merged PR" });
     store.notify({ ...fyi, session: "FlimsyFranklin", ticket: "other", title: "Elsewhere" });
     store.notify(copied);
-    store.notify({ ...decision, key: askKey(7) });
-    store.notify(decision);
     const now = 1_000_000 + 20 * 60_000;
-    const centre = centreOf(store.snapshot().entries, "all", now);
-    expect(centre.decisions.map((e) => e.notice.title)).toEqual(["Delete 14 stale worktrees?"]);
-    expect(centre.sections.map((s) => s.label)).toEqual(["Last 10 minutes", "Earlier"]);
-    const recent = centre.sections[0]?.groups ?? [];
+    const sections = centreOf(store.snapshot().entries, "all", now);
+    expect(sections.map((s) => s.label)).toEqual(["Last 10 minutes", "Earlier"]);
+    const recent = sections[0]?.groups ?? [];
     expect(recent.map((g) => [g.session, g.ticket, g.entries.length])).toEqual([
       ["FlimsyFranklin", "other", 1],
       ["FlimsyFranklin", "composer", 2],
@@ -349,38 +326,25 @@ describe("centreOf and bellOf", () => {
     store.markRead(read);
     store.notify({ ...fyi, title: "Unread one" });
     const failed = store.notify({ ...failure, cause: "system", title: "Background failure" });
-    store.notify(decision);
-    const titles = (filter: "all" | "unread" | "needs") => {
-      const c = centreOf(store.snapshot().entries, filter, 1_000_000);
-      return [...c.decisions, ...c.sections.flatMap((s) => s.groups.flatMap((g) => g.entries))]
+    const titles = (filter: "all" | "unread" | "needs") =>
+      centreOf(store.snapshot().entries, filter, 1_000_000)
+        .flatMap((s) => s.groups.flatMap((g) => g.entries))
         .map((e) => e.notice.title)
         .toSorted();
-    };
-    expect(titles("unread")).toEqual([
-      "Background failure",
-      "Delete 14 stale worktrees?",
-      "Unread one",
-    ]);
-    expect(titles("needs")).toEqual(["Background failure", "Delete 14 stale worktrees?"]);
+    expect(titles("unread")).toEqual(["Background failure", "Unread one"]);
+    expect(titles("needs")).toEqual(["Background failure"]);
     store.markRead(failed);
-    expect(titles("needs")).toEqual(["Delete 14 stale worktrees?"]);
+    expect(titles("needs")).toEqual([]);
   });
 
-  it("counts what is unread, the decisions and the open asks, and says when one needs the owner", () => {
+  it("counts what is unread and the open asks, and says when an ask needs the owner", () => {
     const { store } = fresh();
     store.notify(fyi);
     store.notify({ ...base, kind: "loading", title: "Working" });
     store.notify(copied);
     expect(bellOf(store.snapshot().entries, 0)).toEqual({ count: 1, needsYou: false });
-    store.notify(decision);
-    expect(bellOf(store.snapshot().entries, 2)).toEqual({ count: 4, needsYou: true });
+    expect(bellOf(store.snapshot().entries, 2)).toEqual({ count: 3, needsYou: true });
     store.markAllRead();
-    expect(bellOf(store.snapshot().entries, 0)).toEqual({ count: 1, needsYou: true });
-  });
-
-  it("does not count an ask's pop-up twice: the snapshot's count already has it", () => {
-    const { store } = fresh();
-    store.notify({ ...decision, key: askKey(3) });
-    expect(bellOf(store.snapshot().entries, 1)).toEqual({ count: 1, needsYou: true });
+    expect(bellOf(store.snapshot().entries, 0)).toEqual({ count: 0, needsYou: false });
   });
 });

@@ -34,13 +34,12 @@ export function NoPopUpOverChat() {
   return null;
 }
 
-/** The pop-up's kind line: what it is, and whose ("FAILED · ACCOUNT", "NEEDS YOU · PUZZLEDCARSON"). */
+/** The pop-up's kind line: what it is, and where ("FAILED · ACCOUNT"). */
 function kindLine(entry: NoticeEntry): string {
-  const { notice } = entry;
-  return `${KIND_WORD[notice.kind]} · ${notice.kind === "decision" ? (notice.session ?? notice.area) : notice.area}`;
+  return `${KIND_WORD[entry.notice.kind]} · ${entry.notice.area}`;
 }
 
-/** Its buttons, at most two: running one answers the pop-up (a decision is gone, a failure kept read in the centre). */
+/** Its buttons, at most two: running one answers the pop-up, kept read in the centre. */
 function Actions({ entry }: { readonly entry: NoticeEntry }) {
   const { action, secondary } = entry.notice;
   if (action === undefined && secondary === undefined) {
@@ -48,11 +47,7 @@ function Actions({ entry }: { readonly entry: NoticeEntry }) {
   }
   const answer = (run: () => void) => {
     run();
-    if (entry.notice.kind === "decision") {
-      notifications.remove(entry.id);
-    } else {
-      notifications.dismiss(entry.id);
-    }
+    notifications.dismiss(entry.id);
   };
   return (
     <span className="col-span-2 col-start-2 flex flex-wrap gap-1.5 pt-2 max-md:*:flex-1">
@@ -71,8 +66,8 @@ function Actions({ entry }: { readonly entry: NoticeEntry }) {
 }
 
 /**
- * The one pop-up, top centre under the header line, far from the composer: a failure the owner caused (`role=alert`)
- * or a decision waiting on them (`role=alertdialog`; the focus stays where it was). Its kind line, title, two lines of
+ * The one pop-up, top centre under the header line, far from the composer: a failure the owner caused (`role=alert`,
+ * read as it appears, whole). Its kind line, title, two lines of
  * body, Details, up to two buttons and "+N more" for what waits behind it. Dismissing it (×, Escape, a swipe up)
  * keeps it in the centre, read. A repeat nudges it once. Nothing pops up while the centre is open, nor over the main
  * session's chat (`NoPopUpOverChat`).
@@ -91,17 +86,6 @@ export function PopUp() {
     return null;
   }
   const { notice } = entry;
-  const titleId = `notify-pop-title-${entry.id}`;
-  const bodyId = `notify-pop-body-${entry.id}`;
-  // A failure is read as it appears, whole; a decision is a dialog named by its title and described by its body.
-  const roleProps =
-    notice.kind === "decision"
-      ? {
-          "aria-describedby": notice.body === undefined ? undefined : bodyId,
-          "aria-labelledby": titleId,
-          role: "alertdialog",
-        }
-      : { role: "alert" };
   return (
     <div className="pointer-events-none fixed inset-x-0 top-14 z-overlay flex justify-center px-3 max-md:top-16 max-md:px-2">
       <div
@@ -113,10 +97,9 @@ export function PopUp() {
           KIND_BORDER[notice.kind],
         )}
         data-kind={notice.kind}
-        data-notify=""
         // Remounted by a repeat, so the nudge plays again.
         key={`${entry.id}:${entry.again}`}
-        {...roleProps}
+        role="alert"
         {...swipe}
       >
         <NoticeMark className="row-span-2 mt-px size-5.5" kind={notice.kind} />
@@ -134,7 +117,7 @@ export function PopUp() {
         >
           <XIcon aria-hidden="true" />
         </Button>
-        <span className="col-start-2 truncate text-sm font-semibold" id={titleId}>
+        <span className="col-start-2 truncate text-sm font-semibold">
           {notice.title}
           {entry.count > 1 ? (
             <span className="font-semibold text-muted-foreground"> ×{entry.count}</span>
@@ -146,7 +129,6 @@ export function PopUp() {
               "col-span-2 col-start-2 text-sm text-muted-foreground",
               notice.mono ? "truncate font-mono text-xs" : "line-clamp-2",
             )}
-            id={bodyId}
           >
             {notice.body}
           </span>

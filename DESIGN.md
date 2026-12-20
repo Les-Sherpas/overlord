@@ -508,7 +508,7 @@ The Questions button sits at the page head's outer edge on every page, before th
 
 **After an answer.** The reader moves to the next unanswered item, or back to the list (empty) after the last. The answer is held for 5 seconds behind a "Sent" toast with Undo (overlordd has no un-answer), the row closing up (`AnimatedList`, 240ms) meanwhile; a failed send keeps the answer and shows the existing `Alert`. **Answered elsewhere while open:** a `role="status"` banner ("Answered elsewhere … Nothing you entered here was sent."), the form readable but locked, the actions "Next question ↓" and "Copy my draft"; the draft is kept until the owner moves on, and the row closes up only once the reader has.
 
-**Keys.** ↑↓ or J/K move (in the list the cursor, in the reader the item), ↵ opens, Esc or ← goes back (Esc on the list closes the tab), ⌘↵ presses the primary button, `/` filters. None acts while focus is in a field or a booldeck card (where ← and → answer); in a field Esc first leaves the field. Focus returns to the row on back. The notification centre, the home's Needs you strip, a pop-up, the Tasks page and a task's chip and menu only say "Open" and open the tab at that ask's reader; none has an Answer button of its own.
+**Keys.** ↑↓ or J/K move (in the list the cursor, in the reader the item), ↵ opens, Esc or ← goes back (Esc on the list closes the tab), ⌘↵ presses the primary button, `/` filters. None acts while focus is in a field or a booldeck card (where ← and → answer); in a field Esc first leaves the field. Focus returns to the row on back. The notification centre, the home's Needs you strip, the Tasks page and a task's chip and menu only say "Open" and open the tab at that ask's reader; none has an Answer button of its own.
 
 ### Blockers
 

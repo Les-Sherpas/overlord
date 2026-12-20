@@ -20,7 +20,7 @@ import { ShellLayout } from "@/features/shell/ShellLayout";
 import { SidebarRailPanel } from "@/features/shell/SidebarRailPanel";
 import { StatusStrip } from "@/features/shell/StatusStrip";
 import { TabBar } from "@/features/shell/TabBar";
-import { postFailure, postNotice } from "@/lib/notify";
+import { postFailure } from "@/lib/notify";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { STORY_PROJECT } from "./dock";
 
@@ -127,17 +127,9 @@ export const withHeaderEdge: Decorator = (Story) => (
   </ShellWorld>
 );
 
-/** Posts what would pop up: a decision from a session and a failure the owner caused. */
+/** Posts what would pop up: a failure the owner caused. */
 function Notices() {
   useEffect(() => {
-    postNotice({
-      action: { label: "Open", run: () => undefined },
-      area: "Ask",
-      cause: "agent",
-      kind: "decision",
-      session: "Ann",
-      title: "Ship it?",
-    });
     postFailure("Couldn't send", "The network dropped the request.", { area: "Chat" });
   }, []);
   return null;
