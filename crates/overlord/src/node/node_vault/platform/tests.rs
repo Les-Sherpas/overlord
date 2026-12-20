@@ -79,7 +79,7 @@ fn answer(code: i32, stdout: &str, stderr: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_the_helper_printed()
+async fn an_unlock_over_the_socket_sends_its_arguments_and_returns_the_password_the_helper_printed()
 {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(0, "master password\n", ""));
@@ -271,10 +271,14 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
     };
     assert_eq!(code.expose(), "typed in Your Bitwarden two-step code");
 
-    helper
-        .store(Provider::Bitwarden, &Secret::new("line one\nline two"))
-        .await
-        .unwrap();
+    let confirmed = helper
+        .confirm(
+            "Overlord: run?",
+            "line one\nline two",
+            Duration::from_secs(30),
+        )
+        .await;
+    assert_eq!(confirmed, Confirmed::Approved);
     assert_eq!(
         std::fs::read_to_string(home.join("confirmed")).unwrap(),
         "line one\nline two"

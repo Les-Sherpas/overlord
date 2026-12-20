@@ -1350,8 +1350,7 @@ impl Links {
                 }
             }
             Body::Load(load) => {
-                self.vault
-                    .loaded(node, &link.name, &load.grants, &load.windows);
+                self.vault.loaded(node, &link.name, &load.windows);
                 if let Some(failed) = load
                     .upgrade
                     .as_ref()

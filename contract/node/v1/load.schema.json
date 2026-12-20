@@ -39,13 +39,6 @@
         "type": "string"
       }
     },
-    "grants": {
-      "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/GrantInfo"
-      }
-    },
     "windows": {
       "description": "The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them\nagain here. Absent from a node older than windows.",
       "type": "array",
@@ -91,61 +84,6 @@
     "queue_len"
   ],
   "$defs": {
-    "GrantInfo": {
-      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
-      "type": "object",
-      "properties": {
-        "grant": {
-          "description": "The node's id for the grant (a ULID).",
-          "type": "string"
-        },
-        "provider": {
-          "$ref": "#/$defs/Provider"
-        },
-        "session": {
-          "description": "The session that asked for it: the only one the node answers for it.",
-          "type": "string"
-        },
-        "items": {
-          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "reason": {
-          "description": "Why, as the central said it.",
-          "type": "string"
-        },
-        "opened_ts": {
-          "description": "When the user approved it (epoch seconds).",
-          "type": "number",
-          "format": "double"
-        },
-        "until_ts": {
-          "description": "When it closes (epoch seconds).",
-          "type": "number",
-          "format": "double"
-        }
-      },
-      "required": [
-        "grant",
-        "provider",
-        "session",
-        "reason",
-        "opened_ts",
-        "until_ts"
-      ]
-    },
-    "Provider": {
-      "description": "A password manager a node can grant access to.",
-      "type": "string",
-      "enum": [
-        "1password",
-        "bitwarden"
-      ]
-    },
     "WindowInfo": {
       "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
       "type": "object",
@@ -186,6 +124,14 @@
         "via",
         "opened_ts",
         "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a vault node opens windows of.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
       ]
     },
     "Via": {
@@ -284,7 +230,7 @@
           "const": "approve"
         },
         {
-          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode.",
           "type": "string",
           "const": "unattended"
         }

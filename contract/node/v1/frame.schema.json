@@ -236,7 +236,7 @@
       ]
     },
     {
-      "description": "Central to node: a vault grant's call (open, search, resolve, revoke). Sent only to a node whose `load`\nadvertises the provider's `vault:<provider>` capability.",
+      "description": "Central to node: a vault window's call (unlock, lock, find, read). Sent only to a vault node whose `load`\nadvertises the provider's `vault:<provider>` capability and `vault-unlock`.",
       "type": "object",
       "properties": {
         "t": {
@@ -253,7 +253,7 @@
       ]
     },
     {
-      "description": "Node to central: the answer to a `vault`, by its `request`, or a grant closing by itself.",
+      "description": "Node to central: the answer to a `vault`, by its `request`, or a window opening or closing by itself.",
       "type": "object",
       "properties": {
         "t": {
@@ -679,13 +679,6 @@
             "type": "string"
           }
         },
-        "grants": {
-          "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/GrantInfo"
-          }
-        },
         "windows": {
           "description": "The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them\nagain here. Absent from a node older than windows.",
           "type": "array",
@@ -731,61 +724,6 @@
         "queue_len"
       ]
     },
-    "GrantInfo": {
-      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
-      "type": "object",
-      "properties": {
-        "grant": {
-          "description": "The node's id for the grant (a ULID).",
-          "type": "string"
-        },
-        "provider": {
-          "$ref": "#/$defs/Provider"
-        },
-        "session": {
-          "description": "The session that asked for it: the only one the node answers for it.",
-          "type": "string"
-        },
-        "items": {
-          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "reason": {
-          "description": "Why, as the central said it.",
-          "type": "string"
-        },
-        "opened_ts": {
-          "description": "When the user approved it (epoch seconds).",
-          "type": "number",
-          "format": "double"
-        },
-        "until_ts": {
-          "description": "When it closes (epoch seconds).",
-          "type": "number",
-          "format": "double"
-        }
-      },
-      "required": [
-        "grant",
-        "provider",
-        "session",
-        "reason",
-        "opened_ts",
-        "until_ts"
-      ]
-    },
-    "Provider": {
-      "description": "A password manager a node can grant access to.",
-      "type": "string",
-      "enum": [
-        "1password",
-        "bitwarden"
-      ]
-    },
     "WindowInfo": {
       "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
       "type": "object",
@@ -826,6 +764,14 @@
         "via",
         "opened_ts",
         "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a vault node opens windows of.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
       ]
     },
     "Via": {
@@ -924,7 +870,7 @@
           "const": "approve"
         },
         {
-          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode.",
           "type": "string",
           "const": "unattended"
         }
@@ -1638,140 +1584,6 @@
       "description": "What a `vault` asks.",
       "oneOf": [
         {
-          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider open already for the same\nsession, covering every item asked ([`items_cover`]), is answered as it is, `reused`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "grant"
-            },
-            "provider": {
-              "$ref": "#/$defs/Provider"
-            },
-            "duration_s": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 300,
-              "maximum": 21600
-            },
-            "reason": {
-              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "session": {
-              "description": "The session that asks, as the central authenticated it: shown to the user, and the only session the grant\nanswers.",
-              "type": "string"
-            },
-            "items": {
-              "description": "The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item\nscope: the node refuses the grant `invalid`.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 16,
-              "default": []
-            }
-          },
-          "required": [
-            "kind",
-            "provider",
-            "duration_s",
-            "reason",
-            "session"
-          ]
-        },
-        {
-          "description": "Find items of the grant whose title matches `query`: refs only, never a value.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "search"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "query": {
-              "type": "string"
-            },
-            "session": {
-              "description": "The session that calls, as the central authenticated it; none from a central predating session binding,\nrefused `invalid`.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "query"
-          ]
-        },
-        {
-          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider and items.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "resolve"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "refs": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 32
-            },
-            "session": {
-              "description": "As in `search`.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "refs"
-          ]
-        },
-        {
-          "description": "Close the grant now.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "revoke"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "session": {
-              "description": "As in `search`: the grant's own session, which the central names too when the user revokes it.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant"
-          ]
-        },
-        {
           "description": "Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs\nin. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way\nis joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and\n`authenticate:biometric`.",
           "type": "object",
           "properties": {
@@ -1883,7 +1695,7 @@
       ]
     },
     "VaultResultBody": {
-      "description": "`vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).",
+      "description": "`vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).",
       "type": "object",
       "properties": {
         "request": {
@@ -1904,27 +1716,7 @@
       "description": "What a `vault_result` says.",
       "oneOf": [
         {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "granted"
-            },
-            "grant": {
-              "$ref": "#/$defs/GrantInfo"
-            },
-            "reused": {
-              "description": "True when the grant was open already: no prompt was shown.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "reused"
-          ]
-        },
-        {
+          "description": "The answer to `find`.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1944,7 +1736,7 @@
           ]
         },
         {
-          "description": "The only answer that carries a value: each ref of the `resolve`, in its order.",
+          "description": "The only answer that carries a value: each ref of the `read`, in its order.",
           "type": "object",
           "properties": {
             "kind": {
@@ -1961,43 +1753,6 @@
           "required": [
             "kind",
             "values"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "revoked"
-            },
-            "grant": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "grant"
-          ]
-        },
-        {
-          "description": "A grant closed without being asked: at its deadline, or its session failed, or the node stopped.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "closed"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "why": {
-              "$ref": "#/$defs/ClosedWhy"
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "why"
           ]
         },
         {
@@ -2082,7 +1837,7 @@
       ]
     },
     "FoundItem": {
-      "description": "One item `search` found.",
+      "description": "One item `find` found.",
       "type": "object",
       "properties": {
         "provider": {
@@ -2160,51 +1915,21 @@
         "value"
       ]
     },
-    "ClosedWhy": {
-      "description": "Why a grant closed by itself.",
-      "oneOf": [
-        {
-          "description": "Its deadline came.",
-          "type": "string",
-          "const": "expired"
-        },
-        {
-          "description": "Its vault session stopped working (a keepalive failed).",
-          "type": "string",
-          "const": "failed"
-        },
-        {
-          "description": "The node daemon stopped.",
-          "type": "string",
-          "const": "stopped"
-        },
-        {
-          "description": "It resolved its [`GRANT_REFS_MAX`] refs.",
-          "type": "string",
-          "const": "exhausted"
-        }
-      ]
-    },
     "VaultRefusal": {
       "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
       "oneOf": [
         {
-          "description": "The user refused the approval.",
-          "type": "string",
-          "const": "denied"
-        },
-        {
-          "description": "The user cancelled the approval or the password prompt.",
+          "description": "The user cancelled Touch ID, the password sheet or a two-step prompt.",
           "type": "string",
           "const": "cancelled"
         },
         {
-          "description": "No answer from the user within [`APPROVAL_WITHIN_S`].",
+          "description": "No answer from the user in time.",
           "type": "string",
           "const": "timed_out"
         },
         {
-          "description": "The node cannot grant this provider now (no CLI, no account, no Touch ID).",
+          "description": "The node cannot open this provider now (no CLI, no account, no Touch ID), or opens no window this way.",
           "type": "string",
           "const": "unavailable"
         },
@@ -2214,32 +1939,12 @@
           "const": "sign_in_failed"
         },
         {
-          "description": "The grant named is not open on this node for the calling session.",
-          "type": "string",
-          "const": "no_grant"
-        },
-        {
           "description": "A ref is malformed, of another provider, or names nothing the vault holds.",
           "type": "string",
           "const": "bad_ref"
         },
         {
-          "description": "A ref names an item the grant does not cover.",
-          "type": "string",
-          "const": "out_of_scope"
-        },
-        {
-          "description": "The resolve would take the grant past its [`GRANT_REFS_MAX`] refs.",
-          "type": "string",
-          "const": "exhausted"
-        },
-        {
-          "description": "Another approval waits on the user already.",
-          "type": "string",
-          "const": "busy"
-        },
-        {
-          "description": "The call does not fit (a duration out of range, an empty reason, no session or no items).",
+          "description": "The call does not fit (a duration out of range, an empty reason, too many refs).",
           "type": "string",
           "const": "invalid"
         },
@@ -2257,6 +1962,26 @@
           "description": "The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not\nre-seal: the user runs the Mac's vault setup.",
           "type": "string",
           "const": "rekey"
+        }
+      ]
+    },
+    "ClosedWhy": {
+      "description": "Why a window closed by itself.",
+      "oneOf": [
+        {
+          "description": "Its deadline came.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "Its vault session stopped working (a keepalive failed).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The node daemon stopped.",
+          "type": "string",
+          "const": "stopped"
         }
       ]
     },

@@ -614,7 +614,9 @@ impl NodeVault {
                     found => found.map_err(|failed| failed.why),
                 }
             }
-            VaultSession::Bw { token } => bitwarden::search(&self.clis, token, query, within).await,
+            VaultSession::Bw { token } => {
+                bitwarden::search(&self.clis, token, query, blacklist).await
+            }
         };
         match found {
             Ok(items) => VaultAnswer::Found { items },

@@ -141,7 +141,7 @@ export type FrameId = string;
  */
 export type NodeId = string;
 /**
- * A password manager a node can grant access to.
+ * A password manager a vault node opens windows of.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "Provider".
@@ -271,150 +271,6 @@ export type Sha256 = string;
  */
 export type VaultCall =
   | {
-      kind: "grant";
-      provider: Provider;
-      duration_s: number;
-      /**
-       * Why, shown to the user quoted as the central's words: 1 to 200 characters.
-       */
-      reason: string;
-      /**
-       * The session that asks, as the central authenticated it: shown to the user, and the only session the grant
-       * answers.
-       */
-      session: string;
-      /**
-       * The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item
-       * scope: the node refuses the grant `invalid`.
-       *
-       * @minItems 1
-       * @maxItems 16
-       */
-      items?:
-        | [string]
-        | [string, string]
-        | [string, string, string]
-        | [string, string, string, string]
-        | [string, string, string, string, string]
-        | [string, string, string, string, string, string]
-        | [string, string, string, string, string, string, string]
-        | [string, string, string, string, string, string, string, string]
-        | [string, string, string, string, string, string, string, string, string]
-        | [string, string, string, string, string, string, string, string, string, string]
-        | [string, string, string, string, string, string, string, string, string, string, string]
-        | [
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-          ]
-        | [
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-          ]
-        | [
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-          ]
-        | [
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-          ]
-        | [
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-            string,
-          ];
-    }
-  | {
-      kind: "search";
-      grant: string;
-      query: string;
-      /**
-       * The session that calls, as the central authenticated it; none from a central predating session binding,
-       * refused `invalid`.
-       */
-      session?: string | null;
-    }
-  | {
-      kind: "resolve";
-      grant: string;
-      /**
-       * @minItems 1
-       * @maxItems 32
-       */
-      refs: [string, ...string[]];
-      /**
-       * As in `search`.
-       */
-      session?: string | null;
-    }
-  | {
-      kind: "revoke";
-      grant: string;
-      /**
-       * As in `search`: the grant's own session, which the central names too when the user revokes it.
-       */
-      session?: string | null;
-    }
-  | {
       kind: "unlock";
       provider: Provider;
       duration_s: number;
@@ -458,29 +314,12 @@ export type VaultCall =
  */
 export type VaultAnswer =
   | {
-      kind: "granted";
-      grant: GrantInfo;
-      /**
-       * True when the grant was open already: no prompt was shown.
-       */
-      reused: boolean;
-    }
-  | {
       kind: "found";
       items: FoundItem[];
     }
   | {
       kind: "resolved";
       values: ResolvedRef[];
-    }
-  | {
-      kind: "revoked";
-      grant: string;
-    }
-  | {
-      kind: "closed";
-      grant: string;
-      why: ClosedWhy;
     }
   | {
       kind: "refused";
@@ -502,33 +341,28 @@ export type VaultAnswer =
       why: ClosedWhy;
     };
 /**
- * Why a grant closed by itself.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "ClosedWhy".
- */
-export type ClosedWhy = "expired" | "failed" | "stopped" | "exhausted";
-/**
  * Why the node refused a `vault`. Closed: a central refuses a code it does not know.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "VaultRefusal".
  */
 export type VaultRefusal =
-  | "denied"
   | "cancelled"
   | "timed_out"
   | "unavailable"
   | "sign_in_failed"
-  | "no_grant"
   | "bad_ref"
-  | "out_of_scope"
-  | "exhausted"
-  | "busy"
   | "invalid"
   | "blacklisted"
   | "no_window"
   | "rekey";
+/**
+ * Why a window closed by itself.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ClosedWhy".
+ */
+export type ClosedWhy = "expired" | "failed" | "stopped";
 /**
  * What `event` reports.
  *
@@ -750,10 +584,6 @@ export interface LoadBody {
    */
   capabilities?: string[];
   /**
-   * The vault grants open on the node, no secret in them: a central that restarted learns them again here.
-   */
-  grants?: GrantInfo[];
-  /**
    * The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
    * again here. Absent from a node older than windows.
    */
@@ -773,40 +603,6 @@ export interface LoadBody {
    * than the exec mode.
    */
   exec_mode?: ExecMode | null;
-}
-/**
- * An open grant, as the node reports it in `load` and `granted`: no secret in it.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "GrantInfo".
- */
-export interface GrantInfo {
-  /**
-   * The node's id for the grant (a ULID).
-   */
-  grant: string;
-  provider: Provider;
-  /**
-   * The session that asked for it: the only one the node answers for it.
-   */
-  session: string;
-  /**
-   * The items it covers, as the session named them; empty from a node predating item scope, whose grant no session
-   * reuses.
-   */
-  items?: string[];
-  /**
-   * Why, as the central said it.
-   */
-  reason: string;
-  /**
-   * When the user approved it (epoch seconds).
-   */
-  opened_ts: number;
-  /**
-   * When it closes (epoch seconds).
-   */
-  until_ts: number;
 }
 /**
  * An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per
@@ -1181,7 +977,7 @@ export interface VaultBody {
   call: VaultCall;
 }
 /**
- * `vault_result`: the node's answer to a `vault`, or a grant closing by itself (`request` none).
+ * `vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "VaultResultBody".
@@ -1191,7 +987,7 @@ export interface VaultResultBody {
   answer: VaultAnswer;
 }
 /**
- * One item `search` found.
+ * One item `find` found.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "FoundItem".

@@ -111,6 +111,31 @@ impl Suite {
     }
 }
 
+/// `vault unlock --vault 1password` as `session`, with `reason`: its answer.
+fn unlock(s: &Suite, session: &str, reason: &str) -> Value {
+    s.json(
+        session,
+        &[
+            "vault",
+            "unlock",
+            "--vault",
+            "1password",
+            "--reason",
+            reason,
+        ],
+    )
+}
+
+/// How many Touch ID prompts the vault node's helper drew.
+fn touch_ids(s: &Suite) -> usize {
+    s.vault
+        .platform
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("unlock "))
+        .count()
+}
+
 fn holds_no_value(what: &str, text: &str) {
     for value in FIXTURE_VALUES.iter().chain([&OP_PASSWORD, &OP_TOKEN]) {
         assert!(!text.contains(value), "{what} holds {value}: {text}");
@@ -390,20 +415,12 @@ async fn with_no_window_open_search_and_run_say_to_unlock_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_window_serves_every_allowed_session_and_says_who_opened_it_and_why() {
     let s = Suite::new().await;
-    let granted = s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "GitHub",
-            "--reason",
-            "deploy\nTouch ID now",
-        ],
-    );
-    let ann = granted["grant"].as_str().unwrap().to_owned();
-    let lasts = granted["until_ts"].as_f64().unwrap() - granted["opened_ts"].as_f64().unwrap();
+    let unlocked = unlock(&s, "Ann", "deploy\nTouch ID now");
+    let lasts =
+        unlocked["until_ts"].as_f64().unwrap() - s.node.links.vault_windows()[0].info.opened_ts;
     assert!(
+        (lasts - 3600.0).abs() < 1e-6,
+        "an hour by default: {unlocked}"
     );
     assert!(
         s.vault.platform.calls().iter().any(|c| c
@@ -429,47 +446,13 @@ async fn a_window_serves_every_allowed_session_and_says_who_opened_it_and_why() 
             &cwd.path().to_string_lossy(),
         ],
     );
-    assert_ne!(code, 0);
-    assert!(
-        out.contains(&format!("no vault grant {ann} is open")),
-        "{out}"
-    );
-    assert!(!s.vault.log().contains("op read"), "{}", s.vault.log());
-
-    let lead = s.json(
-        "Lead",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "GitHub",
-            "--reason",
-            "release",
-        ],
-    );
-    assert_eq!(lead["reused"], false, "{lead}");
-    assert_ne!(lead["grant"], granted["grant"]);
-    let approvals = s
-        .vault
-        .platform
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with("approve"))
-        .count();
-    assert_eq!(approvals, 2, "the main session's grant is approved again");
-
-    let found = s.json("Ann", &["credential", "search", "AWS"]);
-    assert_eq!(found["items"], serde_json::json!([]), "{found}");
-    let (code, out) = s.run(
-        "Ann",
-        &[
-            "credential",
-            "run",
-            "--command",
-            "true",
-            "--env",
-            "S=op://Work/AWS prod/secret",
-        ],
+    assert_eq!(ran["stdout"], "filled\n", "{ran}");
+    let lead = unlock(&s, "Lead", "release");
+    assert_eq!(lead["reused"], true, "{lead}");
+    assert_eq!(
+        touch_ids(&s),
+        1,
+        "the main session reads through Ann's window"
     );
     s.node.task.abort();
 }

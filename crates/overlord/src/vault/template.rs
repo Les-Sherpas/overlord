@@ -202,10 +202,7 @@ mod tests {
 
     use overlord_node_proto::vault::Provider;
 
-    use super::{
-        Template, check_reason, command_names_ref, parse_duration, parse_entry, parse_provider,
-        refs_of,
-    };
+    use super::{Template, check_reason, command_names_ref, parse_entry, parse_provider, refs_of};
 
     #[test]
     fn a_reason_is_1_to_200_characters() {

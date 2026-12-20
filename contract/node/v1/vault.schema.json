@@ -21,140 +21,6 @@
       "description": "What a `vault` asks.",
       "oneOf": [
         {
-          "description": "Open a grant: the user approves on the node, the node signs in. One of the provider open already for the same\nsession, covering every item asked ([`items_cover`]), is answered as it is, `reused`.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "grant"
-            },
-            "provider": {
-              "$ref": "#/$defs/Provider"
-            },
-            "duration_s": {
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 300,
-              "maximum": 21600
-            },
-            "reason": {
-              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "session": {
-              "description": "The session that asks, as the central authenticated it: shown to the user, and the only session the grant\nanswers.",
-              "type": "string"
-            },
-            "items": {
-              "description": "The items the grant covers ([`items_problem`]), shown to the user. None from a central predating item\nscope: the node refuses the grant `invalid`.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 16,
-              "default": []
-            }
-          },
-          "required": [
-            "kind",
-            "provider",
-            "duration_s",
-            "reason",
-            "session"
-          ]
-        },
-        {
-          "description": "Find items of the grant whose title matches `query`: refs only, never a value.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "search"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "query": {
-              "type": "string"
-            },
-            "session": {
-              "description": "The session that calls, as the central authenticated it; none from a central predating session binding,\nrefused `invalid`.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "query"
-          ]
-        },
-        {
-          "description": "The values `refs` name (`op://…`, `bw://<id>/<field>`), each of the grant's provider and items.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "resolve"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "refs": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 32
-            },
-            "session": {
-              "description": "As in `search`.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant",
-            "refs"
-          ]
-        },
-        {
-          "description": "Close the grant now.",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "revoke"
-            },
-            "grant": {
-              "type": "string"
-            },
-            "session": {
-              "description": "As in `search`: the grant's own session, which the central names too when the user revokes it.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            }
-          },
-          "required": [
-            "kind",
-            "grant"
-          ]
-        },
-        {
           "description": "Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs\nin. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way\nis joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and\n`authenticate:biometric`.",
           "type": "object",
           "properties": {
@@ -266,7 +132,7 @@
       ]
     },
     "Provider": {
-      "description": "A password manager a node can grant access to.",
+      "description": "A password manager a vault node opens windows of.",
       "type": "string",
       "enum": [
         "1password",

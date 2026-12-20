@@ -15,17 +15,13 @@ use std::time::Duration;
 use overlord_core::clock::FakeClock;
 use overlord_db::testdb;
 
-use overlord_node_proto::Body;
-use overlord_node_proto::vault::{
-    ClosedWhy, GRANT_DEFAULT_S, GRANT_ITEMS_MAX, GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX,
-    Provider, VaultAnswer, VaultCall, VaultRefusal, VaultResultBody,
-};
-use tokio::sync::{Notify, mpsc};
+use overlord_node_proto::vault::{Authenticate, Provider, VaultAnswer, VaultCall, VaultRefusal};
+use tokio::sync::mpsc;
 
 use super::cli::Tool;
 use super::fake::{
-    BW_CODE, BW_PASSWORD, BW_TOKEN, FIXTURE_VALUES, FakeApproval, FakeAsk, FakeVaultWorld,
-    OP_PASSWORD, OP_TOKEN, Sent,
+    BW_CODE, BW_PASSWORD, BW_TOKEN, FIXTURE_VALUES, FakeAsk, FakeVaultWorld, OP_PASSWORD, OP_TOKEN,
+    Sent,
 };
 use super::{NodeVault, onepassword};
 use crate::node::link::Links;
@@ -163,61 +159,9 @@ async fn find_answers_refs_and_never_a_value() {
     open(&rig, Provider::OnePassword).await;
     open(&rig, Provider::Bitwarden).await;
 
-#[tokio::test]
-async fn a_failed_keepalive_closes_every_grant_on_the_session_failed() {
-    let mut rig = holding().await;
-    let mine = open(&rig, Provider::OnePassword).await;
-    let other = granted(
-        &rig.vault
-            .answer(grant_of(Provider::OnePassword, INTRUDER, &["GitHub"], 7200))
-            .await,
-    )
-    .0;
-    until(|| rig.world.clock.sleepers() == 2).await;
-    rig.world.sign_op_out();
-    rig.world.clock.advance(KEEPALIVE_EVERY);
-    let mut closed = vec![next_closed(&mut rig).await, next_closed(&mut rig).await];
-    closed.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut want = vec![(mine, ClosedWhy::Failed), (other, ClosedWhy::Failed)];
-    want.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(closed, want);
-    assert_eq!(rig.vault.facts().grants, Vec::new());
-}
-
-/// 1Password drops the shared session mid-grant (its 30-minute idle expiry, the Mac asleep past it): the next call is
-/// refused `no_grant` saying the grant expired on the node, never with op's own error; every grant on the session
-/// closes `failed`; and the next grant asks the user again and signs in anew, rather than handing out the dead one.
-#[tokio::test]
-async fn a_session_1password_dropped_mid_grant_closes_it_and_the_next_grant_signs_in_after_an_approval()
- {
-    let mut rig = holding().await;
-    let first = open(&rig, Provider::OnePassword).await;
-    titles(&rig.vault.answer(search(&first, "GitHub")).await);
-    rig.world.sign_op_out();
-    match rig.vault.answer(search(&first, "GitHub")).await {
-        VaultAnswer::Refused {
-            code: VaultRefusal::NoGrant,
-            detail,
-        } => {
-            assert!(detail.contains("expired on laptop"), "{detail}");
-            assert!(!detail.contains("not currently signed in"), "{detail}");
-        }
-        other => panic!("not refused no_grant: {other:?}"),
-    }
-    assert_eq!(
-        next_closed(&mut rig).await,
-        (first.clone(), ClosedWhy::Failed)
-    );
-    assert_eq!(rig.vault.facts().grants, Vec::new());
-
-    let second = open(&rig, Provider::OnePassword).await;
-    assert_ne!(second, first);
-    assert_eq!(calls_starting(&rig, "approve"), 2);
-    assert_eq!(cli_calls(&rig, "op signin"), 2);
-    rig.world.sign_op_out();
-    let resolved = rig
+    let exact = rig
         .vault
-        .answer(resolve(&second, &["op://Private/GitHub/token"]))
+        .answer(find(Provider::OnePassword, "github"))
         .await;
     let VaultAnswer::Found { items } = &exact else {
         panic!("{exact:?}")
@@ -420,8 +364,8 @@ async fn a_linked_vault_node_advertises_its_vault_and_answers_the_central() {
         )
         .await
         .unwrap();
-    let (id, _) = granted(&answer);
-    assert_eq!(node.vault.as_ref().unwrap().facts().grants.len(), 1);
+    assert!(matches!(answer, VaultAnswer::Unlocked { .. }), "{answer:?}");
+    assert_eq!(node.vault.as_ref().unwrap().facts().windows.len(), 1);
     let found = links
         .vault_call(&live.id, find(Provider::OnePassword, "github"), within)
         .await

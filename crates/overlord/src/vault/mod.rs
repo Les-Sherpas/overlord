@@ -388,7 +388,51 @@ mod tests {
     #[test]
     fn a_window_closed_by_its_node_is_forgotten_and_one_from_another_node_closes_nothing() {
         let vault = CentralVault::new();
-        vault.loaded(&laptop(), "laptop", &[info("g1", 100.0)], &[]);
+        let window = WindowInfo {
+            provider: Provider::OnePassword,
+            via: Via::Biometric,
+            opened_by: Some("Ann".to_owned()),
+            reason: Some("deploy".to_owned()),
+            opened_ts: 10.0,
+            until_ts: 100.0,
+        };
+        vault.loaded(&laptop(), "laptop", &[window]);
+        assert_eq!(vault.windows(50.0).len(), 1);
+        let closed = VaultResultBody {
+            request: None,
+            answer: VaultAnswer::WindowClosed {
+                provider: Provider::OnePassword,
+                why: ClosedWhy::Expired,
+            },
+        };
+        let other = NodeId("n-other".to_owned());
+        vault
+            .answered(&other, "other", &[], closed.clone())
+            .unwrap();
+        assert_eq!(
+            vault.windows(50.0).len(),
+            1,
+            "another node closes nothing of laptop's"
+        );
+        vault.answered(&laptop(), "laptop", &[], closed).unwrap();
+        assert_eq!(vault.windows(50.0), Vec::new());
+    }
+
+    #[test]
+    fn forgetting_a_node_drops_its_waits_and_windows() {
+        let vault = CentralVault::new();
+        vault.loaded(
+            &laptop(),
+            "laptop",
+            &[WindowInfo {
+                provider: Provider::Bitwarden,
+                via: Via::Ssh,
+                opened_by: None,
+                reason: None,
+                opened_ts: 10.0,
+                until_ts: 100.0,
+            }],
+        );
         let mut rx = vault.wait(&laptop(), "r1");
         vault.forget_node(&laptop());
         assert_eq!(vault.windows(0.0), Vec::new());
