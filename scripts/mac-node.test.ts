@@ -664,15 +664,20 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     /**
      * The helper's wrapper, faked: each request's arguments go to $HOME/helper.log, one line each; the answer is
      * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand, `seal-keychain` for a seal
-     * --from-keychain), its stderr `says <key>`.
+     * --from-keychain, `seal-stdin` for a seal --from-stdin), its stderr `says <key>`. The nth ask answers `asks[n-1]`.
+     * What a request carries after its arguments (the subcommand's stdin) goes to $HOME/helper/<key>.stdin.
      */
-    function fakeHelper(answers: Record<string, { code?: number; out?: string }>): void {
+    function fakeHelper(
+      answers: Record<string, { code?: number; out?: string }>,
+      asks: string[] = [],
+    ): void {
       const dir = join(home, "helper");
       mkdirSync(dir, { recursive: true });
       for (const [key, a] of Object.entries(answers)) {
         writeFileSync(join(dir, `${key}.code`), String(a.code ?? 0));
         writeFileSync(join(dir, `${key}.out`), a.out ?? "");
       }
+      for (const [i, out] of asks.entries()) writeFileSync(join(dir, `ask.${i + 1}.out`), out);
       writeFileSync(
         join(share(), "overlord-mac-helper"),
         `#!/bin/bash
@@ -682,9 +687,11 @@ read -r magic; read -r token; read -r argc
 args=(); for _ in $(seq "$argc"); do read -r a; args+=("$(printf '%s' "$a" | base64 --decode)"); done
 echo "\${args[*]}" >>"$HOME/helper.log"
 key=\${args[0]}; [ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-keychain ] && key=seal-keychain
+[ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-stdin ] && key=seal-stdin
+cat >"$HOME/helper/$key.stdin"
 code=$(cat "$HOME/helper/$key.code" 2>/dev/null || echo 0)
 out=$(cat "$HOME/helper/$key.out" 2>/dev/null)
-[ "$key" = ask ] && out=$(printf '%s' "$out" | sed -n "$(grep -c '^ask' "$HOME/helper.log")p")
+[ "$key" = ask ] && out=$(cat "$HOME/helper/ask.$(grep -c '^ask' "$HOME/helper.log").out" 2>/dev/null)
 printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" "$(printf 'says %s' "$key" | base64)"
 `,
       );
@@ -713,15 +720,15 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
     it("migrates 1Password from the keychain, joins the vault node with the code, adds the account, then ups", () => {
       joined(OP);
       writeFileSync(join(home, "vault-unjoined"), "");
-      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "A3-SECRET-KEY\nMASTER-PW" } });
+      fakeHelper({ capabilities: { out: caps(true) } }, ["A3-SECRET-KEY\nMASTER-PW"]);
       const run = setup("CODE-1");
       expect(run.status).toBe(0);
+      // One window asks the Secret Key and the master password together.
       expect(helperLog()).toEqual([
         "capabilities",
         "keygen 1password",
         "seal 1password --from-keychain",
-        "ask --title Add your 1Password account --kind password --timeout 300 --message Your Secret Key (A3-…), for me@x.com at team.1password.com.",
-        "ask --title Add your 1Password account --kind password --timeout 300 --message Your 1Password master password, for me@x.com at team.1password.com.",
+        "ask --title Add your 1Password account --timeout 300 --message For me@x.com at team.1password.com. Overlord adds the account to its vault node, then seals the password to Touch ID. --field key:Secret Key --field password:Master password",
       ]);
       expect(dockerLog()).toContain(
         "r/overlord-server@sha256:00 vault join https://c.example CODE-1",
@@ -737,15 +744,18 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(composeUps()).toHaveLength(1);
     });
 
-    it("seals from the sheet when the keychain holds no item", () => {
+    it("without a keychain item, seals the password typed in the account's one window, after op took it", () => {
       joined(OP);
-      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } });
+      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } }, [
+        "A3-SECRET-KEY\nMASTER-PW",
+      ]);
       expect(setup().status).toBe(0);
       expect(helperLog().slice(1, 4)).toEqual([
         "keygen 1password",
         "seal 1password --from-keychain",
         "seal 1password",
       ]);
+      expect(readFileSync(join(home, "helper", "seal-stdin.stdin"), "utf8")).toBe("MASTER-PW");
     });
 
     it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {
@@ -765,8 +775,12 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
     it("Bitwarden: a two-step demand is answered from a second sheet, the code the only secret on a command line", () => {
       joined(BW);
       writeFileSync(join(home, "bw-says"), "Two-step login code required. Use --code.\n");
-      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "MASTER-PW\n123456" } });
+      fakeHelper({ capabilities: { out: caps(true) } }, ["MASTER-PW", "123456"]);
       expect(setup().status).toBe(0);
+      expect(helperLog().filter((l) => l.startsWith("ask"))).toEqual([
+        "ask --title Log in to Bitwarden --timeout 300 --message For me@x.com. Overlord logs its vault node in, then seals the password to Touch ID. --field password:Master password",
+        "ask --title Log in to Bitwarden --timeout 300 --message For me@x.com: Bitwarden asks for your two-step code. --field code:Two-step code",
+      ]);
       const login = readFileSync(join(home, "bw-code-login"), "utf8");
       expect(login).toContain(
         "login me@x.com --passwordenv OVERLORD_BW_PASSWORD --method 0 --code 123456 --raw",
@@ -777,7 +791,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
     it("Bitwarden: a refused login stops with bw's words, asking no code", () => {
       joined(BW);
       writeFileSync(join(home, "bw-says"), "Username or password is incorrect.\n");
-      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "WRONG-PW" } });
+      fakeHelper({ capabilities: { out: caps(true) } }, ["WRONG-PW"]);
       const run = setup();
       expect(run.status).toBe(1);
       expect(run.stderr.toString()).toContain("Username or password is incorrect.");

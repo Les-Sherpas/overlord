@@ -1,0 +1,144 @@
+#!/bin/bash
+# mac-helper-window.sh <out dir> [<before source>]: the Mac helper's `ask` window, driven on a GitHub-hosted macOS
+# runner's logged-in session (`pr / mac-helper`). Compiles docker/server/mac-node/overlord-mac-helper.swift as its
+# wrapper does (swiftc -O, signed ad hoc), then types into the window as a person would, through System Events
+# keystrokes, which only reach the window if it came to the front and took focus:
+#
+#   one window for a two-field ask; Cmd+A then Cmd+V replaces a secure field's text with the clipboard; Cmd+C copies
+#   from the code field; Return submits every value, one a line; an empty field keeps the window open; Esc cancels
+#   (exit 1, nothing on stdout); the timeout ends it (exit 2); the legacy `--kind password` takes a paste too.
+#
+# Every value here is made up. Screenshots go to <out dir> (the job uploads them). With <before source>, the same paste
+# is tried on that older helper first and its outcome recorded in <out dir>/before.txt, never failing the run.
+set -euo pipefail
+
+out=${1:?usage: mac-helper-window.sh <out dir> [<before source>]}
+before=${2:-}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+src=docker/server/mac-node/overlord-mac-helper.swift
+work=$(mktemp -d)
+
+build() {
+  swiftc -O -o "$2" "$1"
+  codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
+}
+
+# The on-screen windows a process owns (CGWindowList's owner pid needs no screen-recording permission).
+cat >"$work/windows.swift" <<'EOF'
+import CoreGraphics
+let pid = Int32(CommandLine.arguments[1])!
+let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }.count)
+EOF
+swiftc -O -o "$work/windows" "$work/windows.swift"
+
+keys() { osascript -e "tell application \"System Events\" to $1"; sleep 0.4; }
+fail() {
+  echo "FAIL: $*" >&2
+  screencapture -x "$out/failure.png" || true
+  exit 1
+}
+
+# start <helper> <args...>: the helper in the background, stdout in $work/stdout; waits for its window.
+start() {
+  local bin=$1 i
+  shift
+  : >"$work/stdout"
+  "$bin" "$@" >"$work/stdout" 2>"$work/stderr" &
+  pid=$!
+  for i in $(seq 40); do
+    [ "$("$work/windows" "$pid")" -ge 1 ] && { sleep 1; return 0; }
+    sleep 0.25
+  done
+  fail "no window within 10 s for: $*"
+}
+
+# finish: the helper's exit code once it ended (within 10 s), in $rc.
+finish() {
+  local i
+  for i in $(seq 40); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rc=0
+      wait "$pid" || rc=$?
+      return 0
+    fi
+    sleep 0.25
+  done
+  kill "$pid" 2>/dev/null || true
+  fail "the helper did not exit within 10 s"
+}
+
+two_fields=(ask --title "Add your 1Password account" --timeout 60
+  --message "For someone@example.com at example.1password.com. Overlord adds the account to its vault node."
+  --field "key:Secret Key" --field "password:Master password")
+
+if [ -n "$before" ]; then
+  build "$before" "$work/before"
+  printf 'A3-PASTED-BEFORE' | pbcopy
+  start "$work/before" ask --title "Add your 1Password account" --kind password --timeout 20 \
+    --message "The helper before this change."
+  screencapture -x "$out/before.png" || true
+  keys 'keystroke "v" using command down'
+  keys 'key code 36'
+  finish
+  {
+    echo "exit $rc, stderr: $(cat "$work/stderr")"
+    if [ "$(cat "$work/stdout")" = A3-PASTED-BEFORE ]; then echo "Cmd+V pasted"; else echo "Cmd+V did not paste"; fi
+  } | tee "$out/before.txt"
+fi
+
+build "$src" "$work/helper"
+helper=$work/helper
+
+echo "== one window, Cmd+A/Cmd+V in the secure field, typed password, Return"
+printf 'A3-PASTED-KEY' | pbcopy
+start "$helper" "${two_fields[@]}"
+[ "$("$work/windows" "$pid")" = 1 ] || fail "the ask shows $("$work/windows" "$pid") windows, not 1"
+screencapture -x "$out/after.png" || true
+keys 'keystroke "junk"'
+keys 'keystroke "a" using command down'
+keys 'keystroke "v" using command down'
+keys 'key code 48' # Tab
+keys 'keystroke "made-up pw"'
+screencapture -x "$out/after-filled.png" || true
+keys 'key code 36' # Return
+finish
+[ "$rc" = 0 ] || fail "exit $rc, stderr: $(cat "$work/stderr")"
+[ "$(cat "$work/stdout")" = "$(printf 'A3-PASTED-KEY\nmade-up pw')" ] || fail "stdout is not the pasted key and the typed password"
+
+echo "== Cmd+C copies from the code field"
+printf 'nothing' | pbcopy
+start "$helper" ask --title "Log in to Bitwarden" --timeout 60 --message "Two-step code." --field "code:Two-step code"
+keys 'keystroke "123456"'
+keys 'keystroke "a" using command down'
+keys 'keystroke "c" using command down'
+[ "$(pbpaste)" = 123456 ] || fail "Cmd+C did not copy the code field (clipboard: $(pbpaste))"
+keys 'key code 36'
+finish
+[ "$rc" = 0 ] && [ "$(cat "$work/stdout")" = 123456 ] || fail "the code field gave exit $rc"
+
+echo "== an empty field keeps the window; Esc cancels"
+start "$helper" "${two_fields[@]}"
+keys 'key code 36'
+sleep 1
+kill -0 "$pid" 2>/dev/null || fail "Return with empty fields closed the window"
+screencapture -x "$out/after-empty.png" || true
+keys 'key code 53' # Esc
+finish
+[ "$rc" = 1 ] && [ ! -s "$work/stdout" ] || fail "Esc gave exit $rc and stdout '$(cat "$work/stdout")', not 1 and nothing"
+
+echo "== the timeout"
+start "$helper" ask --title "Unlock 1Password" --timeout 3 --message "A made-up reason." --field "password:Master password"
+finish
+[ "$rc" = 2 ] || fail "the timeout gave exit $rc, not 2"
+
+echo "== the legacy --kind password takes a paste"
+printf 'PASTED-PW' | pbcopy
+start "$helper" ask --title "Unlock 1Password" --kind password --timeout 60
+keys 'keystroke "v" using command down'
+keys 'key code 36'
+finish
+[ "$rc" = 0 ] && [ "$(cat "$work/stdout")" = PASTED-PW ] || fail "--kind password gave exit $rc"
+
+echo "every window check passed"

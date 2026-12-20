@@ -1,5 +1,5 @@
 # The pull request gates. Every job's check run reads `<workflow> / <job>` (`pr / rust`): the names overlordd's merge
-# gating reads and `merge.ignored-checks` matches. Every gate runs on GitHub-hosted Linux. A new push to a pull request cancels the run on its previous head
+# gating reads and `merge.ignored-checks` matches. Every gate runs on GitHub-hosted Linux but `mac-helper`, on macOS. A new push to a pull request cancels the run on its previous head
 # (`concurrency`; a queue branch's group is its ref).
 #
 # The `changes` job computes each gate's paths from the pull request's own diff (`base...head`), because GitHub's
@@ -35,6 +35,7 @@ jobs:
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
       web: ${{ steps.diff.outputs.web }}
+      mac: ${{ steps.diff.outputs.mac }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -49,10 +50,14 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           files="$(git diff --name-only "$BASE...$HEAD")"
-          rust=false web=false
+          rust=false web=false mac=false
           # An empty diff runs every gate, as Woodpecker's default-deny path filters did.
-          if [ -z "$files" ]; then rust=true web=true; fi
+          if [ -z "$files" ]; then rust=true web=true mac=true; fi
           while IFS= read -r f; do
+            # The Mac helper's window runs only where it or its harness changed (on top of the gates below).
+            case $f in
+              docker/server/mac-node/overlord-mac-helper.swift | scripts/ci/mac-helper-window.sh | .github/workflows/pr.yml) mac=true ;;
+            esac
             case $f in
               # The manifests the web layers share with the root gate both ways.
               web/package.json | web/bun.lock | packages/*/package.json) rust=true ; web=true ;;
@@ -64,6 +69,7 @@ jobs:
           {
             echo "rust=$rust"
             echo "web=$web"
+            echo "mac=$mac"
           } >>"$GITHUB_OUTPUT"
 
   # The Rust gate's jobs (.github/workflows/rust.yml) run in parallel; `rust` below is the one check branch rules and
@@ -124,6 +130,38 @@ jobs:
           . scripts/ci/linux-env-web.sh
           mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
           just web-gate
+
+  # The Mac helper's ask window on a real macOS login session: compiled as its wrapper compiles it, then typed into
+  # through System Events (paste, copy, Return, Esc, the timeout, one window). The base's helper is tried first, its
+  # paste outcome recorded. The screenshots are the run's `mac-helper-window` artifact.
+  mac-helper:
+    name: mac-helper
+    needs: changes
+    if: ${{ needs.changes.outputs.mac == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          fetch-depth: 0
+      - name: ecluse-base
+        if: github.event_name == 'pull_request'
+        run: bash scripts/ci/ecluse-base.sh
+      - name: the ask window, typed into
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          before=
+          if git show "$BASE:docker/server/mac-node/overlord-mac-helper.swift" >"$RUNNER_TEMP/before.swift" 2>/dev/null; then
+            before=$RUNNER_TEMP/before.swift
+          fi
+          bash scripts/ci/mac-helper-window.sh "$RUNNER_TEMP/mac-helper-window" "$before"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-helper-window
+          path: ${{ runner.temp }}/mac-helper-window
+          retention-days: 14
 
   leaks:
     name: leaks

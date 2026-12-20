@@ -21,7 +21,8 @@
 #   overlord-mac-node vault setup [<code>]     the vault node: seal each provider's master password to a Touch ID key,
 #                                              join it (the code from `overlord node enroll <name>-vault`), add the
 #                                              vault accounts in its own volume (the Secret Key and master password
-#                                              answered in the helper's sheets, never on a command line), then up
+#                                              answered in one helper window per provider, never on a command
+#                                              line), then up
 #
 # Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's), helper.token and vault.token (each
 # written by `install` or `up` once, never rewritten: the node's and the vault node's containers mount them), vault/
@@ -579,13 +580,18 @@ vault_joined() { as_vault "$1" -- test -s "$vault_identity" >/dev/null 2>&1; }
 
 # vault_helper <subcommand> [args...]: one request to the helper with the vault token, as the vault node makes it, run
 # through the helper's wrapper on this Mac (the same compiled helper the LaunchAgent runs, in this login session, so
-# Touch ID and the sheets show). Prints its stdout, its stderr to ours, and returns its exit code.
-vault_helper() {
-  local reply code arg
+# Touch ID and the helper's windows show). Prints its stdout, its stderr to ours, and returns its exit code.
+# vault_helper_stdin: the same, this function's stdin as the subcommand's (a secret travels so, never in an argument).
+vault_helper() { vault_request no "$@"; }
+vault_helper_stdin() { vault_request yes "$@"; }
+vault_request() {
+  local feed=$1 reply code arg
+  shift
   reply=$(
     {
       printf 'overlord-mac-helper/2\n%s\n%s\n' "$(tr -d ' \r\n' <"$vault_token_file")" "$#"
       for arg in "$@"; do printf '%s' "$arg" | base64 | tr -d '\n'; echo; done
+      [ "$feed" = no ] || cat
     } | "$share/overlord-mac-helper"
   ) || die "the helper's wrapper failed: $share/overlord-mac-helper"
   code=$(printf '%s\n' "$reply" | sed -n 1p)
@@ -604,7 +610,8 @@ print(*("true" if p.get(k) else "false" for k in ("identity", "sealed", "rekey")
 
 # vault_seal <provider> <capabilities JSON>: the provider's master password sealed to a Touch ID key. A new key when
 # there is none or the fingers changed; the password from the old login-keychain item (the migration: the helper
-# deletes it once the sealed copy opens), else from the helper's sheet. Already sealed with a live key: nothing.
+# deletes it once the sealed copy opens). Returns 0 sealed (or already sealed with a live key), 3 when the keychain holds
+# no item: the password then comes from the provider's one window (vault_account), sealed by vault_seal_typed.
 vault_seal() {
   local p=$1 identity sealed rekey rc=0
   read -r identity sealed rekey <<<"$(provider_state "$2" "$p")"
@@ -619,53 +626,78 @@ vault_seal() {
   vault_helper seal "$p" --from-keychain >/dev/null || rc=$?
   case $rc in
     0) say "$p: sealed from the login keychain (its item deleted)" ;;
-    3)
-      say "$p: no login-keychain item; type the master password in the sheet on this Mac"
-      vault_helper seal "$p" >/dev/null || die "$p: sealing from the sheet failed (exit $?)"
-      say "$p: sealed"
-      ;;
+    3) say "$p: no login-keychain item: the master password comes from the window on this Mac" ;;
     *) die "$p: sealing from the login keychain failed (exit $rc)" ;;
   esac
+  return "$rc"
 }
 
-# vault_ask <title> <kind> <message>: what the person types in the helper's native sheet (kind password or code), on
-# stdout. The value moves through this process's memory only: never an argument, never a file.
-vault_ask() { vault_helper ask --title "$1" --kind "$2" --timeout 300 --message "$3"; }
+# vault_seal_typed <provider> <password>: the password typed in the provider's window, sealed through stdin, once the
+# provider's sign-in took it (so a typo is never sealed).
+vault_seal_typed() {
+  printf '%s' "$2" | vault_helper_stdin seal "$1" --from-stdin >/dev/null || die "$1: sealing failed (exit $?)"
+  say "$1: sealed"
+}
 
-# vault_op_account <image> <address> <email>: the 1Password account in the vault node's volume. The person only answers
-# two sheets (Secret Key, master password); the tool runs `op account add` itself, the Secret Key in the one-off
-# container's environment (OP_SECRET_KEY, named, never valued, on the command line) and the password on its stdin.
-# Already there: nothing.
-vault_op_account() {
-  local img=$1 address=$2 email=$3 secret_key password
+# vault_ask <title> <reason> <kind>:<label>...: what the person types in ONE window of the helper, every field at once
+# (kind password, key or code), one value a line on stdout in the fields' order. The values move through this process's
+# memory only: never an argument, never a file.
+vault_ask() {
+  local title=$1 reason=$2 fields=() f
+  shift 2
+  for f in "$@"; do fields+=(--field "$f"); done
+  vault_helper ask --title "$title" --timeout 300 --message "$reason" "${fields[@]}"
+}
+
+# vault_op <image> <address> <email> <sealed>: 1Password's account added in the vault node's volume, and its master
+# password sealed when <sealed> is 3 (vault_seal found no keychain item). One window asks what is missing: the Secret Key
+# and the master password to add the account, the master password alone to seal it. The tool runs `op account add`
+# itself, the Secret Key in the one-off container's environment (OP_SECRET_KEY, named, never valued, on the command
+# line) and the password on its stdin.
+vault_op() {
+  local img=$1 address=$2 email=$3 sealed=$4 answers secret_key password
   if as_vault "$img" -- op account list --format json 2>/dev/null | grep -qF "\"$address\""; then
     say "1password: $address already added in the vault node"
+    [ "$sealed" = 3 ] || return 0
+    password=$(vault_ask "Seal your 1Password master password" \
+      "For $email at $address. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
+      "password:Master password") || die "1password: no master password"
+    vault_seal_typed 1password "$password"
     return 0
   fi
-  say "1password: adding $address for $email in the vault node: answer the two sheets on this Mac (Secret Key, then master password)"
-  secret_key=$(vault_ask "Add your 1Password account" password "Your Secret Key (A3-…), for $email at $address.") \
-    || die "1password: no Secret Key"
-  password=$(vault_ask "Add your 1Password account" password "Your 1Password master password, for $email at $address.") \
-    || die "1password: no master password"
+  say "1password: adding $address for $email in the vault node: answer the window on this Mac"
+  answers=$(vault_ask "Add your 1Password account" \
+    "For $email at $address. Overlord adds the account to its vault node, then seals the password to Touch ID." \
+    "key:Secret Key" "password:Master password") || die "1password: the window was cancelled or timed out"
+  secret_key=${answers%%$'\n'*}
+  password=${answers#*$'\n'}
   printf '%s' "$password" | OP_SECRET_KEY=$secret_key as_vault "$img" -i -e OP_SECRET_KEY -- \
     op account add --address "$address" --email "$email" --signin --raw >/dev/null \
     || die "op account add failed"
+  [ "$sealed" = 3 ] && vault_seal_typed 1password "$password"
+  return 0
 }
 
-# vault_bw_account <image> <email> [<server>]: Bitwarden logged in (and locked) in the vault node's volume. The master
-# password comes from the helper's sheet and goes to `bw` by the environment variable `--passwordenv` names; a two-step
-# code, when the server asks for one, from a second sheet. The session key `bw login` prints goes nowhere.
-# Already there: nothing.
-vault_bw_account() {
-  local img=$1 email=$2 server=${3:-} password code said method
+# vault_bw <image> <email> <server> <sealed>: Bitwarden logged in (and locked) in the vault node's volume, and its master
+# password sealed when <sealed> is 3. The master password comes from one window and goes to `bw` by the environment
+# variable `--passwordenv` names; a two-step code, only when the server asks for one, from a second window. The session
+# key `bw login` prints goes nowhere.
+vault_bw() {
+  local img=$1 email=$2 server=$3 sealed=$4 password code said method
   if as_vault "$img" -- bw status 2>/dev/null | grep -qF "\"userEmail\":\"$email\""; then
     say "bitwarden: $email already logged in in the vault node"
+    [ "$sealed" = 3 ] || return 0
+    password=$(vault_ask "Seal your Bitwarden master password" \
+      "For $email. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
+      "password:Master password") || die "bitwarden: no master password"
+    vault_seal_typed bitwarden "$password"
     return 0
   fi
   [ -z "$server" ] || as_vault "$img" -- bw config server "$server" >/dev/null || die "bw config server $server failed"
-  say "bitwarden: logging in $email in the vault node: answer the sheet on this Mac (master password)"
-  password=$(vault_ask "Log in to Bitwarden" password "Your Bitwarden master password, for $email.") \
-    || die "bitwarden: no master password"
+  say "bitwarden: logging in $email in the vault node: answer the window on this Mac"
+  password=$(vault_ask "Log in to Bitwarden" \
+    "For $email. Overlord logs its vault node in, then seals the password to Touch ID." \
+    "password:Master password") || die "bitwarden: no master password"
   if ! said=$(OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
     bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --raw 2>&1 >/dev/null); then
     # Only a two-step demand is answered with a code; a wrong password or a network error stops here, saying so.
@@ -675,17 +707,19 @@ vault_bw_account() {
     esac
     method=$(setting OVERLORD_VAULT_BW_METHOD)
     method=${method:-0}
-    code=$(vault_ask "Log in to Bitwarden" code "Your Bitwarden two-step code, for $email.") \
-      || die "bitwarden: no two-step code"
+    code=$(vault_ask "Log in to Bitwarden" "For $email: Bitwarden asks for your two-step code." \
+      "code:Two-step code") || die "bitwarden: no two-step code"
     OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
       bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --method "$method" \
       --code "$code" --raw >/dev/null || die "bw login failed"
   fi
   as_vault "$img" -- bw lock >/dev/null 2>&1 || true
+  [ "$sealed" = 3 ] && vault_seal_typed bitwarden "$password"
+  return 0
 }
 
 vault_setup() {
-  local code=${1:-} img caps op_email op_address bw_email bw_server
+  local code=${1:-} img caps op_email op_address bw_email bw_server op_sealed bw_sealed
   img=$(image)
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
@@ -702,8 +736,9 @@ vault_setup() {
   caps=$(vault_helper capabilities) || die "the helper's capabilities failed"
   [ "$(python3 -c 'import json, sys; print(bool(json.loads(sys.argv[1]).get("biometric")))' "$caps")" = True ] \
     || die "no Touch ID unlock on this Mac: age and age-plugin-se on the helper's PATH (brew install age age-plugin-se) and an enrolled finger"
-  [ -z "$op_email" ] || vault_seal 1password "$caps"
-  [ -z "$bw_email" ] || vault_seal bitwarden "$caps"
+  op_sealed=0 bw_sealed=0
+  [ -z "$op_email" ] || vault_seal 1password "$caps" || op_sealed=$?
+  [ -z "$bw_email" ] || vault_seal bitwarden "$caps" || bw_sealed=$?
   prepare_vault_volume "$img"
   if vault_joined "$img"; then
     say "the vault node is already joined"
@@ -713,8 +748,8 @@ vault_setup() {
       || die "the vault node's join failed"
     say "the vault node joined $(required OVERLORD_NODE_CENTRAL)"
   fi
-  [ -z "$op_email" ] || vault_op_account "$img" "$op_address" "$op_email"
-  [ -z "$bw_email" ] || vault_bw_account "$img" "$bw_email" "$bw_server"
+  [ -z "$op_email" ] || vault_op "$img" "$op_address" "$op_email" "$op_sealed"
+  [ -z "$bw_email" ] || vault_bw "$img" "$bw_email" "$bw_server" "$bw_sealed"
   up
 }
 
