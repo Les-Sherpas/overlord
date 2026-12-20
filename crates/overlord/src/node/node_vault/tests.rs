@@ -202,7 +202,10 @@ fn cli_calls(rig: &Rig, prefix: &str) -> usize {
 #[tokio::test]
 async fn advertises_a_provider_only_with_its_cli_account_and_approval() {
     let full = rig(FakeVaultWorld::new()).await;
-    assert_eq!(full.vault.facts().0, ["vault:1password", "vault:bitwarden"]);
+    assert_eq!(
+        full.vault.facts().capabilities,
+        ["vault:1password", "vault:bitwarden"]
+    );
 
     let no_op = rig(FakeVaultWorld::new().without(Tool::Op)).await;
     assert_eq!(no_op.vault.facts().capabilities, ["vault:bitwarden"]);
@@ -210,7 +213,10 @@ async fn advertises_a_provider_only_with_its_cli_account_and_approval() {
     let world = FakeVaultWorld::new();
     std::fs::write(world.home().join(".fake-bw-no-account"), "").unwrap();
     let no_bw_account = rig(world).await;
-    assert_eq!(no_bw_account.vault.facts().0, ["vault:1password"]);
+    assert_eq!(
+        no_bw_account.vault.facts().capabilities,
+        ["vault:1password"]
+    );
 
     let world = FakeVaultWorld::new();
     world.platform.set_unavailable();
@@ -269,7 +275,11 @@ async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() 
              Items: GitHub, Work/AWS prod"
         ]
     );
-    let (capabilities, grants) = rig.vault.facts();
+    let super::NodeVaultFacts {
+        capabilities,
+        grants,
+        ..
+    } = rig.vault.facts();
     assert_eq!(capabilities.len(), 2);
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].grant, id);
@@ -993,7 +1003,13 @@ async fn a_grant_on_a_session_1password_dropped_is_not_reused_nor_shared() {
     assert_eq!(next_closed(&mut rig).await, (first, ClosedWhy::Failed));
     assert_eq!(calls_starting(&rig, "approve"), 2);
     assert_eq!(cli_calls(&rig, "op signin"), 2);
-    let open: Vec<String> = rig.vault.facts().1.into_iter().map(|g| g.grant).collect();
+    let open: Vec<String> = rig
+        .vault
+        .facts()
+        .grants
+        .into_iter()
+        .map(|g| g.grant)
+        .collect();
     assert_eq!(open, vec![second.clone()]);
     titles(&rig.vault.answer(search(&second, "GitHub")).await);
 }

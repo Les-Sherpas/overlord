@@ -246,7 +246,15 @@ fn role_row(r: &Row<'_>) -> rusqlite::Result<CustomRole> {
         icon: r.get(2)?,
         placement,
         tools,
-        vault: r.get(5)?,
+        vault: {
+            let vault: String = r.get(5)?;
+            let names: Vec<String> =
+                serde_json::from_str(&vault).map_err(|e| bad(5, e.to_string()))?;
+            names
+                .iter()
+                .map(|n| Provider::parse(n).ok_or_else(|| bad(5, format!("no vault provider {n}"))))
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        },
         model: r.get(6)?,
         prompt: r.get(7)?,
         created_by: r.get(8)?,

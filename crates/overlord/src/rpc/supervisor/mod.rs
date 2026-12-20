@@ -1611,6 +1611,31 @@ impl Supervisor {
             .await
     }
 
+    /// A vault value to the running child, or one taken back. A `register_secret` wakes a hibernated child (its
+    /// session called for the value); a `revoke_secret` goes only to a running one, since a child that stopped took
+    /// its secrets with it: answered `null` then.
+    pub async fn secret(&self, session: &str, command: &SecretCommand) -> Result<Value, Error> {
+        let id = match command {
+            SecretCommand::Register { .. } => {
+                Some(self.ready_awake(session, command.kind()).await?)
+            }
+            SecretCommand::Revoke { .. } => {
+                let running = self
+                    .lock()
+                    .entries
+                    .get(session)
+                    .filter(|e| e.child.is_some())
+                    .map(|e| e.id);
+                match running {
+                    Some(id) => Some(id),
+                    None => return Ok(Value::Null),
+                }
+            }
+        };
+        self.request(session, id, command.to_json(), COMMAND_TIMEOUT)
+            .await
+    }
+
     /// Move a settled child to a new session (`new_session`, the old file its `parentSession`), in place: same
     /// process, same flags, so the brief and the model stay. Refused while it runs a turn or holds a form, since
     /// `new_session` aborts the turn; `overlord-peers` vetoes a switch while a turn runs, which covers one started

@@ -396,6 +396,22 @@ pub enum VaultAnswer {
         code: VaultRefusal,
         detail: String,
     },
+    /// `provider`'s window is open: the answer to `unlock` (`reused` when it was open already), or, unprompted
+    /// (`request` none), a window an SSH login opened on the node.
+    Unlocked {
+        window: WindowInfo,
+        #[serde(default)]
+        reused: bool,
+    },
+    /// The answer to `lock`: `provider` has no window open on the node now.
+    Locked {
+        provider: Provider,
+    },
+    /// A window closed without a `lock`: at its deadline, its session failed, or the node stopped. Unprompted.
+    WindowClosed {
+        provider: Provider,
+        why: ClosedWhy,
+    },
 }
 
 /// One item `search` found.

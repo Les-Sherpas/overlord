@@ -328,6 +328,15 @@ pub fn backup_workspace(env: &Env) -> Result<Option<String>, Error> {
     daemon_setting(env, BACKUP_WORKSPACE)
 }
 
+/// `vault.ssh-fallback`: the SSH destination (`user@host`) from which the user opens a vault window on a node that
+/// opens windows only from an SSH login; none when unset. A file-only setting.
+pub fn vault_ssh_fallback(env: &Env) -> Result<Option<String>, Error> {
+    Ok(
+        daemon_setting(env, crate::vault::route::SSH_FALLBACK_SETTING)?
+            .filter(|v| !v.trim().is_empty()),
+    )
+}
+
 /// [`configured_backup_target`], refused when unset: a backup has nowhere to go.
 pub fn backup_target(env: &Env) -> Result<String, Error> {
     configured_backup_target(env)?.ok_or_else(|| {

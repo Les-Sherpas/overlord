@@ -164,6 +164,69 @@ impl FakePlatform {
 }
 
 impl VaultPlatform for FakePlatform {
+    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+        let mut state = self.state();
+        state.calls.push("capabilities".to_owned());
+        Box::pin(std::future::ready(state.capabilities.clone()))
+    }
+
+    fn unlock<'a>(
+        &'a self,
+        provider: Provider,
+        reason: &'a str,
+        _: Duration,
+        sheet: bool,
+    ) -> Pending<'a, UnlockAnswer> {
+        let next = {
+            let mut state = self.state();
+            let kind = if sheet { "sheet" } else { "unlock" };
+            state
+                .calls
+                .push(format!("{kind} {}: {reason}", provider.as_str()));
+            state.unlocks.pop_front()
+        };
+        Box::pin(async move {
+            match next {
+                None if sheet => UnlockAnswer::Cancelled,
+                None => self
+                    .stored(provider)
+                    .map_or(UnlockAnswer::Unavailable, |held| {
+                        UnlockAnswer::Password(Secret::new(held))
+                    }),
+                Some(FakeUnlock::Password(password)) => {
+                    UnlockAnswer::Password(Secret::new(password))
+                }
+                Some(FakeUnlock::WaitFor(notify, password)) => {
+                    notify.notified().await;
+                    UnlockAnswer::Password(Secret::new(password))
+                }
+                Some(FakeUnlock::Cancel) => UnlockAnswer::Cancelled,
+                Some(FakeUnlock::TimeOut) => UnlockAnswer::TimedOut,
+                Some(FakeUnlock::Unavailable) => UnlockAnswer::Unavailable,
+                Some(FakeUnlock::Rekey) => UnlockAnswer::Rekey,
+                Some(FakeUnlock::Fail) => UnlockAnswer::Failed("age: plugin failed".to_owned()),
+            }
+        })
+    }
+
+    fn reseal<'a>(
+        &'a self,
+        provider: Provider,
+        secret: &'a Secret,
+        keygen: bool,
+    ) -> Pending<'a, Result<(), String>> {
+        let mut state = self.state();
+        state.calls.push(format!(
+            "reseal {}{}",
+            provider.as_str(),
+            if keygen { " keygen" } else { "" }
+        ));
+        state
+            .stored
+            .insert(provider.as_str(), secret.expose().to_owned());
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn check(&self) -> Pending<'_, bool> {
         let mut state = self.state();
         state.calls.push("check".to_owned());

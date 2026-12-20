@@ -942,6 +942,319 @@ mod vault {
         assert_eq!(node.ack().await, 3, "nothing else was sent to the node");
     }
 
+    // ── unlock windows ───────────────────────────────────────────────────────────────────────────────────────────
+
+    const VAULT_NODE: &[&str] = &["vault:1password", "vault-unlock", "authenticate:biometric"];
+
+    fn window(provider: Provider, via: Via) -> WindowInfo {
+        WindowInfo {
+            provider,
+            via,
+            opened_by: None,
+            reason: None,
+            opened_ts: 1_000.0,
+            until_ts: 1_000.0 + 3600.0,
+        }
+    }
+
+    /// The node linked with a hello and a load advertising `capabilities` and holding `windows` open.
+    async fn window_linked(
+        central: &Central,
+        identity: &crate::node::identity::NodeIdentity,
+        capabilities: &[&str],
+        windows: Vec<WindowInfo>,
+    ) -> NodeEnd {
+        let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
+        node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+        assert_eq!(node.ack().await, 1);
+        let mut heartbeat = load();
+        heartbeat.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        heartbeat.windows = windows;
+        node.send("n2", 2, Body::Load(heartbeat));
+        assert_eq!(node.ack().await, 2);
+        node
+    }
+
+    fn providers(central: &Central) -> Vec<Provider> {
+        central
+            .links
+            .vault_windows()
+            .into_iter()
+            .map(|w| w.info.provider)
+            .collect()
+    }
+
+    async fn yields() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_window_call_to_a_node_without_vault_unlock_is_refused_node_too_old() {
+        let (central, identity) = central();
+        let mut node = linked(&central, &identity, &["vault:1password"], Vec::new()).await;
+        let unlock = VaultCall::Unlock {
+            provider: Provider::OnePassword,
+            duration_s: 3600,
+            reason: "deploy".to_owned(),
+            session: "Ann".to_owned(),
+        };
+        let refused = central
+            .links
+            .vault_call(identity.node(), unlock, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .starts_with(&format!("node_too_old: node {LAPTOP} ")),
+            "{refused:?}"
+        );
+        assert!(
+            refused.message().contains("restart its vault service"),
+            "{refused:?}"
+        );
+        let read = VaultCall::Read {
+            refs: vec!["op://V/I/f".to_owned()],
+            session: "Ann".to_owned(),
+        };
+        let refused = central
+            .links
+            .vault_call(identity.node(), read, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.message().starts_with("node_too_old: "),
+            "{refused:?}"
+        );
+        node.send("n3", 3, Body::Load(load()));
+        assert_eq!(node.ack().await, 3, "nothing was sent to the node");
+    }
+
+    #[tokio::test]
+    async fn an_unprompted_unlocked_is_kept_from_a_node_advertising_its_provider_and_dropped_otherwise()
+     {
+        let (central, identity) = central();
+        let mut node = window_linked(&central, &identity, VAULT_NODE, Vec::new()).await;
+        assert_eq!(providers(&central), []);
+        for (seq, provider) in [(3, Provider::Bitwarden), (4, Provider::OnePassword)] {
+            node.send(
+                &format!("n{seq}"),
+                seq,
+                Body::VaultResult(VaultResultBody {
+                    request: None,
+                    answer: VaultAnswer::Unlocked {
+                        window: window(provider, Via::Ssh),
+                        reused: false,
+                    },
+                }),
+            );
+            assert_eq!(node.ack().await, seq);
+        }
+        assert_eq!(
+            providers(&central),
+            [Provider::OnePassword],
+            "the node advertises no vault:bitwarden: that window is dropped"
+        );
+        let open = central.links.window_node(Provider::OnePassword).unwrap();
+        assert_eq!((open.node_name.as_str(), open.info.via), (LAPTOP, Via::Ssh));
+    }
+
+    #[tokio::test]
+    async fn a_closed_window_is_forgotten_and_what_it_gave_is_taken_back() {
+        let (central, identity) = central();
+        let rpc = Arc::new(std::sync::Mutex::new(FakeRpc::new()));
+        rpc.lock().unwrap().sessions.insert(
+            "Ann".to_owned(),
+            FakeChild {
+                running: true,
+                ..FakeChild::default()
+            },
+        );
+        let host: Arc<dyn Backend> = Arc::new(FakeHost::of(Arc::clone(&rpc)));
+        central.links.vault.revoke_through(Arc::downgrade(&host));
+        let mut node = window_linked(
+            &central,
+            &identity,
+            VAULT_NODE,
+            vec![window(Provider::OnePassword, Via::Biometric)],
+        )
+        .await;
+        central.links.vault.hold(
+            Registered {
+                session: "Ann".to_owned(),
+                secret: "vault-1password-1".to_owned(),
+                node: identity.node().clone(),
+                provider: Provider::OnePassword,
+            },
+            1_000.0,
+        );
+        node.send(
+            "n3",
+            3,
+            Body::VaultResult(VaultResultBody {
+                request: None,
+                answer: VaultAnswer::WindowClosed {
+                    provider: Provider::OnePassword,
+                    why: ClosedWhy::Expired,
+                },
+            }),
+        );
+        assert_eq!(node.ack().await, 3);
+        assert_eq!(providers(&central), []);
+        yields().await;
+        assert_eq!(
+            rpc.lock().unwrap().calls,
+            ["secret Ann revoke_secret vault-1password-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_central_restarted_learns_the_open_windows_again_from_the_next_load() {
+        let (central, identity) = central();
+        let node = window_linked(
+            &central,
+            &identity,
+            VAULT_NODE,
+            vec![window(Provider::OnePassword, Via::Biometric)],
+        )
+        .await;
+        drop(node);
+        let restarted = Central {
+            links: Links::on_testdb(Arc::new(central.clock.clone())),
+            db: Arc::clone(&central.db),
+            clock: central.clock.clone(),
+        };
+        assert_eq!(providers(&restarted), []);
+        let _node = window_linked(
+            &restarted,
+            &identity,
+            VAULT_NODE,
+            vec![window(Provider::OnePassword, Via::Biometric)],
+        )
+        .await;
+        assert_eq!(providers(&restarted), [Provider::OnePassword]);
+    }
+
+    #[tokio::test]
+    async fn a_window_of_a_node_whose_link_dropped_serves_no_read() {
+        let (central, identity) = central();
+        let node = window_linked(
+            &central,
+            &identity,
+            VAULT_NODE,
+            vec![window(Provider::OnePassword, Via::Biometric)],
+        )
+        .await;
+        assert!(central.links.window_node(Provider::OnePassword).is_some());
+        drop(node);
+        for _ in 0..50 {
+            if central.links.window_node(Provider::OnePassword).is_none() {
+                break;
+            }
+            yields().await;
+        }
+        assert!(
+            central.links.window_node(Provider::OnePassword).is_none(),
+            "the dropped link's window is closed for reads"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_credential_registers_the_value_in_the_calling_session_and_never_prints_it() {
+        const VALUE: &str = "ghp_s3cr3t-value";
+        let (central, identity) = central();
+        crate::store::workspaces::init_workspace(
+            &central.db.lock().unwrap(),
+            "/w",
+            "Lead",
+            1.0,
+            &crate::store::workspaces::WorkspaceFields::default(),
+        )
+        .unwrap();
+        let rpc = Arc::new(std::sync::Mutex::new(FakeRpc::new()));
+        rpc.lock().unwrap().sessions.insert(
+            "Lead".to_owned(),
+            FakeChild {
+                running: true,
+                ..FakeChild::default()
+            },
+        );
+        let mut node = window_linked(
+            &central,
+            &identity,
+            VAULT_NODE,
+            vec![window(Provider::OnePassword, Via::Biometric)],
+        )
+        .await;
+        let (links, db) = (Arc::clone(&central.links), Arc::clone(&central.db));
+        let host = FakeHost::of(Arc::clone(&rpc));
+        let got = tokio::spawn(async move {
+            let k = Keyed {
+                db,
+                key: "/w".to_owned(),
+                caller: Caller::new(overlord_core::Env::empty()).with_principal(Some(
+                    Principal::Session {
+                        name: "Lead".to_owned(),
+                        workspace: "/w".to_owned(),
+                    },
+                )),
+            };
+            get_credential(&links, &host, &k, "op://Private/GitHub/token", 1_000.0).await
+        });
+        let request = take_vault(&mut node, 3).await;
+        node.send(
+            "n4",
+            4,
+            Body::VaultResult(VaultResultBody {
+                request: Some(request),
+                answer: VaultAnswer::Resolved {
+                    values: vec![crate::vault::resolved_of(
+                        "op://Private/GitHub/token".to_owned(),
+                        VALUE.as_bytes().to_vec(),
+                    )],
+                },
+            }),
+        );
+        let (answer, node_name) = got.await.unwrap().unwrap();
+        assert_eq!(node_name, LAPTOP);
+        assert_eq!(
+            answer,
+            serde_json::json!({
+                "ref": "op://Private/GitHub/token",
+                "placeholder": "$$SEC1$$",
+                "until_ts": 1_000.0 + 3600.0,
+            })
+        );
+        assert!(!answer.to_string().contains(VALUE));
+        assert_eq!(
+            rpc.lock().unwrap().calls,
+            ["secret Lead register_secret vault-1password-1"]
+        );
+        assert!(central.links.vault.cleaner.holds_value(VALUE));
+    }
+
+    #[test]
+    fn a_register_secret_frame_carries_the_value_and_its_debug_never_does() {
+        let command = SecretCommand::Register {
+            secret: "vault-1password-1".to_owned(),
+            value: "hunter2".to_owned(),
+            expires_at_ms: 4_600_000,
+        };
+        assert_eq!(
+            command.to_json(),
+            serde_json::json!({
+                "type": "register_secret",
+                "secret": "vault-1password-1",
+                "value": "hunter2",
+                "expiresAt": 4_600_000,
+                "tools": ["bash"],
+            })
+        );
+        assert!(!format!("{command:?}").contains("hunter2"));
+    }
+
     #[tokio::test]
     async fn the_grants_follow_each_load_and_a_closed_grant_is_forgotten() {
         let (central, identity) = central();

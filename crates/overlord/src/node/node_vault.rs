@@ -129,6 +129,15 @@ impl Probed {
             Provider::Bitwarden => self.bw.clone().map(Account::Bw),
         }
     }
+
+    fn account(&self, provider: Provider) -> Option<Account> {
+        self.approval.then(|| self.account_of(provider)).flatten()
+    }
+
+    /// The account a window of `provider` signs in to, when the node can unlock it.
+    fn window_account(&self, provider: Provider) -> Option<Account> {
+        self.unlockable.then(|| self.account_of(provider)).flatten()
+    }
 }
 
 /// What the node's `load` carries of its vault: no secret in any of it.

@@ -172,6 +172,31 @@ pub trait VaultPlatform: Send + Sync + fmt::Debug {
 pub struct NoHelper;
 
 impl VaultPlatform for NoHelper {
+    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    fn unlock<'a>(
+        &'a self,
+        _: Provider,
+        _: &'a str,
+        _: Duration,
+        _: bool,
+    ) -> Pending<'a, UnlockAnswer> {
+        Box::pin(std::future::ready(UnlockAnswer::Unavailable))
+    }
+
+    fn reseal<'a>(
+        &'a self,
+        _: Provider,
+        _: &'a Secret,
+        _: bool,
+    ) -> Pending<'a, Result<(), String>> {
+        Box::pin(std::future::ready(Err(
+            "this node has no vault helper".to_owned()
+        )))
+    }
+
     fn check(&self) -> Pending<'_, bool> {
         Box::pin(std::future::ready(false))
     }

@@ -153,6 +153,115 @@
             "kind",
             "grant"
           ]
+        },
+        {
+          "description": "Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs\nin. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way\nis joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and\n`authenticate:biometric`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unlock"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "duration_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1800,
+              "maximum": 21600
+            },
+            "reason": {
+              "description": "Why, shown to the user quoted as the central's words: 1 to 200 characters.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "session": {
+              "description": "The session that asks, as the central authenticated it: shown to the user.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "duration_s",
+            "reason",
+            "session"
+          ]
+        },
+        {
+          "description": "Close `provider`'s window now: the node signs out. Answered `locked` whether or not one was open.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "session": {
+              "description": "Who locks: a session, or `user` from the panel. Kept in the node's log only.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "session"
+          ]
+        },
+        {
+          "description": "Find items of `provider`'s open window whose title matches `query`, blacklisted ones left out: refs only.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "find"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "query": {
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "query",
+            "session"
+          ]
+        },
+        {
+          "description": "The values `refs` name, through the open window of their provider (each ref of the same one). A ref whose\nitem resolves to a blacklisted id, or whose ids cannot be resolved, refuses the whole call `blacklisted`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "read"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "refs",
+            "session"
+          ]
         }
       ]
     },

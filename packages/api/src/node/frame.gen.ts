@@ -148,6 +148,13 @@ export type NodeId = string;
  */
 export type Provider = "1password" | "bitwarden";
 /**
+ * How a window was opened: Touch ID, the password typed in the Mac's sheet, or the password typed in an SSH login.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "Via".
+ */
+export type Via = "biometric" | "password" | "ssh";
+/**
  * Where a node's move to the central's release stands.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
@@ -406,6 +413,42 @@ export type VaultCall =
        * As in `search`: the grant's own session, which the central names too when the user revokes it.
        */
       session?: string | null;
+    }
+  | {
+      kind: "unlock";
+      provider: Provider;
+      duration_s: number;
+      /**
+       * Why, shown to the user quoted as the central's words: 1 to 200 characters.
+       */
+      reason: string;
+      /**
+       * The session that asks, as the central authenticated it: shown to the user.
+       */
+      session: string;
+    }
+  | {
+      kind: "lock";
+      provider: Provider;
+      /**
+       * Who locks: a session, or `user` from the panel. Kept in the node's log only.
+       */
+      session: string;
+    }
+  | {
+      kind: "find";
+      provider: Provider;
+      query: string;
+      session: string;
+    }
+  | {
+      kind: "read";
+      /**
+       * @minItems 1
+       * @maxItems 32
+       */
+      refs: [string, ...string[]];
+      session: string;
     };
 /**
  * What a `vault_result` says.
@@ -443,6 +486,20 @@ export type VaultAnswer =
       kind: "refused";
       code: VaultRefusal;
       detail: string;
+    }
+  | {
+      kind: "unlocked";
+      window: WindowInfo;
+      reused?: boolean;
+    }
+  | {
+      kind: "locked";
+      provider: Provider;
+    }
+  | {
+      kind: "window_closed";
+      provider: Provider;
+      why: ClosedWhy;
     };
 /**
  * Why a grant closed by itself.
@@ -468,7 +525,10 @@ export type VaultRefusal =
   | "out_of_scope"
   | "exhausted"
   | "busy"
-  | "invalid";
+  | "invalid"
+  | "blacklisted"
+  | "no_window"
+  | "rekey";
 /**
  * What `event` reports.
  *
@@ -684,7 +744,8 @@ export interface LoadBody {
    */
   queue_len: number;
   /**
-   * What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+   * What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`, and
+   * on a vault node `vault-unlock` and `authenticate:biometric` or `authenticate:ssh`.
    * Absent from a node older than it.
    */
   capabilities?: string[];
@@ -692,6 +753,11 @@ export interface LoadBody {
    * The vault grants open on the node, no secret in them: a central that restarted learns them again here.
    */
   grants?: GrantInfo[];
+  /**
+   * The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
+   * again here. Absent from a node older than windows.
+   */
+  windows?: WindowInfo[];
   /**
    * Where the node's move to the central's release stands; absent when none is under way and the last did not
    * fail, and from a node older than the self-upgrade.
@@ -735,6 +801,33 @@ export interface GrantInfo {
   reason: string;
   /**
    * When the user approved it (epoch seconds).
+   */
+  opened_ts: number;
+  /**
+   * When it closes (epoch seconds).
+   */
+  until_ts: number;
+}
+/**
+ * An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per
+ * vault node, workspace-wide (any allowed session reads through it), no secret in it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "WindowInfo".
+ */
+export interface WindowInfo {
+  provider: Provider;
+  via: Via;
+  /**
+   * The session whose `unlock_vault` opened it; none when it opened from an SSH login.
+   */
+  opened_by?: string | null;
+  /**
+   * Why, as the central said it; none when it opened from an SSH login.
+   */
+  reason?: string | null;
+  /**
+   * When it opened (epoch seconds).
    */
   opened_ts: number;
   /**

@@ -36,6 +36,7 @@ use crate::caller::{Gate, profile_in, require_session};
 use crate::node::link::{Links, LiveNode};
 use crate::node::registry::{self, NodeState};
 use crate::profile::Role;
+use crate::rpc::backend::{Backend, SecretCommand};
 use crate::store::stored::stored_text;
 use crate::swarm::panes::session_home;
 use crate::vault::route::{
@@ -46,6 +47,7 @@ use crate::vault::template::{
     COMMAND_REFUSAL, Template, check_reason, command_names_ref, parse_duration, parse_entry,
     parse_provider, refs_of,
 };
+use crate::vault::{CentralGrant, CentralWindow, Registered};
 
 /// How long `credential grant` waits for the node: its 120 s for the user, then the sign-in.
 pub const GRANT_WITHIN: Duration = Duration::from_secs(180);

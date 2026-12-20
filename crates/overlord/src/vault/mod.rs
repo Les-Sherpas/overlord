@@ -162,6 +162,19 @@ impl CentralVault {
     pub fn forget_node(&self, node: &NodeId) {
         self.waiting().retain(|_, (of, _)| of != node);
         self.grants_held().retain(|_, grant| grant.node != *node);
+        let closed: Vec<(NodeId, Provider)> = {
+            let mut windows = self.windows_held();
+            let keys: Vec<(NodeId, Provider)> = windows
+                .keys()
+                .filter(|(of, _)| of == node)
+                .cloned()
+                .collect();
+            for key in &keys {
+                windows.remove(key);
+            }
+            keys
+        };
+        self.closed(&closed);
     }
 
     /// `node`'s `load` named `grants` and `windows` as the ones it holds open: they replace every grant and window the
@@ -473,7 +486,9 @@ mod tests {
                 why: ClosedWhy::Expired,
             },
         };
-        vault.answered(&other, "other", closed.clone()).unwrap();
+        vault
+            .answered(&other, "other", &[], closed.clone())
+            .unwrap();
         assert!(
             vault.grant("g1", 50.0).is_some(),
             "another node closes nothing of laptop's"
@@ -510,7 +525,11 @@ mod tests {
             },
         };
         let other = NodeId("n-other".to_owned());
-        assert!(vault.answered(&other, "other", refused.clone()).is_err());
+        assert!(
+            vault
+                .answered(&other, "other", &[], refused.clone())
+                .is_err()
+        );
         vault
             .answered(&laptop(), "laptop", &[], refused.clone())
             .unwrap();

@@ -47,6 +47,88 @@ pub fn capable_of(node: &LiveNode) -> Vec<Provider> {
         .collect()
 }
 
+/// The nodes `live` in the order a vault call tries them: by `preference`, then by node id.
+fn ordered<'a>(live: &'a [LiveNode], preference: &[String]) -> Vec<&'a LiveNode> {
+    let mut ordered: Vec<&LiveNode> = live.iter().collect();
+    ordered.sort_by(|a, b| {
+        let rank = |n: &LiveNode| {
+            preference
+                .iter()
+                .position(|name| *name == n.name)
+                .unwrap_or(usize::MAX)
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id))
+    });
+    ordered
+}
+
+/// The node an `unlock` of `provider` goes to: among `live`, the online ones advertising `vault:<provider>`,
+/// [`CAPABILITY_UNLOCK`] and `authenticate:biometric`, the first by `preference` then by node id. Refused `no_node`
+/// naming every node and why it does not qualify; when `ssh_fallback` (the daemon setting `vault.ssh-fallback`, an
+/// SSH destination) is set, the refusal ends with the command that opens a window from the user's phone.
+pub fn choose_unlock_node(
+    live: &[LiveNode],
+    preference: &[String],
+    provider: Provider,
+    ssh_fallback: Option<&str>,
+) -> Result<LiveNode, String> {
+    let mut why = Vec::with_capacity(live.len());
+    for node in ordered(live, preference) {
+        let capabilities = node
+            .load
+            .as_ref()
+            .map_or(&[][..], |load| load.capabilities.as_slice());
+        let has = |capability: &str| capabilities.iter().any(|c| c == capability);
+        let missing = if !node.online {
+            Some("offline".to_owned())
+        } else if !has(&provider.capability()) {
+            Some(format!("no {}", provider.capability()))
+        } else if !has(CAPABILITY_UNLOCK) {
+            Some(format!("no {CAPABILITY_UNLOCK} (an older node)"))
+        } else if !has(&Authenticate::Biometric.capability()) {
+            Some("opens windows only from an SSH login".to_owned())
+        } else {
+            None
+        };
+        match missing {
+            None => return Ok(node.clone()),
+            Some(missing) => why.push(format!("{}: {missing}", node.name)),
+        }
+    }
+    let nodes = if why.is_empty() {
+        "no node is enrolled".to_owned()
+    } else {
+        why.join(", ")
+    };
+    let mut refusal = format!(
+        "no_node: no node can open a {} window by itself ({nodes})",
+        provider.as_str()
+    );
+    if let Some(destination) = ssh_fallback.map(str::trim).filter(|d| !d.is_empty()) {
+        refusal.push_str("; open a window from your phone: ssh ");
+        refusal.push_str(destination);
+    }
+    Err(refusal)
+}
+
+/// The problem with a `vault.ssh-fallback` value, if any: an SSH destination `user@host`, no space, no option.
+pub fn ssh_fallback_problem(text: &str) -> Option<String> {
+    let shaped = text
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+        && !text.starts_with('-')
+        && !text.contains(|c: char| c.is_whitespace() || c.is_control());
+    (!shaped).then(|| {
+        format!(
+            "{SSH_FALLBACK_SETTING} is an SSH destination such as overlord-vault@mac.tailnet, not {}",
+            overlord_core::json::repr(text)
+        )
+    })
+}
+
+/// The daemon setting naming the SSH destination that opens a window from the user's phone (`user@host`).
+pub const SSH_FALLBACK_SETTING: &str = "vault.ssh-fallback";
+
 /// The node a grant of `provider` (none: either) goes to, and the provider it grants: among `live`, the online ones
 /// advertising it, the first by `preference` then by node id; with no provider named, that node's first in
 /// [`Provider::ALL`]. Refused naming every node and why it does not qualify, or that no node is enrolled.
@@ -175,6 +257,72 @@ mod tests {
         );
         let refused = choose_node(&[], &[], None).unwrap_err();
         assert!(refused.starts_with("no node is enrolled"), "{refused}");
+    }
+
+    #[test]
+    fn an_unlock_goes_to_a_biometric_node_before_an_ssh_one_whatever_the_preference() {
+        let full = ["vault:1password", "vault-unlock", "authenticate:biometric"];
+        let live = [
+            node(
+                "n1",
+                "mini",
+                true,
+                &["vault:1password", "vault-unlock", "authenticate:ssh"],
+            ),
+            node("n2", "laptop", true, &full),
+        ];
+        let chosen =
+            choose_unlock_node(&live, &["mini".to_owned()], Provider::OnePassword, None).unwrap();
+        assert_eq!(chosen.name, "laptop");
+        let both = [
+            node("n1", "alpha", true, &full),
+            node("n2", "beta", true, &full),
+        ];
+        let chosen =
+            choose_unlock_node(&both, &["beta".to_owned()], Provider::OnePassword, None).unwrap();
+        assert_eq!(
+            chosen.name, "beta",
+            "the preference orders the biometric ones"
+        );
+    }
+
+    #[test]
+    fn no_unlock_node_names_each_node_and_the_ssh_command_when_one_is_set() {
+        let live = [
+            node(
+                "n1",
+                "mini",
+                true,
+                &["vault:1password", "vault-unlock", "authenticate:ssh"],
+            ),
+            node("n2", "old", true, &["vault:1password"]),
+            node(
+                "n3",
+                "away",
+                false,
+                &["vault:1password", "vault-unlock", "authenticate:biometric"],
+            ),
+        ];
+        let refused = choose_unlock_node(
+            &live,
+            &[],
+            Provider::OnePassword,
+            Some("overlord-vault@mini.tailnet"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "no_node: no node can open a 1password window by itself (mini: opens windows only from an SSH login, \
+             old: no vault-unlock (an older node), away: offline); open a window from your phone: ssh \
+             overlord-vault@mini.tailnet"
+        );
+        let refused = choose_unlock_node(&live, &[], Provider::Bitwarden, None).unwrap_err();
+        assert!(refused.starts_with("no_node: "), "{refused}");
+        assert!(!refused.contains("ssh "), "no fallback set: {refused}");
+        assert!(ssh_fallback_problem("overlord-vault@mini.tailnet").is_none());
+        for bad in ["mini", "-oProxyCommand=x@y", "a b@c", "@host", "user@"] {
+            assert!(ssh_fallback_problem(bad).is_some(), "{bad}");
+        }
     }
 
     #[test]
