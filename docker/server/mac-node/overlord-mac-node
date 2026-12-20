@@ -276,6 +276,10 @@ up() {
   secretive=$(sed -n 's/^OVERLORD_NODE_SECRETIVE_SOCKET=//p' "$share/node.env")
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
   mkdir -p "$upgrade/queue"
+  # compose.yml's tmpfs masks over the home: each target made here, never by Docker through the home's bind (which is
+  # read-only in relay-forward).
+  mkdir -p "$conf" "$share" "$state" "$HOME/Library/LaunchAgents" "$HOME/Library/Caches/overlord-mac-helper" \
+    "$HOME/Library/Logs/overlord-mac-helper" "$HOME/.local/bin" "$HOME/.orbstack"
   prepare_volume "$img"
   local scale=()
   # A release before the vault node (a rollback to one) has neither the service nor the overlord-vault account.

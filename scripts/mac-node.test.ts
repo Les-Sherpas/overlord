@@ -520,6 +520,29 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(readFileSync(join(home, "docker.log"), "utf8")).not.toContain("overlord-vault-home");
   });
 
+  it("makes every path compose.yml masks over the home before compose starts", () => {
+    joined("");
+    expect(up().status).toBe(0);
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { volumes?: (string | { type?: string; target?: string })[] }>;
+    };
+    const targets = new Set(
+      Object.values(compose.services).flatMap((s) =>
+        (s.volumes ?? []).flatMap((m) =>
+          typeof m === "object" && m.type === "tmpfs" ? [m.target ?? ""] : [],
+        ),
+      ),
+    );
+    expect(targets.size).toBeGreaterThan(0);
+    for (const target of targets) {
+      const path = target.replace("${OVERLORD_NODE_HOST_HOME}", home);
+      expect({ path, made: existsSync(path) && statSync(path).isDirectory() }).toEqual({
+        path,
+        made: true,
+      });
+    }
+  });
+
   it("keeps the vault node at 0 until its volume holds an identity", () => {
     joined("");
     writeFileSync(join(home, "vault-unjoined"), "");
