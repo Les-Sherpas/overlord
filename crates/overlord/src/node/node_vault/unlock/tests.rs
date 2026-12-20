@@ -21,9 +21,55 @@ use tokio::sync::{Notify, mpsc};
 
 use super::super::fake::{BW_PASSWORD, FakeUnlock, FakeVaultWorld, OP_PASSWORD, OP_TOKEN, Sent};
 use super::super::platform::{HelperCapabilities, HelperRun, UnlockAnswer, unlock_answer};
-use super::super::{KEEPALIVE_EVERY, NodeVault, unlock_socket};
+use super::super::{
+    KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, REASON_SHOWN_CHARS, unlock_socket,
+};
+use super::unlock_text;
 
 const SESSION: &str = "SoggyHawking";
+
+#[test]
+fn the_unlock_text_says_its_duration_in_hours_and_minutes() {
+    for (seconds, said) in [
+        (30 * 60, "30 minutes"),
+        (60 * 60, "1 hour"),
+        (90 * 60, "1 hour 30 minutes"),
+        (2 * 3600 + 60, "2 hours 1 minute"),
+        (6 * 3600, "6 hours"),
+    ] {
+        let text = unlock_text("Ann", Provider::OnePassword, seconds, "deploy");
+        assert!(
+            text.starts_with(&format!("unlock 1Password for {said}\n")),
+            "{seconds} s: {text}"
+        );
+    }
+}
+
+#[test]
+fn the_unlock_text_cuts_a_long_reason_at_a_word() {
+    let reason = "AWS admin for the sesame rollout, then the Railway secrets, then the DNS records of every zone";
+    assert_eq!(
+        unlock_text("FizzyMeitner", Provider::OnePassword, 3600, reason),
+        "unlock 1Password for 1 hour\n\
+         Requested by FizzyMeitner: \u{201C}AWS admin for the sesame rollout, then the Railway secrets…\u{201D}"
+    );
+
+    let unbroken = unlock_text(
+        "Ann",
+        Provider::OnePassword,
+        WINDOW_MIN_S,
+        &"x".repeat(REASON_MAX_CHARS + 50),
+    );
+    let quoted = unbroken
+        .split_once('\u{201C}')
+        .unwrap()
+        .1
+        .split_once('\u{201D}')
+        .unwrap()
+        .0;
+    assert_eq!(quoted.chars().count(), REASON_SHOWN_CHARS);
+    assert!(quoted.ends_with('…'), "{quoted}");
+}
 
 struct Rig {
     world: FakeVaultWorld,

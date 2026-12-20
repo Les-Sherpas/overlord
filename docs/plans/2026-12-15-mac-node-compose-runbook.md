@@ -141,7 +141,7 @@ the Mac for each Touch ID, each with its expected result:
 
 1. `overlord node list` shows `loup-laptop-docker` enrolled and online.
 2. A Touch ID unlock. After `overlord-mac-node vault setup <code>`, the vault node (`loup-laptop-vault`) advertises
-   `vault:1password` and `authenticate:biometric`; `overlord vault unlock --vault 1password --duration 1800 --reason
+   `vault:1password` and `authenticate:biometric`; `overlord vault unlock --vault 1password --duration-s 1800 --reason
    "mac-node trial"` waits for Touch ID on the Mac (the sheet names `overlord-mac-helper`) and prints the window;
    `overlord credential search GitHub` lists the item's refs; `overlord credential run --command 'test -n "$T" && echo
    filled' --env T=op://Private/GitHub/password` prints `filled`; `overlord vault lock --vault 1password` closes it.
