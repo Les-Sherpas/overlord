@@ -14,8 +14,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";

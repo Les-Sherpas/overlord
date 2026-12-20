@@ -42,41 +42,6 @@ services:
         source: ${OVERLORD_NODE_HOME}
         target: ${OVERLORD_NODE_HOME}
         bind: { create_host_path: false }
-      # The home's Mac-side controls, hidden from every process here (empty tmpfs over each): a session that could
-      # read or change them would act as the user on the Mac, outside this container, with no action of the user's.
-      # scripts/mac-node.test.ts holds the list.
-      # the helper's tokens, the broker key, the sealed vault passwords
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the scripts launchd runs on the Mac (the helper, the follow job)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/share/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the upgrade queue the follow job acts on (the node gets its own bind of it)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/state/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # what launchd starts as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/LaunchAgents
-        tmpfs: { size: 65536 }
-      # the compiled helper the wrapper runs as the user on every request
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the helper's log, which it appends to as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
-      # as the user at the next helper request or follow run
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/bin
-        tmpfs: { size: 65536 }
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.orbstack
-        tmpfs: { size: 65536 }
       # helper-bridge's socket (a named volume of the VM: OrbStack does not forward a Mac Unix socket into a container).
       - helper-run:/run/overlord-mac-helper
       # The token each helper request carries (the helper refuses any other, and lets it call only ask and confirm
@@ -161,41 +126,6 @@ services:
         target: /run/omp-browser-relay/endpoints
         read_only: true
         bind: { create_host_path: false }
-      # The home's Mac-side controls, hidden from every process here (empty tmpfs over each): a session that could
-      # read or change them would act as the user on the Mac, outside this container, with no action of the user's.
-      # scripts/mac-node.test.ts holds the list.
-      # the helper's tokens, the broker key, the sealed vault passwords
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the scripts launchd runs on the Mac (the helper, the follow job)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/share/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the upgrade queue the follow job acts on (the node gets its own bind of it)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/state/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # what launchd starts as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/LaunchAgents
-        tmpfs: { size: 65536 }
-      # the compiled helper the wrapper runs as the user on every request
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the helper's log, which it appends to as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
-      # as the user at the next helper request or follow run
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/bin
-        tmpfs: { size: 65536 }
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.orbstack
-        tmpfs: { size: 65536 }
     # No extra_hosts: Docker refuses them on a container sharing node's network namespace; node maps
     # host.docker.internal, which this one inherits.
     entrypoint:
