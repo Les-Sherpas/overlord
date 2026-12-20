@@ -331,6 +331,7 @@ describe("overlord-mac-node up", () => {
 echo "$@" >>"$HOME/docker.log"
 case " $* " in
   *" --entrypoint test "*) [ ! -e "$HOME/vault-unjoined" ] ;;
+  *" --entrypoint op "*" account add "*) cat >"$HOME/op-stdin"; echo "$OP_SECRET_KEY" >"$HOME/op-key" ;;
   *" --entrypoint op "*" account list "*) cat "$HOME/op-accounts" 2>/dev/null || echo "[]" ;;
 esac
 `,
@@ -489,7 +490,9 @@ args=(); for _ in $(seq "$argc"); do read -r a; args+=("$(printf '%s' "$a" | bas
 echo "\${args[*]}" >>"$HOME/helper.log"
 key=\${args[0]}; [ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-keychain ] && key=seal-keychain
 code=$(cat "$HOME/helper/$key.code" 2>/dev/null || echo 0)
-printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | base64 | tr -d '\\n')" "$(printf 'says %s' "$key" | base64)"
+out=$(cat "$HOME/helper/$key.out" 2>/dev/null)
+[ "$key" = ask ] && out=$(printf '%s' "$out" | sed -n "$(grep -c '^ask' "$HOME/helper.log")p")
+printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" "$(printf 'says %s' "$key" | base64)"
 `,
       );
       chmodSync(join(share(), "overlord-mac-helper"), 0o755);
@@ -517,20 +520,27 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | ba
     it("migrates 1Password from the keychain, joins the vault node with the code, adds the account, then ups", () => {
       joined(OP);
       writeFileSync(join(home, "vault-unjoined"), "");
-      fakeHelper({ capabilities: { out: caps(true) } });
+      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "A3-SECRET-KEY\nMASTER-PW" } });
       const run = setup("CODE-1");
       expect(run.status).toBe(0);
       expect(helperLog()).toEqual([
         "capabilities",
         "keygen 1password",
         "seal 1password --from-keychain",
+        "ask --title Add your 1Password account --kind password --timeout 300 --message Your Secret Key (A3-…), for me@x.com at team.1password.com.",
+        "ask --title Add your 1Password account --kind password --timeout 300 --message Your 1Password master password, for me@x.com at team.1password.com.",
       ]);
       expect(dockerLog()).toContain(
         "r/overlord-server@sha256:00 vault join https://c.example CODE-1",
       );
       expect(dockerLog()).toContain(
-        "-it --user overlord-vault -e HOME=/var/lib/overlord-vault -w /var/lib/overlord-vault -v overlord-vault-home:/var/lib/overlord-vault --entrypoint op r/overlord-server@sha256:00 account add --address team.1password.com --email me@x.com",
+        "-i -e OP_SECRET_KEY --user overlord-vault -e HOME=/var/lib/overlord-vault -w /var/lib/overlord-vault -v overlord-vault-home:/var/lib/overlord-vault --entrypoint op r/overlord-server@sha256:00 account add --address team.1password.com --email me@x.com --signin --raw",
       );
+      // The Secret Key and the password reach op by environment and stdin, never by a command line.
+      expect(readFileSync(join(home, "op-key"), "utf8")).toBe("A3-SECRET-KEY\n");
+      expect(readFileSync(join(home, "op-stdin"), "utf8")).toBe("MASTER-PW");
+      expect(dockerLog()).not.toContain("A3-SECRET-KEY");
+      expect(dockerLog()).not.toContain("MASTER-PW");
       expect(composeUps()).toHaveLength(1);
     });
 
@@ -538,7 +548,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | ba
       joined(OP);
       fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } });
       expect(setup().status).toBe(0);
-      expect(helperLog().slice(1)).toEqual([
+      expect(helperLog().slice(1, 4)).toEqual([
         "keygen 1password",
         "seal 1password --from-keychain",
         "seal 1password",
