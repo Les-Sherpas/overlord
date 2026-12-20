@@ -706,25 +706,25 @@ async fn an_ssh_login_opens_a_window_and_the_central_learns_it_unprompted() {
 #[tokio::test]
 async fn the_unlock_socket_refuses_what_does_not_fit_without_echoing_the_password() {
     let rig = vault_node(FakeVaultWorld::new(), Authenticate::Ssh).await;
-    let secret = "s3cret-Never-Echoed";
+    let canary = "NeverEchoed-canary";
     for (request, code) in [
-        (line("1password", 3600, secret), "sign_in_failed"),
-        (line("1password", 60, secret), "duration"),
-        (line("lastpass", 3600, secret), "bad_request"),
+        (line("1password", 3600, canary), "sign_in_failed"),
+        (line("1password", 60, canary), "duration"),
+        (line("lastpass", 3600, canary), "bad_request"),
         (line("1password", 3600, ""), "bad_request"),
         (
-            format!("{{\"provider\":\"1password\",\"duration_s\":\"{secret}\",\"password\":\"{secret}\"}}")
+            format!("{{\"provider\":\"1password\",\"duration_s\":\"{canary}\",\"password\":\"{canary}\"}}")
                 .into_bytes(),
             "bad_request",
         ),
-        (secret.as_bytes().to_vec(), "bad_request"),
+        (canary.as_bytes().to_vec(), "bad_request"),
     ] {
         let answer = unlock_socket::answer_line(&rig.vault, &request).await;
         assert!(answer.contains(&format!("\"error\":\"{code}\"")), "{answer}");
-        assert!(!answer.contains(secret), "the answer echoes the password: {answer}");
+        assert!(!answer.contains(canary), "the answer echoes the password: {answer}");
     }
     assert_eq!(rig.vault.facts().windows, Vec::new());
-    assert!(!rig.world.log().contains(secret));
+    assert!(!rig.world.log().contains(canary));
 
     let biometric = biometric().await;
     let answer =

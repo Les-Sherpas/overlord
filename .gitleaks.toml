@@ -23,6 +23,8 @@ regexes = [
   '''^abc\.def\.ghi$''',
   '''^abc123def456$''',
   '''^ann:s3cr3t$''',
+  # The vault node's unlock-socket test canary, as commit 5e572e122 first wrote it: an invented password.
+  '''^s3cret-Never-Echoed$''',
   '''^(glpat-)?abcdef123456$''',
   '''^abcdefgh12345$''',
   # The helper token of scripts/mac-node.test.ts as commit 3ba3a6b3 first wrote it (`"0123456789abcdef".repeat(4)`).
