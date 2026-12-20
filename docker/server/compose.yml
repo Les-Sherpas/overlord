@@ -8,7 +8,7 @@
 # No service has a CPU, memory, swap, process or IO limit: the host's memory, swap and scheduler are the only policy.
 # Every service shares the host's network (loopback between them, the tailnet as the host has it, no NAT), and every
 # path they write is a bind mount of the host disk at the same path, so builds never write a container's overlay.
-# Profiles: `vigie`, `chrome` and `edge` (Caddy) are turned on by COMPOSE_PROFILES in .env.
+# Profiles: `vigie`, `chrome`, `edge` (Caddy) and `vault` are turned on by COMPOSE_PROFILES in .env.
 name: overlord
 
 x-common: &common
@@ -43,6 +43,7 @@ services:
       VIGIE_ENABLED: ${VIGIE_ENABLED:-0}
       VIGIE_INIT: ${VIGIE_INIT:-0}
       VIGIE_HOME: ${VIGIE_HOME:-}
+      OVERLORD_VAULT_SSH: ${OVERLORD_VAULT_SSH:-}
     volumes:
       - /var/lib/overlord:/var/lib/overlord
       - /var/lib/overlord-tmp:/var/lib/overlord-tmp
@@ -51,6 +52,8 @@ services:
       - /run/overlord-chrome:/run/overlord-chrome
       - /var/lib/caddy:/var/lib/caddy
       - /var/lib/overlord-tmp:/tmp
+      - /var/lib/overlord-vault:/var/lib/overlord-vault
+      - /run/overlord-vault:/run/overlord-vault
 
   # Mimic's hub (proxyd hub serve) on 127.0.0.1:8080, its state in /var/lib/mimic/state.
   mimic:
@@ -165,3 +168,31 @@ services:
       - /var/lib/caddy:/var/lib/caddy
       - /etc/caddy/aws-credentials:/etc/caddy/aws-credentials:ro
       - /var/lib/overlord-tmp:/tmp
+
+  # The central vault node (design art-kteplztg §2 and §3c, F2): `overlord daemon --node <central> --vault-only`, as
+  # overlord-vault, advertising vault:<provider> and authenticate:ssh. It unlocks only from its socket
+  # /run/overlord-vault/unlock.sock, which the host's SSH login overlord-vault reaches through its forced command
+  # (overlord-vault-unlock, installed by `overlord-stack up`); overlordd's uid reaches neither its socket nor its state
+  # (both 0700 directories of overlord-vault's, mounted here alone: `overlord-stack vault-check`). Its own /tmp, never
+  # the shared one: a vault CLI's temporary files stay its own. Enrolled once with `overlord-stack vault-join <code>`.
+  vault:
+    <<: *common
+    profiles: [vault]
+    image: ${OVERLORD_SERVER_IMAGE}
+    # The image's `vault` role (docker/server/entrypoint): `overlord daemon` as overlord-vault with these arguments.
+    command:
+      - vault
+      - --node
+      - ${OVERLORD_VAULT_CENTRAL:-http://127.0.0.1:7380}
+      - --vault-only
+      - --vault-unlock-socket
+      - /run/overlord-vault/unlock.sock
+    cap_add: [SETUID, SETGID]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      overlord: { condition: service_started }
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - /var/lib/overlord-vault:/var/lib/overlord-vault
+      - /run/overlord-vault:/run/overlord-vault
