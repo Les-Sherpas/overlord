@@ -107,6 +107,11 @@ pub struct TableTicket {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub train: Option<i64>,
+    /// The slots its newest live merge slot waits behind through the `depends` its session named, nearest first, each
+    /// with its ticket and why it has not merged (`merge::slots::blocked_by_chains`); empty when it waits behind none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(nullable = false)]
+    pub blocked_by: Vec<crate::merge::slots::BlockedBy>,
     /// Every pull request of the ticket, in any repository, pending ones included, with its slot and checks
     /// (`swarm::links`).
     pub links: Vec<crate::swarm::links::TaskLink>,
@@ -169,6 +174,7 @@ pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<
             trains.insert(t.slug.clone(), id);
         }
     }
+    let mut chains = crate::merge::slots::blocked_by_chains(db, key, now)?;
     let mut heads = crate::store::history::heads(db, key)?;
     let mut links = crate::swarm::links::task_links(db, key, &slugs)?;
     Ok(TableJson {
@@ -183,6 +189,7 @@ pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<
                     watcher: watchers.remove(&ticket.slug),
                     waiting: waiting.remove(&ticket.slug),
                     train: trains.remove(&ticket.slug),
+                    blocked_by: chains.remove(&ticket.slug).unwrap_or_default(),
                     links,
                     all_merged,
                     history_head: heads.remove(&ticket.slug),

@@ -15,7 +15,7 @@ import { DockProvider, useDockReaders } from "@/features/dock/DockProvider";
 import { ANSWER_HOLD_MS, resetHeldAnswers } from "@/features/readers/heldAnswers";
 import { notifications } from "@/lib/notify";
 import { BlockersTab } from "./BlockersTab";
-import { BLOCKERS } from "./fixtures";
+import { BLOCKERS, TURN_WAIT_WILL_NOT_FIRE } from "./fixtures";
 
 const PROJECT = "/test/workspace";
 
@@ -111,6 +111,16 @@ describe("the Blockers list", () => {
     expect(rows[4]?.querySelector("[data-bar]")?.getAttribute("data-bar")).toBe("danger");
   });
 
+  it("says why a wait cannot fire under its ID, with the amber line", async () => {
+    blockers = [TURN_WAIT_WILL_NOT_FIRE];
+    await renderTab();
+    const [row] = await screen.findAllByRole("listitem");
+    expect(row?.querySelector('[data-slot="will-not-fire"]')?.textContent).toBe(
+      "Will not fire: Bob is idle",
+    );
+    expect(row?.querySelector("[data-bar]")?.getAttribute("data-bar")).toBe("warn");
+  });
+
   it("heads the list with the number of open cards", async () => {
     await renderTab();
     expect(await screen.findByText("5 open")).toBeTruthy();
@@ -125,6 +135,16 @@ describe("a Blocker's reader", () => {
     expect(box?.getAttribute("data-tone")).toBe("warn");
     expect(box?.textContent).toContain("Clear the card by hand once the condition holds");
     expect(clears.className).not.toContain("truncate");
+  });
+
+  it("shows a wait that cannot fire in the warn box, saying why and that its holder was told", async () => {
+    blockers = [TURN_WAIT_WILL_NOT_FIRE];
+    await renderTab("B42");
+    const box = (
+      await screen.findByText(/Clears when probe session-turn-started passes/u)
+    ).closest('[data-slot="blocker-clears"]');
+    expect(box?.getAttribute("data-tone")).toBe("warn");
+    expect(box?.textContent).toContain("Will not fire: Bob is idle, and nothing is due to wake it.");
   });
 
   it("draws the condition quietly when nothing is wrong with it", async () => {

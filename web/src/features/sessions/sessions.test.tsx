@@ -391,6 +391,62 @@ describe("the Tasks page", () => {
     expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
   });
 
+  it("draws no CI bar for a pull request closed without merging and reads it as closed, while an open one beside it keeps its bar", () => {
+    const run = (name: string, state: string) => ({
+      finished: null,
+      name,
+      started: state === "queued" ? null : Math.floor(Date.now() / 1000) - 60,
+      state,
+      usual: null,
+    });
+    const checks = (runs: unknown[]) => ({
+      fail: [],
+      head: "h1",
+      ignored: 0,
+      pass: 0,
+      pending: runs.length,
+      runs,
+    });
+    renderPanel(
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "cache-bust"
+              ? {
+                  ...s,
+                  links: [
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "queued"), run("rust", "queued")]),
+                      link: 70,
+                      pr: 6352,
+                      state: "closed",
+                    },
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "running")]),
+                      link: 71,
+                      pr: 6360,
+                      state: "open",
+                    },
+                  ],
+                }
+              : s,
+          ),
+        },
+      }),
+    );
+    const row = within(rowOf("Bust the asset cache"));
+    const bars = row.getAllByRole("button", { name: /CI \d+\/\d+ done/u });
+    expect(bars).toHaveLength(1);
+    expect(bars[0]?.getAttribute("aria-label")).toContain("#6360");
+    expect(row.queryByRole("button", { name: /#6352.*CI/u })).toBeNull();
+    expect(row.getByText("closed")).toBeTruthy();
+    expect(row.getByText(/overlord #6352 closed without merging$/u)).toBeTruthy();
+  });
+
   it("draws a ticket's main CI and queue build under its branch CI, told apart by label", () => {
     const run = (name: string, state: string) => ({
       finished: null,
@@ -679,6 +735,7 @@ describe("the Tasks page", () => {
       raised: "2027-01-15T08:00:00Z",
       raised_by: "Bob",
       done_button: false,
+      will_not_fire: null,
       rule: null,
       rung: 0,
       session: "Bob",
@@ -739,6 +796,7 @@ describe("the Tasks page", () => {
               raised: "2027-01-15T08:00:00Z",
               raised_by: "Bob",
               done_button: false,
+              will_not_fire: null,
               rule: null,
               rung: 0,
               session: "Bob",

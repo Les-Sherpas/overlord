@@ -20,6 +20,7 @@ use crate::store::asks::pending_asks;
 use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
 use crate::store::task_deps::{DepRow, open_all as open_deps};
+use crate::store::task_links::LinkState;
 use crate::store::tickets::{Ticket, open_of_session};
 use overlord_core::github::PrChecks;
 
@@ -51,7 +52,8 @@ pub enum WaitingKind {
     MergeCalled,
     /// Its merge slot's call ran out: its session marks it ready again to requeue it.
     MergeExpired,
-    /// Another slot holds its base's call.
+    /// Another slot holds it back: that slot holds its base's call, or its session named that slot in its `depends`
+    /// and it has not merged.
     BaseBusy,
     /// Its pull request is attached to its slot: its session marks it ready once its gate is green and its self-review
     /// is recorded on the head.
@@ -127,30 +129,36 @@ pub fn waiting_on_one(
 /// The row facts a ticket's derivation reads beside its store row.
 struct Row {
     pending_brief: bool,
-    /// Its newest link's pull request number.
+    /// Its newest link still to land's pull request number ([`LinkState::is_left`]): a pull request closed without
+    /// merging, or merged, no longer keeps the ticket waiting on its checks.
     pr: Option<i64>,
     /// The verdict of that pull request's checks, from its link's (`merge::ci::link_verdict`); `None` while none
     /// was read.
     pr_checks: Option<PrChecks>,
 }
 
-/// Every open ticket's [`Row`], by slug.
+/// Every open ticket's [`Row`], by slug. Its pull request is its newest link with a number that is still to land
+/// (pending or open, [`LinkState::is_left`]).
 fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT s.slug, s.pending_brief IS NOT NULL, p.link_id, p.pr FROM subjects s
            LEFT JOIN task_links p ON p.link_id=(SELECT MAX(l.link_id) FROM task_links l
-                                                WHERE l.workspace=s.workspace AND l.slug=s.slug AND l.pr IS NOT NULL)
-          WHERE s.workspace=? AND s.closed_ts IS NULL",
+                                                WHERE l.workspace=s.workspace AND l.slug=s.slug AND l.pr IS NOT NULL
+                                                  AND l.state IN (?2, ?3))
+          WHERE s.workspace=?1 AND s.closed_ts IS NULL",
     )?;
     let read = stmt
-        .query_map([key], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, bool>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-            ))
-        })?
+        .query_map(
+            rusqlite::params![key, LinkState::Pending.as_str(), LinkState::Open.as_str()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut rows = HashMap::new();
     for (slug, pending_brief, link, pr) in read {
@@ -475,6 +483,19 @@ fn merge_fact(
     };
     if let Some(call) = call_fact(slot, &pr, session, now) {
         return Ok(call);
+    }
+    // A ready slot a dependency holds back is never called: say which slot, and why it has not merged.
+    if slot.state == SlotState::Ready
+        && let Some(hold) = crate::merge::slots::depends_hold(db, key, slot, &facts.live, now)?
+    {
+        return Ok(WaitingOn {
+            ticket: Some(hold.slug),
+            ..fact(
+                WaitingKind::BaseBusy,
+                format!("Waiting on slot #{} · {pr}", hold.slot),
+                format!("{pr} {}.", hold.line),
+            )
+        });
     }
     Ok(turn_fact(slot, &pr, session, facts))
 }
@@ -1018,6 +1039,31 @@ mod tests {
             of(&db, "i").kind,
             WaitingKind::MergeCall,
             "the merge slot says more than running checks"
+        );
+    }
+
+    #[test]
+    fn a_pull_request_closed_without_merging_keeps_no_ticket_waiting_on_its_checks() {
+        let db = fresh();
+        ticket(&db, "t", "A", Some("Ann"), 0.0);
+        checks(&db, "t", 6352, Some(CheckState::Pending));
+        assert_eq!(of(&db, "t").text, "CI running · #6352");
+        db.conn()
+            .execute(
+                "UPDATE task_links SET state='closed' WHERE workspace=? AND slug='t' AND pr=6352",
+                params![KEY],
+            )
+            .unwrap();
+        assert_eq!(
+            of(&db, "t").kind,
+            WaitingKind::Unknown,
+            "a superseded pull request's never-run checks are no wait"
+        );
+        checks(&db, "t", 6353, Some(CheckState::Pending));
+        assert_eq!(
+            of(&db, "t").text,
+            "CI running · #6353",
+            "the open pull request beside it still waits on its checks"
         );
     }
 

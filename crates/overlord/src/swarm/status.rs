@@ -400,7 +400,7 @@ fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
             .then(a.ordered_ts.total_cmp(&b.ordered_ts))
             .then(a.slot_no.cmp(&b.slot_no))
     });
-    let board = crate::merge::slots::plan(db, key)?;
+    let board = crate::merge::slots::plan(db, key, now)?;
     let places: std::collections::HashMap<i64, &crate::merge::slots::Place> =
         board.places.iter().map(|p| (p.slot_no, p)).collect();
     rows.into_iter()

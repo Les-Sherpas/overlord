@@ -4,7 +4,7 @@ import { plainLine } from "@overlord/core/markdown/plainLine";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
 import { attentionOf } from "@overlord/core/sessions/attention";
 import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
-import { linkDetail, linksSortValue } from "@overlord/core/sessions/links";
+import { linkDetail, linkEndedUnmerged, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
 import {
   heldAt,
@@ -33,6 +33,7 @@ import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { ActivityDot } from "./ActivityDot";
 import { AskChip } from "./AskChip";
+import { BlockedByChain } from "./BlockedByChain";
 import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
@@ -202,13 +203,17 @@ function ProgressCell({
 
 /**
  * The CI bars of an open ticket whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on
- * its merge commit, the queue build of its candidate): their progress goes under the chip.
+ * its merge commit, the queue build of its candidate): their progress goes under the chip. A link closed without
+ * merging (`linkEndedUnmerged`) draws none: its checks never count.
  */
 function ciBars(row: PanelRow) {
   if (!isOpen(row.subject)) {
     return [];
   }
   return row.subject.links.flatMap((link) => {
+    if (linkEndedUnmerged(link)) {
+      return [];
+    }
     const title = linkDetail(link).title;
     const branch =
       ciRunning(link.checks) || ciFailed(link.checks)
@@ -257,6 +262,7 @@ function StatusCell({
       {status.condition === null ? null : (
         <TaskConditionLine condition={status.condition} ticketLink={ticketLink} />
       )}
+      <BlockedByChain chain={row.subject.blocked_by} />
       {ciBars(row).map((bar) => (
         <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
       ))}

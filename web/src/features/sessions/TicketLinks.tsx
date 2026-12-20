@@ -75,7 +75,7 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
           {detail.selfReview}
         </span>
       )}
-      {link.checks.runs.length === 0 ? (
+      {detail.endedUnmerged || link.checks.runs.length === 0 ? (
         <span className="text-muted-foreground text-xs tabular-nums">{detail.ci}</span>
       ) : (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
@@ -84,7 +84,7 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
         </span>
       )}
       {link.trunk.map((ci) =>
-        ci.checks.runs.length === 0 ? null : (
+        detail.endedUnmerged || ci.checks.runs.length === 0 ? null : (
           <span
             className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums"
             key={ci.kind}

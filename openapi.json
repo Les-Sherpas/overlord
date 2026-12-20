@@ -22029,6 +22029,26 @@
           }
         }
       },
+      "BlockedBy": {
+        "type": "object",
+        "description": "One slot of a ticket's blocked-by chain: the slot its own slot waits behind, directly or through another, the ticket\nthat slot is for, and why it has not merged (`no PR for 3h 10m`, `ready, not merged yet`).",
+        "required": [
+          "slot",
+          "slug",
+          "reason"
+        ],
+        "properties": {
+          "slot": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "BlockerJson": {
         "type": "object",
         "description": "One entry of the Blockers list: a `blockers` card, or an open `task_deps` link drawn as a blue card.",
@@ -22049,7 +22069,8 @@
           "rung",
           "rule",
           "clears",
-          "done_button"
+          "done_button",
+          "will_not_fire"
         ],
         "properties": {
           "id": {
@@ -22140,6 +22161,13 @@
           "done_button": {
             "type": "boolean",
             "description": "A parked card nothing can watch: the user presses Done when they did their step. False for every card a\ncondition watches, which clears itself."
+          },
+          "will_not_fire": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the card's condition cannot fire now (`<session> is idle`: a `session-turn-started` wait on a session\nnothing will wake); null while it can. The card shows \"will not fire: <why>\"."
           }
         }
       },
@@ -36365,6 +36393,13 @@
               "train": {
                 "type": "integer",
                 "description": "The merge train that carries the ticket's pull request, `merge_train.id`; absent for a ticket in no train. Its\nown pull request being a train is not this: a train is read off what it carries (`merge::train`)."
+              },
+              "blocked_by": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BlockedBy"
+                },
+                "description": "The slots its newest live merge slot waits behind through the `depends` its session named, nearest first, each\nwith its ticket and why it has not merged (`merge::slots::blocked_by_chains`); empty when it waits behind none."
               },
               "links": {
                 "type": "array",

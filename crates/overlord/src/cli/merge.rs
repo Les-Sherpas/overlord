@@ -743,7 +743,7 @@ fn status(ctx: &Ctx) -> Result<Output, Error> {
     let key = ctx.key()?;
     assert_workspace(db, key)?;
     let repo_filter = ctx.args.str("repo");
-    let board = plan(db, key)?;
+    let board = plan(db, key, ctx.now)?;
     let mut places: Vec<&Place> = board
         .places
         .iter()
@@ -804,7 +804,7 @@ fn plan_verb(ctx: &Ctx) -> Result<Output, Error> {
     let db = ctx.db()?;
     let key = ctx.key()?;
     assert_workspace(db, key)?;
-    let board = plan(db, key)?;
+    let board = plan(db, key, ctx.now)?;
     if ctx.args.flag("json") {
         let places: Vec<Value> = board.places.iter().map(place_of).collect();
         return Ok(Output::Json(serde_json::json!({
