@@ -12,6 +12,7 @@ use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::Db;
+use overlord_node_proto::host_exec::{HostExecAnswer, HostExecRefusal, HostExecResultBody};
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{Authenticate, VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{

@@ -21,6 +21,7 @@ mod doctor;
 pub mod enroll;
 pub mod github;
 pub(crate) mod guard;
+mod host_exec;
 mod jobs;
 pub mod lavish;
 mod lens;

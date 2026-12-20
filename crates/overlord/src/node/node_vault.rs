@@ -358,6 +358,106 @@ impl NodeVault {
         });
     }
 
+    /// Answer a `host_exec` in a task of its own: its `host_exec_result` goes on the uplink. The command and how it
+    /// ended are logged; its output never is.
+    pub fn handle_host_exec(self: &Arc<Self>, body: HostExecBody) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let answer = this.host_exec(&body.call).await;
+            let outcome = match &answer {
+                HostExecAnswer::Ran {
+                    mode, exit_code, ..
+                } => format!("ran under {}, exit {exit_code}", mode.as_str()),
+                HostExecAnswer::Locked => "locked".to_owned(),
+                HostExecAnswer::Refused { code, detail, .. } => {
+                    format!("refused {}: {detail}", code.as_str())
+                }
+            };
+            match &body.call {
+                HostExecCall::Run { argv, who, .. } => {
+                    tracing::info!(
+                        "node host-exec {}: {who} ran {argv:?}: {outcome}",
+                        body.request
+                    );
+                }
+                HostExecCall::Lock { who } => {
+                    tracing::info!("node host-exec {}: {who} locked: {outcome}", body.request);
+                }
+            }
+            let result = Body::HostExecResult(HostExecResultBody {
+                request: body.request,
+                answer,
+            });
+            if let Err(full) = this.uplink.send(result) {
+                tracing::warn!("node host-exec: a host_exec_result is dropped: {full}");
+            }
+        });
+    }
+
+    /// The answer to `call`: refused before the helper is asked for a command [`host_exec_problem`] names, an `off`
+    /// mode (the central sends none) and a node whose Mac's helper reports no `host-exec`.
+    pub async fn host_exec(&self, call: &HostExecCall) -> HostExecAnswer {
+        let refused = |code, detail: String| HostExecAnswer::Refused {
+            code,
+            mode: None,
+            detail,
+        };
+        let floor = self.state().probed.host_exec;
+        match call {
+            HostExecCall::Lock { .. } => self.platform.host_exec_lock().await,
+            HostExecCall::Run {
+                argv,
+                cwd,
+                timeout_s,
+                mode,
+                who,
+            } => {
+                if let Some(problem) = host_exec_problem(argv, cwd.as_deref(), *timeout_s) {
+                    return refused(HostExecRefusal::Invalid, problem);
+                }
+                if *mode == HostExecMode::Off {
+                    return refused(
+                        HostExecRefusal::Off,
+                        "the central's nodes.host-exec is off: it runs no command".to_owned(),
+                    );
+                }
+                match floor {
+                    None => {
+                        return refused(
+                            HostExecRefusal::Unavailable,
+                            format!(
+                                "{} has no Mac helper that runs host-exec (its last probe found none): run \
+                                 `overlord-mac-node pull` and `up` on the Mac with a release that has it",
+                                self.node
+                            ),
+                        );
+                    }
+                    Some(HostExecMode::Off) => {
+                        return HostExecAnswer::Refused {
+                            code: HostExecRefusal::Off,
+                            mode: Some(HostExecMode::Off),
+                            detail: format!(
+                                "the Mac {} sets OVERLORD_MAC_HOST_EXEC=off in ~/.config/overlord-mac-node/config: \
+                                 it runs no command",
+                                self.node
+                            ),
+                        };
+                    }
+                    Some(_) => {}
+                }
+                self.platform
+                    .host_exec(host_exec::HostExecRequest {
+                        argv,
+                        cwd: cwd.as_deref(),
+                        timeout_s: *timeout_s,
+                        mode: *mode,
+                        who,
+                    })
+                    .await
+            }
+        }
+    }
+
     fn send(&self, request: Option<String>, answer: VaultAnswer) {
         let body = Body::VaultResult(VaultResultBody { request, answer });
         if let Err(full) = self.uplink.send(body) {
