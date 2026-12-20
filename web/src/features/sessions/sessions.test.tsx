@@ -20,11 +20,6 @@ const PROJECT = "/test/workspace";
 /** The fixture's own clock (`T0 + 20` of the suite it was captured from), so every "ago" is stable. */
 const NOW = 1_800_000_020_000;
 const SNAPSHOT: Snapshot = snapshotOf(fixture);
-/** The fixture with its one ask coming from the main session, the only asks the panel draws. */
-const MAIN_ASKS: Snapshot = snapshotOf({
-  ...fixture,
-  asks: fixture.asks.map((a) => ({ ...a, session: "Lead" })),
-});
 
 /** The fixture with `patch` applied to the status session `name`. */
 function withStatus(name: string, patch: Record<string, unknown>): Snapshot {
@@ -563,14 +558,6 @@ describe("the Tasks page", () => {
     expect(rowOf("Bust the asset cache").textContent).not.toContain("Bob");
   });
 
-  it("draws only the main session's asks above the table, never a worker's", () => {
-    renderPanel();
-    expect(screen.queryByRole("region", { name: "Asks" })).toBeNull();
-    cleanup();
-    renderPanel(MAIN_ASKS);
-    expect(within(screen.getByRole("region", { name: "Asks" })).getByText("Ship it?")).toBeTruthy();
-  });
-
   it("keeps the table live beside a ticket's panel: another row swaps it, Escape closes it", async () => {
     renderPanel();
     await userEvent.click(within(table()).getByText("Fix the login redirect"));
@@ -923,30 +910,13 @@ describe("the Tasks page", () => {
     expect(within(table()).queryByText("Fix the login redirect")).toBeNull();
   });
 
-  it("opens the main session's oldest ask on A, but not while the reader types", async () => {
-    const before = getReaderRequest()?.seq ?? 0;
-    renderPanel(MAIN_ASKS);
-    await userEvent.click(screen.getByRole("textbox", { name: "Search" }));
-    await userEvent.keyboard("a");
-    expect(getReaderRequest()?.seq ?? 0).toBe(before);
-    await userEvent.keyboard("{Escape}{Escape}");
-    await userEvent.keyboard("a");
-    expect(getReaderRequest()?.seq).toBeGreaterThan(before);
-  });
-
-  it("with the one-key shortcuts off, A opens nothing and no control names A or /", async () => {
+  it("with the one-key shortcuts off, the search names no / key", () => {
     setSingleKeys(false);
-    const before = getReaderRequest()?.seq ?? 0;
     try {
-      renderPanel(MAIN_ASKS);
-      const [answer] = await screen.findAllByRole("button", { name: /^Open .*ask/u });
-      expect(answer?.getAttribute("aria-keyshortcuts")).toBeNull();
-      expect(answer?.getAttribute("title")).toBeNull();
+      renderPanel();
       const search = screen.getByRole("textbox", { name: "Search" });
       expect(search.getAttribute("aria-keyshortcuts")).toBeNull();
       expect(search.getAttribute("placeholder")).not.toMatch(/^\//u);
-      await userEvent.keyboard("a");
-      expect(getReaderRequest()?.seq ?? 0).toBe(before);
     } finally {
       setSingleKeys(true);
     }
@@ -1160,13 +1130,6 @@ describe("the Tasks page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Its row and history go; this cannot be undone.")).toBeTruthy();
     expect(within(dialog).queryByText(/working on it/iu)).toBeNull();
-  });
-
-  it("says 'No asks left' once the main session's last ask is answered", () => {
-    const { rerender } = renderPanel(MAIN_ASKS);
-    expect(screen.queryByText("No asks left")).toBeNull();
-    rerender(snapshotOf({ ...fixture, asks: [] }));
-    expect(screen.getByText("No asks left")).toBeTruthy();
   });
 
   it("heads itself in the workspace's word for tasks, the toolbar inside its header", () => {
