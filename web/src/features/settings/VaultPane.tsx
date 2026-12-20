@@ -1,8 +1,8 @@
 /**
  * Settings → Vault: the windows open now on the vault nodes' password managers, then each node with the vaults it can
  * open, whether it is online, the release it runs and its move to the central's release. An agent opens a window with
- * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node (or over SSH with no Mac online), and the
- * node signs in and holds the session.
+ * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node (or over SSH with no Mac online, where the
+ * server's SSH fallback is set up), and the node signs in and holds the session.
  * Nothing here takes a password.
  */
 
@@ -195,9 +195,9 @@ export function VaultPane() {
     <div className="flex flex-col gap-4">
       <p className="max-w-measure text-pretty text-muted-foreground text-sm">
         An agent opens a vault's window with <code className="font-mono">unlock_vault</code>, for 30
-        minutes to 6 hours, and you unlock it with Touch ID on the Mac's vault node, or over SSH
-        with your master password when no Mac is online. The node signs in and keeps the session;
-        agents get the values they use, never the password.
+        minutes to 6 hours, and you unlock it with Touch ID on the Mac's vault node, or, where the
+        server's SSH fallback is set up, over SSH with your master password when no Mac is online.
+        The node signs in and keeps the session; agents get the values they use, never the password.
       </p>
       {vault.error === null ? null : (
         <Callout title="Vault not read" tone="fault">
