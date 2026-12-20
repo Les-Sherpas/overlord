@@ -323,7 +323,18 @@ describe("overlord-mac-node up", () => {
     // In $HOME/.orbstack/bin, the first directory the script puts on its PATH, ahead of any docker on the host.
     const orb = join(home, ".orbstack/bin");
     mkdirSync(orb, { recursive: true });
-    writeFileSync(join(orb, "docker"), `#!/bin/bash\necho "$@" >>"$HOME/docker.log"\n`);
+    // The vault node's volume holds an identity unless $HOME/vault-unjoined exists; `op account list` names the
+    // accounts in $HOME/op-accounts.
+    writeFileSync(
+      join(orb, "docker"),
+      `#!/bin/bash
+echo "$@" >>"$HOME/docker.log"
+case " $* " in
+  *" --entrypoint test "*) [ ! -e "$HOME/vault-unjoined" ] ;;
+  *" --entrypoint op "*" account list "*) cat "$HOME/op-accounts" 2>/dev/null || echo "[]" ;;
+esac
+`,
+    );
     chmodSync(join(orb, "docker"), 0o755);
     const conf = join(home, ".config/overlord-mac-node");
     mkdirSync(conf, { recursive: true });
@@ -428,6 +439,149 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(run.status).toBe(1);
     expect(run.stderr.toString()).toContain("predates OVERLORD_NODE_HUB_ROUTE=direct");
     expect(composeUps()).toHaveLength(0);
+  });
+
+  it("writes the vault's token once, apart from the node's, and the vault directory 0700", () => {
+    joined("");
+    expect(up().status).toBe(0);
+    const conf = join(home, ".config/overlord-mac-node");
+    const vaultToken = readFileSync(join(conf, "vault.token"), "utf8");
+    expect(vaultToken).toMatch(/^[0-9a-f]{64}$/u);
+    expect(vaultToken).not.toBe(readFileSync(join(conf, "helper.token"), "utf8"));
+    expect(statSync(join(conf, "vault")).mode & 0o777).toBe(0o700);
+    expect(nodeEnv()).toContain(`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE=${join(conf, "vault.token")}\n`);
+    expect(up().status).toBe(0);
+    expect(readFileSync(join(conf, "vault.token"), "utf8")).toBe(vaultToken);
+  });
+
+  it("keeps the vault node at 0 until its volume holds an identity", () => {
+    joined("");
+    writeFileSync(join(home, "vault-unjoined"), "");
+    expect(up().status).toBe(0);
+    expect(composeUps()[0]).toEndWith("up -d --remove-orphans --scale vault=0");
+    rmSync(join(home, "vault-unjoined"));
+    expect(up().status).toBe(0);
+    expect(composeUps()[1]).toEndWith("up -d --remove-orphans");
+  });
+
+  describe("vault setup", () => {
+    /**
+     * The helper's wrapper, faked: each request's arguments go to $HOME/helper.log, one line each; the answer is
+     * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand, `seal-keychain` for a seal
+     * --from-keychain), its stderr `says <key>`.
+     */
+    function fakeHelper(answers: Record<string, { code?: number; out?: string }>): void {
+      const dir = join(home, "helper");
+      mkdirSync(dir, { recursive: true });
+      for (const [key, a] of Object.entries(answers)) {
+        writeFileSync(join(dir, `${key}.code`), String(a.code ?? 0));
+        writeFileSync(join(dir, `${key}.out`), a.out ?? "");
+      }
+      writeFileSync(
+        join(share(), "overlord-mac-helper"),
+        `#!/bin/bash
+read -r magic; read -r token; read -r argc
+[ "$magic" = overlord-mac-helper/2 ] || exit 9
+[ "$token" = "$(cat "$HOME/.config/overlord-mac-node/vault.token")" ] || { printf '64\\n\\n%s\\n' "$(printf 'wrong token' | base64)"; exit 0; }
+args=(); for _ in $(seq "$argc"); do read -r a; args+=("$(printf '%s' "$a" | base64 --decode)"); done
+echo "\${args[*]}" >>"$HOME/helper.log"
+key=\${args[0]}; [ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-keychain ] && key=seal-keychain
+code=$(cat "$HOME/helper/$key.code" 2>/dev/null || echo 0)
+printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | base64 | tr -d '\\n')" "$(printf 'says %s' "$key" | base64)"
+`,
+      );
+      chmodSync(join(share(), "overlord-mac-helper"), 0o755);
+    }
+
+    const NONE = { identity: false, sealed: false, rekey: false };
+    const caps = (biometric: boolean, op = NONE): string =>
+      JSON.stringify({
+        biometric,
+        age: true,
+        plugin: true,
+        pq: false,
+        providers: { "1password": op, bitwarden: NONE },
+      });
+
+    const OP = "OVERLORD_VAULT_OP_ADDRESS=team.1password.com\nOVERLORD_VAULT_OP_EMAIL=me@x.com\n";
+    const setup = (...args: string[]) =>
+      spawnSync("bash", [NODE, "vault", "setup", ...args], { env: env(), timeout: 20_000 });
+    const helperLog = (): string[] =>
+      existsSync(join(home, "helper.log"))
+        ? readFileSync(join(home, "helper.log"), "utf8").trimEnd().split("\n")
+        : [];
+    const dockerLog = (): string => readFileSync(join(home, "docker.log"), "utf8");
+
+    it("migrates 1Password from the keychain, joins the vault node with the code, adds the account, then ups", () => {
+      joined(OP);
+      writeFileSync(join(home, "vault-unjoined"), "");
+      fakeHelper({ capabilities: { out: caps(true) } });
+      const run = setup("CODE-1");
+      expect(run.status).toBe(0);
+      expect(helperLog()).toEqual(["capabilities", "keygen 1password", "seal 1password --from-keychain"]);
+      expect(dockerLog()).toContain("r/overlord-server@sha256:00 vault join https://c.example CODE-1");
+      expect(dockerLog()).toContain(
+        "-it --user overlord-vault -e HOME=/var/lib/overlord-vault -w /var/lib/overlord-vault -v overlord-vault-home:/var/lib/overlord-vault --entrypoint op r/overlord-server@sha256:00 account add --address team.1password.com --email me@x.com",
+      );
+      expect(composeUps()).toHaveLength(1);
+    });
+
+    it("seals from the sheet when the keychain holds no item", () => {
+      joined(OP);
+      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } });
+      expect(setup().status).toBe(0);
+      expect(helperLog().slice(1)).toEqual([
+        "keygen 1password",
+        "seal 1password --from-keychain",
+        "seal 1password",
+      ]);
+    });
+
+    it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {
+      joined(OP);
+      writeFileSync(join(home, "op-accounts"), '[{"url":"team.1password.com"}]');
+      fakeHelper({ capabilities: { out: caps(true, { identity: true, sealed: true, rekey: false }) } });
+      expect(setup().status).toBe(0);
+      expect(helperLog()).toEqual(["capabilities"]);
+      expect(dockerLog()).not.toContain("vault join");
+      expect(dockerLog()).not.toContain("account add");
+    });
+
+    it("makes a new key when the fingers changed", () => {
+      joined(OP);
+      fakeHelper({ capabilities: { out: caps(true, { identity: true, sealed: true, rekey: true }) } });
+      expect(setup().status).toBe(0);
+      expect(helperLog().slice(1, 2)).toEqual(["keygen 1password"]);
+    });
+
+    it("stops before sealing anything when Touch ID cannot unlock", () => {
+      joined(OP);
+      fakeHelper({ capabilities: { out: caps(false) } });
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(run.stderr.toString()).toContain("no Touch ID unlock on this Mac");
+      expect(helperLog()).toEqual(["capabilities"]);
+      expect(composeUps()).toHaveLength(0);
+    });
+
+    it("stops when the vault node is not joined and no code is given, after sealing", () => {
+      joined(OP);
+      writeFileSync(join(home, "vault-unjoined"), "");
+      fakeHelper({ capabilities: { out: caps(true) } });
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(run.stderr.toString()).toContain("overlord node enroll <name>-vault");
+      expect(composeUps()).toHaveLength(0);
+    });
+
+    it("stops when no provider is configured, asking the helper nothing", () => {
+      joined("");
+      fakeHelper({});
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(run.stderr.toString()).toContain("OVERLORD_VAULT_OP_EMAIL or OVERLORD_VAULT_BW_EMAIL");
+      expect(helperLog()).toEqual([]);
+    });
   });
 
   it("refuses a route that is neither socks nor direct", () => {
