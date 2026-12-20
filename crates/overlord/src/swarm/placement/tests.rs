@@ -66,6 +66,7 @@ fn load(queue_len: u32, memory_gib: u64, disk_gib: u64) -> LoadBody {
         disk_free_bytes: disk_gib * GIB,
         queue_len,
         capabilities: Vec::new(),
+        grants: Vec::new(),
         windows: Vec::new(),
         peers: Vec::new(),
         exec_mode: None,

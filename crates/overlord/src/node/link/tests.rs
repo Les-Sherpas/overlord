@@ -67,6 +67,7 @@ fn load() -> LoadBody {
         disk_free_bytes: 3,
         queue_len: 0,
         capabilities: Vec::new(),
+        grants: Vec::new(),
         windows: Vec::new(),
         peers: Vec::new(),
         exec_mode: None,

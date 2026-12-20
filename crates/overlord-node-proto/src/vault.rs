@@ -6,12 +6,23 @@
 //!
 //! What never travels: the master password and the vault session token stay on the node. A credential value travels
 //! in one frame only, [`VaultAnswer::Resolved`], from node to central, held in memory on both sides.
+//!
+//! Obsolete shapes: per-session grants (the `grant`, `search`, `resolve` and `revoke` calls, the `granted`, `revoked`
+//! and `closed` answers, `load.grants` and their refusal codes) are gone since the vault cutover. Their shapes stay in
+//! overlord-node/1 only so that this major still accepts every frame it accepted before (a removal is a new major):
+//! the central never sends them, and a node refuses each with `unavailable`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// How long the node waits for a two-step code before it refuses `timed_out`.
 pub const PROMPT_WITHIN_S: u32 = 120;
+/// The shortest obsolete grant, in seconds: the bound overlord-node/1's schema keeps.
+pub const GRANT_MIN_S: u32 = 5 * 60;
+/// The longest obsolete grant, in seconds.
+pub const GRANT_MAX_S: u32 = 6 * 3600;
+/// The most items an obsolete grant named.
+pub const GRANT_ITEMS_MAX: usize = 16;
 /// The most refs one `read` names.
 pub const RESOLVE_REFS_MAX: usize = 32;
 /// The most items a `found` answer lists.
@@ -150,10 +161,56 @@ pub struct VaultBody {
     pub call: VaultCall,
 }
 
+/// An obsolete grant, as a node before the vault cutover reported it: no secret in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GrantInfo {
+    pub grant: String,
+    pub provider: Provider,
+    pub session: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+    pub reason: String,
+    pub opened_ts: f64,
+    pub until_ts: f64,
+}
+
 /// What a `vault` asks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VaultCall {
+    /// Obsolete (module doc): never sent; a node refuses it `unavailable`.
+    Grant {
+        provider: Provider,
+        #[schemars(range(min = GRANT_MIN_S, max = GRANT_MAX_S))]
+        duration_s: u32,
+        #[schemars(length(min = 1, max = 200))]
+        reason: String,
+        session: String,
+        #[serde(default)]
+        #[schemars(length(min = 1, max = GRANT_ITEMS_MAX))]
+        items: Vec<String>,
+    },
+    /// Obsolete (module doc): never sent; a node refuses it `unavailable`.
+    Search {
+        grant: String,
+        query: String,
+        #[serde(default)]
+        session: Option<String>,
+    },
+    /// Obsolete (module doc): never sent; a node refuses it `unavailable`.
+    Resolve {
+        grant: String,
+        #[schemars(length(min = 1, max = RESOLVE_REFS_MAX))]
+        refs: Vec<String>,
+        #[serde(default)]
+        session: Option<String>,
+    },
+    /// Obsolete (module doc): never sent; a node refuses it `unavailable`.
+    Revoke {
+        grant: String,
+        #[serde(default)]
+        session: Option<String>,
+    },
     /// Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs
     /// in. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way
     /// is joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and
@@ -200,6 +257,11 @@ pub struct VaultResultBody {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VaultAnswer {
+    /// Obsolete (module doc): no node sends it.
+    Granted {
+        grant: GrantInfo,
+        reused: bool,
+    },
     /// The answer to `find`.
     Found {
         items: Vec<FoundItem>,
@@ -207,6 +269,15 @@ pub enum VaultAnswer {
     /// The only answer that carries a value: each ref of the `read`, in its order.
     Resolved {
         values: Vec<ResolvedRef>,
+    },
+    /// Obsolete (module doc): no node sends it.
+    Revoked {
+        grant: String,
+    },
+    /// Obsolete (module doc): no node sends it.
+    Closed {
+        grant: String,
+        why: ClosedWhy,
     },
     Refused {
         code: VaultRefusal,
@@ -289,6 +360,8 @@ pub enum ClosedWhy {
     Failed,
     /// The node daemon stopped.
     Stopped,
+    /// Obsolete (module doc): an old grant's refs ran out.
+    Exhausted,
 }
 
 impl ClosedWhy {
@@ -297,6 +370,7 @@ impl ClosedWhy {
             ClosedWhy::Expired => "expired",
             ClosedWhy::Failed => "failed",
             ClosedWhy::Stopped => "stopped",
+            ClosedWhy::Exhausted => "exhausted",
         }
     }
 }
@@ -305,6 +379,8 @@ impl ClosedWhy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VaultRefusal {
+    /// Obsolete (module doc): the user refused an old grant's approval.
+    Denied,
     /// The user cancelled Touch ID, the password sheet or a two-step prompt.
     Cancelled,
     /// No answer from the user in time.
@@ -313,8 +389,16 @@ pub enum VaultRefusal {
     Unavailable,
     /// The vault refused the sign-in.
     SignInFailed,
+    /// Obsolete (module doc): no such old grant.
+    NoGrant,
     /// A ref is malformed, of another provider, or names nothing the vault holds.
     BadRef,
+    /// Obsolete (module doc): a ref outside an old grant's items.
+    OutOfScope,
+    /// Obsolete (module doc): an old grant's refs ran out.
+    Exhausted,
+    /// Obsolete (module doc): an old grant's prompt was under way.
+    Busy,
     /// The call does not fit (a duration out of range, an empty reason, too many refs).
     Invalid,
     /// A ref names an item the node's blacklist holds (by its resolved id), or one whose ids could not be resolved,
@@ -330,11 +414,16 @@ pub enum VaultRefusal {
 impl VaultRefusal {
     pub const fn as_str(self) -> &'static str {
         match self {
+            VaultRefusal::Denied => "denied",
             VaultRefusal::Cancelled => "cancelled",
             VaultRefusal::TimedOut => "timed_out",
             VaultRefusal::Unavailable => "unavailable",
             VaultRefusal::SignInFailed => "sign_in_failed",
+            VaultRefusal::NoGrant => "no_grant",
             VaultRefusal::BadRef => "bad_ref",
+            VaultRefusal::OutOfScope => "out_of_scope",
+            VaultRefusal::Exhausted => "exhausted",
+            VaultRefusal::Busy => "busy",
             VaultRefusal::Invalid => "invalid",
             VaultRefusal::Blacklisted => "blacklisted",
             VaultRefusal::NoWindow => "no_window",

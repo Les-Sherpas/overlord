@@ -133,6 +133,7 @@ impl Probe for HostProbe {
             disk_free_bytes: self.disk_free(),
             queue_len: 0,
             capabilities: Vec::new(),
+            grants: Vec::new(),
             windows: Vec::new(),
             upgrade: (self.upgrade)(),
             peers: (self.peers)(),

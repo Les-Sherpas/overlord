@@ -83,6 +83,7 @@ impl Probe for VaultProbe {
             disk_free_bytes: 0,
             queue_len: 0,
             capabilities,
+            grants: Vec::new(),
             windows,
             upgrade: None,
             peers: Vec::new(),

@@ -207,6 +207,11 @@ pub fn refusal_text(node: &str, provider: Provider, code: VaultRefusal, detail: 
             "no {} window is open on {node} any more: call unlock_vault again",
             provider.as_str()
         ),
+        VaultRefusal::Denied
+        | VaultRefusal::NoGrant
+        | VaultRefusal::OutOfScope
+        | VaultRefusal::Exhausted
+        | VaultRefusal::Busy => format!("{node} refused: {}: {detail}", code.as_str()),
         VaultRefusal::Rekey => format!(
             "{node} needs its vault set up again (the enrolled fingers changed): the user runs the Mac's vault setup, then unlock_vault again"
         ),
@@ -237,6 +242,9 @@ fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
         VaultAnswer::Unlocked { .. } => "unlocked",
         VaultAnswer::Locked { .. } => "locked",
         VaultAnswer::WindowClosed { .. } => "window_closed",
+        VaultAnswer::Granted { .. } => "granted",
+        VaultAnswer::Revoked { .. } => "revoked",
+        VaultAnswer::Closed { .. } => "closed",
     };
     Error::internal(format!(
         "node {node} answered {kind}, which this call does not take"

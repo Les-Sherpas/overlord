@@ -39,6 +39,13 @@
         "type": "string"
       }
     },
+    "grants": {
+      "description": "Obsolete since the vault cutover: no node holds a grant any more, so this is always empty. Kept so that\noverlord-node/1 still accepts a `load` from a node that sends it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GrantInfo"
+      }
+    },
     "windows": {
       "description": "The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them\nagain here. Absent from a node older than windows.",
       "type": "array",
@@ -84,6 +91,55 @@
     "queue_len"
   ],
   "$defs": {
+    "GrantInfo": {
+      "description": "An obsolete grant, as a node before the vault cutover reported it: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "reason": {
+          "type": "string"
+        },
+        "opened_ts": {
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a vault node opens windows of.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    },
     "WindowInfo": {
       "description": "An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per\nvault node, workspace-wide (any allowed session reads through it), no secret in it.",
       "type": "object",
@@ -124,14 +180,6 @@
         "via",
         "opened_ts",
         "until_ts"
-      ]
-    },
-    "Provider": {
-      "description": "A password manager a vault node opens windows of.",
-      "type": "string",
-      "enum": [
-        "1password",
-        "bitwarden"
       ]
     },
     "Via": {

@@ -153,6 +153,7 @@ mod tests {
                 disk_free_bytes: 0,
                 queue_len: 0,
                 capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+                grants: Vec::new(),
                 windows: Vec::new(),
                 peers: Vec::new(),
                 exec_mode: None,

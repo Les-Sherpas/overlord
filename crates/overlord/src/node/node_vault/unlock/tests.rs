@@ -139,6 +139,47 @@ fn refusal(answer: &VaultAnswer) -> VaultRefusal {
     }
 }
 
+#[tokio::test]
+async fn an_obsolete_grant_call_is_refused_unavailable_and_draws_no_prompt() {
+    let rig = biometric().await;
+    let before = rig.world.platform.calls().len();
+    let calls = [
+        VaultCall::Grant {
+            provider: Provider::OnePassword,
+            duration_s: 3600,
+            reason: "deploy".to_owned(),
+            session: SESSION.to_owned(),
+            items: vec!["GitHub".to_owned()],
+        },
+        VaultCall::Search {
+            grant: "g".to_owned(),
+            query: "GitHub".to_owned(),
+            session: Some(SESSION.to_owned()),
+        },
+        VaultCall::Resolve {
+            grant: "g".to_owned(),
+            refs: vec!["op://Private/GitHub/token".to_owned()],
+            session: Some(SESSION.to_owned()),
+        },
+        VaultCall::Revoke {
+            grant: "g".to_owned(),
+            session: Some(SESSION.to_owned()),
+        },
+    ];
+    for call in calls {
+        assert_eq!(
+            refusal(&rig.vault.answer(call).await),
+            VaultRefusal::Unavailable
+        );
+    }
+    assert_eq!(
+        rig.world.platform.calls().len(),
+        before,
+        "a helper call was made"
+    );
+    assert_eq!(rig.vault.facts().windows, Vec::new());
+}
+
 fn values(answer: VaultAnswer) -> Vec<String> {
     match answer {
         VaultAnswer::Resolved { values } => values.into_iter().map(|v| v.value).collect(),

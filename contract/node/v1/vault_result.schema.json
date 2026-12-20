@@ -22,6 +22,27 @@
       "description": "What a `vault_result` says.",
       "oneOf": [
         {
+          "description": "Obsolete (module doc): no node sends it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "granted"
+            },
+            "grant": {
+              "$ref": "#/$defs/GrantInfo"
+            },
+            "reused": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "reused"
+          ]
+        },
+        {
           "description": "The answer to `find`.",
           "type": "object",
           "properties": {
@@ -59,6 +80,44 @@
           "required": [
             "kind",
             "values"
+          ]
+        },
+        {
+          "description": "Obsolete (module doc): no node sends it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoked"
+            },
+            "grant": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
+          "description": "Obsolete (module doc): no node sends it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/ClosedWhy"
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "why"
           ]
         },
         {
@@ -142,6 +201,55 @@
         }
       ]
     },
+    "GrantInfo": {
+      "description": "An obsolete grant, as a node before the vault cutover reported it: no secret in it.",
+      "type": "object",
+      "properties": {
+        "grant": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "session": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "reason": {
+          "type": "string"
+        },
+        "opened_ts": {
+          "type": "number",
+          "format": "double"
+        },
+        "until_ts": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "grant",
+        "provider",
+        "session",
+        "reason",
+        "opened_ts",
+        "until_ts"
+      ]
+    },
+    "Provider": {
+      "description": "A password manager a vault node opens windows of.",
+      "type": "string",
+      "enum": [
+        "1password",
+        "bitwarden"
+      ]
+    },
     "FoundItem": {
       "description": "One item `find` found.",
       "type": "object",
@@ -174,14 +282,6 @@
         "item",
         "id",
         "fields"
-      ]
-    },
-    "Provider": {
-      "description": "A password manager a vault node opens windows of.",
-      "type": "string",
-      "enum": [
-        "1password",
-        "bitwarden"
       ]
     },
     "FoundField": {
@@ -229,9 +329,39 @@
         "value"
       ]
     },
+    "ClosedWhy": {
+      "description": "Why a window closed by itself.",
+      "oneOf": [
+        {
+          "description": "Its deadline came.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "Its vault session stopped working (a keepalive failed).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The node daemon stopped.",
+          "type": "string",
+          "const": "stopped"
+        },
+        {
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
+          "type": "string",
+          "const": "exhausted"
+        }
+      ]
+    },
     "VaultRefusal": {
       "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
       "oneOf": [
+        {
+          "description": "Obsolete (module doc): the user refused an old grant's approval.",
+          "type": "string",
+          "const": "denied"
+        },
         {
           "description": "The user cancelled Touch ID, the password sheet or a two-step prompt.",
           "type": "string",
@@ -253,9 +383,29 @@
           "const": "sign_in_failed"
         },
         {
+          "description": "Obsolete (module doc): no such old grant.",
+          "type": "string",
+          "const": "no_grant"
+        },
+        {
           "description": "A ref is malformed, of another provider, or names nothing the vault holds.",
           "type": "string",
           "const": "bad_ref"
+        },
+        {
+          "description": "Obsolete (module doc): a ref outside an old grant's items.",
+          "type": "string",
+          "const": "out_of_scope"
+        },
+        {
+          "description": "Obsolete (module doc): an old grant's refs ran out.",
+          "type": "string",
+          "const": "exhausted"
+        },
+        {
+          "description": "Obsolete (module doc): an old grant's prompt was under way.",
+          "type": "string",
+          "const": "busy"
         },
         {
           "description": "The call does not fit (a duration out of range, an empty reason, too many refs).",
@@ -328,26 +478,6 @@
         "biometric",
         "password",
         "ssh"
-      ]
-    },
-    "ClosedWhy": {
-      "description": "Why a window closed by itself.",
-      "oneOf": [
-        {
-          "description": "Its deadline came.",
-          "type": "string",
-          "const": "expired"
-        },
-        {
-          "description": "Its vault session stopped working (a keepalive failed).",
-          "type": "string",
-          "const": "failed"
-        },
-        {
-          "description": "The node daemon stopped.",
-          "type": "string",
-          "const": "stopped"
-        }
       ]
     }
   }

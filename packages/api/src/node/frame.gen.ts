@@ -271,6 +271,130 @@ export type Sha256 = string;
  */
 export type VaultCall =
   | {
+      kind: "grant";
+      provider: Provider;
+      duration_s: number;
+      reason: string;
+      session: string;
+      /**
+       * @minItems 1
+       * @maxItems 16
+       */
+      items?:
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string]
+        | [string, string, string, string, string]
+        | [string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string, string]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+          ];
+    }
+  | {
+      kind: "search";
+      grant: string;
+      query: string;
+      session?: string | null;
+    }
+  | {
+      kind: "resolve";
+      grant: string;
+      /**
+       * @minItems 1
+       * @maxItems 32
+       */
+      refs: [string, ...string[]];
+      session?: string | null;
+    }
+  | {
+      kind: "revoke";
+      grant: string;
+      session?: string | null;
+    }
+  | {
       kind: "unlock";
       provider: Provider;
       duration_s: number;
@@ -314,12 +438,26 @@ export type VaultCall =
  */
 export type VaultAnswer =
   | {
+      kind: "granted";
+      grant: GrantInfo;
+      reused: boolean;
+    }
+  | {
       kind: "found";
       items: FoundItem[];
     }
   | {
       kind: "resolved";
       values: ResolvedRef[];
+    }
+  | {
+      kind: "revoked";
+      grant: string;
+    }
+  | {
+      kind: "closed";
+      grant: string;
+      why: ClosedWhy;
     }
   | {
       kind: "refused";
@@ -341,28 +479,33 @@ export type VaultAnswer =
       why: ClosedWhy;
     };
 /**
+ * Why a window closed by itself.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ClosedWhy".
+ */
+export type ClosedWhy = "expired" | "failed" | "stopped" | "exhausted";
+/**
  * Why the node refused a `vault`. Closed: a central refuses a code it does not know.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
  * via the `definition` "VaultRefusal".
  */
 export type VaultRefusal =
+  | "denied"
   | "cancelled"
   | "timed_out"
   | "unavailable"
   | "sign_in_failed"
+  | "no_grant"
   | "bad_ref"
+  | "out_of_scope"
+  | "exhausted"
+  | "busy"
   | "invalid"
   | "blacklisted"
   | "no_window"
   | "rekey";
-/**
- * Why a window closed by itself.
- *
- * This interface was referenced by `Frame`'s JSON-Schema
- * via the `definition` "ClosedWhy".
- */
-export type ClosedWhy = "expired" | "failed" | "stopped";
 /**
  * What `event` reports.
  *
@@ -584,6 +727,11 @@ export interface LoadBody {
    */
   capabilities?: string[];
   /**
+   * Obsolete since the vault cutover: no node holds a grant any more, so this is always empty. Kept so that
+   * overlord-node/1 still accepts a `load` from a node that sends it.
+   */
+  grants?: GrantInfo[];
+  /**
    * The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
    * again here. Absent from a node older than windows.
    */
@@ -603,6 +751,21 @@ export interface LoadBody {
    * than the exec mode.
    */
   exec_mode?: ExecMode | null;
+}
+/**
+ * An obsolete grant, as a node before the vault cutover reported it: no secret in it.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "GrantInfo".
+ */
+export interface GrantInfo {
+  grant: string;
+  provider: Provider;
+  session: string;
+  items?: string[];
+  reason: string;
+  opened_ts: number;
+  until_ts: number;
 }
 /**
  * An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per

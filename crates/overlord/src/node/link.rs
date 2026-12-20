@@ -1581,6 +1581,12 @@ fn vault_provider(name: &str, call: &VaultCall) -> Result<Provider, Error> {
         VaultCall::Unlock { provider, .. }
         | VaultCall::Lock { provider, .. }
         | VaultCall::Find { provider, .. } => Ok(*provider),
+        VaultCall::Grant { .. }
+        | VaultCall::Search { .. }
+        | VaultCall::Resolve { .. }
+        | VaultCall::Revoke { .. } => Err(Error::internal(format!(
+            "a grant call for node {name}: grants are gone, the central sends window calls only"
+        ))),
         VaultCall::Read { refs, .. } => {
             let first = refs.first().and_then(|r| Provider::of_ref(r));
             match first {

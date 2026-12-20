@@ -217,7 +217,7 @@ export function VaultPane() {
             {data.windows.length === 0 ? (
               <p className={NOTE}>
                 No window is open. One opens when you unlock an agent's ask on the vault node, and
-                closes at its deadline or when the main session locks it.
+                closes at its deadline or when it is locked.
               </p>
             ) : (
               <ul aria-label="Open windows" className={ROW_LIST}>

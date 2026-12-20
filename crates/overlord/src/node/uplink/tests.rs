@@ -89,6 +89,7 @@ impl Probe for FixedProbe {
             disk_free_bytes: 100 << 30,
             queue_len: 0,
             capabilities: Vec::new(),
+            grants: Vec::new(),
             windows: Vec::new(),
             peers: Vec::new(),
             exec_mode: None,

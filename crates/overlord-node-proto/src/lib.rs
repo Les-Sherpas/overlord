@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
-use vault::{VaultBody, VaultResultBody, WindowInfo};
+use vault::{GrantInfo, VaultBody, VaultResultBody, WindowInfo};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
 pub const MAJOR: u32 = 1;
@@ -393,6 +393,10 @@ pub struct LoadBody {
     /// Absent from a node older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// Obsolete since the vault cutover: no node holds a grant any more, so this is always empty. Kept so that
+    /// overlord-node/1 still accepts a `load` from a node that sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<GrantInfo>,
     /// The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
     /// again here. Absent from a node older than windows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

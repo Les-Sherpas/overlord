@@ -357,6 +357,13 @@ impl NodeVault {
                 session: _,
             } => self.find(provider, &query).await,
             VaultCall::Read { refs, session: _ } => self.read(&refs).await,
+            VaultCall::Grant { .. }
+            | VaultCall::Search { .. }
+            | VaultCall::Resolve { .. }
+            | VaultCall::Revoke { .. } => refused(
+                VaultRefusal::Unavailable,
+                "grants are gone (vault cutover): unlock_vault opens a window",
+            ),
         }
     }
 

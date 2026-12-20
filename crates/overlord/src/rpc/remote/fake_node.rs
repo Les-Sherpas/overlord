@@ -145,6 +145,7 @@ impl Probe for NodeProbe {
             disk_free_bytes: FAKE_NODE_FREE_BYTES,
             queue_len: 0,
             capabilities,
+            grants: Vec::new(),
             windows,
             peers: Vec::new(),
             exec_mode: Some(*self.exec_mode.lock().unwrap()),

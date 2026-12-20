@@ -21,6 +21,134 @@
       "description": "What a `vault` asks.",
       "oneOf": [
         {
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "grant"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "duration_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 300,
+              "maximum": 21600
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "session": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "default": []
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "duration_s",
+            "reason",
+            "session"
+          ]
+        },
+        {
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "search"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "query": {
+              "type": "string"
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "query"
+          ]
+        },
+        {
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolve"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind",
+            "grant",
+            "refs"
+          ]
+        },
+        {
+          "description": "Obsolete (module doc): never sent; a node refuses it `unavailable`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revoke"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind",
+            "grant"
+          ]
+        },
+        {
           "description": "Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs\nin. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way\nis joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and\n`authenticate:biometric`.",
           "type": "object",
           "properties": {
