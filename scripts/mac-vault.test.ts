@@ -1,0 +1,390 @@
+// `bun test scripts/mac-vault.test.ts`: the vault's subcommands of the Mac helper (docker/server/mac-node/overlord-mac-vault),
+// on Linux, each subcommand's contract (arguments, exit codes, stdout, files) against fakes: the compiled Swift helper
+// (OVERLORD_MAC_HELPER_BIN: ask, approve, biometry-state, forget-item), `age` and `age-plugin-se`. PATH holds only the
+// fakes and the system tools the script uses, so a test removes `age` by not writing its fake.
+import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const VAULT = join(import.meta.dir, "../docker/server/mac-node/overlord-mac-vault");
+const TOOLS = [
+  "bash",
+  "base64",
+  "cat",
+  "chmod",
+  "cut",
+  "env",
+  "grep",
+  "mkdir",
+  "mktemp",
+  "mv",
+  "pgrep",
+  "rm",
+  "sed",
+  "sleep",
+  "tr",
+];
+
+let home = "";
+let fakes = "";
+let dir = "";
+let helper = "";
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "mac-vault-test-"));
+  fakes = join(home, "fakes");
+  dir = join(home, "vault");
+  const tools = join(home, "tools");
+  mkdirSync(fakes);
+  mkdirSync(tools);
+  for (const tool of TOOLS) {
+    const path = Bun.which(tool);
+    if (!path) throw new Error(`the test needs ${tool} on PATH`);
+    symlinkSync(path, join(tools, tool));
+  }
+  // The compiled Swift helper: each call logged to $HOME/helper.log.
+  helper = join(home, "helper");
+  writeFileSync(
+    helper,
+    `#!/bin/bash
+echo "$*" >>"$HOME/helper.log"
+case $1 in
+  biometry-state)
+    if [ -n "\${FAKE_BIO_FAIL:-}" ]; then echo "unavailable: Touch ID has no enrolled finger" >&2; exit 4; fi
+    printf '%s' "\${FAKE_BIO:-state-A}" ;;
+  ask)
+    [ -n "\${FAKE_ASK_EXIT:-}" ] && { echo cancelled >&2; exit "$FAKE_ASK_EXIT"; }
+    printf '%s' "\${FAKE_ASK_OUT-typed pw}" ;;
+  approve)
+    [ -n "\${FAKE_APPROVE_EXIT:-}" ] && exit "$FAKE_APPROVE_EXIT"
+    printf '%s' "$FAKE_KEYCHAIN" ;;
+  forget-item) [ -z "\${FAKE_FORGET_FAIL:-}" ] || exit 5; echo "$3" >>"$HOME/forgot" ;;
+  *) exit 64 ;;
+esac
+`,
+  );
+  chmodSync(helper, 0o755);
+  // age-plugin-se: keygen writes an identity naming its access control, prints the recipient (a pq one with --pq).
+  fake(
+    "age-plugin-se",
+    `echo "$*" >>"$HOME/plugin.log"
+[ "$1" = keygen ] || exit 1
+shift; out=; ac=; pq=
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; --access-control=*) ac=\${1#*=} ;; --pq) pq=1 ;; esac
+  shift
+done
+if [ -n "$pq" ] && [ -n "\${FAKE_NO_PQ:-}" ]; then echo "age-plugin-se: error: This OS does not support post-quantum"; exit 255; fi
+r=age1se1fake; [ -n "$pq" ] && r=age1tag1pqfake
+printf '# access control: %s\\nAGE-PLUGIN-SE-1FAKE\\n' "$ac" >"$out"
+echo "Public key: $r"`,
+  );
+  // age: -r R [-o F] seals stdin as "sealed:R:" and its base64; -d -i I F opens it (FAKE_AGE_ERR and FAKE_AGE_SLEEP
+  // stand in for the plugin's failures and a sheet nobody answers).
+  fake(
+    "age",
+    `echo "$1" >>"$HOME/age.log"
+if [ "$1" = -r ]; then
+  data=$(printf 'sealed:%s:' "$2"; base64 -w0)
+  if [ "\${3:-}" = -o ]; then printf '%s' "$data" >"$4"; else printf '%s' "$data"; fi
+  exit 0
+fi
+[ -n "\${FAKE_AGE_SLEEP:-}" ] && { sleep "$FAKE_AGE_SLEEP"; echo "$$" >"$HOME/age.survived"; }
+[ -n "\${FAKE_AGE_ERR:-}" ] && { echo "$FAKE_AGE_ERR" >&2; exit 1; }
+[ -s "$3" ] || { echo "age: error: no identity" >&2; exit 1; }
+sed 's/^sealed:[^:]*://' "$4" | base64 -d`,
+  );
+});
+
+afterEach(() => {
+  rmSync(home, { force: true, recursive: true });
+});
+
+function fake(name: string, body: string): void {
+  writeFileSync(join(fakes, name), `#!/bin/bash\n${body}\n`);
+  chmodSync(join(fakes, name), 0o755);
+}
+
+function vault(args: readonly string[], extra: Record<string, string> = {}, stdin = "") {
+  const run = spawnSync(join(home, "tools/bash"), [VAULT, ...args], {
+    env: {
+      HOME: home,
+      OVERLORD_MAC_HELPER_BIN: helper,
+      OVERLORD_MAC_VAULT_DIR: dir,
+      PATH: `${fakes}:${join(home, "tools")}`,
+      TMPDIR: home,
+      ...extra,
+    },
+    input: stdin,
+    timeout: 20_000,
+  });
+  return { code: run.status, stderr: run.stderr.toString(), stdout: run.stdout.toString() };
+}
+
+const lines = (name: string): string[] =>
+  existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8").trim().split("\n") : [];
+
+/** A provider keygen'd while the fingers were `state` and sealed with `password`. */
+function sealed(p: string, password: string, state = "state-A"): void {
+  expect(vault(["keygen", p], { FAKE_BIO: state }).code).toBe(0);
+  expect(vault(["seal", p, "--from-stdin"], {}, password).code).toBe(0);
+}
+
+describe("capabilities", () => {
+  it("reports the tools, Touch ID, post-quantum and each provider's identity, sealed file and rekey", () => {
+    sealed("1password", "pw");
+    const r = vault(["capabilities"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      age: true,
+      biometric: true,
+      plugin: true,
+      pq: true,
+      providers: {
+        "1password": { identity: true, rekey: false, sealed: true },
+        bitwarden: { identity: false, rekey: false, sealed: false },
+      },
+    });
+  });
+
+  it("is not biometric without an enrolled finger, nor without age, and reports no rekey it cannot tell", () => {
+    sealed("1password", "pw");
+    const noFinger = JSON.parse(vault(["capabilities"], { FAKE_BIO_FAIL: "1" }).stdout);
+    expect(noFinger.biometric).toBe(false);
+    expect(noFinger.providers["1password"].rekey).toBe(false);
+    rmSync(join(fakes, "age"));
+    const noAge = JSON.parse(vault(["capabilities"]).stdout);
+    expect([noAge.age, noAge.biometric, noAge.pq]).toEqual([false, false, false]);
+  });
+
+  it("says rekey once the fingers changed since keygen", () => {
+    sealed("bitwarden", "pw", "state-A");
+    const r = JSON.parse(vault(["capabilities"], { FAKE_BIO: "state-B" }).stdout);
+    expect(r.providers.bitwarden).toEqual({ identity: true, rekey: true, sealed: true });
+  });
+
+  it("says no post-quantum where age-plugin-se cannot make the key", () => {
+    expect(JSON.parse(vault(["capabilities"], { FAKE_NO_PQ: "1" }).stdout).pq).toBe(false);
+  });
+});
+
+describe("keygen", () => {
+  it("makes a current-biometry post-quantum identity when supported, and drops the old sealed file", () => {
+    sealed("1password", "pw");
+    const r = vault(["keygen", "1password"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      pq: true,
+      provider: "1password",
+      recipient: "age1tag1pqfake",
+    });
+    expect(lines("plugin.log").at(-1)).toContain("--access-control=current-biometry --pq");
+    expect(readFileSync(join(dir, "1password.identity"), "utf8")).toContain("current-biometry");
+    expect(readFileSync(join(dir, "1password.recipient"), "utf8")).toBe("age1tag1pqfake\n");
+    expect(readFileSync(join(dir, "1password.biometry"), "utf8")).toBe("state-A\n");
+    expect(existsSync(join(dir, "1password.age"))).toBe(false);
+  });
+
+  it("makes a classic identity where post-quantum is not supported", () => {
+    const r = vault(["keygen", "bitwarden"], { FAKE_NO_PQ: "1" });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      pq: false,
+      provider: "bitwarden",
+      recipient: "age1se1fake",
+    });
+    expect(lines("plugin.log").at(-1)).not.toContain("--pq");
+  });
+
+  it("answers 4 without age-plugin-se or an enrolled finger, writing nothing", () => {
+    expect(vault(["keygen", "1password"], { FAKE_BIO_FAIL: "1" }).code).toBe(4);
+    rmSync(join(fakes, "age-plugin-se"));
+    const r = vault(["keygen", "1password"]);
+    expect(r.code).toBe(4);
+    expect(r.stderr).toContain("age-plugin-se");
+    expect(existsSync(join(dir, "1password.identity"))).toBe(false);
+  });
+});
+
+describe("seal", () => {
+  it("seals what the sheet gives, trailing newlines kept", () => {
+    vault(["keygen", "1password"]);
+    const r = vault(["seal", "1password"], { FAKE_ASK_OUT: "pass word\n\n" });
+    expect(r.code).toBe(0);
+    expect(lines("helper.log").at(-1)).toMatch(
+      /^ask --title Seal your 1Password master password --kind password --timeout 180/u,
+    );
+    expect(vault(["unlock", "1password", "--reason", "r", "--timeout", "5"]).stdout).toBe(
+      "pass word\n\n",
+    );
+  });
+
+  it("answers the sheet's 1 when it is cancelled, sealing nothing", () => {
+    vault(["keygen", "1password"]);
+    expect(vault(["seal", "1password"], { FAKE_ASK_EXIT: "1" }).code).toBe(1);
+    expect(existsSync(join(dir, "1password.age"))).toBe(false);
+  });
+
+  it("--from-keychain: seals the item, opens it once, then deletes the item", () => {
+    vault(["keygen", "bitwarden"]);
+    const r = vault(["seal", "bitwarden", "--from-keychain"], { FAKE_KEYCHAIN: "kc pw" });
+    expect(r.code).toBe(0);
+    expect(lines("age.log").slice(-2)).toEqual(["-r", "-d"]);
+    expect(lines("forgot")).toEqual(["bitwarden"]);
+    expect(vault(["unlock", "bitwarden", "--reason", "r", "--timeout", "5"]).stdout).toBe("kc pw");
+  });
+
+  it("--from-keychain: keeps the item when the test unlock fails or is cancelled, and seals nothing", () => {
+    vault(["keygen", "bitwarden"]);
+    const failed = vault(["seal", "bitwarden", "--from-keychain"], {
+      FAKE_AGE_ERR: "age: se plugin: boom",
+      FAKE_KEYCHAIN: "kc",
+    });
+    expect(failed.code).toBe(6);
+    const cancelled = vault(["seal", "bitwarden", "--from-keychain"], {
+      FAKE_AGE_ERR: "age: se plugin: The operation was canceled.",
+      FAKE_KEYCHAIN: "kc",
+    });
+    expect(cancelled.code).toBe(1);
+    expect(lines("forgot")).toEqual([]);
+    expect(existsSync(join(dir, "bitwarden.age"))).toBe(false);
+  });
+
+  it("--from-keychain: answers 3 when there is no item", () => {
+    vault(["keygen", "bitwarden"]);
+    expect(vault(["seal", "bitwarden", "--from-keychain"], { FAKE_APPROVE_EXIT: "3" }).code).toBe(
+      3,
+    );
+  });
+
+  it("answers 4 before keygen, and 6 on an empty password", () => {
+    expect(vault(["seal", "1password", "--from-stdin"], {}, "pw").code).toBe(4);
+    vault(["keygen", "1password"]);
+    expect(vault(["seal", "1password", "--from-stdin"], {}, "").code).toBe(6);
+  });
+});
+
+describe("unlock", () => {
+  it("gives the sealed password on stdout, nothing else", () => {
+    sealed("1password", "s3cret\n");
+    const r = vault(["unlock", "1password", "--reason", "deploy", "--timeout", "30"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe("s3cret\n");
+    expect(r.stderr).not.toContain("s3cret");
+  });
+
+  it("answers 5 (rekey) without running age once the fingers changed", () => {
+    sealed("1password", "pw", "state-A");
+    const r = vault(["unlock", "1password", "--reason", "r", "--timeout", "5"], {
+      FAKE_BIO: "state-B",
+    });
+    expect(r.code).toBe(5);
+    expect(r.stderr).toContain("seal 1password --from-stdin");
+    expect(lines("age.log")).not.toContain("-d");
+  });
+
+  it.each([
+    [
+      "a cancelled sheet",
+      "age: se plugin: The operation couldn’t be completed. (com.apple.LocalAuthentication error -2.) LAError error -2",
+      1,
+    ],
+    [
+      "a CryptoKit cancel",
+      "age: se plugin: The operation couldn’t be completed. (CryptoTokenKit.TKError error -4.)",
+      1,
+    ],
+    ["any other failure", "age: error: no identity matched any of the recipients", 6],
+  ])("maps %s to %d, with age's words on stderr", (_, err, code) => {
+    sealed("1password", "pw");
+    const r = vault(["unlock", "1password", "--reason", "r", "--timeout", "5"], {
+      FAKE_AGE_ERR: err as string,
+    });
+    expect(r.code).toBe(code as number);
+    expect(r.stdout).toBe("");
+    if (code === 6) expect(r.stderr).toContain("no identity matched");
+  });
+
+  it("answers 2 at the deadline and kills age", () => {
+    sealed("1password", "pw");
+    const started = Date.now();
+    const r = vault(["unlock", "1password", "--reason", "r", "--timeout", "1"], {
+      FAKE_AGE_SLEEP: "3",
+    });
+    expect(r.code).toBe(2);
+    expect(Date.now() - started).toBeLessThan(2500);
+    Bun.sleepSync(3000);
+    expect(existsSync(join(home, "age.survived"))).toBe(false);
+  }, 15_000);
+
+  it("answers 4 when nothing is sealed, Touch ID is not reachable, or age is missing", () => {
+    expect(vault(["unlock", "bitwarden", "--reason", "r", "--timeout", "5"]).code).toBe(4);
+    sealed("bitwarden", "pw");
+    expect(
+      vault(["unlock", "bitwarden", "--reason", "r", "--timeout", "5"], { FAKE_BIO_FAIL: "1" })
+        .code,
+    ).toBe(4);
+    rmSync(join(fakes, "age"));
+    expect(vault(["unlock", "bitwarden", "--reason", "r", "--timeout", "5"]).code).toBe(4);
+  });
+
+  it("--password-sheet: the typed password, the reason under the sheet's title, no age", () => {
+    const r = vault(
+      ["unlock", "bitwarden", "--password-sheet", "--reason", "sync the repo", "--timeout", "60"],
+      {
+        FAKE_ASK_OUT: "typed",
+      },
+    );
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe("typed");
+    expect(lines("helper.log")).toEqual([
+      "ask --title Unlock Bitwarden --kind password --timeout 60 --message sync the repo",
+    ]);
+    expect(lines("age.log")).toEqual([]);
+    expect(
+      vault(["unlock", "bitwarden", "--password-sheet", "--reason", "r", "--timeout", "5"], {
+        FAKE_ASK_EXIT: "2",
+      }).code,
+    ).toBe(2);
+  });
+});
+
+describe("forget", () => {
+  it("deletes the sealed file, and is fine when there is none", () => {
+    sealed("1password", "pw");
+    expect(vault(["forget", "1password"]).code).toBe(0);
+    expect(existsSync(join(dir, "1password.age"))).toBe(false);
+    expect(existsSync(join(dir, "1password.identity"))).toBe(true);
+    expect(vault(["forget", "1password"]).code).toBe(0);
+  });
+});
+
+describe("arguments", () => {
+  it.each([
+    ["an unknown subcommand", ["approve", "1password"]],
+    ["an unknown provider", ["unlock", "lastpass", "--reason", "r", "--timeout", "5"]],
+    ["no provider", ["forget"]],
+    ["an option of another subcommand", ["keygen", "1password", "--from-keychain"]],
+    ["two sources", ["seal", "1password", "--from-keychain", "--from-stdin"]],
+    ["unlock without a reason", ["unlock", "1password", "--timeout", "5"]],
+    ["unlock without a timeout", ["unlock", "1password", "--reason", "r"]],
+    ["a zero timeout", ["unlock", "1password", "--reason", "r", "--timeout", "0"]],
+    ["a timeout over 600", ["unlock", "1password", "--reason", "r", "--timeout", "601"]],
+    ["capabilities with an argument", ["capabilities", "1password"]],
+  ])("refuses %s with 64, prompting nothing", (_, args) => {
+    const r = vault(args);
+    expect(r.code).toBe(64);
+    expect(lines("helper.log")).toEqual([]);
+  });
+});
