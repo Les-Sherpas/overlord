@@ -51,6 +51,12 @@ fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
         profile: profile(ctx).unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
         model: ctx.args.str("model").map(str::to_owned),
         prompt: prompt(ctx)?.unwrap_or_default(),
+        repo: ctx.inputs.repo_arg(
+            ctx.args
+                .str("repo")
+                .map(str::trim)
+                .filter(|r| !r.is_empty()),
+        )?,
         enabled: !ctx.args.flag("paused"),
     };
     answer(&user::add(

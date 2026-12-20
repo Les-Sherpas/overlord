@@ -466,6 +466,174 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     assert_eq!((paused.enabled, paused.proposed_by), (false, None));
 }
 
+// repository
+
+#[test]
+fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path() {
+    let fx = Fx::new();
+    let app = fx.app.to_string_lossy().into_owned();
+    let site = fx.site.to_string_lossy().into_owned();
+    for (name, given, clone) in [
+        ("by-path", site.as_str(), &site),
+        ("by-origin", "acme/app", &app),
+        ("by-name", "app", &app),
+        ("by-prefix", "si", &site),
+    ] {
+        let added = user::add(
+            &fx.db(),
+            fx.repos(),
+            KEY,
+            &worker(name, Some(given)),
+            &Author::User,
+            T0,
+        )
+        .unwrap();
+        assert_eq!(added.repo.as_ref(), Some(clone), "{name}: {given}");
+        assert_eq!(
+            user::show(&fx.db(), KEY, name).unwrap().repo.as_ref(),
+            Some(clone),
+            "{name}: stored"
+        );
+    }
+    let documentalist = user::add(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        &ScheduleDraft {
+            repo: Some("  ".to_owned()),
+            ..draft("reads-nothing")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        documentalist.repo, None,
+        "a blank repo is none, and a documentalist needs none"
+    );
+}
+
+#[test]
+fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
+    let fx = Fx::new();
+    for (given, says) in [
+        ("nothing", "--repo nothing: no clone matches under"),
+        ("acme/other", "--repo acme/other: no clone under"),
+        ("/no/such/dir", "--repo /no/such/dir: no such directory"),
+    ] {
+        let refused = user::add(
+            &fx.db(),
+            fx.repos(),
+            KEY,
+            &worker("fixes", Some(given)),
+            &Author::User,
+            T0,
+        )
+        .unwrap_err();
+        assert!(refused.message().contains(says), "{given}: {refused}");
+        assert!(
+            find_row(&fx.db(), KEY, "fixes").unwrap().is_none(),
+            "{given}"
+        );
+    }
+    let refused = user::add(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        &ScheduleDraft {
+            repo: Some("nothing".to_owned()),
+            ..draft("digest")
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        refused.message().contains("no clone matches"),
+        "a documentalist's repo is checked too: {refused}"
+    );
+}
+
+#[test]
+fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_add_and_edit() {
+    let fx = Fx::new();
+    let refused = user::add(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        &worker("fixes", None),
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        Error::refused(
+            "workspace /test/workspace names no repository: pass --repo <path|owner/name|name> for the clone this ticket works in"
+        )
+    );
+    assert!(find_row(&fx.db(), KEY, "fixes").unwrap().is_none());
+
+    fx.add("digest", &Author::User);
+    let to_worker = user::edit(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        "digest",
+        &ScheduleChange {
+            profile: Some("worker".to_owned()),
+            ..ScheduleChange::default()
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        to_worker.message().contains("names no repository"),
+        "{to_worker}"
+    );
+    let edited = user::edit(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        "digest",
+        &ScheduleChange {
+            profile: Some("worker".to_owned()),
+            repo: Some(Some("acme/app".to_owned())),
+            ..ScheduleChange::default()
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        (edited.profile.as_str(), edited.repo.as_deref()),
+        ("worker", fx.app.to_str())
+    );
+    let cleared = user::edit(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        "digest",
+        &ScheduleChange {
+            repo: Some(None),
+            ..ScheduleChange::default()
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        cleared.message().contains("names no repository"),
+        "a worker's repo is not cleared where the workspace names none: {cleared}"
+    );
+    assert_eq!(
+        user::show(&fx.db(), KEY, "digest").unwrap().repo.as_deref(),
+        fx.app.to_str(),
+        "a refused edit changes nothing"
+    );
+}
+
 // system rows
 
 #[tokio::test]
@@ -501,7 +669,15 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
     for refused in refusals {
         assert_eq!(refused, Error::refused(system));
     }
-    let clash = user::add(&fx.db(), KEY, &draft("backup"), &Author::User, T0).unwrap_err();
+    let clash = user::add(
+        &fx.db(),
+        fx.repos(),
+        KEY,
+        &draft("backup"),
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
     assert!(
         clash.message().contains("a system schedule named backup"),
         "{}",
