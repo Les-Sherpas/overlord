@@ -137,7 +137,10 @@ function binds(compose: ComposeFile, service: string, vars: Record<string, strin
   return (compose.services[service]?.volumes ?? []).flatMap((m) => {
     // A short-syntax entry is a named volume here; a path source would be a bind the test must see.
     if (typeof m === "string") {
-      expect({ service, mount: m }).toEqual({ service, mount: expect.stringMatching(/^[a-z-]+:/u) });
+      expect({ service, mount: m }).toEqual({
+        service,
+        mount: expect.stringMatching(/^[a-z-]+:/u),
+      });
       return [];
     }
     if (m.type !== "bind") return [];
@@ -149,8 +152,7 @@ function binds(compose: ComposeFile, service: string, vars: Record<string, strin
 describe("compose.yml", () => {
   it("lets only the vault node mount the vault's token and its directory, never the node or a forwarder", () => {
     const compose = composeFile();
-    const mounts = (name: string): string =>
-      JSON.stringify(compose.services[name]?.volumes ?? []);
+    const mounts = (name: string): string => JSON.stringify(compose.services[name]?.volumes ?? []);
     for (const name of Object.keys(compose.services).filter((n) => n !== "vault")) {
       expect({ name, vaultToken: mounts(name).includes("vault.token") }).toEqual({
         name,
@@ -559,7 +561,13 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     joined("");
     expect(up().status).toBe(0);
     expect(statSync(join(home, ".omp/browser-relay/endpoints")).isDirectory()).toBe(true);
-    for (const bad of [home, join(home, ".config"), join(home, "Library/LaunchAgents"), join(home, ".ssh"), "/tmp"]) {
+    for (const bad of [
+      home,
+      join(home, ".config"),
+      join(home, "Library/LaunchAgents"),
+      join(home, ".ssh"),
+      "/tmp",
+    ]) {
       rmSync(join(home, "secretive.sock"), { force: true });
       joined(`OVERLORD_NODE_REPLICA_HOME=${bad}\n`);
       const run = up();
@@ -603,7 +611,12 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
       const [source = ""] = b.split(" -> ");
       // No source is the home, an ancestor of a Mac-side control, or the node's config, share or state directory.
       expect(source === real || source === home).toBe(false);
-      for (const control of [".config/overlord-mac-node", ".local/share/overlord-mac-node", "Library", ".ssh"]) {
+      for (const control of [
+        ".config/overlord-mac-node",
+        ".local/share/overlord-mac-node",
+        "Library",
+        ".ssh",
+      ]) {
         expect({ b, control, covers: `${real}/${control}/`.startsWith(`${source}/`) }).toEqual({
           b,
           control,
@@ -620,7 +633,10 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     writeFileSync(join(src, "known_hosts"), "github.com ssh-ed25519 AAAA\n");
     writeFileSync(join(src, "ssh-keys"), "github\nnetcup\n");
     // The fake docker keeps the tar it is fed on stdin, and the key names it is handed.
-    script("docker", `echo "$@" >>"$HOME/docker.log"; case "$*" in *"-i "*) cat >"$HOME/node-home.tar" ;; esac`);
+    script(
+      "docker",
+      `echo "$@" >>"$HOME/docker.log"; case "$*" in *"-i "*) cat >"$HOME/node-home.tar" ;; esac`,
+    );
     cpSync(join(bin, "docker"), join(home, ".orbstack/bin/docker"));
     expect(up().status).toBe(0);
     const log = readFileSync(join(home, "docker.log"), "utf8");
@@ -963,7 +979,11 @@ describe("overlord-mac-node pull under launchd's bare PATH", () => {
       "sesame",
       `case "$1" in aws) echo "AWS_ACCESS_KEY_ID=a AWS_SECRET_ACCESS_KEY=b AWS_SESSION_TOKEN=c" ;; *) echo pw ;; esac`,
     );
-    put(join(home, ".orbstack/bin"), "curl", `cat >/dev/null; echo '<Account>123456789012</Account>'`);
+    put(
+      join(home, ".orbstack/bin"),
+      "curl",
+      `cat >/dev/null; echo '<Account>123456789012</Account>'`,
+    );
     put(
       join(home, ".orbstack/bin"),
       "docker",
