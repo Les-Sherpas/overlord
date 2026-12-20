@@ -187,7 +187,14 @@ fn a_worker_never_loosens_the_push_ladder_itself() {
 #[test]
 fn a_force_yes_is_requested_and_given_only_under_the_ask_mode() {
     let s = Suite::new();
-    level(&s, "ask-every-time");
+    store_value(
+        &s.db(),
+        KEY,
+        crate::config::stored::PROTECTED_PUSH,
+        "ask-every-time",
+        0.0,
+    )
+    .unwrap();
     let force = [
         "--repo", REPO, "--branch", "main", "--force", "--old", "aaaaaaa", "--new", "bbbbbbb",
     ];
@@ -212,7 +219,7 @@ fn a_force_yes_is_requested_and_given_only_under_the_ask_mode() {
         ],
     );
     assert_eq!(worker_set.code, 1, "{}", worker_set.out);
-    store_value(&s.db(), KEY, crate::config::stored::FORCE_PUSH, "ask", T0).unwrap();
+    store_value(&s.db(), KEY, crate::config::stored::FORCE_PUSH, "ask", 0.0).unwrap();
     let asked = push(&s, Some(ANN), "request", &force);
     assert_eq!(asked.code, 0, "{}", asked.err);
     assert_eq!(asked.json()["force"], json!(true));

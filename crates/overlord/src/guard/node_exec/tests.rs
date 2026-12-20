@@ -279,10 +279,7 @@ fn an_ask_force_yes_covers_one_force_push_and_guard_push_on_refuses_them_all() {
         "o/r",
         "main",
         LEAD,
-        crate::merge::push_grants::Tips {
-            old: Some("aaaaaaa"),
-            new: Some("bbbbbbb"),
-        },
+        crate::merge::push_grants::Tips::default(),
         LEAD,
         T0,
     )
@@ -295,6 +292,35 @@ fn an_ask_force_yes_covers_one_force_push_and_guard_push_on_refuses_them_all() {
     );
     assert_refused(&db, &force, "git-push-protected");
     assert_refused(&db, &push_main(&["--delete"], "main"), "git-push-protected");
+
+    // A yes naming the old tip covers only a lease pinning that tip.
+    crate::merge::push_grants::grant_force(
+        &db,
+        KEY,
+        "o/r",
+        "main",
+        LEAD,
+        crate::merge::push_grants::Tips {
+            old: Some(&SHA[..7]),
+            new: None,
+        },
+        LEAD,
+        T0,
+    )
+    .unwrap();
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(
+        &db,
+        &push_main(&["--force-with-lease=main:fedcba9"], "HEAD:main"),
+        "git-push-protected",
+    );
+    assert_eq!(
+        verdict(
+            &db,
+            &push_main(&[&format!("--force-with-lease=main:{SHA}")], "HEAD:main")
+        ),
+        None
+    );
 
     store_value(&db, KEY, PROTECTED_PUSH, "on", T0).unwrap();
     store_value(&db, KEY, FORCE_PUSH, "allow", T0).unwrap();

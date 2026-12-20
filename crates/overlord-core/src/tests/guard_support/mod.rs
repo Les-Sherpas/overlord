@@ -330,7 +330,7 @@ impl Probe for World {
         Ok(self
             .force
             .get(&format!("{repo}@{branch}"))
-            .copied()
+            .cloned()
             .unwrap_or_default())
     }
 

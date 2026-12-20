@@ -1428,6 +1428,8 @@ fn a_force_push_follows_the_force_mode_and_is_recorded_with_its_lease() {
         "git push --force-with-lease=main:origin/main origin main",
         "git push --force-with-lease=main:abc origin main",
         "git push --force-with-lease=main:abcdef0 --force origin main",
+        "git push --force-with-lease=main --force-with-lease=main:abcdef0 origin main",
+        "git push --force-with-lease=main:abcdef0 --force-with-lease=main origin main",
     ];
     let pinned = [
         format!("git push --force-with-lease=main:{SHA} origin main"),

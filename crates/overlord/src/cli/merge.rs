@@ -1846,8 +1846,8 @@ async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
             mode,
             format!(
                 "{caller} asks to FORCE-push `{branch}` of {repo}: it rewrites the branch's history (old tip {}, new tip \
-                 {}). `{FORCE_PUSH}` is `{mode}`; the yes covers one force push and stands for the `{PROTECTED_PUSH}` \
-                 yes. If the user says yes: `merge push ask --repo {repo} --branch {branch} --session {caller} \
+                 {}). `{FORCE_PUSH}` is `{mode}`; the yes covers one force push (with an old tip, only a lease pinning \
+                 it) and stands for the `{PROTECTED_PUSH}` yes. If the user says yes: `merge push ask --repo {repo} --branch {branch} --session {caller} \
                  --force{flags}`.",
                 shown(old.as_deref()),
                 shown(new.as_deref()),

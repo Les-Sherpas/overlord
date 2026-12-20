@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::guard::argv::{ValueOption, option_at, positionals};
 use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::target::in_scratch_area;
-use crate::guard::{ForcePush, Forced, ProtectedPush, RepoForm, Rule, Run, ScanKind};
+use crate::guard::{Forced, ProtectedPush, RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
     Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, current_branch, deeper,
@@ -878,14 +878,17 @@ impl PushForce {
             return Some(Forced::Unpinned);
         }
         let branch = branch_name(dst);
-        let (_, expect) = self
+        let mut naming = self
             .leases
             .iter()
-            .rev()
-            .find(|(refname, _)| branch_name(refname) == branch)?;
-        Some(match expect {
-            Some(sha) => Forced::Lease(sha.clone()),
-            None => Forced::Unpinned,
+            .filter(|(refname, _)| branch_name(refname) == branch)
+            .map(|(_, expect)| expect);
+        // git applies the first lease naming the ref; any lease on it that pins no sha makes it unpinned, so a reading
+        // that differs from git's in order can never pass for pinned.
+        let first = naming.next()?;
+        Some(match first {
+            Some(sha) if naming.all(Option::is_some) => Forced::Lease(sha.clone()),
+            _ => Forced::Unpinned,
         })
     }
 }
@@ -1309,11 +1312,7 @@ fn settle_push(
     for aim in aims {
         let allowed = match &aim.forced {
             None => ctx.probe.protected_push(&slug, &aim.branch)?,
-            Some(forced) => match ctx.probe.force_push(&slug, &aim.branch)? {
-                ForcePush::Any => true,
-                ForcePush::PinnedLease => matches!(forced, Forced::Lease(_)),
-                ForcePush::Refused => false,
-            },
+            Some(forced) => ctx.probe.force_push(&slug, &aim.branch)?.lets(forced),
         };
         if !allowed {
             return refused();

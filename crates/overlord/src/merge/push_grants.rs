@@ -11,7 +11,7 @@
 //! push to that branch (under `on` nothing forces), and the force mode must let it force: `refuse` (the default) never,
 //! `with-lease` only a lease pinning the old tip, `allow` any, `ask` only with a force yes the user gave that session
 //! for that branch (table `protected_force_push_grant`), which stands for its `guard.push` yes and is spent by the
-//! push. Every force push let through is recorded, its lease with it. A branch deletion stays refused at every level:
+//! push; one naming the old tip covers only a lease pinning it, and a write of either setting voids every force yes. Every force push let through is recorded, its lease with it. A branch deletion stays refused at every level:
 //! the guard's rule (`overlord_core::guard::rules::git`) never asks either setting about it.
 //!
 //! A session never authorises itself: it requests (`merge push request`: a notice to the main session and a line on
@@ -208,25 +208,45 @@ fn read_force_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<Force
     Ok(rows)
 }
 
-/// Whether `session` holds a force yes for `branch` of `repo`.
+/// When `guard.push` or `guard.push-force` was last written for `key`: a force yes given before then is void, so a
+/// change of either (to `refuse` and back to `ask`, `guard.push` to `on` and back) resurrects none.
+fn settings_changed_ts(db: &Db, key: &str) -> Result<Option<f64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(updated_ts) FROM settings WHERE workspace=?1 AND id IN (?2, ?3)",
+        params![key, PROTECTED_PUSH, FORCE_PUSH],
+        |r| r.get(0),
+    )?)
+}
+
+/// The force yeses of `key` (of `repo` alone when named) that hold now: `guard.push-force` at `ask`, and each given
+/// after the last write of either setting.
+fn holding_force_grants(db: &Db, key: &str, repo: Option<&str>) -> Result<Vec<ForceGrant>, Error> {
+    if force_mode(db, key)? != "ask" {
+        return Ok(Vec::new());
+    }
+    let changed = settings_changed_ts(db, key)?;
+    Ok(read_force_grants(db, key, repo)?
+        .into_iter()
+        .filter(|g| changed.is_none_or(|ts| g.granted_ts >= ts))
+        .collect())
+}
+
+/// The force yes `session` holds for `branch` of `repo`, when one holds.
 fn force_grant_held(
     db: &Db,
     key: &str,
     repo: &str,
     branch: &str,
     session: &str,
-) -> Result<bool, Error> {
-    Ok(read_force_grants(db, key, Some(repo))?
-        .iter()
-        .any(|g| g.branch == branch && g.session == session))
+) -> Result<Option<ForceGrant>, Error> {
+    Ok(holding_force_grants(db, key, Some(repo))?
+        .into_iter()
+        .find(|g| g.branch == branch && g.session == session))
 }
 
-/// Every force yes that holds now (only under `ask`): what `merge push status` lists.
+/// Every force yes that holds now: what `merge push status` lists.
 pub fn force_grants(db: &Db, key: &str) -> Result<Vec<ForceGrant>, Error> {
-    if force_mode(db, key)? != "ask" {
-        return Ok(Vec::new());
-    }
-    read_force_grants(db, key, None)
+    holding_force_grants(db, key, None)
 }
 
 /// What a force push to `branch` of `repo` may do at `now` when `session` runs it: what the guard's probe answers. It
@@ -250,8 +270,14 @@ pub fn force_allowed(
         "allow" if pushes()? => ForcePush::Any,
         "with-lease" if pushes()? => ForcePush::PinnedLease,
         "ask" => match session {
-            Some(session) if force_grant_held(db, key, repo, branch, session)? => ForcePush::Any,
-            _ => ForcePush::Refused,
+            Some(session) => match force_grant_held(db, key, repo, branch, session)? {
+                Some(ForceGrant {
+                    old_sha: Some(old), ..
+                }) => ForcePush::LeaseOn(old),
+                Some(_) => ForcePush::Any,
+                None => ForcePush::Refused,
+            },
+            None => ForcePush::Refused,
         },
         _ => ForcePush::Refused,
     })
@@ -646,11 +672,7 @@ fn record_force_push(
     now: f64,
 ) -> Result<(), Error> {
     let mode = force_mode(db, key)?;
-    let lets = match force_allowed(db, key, repo, branch, Some(session), now)? {
-        ForcePush::Any => true,
-        ForcePush::PinnedLease => matches!(forced, Forced::Lease(_)),
-        ForcePush::Refused => false,
-    };
+    let lets = force_allowed(db, key, repo, branch, Some(session), now)?.lets(forced);
     if !lets {
         return Err(Error::refused(format!(
             "`{FORCE_PUSH}` `{mode}` and `{PROTECTED_PUSH}` `{}` let {session} no such force push to `{branch}` of {repo}: no push to record",
@@ -1061,7 +1083,7 @@ mod tests {
         let db = world();
         set_level(&db, "ask-every-time");
         let tips = Tips {
-            old: Some("aaaaaaa"),
+            old: Some("0123456"),
             new: Some("bbbbbbb"),
         };
         for mode in ["refuse", "with-lease", "allow"] {
@@ -1098,9 +1120,26 @@ mod tests {
             "ask"
         );
         let given = grant_force(&db, KEY, REPO, "main", ANN, tips, LEAD, T0).unwrap();
-        assert_eq!(given.old_sha.as_deref(), Some("aaaaaaa"));
+        assert_eq!(given.old_sha.as_deref(), Some("0123456"));
         assert_eq!(force_grants(&db, KEY).unwrap().len(), 1);
-        assert_eq!(force_for(&db, ANN), ForcePush::Any);
+        assert_eq!(
+            force_for(&db, ANN),
+            ForcePush::LeaseOn("0123456".to_owned()),
+            "a yes naming the old tip covers only a lease on it"
+        );
+        assert!(record_push(&db, KEY, ANN, (REPO, "main"), Some(&Forced::Unpinned), T0).is_err());
+        assert!(
+            record_push(
+                &db,
+                KEY,
+                ANN,
+                (REPO, "main"),
+                Some(&Forced::Lease("fedcba9876".to_owned())),
+                T0
+            )
+            .is_err(),
+            "a lease on another tip"
+        );
         assert_eq!(force_for(&db, BOB), ForcePush::Refused);
         assert!(
             !can(&db, "main", ANN, T0),
@@ -1119,6 +1158,11 @@ mod tests {
         assert_eq!(force_grants(&db, KEY).unwrap(), Vec::<ForceGrant>::new());
         grant_force(&db, KEY, REPO, "main", ANN, Tips::default(), LEAD, T0).unwrap();
         assert_eq!(
+            force_for(&db, ANN),
+            ForcePush::Any,
+            "a yes naming no tip covers any force"
+        );
+        assert_eq!(
             revoke(&db, KEY, REPO, Some("main"), Some(ANN), LEAD, T0).unwrap(),
             1
         );
@@ -1126,8 +1170,8 @@ mod tests {
         assert_eq!(
             lines(&db),
             [
-                "Ann asked for a yes to FORCE-push `main` of o/r (aaaaaaa → bbbbbbb).",
-                "Lead gave Ann a yes to FORCE-push `main` of o/r (aaaaaaa → bbbbbbb).",
+                "Ann asked for a yes to FORCE-push `main` of o/r (0123456 → bbbbbbb).",
+                "Lead gave Ann a yes to FORCE-push `main` of o/r (0123456 → bbbbbbb).",
                 "Ann FORCE-pushed `main` of o/r (lease on 0123456789ab, `guard.push-force` `ask`).",
                 "Lead gave Ann a yes to FORCE-push `main` of o/r.",
                 "Lead ended Ann's yes to FORCE-push `main` of o/r.",
@@ -1158,6 +1202,29 @@ mod tests {
                 "Ann FORCE-pushed `main` of o/r (lease on 0123456789ab, `guard.push-force` `with-lease`).",
                 "Ann pushed to `main` of o/r (`guard.push`).",
             ]
+        );
+    }
+
+    /// A force yes is void once either setting is written after it: `refuse` and back to `ask`, or `guard.push` `on` and
+    /// back, resurrects none.
+    #[test]
+    fn a_force_yes_given_before_a_settings_change_is_void() {
+        let db = world();
+        set_level(&db, "off");
+        set_force(&db, "ask");
+        grant_force(&db, KEY, REPO, "main", ANN, Tips::default(), LEAD, T0 + 1.0).unwrap();
+        assert_eq!(force_for(&db, ANN), ForcePush::Any);
+        store_value(&db, KEY, FORCE_PUSH, "refuse", T0 + 2.0).unwrap();
+        store_value(&db, KEY, FORCE_PUSH, "ask", T0 + 3.0).unwrap();
+        assert_eq!(force_for(&db, ANN), ForcePush::Refused, "mode changed");
+        assert_eq!(force_grants(&db, KEY).unwrap(), Vec::<ForceGrant>::new());
+        grant_force(&db, KEY, REPO, "main", ANN, Tips::default(), LEAD, T0 + 4.0).unwrap();
+        store_value(&db, KEY, PROTECTED_PUSH, "on", T0 + 5.0).unwrap();
+        store_value(&db, KEY, PROTECTED_PUSH, "off", T0 + 6.0).unwrap();
+        assert_eq!(
+            force_for(&db, ANN),
+            ForcePush::Refused,
+            "guard.push changed"
         );
     }
 }

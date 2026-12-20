@@ -195,7 +195,7 @@ const FORCE_PUSH_OPTIONS: &[StoredOption] = &[
     StoredOption {
         value: "ask",
         label: "Ask",
-        description: "Refused until the user says yes to that force push of that branch for that session; its push spends the yes.",
+        description: "Refused until the user says yes to that force push of that branch for that session; its push spends the yes. A yes naming the old tip covers only `--force-with-lease=<branch>:<that tip>`.",
     },
     StoredOption {
         value: "with-lease",
@@ -1048,7 +1048,8 @@ pub const STORED: &[StoredSpec] = &[
              default branch. The row above must let it push to that branch too: under `on` every force push is refused. \
              Refuse: never. Ask: refused until the user says yes to that force push of that branch for that session \
              (the session asks with `merge push request` and `force`; the main session gives it with `merge push ask` \
-             and `force` on your word); the yes stands for the row above's and its push spends it. With a pinned lease: \
+             and `force` on your word); the yes stands for the row above's and its push spends it; one naming the old \
+             tip covers only a lease pinning that tip; changing either row voids every force yes. With a pinned lease: \
              only `--force-with-lease=<branch>:<sha>` goes through; `--force` and a lease with no sha stay refused. \
              Allow: any force push. Each force push let through is recorded on its ticket. A branch deletion stays \
              refused whatever this says."

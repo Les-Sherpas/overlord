@@ -293,7 +293,7 @@ pub struct RowRef {
 /// What a force push to one protected branch may do for the calling session, as overlordd answers it from
 /// `guard.push-force` (and `guard.push`, which every push to a protected branch must pass too). An overlordd that
 /// predates the setting sends none: [`ForcePush::Refused`], the default setting's answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ForcePush {
     /// `refuse` (the default), `guard.push` at `on`, or `ask` with no live force yes for this session and branch.
@@ -301,8 +301,28 @@ pub enum ForcePush {
     Refused,
     /// `with-lease`: only a lease that pins the branch's expected sha (`--force-with-lease=<branch>:<sha>`).
     PinnedLease,
-    /// `allow`, or `ask` with a live force yes: any force push.
+    /// `ask` with a live force yes that names the old tip: only a lease pinning that tip ([`same_tip`]).
+    LeaseOn(String),
+    /// `allow`, or `ask` with a live force yes that names no old tip: any force push.
     Any,
+}
+
+impl ForcePush {
+    /// Whether this answer lets a push that forces as `forced` through.
+    pub fn lets(&self, forced: &Forced) -> bool {
+        match (self, forced) {
+            (ForcePush::Any, _) | (ForcePush::PinnedLease, Forced::Lease(_)) => true,
+            (ForcePush::LeaseOn(want), Forced::Lease(sha)) => same_tip(want, sha),
+            _ => false,
+        }
+    }
+}
+
+/// Whether two spellings of a commit sha, each at least 7 hex digits, name the same commit: case aside, one starts with
+/// the other.
+pub fn same_tip(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    a.len() >= 7 && b.len() >= 7 && (a.starts_with(&b) || b.starts_with(&a))
 }
 
 /// How one push forces a protected branch, as the guard reads its command line.
