@@ -331,6 +331,7 @@ describe("overlord-mac-node up", () => {
 echo "$@" >>"$HOME/docker.log"
 case " $* " in
   *" --entrypoint test "*) [ ! -e "$HOME/vault-unjoined" ] ;;
+  *" --entrypoint bw "*" login "*) case " $* " in *" --code "*) echo "$@" >"$HOME/bw-code-login" ;; *) [ ! -e "$HOME/bw-says" ] || { cat "$HOME/bw-says" >&2; exit 1; } ;; esac ;;
   *" --entrypoint op "*" account add "*) cat >"$HOME/op-stdin"; echo "$OP_SECRET_KEY" >"$HOME/op-key" ;;
   *" --entrypoint op "*" account list "*) cat "$HOME/op-accounts" 2>/dev/null || echo "[]" ;;
 esac
@@ -578,6 +579,30 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(helperLog()).toEqual(["capabilities"]);
       expect(dockerLog()).not.toContain("vault join");
       expect(dockerLog()).not.toContain("account add");
+    });
+
+    const BW = "OVERLORD_VAULT_BW_EMAIL=me@x.com\n";
+
+    it("Bitwarden: a two-step demand is answered from a second sheet, the code the only secret on a command line", () => {
+      joined(BW);
+      writeFileSync(join(home, "bw-says"), "Two-step login code required. Use --code.\n");
+      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "MASTER-PW\n123456" } });
+      expect(setup().status).toBe(0);
+      const login = readFileSync(join(home, "bw-code-login"), "utf8");
+      expect(login).toContain(
+        "login me@x.com --passwordenv OVERLORD_BW_PASSWORD --method 0 --code 123456 --raw",
+      );
+      expect(dockerLog()).not.toContain("MASTER-PW");
+    });
+
+    it("Bitwarden: a refused login stops with bw's words, asking no code", () => {
+      joined(BW);
+      writeFileSync(join(home, "bw-says"), "Username or password is incorrect.\n");
+      fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "WRONG-PW" } });
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(run.stderr.toString()).toContain("Username or password is incorrect.");
+      expect(helperLog().filter((l) => l.startsWith("ask"))).toHaveLength(1);
     });
 
     it("makes a new key when the fingers changed", () => {

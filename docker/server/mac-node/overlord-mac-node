@@ -33,7 +33,7 @@
 # (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName), OVERLORD_NODE_HUB_ROUTE.
 # The vault (`vault setup`): OVERLORD_VAULT_OP_ADDRESS and OVERLORD_VAULT_OP_EMAIL (the 1Password account, e.g.
 # <team>.1password.com), OVERLORD_VAULT_BW_EMAIL and OVERLORD_VAULT_BW_SERVER (Bitwarden; the server empty for
-# bitwarden.com); a provider is set up when its email is set.
+# bitwarden.com) and OVERLORD_VAULT_BW_METHOD (its two-step method: 0 authenticator app, the default; 1 email; 3 YubiKey); a provider is set up when its email is set.
 #
 # The vault node (design art-kteplztg §2) is the compose service `vault`: its own account (overlord-vault) and volume
 # (overlord-vault-home), and the vault token, which the helper lets call ask, capabilities, keygen, seal, unlock and
@@ -546,7 +546,7 @@ vault_op_account() {
 # code, when the server asks for one, from a second sheet. The session key `bw login` prints goes nowhere.
 # Already there: nothing.
 vault_bw_account() {
-  local img=$1 email=$2 server=${3:-} password code
+  local img=$1 email=$2 server=${3:-} password code said method
   if as_vault "$img" -- bw status 2>/dev/null | grep -qF "\"userEmail\":\"$email\""; then
     say "bitwarden: $email already logged in in the vault node"
     return 0
@@ -555,13 +555,20 @@ vault_bw_account() {
   say "bitwarden: logging in $email in the vault node: answer the sheet on this Mac (master password)"
   password=$(vault_ask "Log in to Bitwarden" password "Your Bitwarden master password, for $email.") \
     || die "bitwarden: no master password"
-  if ! OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
-    bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --raw >/dev/null 2>&1; then
+  if ! said=$(OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
+    bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --raw 2>&1 >/dev/null); then
+    # Only a two-step demand is answered with a code; a wrong password or a network error stops here, saying so.
+    case $(printf '%s' "$said" | tr '[:upper:]' '[:lower:]') in
+      *two-step* | *"two step"* | *--code*) ;;
+      *) die "bw login failed: $said" ;;
+    esac
+    method=$(setting OVERLORD_VAULT_BW_METHOD)
+    method=${method:-0}
     code=$(vault_ask "Log in to Bitwarden" code "Your Bitwarden two-step code, for $email.") \
       || die "bitwarden: no two-step code"
     OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
-      bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --method 0 --code "$code" --raw >/dev/null \
-      || die "bw login failed"
+      bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --method "$method" \
+      --code "$code" --raw >/dev/null || die "bw login failed"
   fi
   as_vault "$img" -- bw lock >/dev/null 2>&1 || true
 }
