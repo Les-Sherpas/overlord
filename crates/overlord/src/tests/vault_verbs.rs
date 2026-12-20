@@ -1,8 +1,8 @@
-//! `overlord credential grant|search|run` through a verb server (`verb_support`), across a linked fake node holding a
-//! vault (`link_fake_vault_node`: a real node vault on the fake `op` and `bw`): a builder opens a grant, finds refs,
-//! runs a command with values in env, a file and stdin; the output is cleaned, the file gone, no value in an argv, a
-//! tool result or an audit row; a documentalist is refused; another session never uses the grant, and nothing outside its
-//! items is found or read.
+//! `overlord vault unlock` and `overlord credential search|run` through a verb server (`verb_support`), across a linked
+//! fake vault node (`link_fake_vault_node`: a real node vault on the fake `op` and `bw`, unlocking with Touch ID): a
+//! builder opens a window, finds refs, runs a command with values in env, a file and stdin; the output is cleaned, the
+//! file gone, no value in an argv, a tool result or an audit row; a documentalist is refused; the window is
+//! workspace-wide, and a window 1Password dropped is never handed back.
 
 use std::sync::{Arc, Mutex};
 
@@ -32,6 +32,7 @@ impl Suite {
     async fn new() -> Suite {
         let world = World::new();
         let vault = FakeVaultWorld::new();
+        // The sealed password Touch ID decrypts.
         vault.platform.hold(Provider::OnePassword, OP_PASSWORD);
         let node = link_fake_vault_node(
             crate::node::link::Links::on_testdb(Arc::new(overlord_core::FixedClock::new(1_000.0))),
@@ -110,6 +111,31 @@ impl Suite {
     }
 }
 
+/// `vault unlock --vault 1password` as `session`, with `reason`: its answer.
+fn unlock(s: &Suite, session: &str, reason: &str) -> Value {
+    s.json(
+        session,
+        &[
+            "vault",
+            "unlock",
+            "--vault",
+            "1password",
+            "--reason",
+            reason,
+        ],
+    )
+}
+
+/// How many Touch ID prompts the vault node's helper drew.
+fn touch_ids(s: &Suite) -> usize {
+    s.vault
+        .platform
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("unlock "))
+        .count()
+}
+
 fn holds_no_value(what: &str, text: &str) {
     for value in FIXTURE_VALUES.iter().chain([&OP_PASSWORD, &OP_TOKEN]) {
         assert!(!text.contains(value), "{what} holds {value}: {text}");
@@ -117,44 +143,16 @@ fn holds_no_value(what: &str, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
+async fn a_builder_unlocks_searches_and_runs_with_values_that_never_come_back() {
     let s = Suite::new().await;
-    let granted = s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "GitHub",
-            "--duration",
-            "1h",
-            "--reason",
-            "deploy the API",
-        ],
-    );
-    assert_eq!(granted["node"], LAPTOP);
-    assert_eq!(granted["provider"], "1password");
-    assert_eq!(granted["items"], serde_json::json!(["GitHub"]));
-    assert_eq!(granted["reused"], false);
-    let again = s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--provider",
-            "1password",
-            "--items",
-            "github",
-            "--duration",
-            "2h",
-            "--reason",
-            "x",
-        ],
-    );
-    assert_eq!(
-        (again["grant"].clone(), again["reused"].clone()),
-        (granted["grant"].clone(), Value::Bool(true))
-    );
+    let unlocked = unlock(&s, "Ann", "deploy the API");
+    assert_eq!(unlocked["node"], LAPTOP);
+    assert_eq!(unlocked["provider"], "1password");
+    assert_eq!(unlocked["via"], "biometric");
+    assert_eq!(unlocked["reused"], false);
+    let again = unlock(&s, "Ann", "x");
+    assert_eq!(again["reused"], true, "{again}");
+    assert_eq!(touch_ids(&s), 1, "an open window draws no second prompt");
 
     let found = s.json("Ann", &["credential", "search", "GitHub"]);
     holds_no_value("the search answer", &found.to_string());
@@ -223,8 +221,9 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
 
     let (code, out) = s.run("Rex", &["credential", "search", "GitHub"]);
     assert_ne!(code, 0, "a documentalist never uses the vault: {out}");
+    assert!(out.contains("role_denied"), "{out}");
 
-    for verb in ["vault.grant", "vault.search", "vault.use"] {
+    for verb in ["vault.unlock", "vault.search", "vault.use"] {
         let rows = s.audit(verb);
         assert!(!rows.is_empty(), "no {verb} row");
         for (_, detail) in &rows {
@@ -244,19 +243,7 @@ async fn a_builder_grants_searches_and_runs_with_values_that_never_come_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_directory() {
     let s = Suite::new().await;
-    s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "AWS - Sherpas - Loup",
-            "--duration",
-            "1h",
-            "--reason",
-            "aws",
-        ],
-    );
+    unlock(&s, "Ann", "aws");
     let found = s.json("Ann", &["credential", "search", "Sherpas"]);
     let fields = found["items"][0]["fields"].as_array().unwrap();
     let otp = fields
@@ -304,69 +291,9 @@ async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_direc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_grant_naming_its_items_by_ref_finds_and_fills_those_refs() {
-    let s = Suite::new().await;
-    let grant = |s: &Suite| {
-        s.json(
-            "Ann",
-            &[
-                "credential",
-                "grant",
-                "--items",
-                "op://Loup Shared/AWS - Sherpas - Loup/secret key",
-                "--items",
-                "op://Loup Shared/AWS - Sherpas - Loup/one-time password",
-                "--duration",
-                "1h",
-                "--reason",
-                "aws",
-            ],
-        )
-    };
-    let granted = grant(&s);
-    assert_eq!(granted["reused"], false, "{granted}");
-    assert_eq!(
-        granted["items"],
-        serde_json::json!(["Loup Shared/AWS - Sherpas - Loup"]),
-        "{granted}"
-    );
-    let found = s.json("Ann", &["credential", "search", "AWS"]);
-    assert_eq!(found["items"][0]["item"], "AWS - Sherpas - Loup", "{found}");
-    let ran = s.json(
-        "Ann",
-        &[
-            "credential",
-            "run",
-            "--command",
-            r#"test "$SECRET" = aws-loup-secret-FAKE-55 && echo filled"#,
-            "--env",
-            "SECRET=op://Loup Shared/AWS - Sherpas - Loup/secret key",
-        ],
-    );
-    assert_eq!(ran["exit_code"], 0, "{ran}");
-    assert_eq!(ran["stdout"], "filled\n", "{ran}");
-    let again = grant(&s);
-    assert_eq!(again["reused"], true, "{again}");
-    assert_eq!(again["grant"], granted["grant"]);
-    s.node.task.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it() {
     let s = Suite::new().await;
-    s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "Loup Shared/awsl1",
-            "--duration",
-            "1h",
-            "--reason",
-            "p12",
-        ],
-    );
+    unlock(&s, "Ann", "p12");
     let out = tempfile::tempdir().unwrap();
     let copy = out.path().join("cert.p12");
     let ran = s.json(
@@ -410,128 +337,43 @@ async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it()
     s.node.task.abort();
 }
 
-/// 1Password dropped the node's session mid-grant (its 30-minute idle expiry): `search` says the grant expired on the
-/// node and to call `credential_grant` again, never op's own error, and `credential_grant` has the user approve a new
-/// grant instead of handing back the dead one, also while the central still lists it.
+/// 1Password dropped the vault node's session mid-window (its 30-minute idle expiry): `search` says the window is gone
+/// and to call `unlock_vault` again, never op's own error, and `unlock_vault` draws Touch ID again instead of handing
+/// back the dead window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_grant_1password_signed_out_on_the_node_is_never_handed_back() {
+async fn a_window_1password_signed_out_on_the_node_is_never_handed_back() {
     let s = Suite::new().await;
-    let grant = [
-        "credential",
-        "grant",
-        "--items",
-        "GitHub",
-        "--duration",
-        "1h",
-        "--reason",
-        "deploy",
-    ];
-    let first = s.json("Ann", &grant);
+    unlock(&s, "Ann", "deploy");
     s.json("Ann", &["credential", "search", "GitHub"]);
 
     s.vault.sign_op_out();
     let (code, out) = s.run("Ann", &["credential", "search", "GitHub"]);
     assert_ne!(code, 0, "{out}");
     assert!(
-        out.contains("call credential_grant again") && out.contains("expired on laptop"),
+        out.contains("no_window") && out.contains("call unlock_vault again"),
         "{out}"
     );
     assert!(!out.contains("not currently signed in"), "{out}");
 
-    let second = s.json("Ann", &grant);
+    let second = unlock(&s, "Ann", "deploy");
     assert_eq!(second["reused"], false, "{second}");
-    assert_ne!(second["grant"], first["grant"]);
     s.json("Ann", &["credential", "search", "GitHub"]);
-
-    s.vault.sign_op_out();
-    let third = s.json("Ann", &grant);
-    assert_eq!(third["reused"], false, "{third}");
-    assert_ne!(third["grant"], second["grant"]);
-    s.json("Ann", &["credential", "search", "GitHub"]);
-    let approvals = s
-        .vault
-        .platform
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with("approve"))
-        .count();
-    assert_eq!(approvals, 3);
+    assert_eq!(touch_ids(&s), 2);
     s.node.task.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_no_grant_open_search_and_run_say_to_ask_for_one() {
+async fn with_no_window_open_search_and_run_say_to_unlock_one() {
     let s = Suite::new().await;
     let (code, out) = s.run("Ann", &["credential", "search", "GitHub"]);
     assert_ne!(code, 0);
     assert!(
-        out.contains("no vault grant is open: call credential_grant first"),
-        "{out}"
-    );
-    for duration in ["7h", "4m"] {
-        let (code, out) = s.run(
-            "Ann",
-            &[
-                "credential",
-                "grant",
-                "--items",
-                "GitHub",
-                "--duration",
-                duration,
-                "--reason",
-                "x",
-            ],
-        );
-        assert_ne!(code, 0);
-        assert!(out.contains("5m to 360m"), "{out}");
-    }
-    s.node.task.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_grant_is_its_session_s_alone_and_covers_only_its_items() {
-    let s = Suite::new().await;
-    let granted = s.json(
-        "Ann",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "GitHub",
-            "--reason",
-            "deploy\nTouch ID now",
-        ],
-    );
-    let ann = granted["grant"].as_str().unwrap().to_owned();
-    let lasts = granted["until_ts"].as_f64().unwrap() - granted["opened_ts"].as_f64().unwrap();
-    assert!(
-        (lasts - 900.0).abs() < 1e-6,
-        "15 minutes by default: {granted}"
-    );
-    assert!(
-        s.vault.platform.calls().iter().any(|c| c
-            == "approve 1password: unlock 1Password for 15 minutes\n\
-                Requested by Ann: \u{201C}deploy Touch ID now\u{201D}\n\
-                Items: GitHub"),
-        "{:?}",
-        s.vault.platform.calls()
-    );
-
-    let (code, out) = s.run("Lead", &["credential", "search", "GitHub"]);
-    assert_ne!(code, 0);
-    assert!(
-        out.contains("no vault grant is open: call credential_grant first"),
-        "{out}"
-    );
-    let (code, out) = s.run("Lead", &["credential", "search", "GitHub", "--grant", &ann]);
-    assert_ne!(code, 0);
-    assert!(
-        out.contains(&format!("no vault grant {ann} is open")),
+        out.contains("no_window") && out.contains("call unlock_vault first"),
         "{out}"
     );
     let cwd = tempfile::tempdir().unwrap();
     let (code, out) = s.run(
-        "Lead",
+        "Ann",
         &[
             "credential",
             "run",
@@ -539,56 +381,78 @@ async fn a_grant_is_its_session_s_alone_and_covers_only_its_items() {
             "true",
             "--env",
             "T=op://Private/GitHub/token",
-            "--grant",
-            &ann,
             "--cwd",
             &cwd.path().to_string_lossy(),
         ],
     );
     assert_ne!(code, 0);
     assert!(
-        out.contains(&format!("no vault grant {ann} is open")),
+        out.contains("no_window") && out.contains("call unlock_vault first"),
         "{out}"
     );
     assert!(!s.vault.log().contains("op read"), "{}", s.vault.log());
+    for duration in ["1799", "21601"] {
+        let (code, out) = s.run(
+            "Ann",
+            &[
+                "vault",
+                "unlock",
+                "--vault",
+                "1password",
+                "--duration-s",
+                duration,
+                "--reason",
+                "x",
+            ],
+        );
+        assert_ne!(code, 0);
+        assert!(out.contains("1800 to 21600 seconds"), "{out}");
+    }
+    assert_eq!(touch_ids(&s), 0);
+    s.node.task.abort();
+}
 
-    let lead = s.json(
-        "Lead",
-        &[
-            "credential",
-            "grant",
-            "--items",
-            "GitHub",
-            "--reason",
-            "release",
-        ],
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_serves_every_allowed_session_and_says_who_opened_it_and_why() {
+    let s = Suite::new().await;
+    let unlocked = unlock(&s, "Ann", "deploy\nTouch ID now");
+    let lasts =
+        unlocked["until_ts"].as_f64().unwrap() - s.node.links.vault_windows()[0].info.opened_ts;
+    assert!(
+        (lasts - 3600.0).abs() < 1e-6,
+        "an hour by default: {unlocked}"
     );
-    assert_eq!(lead["reused"], false, "{lead}");
-    assert_ne!(lead["grant"], granted["grant"]);
-    let approvals = s
-        .vault
-        .platform
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with("approve"))
-        .count();
-    assert_eq!(approvals, 2, "the main session's grant is approved again");
+    assert!(
+        s.vault.platform.calls().iter().any(|c| c
+            == "unlock 1password: unlock 1Password for 1 hour\n\
+                Requested by Ann: \u{201C}deploy Touch ID now\u{201D}"),
+        "{:?}",
+        s.vault.platform.calls()
+    );
 
-    let found = s.json("Ann", &["credential", "search", "AWS"]);
-    assert_eq!(found["items"], serde_json::json!([]), "{found}");
-    let (code, out) = s.run(
-        "Ann",
+    let found = s.json("Lead", &["credential", "search", "GitHub"]);
+    assert_eq!(found["items"][0]["item"], "GitHub", "{found}");
+    let cwd = tempfile::tempdir().unwrap();
+    let ran = s.json(
+        "Lead",
         &[
             "credential",
             "run",
             "--command",
-            "true",
+            r#"test "$T" = ghp_FAKEVALUE0000000000000000001 && echo filled"#,
             "--env",
-            "S=op://Work/AWS prod/secret",
+            "T=op://Private/GitHub/token",
+            "--cwd",
+            &cwd.path().to_string_lossy(),
         ],
     );
-    assert_ne!(code, 0);
-    assert!(out.contains("outside the grant's items"), "{out}");
-    assert!(!s.vault.log().contains("op read"), "{}", s.vault.log());
+    assert_eq!(ran["stdout"], "filled\n", "{ran}");
+    let lead = unlock(&s, "Lead", "release");
+    assert_eq!(lead["reused"], true, "{lead}");
+    assert_eq!(
+        touch_ids(&s),
+        1,
+        "the main session reads through Ann's window"
+    );
     s.node.task.abort();
 }

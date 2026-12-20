@@ -8,8 +8,8 @@
 //!   session runs with the documentalist's standing, so the guard refuses it every commit, push, pull request and
 //!   merge) or `worktree` (a worktree and branch and the whole delivery cycle, the worker's standing and rules);
 //! - its [`ToolGroup`]s, a fixed catalogue of overlord tools on top of its ticket verbs;
-//! - which vault providers its sessions use (`credential_grant`, `unlock_vault`, `get_credential` and the rest), none
-//!   to all of [`Provider::ALL`];
+//! - which vault providers its sessions use (`unlock_vault`, `search_credential`, `get_credential`,
+//!   `with_credentials`), none to all of [`Provider::ALL`];
 //! - its model (none: its placement's built-in's) and its prompt, read as its brief in place of the built-in's own part.
 //!
 //! The hard limits apply to every role whatever its row says: no session merges, a push or force push to a protected

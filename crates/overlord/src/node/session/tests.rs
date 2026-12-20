@@ -123,7 +123,6 @@ fn node_with(exec: FakeExec) -> Node {
                 std::sync::Arc::new(crate::node::local_approval::NoConfirm),
                 &std::env::temp_dir(),
             ),
-            vault: None,
             follow: None,
             mesh_relay: None,
         },

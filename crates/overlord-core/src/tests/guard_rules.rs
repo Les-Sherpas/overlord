@@ -3937,7 +3937,7 @@ fn removing_a_vault_session_or_the_credential_verbs_runs() {
         "read -r line < notes.txt",
         "printf -v out '%s' BW_SESSION",
         "echo BW_SESSION=x",
-        "mcp__overlord_credential_grant --provider 1password --reason 'deploy key'",
+        "mcp__overlord_unlock_vault --vault 1password --reason 'deploy key'",
         "mcp__overlord_with_credentials --command 'gh auth status' --env '{\"GH_TOKEN\":\"op://V/I/token\"}'",
     ] {
         assert_eq!(check(command, &World::default(), &ann()), None, "{command}");

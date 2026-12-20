@@ -149,7 +149,6 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "question withdraw"
         // The user's password manager: the verbs admit the user, builders and the main session, and refuse every other
         // session (the orchestrator, documentalists).
-        | "credential grant"
         | "credential search"
         | "credential run"
         | "credential get"
@@ -265,8 +264,8 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "prompt unset"
         | "restore"
         | "memory init"
-        // Which machines run sessions and hold the user's vault grants is the user's alone: a main session talked into it
-        // could add a machine or cut the laptop off.
+        // Which machines run sessions and hold the user's vault is the user's alone: a main session talked into it could
+        // add a machine or cut the laptop off.
         | "node enroll"
         | "node revoke" => Access::User,
 

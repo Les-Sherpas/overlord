@@ -9312,7 +9312,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Every enrolled node with its online state and vault capabilities, and every grant the nodes hold open",
+            "description": "Every enrolled node with its online state and vault capabilities, and every window the online nodes hold open",
             "content": {
               "application/json": {
                 "schema": {
@@ -9332,97 +9332,6 @@
             }
           }
         }
-      }
-    },
-    "/api/vault/grants/{grant}/revoke": {
-      "post": {
-        "tags": [
-          "vault"
-        ],
-        "responses": {
-          "200": {
-            "description": "The pane after the revoke: the node signed the grant out",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VaultView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such grant open",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Not the user's web session, or the node refused the revoke",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The grant's node is not connected",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "The node took the revoke and did not answer in time",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "grant",
-            "in": "path",
-            "description": "The grant's id",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ]
       }
     },
     "/api/vault/clean": {
@@ -39107,52 +39016,6 @@
           }
         }
       },
-      "VaultGrant": {
-        "type": "object",
-        "description": "A grant a node holds open: no secret in it.",
-        "required": [
-          "grant",
-          "node",
-          "node_name",
-          "provider",
-          "session",
-          "reason",
-          "opened_ts",
-          "until_ts"
-        ],
-        "properties": {
-          "grant": {
-            "type": "string",
-            "description": "The node's id for the grant."
-          },
-          "node": {
-            "type": "string",
-            "description": "The id of the node that holds it."
-          },
-          "node_name": {
-            "type": "string"
-          },
-          "provider": {
-            "$ref": "#/components/schemas/VaultProvider"
-          },
-          "session": {
-            "type": "string",
-            "description": "The session that asked for it (`user` for the user)."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Why, as the session said it."
-          },
-          "opened_ts": {
-            "type": "number",
-            "description": "When the user approved it (epoch seconds)."
-          },
-          "until_ts": {
-            "type": "number",
-            "description": "When it closes (epoch seconds)."
-          }
-        }
-      },
       "VaultNode": {
         "type": "object",
         "description": "An enrolled node as the vault pane shows it.",
@@ -39211,7 +39074,7 @@
       },
       "VaultProvider": {
         "type": "string",
-        "description": "A password manager a node grants access to.",
+        "description": "A password manager a vault node opens windows of.",
         "enum": [
           "1password",
           "bitwarden"
@@ -39271,12 +39134,21 @@
         },
         "additionalProperties": false
       },
+      "VaultVia": {
+        "type": "string",
+        "description": "How a window opened: Touch ID, the Mac's password sheet, or an SSH login on the vault node.",
+        "enum": [
+          "biometric",
+          "password",
+          "ssh"
+        ]
+      },
       "VaultView": {
         "type": "object",
-        "description": "The nodes and the grants they hold open.",
+        "description": "The nodes and the windows they hold open.",
         "required": [
           "nodes",
-          "grants"
+          "windows"
         ],
         "properties": {
           "nodes": {
@@ -39285,11 +39157,62 @@
               "$ref": "#/components/schemas/VaultNode"
             }
           },
-          "grants": {
+          "windows": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/VaultGrant"
+              "$ref": "#/components/schemas/VaultWindow"
             }
+          }
+        }
+      },
+      "VaultWindow": {
+        "type": "object",
+        "description": "An unlock window a vault node holds open: no secret in it. Workspace-wide: every allowed session reads through it.",
+        "required": [
+          "node",
+          "node_name",
+          "provider",
+          "via",
+          "opened_by",
+          "reason",
+          "opened_ts",
+          "until_ts"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The id of the node that holds it."
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/VaultProvider"
+          },
+          "via": {
+            "$ref": "#/components/schemas/VaultVia"
+          },
+          "opened_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The session whose `unlock_vault` opened it (`user` for the user); null when an SSH login opened it."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, as the session said it; null when an SSH login opened it."
+          },
+          "opened_ts": {
+            "type": "number",
+            "description": "When it opened (epoch seconds)."
+          },
+          "until_ts": {
+            "type": "number",
+            "description": "When it closes (epoch seconds)."
           }
         }
       },

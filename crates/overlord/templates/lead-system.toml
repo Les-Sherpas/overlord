@@ -90,7 +90,7 @@ what is {{ USER }}'s becomes your `question` to them (rule `ask-tools`), its ans
 [[rule]]
 id = "credentials"
 text = '''
-Credentials (passwords, tokens, keys) come only from `credential_grant`, `search_credential` and
+Credentials (passwords, tokens, keys) come only from `unlock_vault`, `search_credential`, `get_credential` and
 `with_credentials`. Getting credentials any other way is strictly forbidden.
 '''
 

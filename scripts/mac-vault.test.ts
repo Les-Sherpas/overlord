@@ -1,6 +1,6 @@
 // `bun test scripts/mac-vault.test.ts`: the vault's subcommands of the Mac helper (docker/server/mac-node/overlord-mac-vault),
 // on Linux, each subcommand's contract (arguments, exit codes, stdout, files) against fakes: the compiled Swift helper
-// (OVERLORD_MAC_HELPER_BIN: ask, approve, biometry-state, forget-item), `age` and `age-plugin-se`. PATH holds only the
+// (OVERLORD_MAC_HELPER_BIN: ask, biometry-state), `age` and `age-plugin-se`. PATH holds only the
 // fakes and the system tools the script uses, so a test removes `age` by not writing its fake.
 import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -66,10 +66,6 @@ case $1 in
   ask)
     [ -n "\${FAKE_ASK_EXIT:-}" ] && { echo cancelled >&2; exit "$FAKE_ASK_EXIT"; }
     printf '%s' "\${FAKE_ASK_OUT-typed pw}" ;;
-  approve)
-    [ -n "\${FAKE_APPROVE_EXIT:-}" ] && exit "$FAKE_APPROVE_EXIT"
-    printf '%s' "$FAKE_KEYCHAIN" ;;
-  forget-item) [ -z "\${FAKE_FORGET_FAIL:-}" ] || exit 5; echo "$3" >>"$HOME/forgot" ;;
   *) exit 64 ;;
 esac
 `,
@@ -236,38 +232,6 @@ describe("seal", () => {
     expect(existsSync(join(dir, "1password.age"))).toBe(false);
   });
 
-  it("--from-keychain: seals the item, opens it once, then deletes the item", () => {
-    vault(["keygen", "bitwarden"]);
-    const r = vault(["seal", "bitwarden", "--from-keychain"], { FAKE_KEYCHAIN: "kc pw" });
-    expect(r.code).toBe(0);
-    expect(lines("age.log").slice(-2)).toEqual(["-r", "-d"]);
-    expect(lines("forgot")).toEqual(["bitwarden"]);
-    expect(vault(["unlock", "bitwarden", "--reason", "r", "--timeout", "5"]).stdout).toBe("kc pw");
-  });
-
-  it("--from-keychain: keeps the item when the test unlock fails or is cancelled, and seals nothing", () => {
-    vault(["keygen", "bitwarden"]);
-    const failed = vault(["seal", "bitwarden", "--from-keychain"], {
-      FAKE_AGE_ERR: "age: se plugin: boom",
-      FAKE_KEYCHAIN: "kc",
-    });
-    expect(failed.code).toBe(6);
-    const cancelled = vault(["seal", "bitwarden", "--from-keychain"], {
-      FAKE_AGE_ERR: "age: se plugin: The operation was canceled.",
-      FAKE_KEYCHAIN: "kc",
-    });
-    expect(cancelled.code).toBe(1);
-    expect(lines("forgot")).toEqual([]);
-    expect(existsSync(join(dir, "bitwarden.age"))).toBe(false);
-  });
-
-  it("--from-keychain: answers 3 when there is no item", () => {
-    vault(["keygen", "bitwarden"]);
-    expect(vault(["seal", "bitwarden", "--from-keychain"], { FAKE_APPROVE_EXIT: "3" }).code).toBe(
-      3,
-    );
-  });
-
   it("answers 4 before keygen, and 6 on an empty password", () => {
     expect(vault(["seal", "1password", "--from-stdin"], {}, "pw").code).toBe(4);
     vault(["keygen", "1password"]);
@@ -372,11 +336,11 @@ describe("forget", () => {
 
 describe("arguments", () => {
   it.each([
-    ["an unknown subcommand", ["approve", "1password"]],
+    ["an unknown subcommand", ["rekey", "1password"]],
     ["an unknown provider", ["unlock", "lastpass", "--reason", "r", "--timeout", "5"]],
     ["no provider", ["forget"]],
-    ["an option of another subcommand", ["keygen", "1password", "--from-keychain"]],
-    ["two sources", ["seal", "1password", "--from-keychain", "--from-stdin"]],
+    ["an option of another subcommand", ["keygen", "1password", "--from-stdin"]],
+    ["seal from a source it no longer has", ["seal", "1password", "--from-keychain"]],
     ["unlock without a reason", ["unlock", "1password", "--timeout", "5"]],
     ["unlock without a timeout", ["unlock", "1password", "--reason", "r"]],
     ["a zero timeout", ["unlock", "1password", "--reason", "r", "--timeout", "0"]],

@@ -12,11 +12,11 @@
 #
 #   node token   $OVERLORD_MAC_HELPER_TOKEN_FILE (default ~/.config/overlord-mac-node/helper.token, written by
 #                `overlord-mac-node install`, mounted into the node's container, whose sessions share its uid and can
-#                read it): ask, confirm; and check, approve, store until the vault cutover removes them.
+#                read it): ask, confirm.
 #   vault token  $OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE (default ~/.config/overlord-mac-node/vault.token, mounted into
 #                the vault node alone): ask, capabilities, keygen, seal, unlock, forget.
 #
-# ask, confirm, check, approve and store are overlord-mac-helper.swift's, with its arguments and exit codes;
+# ask and confirm are overlord-mac-helper.swift's, with its arguments and exit codes;
 # capabilities, keygen, seal, unlock and forget are overlord-mac-vault's (beside this file), which this wrapper runs
 # with the compiled helper in $OVERLORD_MAC_HELPER_BIN. A subcommand off the token's row, an unknown one, a bad magic
 # line or argc out of range: exit 64, stderr says why, nothing runs.
@@ -38,7 +38,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 source=$here/overlord-mac-helper.swift
 identifier=io.spare-cycles.overlord.mac-helper
 # The token table: the subcommands each token may call.
-node_row=" ask confirm check approve store "
+node_row=" ask confirm "
 vault_row=" ask capabilities keygen seal unlock forget "
 vault_subcommands=" capabilities keygen seal unlock forget "
 
@@ -114,7 +114,7 @@ done
 case ${args[0]} in "" | *[[:space:]]*) refuse "bad subcommand name" ;; esac
 case "$node_row$vault_row" in
   *" ${args[0]} "*) ;;
-  *) refuse "unknown subcommand '${args[0]}' (ask, confirm, check, approve, store, capabilities, keygen, seal, unlock, forget)" ;;
+  *) refuse "unknown subcommand '${args[0]}' (ask, confirm, capabilities, keygen, seal, unlock, forget)" ;;
 esac
 case $row in *" ${args[0]} "*) ;; *) refuse "the $role token may not call ${args[0]} (it may call:$row)" ;; esac
 

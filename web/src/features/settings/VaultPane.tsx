@@ -1,28 +1,25 @@
 /**
- * Settings → Vault: the grants open now on the nodes' password managers, each with its Revoke, then each node with the
- * vaults it can open, whether it is online, the release it runs and its move to the central's release. An agent asks
- * for a grant with `credential_grant`; the user approves it with Touch ID on the Mac node, which signs in and holds the
- * session. Nothing here takes a password.
+ * Settings → Vault: the windows open now on the vault nodes' password managers, then each node with the vaults it can
+ * open, whether it is online, the release it runs and its move to the central's release. An agent opens a window with
+ * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node (or over SSH with no Mac online, where the
+ * server's SSH fallback is set up), and the node signs in and holds the session.
+ * Nothing here takes a password.
  */
 
 import { messageOf } from "@overlord/api/errors";
 import {
-  useRevokeVaultGrant,
-  type VaultGrantView,
   type VaultNodeView,
+  type VaultWindowView,
   vaultCapabilities,
   vaultQuery,
 } from "@overlord/api/vault";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { agoPast, clockTime, MINUTE_MS, msOf } from "@overlord/core/time";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { Badge } from "@/components/atoms/Badge";
-import { Button } from "@/components/atoms/Button";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Callout } from "@/components/molecules/Callout";
-import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { LIST_ITEM, ROW_LIST } from "./Row";
 
 /** Each password manager's name as its maker writes it; a capability this page does not know reads as sent. */
@@ -37,7 +34,7 @@ function providerName(provider: string): string {
 
 const HOUR_MINUTES = 60;
 
-/** What is left of a grant, in hours and minutes (`1h 5m left`); one past its deadline is closing on its node. */
+/** What is left of a window, in hours and minutes (`1h 5m left`); one past its deadline is closing on its node. */
 export function timeLeft(untilMs: number, now: number): string {
   const minutes = Math.floor((untilMs - now) / MINUTE_MS);
   if (untilMs <= now) {
@@ -51,49 +48,42 @@ export function timeLeft(untilMs: number, now: number): string {
   return hours === 0 ? `${rest}m left` : `${hours}h ${rest}m left`;
 }
 
-function GrantRow({
-  grant,
-  now,
-  revoking,
-  onRevoke,
-}: {
-  readonly grant: VaultGrantView;
-  readonly now: number;
-  readonly revoking: boolean;
-  readonly onRevoke: () => void;
-}) {
-  const until = msOf(grant.until_ts);
+/** How a window opened, as the user did it. */
+const VIA_NAMES: Readonly<Record<VaultWindowView["via"], string>> = {
+  biometric: "Touch ID",
+  password: "the Mac's password sheet",
+  ssh: "an SSH login",
+};
+
+function WindowRow({ window, now }: { readonly window: VaultWindowView; readonly now: number }) {
+  const until = msOf(window.until_ts);
   return (
     <li className={LIST_ITEM}>
       <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
         <span className="flex flex-wrap items-baseline gap-x-2">
-          <span className="font-medium">{providerName(grant.provider)}</span>
-          <span className="text-muted-foreground text-xs">on {grant.node_name}</span>
+          <span className="font-medium">{providerName(window.provider)}</span>
+          <span className="text-muted-foreground text-xs">on {window.node_name}</span>
         </span>
         {/* The agent's own words: they may hold a path or a URL with no break in it. */}
-        <span className="max-w-measure text-pretty wrap-anywhere">{grant.reason}</span>
+        {window.reason === null ? null : (
+          <span className="max-w-measure text-pretty wrap-anywhere">{window.reason}</span>
+        )}
         <span className="text-muted-foreground text-xs">
-          Asked by <span className="font-mono">{grant.session}</span>
-          {" · "}opened {agoPast(msOf(grant.opened_ts), now)}
+          {window.opened_by === null ? null : (
+            <>
+              Asked by <span className="font-mono">{window.opened_by}</span>
+              {" · "}
+            </>
+          )}
+          opened with {VIA_NAMES[window.via]} {agoPast(msOf(window.opened_ts), now)}
         </span>
       </div>
-      <div className="ms-auto flex items-center gap-3">
-        <span className="flex flex-col items-end text-xs tabular-nums">
-          <span className="font-medium">{timeLeft(until, now)}</span>
-          <span className="text-muted-foreground">
-            until <time dateTime={new Date(until).toISOString()}>{clockTime(until)}</time>
-          </span>
+      <span className="ms-auto flex flex-col items-end text-xs tabular-nums">
+        <span className="font-medium">{timeLeft(until, now)}</span>
+        <span className="text-muted-foreground">
+          until <time dateTime={new Date(until).toISOString()}>{clockTime(until)}</time>
         </span>
-        <Button
-          aria-label={`Revoke the ${providerName(grant.provider)} grant on ${grant.node_name}`}
-          disabled={revoking}
-          onClick={onRevoke}
-          size="sm"
-          variant="outline"
-        >
-          {revoking ? "Revoking…" : "Revoke"}
-        </Button>
-      </div>
+      </span>
     </li>
   );
 }
@@ -188,78 +178,30 @@ function NodesSection({ nodes }: { readonly nodes: readonly VaultNodeView[] }) {
       )}
       {nodes.some((n) => vaultCapabilities(n).length > 0) ? null : (
         <p className={NOTE}>
-          A node offers a vault once <code className="font-mono">op</code> (1Password) or{" "}
-          <code className="font-mono">bw</code> (Bitwarden) is installed and signed in there, on a
-          Mac with Touch ID. It shows here within 5 minutes.
+          A vault node offers its vaults once{" "}
+          <code className="font-mono">overlord-mac-node vault setup</code> has run on the Mac, or
+          once the server's SSH fallback is set up. It shows here within 5 minutes.
         </p>
       )}
     </section>
   );
 }
 
-/** The confirmation before a revoke: `grant` stays drawn while the dialog closes, `open` alone opens and closes it. */
-function RevokeDialog({
-  grant,
-  open,
-  onOpenChange,
-  onRevoke,
-}: {
-  readonly grant: VaultGrantView | null;
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onRevoke: (grant: string) => void;
-}) {
-  const provider = grant === null ? "" : providerName(grant.provider);
-  return (
-    <ConfirmDialog
-      confirmLabel="Revoke"
-      description={
-        <>
-          {grant?.node_name} drops its {provider} session now, and no agent can use this grant any
-          more. An agent that needs it again asks again, and you approve again with Touch ID.
-        </>
-      }
-      destructive
-      onConfirm={() => {
-        if (grant !== null) {
-          onRevoke(grant.grant);
-        }
-        onOpenChange(false);
-      }}
-      onOpenChange={onOpenChange}
-      open={open}
-      size="sm"
-      title={`Revoke the ${provider} grant on ${grant?.node_name}?`}
-    />
-  );
-}
-
 export function VaultPane() {
   const vault = useQuery(vaultQuery);
-  const revoke = useRevokeVaultGrant();
-  const [asking, setAsking] = useState<VaultGrantView | null>(null);
-  const [confirming, setConfirming] = useState(false);
   const now = useNowEvery(AGE_STEP_MS);
   const data = vault.data;
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-measure text-pretty text-muted-foreground text-sm">
-        An agent asks for a vault with <code className="font-mono">credential_grant</code>, for 1 to
-        6 hours, and you approve it with Touch ID on the Mac node. The node signs in and keeps the
-        session; agents get the values they use, never the password.
+        An agent opens a vault's window with <code className="font-mono">unlock_vault</code>, for 30
+        minutes to 6 hours, and you unlock it with Touch ID on the Mac's vault node, or, where the
+        server's SSH fallback is set up, over SSH with your master password when no Mac is online.
+        The node signs in and keeps the session; agents get the values they use, never the password.
       </p>
       {vault.error === null ? null : (
         <Callout title="Vault not read" tone="fault">
           {messageOf(vault.error)}
-        </Callout>
-      )}
-      {revoke.error === null ? null : (
-        <Callout
-          onDismiss={{ dismiss: () => revoke.reset(), label: "Dismiss" }}
-          title="Grant not revoked"
-          tone="fault"
-        >
-          {messageOf(revoke.error)}
         </Callout>
       )}
       {data === undefined ? (
@@ -268,28 +210,19 @@ export function VaultPane() {
         ) : null
       ) : (
         <>
-          <section aria-labelledby="vault-grants" className="flex flex-col gap-2">
-            <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="vault-grants">
-              Open grants
+          <section aria-labelledby="vault-windows" className="flex flex-col gap-2">
+            <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="vault-windows">
+              Open windows
             </SectionHeading>
-            {data.grants.length === 0 ? (
+            {data.windows.length === 0 ? (
               <p className={NOTE}>
-                No grant is open. One opens when you approve an agent's ask on a Mac node, and
-                closes at its deadline or when you revoke it here.
+                No window is open. One opens when you unlock an agent's ask on the vault node, and
+                closes at its deadline or when it is locked.
               </p>
             ) : (
-              <ul aria-label="Open grants" className={ROW_LIST}>
-                {data.grants.map((grant) => (
-                  <GrantRow
-                    grant={grant}
-                    key={grant.grant}
-                    now={now}
-                    onRevoke={() => {
-                      setAsking(grant);
-                      setConfirming(true);
-                    }}
-                    revoking={revoke.isPending && revoke.variables === grant.grant}
-                  />
+              <ul aria-label="Open windows" className={ROW_LIST}>
+                {data.windows.map((window) => (
+                  <WindowRow key={`${window.node}/${window.provider}`} now={now} window={window} />
                 ))}
               </ul>
             )}
@@ -297,12 +230,6 @@ export function VaultPane() {
           <NodesSection nodes={data.nodes} />
         </>
       )}
-      <RevokeDialog
-        grant={asking}
-        onOpenChange={setConfirming}
-        onRevoke={(grant) => revoke.mutate(grant)}
-        open={confirming}
-      />
     </div>
   );
 }

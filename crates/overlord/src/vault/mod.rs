@@ -1,10 +1,9 @@
-//! The central's end of vault grants and unlock windows held by a node (docs/specs/2026-12-06-privileged-access.md):
-//! which grants and windows the nodes hold open ([`CentralVault`]), which node a new grant or window goes to
-//! ([`route::choose_node`], [`route::choose_unlock_node`]), how a `with_credentials` template names its refs
-//! ([`template`]), how its command runs with the values filled ([`run`]), and the secret scan of a commit or push
-//! ([`scan`]).
+//! The central's end of the unlock windows held by vault nodes (design art-kteplztg): which windows the nodes hold
+//! open ([`CentralVault`]), which node a new window goes to ([`route::choose_unlock_node`]), how a `with_credentials`
+//! template names its refs ([`template`]), how its command runs with the values filled ([`run`]), and the secret scan
+//! of a commit or push ([`scan`]).
 //!
-//! What the central holds: the grants' and windows' facts (no secret in them), the calls waiting for a node's
+//! What the central holds: the windows' facts (no secret in them), the calls waiting for a node's
 //! `vault_result`, the [`Cleaner`] every value handed out joins, and which `$$SECn$$` each session's agent holds from
 //! which window ([`Registered`]). A value lives in overlordd's memory only while one `with_credentials` or
 //! `get_credential` runs; a value `get_credential` gave an agent is taken back from it when its window closes.
@@ -22,9 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use overlord_core::clean::Cleaner;
 use overlord_node_proto::NodeId;
-use overlord_node_proto::vault::{
-    GrantInfo, Provider, ResolvedRef, VaultAnswer, VaultResultBody, WindowInfo,
-};
+use overlord_node_proto::vault::{Provider, ResolvedRef, VaultAnswer, VaultResultBody, WindowInfo};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
@@ -66,15 +63,6 @@ pub fn value_of(resolved: ResolvedRef) -> Result<(String, Vec<u8>), String> {
     }
 }
 
-/// A grant a node holds open, as the central knows it: the node's facts, and which node.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CentralGrant {
-    pub node: NodeId,
-    pub node_name: String,
-    #[serde(flatten)]
-    pub info: GrantInfo,
-}
-
 /// An unlock window a node holds open, as the central knows it: the node's facts, and which node.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CentralWindow {
@@ -104,8 +92,6 @@ pub struct CentralVault {
     pub cleaner: Arc<Cleaner>,
     /// The `vault` calls waiting for their `vault_result`, by request id, each with the node it went to.
     waiting: Mutex<Waiting>,
-    /// The grants the nodes hold open, by grant id.
-    grants: Mutex<BTreeMap<String, CentralGrant>>,
     /// The unlock windows the nodes hold open: one per provider per node.
     windows: Mutex<Windows>,
     /// The values the windows gave sessions' agents, each taken back when its window closes.
@@ -124,10 +110,6 @@ impl CentralVault {
 
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         crate::locks::lock(&self.waiting)
-    }
-
-    fn grants_held(&self) -> MutexGuard<'_, BTreeMap<String, CentralGrant>> {
-        crate::locks::lock(&self.grants)
     }
 
     /// Wait for `node`'s answer to `request`: taken before the `vault` leaves, so no answer comes before anyone listens.
@@ -157,11 +139,10 @@ impl CentralVault {
         }
     }
 
-    /// `node` is gone (revoked): its waiting calls fail now, its grants and windows are forgotten, and what its windows
-    /// gave is taken back.
+    /// `node` is gone (revoked): its waiting calls fail now, its windows are forgotten, and what they gave is taken
+    /// back.
     pub fn forget_node(&self, node: &NodeId) {
         self.waiting().retain(|_, (of, _)| of != node);
-        self.grants_held().retain(|_, grant| grant.node != *node);
         let closed: Vec<(NodeId, Provider)> = {
             let mut windows = self.windows_held();
             let keys: Vec<(NodeId, Provider)> = windows
@@ -177,29 +158,9 @@ impl CentralVault {
         self.closed(&closed);
     }
 
-    /// `node`'s `load` named `grants` and `windows` as the ones it holds open: they replace every grant and window the
-    /// central held for it. A window it no longer names closed: what it gave is taken back.
-    pub fn loaded(
-        &self,
-        node: &NodeId,
-        node_name: &str,
-        grants: &[GrantInfo],
-        windows: &[WindowInfo],
-    ) {
-        {
-            let mut held = self.grants_held();
-            held.retain(|_, grant| grant.node != *node);
-            for info in grants {
-                held.insert(
-                    info.grant.clone(),
-                    CentralGrant {
-                        node: node.clone(),
-                        node_name: node_name.to_owned(),
-                        info: info.clone(),
-                    },
-                );
-            }
-        }
+    /// `node`'s `load` named `windows` as the ones it holds open: they replace every window the central held for it. A
+    /// window it no longer names closed: what it gave is taken back.
+    pub fn loaded(&self, node: &NodeId, node_name: &str, windows: &[WindowInfo]) {
         let closed: Vec<(NodeId, Provider)> = {
             let mut held = self.windows_held();
             let gone: Vec<(NodeId, Provider)> = held
@@ -227,10 +188,9 @@ impl CentralVault {
         self.closed(&closed);
     }
 
-    /// `node`'s `vault_result`: the grants and windows follow what it says (`granted`, `revoked`, `closed`,
-    /// `unlocked`, `locked`, `window_closed`), then the answer goes to whoever waits for its request. Refused (the
-    /// frame dropped) for a request nobody waits for, or one sent to another node; an unprompted `closed` or
-    /// `window_closed` waits for no one. An `unlocked` (prompted, or unprompted when an SSH login opened the window) is kept only
+    /// `node`'s `vault_result`: the windows follow what it says (`unlocked`, `locked`, `window_closed`), then the
+    /// answer goes to whoever waits for its request. Refused (the frame dropped) for a request nobody waits for, or one
+    /// sent to another node; an unprompted `window_closed` waits for no one. An `unlocked` (prompted, or unprompted when an SSH login opened the window) is kept only
     /// from a node whose `capabilities` (its last `load`'s) advertise the provider; from another it is refused.
     pub fn answered(
         &self,
@@ -268,30 +228,6 @@ impl CentralVault {
             }
             _ => {}
         }
-        match &result.answer {
-            VaultAnswer::Granted { grant, .. } => {
-                self.grants_held().insert(
-                    grant.grant.clone(),
-                    CentralGrant {
-                        node: node.clone(),
-                        node_name: node_name.to_owned(),
-                        info: grant.clone(),
-                    },
-                );
-            }
-            VaultAnswer::Revoked { grant } | VaultAnswer::Closed { grant, .. } => {
-                let mut held = self.grants_held();
-                if held.get(grant).is_some_and(|g| g.node == *node) {
-                    held.remove(grant);
-                }
-            }
-            VaultAnswer::Found { .. }
-            | VaultAnswer::Resolved { .. }
-            | VaultAnswer::Refused { .. }
-            | VaultAnswer::Unlocked { .. }
-            | VaultAnswer::Locked { .. }
-            | VaultAnswer::WindowClosed { .. } => {}
-        }
         let Some(request) = result.request else {
             return Ok(());
         };
@@ -311,26 +247,6 @@ impl CentralVault {
                 Ok(())
             }
         }
-    }
-
-    /// Every grant open at `now` (epoch seconds), by grant id; one past its `until_ts` is forgotten.
-    pub fn grants(&self, now: f64) -> Vec<CentralGrant> {
-        let mut held = self.grants_held();
-        held.retain(|_, grant| grant.info.until_ts > now);
-        held.values().cloned().collect()
-    }
-
-    /// `node` holds no grant `id` (it said `no_grant`): the central forgets it.
-    pub fn forget_grant(&self, node: &NodeId, id: &str) {
-        let mut held = self.grants_held();
-        if held.get(id).is_some_and(|g| g.node == *node) {
-            held.remove(id);
-        }
-    }
-
-    /// The grant `id`, when open at `now`.
-    pub fn grant(&self, id: &str, now: f64) -> Option<CentralGrant> {
-        self.grants(now).into_iter().find(|g| g.info.grant == id)
     }
 
     /// Every window open at `now` (epoch seconds), whatever its node's link: one past its `until_ts` is forgotten,
@@ -436,80 +352,13 @@ impl CentralVault {
 mod tests {
     use overlord_node_proto::NodeId;
     use overlord_node_proto::vault::{
-        ClosedWhy, GrantInfo, Provider, VaultAnswer, VaultRefusal, VaultResultBody,
+        ClosedWhy, Provider, VaultAnswer, VaultRefusal, VaultResultBody, Via, WindowInfo,
     };
 
     use super::CentralVault;
 
-    fn info(id: &str, until_ts: f64) -> GrantInfo {
-        GrantInfo {
-            grant: id.to_owned(),
-            provider: Provider::OnePassword,
-            session: "Ann".to_owned(),
-            items: vec!["GitHub".to_owned()],
-            reason: "deploy".to_owned(),
-            opened_ts: 10.0,
-            until_ts,
-        }
-    }
-
     fn laptop() -> NodeId {
         NodeId("n-laptop".to_owned())
-    }
-
-    #[test]
-    fn granted_opens_a_grant_closed_and_revoked_close_it_and_its_deadline_forgets_it() {
-        let vault = CentralVault::new();
-        let granted = VaultResultBody {
-            request: None,
-            answer: VaultAnswer::Granted {
-                grant: info("g1", 100.0),
-                reused: false,
-            },
-        };
-        vault
-            .answered(&laptop(), "laptop", &[], granted.clone())
-            .unwrap();
-        assert!(vault.grant("g1", 50.0).is_some());
-        assert!(vault.grant("g1", 100.0).is_none(), "past its until_ts");
-        assert_eq!(vault.grants(50.0), Vec::new(), "and forgotten");
-
-        vault
-            .answered(&laptop(), "laptop", &[], granted.clone())
-            .unwrap();
-        let other = NodeId("n-other".to_owned());
-        let closed = VaultResultBody {
-            request: None,
-            answer: VaultAnswer::Closed {
-                grant: "g1".to_owned(),
-                why: ClosedWhy::Expired,
-            },
-        };
-        vault
-            .answered(&other, "other", &[], closed.clone())
-            .unwrap();
-        assert!(
-            vault.grant("g1", 50.0).is_some(),
-            "another node closes nothing of laptop's"
-        );
-        vault.answered(&laptop(), "laptop", &[], closed).unwrap();
-        assert!(vault.grant("g1", 50.0).is_none());
-
-        vault.answered(&laptop(), "laptop", &[], granted).unwrap();
-        vault
-            .answered(
-                &laptop(),
-                "laptop",
-                &[],
-                VaultResultBody {
-                    request: None,
-                    answer: VaultAnswer::Revoked {
-                        grant: "g1".to_owned(),
-                    },
-                },
-            )
-            .unwrap();
-        assert!(vault.grant("g1", 50.0).is_none());
     }
 
     #[tokio::test]
@@ -519,7 +368,7 @@ mod tests {
         let refused = VaultResultBody {
             request: Some("r1".to_owned()),
             answer: VaultAnswer::Refused {
-                code: VaultRefusal::Denied,
+                code: VaultRefusal::Cancelled,
                 detail: String::new(),
             },
         };
@@ -537,12 +386,56 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_a_node_drops_its_waits_and_grants() {
+    fn a_window_closed_by_its_node_is_forgotten_and_one_from_another_node_closes_nothing() {
         let vault = CentralVault::new();
-        vault.loaded(&laptop(), "laptop", &[info("g1", 100.0)], &[]);
+        let window = WindowInfo {
+            provider: Provider::OnePassword,
+            via: Via::Biometric,
+            opened_by: Some("Ann".to_owned()),
+            reason: Some("deploy".to_owned()),
+            opened_ts: 10.0,
+            until_ts: 100.0,
+        };
+        vault.loaded(&laptop(), "laptop", &[window]);
+        assert_eq!(vault.windows(50.0).len(), 1);
+        let closed = VaultResultBody {
+            request: None,
+            answer: VaultAnswer::WindowClosed {
+                provider: Provider::OnePassword,
+                why: ClosedWhy::Expired,
+            },
+        };
+        let other = NodeId("n-other".to_owned());
+        vault
+            .answered(&other, "other", &[], closed.clone())
+            .unwrap();
+        assert_eq!(
+            vault.windows(50.0).len(),
+            1,
+            "another node closes nothing of laptop's"
+        );
+        vault.answered(&laptop(), "laptop", &[], closed).unwrap();
+        assert_eq!(vault.windows(50.0), Vec::new());
+    }
+
+    #[test]
+    fn forgetting_a_node_drops_its_waits_and_windows() {
+        let vault = CentralVault::new();
+        vault.loaded(
+            &laptop(),
+            "laptop",
+            &[WindowInfo {
+                provider: Provider::Bitwarden,
+                via: Via::Ssh,
+                opened_by: None,
+                reason: None,
+                opened_ts: 10.0,
+                until_ts: 100.0,
+            }],
+        );
         let mut rx = vault.wait(&laptop(), "r1");
         vault.forget_node(&laptop());
-        assert_eq!(vault.grants(0.0), Vec::new());
+        assert_eq!(vault.windows(0.0), Vec::new());
         assert!(rx.try_recv().is_err());
     }
 }

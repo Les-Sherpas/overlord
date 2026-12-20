@@ -2,7 +2,7 @@
 //! README section 3). No API, no board, no loops of its own: the node keeps its uplink to the central up and runs the
 //! sessions the central sends it on its own session host. The central is the one `node join` enrolled this machine
 //! with; its omp calls models through the central's Mimic hub alone, with the node's own hub key ([`mimic_config`]).
-//! Its vault ([`super::node_vault`]) probes what it can grant beside it, and signs every grant out when it stops.
+//! It holds no vault: only a vault node (`--vault-only`, [`super::vault_only`]) does.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -14,11 +14,10 @@ use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::{Body, Frame};
 
 use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
-use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts, VaultFacts};
+use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts};
 use super::identity::NodeIdentity;
 use super::local_approval::NodeLocal;
 use super::mesh_relay::NodeMeshRelay;
-use super::node_vault::{self, NodeVault, VaultConfig};
 use super::session::{NodeSessions, NodeSessionsConfig};
 use super::uplink::Probe as _;
 use super::uplink::{Uplink, UplinkConfig, WsDial};
@@ -221,11 +220,6 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         let sessions = Arc::clone(&sessions);
         Arc::new(move || sessions.get().map_or_else(Vec::new, |s| s.running()))
     };
-    let vault: Arc<OnceLock<Arc<NodeVault>>> = Arc::default();
-    let vault_facts: VaultFacts = {
-        let vault = Arc::clone(&vault);
-        Arc::new(move || vault.get().map_or_else(Default::default, |v| v.facts()))
-    };
     let upgrade_facts: UpgradeFacts = {
         let follow = Arc::clone(&follow);
         Arc::new(move || follow.upgrade())
@@ -239,7 +233,6 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         env.clone(),
         home.clone(),
         running,
-        vault_facts,
         RELEASE.to_owned(),
         upgrade_facts,
         mesh_peers,
@@ -263,19 +256,6 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     follow.set_announce(Arc::clone(&announce));
     let mesh_relay = NodeMeshRelay::install(Arc::new(sender.clone()), &bridge);
     let relaying = tokio::spawn(Arc::clone(&mesh_relay).run(Arc::clone(&clock), announce));
-    let node_vault = NodeVault::new(
-        VaultConfig {
-            env: env.clone(),
-            dir: state.path().join("vault"),
-            node: node_vault::machine_name(),
-            extra_env: Vec::new(),
-            mode: node_vault::VaultMode::Grants,
-            blacklist: None,
-        },
-        node_vault::platform::for_node(&env),
-        Arc::new(sender.clone()),
-        Arc::clone(&clock),
-    );
     let node = NodeSessions::new(
         NodeSessionsConfig {
             backend: Arc::clone(&hosting.rpc),
@@ -287,14 +267,11 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
             snapshots: state.node_snapshots_dir(),
             sessions_root: overlord_core::version::agent_dir(&env).join("sessions"),
             local: NodeLocal::for_node(&env, state.path()),
-            vault: Some(Arc::clone(&node_vault)),
             follow: Some(Arc::clone(&follow)),
             mesh_relay: Some(mesh_relay),
         },
         &env,
     );
-    let probes = tokio::spawn(Arc::clone(&node_vault).run_probes());
-    let _ = vault.set(Arc::clone(&node_vault));
     let _ = sessions.set(Arc::clone(&node));
     hosting.resume();
     let signals = crate::daemon::signals()?;
@@ -307,10 +284,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         }
     };
     serve(node, uplink, stop, clock.as_ref()).await;
-    probes.abort();
     relaying.abort();
-    // Every grant signs out before the node stops: no vault session outlives the daemon that holds it.
-    node_vault.close_all().await;
     hosting.close().await;
     models.abort();
     tracing::info!("overlordd: node stopped");

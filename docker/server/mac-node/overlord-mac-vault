@@ -1,7 +1,7 @@
 #!/bin/bash
 # overlord-mac-vault: the vault's subcommands of the Mac helper (the vault biometric unlock design §4), run by
 # overlord-mac-helper for a request carrying the vault token, never on its own: OVERLORD_MAC_HELPER_BIN is the compiled
-# overlord-mac-helper.swift, whose ask, approve, biometry-state and forget-item it calls. Each provider <p>
+# overlord-mac-helper.swift, whose ask and biometry-state it calls. Each provider <p>
 # (1password, bitwarden) has its own Secure Enclave identity, so a re-key touches one provider. Files, in
 # $OVERLORD_MAC_VAULT_DIR (default ~/.config/overlord-mac-node/vault, 0700):
 #
@@ -23,11 +23,10 @@
 #       a new identity for <p> (`age-plugin-se keygen --access-control=current-biometry`, `--pq` when capabilities'
 #       pq), and <p>.age removed since the new identity cannot open it: exit 0, stdout
 #       {"provider":<p>,"recipient":<r>,"pq":B}; 4 unavailable (no age-plugin-se, no enrolled finger); 6 failed
-#   seal <p> [--from-keychain | --from-stdin] [--timeout <s>]
-#       the master password sealed into <p>.age, taken from a native sheet (default), from the old login-keychain item
-#       (Touch ID or the Mac password, a test unlock through Touch ID, then the item deleted: the migration), or from
-#       stdin (the vault node's, once its sign-in proved it: the re-key after a rekey answer). exit 0; 1 cancelled or
-#       denied; 2 timed out; 3 no keychain item; 4 unavailable (no age, no identity: keygen first); 6 failed
+#   seal <p> [--from-stdin] [--timeout <s>]
+#       the master password sealed into <p>.age, taken from a native sheet (default) or from stdin (the vault node's,
+#       once its sign-in proved it: the re-key after a rekey answer). exit 0; 1 cancelled; 2 timed out; 4 unavailable
+#       (no age, no identity: keygen first); 6 failed
 #   unlock <p> --reason <text> --timeout <s> [--password-sheet]
 #       a notification naming the provider and the reason, then the sealed password through Touch ID, or with
 #       --password-sheet the password typed in a native sheet: exit 0 the password on stdout; 1 cancelled; 2 timed out;
@@ -181,7 +180,7 @@ keygen() {
 }
 
 seal() {
-  local recipient secret back rc name
+  local recipient secret rc name
   name=$(display_name "$p")
   has age || die 4 "unavailable: age is not on PATH ($PATH): brew install age age-plugin-se"
   [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.recipient" ] || die 4 "unavailable: no identity for $p: keygen $p first"
@@ -192,15 +191,6 @@ seal() {
       secret=$(
         "$helper" ask --title "Seal your $name master password" --field "password:Master password" --timeout "$timeout" \
           --message "This Mac's Secure Enclave seals it; reading it back takes Touch ID." 2>"$tmp/src.err"
-        rc=$?
-        printf x
-        exit $rc
-      )
-      ;;
-    keychain)
-      secret=$(
-        "$helper" approve --reason "move your $name master password from the keychain to Touch ID" \
-          --timeout "$timeout" --item "$p" 2>"$tmp/src.err"
         rc=$?
         printf x
         exit $rc
@@ -217,31 +207,12 @@ seal() {
   secret=${secret%x}
   if [ "$rc" -ne 0 ]; then
     cat "$tmp/src.err" >&2
-    case $rc in 1 | 2 | 3 | 4) exit "$rc" ;; *) exit 6 ;; esac
+    case $rc in 1 | 2) exit "$rc" ;; *) exit 6 ;; esac
   fi
   [ -n "$secret" ] || die 6 "failed: no password to seal"
   printf '%s' "$secret" | age -r "$recipient" -o "$dir/.$p.age.new" 2>"$tmp/age.err" \
     || die 6 "failed: age could not seal: $(tr '\n' ' ' <"$tmp/age.err")"
-  if [ "$from" = keychain ]; then
-    # The item goes only once the sealed copy opened and gave it back.
-    back=$(
-      decrypt "$dir/.$p.age.new" "$timeout"
-      rc=$?
-      printf x
-      exit $rc
-    )
-    rc=$?
-    back=${back%x}
-    if [ "$rc" -ne 0 ] || [ "$back" != "$secret" ]; then
-      rm -f "$dir/.$p.age.new"
-      [ "$rc" -ne 0 ] && exit "$rc"
-      die 6 "failed: the test unlock did not give the keychain's password back: the keychain item is kept"
-    fi
-  fi
   mv -f "$dir/.$p.age.new" "$dir/$p.age"
-  if [ "$from" = keychain ]; then
-    "$helper" forget-item --item "$p" || die 6 "failed: $p is sealed, but its keychain item could not be deleted"
-  fi
 }
 
 unlock() {
@@ -279,10 +250,7 @@ shift
 from=sheet timeout= reason= sheet=0
 while [ $# -gt 0 ]; do
   case $subcommand:$1 in
-    seal:--from-keychain | seal:--from-stdin)
-      [ "$from" = sheet ] || usage "seal takes one of --from-keychain and --from-stdin"
-      from=${1#--from-}
-      ;;
+    seal:--from-stdin) from=stdin ;;
     seal:--timeout | unlock:--timeout)
       [ $# -ge 2 ] || usage "--timeout needs a value"
       timeout=$(seconds "$2") || exit 64

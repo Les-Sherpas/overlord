@@ -79,22 +79,23 @@ fn answer(code: i32, stdout: &str, stderr: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_the_helper_printed()
+async fn an_unlock_over_the_socket_sends_its_arguments_and_returns_the_password_the_helper_printed()
 {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(0, "master password\n", ""));
     let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
-    let approval = helper
-        .approve(
-            "grant 1Password for 1 h\nto session x",
-            Duration::from_secs(60),
+    let unlocked = helper
+        .unlock(
             Provider::OnePassword,
+            "unlock 1Password for 1 hour\nRequested by x",
+            Duration::from_secs(60),
+            false,
         )
         .await;
 
-    let Approval::Approved(Some(secret)) = approval else {
-        panic!("expected the stored password, got {approval:?}");
+    let UnlockAnswer::Password(secret) = unlocked else {
+        panic!("expected the password, got {unlocked:?}");
     };
     assert_eq!(secret.expose(), "master password\n");
     let request = served.await.unwrap();
@@ -103,33 +104,32 @@ async fn an_approval_over_the_socket_sends_its_arguments_and_returns_the_secret_
     assert_eq!(
         request.args,
         [
-            "approve",
+            "unlock",
+            Provider::OnePassword.as_str(),
             "--reason",
-            "grant 1Password for 1 h\nto session x",
+            "unlock 1Password for 1 hour\nRequested by x",
             "--timeout",
             "60",
-            "--item",
-            Provider::OnePassword.as_str()
         ]
     );
     assert_eq!(request.stdin, b"");
 }
 
 #[tokio::test]
-async fn a_store_over_the_socket_puts_the_secret_on_stdin_never_in_the_arguments() {
+async fn a_seal_over_the_socket_puts_the_secret_on_stdin_never_in_the_arguments() {
     let dir = short_dir();
     let (path, served) = serve(dir.path(), answer(0, "", ""));
     let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
     helper
-        .store(Provider::Bitwarden, &Secret::new("s3cret pass"))
+        .reseal(Provider::Bitwarden, &Secret::new("s3cret pass"), false)
         .await
         .unwrap();
 
     let request = served.await.unwrap();
     assert_eq!(
         request.args,
-        ["store", "--item", Provider::Bitwarden.as_str()]
+        ["seal", Provider::Bitwarden.as_str(), "--from-stdin"]
     );
     assert_eq!(request.stdin, b"s3cret pass");
 }
@@ -158,49 +158,49 @@ async fn a_confirm_over_the_socket_reads_the_helpers_exit_and_stderr() {
 }
 
 #[tokio::test]
-async fn an_answer_that_is_not_the_wire_format_approves_nothing() {
+async fn an_answer_that_is_not_the_wire_format_unlocks_nothing() {
     let dir = short_dir();
     let (path, _served) = serve(dir.path(), b"0\nnot base64!\n\n".to_vec());
     let helper = MacHelper::at_socket(path, token_file(dir.path()));
 
-    let approval = helper
-        .approve("why", Duration::from_secs(5), Provider::OnePassword)
+    let unlocked = helper
+        .unlock(Provider::OnePassword, "why", Duration::from_secs(5), false)
         .await;
 
     assert!(
-        !matches!(approval, Approval::Approved(_)),
-        "a garbled answer must not approve: {approval:?}"
+        !matches!(unlocked, UnlockAnswer::Password(_)),
+        "a garbled answer must not unlock: {unlocked:?}"
     );
 }
 
 #[tokio::test]
-async fn no_helper_listening_on_the_socket_approves_nothing() {
+async fn no_helper_listening_on_the_socket_unlocks_nothing() {
     let dir = short_dir();
     let helper = MacHelper::at_socket(dir.path().join("absent.sock"), token_file(dir.path()));
 
-    assert!(!helper.check().await);
+    assert_eq!(helper.capabilities().await, None);
     assert!(!matches!(
         helper
-            .approve("why", Duration::from_secs(5), Provider::OnePassword)
+            .unlock(Provider::OnePassword, "why", Duration::from_secs(5), false)
             .await,
-        Approval::Approved(_)
+        UnlockAnswer::Password(_)
     ));
 }
 
 #[test]
 fn the_answer_parser_reads_each_part() {
-    let run = parse_answer(&answer(3, "", "approved, no item\n")).unwrap();
+    let run = parse_answer(&answer(3, "", "no sealed password\n")).unwrap();
     assert_eq!(run.code, Some(3));
     assert_eq!(run.stdout, "");
-    assert_eq!(run.stderr, "approved, no item\n");
+    assert_eq!(run.stderr, "no sealed password\n");
     assert!(parse_answer(b"").is_err());
     assert!(parse_answer(b"x\n\n\n").is_err());
 }
 
 /// The Mac's real wrapper (docker/server/mac-node/overlord-mac-helper) behind a socket in `dir`, run once per
-/// connection as socket activation runs it, checking requests against the token in `token` (the Mac's copy), with a
-/// fake `swiftc` whose "compiled helper" answers `approve` with a password and `store` by reading stdin. Returns the
-/// socket and the wrapper's home.
+/// connection as socket activation runs it, checking requests against the node token in `token` (the Mac's copy), with
+/// a fake `swiftc` whose "compiled helper" answers `ask` with a code and `confirm` by reading stdin. Returns the socket
+/// and the wrapper's home.
 fn real_wrapper(dir: &Path, token: PathBuf) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -213,7 +213,7 @@ fn real_wrapper(dir: &Path, token: PathBuf) -> (PathBuf, PathBuf) {
     };
     fake(
         "swiftc",
-        "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncat > \"$2\" <<'H'\n#!/bin/sh\ncase $1 in\n  approve) printf 'pw for %s' \"$7\" ;;\n  store) cat > \"$HOME/stored\" ;;\n  *) echo nope >&2; exit 9 ;;\nesac\nH\n",
+        "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncat > \"$2\" <<'H'\n#!/bin/sh\ncase $1 in\n  ask) printf 'typed in %s' \"$3\" ;;\n  confirm) cat > \"$HOME/confirmed\" ;;\n  *) echo nope >&2; exit 9 ;;\nesac\nH\n",
     );
     fake("codesign", "#!/bin/sh\nexit 0\n");
     let wrapper = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -259,30 +259,34 @@ async fn the_node_and_the_macs_wrapper_agree_on_the_wire() {
     let (path, home) = real_wrapper(dir.path(), token.clone());
     let helper = MacHelper::at_socket(path, token);
 
-    let approval = helper
-        .approve(
-            "a reason\nwith two lines",
+    let asked = helper
+        .ask(
+            "Your Bitwarden two-step code",
+            AskKind::Code,
             Duration::from_secs(30),
-            Provider::OnePassword,
         )
         .await;
-    let Approval::Approved(Some(secret)) = approval else {
-        panic!("expected the helper's password, got {approval:?}");
+    let Asked::Given(code) = asked else {
+        panic!("expected the helper's code, got {asked:?}");
     };
-    assert_eq!(secret.expose(), "pw for 1password");
+    assert_eq!(code.expose(), "typed in Your Bitwarden two-step code");
 
-    helper
-        .store(Provider::Bitwarden, &Secret::new("line one\nline two"))
-        .await
-        .unwrap();
+    let confirmed = helper
+        .confirm(
+            "Overlord: run?",
+            "line one\nline two",
+            Duration::from_secs(30),
+        )
+        .await;
+    assert_eq!(confirmed, Confirmed::Approved);
     assert_eq!(
-        std::fs::read_to_string(home.join("stored")).unwrap(),
+        std::fs::read_to_string(home.join("confirmed")).unwrap(),
         "line one\nline two"
     );
 }
 
 /// Anyone else who reaches the helper's port (another local process, another container) without the node's token
-/// gets no approval and no secret, and the helper never runs: no prompt is drawn for them.
+/// gets no answer and no secret, and the helper never runs: no prompt is drawn for them.
 #[tokio::test]
 async fn a_request_without_the_nodes_token_is_refused_before_the_helper_runs() {
     let dir = short_dir();
@@ -297,15 +301,7 @@ async fn a_request_without_the_nodes_token_is_refused_before_the_helper_runs() {
 
     let run = intruder
         .run(
-            &[
-                "approve",
-                "--reason",
-                "r",
-                "--timeout",
-                "5",
-                "--item",
-                "1password",
-            ],
+            &["ask", "--title", "t", "--kind", "code", "--timeout", "5"],
             None,
             Duration::from_secs(5),
         )

@@ -608,12 +608,11 @@ p = json.loads(sys.argv[1]).get("providers", {}).get(sys.argv[2], {})
 print(*("true" if p.get(k) else "false" for k in ("identity", "sealed", "rekey")))' "$1" "$2"
 }
 
-# vault_seal <provider> <capabilities JSON>: the provider's master password sealed to a Touch ID key. A new key when
-# there is none or the fingers changed; the password from the old login-keychain item (the migration: the helper
-# deletes it once the sealed copy opens). Returns 0 sealed (or already sealed with a live key), 3 when the keychain holds
-# no item: the password then comes from the provider's one window (vault_account), sealed by vault_seal_typed.
-vault_seal() {
-  local p=$1 identity sealed rekey rc=0
+# vault_key <provider> <capabilities JSON>: the provider's Touch ID key, new when there is none or the fingers changed.
+# Returns 0 when its master password is already sealed under a live key, 1 when it must be: the password then comes from
+# the provider's one window (vault_op, vault_bw), sealed by vault_seal_typed once the provider took it.
+vault_key() {
+  local p=$1 identity sealed rekey
   read -r identity sealed rekey <<<"$(provider_state "$2" "$p")"
   if [ "$identity" = true ] && [ "$sealed" = true ] && [ "$rekey" = false ]; then
     say "$p: already sealed"
@@ -623,13 +622,8 @@ vault_seal() {
     vault_helper keygen "$p" >/dev/null || die "$p: keygen failed (exit $?)"
     say "$p: a new Touch ID key"
   fi
-  vault_helper seal "$p" --from-keychain >/dev/null || rc=$?
-  case $rc in
-    0) say "$p: sealed from the login keychain (its item deleted)" ;;
-    3) say "$p: no login-keychain item: the master password comes from the window on this Mac" ;;
-    *) die "$p: sealing from the login keychain failed (exit $rc)" ;;
-  esac
-  return "$rc"
+  say "$p: the master password comes from the window on this Mac"
+  return 1
 }
 
 # vault_seal_typed <provider> <password>: the password typed in the provider's window, sealed through stdin, once the
@@ -649,16 +643,16 @@ vault_ask() {
   vault_helper ask --title "$title" --timeout 300 --message "$reason" "${fields[@]}"
 }
 
-# vault_op <image> <address> <email> <sealed>: 1Password's account added in the vault node's volume, and its master
-# password sealed when <sealed> is 3 (vault_seal found no keychain item). One window asks what is missing: the Secret Key
+# vault_op <image> <address> <email> <seal>: 1Password's account added in the vault node's volume, and its master
+# password sealed when <seal> is yes. One window asks what is missing: the Secret Key
 # and the master password to add the account, the master password alone to seal it. The tool runs `op account add`
 # itself, the Secret Key in the one-off container's environment (OP_SECRET_KEY, named, never valued, on the command
 # line) and the password on its stdin.
 vault_op() {
-  local img=$1 address=$2 email=$3 sealed=$4 answers secret_key password
+  local img=$1 address=$2 email=$3 seal=$4 answers secret_key password
   if as_vault "$img" -- op account list --format json 2>/dev/null | grep -qF "\"$address\""; then
     say "1password: $address already added in the vault node"
-    [ "$sealed" = 3 ] || return 0
+    [ "$seal" = yes ] || return 0
     password=$(vault_ask "Seal your 1Password master password" \
       "For $email at $address. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
       "password:Master password") || die "1password: no master password"
@@ -677,19 +671,19 @@ vault_op() {
   printf '%s' "$password" | OP_SECRET_KEY=$secret_key as_vault "$img" -i -e OP_SECRET_KEY -- \
     op account add --address "$address" --email "$email" --signin --raw >/dev/null \
     || die "op account add failed"
-  [ "$sealed" = 3 ] && vault_seal_typed 1password "$password"
+  [ "$seal" = yes ] && vault_seal_typed 1password "$password"
   return 0
 }
 
-# vault_bw <image> <email> <server> <sealed>: Bitwarden logged in (and locked) in the vault node's volume, and its master
-# password sealed when <sealed> is 3. The master password comes from one window and goes to `bw` by the environment
+# vault_bw <image> <email> <server> <seal>: Bitwarden logged in (and locked) in the vault node's volume, and its master
+# password sealed when <seal> is yes. The master password comes from one window and goes to `bw` by the environment
 # variable `--passwordenv` names; a two-step code, only when the server asks for one, from a second window. The session
 # key `bw login` prints goes nowhere.
 vault_bw() {
-  local img=$1 email=$2 server=$3 sealed=$4 password code said method
+  local img=$1 email=$2 server=$3 seal=$4 password code said method
   if as_vault "$img" -- bw status 2>/dev/null | grep -qF "\"userEmail\":\"$email\""; then
     say "bitwarden: $email already logged in in the vault node"
-    [ "$sealed" = 3 ] || return 0
+    [ "$seal" = yes ] || return 0
     password=$(vault_ask "Seal your Bitwarden master password" \
       "For $email. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
       "password:Master password") || die "bitwarden: no master password"
@@ -722,12 +716,12 @@ vault_bw() {
       --code "$code" --raw >/dev/null || die "bw login failed"
   fi
   as_vault "$img" -- bw lock >/dev/null 2>&1 || true
-  [ "$sealed" = 3 ] && vault_seal_typed bitwarden "$password"
+  [ "$seal" = yes ] && vault_seal_typed bitwarden "$password"
   return 0
 }
 
 vault_setup() {
-  local code=${1:-} img caps op_email op_address bw_email bw_server op_sealed bw_sealed
+  local code=${1:-} img caps op_email op_address bw_email bw_server op_seal bw_seal
   img=$(image)
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
@@ -744,9 +738,9 @@ vault_setup() {
   caps=$(vault_helper capabilities) || die "the helper's capabilities failed"
   [ "$(python3 -c 'import json, sys; print(bool(json.loads(sys.argv[1]).get("biometric")))' "$caps")" = True ] \
     || die "no Touch ID unlock on this Mac: age and age-plugin-se on the helper's PATH (brew install age age-plugin-se) and an enrolled finger"
-  op_sealed=0 bw_sealed=0
-  [ -z "$op_email" ] || vault_seal 1password "$caps" || op_sealed=$?
-  [ -z "$bw_email" ] || vault_seal bitwarden "$caps" || bw_sealed=$?
+  op_seal=no bw_seal=no
+  [ -z "$op_email" ] || vault_key 1password "$caps" || op_seal=yes
+  [ -z "$bw_email" ] || vault_key bitwarden "$caps" || bw_seal=yes
   prepare_vault_volume "$img"
   if vault_joined "$img"; then
     say "the vault node is already joined"
@@ -756,8 +750,8 @@ vault_setup() {
       || die "the vault node's join failed"
     say "the vault node joined $(required OVERLORD_NODE_CENTRAL)"
   fi
-  [ -z "$op_email" ] || vault_op "$img" "$op_address" "$op_email" "$op_sealed"
-  [ -z "$bw_email" ] || vault_bw "$img" "$bw_email" "$bw_server" "$bw_sealed"
+  [ -z "$op_email" ] || vault_op "$img" "$op_address" "$op_email" "$op_seal"
+  [ -z "$bw_email" ] || vault_bw "$img" "$bw_email" "$bw_server" "$bw_seal"
   up
 }
 

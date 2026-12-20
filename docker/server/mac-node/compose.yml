@@ -15,11 +15,11 @@ services:
   # repos/, worktrees/) is mounted, at its own path, so a session's replica is the Mac's files; nothing else of the
   # home is visible here (the user's dotfiles, keys, LaunchAgents, this node's own scripts, config and tokens): a
   # session that could change them would act as the user on the Mac. scripts/mac-node.test.ts holds the list of what
-  # the node sees. Grants and confirms reach Touch ID through the helper's socket.
+  # the node sees. Confirms and asks reach Touch ID and the Mac's prompts through the helper's socket.
   node:
     image: ${OVERLORD_SERVER_IMAGE:?run through overlord-mac-node, which pins the image}
     command: [overlord, --node, "${OVERLORD_NODE_CENTRAL:?OVERLORD_NODE_CENTRAL is unset in node.env}"]
-    # The Mac's LocalHostName: vault grants name the machine by it.
+    # The Mac's LocalHostName.
     hostname: ${OVERLORD_NODE_HOSTNAME:?OVERLORD_NODE_HOSTNAME is unset in node.env}
     restart: unless-stopped
     cap_drop: [ALL]
@@ -44,8 +44,8 @@ services:
         bind: { create_host_path: false }
       # helper-bridge's socket (a named volume of the VM: OrbStack does not forward a Mac Unix socket into a container).
       - helper-run:/run/overlord-mac-helper
-      # The token each helper request carries (the helper refuses any other, and lets it call only ask and confirm
-      # until the vault cutover check, approve and store, never the vault token's subcommands): this container's alone,
+      # The token each helper request carries (the helper refuses any other, and lets it call only ask and confirm,
+      # never the vault token's subcommands): this container's alone,
       # never helper-bridge's, which relays bytes and needs none. The file alone, never its directory.
       - type: bind
         source: ${OVERLORD_MAC_HELPER_TOKEN_FILE:-${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.config/overlord-mac-node/helper.token}
@@ -97,11 +97,12 @@ services:
     depends_on:
       node: { condition: service_started, restart: true }
 
-  # The Mac's helper (Touch ID, the Keychain) for the node: a Unix socket in the helper-run volume, each connection
+  # The Mac's helper (Touch ID, native prompts) for the node: a Unix socket in the helper-run volume, each connection
   # relayed to the helper's launchd agent on the Mac's 127.0.0.1:<OVERLORD_MAC_HELPER_PORT> (OrbStack reaches the Mac's
   # loopback as host.docker.internal, as hub-forward does the SOCKS5 proxy). A Unix socket in a bind-mounted Mac
   # directory refuses connections in the container: OrbStack forwards none but its own. Anyone on the Mac can open that
-  # port; the helper answers only requests carrying the node's token (/etc/overlord-mac-helper.token in the node).
+  # port; the helper answers only requests carrying the node's token (/etc/overlord-mac-helper.token in the node), and
+  # that token may call ask and confirm only.
   # -t: after the node closes its write side, the helper may take its whole --timeout (600 s at most) to answer.
   # omp's browser relay on the Mac, for the node's sessions (`browser.relayUrl: http://127.0.0.1:${OVERLORD_NODE_RELAY_PORT:-47824}`).
   # The Mac's relay (Chrome's omp native host) serves on 127.0.0.1 and a port the OS picks, published as the file

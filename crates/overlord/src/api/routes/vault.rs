@@ -1,38 +1,31 @@
-//! Vault grants held by the nodes (docs/specs/2026-12-06-privileged-access.md sections 6, 7 and 10): the panel's vault
-//! pane (`GET /vault`), the user's revoke of a grant (`POST /vault/grants/{grant}/revoke`, the user's web session
-//! only), and the cleaning and scan every session's extensions call (`/vault/clean`, `/vault/scan`, open to a
-//! session's token: [`child_may`]).
+//! The vault windows held by the vault nodes (design art-kteplztg): the panel's vault pane (`GET /vault`), and the
+//! cleaning and scan every session's extensions call (`/vault/clean`, `/vault/scan`, open to a session's token:
+//! [`child_may`]).
 
 use std::path::Path as FsPath;
-use std::time::Duration;
 
 use axum::http::Method;
-use overlord_node_proto::vault::{Provider, VaultAnswer, VaultCall, VaultRefusal};
-use serde::Deserialize;
+use overlord_node_proto::vault::{Provider, Via};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::extract::{Json, Path};
-use crate::api::gate::{BodyCap, audited, read};
-use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
+use crate::api::extract::Json;
+use crate::api::gate::{BodyCap, read};
+use crate::api::http::{ApiError, Call, Reply, Shared, ok};
 use crate::api::schema;
 use crate::audit::{AuditEntry, audit};
 use crate::node::registry::{self, NodeState};
 use crate::vault::scan::scan;
 
-/// How long a revoke waits for the node.
-const REVOKE_WITHIN: Duration = Duration::from_secs(30);
-
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(read().on(routes!(vault)))
-        .routes(audited("vault.revoke", Target::Param("grant")).on(routes!(vault_revoke)))
         .routes(read().cap(BodyCap::verb()).on(routes!(clean_state, clean)))
         .routes(read().on(routes!(vault_scan)))
 }
 
 /// Whether a session's token may call `method path` here: the cleaning and the scan, which every session's
-/// extensions call. The rest (the pane, the revoke) are the user's.
+/// extensions call. The pane is the user's.
 pub fn child_may(method: &Method, path: &str) -> bool {
     match *method {
         Method::GET => path == "/api/vault/clean",
@@ -48,7 +41,15 @@ fn provider(provider: Provider) -> schema::VaultProvider {
     }
 }
 
-/// The pane: every enrolled node with its state and capabilities, and every grant open.
+const fn via(via: Via) -> schema::VaultVia {
+    match via {
+        Via::Biometric => schema::VaultVia::Biometric,
+        Via::Password => schema::VaultVia::Password,
+        Via::Ssh => schema::VaultVia::Ssh,
+    }
+}
+
+/// The pane: every enrolled node with its state and capabilities, and every window open on an online node.
 fn view(call: &Call) -> Result<schema::VaultView, ApiError> {
     let links = &call.deps.nodes;
     let live = links.live();
@@ -71,21 +72,21 @@ fn view(call: &Call) -> Result<schema::VaultView, ApiError> {
             }
         })
         .collect();
-    let grants = links
-        .vault_grants()
+    let windows = links
+        .vault_windows()
         .into_iter()
-        .map(|g| schema::VaultGrant {
-            grant: g.info.grant,
-            node: g.node.0,
-            node_name: g.node_name,
-            provider: provider(g.info.provider),
-            session: g.info.session,
-            reason: g.info.reason,
-            opened_ts: g.info.opened_ts,
-            until_ts: g.info.until_ts,
+        .map(|w| schema::VaultWindow {
+            node: w.node.0,
+            node_name: w.node_name,
+            provider: provider(w.info.provider),
+            via: via(w.info.via),
+            opened_by: w.info.opened_by,
+            reason: w.info.reason,
+            opened_ts: w.info.opened_ts,
+            until_ts: w.info.until_ts,
         })
         .collect();
-    Ok(schema::VaultView { nodes, grants })
+    Ok(schema::VaultView { nodes, windows })
 }
 
 #[utoipa::path(
@@ -93,75 +94,11 @@ fn view(call: &Call) -> Result<schema::VaultView, ApiError> {
     path = "/vault",
     tag = "vault",
     responses(
-        (status = 200, description = "Every enrolled node with its online state and vault capabilities, and every grant the nodes hold open", body = schema::VaultView),
+        (status = 200, description = "Every enrolled node with its online state and vault capabilities, and every window the online nodes hold open", body = schema::VaultView),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error)
     )
 )]
 async fn vault(call: Call) -> Result<Reply, ApiError> {
-    ok(view(&call)?)
-}
-
-#[derive(Debug, Deserialize)]
-struct GrantPath {
-    grant: String,
-}
-
-#[utoipa::path(
-    post,
-    path = "/vault/grants/{grant}/revoke",
-    tag = "vault",
-    params(("grant" = String, Path, min_length = 1, description = "The grant's id")),
-    responses(
-        (status = 200, description = "The pane after the revoke: the node signed the grant out", body = schema::VaultView),
-        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "A session's token, or a web session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 404, description = "No such grant open", body = schema::Error),
-        (status = 409, description = "Not the user's web session, or the node refused the revoke", body = schema::Error),
-        (status = 503, description = "The grant's node is not connected", body = schema::Error),
-        (status = 504, description = "The node took the revoke and did not answer in time", body = schema::Error)
-    )
-)]
-async fn vault_revoke(
-    call: Call,
-    Path(GrantPath { grant }): Path<GrantPath>,
-) -> Result<Reply, ApiError> {
-    call.user_only("only the user's web session revokes a vault grant")?;
-    let links = &call.deps.nodes;
-    let open = links
-        .vault_grants()
-        .into_iter()
-        .find(|g| g.info.grant == grant)
-        .ok_or_else(|| overlord_core::Error::NotFound(format!("no vault grant {grant} is open")))?;
-    let call_revoke = VaultCall::Revoke {
-        grant: grant.clone(),
-        session: Some(open.info.session.clone()),
-    };
-    match links
-        .vault_call(&open.node, call_revoke, REVOKE_WITHIN)
-        .await?
-    {
-        VaultAnswer::Revoked { .. } => {}
-        VaultAnswer::Refused {
-            code: VaultRefusal::NoGrant,
-            ..
-        } => links.vault.forget_grant(&open.node, &grant),
-        VaultAnswer::Refused { code, detail } => {
-            return Err(overlord_core::Error::refused(format!(
-                "{} refused the revoke: {}: {}",
-                open.node_name,
-                code.as_str(),
-                links.vault.cleaner.clean(&detail)
-            ))
-            .into());
-        }
-        _ => {
-            return Err(overlord_core::Error::internal(format!(
-                "{} answered the revoke with something else",
-                open.node_name
-            ))
-            .into());
-        }
-    }
     ok(view(&call)?)
 }
 

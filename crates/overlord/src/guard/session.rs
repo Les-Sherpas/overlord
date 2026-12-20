@@ -324,7 +324,7 @@ fn static_text(rule: Rule) -> Option<&'static str> {
             "The host is shared: a kill by name or pattern also stops other sessions' runs, and overlordd's jobs. Stop only what you started, by the PID you recorded (`cmd & pid=$!`, then `kill $pid`, or `%1`); bound a build or a suite with `run_process`'s `timeout_s`."
         }
         Rule::SecretScan => {
-            "The change holds a value a credential grant handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again."
+            "The change holds a credential value the vault handed out, at the lines named above: a secret never goes into a commit or a push. Take it out (the code reads it from its environment, which `with_credentials` fills at run time), stage that, and run the command again."
         }
         Rule::DocumentalistDelivery => {
             "This session is a documentalist, or runs a scratch role (`role_list`): it produces reports, documents, artifacts or the result of a task, and never opens the delivery cycle (no commit, push, pull request, merge slot, review or merge). Publish the output with `overlord lavish <file>`, or put it in a message or your ticket note; for a change to a repository, message the main session (`write` to its `agent://<pid>`, in plain words): it dispatches a worker ticket that follows this one, carrying its summary and files over."
@@ -368,7 +368,7 @@ fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> Stri
     match hit.rule {
         Rule::VaultHabit => {
             format!(
-                "Credentials come only from unlock_vault, get_credential, search_credential, with_credentials and credential_grant. {} was refused.",
+                "Credentials (passwords, tokens, keys) come only from unlock_vault, search_credential, get_credential and with_credentials. {} was refused.",
                 redact(&hit.matched)
             )
         }

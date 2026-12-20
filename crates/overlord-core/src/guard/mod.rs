@@ -53,8 +53,8 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// it is the queue's reading of a command that starts a build (`builds::launches`). `GitConfigInjected` is a push with
 /// git config the guard does not read (`-c`, `--config-env`, `--git-dir`, or a variable of
 /// `rules::context::GIT_CONFIG_ENV` in the session's environment), or any command line or eval code setting such a
-/// variable. `VaultHabit` is a password manager read outside the grant tools (`rules::vault`); `SecretScan` a `git
-/// commit` or `git push` whose change holds a value a grant handed out ([`Probe::vault_scan`]). For any session but the
+/// variable. `VaultHabit` is a password manager read outside the vault tools (`rules::vault`); `SecretScan` a `git
+/// commit` or `git push` whose change holds a value the vault handed out ([`Probe::vault_scan`]). For any session but the
 /// main one: `McpAction` an MCP tool that merges, deploys, syncs, executes, sends or deletes (`rules::tools`);
 /// `GhAdmin` a `gh` subcommand or GitHub API write outside the worker's allowlist (`rules::gh`, `rules::http`);
 /// `GitControlWrite` a write to git hooks or git, gh or ssh config, or a git config key that runs a command;
@@ -204,8 +204,8 @@ impl Rule {
             Rule::GitConfigInjected => {
                 "A push with git config the guard does not read (`-c`, `GIT_CONFIG_*`)."
             }
-            Rule::VaultHabit => "A password manager read outside the grant tools.",
-            Rule::SecretScan => "A commit or push holding a value a credential grant handed out.",
+            Rule::VaultHabit => "A password manager read outside the vault tools.",
+            Rule::SecretScan => "A commit or push holding a credential value the vault handed out.",
             Rule::McpAction => {
                 "An MCP tool that merges, deploys, syncs, executes, sends or deletes."
             }
@@ -365,7 +365,7 @@ impl ScanKind {
     }
 }
 
-/// An added line that holds a value a grant handed out. `what` names the value's origin, never the value.
+/// An added line that holds a value the vault handed out. `what` names the value's origin, never the value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanHit {
     pub file: String,
@@ -478,7 +478,7 @@ pub trait Probe {
     /// worktree) has as a remote, each with its links resolved ([`Probe::physical_path`]): a bare repository among
     /// them is shared, whoever pushes into it.
     fn known_remote_paths(&self) -> Result<Vec<String>, ProbeError>;
-    /// The added lines of the change `kind` names at `cwd` that hold a value a credential grant handed out, as
+    /// The added lines of the change `kind` names at `cwd` that hold a credential value the vault handed out, as
     /// overlordd's `POST /api/vault/scan` answers. Empty when none does, when no value was handed out, and when
     /// overlordd cannot be reached: a scan that cannot run lets the command through. The default: none.
     fn vault_scan(&self, _cwd: &str, _kind: ScanKind) -> Result<Vec<ScanHit>, ProbeError> {

@@ -207,7 +207,6 @@ fn run_node(
                 std::sync::Arc::new(crate::node::local_approval::NoConfirm),
                 &std::env::temp_dir(),
             ),
-            vault: None,
             follow: Some(Arc::clone(&follow)),
             mesh_relay: None,
         },

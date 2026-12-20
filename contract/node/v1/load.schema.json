@@ -40,7 +40,7 @@
       }
     },
     "grants": {
-      "description": "The vault grants open on the node, no secret in them: a central that restarted learns them again here.",
+      "description": "Obsolete since the vault cutover: no node holds a grant any more, so this is always empty. Kept so that\noverlord-node/1 still accepts a `load` from a node that sends it.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/GrantInfo"
@@ -92,22 +92,19 @@
   ],
   "$defs": {
     "GrantInfo": {
-      "description": "An open grant, as the node reports it in `load` and `granted`: no secret in it.",
+      "description": "An obsolete grant, as a node before the vault cutover reported it: no secret in it.",
       "type": "object",
       "properties": {
         "grant": {
-          "description": "The node's id for the grant (a ULID).",
           "type": "string"
         },
         "provider": {
           "$ref": "#/$defs/Provider"
         },
         "session": {
-          "description": "The session that asked for it: the only one the node answers for it.",
           "type": "string"
         },
         "items": {
-          "description": "The items it covers, as the session named them; empty from a node predating item scope, whose grant no session\nreuses.",
           "type": "array",
           "items": {
             "type": "string"
@@ -115,16 +112,13 @@
           "default": []
         },
         "reason": {
-          "description": "Why, as the central said it.",
           "type": "string"
         },
         "opened_ts": {
-          "description": "When the user approved it (epoch seconds).",
           "type": "number",
           "format": "double"
         },
         "until_ts": {
-          "description": "When it closes (epoch seconds).",
           "type": "number",
           "format": "double"
         }
@@ -139,7 +133,7 @@
       ]
     },
     "Provider": {
-      "description": "A password manager a node can grant access to.",
+      "description": "A password manager a vault node opens windows of.",
       "type": "string",
       "enum": [
         "1password",
@@ -284,7 +278,7 @@
           "const": "approve"
         },
         {
-          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode. Vault grants still ask the node's user each time.",
+          "description": "Every `exec`, and every machine change the user approved in the central's panel, runs with no confirm on the\nnode.",
           "type": "string",
           "const": "unattended"
         }

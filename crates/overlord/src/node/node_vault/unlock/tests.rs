@@ -21,9 +21,55 @@ use tokio::sync::{Notify, mpsc};
 
 use super::super::fake::{BW_PASSWORD, FakeUnlock, FakeVaultWorld, OP_PASSWORD, OP_TOKEN, Sent};
 use super::super::platform::{HelperCapabilities, HelperRun, UnlockAnswer, unlock_answer};
-use super::super::{KEEPALIVE_EVERY, NodeVault, unlock_socket};
+use super::super::{
+    KEEPALIVE_EVERY, NodeVault, REASON_MAX_CHARS, REASON_SHOWN_CHARS, unlock_socket,
+};
+use super::unlock_text;
 
 const SESSION: &str = "SoggyHawking";
+
+#[test]
+fn the_unlock_text_says_its_duration_in_hours_and_minutes() {
+    for (seconds, said) in [
+        (30 * 60, "30 minutes"),
+        (60 * 60, "1 hour"),
+        (90 * 60, "1 hour 30 minutes"),
+        (2 * 3600 + 60, "2 hours 1 minute"),
+        (6 * 3600, "6 hours"),
+    ] {
+        let text = unlock_text("Ann", Provider::OnePassword, seconds, "deploy");
+        assert!(
+            text.starts_with(&format!("unlock 1Password for {said}\n")),
+            "{seconds} s: {text}"
+        );
+    }
+}
+
+#[test]
+fn the_unlock_text_cuts_a_long_reason_at_a_word() {
+    let reason = "AWS admin for the sesame rollout, then the Railway secrets, then the DNS records of every zone";
+    assert_eq!(
+        unlock_text("FizzyMeitner", Provider::OnePassword, 3600, reason),
+        "unlock 1Password for 1 hour\n\
+         Requested by FizzyMeitner: \u{201C}AWS admin for the sesame rollout, then the Railway secrets…\u{201D}"
+    );
+
+    let unbroken = unlock_text(
+        "Ann",
+        Provider::OnePassword,
+        WINDOW_MIN_S,
+        &"x".repeat(REASON_MAX_CHARS + 50),
+    );
+    let quoted = unbroken
+        .split_once('\u{201C}')
+        .unwrap()
+        .1
+        .split_once('\u{201D}')
+        .unwrap()
+        .0;
+    assert_eq!(quoted.chars().count(), REASON_SHOWN_CHARS);
+    assert!(quoted.ends_with('…'), "{quoted}");
+}
 
 struct Rig {
     world: FakeVaultWorld,
@@ -91,6 +137,47 @@ fn refusal(answer: &VaultAnswer) -> VaultRefusal {
         VaultAnswer::Refused { code, .. } => *code,
         other => panic!("not refused: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn an_obsolete_grant_call_is_refused_unavailable_and_draws_no_prompt() {
+    let rig = biometric().await;
+    let before = rig.world.platform.calls().len();
+    let calls = [
+        VaultCall::Grant {
+            provider: Provider::OnePassword,
+            duration_s: 3600,
+            reason: "deploy".to_owned(),
+            session: SESSION.to_owned(),
+            items: vec!["GitHub".to_owned()],
+        },
+        VaultCall::Search {
+            grant: "g".to_owned(),
+            query: "GitHub".to_owned(),
+            session: Some(SESSION.to_owned()),
+        },
+        VaultCall::Resolve {
+            grant: "g".to_owned(),
+            refs: vec!["op://Private/GitHub/token".to_owned()],
+            session: Some(SESSION.to_owned()),
+        },
+        VaultCall::Revoke {
+            grant: "g".to_owned(),
+            session: Some(SESSION.to_owned()),
+        },
+    ];
+    for call in calls {
+        assert_eq!(
+            refusal(&rig.vault.answer(call).await),
+            VaultRefusal::Unavailable
+        );
+    }
+    assert_eq!(
+        rig.world.platform.calls().len(),
+        before,
+        "a helper call was made"
+    );
+    assert_eq!(rig.vault.facts().windows, Vec::new());
 }
 
 fn values(answer: VaultAnswer) -> Vec<String> {
@@ -165,11 +252,6 @@ async fn a_vault_node_advertises_its_providers_the_window_calls_and_how_it_unloc
             "vault-unlock",
             "authenticate:biometric"
         ]
-    );
-    assert_eq!(
-        calls_starting(&rig, "check"),
-        0,
-        "a vault node never asks the node token's check"
     );
 
     let world = FakeVaultWorld::new();
@@ -513,27 +595,6 @@ async fn the_node_stopping_closes_every_window_stopped() {
 
 #[tokio::test]
 async fn only_a_biometric_vault_node_answers_unlock() {
-    let world = FakeVaultWorld::new();
-    world.platform.hold(Provider::OnePassword, OP_PASSWORD);
-    let (tx, _sent) = mpsc::unbounded_channel();
-    let grants_node = world.vault(Arc::new(Sent(tx)));
-    grants_node.probe().await;
-    assert_eq!(
-        refusal(
-            &grants_node
-                .answer(unlock_call(Provider::OnePassword, 3600))
-                .await
-        ),
-        VaultRefusal::Unavailable
-    );
-    assert_eq!(
-        refusal(
-            &grants_node
-                .answer(read(&["op://Private/GitHub/token"]))
-                .await
-        ),
-        VaultRefusal::Unavailable
-    );
     let ssh = vault_node(FakeVaultWorld::new(), Authenticate::Ssh).await;
     assert_eq!(
         refusal(
@@ -647,6 +708,31 @@ async fn a_malformed_blacklist_refuses_every_read_and_search() {
     );
     assert_eq!(cli_calls(&rig, "op read"), 0);
     assert_eq!(cli_calls(&rig, "op item"), 0);
+}
+
+#[tokio::test]
+async fn a_read_naming_an_empty_field_is_refused_with_its_ref_and_fills_nothing() {
+    let rig = biometric().await;
+    open(&rig, Provider::OnePassword).await;
+    let answer = rig
+        .vault
+        .answer(read(&[
+            "op://Private/GitHub/token",
+            "op://Private/GitHub/port",
+        ]))
+        .await;
+    let VaultAnswer::Refused { code, detail } = answer else {
+        panic!("an empty field must be refused, got {answer:?}");
+    };
+    assert_eq!(code, VaultRefusal::BadRef);
+    assert!(
+        detail.contains("op://Private/GitHub/port") && detail.contains("empty"),
+        "the refusal names the empty ref: {detail}"
+    );
+    assert!(
+        !detail.contains("ghp_FAKEVALUE"),
+        "no value in a refusal: {detail}"
+    );
 }
 
 #[tokio::test]

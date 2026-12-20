@@ -12,13 +12,13 @@
 # and reused while more than 5 minutes remain, so repeated calls do not burn an OTP.
 # Nothing secret is ever printed.
 #
-# 1Password: uses $OP_SESSION_TOKEN, else the newest file in /tmp/.op-session/
-# (a session token handed over by the user), else `op`'s own auth (desktop app / signed-in shell).
+# 1Password: `op`'s own auth (a shell already signed in with `op signin`). It never reads a session token from the
+# environment or a file: on an Overlord server the vault node holds the 1Password session and agents never see it.
 # Without 1Password: set all three of AWS_ADMIN_ACCESS_KEY_ID, AWS_ADMIN_SECRET_ACCESS_KEY and AWS_ADMIN_OTP (the
 # current MFA code) and `op` is not called. On an Overlord server an agent does that with
 #   with_credentials("aws-admin-run whoami", env=["AWS_ADMIN_ACCESS_KEY_ID=op://<vault>/<item>/id",
 #     "AWS_ADMIN_SECRET_ACCESS_KEY=op://<vault>/<item>/secret", "AWS_ADMIN_OTP=op://<vault>/<item>/one-time password"])
-# after a credential_grant of the item; later calls reuse the cached credentials for their hour.
+# while an unlock_vault window on 1password is open; later calls reuse the cached credentials for their hour.
 #
 # Overrides (env): AWS_ADMIN_ROLE (AdminAccessRole), AWS_ADMIN_OP_ITEM (item id), AWS_ADMIN_MFA_ARN,
 #                  AWS_ADMIN_REGION (eu-west-3), AWS_ADMIN_ACCOUNT (226016658082).
@@ -27,7 +27,8 @@
 # `terraform apply` with it (CI applies on merge); use it for SSM, break-glass reads and access management
 # (e.g. environments/aws/headscale/mesh-access.sh).
 
-# Vendored copy of Loup's dotfiles (Ephasme/dotfiles, chezmoi source dot_zsh-tools/bin/executable_aws-admin-run, commit 6dba560), the source of truth: keep the two in sync.
+# Vendored copy of Loup's dotfiles (Ephasme/dotfiles, chezmoi source dot_zsh-tools/bin/executable_aws-admin-run, commit 6dba560), the source of truth: keep the two in sync, except for its session-token sources ($OP_SESSION_TOKEN,
+# /tmp/.op-session/), which this server copy drops on purpose (vault cutover).
 set -euo pipefail
 
 account=${AWS_ADMIN_ACCOUNT:-226016658082}
@@ -40,17 +41,6 @@ cache_file=$cache_dir/env-$role
 
 die() { printf 'aws-admin-run: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
-
-op_args=()
-setup_op() {
-  if [ -n "${OP_SESSION_TOKEN:-}" ]; then
-    op_args=(--session "$OP_SESSION_TOKEN")
-  else
-    local f
-    f=$(ls -t /tmp/.op-session/* 2>/dev/null | head -n1 || true)
-    [ -n "$f" ] && op_args=(--session "$(cat "$f")")
-  fi
-}
 
 # cache file format: first line "# expires <epoch>", then export lines
 cache_valid() {
@@ -67,10 +57,9 @@ login() {
     key=$AWS_ADMIN_ACCESS_KEY_ID secret=$AWS_ADMIN_SECRET_ACCESS_KEY code=$AWS_ADMIN_OTP
   else
     command -v op >/dev/null || die "1Password CLI (op) not found, and AWS_ADMIN_ACCESS_KEY_ID/SECRET_ACCESS_KEY/OTP not all set"
-    setup_op
-    key=$(op item get "$item" "${op_args[@]}" --fields label=id --reveal) || die "cannot read 1Password item $item (session expired?)"
-    secret=$(op item get "$item" "${op_args[@]}" --fields label=secret --reveal)
-    code=$(op item get "$item" "${op_args[@]}" --otp)
+    key=$(op item get "$item" --fields label=id --reveal) || die "cannot read 1Password item $item (op not signed in?)"
+    secret=$(op item get "$item" --fields label=secret --reveal)
+    code=$(op item get "$item" --otp)
   fi
   json=$(AWS_ACCESS_KEY_ID=$key AWS_SECRET_ACCESS_KEY=$secret AWS_SESSION_TOKEN= AWS_DEFAULT_REGION=$region \
     env -u AWS_SESSION_TOKEN -u AWS_PROFILE aws sts assume-role \

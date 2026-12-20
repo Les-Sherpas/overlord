@@ -1,7 +1,7 @@
 //! `overlord daemon --node <central> --vault-only [--vault-unlock-socket <path>]`: a vault node (design art-kteplztg
 //! §2). It links to its central with its own identity, like any node, but runs no session, no command and no omp: its
 //! `hello` offers nothing but the node feature (`session_layer` 0, so placement never picks it), and the only frames it
-//! answers are `vault` ones, through its [`NodeVault`] in windows mode.
+//! answers are `vault` ones, through its [`NodeVault`]. It is the only node that holds a vault.
 //!
 //! - Without a socket it opens windows with Touch ID through the Mac's helper (`authenticate:biometric`): the helper
 //!   socket and the vault token file are the same settings as a node's (`OVERLORD_NODE_HELPER_SOCKET`,
@@ -22,7 +22,7 @@ use overlord_node_proto::vault::Authenticate;
 use overlord_node_proto::{Body, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps};
 
 use super::node_vault::platform::{self, MacHelper};
-use super::node_vault::{self, NodeVault, NodeVaultFacts, VaultConfig, VaultMode, unlock_socket};
+use super::node_vault::{self, NodeVault, NodeVaultFacts, VaultConfig, unlock_socket};
 use super::run::{identity_for, stopped};
 use super::uplink::{Probe, Uplink, UplinkConfig, WsDial};
 use crate::build::RELEASE;
@@ -71,7 +71,6 @@ impl Probe for VaultProbe {
     fn load(&self) -> LoadBody {
         let NodeVaultFacts {
             capabilities,
-            grants,
             windows,
         } = self
             .vault
@@ -84,7 +83,7 @@ impl Probe for VaultProbe {
             disk_free_bytes: 0,
             queue_len: 0,
             capabilities,
-            grants,
+            grants: Vec::new(),
             windows,
             upgrade: None,
             peers: Vec::new(),
@@ -155,7 +154,7 @@ pub async fn main(env: Env, central: &str, unlock_socket: Option<PathBuf>) -> Re
             dir: state.path().join("vault"),
             node: node_vault::machine_name(),
             extra_env: Vec::new(),
-            mode: VaultMode::Windows(how),
+            authenticate: how,
             blacklist,
         },
         helper,

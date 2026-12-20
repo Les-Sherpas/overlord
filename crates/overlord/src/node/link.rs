@@ -56,7 +56,7 @@ use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
 use super::{enroll, registry};
-use crate::vault::{CentralGrant, CentralVault, CentralWindow};
+use crate::vault::{CentralVault, CentralWindow};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
@@ -237,7 +237,7 @@ pub struct Links {
     exec_modes: Answers<ExecModeResultBody>,
     /// The last change of each node's `nodes.exec` asked from the settings, by node name ([`Links::ask_exec_mode`]).
     exec_mode_asks: Mutex<BTreeMap<String, ExecModeAsk>>,
-    /// The vault grants the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
+    /// The vault windows the nodes hold, the calls waiting for their `vault_result` ([`Links::vault_call`]), and the
     /// cleaner every value handed out joins.
     pub vault: CentralVault,
     /// The sessions a move is under way for: one move of a session at a time, so two callers cannot both stop it and
@@ -796,11 +796,6 @@ impl Links {
         crate::locks::lock(&self.exec_mode_asks).get(node).cloned()
     }
 
-    /// Every vault grant the nodes hold open now, by grant id.
-    pub fn vault_grants(&self) -> Vec<CentralGrant> {
-        self.vault.grants(self.clock.now())
-    }
-
     /// Every unlock window open now on a node that is online now: a window of a node whose link dropped is closed for
     /// new reads (its next link's `load` says it again).
     pub fn vault_windows(&self) -> Vec<CentralWindow> {
@@ -833,12 +828,11 @@ impl Links {
     }
 
     /// Ask `node` `call` and wait for its `vault_result`, at most `within` (the node's taking of the frame included).
-    /// Refused before anything is sent for a node that is not online, a window call (`unlock`, `lock`, `find`, `read`)
-    /// to a node whose last `load` does not advertise [`CAPABILITY_UNLOCK`] (`node_too_old`), a `read` whose refs are
-    /// not all of one provider, a `search`, `resolve` or `revoke` of a grant that
-    /// node does not hold open for the call's session, and a node whose last `load` does not advertise the provider's
-    /// capability; refused when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer
-    /// came in time: a `grant` may still open (the node's next `load` reports it).
+    /// Refused before anything is sent for a node that is not online, a node whose last `load` does not advertise
+    /// [`CAPABILITY_UNLOCK`] (`node_too_old`), a `read` whose refs are not all of one provider, and a node whose last
+    /// `load` does not advertise the provider's capability; refused when the node refuses the frame. Unanswered, naming
+    /// the node and the seconds, when no answer came in time: an `unlock` may still open (the node's next `load`
+    /// reports it).
     pub async fn vault_call(
         &self,
         node: &NodeId,
@@ -861,13 +855,13 @@ impl Links {
             .load
             .as_ref()
             .map_or(&[][..], |load| load.capabilities.as_slice());
-        if call.is_window_call() && !capabilities.iter().any(|c| c == CAPABILITY_UNLOCK) {
+        if !capabilities.iter().any(|c| c == CAPABILITY_UNLOCK) {
             return Err(Error::refused(format!(
                 "node_too_old: node {name} does not advertise {CAPABILITY_UNLOCK}, so it opens no unlock window: \
                  upgrade overlord on {name} and restart its vault service, then ask again"
             )));
         }
-        let provider = self.vault_provider(node, &name, &call)?;
+        let provider = vault_provider(&name, &call)?;
         if !crate::vault::route::capable_of(&live).contains(&provider) {
             return Err(Error::refused(format!(
                 "node {name} does not advertise {}: its vault is not available now",
@@ -902,44 +896,6 @@ impl Links {
             self.vault.forget(&request);
         }
         answered
-    }
-
-    /// The provider `call` acts on: a grant's own, or the provider of the grant it names, which `node` must hold for
-    /// the session the call names.
-    fn vault_provider(
-        &self,
-        node: &NodeId,
-        name: &str,
-        call: &VaultCall,
-    ) -> Result<Provider, Error> {
-        let grant = match call {
-            VaultCall::Grant { provider, .. }
-            | VaultCall::Unlock { provider, .. }
-            | VaultCall::Lock { provider, .. }
-            | VaultCall::Find { provider, .. } => return Ok(*provider),
-            VaultCall::Read { refs, .. } => {
-                let first = refs.first().and_then(|r| Provider::of_ref(r));
-                return match first {
-                    Some(p) if refs.iter().all(|r| Provider::of_ref(r) == Some(p)) => Ok(p),
-                    _ => Err(Error::refused(format!(
-                        "a read on node {name} names refs of one provider, each op://… or bw://…"
-                    ))),
-                };
-            }
-            VaultCall::Search { grant, .. }
-            | VaultCall::Resolve { grant, .. }
-            | VaultCall::Revoke { grant, .. } => grant,
-        };
-        let session = call.session().unwrap_or_default();
-        self.vault
-            .grant(grant, self.clock.now())
-            .filter(|open| open.node == *node && open.info.session == session)
-            .map(|open| open.info.provider)
-            .ok_or_else(|| {
-                Error::refused(format!(
-                    "no vault grant {grant} of session {session} is open on node {name}"
-                ))
-            })
     }
 
     /// Run a node's end of a transcript transfer: every `session` frame of `session`'s first. The inbox is taken
@@ -1394,8 +1350,7 @@ impl Links {
                 }
             }
             Body::Load(load) => {
-                self.vault
-                    .loaded(node, &link.name, &load.grants, &load.windows);
+                self.vault.loaded(node, &link.name, &load.windows);
                 if let Some(failed) = load
                     .upgrade
                     .as_ref()
@@ -1618,6 +1573,30 @@ fn frames_taken(db: &Db) -> Result<BTreeMap<NodeId, u64>, Error> {
         .into_iter()
         .map(|(node, through)| (node, u64::try_from(through).unwrap_or(0)))
         .collect())
+}
+
+/// The provider `call` acts on: its own, or for a `read` the one every ref names, refused otherwise.
+fn vault_provider(name: &str, call: &VaultCall) -> Result<Provider, Error> {
+    match call {
+        VaultCall::Unlock { provider, .. }
+        | VaultCall::Lock { provider, .. }
+        | VaultCall::Find { provider, .. } => Ok(*provider),
+        VaultCall::Grant { .. }
+        | VaultCall::Search { .. }
+        | VaultCall::Resolve { .. }
+        | VaultCall::Revoke { .. } => Err(Error::internal(format!(
+            "a grant call for node {name}: grants are gone, the central sends window calls only"
+        ))),
+        VaultCall::Read { refs, .. } => {
+            let first = refs.first().and_then(|r| Provider::of_ref(r));
+            match first {
+                Some(p) if refs.iter().all(|r| Provider::of_ref(r) == Some(p)) => Ok(p),
+                _ => Err(Error::refused(format!(
+                    "a read on node {name} names refs of one provider, each op://… or bw://…"
+                ))),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

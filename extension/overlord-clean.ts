@@ -1,10 +1,10 @@
-// overlord-clean: a value a credential grant handed out never stays in a tool result. While overlordd's cleaner is
+// overlord-clean: a credential value the vault handed out never stays in a tool result. While overlordd's cleaner is
 // active (a value was handed out since it started), every tool result of the session passes through `POST
 // /api/vault/clean` before it is saved in the session file, sent to the provider or relayed to Mimic: each text block
 // comes back with every form of every handed-out value replaced by `[secret]`, and `content` is patched with the answer.
 //
-// Cleaning is inactive until the first grant, which is the common case: the extension then costs one cheap `GET
-// /api/vault/clean` at most every `ACTIVE_TTL_MS`. Once the answer is active it stays so (the cleaner is active until
+// Cleaning is inactive until the first value is handed out, which is the common case: the extension then costs one
+// cheap `GET /api/vault/clean` at most every `ACTIVE_TTL_MS`. Once the answer is active it stays so (the cleaner is active until
 // overlordd restarts, and the next POST would say as much). It fails closed: while overlordd cannot say whether the
 // cleaner is active, or cannot clean a result (unreachable, an error status, an answer this file cannot read), every
 // text block of the result is replaced by a placeholder that says it was withheld, with one warning per outage. Only
