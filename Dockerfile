@@ -15,7 +15,7 @@ ARG GH_VERSION=2.106.0
 ARG JUST_VERSION=1.59.0
 # omp, the Les Sherpas fork: docker/server/Dockerfile's OMP_VERSION (pinned_installs checks they agree), whose deb
 # docker/server/fetch-vendor downloads from the private Les-Sherpas/homebrew-tap release and checks against its sha256.
-ARG OMP_VERSION=19.7.0-spare.2
+ARG OMP_VERSION=19.8.6-spare.1
 ARG NODE_VERSION=26.13.1
 ARG SOPS_VERSION=3.13.3
 ARG YQ_VERSION=4.54.3

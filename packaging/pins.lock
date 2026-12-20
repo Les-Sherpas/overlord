@@ -32,7 +32,7 @@
 binary bun 1.4.4 need=hard managed=runtime
 binary gh 2.106.0 need=hard
 binary just 1.59.0 need=hard
-binary omp 19.7.0-spare.2 min=19.4.0 plugins=19.4.9-spare.5 need=hard managed=user
+binary omp 19.8.6-spare.1 min=19.4.0 plugins=19.4.9-spare.5 need=hard managed=user
 system git 2.54.0 need=hard
 # --- per feature
 binary sops 3.13.3 need=secrets
