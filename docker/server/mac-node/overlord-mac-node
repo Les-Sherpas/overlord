@@ -15,9 +15,14 @@
 #   overlord-mac-node follow                   the upgrade job: run the release the node asked for (LaunchAgent)
 #   overlord-mac-node install                  write and load the helper's and the upgrade job's LaunchAgents
 #   overlord-mac-node uninstall                unload and remove them, stop the node (its volume and settings stay)
+#   overlord-mac-node vault setup [<code>]     the vault node: seal each provider's master password to a Touch ID key,
+#                                              join it (the code from `overlord node enroll <name>-vault`), add the
+#                                              vault accounts in its own volume (the Secret Key and master password
+#                                              answered in the helper's sheets, never on a command line), then up
 #
-# Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's), helper.token (written by `install`
-# or `up` once, never rewritten: the node's container mounts the file); ~/.local/share/overlord-mac-node/
+# Files: ~/.config/overlord-mac-node/{config,cosign.pub,sesame.key} (the person's), helper.token and vault.token (each
+# written by `install` or `up` once, never rewritten: the node's and the vault node's containers mount them), vault/
+# (the helper's sealed passwords and keys, and the vault node's blacklist.toml); ~/.local/share/overlord-mac-node/
 # (compose.yml and the helper's files from the image; node.env, written here from config and the enrollment's hub;
 # images.env, the image by digest, and images.env.previous); ~/.local/state/overlord-mac-node/upgrade (the node's
 # upgrade queue, contract of packaging/linux/overlord-upgrade.sh); the helper's launchd agent on 127.0.0.1:<OVERLORD_NODE_HELPER_PORT>.
@@ -26,6 +31,13 @@
 # SESAME_URL, SESAME_PROXY (HTTPS_PROXY for sesame alone, if set), OVERLORD_NODE_SOCKS_PORT (default 1057),
 # OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home); OVERLORD_NODE_HELPER_PORT (default 47821); optional OVERLORD_NODE_SECRETIVE_SOCKET, SESAME_ECR_ROLE
 # (default ecr-pull-overlord), OVERLORD_NODE_HOSTNAME (default the Mac's LocalHostName), OVERLORD_NODE_HUB_ROUTE.
+# The vault (`vault setup`): OVERLORD_VAULT_OP_ADDRESS and OVERLORD_VAULT_OP_EMAIL (the 1Password account, e.g.
+# <team>.1password.com), OVERLORD_VAULT_BW_EMAIL and OVERLORD_VAULT_BW_SERVER (Bitwarden; the server empty for
+# bitwarden.com) and OVERLORD_VAULT_BW_METHOD (its two-step method: 0 authenticator app, the default; 1 email; 3 YubiKey); a provider is set up when its email is set.
+#
+# The vault node (design art-kteplztg §2) is the compose service `vault`: its own account (overlord-vault) and volume
+# (overlord-vault-home), and the vault token, which the helper lets call ask, capabilities, keygen, seal, unlock and
+# forget. `up` starts it only once its volume holds a node identity (`vault setup` joins it).
 #
 # OVERLORD_NODE_HUB_ROUTE, how the node reaches the hub: `socks` (the default) through the Mac's SOCKS5 proxy on
 # 127.0.0.1:<OVERLORD_NODE_SOCKS_PORT> (a userspace tailscaled), by compose's hub-forward; `direct` for a Mac on the
@@ -49,6 +61,10 @@ state=$HOME/.local/state/overlord-mac-node
 upgrade=$state/upgrade
 key=$conf/cosign.pub
 token_file=$conf/helper.token
+vault_token_file=$conf/vault.token
+vault_dir=$conf/vault
+vault_volume=overlord-vault-home
+vault_identity=/var/lib/overlord-vault/.local/state/overlord/node-identity.json
 self=$share/overlord-mac-node
 image_share=/usr/local/share/overlord-mac-node
 volume=overlord-node-home
@@ -215,6 +231,7 @@ write_env() {
     echo "OVERLORD_NODE_HOME=$replicas"
     echo "OVERLORD_MAC_HELPER_PORT=$(helper_port)"
     echo "OVERLORD_MAC_HELPER_TOKEN_FILE=$token_file"
+    echo "OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE=$vault_token_file"
     echo "OVERLORD_MAC_UPGRADE_DIR=$upgrade"
     echo "OVERLORD_NODE_SECRETIVE_SOCKET=$secretive"
     echo "OVERLORD_NODE_SOCKS_PORT=$(setting OVERLORD_NODE_SOCKS_PORT | sed 's/^$/1057/')"
@@ -250,7 +267,9 @@ up() {
   need docker
   write_env
   grep -q '^HUB_HOST=.' "$share/node.env" || die "no hub in $share/node.env: \`overlord-mac-node join <central> <code>\` first"
-  ensure_token
+  ensure_token "$token_file" "the helper's token"
+  ensure_token "$vault_token_file" "the vault's helper token"
+  ensure_vault_dir
   ensure_helper_agent
   nc -z 127.0.0.1 "$(helper_port)" 2>/dev/null || die "nothing listens on 127.0.0.1:$(helper_port), the helper's port: \`overlord-mac-node install\` first"
   local secretive
@@ -258,13 +277,19 @@ up() {
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
   mkdir -p "$upgrade/queue"
   prepare_volume "$img"
+  local scale=()
+  # A release before the vault node (a rollback to one) has neither the service nor the overlord-vault account.
+  if grep -q '^  vault:' "$share/compose.yml"; then
+    prepare_vault_volume "$img"
+    # Unjoined, the vault node would only crash and restart: it waits for `vault setup`.
+    vault_joined "$img" || scale+=(--scale vault=0)
+  fi
   if [ "$(hub_route)" = direct ]; then
     # An older release's compose.yml ignores HUB_ADDR and would leave the hub's name on a forwarder this starts at 0.
     grep -q 'HUB_ADDR' "$share/compose.yml" || die "the installed compose.yml predates OVERLORD_NODE_HUB_ROUTE=direct: pull a release that has it"
-    compose up -d --remove-orphans --scale hub-forward=0
-  else
-    compose up -d --remove-orphans
+    scale+=(--scale hub-forward=0)
   fi
+  compose up -d --remove-orphans ${scale[@]+"${scale[@]}"}
 }
 
 # wait_version <vX.Y.Z|latest>: until the node container runs and its overlord reports that release.
@@ -396,17 +421,190 @@ render() {
   mv -f "$2.new" "$2"
 }
 
-# ensure_token: the helper's token, once. 64 hex digits, in a file the Mac's other users cannot reach ($conf is 0700)
-# and the node's container reads through its bind mount (OrbStack shows the Mac user's files as the reading user's).
-# Never rewritten in place: the container's mount follows the file, not its name.
+# ensure_token <file> <what>: a helper token, once. 64 hex digits, in a file the Mac's other users cannot reach ($conf
+# is 0700) and one container reads through its bind mount (OrbStack shows the Mac user's files as the reading user's).
+# Never rewritten in place: the container's mount follows the file, not its name. Random, so the node's and the vault's
+# never match (the helper refuses everything when they do).
 ensure_token() {
-  [ "$(tr -d '\n' 2>/dev/null <"$token_file" | wc -c | tr -d ' ')" -ge 32 ] && return 0
+  local file=$1 what=$2
+  [ "$(tr -d '\n' 2>/dev/null <"$file" | wc -c | tr -d ' ')" -ge 32 ] && return 0
   mkdir -p "$conf"
   chmod 0700 "$conf"
-  (umask 077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$token_file.new")
-  [ "$(wc -c <"$token_file.new" | tr -d ' ')" = 64 ] || die "could not write a token to $token_file.new"
-  mv -f "$token_file.new" "$token_file"
-  say "wrote the helper's token: $token_file"
+  (umask 077 && od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$file.new")
+  [ "$(wc -c <"$file.new" | tr -d ' ')" = 64 ] || die "could not write a token to $file.new"
+  mv -f "$file.new" "$file"
+  say "wrote $what: $file"
+}
+
+# ensure_vault_dir: the helper's vault directory, which the vault node also mounts read-only for its blacklist.toml.
+ensure_vault_dir() {
+  mkdir -p "$vault_dir"
+  chmod 0700 "$vault_dir"
+}
+
+# The vault node's named volume, owned by overlord-vault (2600), which nothing else in the image is.
+prepare_vault_volume() {
+  docker volume create "$vault_volume" >/dev/null
+  docker run --rm --user 0 -v "$vault_volume:/var/lib/overlord-vault" --entrypoint /bin/sh "$1" \
+    -c 'chown overlord-vault:overlord-vault /var/lib/overlord-vault && chmod 0700 /var/lib/overlord-vault'
+}
+
+# as_vault <image> <docker run options...> -- <command...>: a one-off container of <image> as overlord-vault on the
+# vault node's volume.
+as_vault() {
+  local img=$1 opts=()
+  shift
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    opts+=("$1")
+    shift
+  done
+  shift
+  docker run --rm ${opts[@]+"${opts[@]}"} --user overlord-vault -e HOME=/var/lib/overlord-vault \
+    -w /var/lib/overlord-vault -v "$vault_volume:/var/lib/overlord-vault" --entrypoint "$1" "$img" "${@:2}"
+}
+
+# vault_joined <image>: the vault node's volume holds a node identity.
+vault_joined() { as_vault "$1" -- test -s "$vault_identity" >/dev/null 2>&1; }
+
+# vault_helper <subcommand> [args...]: one request to the helper with the vault token, as the vault node makes it, run
+# through the helper's wrapper on this Mac (the same compiled helper the LaunchAgent runs, in this login session, so
+# Touch ID and the sheets show). Prints its stdout, its stderr to ours, and returns its exit code.
+vault_helper() {
+  local reply code arg
+  reply=$(
+    {
+      printf 'overlord-mac-helper/2\n%s\n%s\n' "$(tr -d ' \r\n' <"$vault_token_file")" "$#"
+      for arg in "$@"; do printf '%s' "$arg" | base64 | tr -d '\n'; echo; done
+    } | "$share/overlord-mac-helper"
+  ) || die "the helper's wrapper failed: $share/overlord-mac-helper"
+  code=$(printf '%s\n' "$reply" | sed -n 1p)
+  [[ $code =~ ^[0-9]+$ ]] || die "the helper answered no exit code (its log: ~/Library/Logs/overlord-mac-helper.log)"
+  printf '%s\n' "$reply" | sed -n 3p | base64 --decode >&2
+  printf '%s\n' "$reply" | sed -n 2p | base64 --decode
+  return "$code"
+}
+
+# provider_state <capabilities JSON> <provider>: "<identity> <sealed> <rekey>", each true or false.
+provider_state() {
+  python3 -c 'import json, sys
+p = json.loads(sys.argv[1]).get("providers", {}).get(sys.argv[2], {})
+print(*("true" if p.get(k) else "false" for k in ("identity", "sealed", "rekey")))' "$1" "$2"
+}
+
+# vault_seal <provider> <capabilities JSON>: the provider's master password sealed to a Touch ID key. A new key when
+# there is none or the fingers changed; the password from the old login-keychain item (the migration: the helper
+# deletes it once the sealed copy opens), else from the helper's sheet. Already sealed with a live key: nothing.
+vault_seal() {
+  local p=$1 identity sealed rekey rc=0
+  read -r identity sealed rekey <<<"$(provider_state "$2" "$p")"
+  if [ "$identity" = true ] && [ "$sealed" = true ] && [ "$rekey" = false ]; then
+    say "$p: already sealed"
+    return 0
+  fi
+  if [ "$identity" = false ] || [ "$rekey" = true ]; then
+    vault_helper keygen "$p" >/dev/null || die "$p: keygen failed (exit $?)"
+    say "$p: a new Touch ID key"
+  fi
+  vault_helper seal "$p" --from-keychain >/dev/null || rc=$?
+  case $rc in
+    0) say "$p: sealed from the login keychain (its item deleted)" ;;
+    3)
+      say "$p: no login-keychain item; type the master password in the sheet on this Mac"
+      vault_helper seal "$p" >/dev/null || die "$p: sealing from the sheet failed (exit $?)"
+      say "$p: sealed"
+      ;;
+    *) die "$p: sealing from the login keychain failed (exit $rc)" ;;
+  esac
+}
+
+# vault_ask <title> <kind> <message>: what the person types in the helper's native sheet (kind password or code), on
+# stdout. The value moves through this process's memory only: never an argument, never a file.
+vault_ask() { vault_helper ask --title "$1" --kind "$2" --timeout 300 --message "$3"; }
+
+# vault_op_account <image> <address> <email>: the 1Password account in the vault node's volume. The person only answers
+# two sheets (Secret Key, master password); the tool runs `op account add` itself, the Secret Key in the one-off
+# container's environment (OP_SECRET_KEY, named, never valued, on the command line) and the password on its stdin.
+# Already there: nothing.
+vault_op_account() {
+  local img=$1 address=$2 email=$3 secret_key password
+  if as_vault "$img" -- op account list --format json 2>/dev/null | grep -qF "\"$address\""; then
+    say "1password: $address already added in the vault node"
+    return 0
+  fi
+  say "1password: adding $address for $email in the vault node: answer the two sheets on this Mac (Secret Key, then master password)"
+  secret_key=$(vault_ask "Add your 1Password account" password "Your Secret Key (A3-…), for $email at $address.") \
+    || die "1password: no Secret Key"
+  password=$(vault_ask "Add your 1Password account" password "Your 1Password master password, for $email at $address.") \
+    || die "1password: no master password"
+  printf '%s' "$password" | OP_SECRET_KEY=$secret_key as_vault "$img" -i -e OP_SECRET_KEY -- \
+    op account add --address "$address" --email "$email" --signin --raw >/dev/null \
+    || die "op account add failed"
+}
+
+# vault_bw_account <image> <email> [<server>]: Bitwarden logged in (and locked) in the vault node's volume. The master
+# password comes from the helper's sheet and goes to `bw` by the environment variable `--passwordenv` names; a two-step
+# code, when the server asks for one, from a second sheet. The session key `bw login` prints goes nowhere.
+# Already there: nothing.
+vault_bw_account() {
+  local img=$1 email=$2 server=${3:-} password code said method
+  if as_vault "$img" -- bw status 2>/dev/null | grep -qF "\"userEmail\":\"$email\""; then
+    say "bitwarden: $email already logged in in the vault node"
+    return 0
+  fi
+  [ -z "$server" ] || as_vault "$img" -- bw config server "$server" >/dev/null || die "bw config server $server failed"
+  say "bitwarden: logging in $email in the vault node: answer the sheet on this Mac (master password)"
+  password=$(vault_ask "Log in to Bitwarden" password "Your Bitwarden master password, for $email.") \
+    || die "bitwarden: no master password"
+  if ! said=$(OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
+    bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --raw 2>&1 >/dev/null); then
+    # Only a two-step demand is answered with a code; a wrong password or a network error stops here, saying so.
+    case $(printf '%s' "$said" | tr '[:upper:]' '[:lower:]') in
+      *two-step* | *"two step"* | *--code*) ;;
+      *) die "bw login failed: $said" ;;
+    esac
+    method=$(setting OVERLORD_VAULT_BW_METHOD)
+    method=${method:-0}
+    code=$(vault_ask "Log in to Bitwarden" code "Your Bitwarden two-step code, for $email.") \
+      || die "bitwarden: no two-step code"
+    OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
+      bw login "$email" --passwordenv OVERLORD_BW_PASSWORD --method "$method" \
+      --code "$code" --raw >/dev/null || die "bw login failed"
+  fi
+  as_vault "$img" -- bw lock >/dev/null 2>&1 || true
+}
+
+vault_setup() {
+  local code=${1:-} img caps op_email op_address bw_email bw_server
+  img=$(image)
+  [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+  [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
+  need docker python3
+  grep -q '^  vault:' "$share/compose.yml" || die "the installed compose.yml has no vault service: pull a release that has the vault node"
+  op_email=$(setting OVERLORD_VAULT_OP_EMAIL)
+  op_address=$(setting OVERLORD_VAULT_OP_ADDRESS)
+  bw_email=$(setting OVERLORD_VAULT_BW_EMAIL)
+  bw_server=$(setting OVERLORD_VAULT_BW_SERVER)
+  [ -n "$op_email$bw_email" ] || die "set OVERLORD_VAULT_OP_EMAIL or OVERLORD_VAULT_BW_EMAIL (or both) in $conf/config"
+  [ -z "$op_email" ] || [ -n "$op_address" ] || die "OVERLORD_VAULT_OP_EMAIL needs OVERLORD_VAULT_OP_ADDRESS in $conf/config"
+  ensure_token "$vault_token_file" "the vault's helper token"
+  ensure_vault_dir
+  caps=$(vault_helper capabilities) || die "the helper's capabilities failed"
+  [ "$(python3 -c 'import json, sys; print(bool(json.loads(sys.argv[1]).get("biometric")))' "$caps")" = True ] \
+    || die "no Touch ID unlock on this Mac: age and age-plugin-se on the helper's PATH (brew install age age-plugin-se) and an enrolled finger"
+  [ -z "$op_email" ] || vault_seal 1password "$caps"
+  [ -z "$bw_email" ] || vault_seal bitwarden "$caps"
+  prepare_vault_volume "$img"
+  if vault_joined "$img"; then
+    say "the vault node is already joined"
+  else
+    [ -n "$code" ] || die "the vault node is not joined: \`overlord node enroll <name>-vault\` on the central gives the code, then \`overlord-mac-node vault setup <code>\`"
+    docker run --rm -v "$vault_volume:/var/lib/overlord-vault" "$img" vault join "$(required OVERLORD_NODE_CENTRAL)" "$code" \
+      || die "the vault node's join failed"
+    say "the vault node joined $(required OVERLORD_NODE_CENTRAL)"
+  fi
+  [ -z "$op_email" ] || vault_op_account "$img" "$op_address" "$op_email"
+  [ -z "$bw_email" ] || vault_bw_account "$img" "$bw_email" "$bw_server"
+  up
 }
 
 # ensure_helper_agent: the helper's LaunchAgent as this release renders it, loaded (again when it changed).
@@ -433,7 +631,9 @@ install() {
   [ -f "$conf/config" ] || die "no $conf/config (docs/plans/2026-12-15-mac-node-compose-runbook.md)"
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
   mkdir -p "$agents" "$state" "$upgrade/queue"
-  ensure_token
+  ensure_token "$token_file" "the helper's token"
+  ensure_token "$vault_token_file" "the vault's helper token"
+  ensure_vault_dir
   # The vault's Touch ID unlock (overlord-mac-vault) runs age and age-plugin-se from the helper's PATH, $agent_path.
   (PATH=$agent_path && command -v age && command -v age-plugin-se) >/dev/null 2>&1 \
     || say "no age or age-plugin-se on $agent_path: the vault's Touch ID unlock needs them (brew install age age-plugin-se)"
@@ -478,5 +678,10 @@ case $cmd in
   follow) follow ;;
   install) install ;;
   uninstall) uninstall ;;
-  *) sed -n '2,17p' "$0" >&2; exit 2 ;;
+  vault)
+    [ "${1:-}" = setup ] || { echo "usage: overlord-mac-node vault setup [<code>]" >&2; exit 2; }
+    shift
+    vault_setup "$@"
+    ;;
+  *) sed -n '2,20p' "$0" >&2; exit 2 ;;
 esac

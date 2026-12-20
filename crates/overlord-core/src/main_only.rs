@@ -14,7 +14,7 @@ pub const MAIN_ONLY: [(&str, &str); 13] = [
     ),
     (
         "guard.",
-        "changes whether a session may push to a protected branch",
+        "changes whether a session may push, or force-push, to a protected branch",
     ),
     (
         "github.",

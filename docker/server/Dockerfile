@@ -272,7 +272,7 @@ FROM server-base AS server
 # The release's /opt/overlord (dist/), and the stack's own files.
 COPY dist/ /opt/overlord/
 COPY setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
-     /usr/local/lib/overlord-server/
+     overlord-vault-unlock /usr/local/lib/overlord-server/
 COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
 # AdminAccessRole for the sessions (aws, jq, session-manager-plugin; op only without AWS_ADMIN_* in the env).
 COPY bin/aws-admin-run bin/k3s-shell /usr/local/bin/

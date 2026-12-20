@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::guard::argv::{ValueOption, option_at, positionals};
 use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::target::in_scratch_area;
-use crate::guard::{RepoForm, Rule, Run, ScanKind};
+use crate::guard::{Forced, ProtectedPush, RepoForm, Rule, Run, ScanKind};
 
 use super::context::{
     Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, current_branch, deeper,
@@ -826,15 +826,78 @@ fn rewritten(url: &str, ctx: &Ctx<'_>) -> Result<bool, Stop> {
 struct PushArgs {
     all: bool,
     del: bool,
-    /// `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, or `--prune` (which deletes remote branches): a
-    /// push that may rewrite or remove what the remote holds.
-    force: bool,
+    /// `--prune`: deletes every remote branch the local side lacks.
+    prune: bool,
+    force: PushForce,
     tags: PushTags,
     /// `--recurse-submodules=<mode>` (`no` for `--no-recurse-submodules`), the last one spelled; `None` leaves
     /// `push.recurseSubmodules`.
     recurse_submodules: Option<String>,
     pos: Vec<String>,
     repo: Option<String>,
+}
+
+/// The force a push's flags spell, as git applies it to each ref it updates ([`PushForce::of`]). `--force-if-includes`
+/// is no part of it: git ignores it without a lease, and with one it only adds a check.
+#[derive(Default)]
+struct PushForce {
+    /// `--force` or `-f`: every ref, no lease.
+    every: bool,
+    /// A bare `--force-with-lease`: every ref, leased on its remote-tracking ref, so no sha is pinned.
+    lease_every: bool,
+    /// `--force-with-lease=<ref>[:<expect>]`, in the order spelled: the ref and the sha it pins, `None` when it pins
+    /// none (no `:<expect>`, an empty one, or one that is no hex object name).
+    leases: Vec<(String, Option<String>)>,
+}
+
+impl PushForce {
+    /// Read one `--[no-]force-with-lease[=…]` word; false when `a` is none.
+    fn lease_word(&mut self, a: &str) -> bool {
+        if a == "--no-force-with-lease" {
+            self.lease_every = false;
+            self.leases.clear();
+        } else if a == "--force-with-lease" {
+            self.lease_every = true;
+        } else if let Some(value) = a.strip_prefix("--force-with-lease=") {
+            let (refname, expect) = match value.split_once(':') {
+                Some((refname, expect)) => (refname, pinned_sha(expect)),
+                None => (value, None),
+            };
+            self.leases.push((refname.to_owned(), expect));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// How the push forces the ref `dst` it updates from the refspec `spec` (`+` forces it): unpinned under `--force`,
+    /// `-f`, a `+`, a bare lease or a lease on `dst` that pins no sha; a lease when the last lease naming `dst` pins one;
+    /// `None` when nothing forces it.
+    fn of(&self, spec: &str, dst: &str) -> Option<Forced> {
+        if self.every || self.lease_every || spec.starts_with('+') {
+            return Some(Forced::Unpinned);
+        }
+        let branch = branch_name(dst);
+        let mut naming = self
+            .leases
+            .iter()
+            .filter(|(refname, _)| branch_name(refname) == branch)
+            .map(|(_, expect)| expect);
+        // git applies the first lease naming the ref; any lease on it that pins no sha makes it unpinned, so a reading
+        // that differs from git's in order can never pass for pinned.
+        let first = naming.next()?;
+        Some(match first {
+            Some(sha) if naming.all(Option::is_some) => Forced::Lease(sha.clone()),
+            _ => Forced::Unpinned,
+        })
+    }
+}
+
+/// A lease's `<expect>` when it pins a sha: 7 to 64 hex digits (an abbreviated or full SHA-1 or SHA-256). Anything else
+/// (empty, a ref name such as `origin/main`) is resolved on the pusher's side and pins nothing the guard can show.
+fn pinned_sha(expect: &str) -> Option<String> {
+    ((7..=64).contains(&expect.len()) && expect.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| expect.to_ascii_lowercase())
 }
 
 /// The tags a push spells.
@@ -849,7 +912,8 @@ struct PushTags {
 fn parse_push_args(args: &[String]) -> Option<PushArgs> {
     let mut dry = false;
     let mut del = false;
-    let mut force = false;
+    let mut prune = false;
+    let mut force = PushForce::default();
     let mut all = false;
     let mut tags = PushTags {
         every: false,
@@ -883,12 +947,11 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
             dry = true;
         } else if a == "-d" || a == "--delete" {
             del = true;
-        } else if a == "--force"
-            || a == "--force-if-includes"
-            || a == "--prune"
-            || a.starts_with("--force-with-lease")
-        {
-            force = true;
+        } else if a == "--force" {
+            force.every = true;
+        } else if a == "--prune" {
+            prune = true;
+        } else if force.lease_word(a) || a == "--force-if-includes" {
         } else if let Some(repo_option) = repo_option {
             repo = repo_option.value;
             i = repo_option.end;
@@ -900,7 +963,7 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
             let flags = o.map_or(a, |o| a.get(..o).unwrap_or_default());
             dry = dry || flags.contains('n');
             del = del || flags.contains('d');
-            force = force || flags.contains('f');
+            force.every = force.every || flags.contains('f');
             if o.is_some_and(|o| o + 1 == a.len()) {
                 i += 1;
             }
@@ -912,6 +975,7 @@ fn parse_push_args(args: &[String]) -> Option<PushArgs> {
     (!dry).then_some(PushArgs {
         all,
         del,
+        prune,
         force,
         tags,
         recurse_submodules,
@@ -1148,13 +1212,15 @@ fn orchestrator_push(
 
 /// What a parsed push ships, and whether the guard refuses it. A plain push to a protected branch is the user's
 /// `guard.push` ladder's to allow ([`Probe::protected_push`](crate::guard::Probe::protected_push), asked per
-/// repository and branch); a force push, a branch deletion, a pattern, and a remote the guard cannot read as a GitHub
-/// repository are refused whatever the ladder says. What it updates is read as git reads it ([`push_refs`]); one that
-/// updates every matching branch or every ref is refused as `--all` is.
+/// repository and branch); a force push to one is `guard.push-force`'s ([`Probe::force_push`](crate::guard::Probe::force_push),
+/// whose answer includes `guard.push`'s). A branch deletion (`--delete`, `:branch`, `--prune`), a pattern, and a remote
+/// the guard cannot read as a GitHub repository are refused whatever either says. What it updates is read as git reads
+/// it ([`push_refs`]); one that updates every matching branch or every ref is refused as `--all` is.
 fn judge_push(
     PushArgs {
         all,
         del,
+        prune,
         force,
         pos,
         repo,
@@ -1182,9 +1248,9 @@ fn judge_push(
     if !ctx.applies(Rule::GitPushProtected) {
         return Ok(None);
     }
-    // The protected branches this push updates, each with whether its refspec is no plain push: forced (`+`) or a
-    // deletion (`:branch`, an empty source).
-    let mut aims: Vec<(String, bool)> = Vec::new();
+    // The protected branches this push updates, each with whether it deletes the branch (`:branch`, an empty source)
+    // and how it forces it.
+    let mut aims: Vec<Aim> = Vec::new();
     for spec in &specs {
         let dst = if *del {
             Some(spec.clone())
@@ -1197,14 +1263,25 @@ fn judge_push(
             }
             if is_protected(&dst, ctx, Some(remote_name.as_str()))? {
                 let bare = spec.strip_prefix('+').unwrap_or(spec);
-                aims.push((
-                    branch_name(&dst),
-                    spec.starts_with('+') || bare.starts_with(':'),
-                ));
+                aims.push(Aim {
+                    branch: branch_name(&dst),
+                    deletes: *del || bare.starts_with(':'),
+                    forced: force.of(spec, &dst),
+                });
             }
         }
     }
-    settle_push(&aims, (*del, *force), (remote, ctx), words)
+    settle_push(&aims, *prune, (remote, ctx), words)
+}
+
+/// One protected branch a push updates.
+struct Aim {
+    /// Its short name.
+    branch: String,
+    /// The push deletes it (`--delete`, `:branch`).
+    deletes: bool,
+    /// How the push forces it; `None` for a plain push.
+    forced: Option<Forced>,
 }
 
 /// A destination as the ladder names a branch: its short name.
@@ -1213,11 +1290,12 @@ fn branch_name(dst: &str) -> String {
 }
 
 /// The verdict on a push that updates the protected branches `aims`: none, it is no push to a protected branch; else
-/// refused when it deletes or forces, or the remote is no GitHub repository, or the ladder allows a branch to none
-/// (the push is then queued for the record, written once the whole command line passes).
+/// refused when it deletes one (or prunes), or the remote is no GitHub repository, or a branch's plain push is one
+/// `guard.push` refuses, or its force push one `guard.push-force` refuses (under `with-lease`, any but a pinned lease).
+/// A push let through is queued for the record, written once the whole command line passes.
 fn settle_push(
-    aims: &[(String, bool)],
-    (del, force): (bool, bool),
+    aims: &[Aim],
+    prune: bool,
     (remote, ctx): (Option<&str>, &Ctx<'_>),
     words: &[String],
 ) -> Check {
@@ -1225,20 +1303,43 @@ fn settle_push(
         return Ok(None);
     }
     let refused = || Ok(Some(hit(Rule::GitPushProtected, words)));
-    if del || force || aims.iter().any(|(_, plus)| *plus) {
+    if prune || aims.iter().any(|aim| aim.deletes) {
         return refused();
     }
     let Some(slug) = github_repo_of(remote, ctx)? else {
         return refused();
     };
-    for (branch, _) in aims {
-        if !ctx.probe.protected_push(&slug, branch)? {
+    // One force push of a branch per command line: a force yes covers one, and a second one queued behind the first
+    // would run on the same answer before either is recorded.
+    let forced_before =
+        |branch: &str, upto: usize| {
+            ctx.protected_pushes.borrow().iter().any(|p| {
+                p.forced.is_some() && p.repo.eq_ignore_ascii_case(&slug) && p.branch == branch
+            }) || aims
+                .get(..upto)
+                .unwrap_or_default()
+                .iter()
+                .any(|a| a.forced.is_some() && a.branch == branch)
+        };
+    for (i, aim) in aims.iter().enumerate() {
+        if aim.forced.is_some() && forced_before(&aim.branch, i) {
+            return refused();
+        }
+        let allowed = match &aim.forced {
+            None => ctx.probe.protected_push(&slug, &aim.branch)?,
+            Some(forced) => ctx.probe.force_push(&slug, &aim.branch)?.lets(forced),
+        };
+        if !allowed {
             return refused();
         }
     }
     let mut queue = ctx.protected_pushes.borrow_mut();
-    for (branch, _) in aims {
-        queue.push((slug.clone(), branch.clone()));
+    for aim in aims {
+        queue.push(ProtectedPush {
+            repo: slug.clone(),
+            branch: aim.branch.clone(),
+            forced: aim.forced.clone(),
+        });
     }
     Ok(None)
 }

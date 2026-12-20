@@ -270,12 +270,43 @@ pub fn status(db: &Db, env: &Env) -> Result<Value, Error> {
     }))
 }
 
-/// The run of failed backups since the last good one: how many, when the first started, the newest error.
+/// The run of failed backups since the last good one: how many, when the first started, the newest error, and when
+/// the newest error's cause started failing in a row ([`failure_cause`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackupFailing {
     pub runs: i64,
     pub since: f64,
     pub error: String,
+    /// The first failure of the trailing streak whose cause is the newest one's: `since` until the cause changes.
+    pub cause_since: f64,
+}
+
+/// What a failed run failed on, to tell one breakage from the next: the reason that ends the error's first line (what
+/// follows its last `": "`: `Connection timed out`, `No space left on device (os error #)`, `set backup.target`), every
+/// digit run read as `#`. What comes before it (the run's random scratch dir, rsync's temp file, an archive name) and
+/// the numbers in it (a byte count, a duration) change on every run and must not make each hourly run a new cause. The
+/// 2026-12-11 incident: "no backup target" was told, fixed, and the "ssh … Connection timed out" that followed failed
+/// for nine days under the same episode, told to nobody.
+pub fn failure_cause(error: &str) -> String {
+    let first = error.lines().next().unwrap_or("");
+    let line = first
+        .rsplit_once(": ")
+        .map_or(first, |(_, reason)| reason)
+        .trim();
+    let mut cause = String::with_capacity(line.len());
+    let mut in_digits = false;
+    for c in line.chars() {
+        if c.is_ascii_digit() {
+            if !in_digits {
+                cause.push('#');
+            }
+            in_digits = true;
+        } else {
+            cause.push(c);
+            in_digits = false;
+        }
+    }
+    cause
 }
 
 /// The failed backups since the last good one, once there are [`FAILING_RUNS`] of them; none while the backups
@@ -293,21 +324,36 @@ pub fn backup_failing(db: &Db, key: &str) -> Result<Option<BackupFailing>, Error
     if holds.is_none() {
         return Ok(None);
     }
-    let (runs, since, error): (i64, Option<f64>, Option<String>) = db.conn().query_row(
-        "SELECT COUNT(*) AS runs, MIN(started_ts) AS since,
-           (SELECT error FROM backups WHERE ok=0 ORDER BY id DESC LIMIT 1) AS error
-          FROM backups WHERE ok=0 AND id > COALESCE((SELECT MAX(id) FROM backups WHERE ok=1), 0)",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    // Newest first: the streak of the newest cause is read off the front, and only up to where it changes.
+    let mut stmt = db.conn().prepare(
+        "SELECT started_ts, COALESCE(error, '') FROM backups
+          WHERE ok=0 AND id > COALESCE((SELECT MAX(id) FROM backups WHERE ok=1), 0)
+          ORDER BY id DESC",
     )?;
-    Ok(match since {
-        Some(since) if runs >= FAILING_RUNS => Some(BackupFailing {
-            runs,
-            since,
-            error: error.unwrap_or_default(),
-        }),
-        _ => None,
-    })
+    let failed = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let runs = i64::try_from(failed.len()).map_err(Error::internal)?;
+    let (Some((_, error)), Some(&(since, _))) = (failed.first(), failed.last()) else {
+        return Ok(None);
+    };
+    if runs < FAILING_RUNS {
+        return Ok(None);
+    }
+    let cause = failure_cause(error);
+    let cause_since = failed
+        .iter()
+        .take_while(|(_, e)| failure_cause(e) == cause)
+        .last()
+        .map_or(since, |&(at, _)| at);
+    Ok(Some(BackupFailing {
+        runs,
+        since,
+        error: error.clone(),
+        cause_since,
+    }))
 }
 
 /// Rename, or copy then delete where `to` is on another file system than the scratch dir (a mounted volume, an

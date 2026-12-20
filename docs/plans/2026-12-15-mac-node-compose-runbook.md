@@ -123,15 +123,11 @@ started (`logs node hub-forward` shows nothing); check the hub from the node ins
 `docker compose -p overlord-node exec -T node curl -fsS -o /dev/null -w '%{http_code}\n' http://<hub host>:8080/healthz`
 (200), and `HUB_ADDR` in `~/.local/share/overlord-mac-node/node.env` is the hub's tailnet address.
 
-The Mac's helper asks the Keychain once, on the first `approve` (the items trusted the Developer ID helper): **Always
-Allow**. `op` inside the container, once (interactive: the sign-in address, email, Secret Key and master password are
-typed here; nothing is stored in the Keychain by this step, the helper reads the existing item `io.spare-cycles.overlord.vault`/`1password`):
-
-```bash
-mc() { docker compose --project-directory ~/.local/share/overlord-mac-node -f ~/.local/share/overlord-mac-node/compose.yml \
-  --env-file ~/.local/share/overlord-mac-node/node.env --env-file ~/.local/share/overlord-mac-node/images.env "$@"; }
-mc exec -it -u overlord -e HOME=/var/lib/overlord node op account add --address <team>.1password.com --email <email>
-```
+The vault is set up by one command, `overlord-mac-node vault setup <code>` (the code from `overlord node enroll
+<name>-vault`): it seals each master password to a Touch ID key (the old Keychain item is the source, then deleted; else
+a sheet), joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
+Secret Key, the master password and a two-step code, each in the helper's sheet on the Mac; the tool pipes them to
+`op`/`bw` in the vault node's container (environment and stdin, never a command line). Nobody runs `op` by hand.
 
 **UNPROVEN**: whether the container's `node` hostname/`OVERLORD_NODE_HOSTNAME` is what the central's vault grants match;
 the node's `hub-forward` reaching the hub (socat 1.8 `SOCKS5-CONNECT` through `host.docker.internal:1057`: OrbStack's

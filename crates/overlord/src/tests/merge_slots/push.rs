@@ -29,13 +29,19 @@ fn level(s: &Suite, level: &str) {
 }
 
 #[test]
-fn the_status_reads_the_level_its_window_and_no_yes_on_by_default() {
+fn the_status_reads_the_level_its_window_the_force_mode_and_no_yes_on_by_default() {
     let s = Suite::new();
     let ran = push(&s, Some(ANN), "status", &[]);
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert_eq!(
         ran.json(),
-        json!({ "level": "on", "window_minutes": 1440, "grants": [] })
+        json!({
+            "level": "on",
+            "window_minutes": 1440,
+            "grants": [],
+            "force_mode": "refuse",
+            "force_grants": [],
+        })
     );
 }
 
@@ -173,5 +179,77 @@ fn a_worker_never_loosens_the_push_ladder_itself() {
         refused.error().contains("main session"),
         "{}",
         refused.error()
+    );
+}
+
+/// A force yes through the verbs: refused outside `guard.push-force` `ask`; under it a session requests one naming the
+/// tips, the main session gives it on the user's click, the status lists it, and a worker never sets the mode itself.
+#[test]
+fn a_force_yes_is_requested_and_given_only_under_the_ask_mode() {
+    let s = Suite::new();
+    store_value(
+        &s.db(),
+        KEY,
+        crate::config::stored::PROTECTED_PUSH,
+        "ask-every-time",
+        0.0,
+    )
+    .unwrap();
+    let force = [
+        "--repo", REPO, "--branch", "main", "--force", "--old", "aaaaaaa", "--new", "bbbbbbb",
+    ];
+    let refused = push(&s, Some(ANN), "request", &force);
+    assert_eq!(refused.code, 1, "refuse: {}", refused.out);
+    assert!(
+        refused.error().contains("guard.push-force"),
+        "{}",
+        refused.error()
+    );
+    let worker_set = s.run_as(
+        Some(ANN),
+        &[
+            "config",
+            "set",
+            "--project",
+            KEY,
+            "--id",
+            "guard.push-force",
+            "--value",
+            "allow",
+        ],
+    );
+    assert_eq!(worker_set.code, 1, "{}", worker_set.out);
+    store_value(&s.db(), KEY, crate::config::stored::FORCE_PUSH, "ask", 0.0).unwrap();
+    let asked = push(&s, Some(ANN), "request", &force);
+    assert_eq!(asked.code, 0, "{}", asked.err);
+    assert_eq!(asked.json()["force"], json!(true));
+    assert_eq!(asked.json()["level"], json!("ask"));
+    let given = push_approved(
+        &s,
+        Some(MAIN),
+        "ask",
+        &[
+            "--repo",
+            REPO,
+            "--branch",
+            "main",
+            "--session",
+            ANN,
+            "--force",
+            "--old",
+            "aaaaaaa",
+            "--new",
+            "bbbbbbb",
+        ],
+    );
+    assert_eq!(given.code, 0, "{}", given.err);
+    assert_eq!(given.json()["old_sha"], json!("aaaaaaa"));
+    let status = push(&s, Some(ANN), "status", &[]);
+    assert_eq!(status.json()["force_mode"], json!("ask"));
+    assert_eq!(status.json()["force_grants"][0]["session"], json!(ANN));
+    assert_eq!(
+        status.json()["grants"],
+        json!([]),
+        "a force yes is no plain yes"
     );
 }

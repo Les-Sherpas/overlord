@@ -12,8 +12,9 @@
 //!   `with_credentials`), none to all of [`Provider::ALL`];
 //! - its model (none: its placement's built-in's) and its prompt, read as its brief in place of the built-in's own part.
 //!
-//! The hard limits apply to every role whatever its row says: no session merges, a push to a protected branch and a
-//! force push stay refused, and every verb that acts for the user waits for the user's click.
+//! The hard limits apply to every role whatever its row says: no session merges, a push or force push to a protected
+//! branch follows the user's `guard.push` and `guard.push-force`, and every verb that acts for the user waits for the
+//! user's click.
 //!
 //! `session_roles` names the custom role a ticket session runs, written before its brief so the brief is the role's
 //! prompt; `sessions.profile` keeps the built-in its placement runs on.

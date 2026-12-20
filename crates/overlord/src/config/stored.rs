@@ -173,9 +173,41 @@ pub const LADDER_LEVEL_DEFAULT: &str = "on";
 /// Who may `git push` to a protected branch (main, master, the remote's default), the user's ladder
 /// (`crate::merge::push_grants`), on the same levels as [`ADMIN_MERGE`]: `on` refuses it always, `ask-every-time`
 /// waits for a yes on each push, `ask-until-revoked` and `ask-once` for one on the branch (the first lapsing after
-/// [`PROTECTED_PUSH_WINDOW`] minutes), `off` lets every plain push through. A force push and a branch deletion stay
-/// refused at every level. Main only, so a session never loosens its own guard.
+/// [`PROTECTED_PUSH_WINDOW`] minutes), `off` lets every plain push through. A force push is [`FORCE_PUSH`]'s as well;
+/// a branch deletion stays refused at every level. Main only, so a session never loosens its own guard.
 pub const PROTECTED_PUSH: &str = "guard.push";
+/// What a force push to a protected branch may do (`crate::merge::push_grants::force_allowed`), on top of
+/// [`PROTECTED_PUSH`], which must let the session push to that branch too: `refuse` (the default) never, `ask` after
+/// the user's yes to that force push of that branch for that session (it stands for the `guard.push` yes, and the
+/// push spends it), `with-lease` only `--force-with-lease=<branch>:<sha>`, `allow` any. Every one let through is
+/// recorded. A branch deletion stays refused whatever it says. Main only.
+pub const FORCE_PUSH: &str = "guard.push-force";
+/// [`FORCE_PUSH`]'s modes, tightest first.
+pub const FORCE_PUSH_MODES: [&str; 4] = ["refuse", "ask", "with-lease", "allow"];
+pub const FORCE_PUSH_DEFAULT: &str = "refuse";
+/// Each `guard.push-force` mode as the Merge section's submenu describes it.
+const FORCE_PUSH_OPTIONS: &[StoredOption] = &[
+    StoredOption {
+        value: "refuse",
+        label: "Refuse",
+        description: "Never: the guard refuses every force push to a protected branch.",
+    },
+    StoredOption {
+        value: "ask",
+        label: "Ask",
+        description: "Refused until the user says yes to that force push of that branch for that session; its push spends the yes. A yes naming the old tip covers only `--force-with-lease=<branch>:<that tip>`.",
+    },
+    StoredOption {
+        value: "with-lease",
+        label: "With a pinned lease",
+        description: "Only `--force-with-lease=<branch>:<sha>`, which names the tip it replaces; `--force` and a bare lease stay refused. Each is recorded.",
+    },
+    StoredOption {
+        value: "allow",
+        label: "Allow",
+        description: "Any force push goes through, as the user's would; each is recorded.",
+    },
+];
 /// The minutes an `ask-until-revoked` yes to push lasts: 24 hours by default.
 pub const PROTECTED_PUSH_WINDOW: &str = "guard.push.window-minutes";
 pub const PROTECTED_PUSH_WINDOW_MINUTES: i64 = 24 * 60;
@@ -998,8 +1030,8 @@ pub const STORED: &[StoredSpec] = &[
             "On: refused, always. Ask every time: refused until the user says yes to that branch for that session, \
              which its push spends. Ask once until revoked: one yes covers the branch until it lapses (the window below) \
              or is revoked. Ask once: the same, never lapsing. Off: any plain push goes through, and each is recorded. A \
-             session asks with `merge push request`; the main session gives the yes on your word. A force push and a \
-             branch deletion stay refused at every level."
+             session asks with `merge push request`; the main session gives the yes on your word. A force push also \
+             needs the force push row below; a branch deletion stays refused at every level."
                 .to_owned()
         },
         options: PROTECTED_PUSH_OPTIONS,
@@ -1007,6 +1039,27 @@ pub const STORED: &[StoredSpec] = &[
             PROTECTED_PUSH,
             Section::Merge,
             choice(LADDER_LEVEL_DEFAULT, &LADDER_LEVELS),
+        )
+    },
+    StoredSpec {
+        label: |_| "Force push to a protected branch".to_owned(),
+        note: |_| {
+            "Whether a session may force-push (`--force`, `-f`, `+branch`, `--force-with-lease`) to main, master or the \
+             default branch. The row above must let it push to that branch too: under `on` every force push is refused. \
+             Refuse: never. Ask: refused until the user says yes to that force push of that branch for that session \
+             (the session asks with `merge push request` and `force`; the main session gives it with `merge push ask` \
+             and `force` on your word); the yes stands for the row above's and its push spends it; one naming the old \
+             tip covers only a lease pinning that tip; changing either row voids every force yes. With a pinned lease: \
+             only `--force-with-lease=<branch>:<sha>` goes through; `--force` and a lease with no sha stay refused. \
+             Allow: any force push. Each force push let through is recorded on its ticket. A branch deletion stays \
+             refused whatever this says."
+                .to_owned()
+        },
+        options: FORCE_PUSH_OPTIONS,
+        ..plain(
+            FORCE_PUSH,
+            Section::Merge,
+            choice(FORCE_PUSH_DEFAULT, &FORCE_PUSH_MODES),
         )
     },
     StoredSpec {
@@ -1666,11 +1719,22 @@ pub fn write_stored(
         }
     };
     assert_workspace(db, key)?;
-    store_value(db, key, spec.id, &stored, now)
+    store_value(db, key, spec.id, &stored, now)?;
+    void_force_yeses_on(db, key, spec.id)
 }
 
 /// Give stored setting `id` its default back.
 pub fn forget_stored(db: &Db, key: &str, id: &str) -> Result<(), Error> {
     assert_workspace(db, key)?;
-    forget_value(db, key, id)
+    forget_value(db, key, id)?;
+    void_force_yeses_on(db, key, id)
+}
+
+/// A write or reset of [`PROTECTED_PUSH`] or [`FORCE_PUSH`] ends every force yes of the workspace: a yes is the user's
+/// word under the settings it was given at (a reset leaves no `updated_ts` for the push grants to compare against).
+fn void_force_yeses_on(db: &Db, key: &str, id: &str) -> Result<(), Error> {
+    if id == PROTECTED_PUSH || id == FORCE_PUSH {
+        crate::merge::push_grants::void_force_grants(db, key)?;
+    }
+    Ok(())
 }

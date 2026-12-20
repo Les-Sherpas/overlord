@@ -20,6 +20,7 @@ wanted() {
   echo "overlord-cdp - 2201"
   echo "mimic 2300 2300"
   echo "caddy 2400 2400"
+  echo "overlord-vault 2600 2600"
 }
 
 for unit in overlord mimic-hub vigied caddy; do

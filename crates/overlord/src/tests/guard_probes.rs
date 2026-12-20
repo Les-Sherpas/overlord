@@ -6,7 +6,9 @@ use std::cell::RefCell;
 
 use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
-use overlord_core::guard::{Defs, Probe, RepoForm, RowRef, Standing};
+use overlord_core::guard::{
+    Defs, ForcePush, Forced, Probe, ProtectedPush, RepoForm, RowRef, Standing,
+};
 use overlord_core::http::HttpRoute;
 use overlord_db::Db;
 use overlord_testkit::World;
@@ -153,7 +155,7 @@ fn the_push_ladder_is_overlordds_answer_and_a_push_the_guard_lets_through_is_rec
         Ok(false),
         "not another repository"
     );
-    assert_eq!(ann.record_protected_push("o/r", "main"), Ok(()));
+    assert_eq!(ann.record_protected_push(&plain_main()), Ok(()));
     forget();
     assert_eq!(
         ann.protected_push("o/r", "main"),
@@ -172,7 +174,7 @@ fn the_push_ladder_is_overlordds_answer_and_a_push_the_guard_lets_through_is_rec
     // A caller whose token proves no session records nothing, and is no refusal either.
     let user_env = world.env.clone();
     let nobody = HostProbe::new(&user_env, &exec, Some(KEY), &rc);
-    assert_eq!(nobody.record_protected_push("o/r", "main"), Ok(()));
+    assert_eq!(nobody.record_protected_push(&plain_main()), Ok(()));
     level("off");
     let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
     assert_eq!(
@@ -186,6 +188,50 @@ fn the_push_ladder_is_overlordds_answer_and_a_push_the_guard_lets_through_is_rec
         Ok(false),
         "no workspace, no ladder"
     );
+    // A force push is `guard.push-force`'s answer too, and its record carries the lease over the wire.
+    assert_eq!(
+        ann.force_push("o/r", "main"),
+        Ok(ForcePush::Refused),
+        "refuse by default"
+    );
+    crate::store::stored::store_value(
+        &db,
+        KEY,
+        crate::config::stored::FORCE_PUSH,
+        "with-lease",
+        NOW,
+    )
+    .unwrap();
+    forget();
+    let ann = HostProbe::new(&ann_env, &exec, Some(KEY), &rc);
+    assert_eq!(ann.force_push("o/r", "main"), Ok(ForcePush::PinnedLease));
+    let leased = ProtectedPush {
+        forced: Some(Forced::Lease("0123456789abcdef".to_owned())),
+        ..plain_main()
+    };
+    assert_eq!(ann.record_protected_push(&leased), Ok(()));
+    let detail: String = db
+        .conn()
+        .query_row(
+            "SELECT detail FROM protected_push_event WHERE workspace=?1 AND kind='pushed' ORDER BY id DESC LIMIT 1",
+            [KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        detail,
+        "force (lease on 0123456789ab) at guard.push-force with-lease"
+    );
+    assert_eq!(keyless.force_push("o/r", "main"), Ok(ForcePush::Refused));
+}
+
+/// A plain push to `main` of `o/r`, as the guard queues it.
+fn plain_main() -> ProtectedPush {
+    ProtectedPush {
+        repo: "o/r".to_owned(),
+        branch: "main".to_owned(),
+        forced: None,
+    }
 }
 
 #[test]

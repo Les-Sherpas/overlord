@@ -1613,6 +1613,64 @@ async fn a_third_failed_backup_in_a_row_is_told_once_per_episode() {
     assert_eq!(fx.told.heads("[alert]").len(), 2);
 }
 
+/// The incident of 2026-12-11 to 20: "no backup target" was told and fixed, then "ssh … Connection timed out" failed
+/// every hour for nine days under the same run of failures, and nobody was told. A new cause is told at once, the same
+/// cause again each day it lasts, and an error differing only in its numbers is the same cause.
+#[tokio::test]
+async fn a_failing_backup_is_told_again_for_a_new_cause_and_each_day_it_lasts() {
+    let fx = alert_fx();
+    fx.sql(&format!(
+        "INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts)
+         VALUES ('{KEY}', 'backup', '7 * * * *', 'backup.run', {T0}, {T0})"
+    ));
+    let failed = |at: f64, error: &str| {
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO backups (started_ts, ended_ts, ok, error) VALUES (?, ?, 0, ?)",
+                rusqlite::params![at, at + 5.0, error],
+            )
+            .unwrap();
+    };
+    let no_target = "Error: no backup target: set backup.target";
+    // Each run's scratch dir has a random name; only the reason at the end of the line is the cause.
+    let timed_out = |seconds: u32| {
+        let scratch = char::from(b'a' + u8::try_from(seconds % 26).unwrap());
+        format!(
+            "BackupError: rsync exited 255: ssh: connect to host nas from /tmp/overlord-backup-K{scratch}Q: Connection timed out after {seconds}s\r\nrsync: connection unexpectedly closed"
+        )
+    };
+    for at in [T0, T0 + 3600.0, T0 + 7200.0] {
+        failed(at, no_target);
+    }
+    alert(&fx, T0 + 7300.0).await;
+    assert_eq!(fx.told.heads("[alert]").len(), 1);
+    assert!(body(&fx.told.sent()[0]).contains("no backup target"));
+
+    // The target is set; the NAS cannot be reached. Same run of failures, new cause: told on its first failure.
+    failed(T0 + 10_800.0, &timed_out(131));
+    alert(&fx, T0 + 10_900.0).await;
+    assert_eq!(fx.told.heads("[alert]").len(), 2);
+    let sent = fx.told.sent();
+    let text = body(&sent[1]);
+    assert!(text.contains("4 runs in a row"), "{text}");
+    assert!(text.contains("Connection timed out"), "{text}");
+
+    // The same cause hour after hour, its numbers aside: not told again within the day.
+    for hour in 1..=23 {
+        let at = T0 + 10_800.0 + f64::from(hour) * 3600.0;
+        failed(at, &timed_out(120 + hour));
+        alert(&fx, at + 100.0).await;
+    }
+    assert_eq!(fx.told.heads("[alert]").len(), 2);
+
+    // A day after the cause began, still failing: told again.
+    let next_day = T0 + 10_800.0 + 86_400.0;
+    failed(next_day, &timed_out(196));
+    alert(&fx, next_day + 100.0).await;
+    assert_eq!(fx.told.heads("[alert]").len(), 3);
+}
+
 /// The incident of 2026-12-11: a `backup.target` restored on a host whose `backup.workspace` was never carried, so no
 /// run fails — nothing is scheduled. The alert pass must tell it, and re-tell a new cause under a new episode.
 #[tokio::test]

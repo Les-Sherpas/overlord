@@ -127,6 +127,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             id("merge.auto-merge"),
             id("merge.admin"),
             id("guard.push"),
+            id("guard.push-force"),
             id("github.token-source"),
             id("merge.ignored-checks"),
             id("github.accounts"),
