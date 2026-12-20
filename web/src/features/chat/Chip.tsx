@@ -92,50 +92,21 @@ function Parts({ catalog, text }: { readonly catalog: Catalog | null; readonly t
 }
 
 /** Words that name a command: read against the session's commands, which say what each is and whether it exists. */
-function SessionParts({
-  session,
-  skill,
-  text,
-}: {
-  readonly session: string;
-  readonly skill: string | undefined;
-  readonly text: string;
-}) {
+function SessionParts({ session, text }: { readonly session: string; readonly text: string }) {
   const { project } = useSearch({ strict: false });
   const catalog = useCatalog(session, project ?? "", project !== undefined);
-  return (
-    <>
-      {skill === undefined ? null : (
-        <>
-          <InlineChip
-            catalog={catalog}
-            chip={{ command: `skill:${skill}`, kind: "skill", name: skill }}
-          />
-          {text === "" ? null : " "}
-        </>
-      )}
-      <Parts catalog={catalog} text={text} />
-    </>
-  );
+  return <Parts catalog={catalog} text={text} />;
 }
 
 /**
- * A sent message's words with its special words drawn as chips: tickets, files, skills, and the command it opens
- * on. `skill`, the skill a `/skill:<name>` invoked (the agent keeps the words typed after it as the text), leads them. With
- * an `session`, skills and commands are looked up among its own, so each says what it does and an unknown skill says so;
- * the lookup is made only for words that may name one.
+ * A sent message's words with its special words drawn as chips, each where it was typed: tickets, files, skills (an
+ * invoked `/skill:<name>` included), and the command it opens on. With an `session`, skills and commands are looked up
+ * among its own, so each says what it does and an unknown skill says so; the lookup is made only for words that may name
+ * one.
  */
-export function ChipText({
-  session,
-  skill,
-  text,
-}: {
-  readonly session?: string;
-  readonly skill?: string | undefined;
-  readonly text: string;
-}) {
-  if (session !== undefined && (skill !== undefined || text.includes("/"))) {
-    return <SessionParts session={session} skill={skill} text={text} />;
+export function ChipText({ session, text }: { readonly session?: string; readonly text: string }) {
+  if (session !== undefined && text.includes("/")) {
+    return <SessionParts session={session} text={text} />;
   }
   return <Parts catalog={null} text={text} />;
 }

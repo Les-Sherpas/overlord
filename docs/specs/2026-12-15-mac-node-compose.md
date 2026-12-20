@@ -53,9 +53,16 @@ request:  overlord-mac-helper/2\n <token>\n <argc>\n <arg base64>\n … then the
 response: <exit code>\n <stdout base64>\n <stderr base64>\n
 ```
 
-The arguments and exit codes are the Swift helper's, unchanged (`check`, `approve`, `ask`, `store`, `confirm`); the
-wrapper refuses any other subcommand, more than 16 arguments, a bad magic line and a wrong token. Secrets travel only in the stdin
-and stdout parts, never in arguments, never on disk: the wrapper pipes the helper's stdout straight to `base64`.
+Two tokens, each with its row of subcommands (the vault's biometric unlock design §4): the node token
+(`helper.token`, which the node container's sessions can read) may call `ask`, `confirm`, and until the vault cutover
+`check`, `approve`, `store`; the vault token (`vault.token`, mounted into the vault node alone, named by
+`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`. The first
+five are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
+current-biometry access control, one identity and one sealed file per provider; the header of that script is their
+contract, exit codes included). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
+arguments, a bad magic line, a wrong token, and every request while both token files hold the same token. Secrets
+travel only in the stdin and stdout parts, never in arguments, never on disk: the wrapper pipes the helper's stdout
+straight to `base64`.
 
 The wrapper compiles `overlord-mac-helper.swift` with `swiftc` into
 `~/Library/Caches/overlord-mac-helper/<sha256 of the source>/overlord-mac-helper` the first time it meets that source

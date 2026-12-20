@@ -1,0 +1,314 @@
+#!/bin/bash
+# overlord-mac-vault: the vault's subcommands of the Mac helper (the vault biometric unlock design §4), run by
+# overlord-mac-helper for a request carrying the vault token, never on its own: OVERLORD_MAC_HELPER_BIN is the compiled
+# overlord-mac-helper.swift, whose ask, approve, biometry-state and forget-item it calls. Each provider <p>
+# (1password, bitwarden) has its own Secure Enclave identity, so a re-key touches one provider. Files, in
+# $OVERLORD_MAC_VAULT_DIR (default ~/.config/overlord-mac-node/vault, 0700):
+#
+#   <p>.identity   age-plugin-se's identity, access control current-biometry: a handle to a Secure Enclave key, useless
+#                  off this Mac, and dead once a finger is added or removed
+#   <p>.recipient  its age recipient (post-quantum when keygen could make one)
+#   <p>.biometry   the enrolled fingers' domain state when keygen ran (the helper's biometry-state)
+#   <p>.age        the master password, sealed to <p>.recipient
+#
+# Subcommands; bad arguments exit 64, and stderr says why whatever the exit:
+#
+#   capabilities
+#       exit 0, stdout one JSON object: {"biometric":B,"age":B,"plugin":B,"pq":B,"providers":{"1password":
+#       {"identity":B,"sealed":B,"rekey":B},"bitwarden":{…}}}. biometric: an unlock without the sheet can run now
+#       (age and age-plugin-se on PATH, a finger enrolled and Touch ID reachable). pq: age-plugin-se makes a
+#       post-quantum key here and age encrypts to it (macOS 26+, a plugin built with Swift 6.2+, age 1.3+). rekey: the
+#       fingers changed since keygen, so the identity no longer opens <p>.age.
+#   keygen <p>
+#       a new identity for <p> (`age-plugin-se keygen --access-control=current-biometry`, `--pq` when capabilities'
+#       pq), and <p>.age removed since the new identity cannot open it: exit 0, stdout
+#       {"provider":<p>,"recipient":<r>,"pq":B}; 4 unavailable (no age-plugin-se, no enrolled finger); 6 failed
+#   seal <p> [--from-keychain | --from-stdin] [--timeout <s>]
+#       the master password sealed into <p>.age, taken from a native sheet (default), from the old login-keychain item
+#       (Touch ID or the Mac password, a test unlock through Touch ID, then the item deleted: the migration), or from
+#       stdin (the vault node's, once its sign-in proved it: the re-key after a rekey answer). exit 0; 1 cancelled or
+#       denied; 2 timed out; 3 no keychain item; 4 unavailable (no age, no identity: keygen first); 6 failed
+#   unlock <p> --reason <text> --timeout <s> [--password-sheet]
+#       a notification naming the provider and the reason, then the sealed password through Touch ID, or with
+#       --password-sheet the password typed in a native sheet: exit 0 the password on stdout; 1 cancelled; 2 timed out;
+#       4 unavailable (Touch ID not reachable, no age or age-plugin-se, nothing sealed); 5 rekey (the fingers changed:
+#       sign in from the sheet, then keygen and seal --from-stdin); 6 failed (stderr carries age's words)
+#   forget <p>
+#       <p>.age deleted (absent is fine): exit 0
+#
+# The password moves only through pipes and shell variables (printf is a builtin): never in an argument, never on disk.
+# age-plugin-se's own failures are CryptoKit's words relayed by age as `age: se plugin: <words>`; a cancelled Touch ID
+# sheet is matched by `cancel`, `TKError error -4` or `LAError error -2` in them (Apple's wording, unverified on a real
+# Mac), and anything else is 6. A rekey is told by the domain state before age runs, never from age's words.
+#
+# Bash 3.2 (macOS's /bin/bash).
+set -u
+umask 077
+
+helper=${OVERLORD_MAC_HELPER_BIN:-}
+dir=${OVERLORD_MAC_VAULT_DIR:-$HOME/.config/overlord-mac-node/vault}
+
+say() { printf '%s\n' "$*" >&2; }
+# die <exit code> <why>
+die() {
+  local code=$1
+  shift
+  say "$*"
+  exit "$code"
+}
+usage() { die 64 "overlord-mac-vault: $1"; }
+
+[ -n "$helper" ] && [ -x "$helper" ] || usage "OVERLORD_MAC_HELPER_BIN names no helper: overlord-mac-helper runs this script"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-vault.XXXXXX") || die 6 "failed: cannot make a temp directory"
+trap 'rm -rf "$tmp"' EXIT
+
+has() { command -v "$1" >/dev/null 2>&1; }
+
+display_name() { case $1 in 1password) echo 1Password ;; bitwarden) echo Bitwarden ;; esac; }
+
+# biometry_state: the enrolled fingers' domain state on stdout; non-zero (the helper's words in $tmp/bio.err) when
+# Touch ID is not reachable.
+biometry_state() { "$helper" biometry-state 2>"$tmp/bio.err"; }
+
+# pq_supported: whether age-plugin-se makes a post-quantum key on this Mac and age encrypts to it. The probe key has no
+# access control and is thrown away: making a Secure Enclave key draws no prompt.
+pq_supported() {
+  local recipient
+  has age && has age-plugin-se || return 1
+  age-plugin-se keygen --pq --access-control=none -o "$tmp/pq.identity" >"$tmp/pq.out" 2>&1 || return 1
+  recipient=$(sed -n 's/^Public key: //p' "$tmp/pq.out")
+  [ -n "$recipient" ] && printf x | age -r "$recipient" >/dev/null 2>&1
+}
+
+# rekey_needed <p> <state>: the fingers changed since <p>'s identity was made (or its record is missing).
+rekey_needed() { [ "$2" != "$(cat "$dir/$1.biometry" 2>/dev/null)" ]; }
+
+# decrypt <sealed file> <timeout>: the plaintext on stdout, through age-plugin-se's Touch ID sheet; returns 0, 1
+# cancelled, 2 timed out or 6 failed, saying which on stderr. At the deadline age and its plugin (whose sheet goes with
+# it) are killed.
+decrypt() {
+  local pid dog rc
+  rm -f "$tmp/timed"
+  age -d -i "$dir/$p.identity" "$1" 2>"$tmp/age.err" &
+  pid=$!
+  (
+    sleep "$2" &
+    s=$!
+    trap 'kill $s 2>/dev/null; exit 0' TERM
+    wait $s
+    : >"$tmp/timed"
+    kids=$(pgrep -P "$pid" 2>/dev/null)
+    kill -TERM "$pid" 2>/dev/null
+    [ -z "$kids" ] || kill -TERM $kids 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  dog=$!
+  wait "$pid"
+  rc=$?
+  kill "$dog" 2>/dev/null
+  wait "$dog" 2>/dev/null
+  if [ "$rc" -ne 0 ] && [ -e "$tmp/timed" ]; then
+    say "timed out"
+    return 2
+  fi
+  [ "$rc" -eq 0 ] && return 0
+  if grep -qiE 'cancel|TKError error -4|LAError error -2' "$tmp/age.err"; then
+    say "cancelled"
+    return 1
+  fi
+  say "failed: $(tr '\n' ' ' <"$tmp/age.err")"
+  return 6
+}
+
+# notify <title> <text>: a macOS notification, best effort; the text without control characters, at most 200 of them.
+notify() {
+  local text
+  has osascript || return 0
+  text=$(printf '%s' "$2" | tr -d '\000-\037\177' | cut -c1-200)
+  osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' \
+    "$1" "$text" >/dev/null 2>&1 || true
+}
+
+# seconds <value>: a whole number of seconds, 1 to 600.
+seconds() {
+  case $1 in '' | *[!0-9]* | ????*) usage "--timeout is a number of seconds, 1 to 600, not '$1'" ;; esac
+  [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 600 ] || usage "--timeout is a number of seconds, 1 to 600, not '$1'"
+  echo "$((10#$1))"
+}
+
+capabilities() {
+  local age=false plugin=false biometric=false pq=false state= q identity sealed rekey sep=
+  has age && age=true
+  has age-plugin-se && plugin=true
+  if state=$(biometry_state); then
+    [ $age = true ] && [ $plugin = true ] && biometric=true
+  else
+    state=
+  fi
+  pq_supported && pq=true
+  printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"providers":{' $biometric $age $plugin $pq
+  for q in 1password bitwarden; do
+    identity=false sealed=false rekey=false
+    [ -s "$dir/$q.identity" ] && identity=true
+    [ -s "$dir/$q.age" ] && sealed=true
+    [ $identity = true ] && [ -n "$state" ] && rekey_needed "$q" "$state" && rekey=true
+    printf '%s"%s":{"identity":%s,"sealed":%s,"rekey":%s}' "$sep" "$q" $identity $sealed $rekey
+    sep=,
+  done
+  printf '}}\n'
+}
+
+keygen() {
+  local state pq=false recipient out
+  has age-plugin-se || die 4 "unavailable: age-plugin-se is not on PATH ($PATH): brew install age age-plugin-se"
+  state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
+  pq_supported && pq=true
+  mkdir -p "$dir" && chmod 0700 "$dir" || die 6 "failed: cannot create $dir"
+  rm -f "$dir/.$p.identity.new"
+  if [ $pq = true ]; then
+    out=$(age-plugin-se keygen --access-control=current-biometry --pq -o "$dir/.$p.identity.new" 2>&1)
+  else
+    out=$(age-plugin-se keygen --access-control=current-biometry -o "$dir/.$p.identity.new" 2>&1)
+  fi || die 6 "failed: age-plugin-se keygen: $out"
+  recipient=$(printf '%s\n' "$out" | sed -n 's/^Public key: //p')
+  [ -n "$recipient" ] && [ -s "$dir/.$p.identity.new" ] || die 6 "failed: age-plugin-se keygen gave no key: $out"
+  printf '%s\n' "$recipient" >"$dir/.$p.recipient.new"
+  printf '%s\n' "$state" >"$dir/.$p.biometry.new"
+  rm -f "$dir/$p.age"
+  mv -f "$dir/.$p.recipient.new" "$dir/$p.recipient"
+  mv -f "$dir/.$p.biometry.new" "$dir/$p.biometry"
+  mv -f "$dir/.$p.identity.new" "$dir/$p.identity"
+  printf '{"provider":"%s","recipient":"%s","pq":%s}\n' "$p" "$recipient" $pq
+}
+
+seal() {
+  local recipient secret back rc name
+  name=$(display_name "$p")
+  has age || die 4 "unavailable: age is not on PATH ($PATH): brew install age age-plugin-se"
+  [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.recipient" ] || die 4 "unavailable: no identity for $p: keygen $p first"
+  recipient=$(cat "$dir/$p.recipient")
+  # The x keeps the password's trailing newlines from command substitution.
+  case $from in
+    sheet)
+      secret=$(
+        "$helper" ask --title "Seal your $name master password" --kind password --timeout "$timeout" \
+          --message "This Mac's Secure Enclave seals it; reading it back takes Touch ID." 2>"$tmp/src.err"
+        rc=$?
+        printf x
+        exit $rc
+      )
+      ;;
+    keychain)
+      secret=$(
+        "$helper" approve --reason "move your $name master password from the keychain to Touch ID" \
+          --timeout "$timeout" --item "$p" 2>"$tmp/src.err"
+        rc=$?
+        printf x
+        exit $rc
+      )
+      ;;
+    stdin)
+      secret=$(
+        cat
+        printf x
+      )
+      ;;
+  esac
+  rc=$?
+  secret=${secret%x}
+  if [ "$rc" -ne 0 ]; then
+    cat "$tmp/src.err" >&2
+    case $rc in 1 | 2 | 3 | 4) exit "$rc" ;; *) exit 6 ;; esac
+  fi
+  [ -n "$secret" ] || die 6 "failed: no password to seal"
+  printf '%s' "$secret" | age -r "$recipient" -o "$dir/.$p.age.new" 2>"$tmp/age.err" \
+    || die 6 "failed: age could not seal: $(tr '\n' ' ' <"$tmp/age.err")"
+  if [ "$from" = keychain ]; then
+    # The item goes only once the sealed copy opened and gave it back.
+    back=$(
+      decrypt "$dir/.$p.age.new" "$timeout"
+      rc=$?
+      printf x
+      exit $rc
+    )
+    rc=$?
+    back=${back%x}
+    if [ "$rc" -ne 0 ] || [ "$back" != "$secret" ]; then
+      rm -f "$dir/.$p.age.new"
+      [ "$rc" -ne 0 ] && exit "$rc"
+      die 6 "failed: the test unlock did not give the keychain's password back: the keychain item is kept"
+    fi
+  fi
+  mv -f "$dir/.$p.age.new" "$dir/$p.age"
+  if [ "$from" = keychain ]; then
+    "$helper" forget-item --item "$p" || die 6 "failed: $p is sealed, but its keychain item could not be deleted"
+  fi
+}
+
+unlock() {
+  local state name rc
+  name=$(display_name "$p")
+  notify "Overlord: unlock $name" "$reason"
+  if [ "$sheet" = 1 ]; then
+    "$helper" ask --title "Unlock $name" --kind password --timeout "$timeout" --message "$reason"
+    rc=$?
+    case $rc in 0 | 1 | 2) exit "$rc" ;; *) exit 6 ;; esac
+  fi
+  has age && has age-plugin-se || die 4 "unavailable: age or age-plugin-se is not on PATH ($PATH)"
+  [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.age" ] || die 4 "unavailable: nothing sealed for $p: keygen $p, then seal $p"
+  state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
+  rekey_needed "$p" "$state" \
+    && die 5 "rekey: the enrolled fingers changed since $p's key was made: sign in from the sheet, then keygen $p and seal $p --from-stdin"
+  decrypt "$dir/$p.age" "$timeout"
+}
+
+subcommand=${1:-}
+[ $# -gt 0 ] && shift
+case $subcommand in
+  capabilities)
+    [ $# -eq 0 ] || usage "capabilities takes no argument"
+    capabilities
+    exit 0
+    ;;
+  keygen | seal | unlock | forget) ;;
+  *) usage "unknown subcommand '$subcommand' (capabilities, keygen, seal, unlock, forget)" ;;
+esac
+
+p=${1:-}
+case $p in 1password | bitwarden) ;; *) usage "the provider is 1password or bitwarden, not '$p'" ;; esac
+shift
+from=sheet timeout= reason= sheet=0
+while [ $# -gt 0 ]; do
+  case $subcommand:$1 in
+    seal:--from-keychain | seal:--from-stdin)
+      [ "$from" = sheet ] || usage "seal takes one of --from-keychain and --from-stdin"
+      from=${1#--from-}
+      ;;
+    seal:--timeout | unlock:--timeout)
+      [ $# -ge 2 ] || usage "--timeout needs a value"
+      timeout=$(seconds "$2") || exit 64
+      shift
+      ;;
+    unlock:--reason)
+      [ $# -ge 2 ] || usage "--reason needs a value"
+      reason=$2
+      shift
+      ;;
+    unlock:--password-sheet) sheet=1 ;;
+    *) usage "$subcommand does not take '$1'" ;;
+  esac
+  shift
+done
+
+case $subcommand in
+  keygen) keygen ;;
+  seal)
+    timeout=${timeout:-180}
+    seal
+    ;;
+  unlock)
+    [ -n "$reason" ] || usage "unlock needs --reason"
+    [ -n "$timeout" ] || usage "unlock needs --timeout"
+    unlock
+    ;;
+  forget) rm -f "$dir/$p.age" || die 6 "failed: cannot delete $dir/$p.age" ;;
+esac

@@ -124,7 +124,7 @@ const COMMANDS = {
 };
 const PROJECT_ROUTE = "/?project=%2Fp";
 
-/** A skill invoked with `/skill:<name>`: its chip leads the words typed after it, never the skill's text. */
+/** A skill invoked mid-sentence with `/skill:<name>`: its chip stays where it was typed, never the skill's text. */
 export const UserInvokedSkill: Story = {
   args: {
     entry: {
@@ -133,7 +133,7 @@ export const UserInvokedSkill: Story = {
       key: `user:${NOW + 4}`,
       role: "user",
       skill: "feature",
-      text: "Composer: inline chips for skills",
+      text: "Ship the composer chips with /skill:feature tonight, then tell me what broke.",
       ts: null,
     },
   },
@@ -143,6 +143,10 @@ export const UserInvokedSkill: Story = {
   },
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole("button", { name: "skill feature" })).toBeVisible();
+    // The chip stands in the middle of the sentence, between the words around it.
+    await expect(canvas.getByText(/Ship the composer chips with/u).textContent).toMatch(
+      /^Ship the composer chips with\s*feature\s*tonight, then tell me what broke\.$/u,
+    );
   },
 };
 

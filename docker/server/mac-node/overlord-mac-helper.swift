@@ -6,9 +6,13 @@
 //   approve --reason <text> --timeout <s> --item <it>  Touch ID (or the Mac password), then the item on stdout:
 //                                                      exit 0 secret on stdout; 3 approved, no item; 1 denied or
 //                                                      cancelled (stderr says which); 2 timed out; 4 unavailable
-//   ask --title <text> --kind <password|code> --timeout <s>
-//                                                      a native prompt: exit 0 the text on stdout; 1 cancelled;
-//                                                      2 timed out
+//   ask --title <text> --kind <password|code> --timeout <s> [--message <text>]
+//                                                      a native prompt (--message its line under the title): exit 0
+//                                                      the text on stdout; 1 cancelled; 2 timed out
+//   biometry-state                                     exit 0 the enrolled fingers' domain state (base64) on stdout,
+//                                                      which changes when a finger is added or removed; 4 Touch ID
+//                                                      unavailable (none enrolled, lid closed, no sensor)
+//   forget-item --item <it>                            the keychain item deleted (absent is fine): exit 0
 //   store --item <it>                                  the item created or replaced from stdin: exit 0
 //   confirm --title <text> --timeout <s>               the full text from stdin in a dialog (scrollable, selectable,
 //                                                      never cut), Approve or Deny; Approve, then Touch ID (or the Mac
@@ -18,6 +22,9 @@
 // Items are login-keychain generic passwords, service `io.spare-cycles.overlord.vault`, account `1password` or
 // `bitwarden`. Secrets and a confirm's text travel only on stdin and stdout; argv holds titles, reasons and item names
 // only. Nothing here writes a secret to stderr.
+//
+// The wire subcommands a token may call are the wrapper's table (overlord-mac-helper); biometry-state and forget-item
+// are on no token's row: only overlord-mac-vault, which the wrapper runs for the vault token, calls them.
 
 import AppKit
 import Foundation
@@ -45,7 +52,8 @@ func usage(_ why: String) -> Never {
     say("overlord-vault-helper: \(why)")
     say("usage: overlord-vault-helper check | approve --reason <text> --timeout <s> --item <1password|bitwarden>")
     say("       | ask --title <text> --kind <password|code> --timeout <s> | store --item <1password|bitwarden>")
-    say("       | confirm --title <text> --timeout <s> (the text on stdin)")
+    say("       | confirm --title <text> --timeout <s> (the text on stdin) | biometry-state")
+    say("       | forget-item --item <1password|bitwarden>")
     exit(Exit.usage)
 }
 
@@ -94,6 +102,29 @@ func readItem(_ item: String) -> Data? {
     let status = SecItemCopyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let data = result as? Data, !data.isEmpty else { return nil }
     return data
+}
+
+func biometryState() -> Never {
+    let context = LAContext()
+    var error: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error),
+        let state = context.evaluatedPolicyDomainState
+    else {
+        say("unavailable: Touch ID has no enrolled finger or is not reachable (lid closed, no sensor)")
+        exit(Exit.unavailable)
+    }
+    FileHandle.standardOutput.write(Data(state.base64EncodedString().utf8))
+    exit(Exit.ok)
+}
+
+func forgetItem(_ options: [String: String]) -> Never {
+    let item = itemName(options)
+    let status = SecItemDelete(itemQuery(item) as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+        say("the keychain refused to delete the item: \(status)")
+        exit(Exit.failed)
+    }
+    exit(Exit.ok)
 }
 
 func check() -> Never {
@@ -163,9 +194,9 @@ func ask(_ options: [String: String]) -> Never {
     app.setActivationPolicy(.accessory)
     let alert = NSAlert()
     alert.messageText = title
-    alert.informativeText = kind == "code"
+    alert.informativeText = options["message"] ?? (kind == "code"
         ? "Overlord uses it once to sign in."
-        : "Overlord keeps it in your login keychain and reads it only after Touch ID."
+        : "Overlord keeps it in your login keychain and reads it only after Touch ID.")
     alert.alertStyle = .informational
     alert.addButton(withTitle: "OK")
     alert.addButton(withTitle: "Cancel")
@@ -330,6 +361,10 @@ case "store":
     store(rest)
 case "confirm":
     confirm(rest)
+case "biometry-state":
+    biometryState()
+case "forget-item":
+    forgetItem(rest)
 default:
     usage("unknown subcommand \(subcommand)")
 }

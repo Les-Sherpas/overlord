@@ -75,8 +75,11 @@ describe("an entry's title in the outline", () => {
     outlineOfEntries(entries).lines.map((l) => l.title);
 
   it("is the words of a message of the user's, led by the skill they ran", () => {
-    expect(titles({ ...said("user", "check the queue"), skill: "plan" })).toEqual([
+    expect(titles({ ...said("user", "/skill:plan check the queue"), skill: "plan" })).toEqual([
       "/plan check the queue",
+    ]);
+    expect(titles({ ...said("user", "check /skill:plan the queue"), skill: "plan" })).toEqual([
+      "check /plan the queue",
     ]);
     expect(titles(said("user", "check the queue"))).toEqual(["check the queue"]);
   });

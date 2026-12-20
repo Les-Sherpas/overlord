@@ -720,7 +720,11 @@ const WEB_SEARCH = "web_search";
 const zArgs = z.record(z.string(), z.unknown());
 /** The injected message the agent turns `/skill:<name> <args>` into, and what it keeps of what was typed. */
 const SKILL_PROMPT = "skill-prompt";
-const zSkillDetails = z.looseObject({ args: z.string().optional(), name: z.string().optional() });
+const zSkillDetails = z.looseObject({
+  args: z.string().optional(),
+  name: z.string().optional(),
+  prompt: z.string().optional(),
+});
 /** The injected message another agent's IRC message is, and its words and sender. Mirrors `api/transcript.rs`. */
 const IRC_INCOMING = "irc:incoming";
 const zIrcDetails = z.looseObject({
@@ -985,16 +989,39 @@ function ircEntry(m: AgentMessage, base: Base): TranscriptEntry | null {
   return { ...base, from, role: "irc", text: message };
 }
 
-/** The user's `/skill:<name> <args>` as the words they typed, with the skill's name. */
+/**
+ * The user's `/skill:<name>` invocation as the words they typed, the `/skill:<name>` where they put it (omp's
+ * `details.prompt`), with the skill's name. Mirrors `skill_entry` in `session_files/transcript.rs`.
+ */
 function skillEntry(m: AgentMessage, base: Base): TranscriptEntry {
   const typed = zSkillDetails.safeParse(m.details).data;
   const skill = typed?.name?.trim();
   return {
     ...base,
     role: "user",
-    text: (typed?.args ?? "").trim(),
+    text: typedText(typed?.prompt, skill, typed?.args),
     ...(skill === undefined ? {} : { skill }),
   };
+}
+
+/**
+ * What the user typed for a skill: omp's `prompt` (the whole message, the skill in its place), else, from an omp that
+ * records only the skill and the words around it, `/skill:<name>` leading them.
+ */
+function typedText(
+  prompt: string | undefined,
+  skill: string | undefined,
+  args: string | undefined,
+): string {
+  const typed = prompt?.trim();
+  if (typed !== undefined && typed !== "") {
+    return typed;
+  }
+  const words = (args ?? "").trim();
+  if (skill === undefined) {
+    return words;
+  }
+  return words === "" ? `/skill:${skill}` : `/skill:${skill} ${words}`;
 }
 
 /** The tool line of a block: a call other than a shown one, or a server tool's call; null for any other. */
