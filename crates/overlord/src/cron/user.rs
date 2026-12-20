@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use overlord_core::Error;
+use overlord_core::exec::Exec;
 use overlord_core::json::{repr, stringify};
 use overlord_core::state::iso;
 use overlord_db::Db;
@@ -22,7 +22,8 @@ use super::scheduler::FireDeps;
 use super::trigger::trigger;
 use crate::locks::lock;
 use crate::profile::Profile;
-use crate::store::workspaces::assert_workspace;
+use crate::store::workspaces::{assert_workspace, read_workspace};
+use crate::swarm::dispatch::ticket_repo;
 
 /// The job a user schedule's firing queues.
 pub const SCHEDULE_ACTION: &str = "schedule.dispatch";
@@ -61,6 +62,10 @@ pub struct ScheduleArgs {
     /// `None`: the role's model at run time (the workspace's default).
     pub model: Option<String>,
     pub prompt: String,
+    /// The clone each run's ticket works in, resolved when the schedule was written (`check_repo`); `None`: the
+    /// workspace's repository. Absent from the rows written before schedules named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// How one run of a schedule ended.
@@ -108,6 +113,9 @@ pub struct UserSchedule {
     #[schema(required = true)]
     pub model: Option<String>,
     pub prompt: String,
+    /// The clone each run's ticket works in (its path); `null`: the workspace's repository.
+    #[schema(required = true)]
+    pub repo: Option<String>,
     pub enabled: bool,
     /// The session whose add or edit waits for the user to enable it.
     #[schema(required = true)]
@@ -144,11 +152,27 @@ pub struct ScheduleDraft {
     pub profile: String,
     pub model: Option<String>,
     pub prompt: String,
+    /// A path, `owner/name` or a clone's name, as `dispatch --repo` takes it; `None` or empty: the workspace's.
+    pub repo: Option<String>,
     /// The user's choice; an agent's schedule is paused whatever it says.
     pub enabled: bool,
 }
 
-/// What an edit changes: each `Some` field replaces the stored one. `model: Some(None)` goes back to the role's model.
+/// Where a schedule's repository is looked up: the clones under the code roots of `env`, read through `exec` (git).
+#[derive(Clone, Copy)]
+pub struct RepoLookup<'a> {
+    pub exec: &'a dyn Exec,
+    pub env: &'a Env,
+}
+
+impl std::fmt::Debug for RepoLookup<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepoLookup").finish_non_exhaustive()
+    }
+}
+
+/// What an edit changes: each `Some` field replaces the stored one. `model: Some(None)` goes back to the role's model,
+/// `repo: Some(None)` (or empty) to the workspace's repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleChange {
     pub title: Option<String>,
@@ -156,6 +180,7 @@ pub struct ScheduleChange {
     pub profile: Option<String>,
     pub model: Option<Option<String>>,
     pub prompt: Option<String>,
+    pub repo: Option<Option<String>>,
     /// The user's choice; `None` keeps the row's state. Ignored for an agent, whose edit pauses the row.
     pub enabled: Option<bool>,
 }
@@ -244,6 +269,32 @@ fn check_model(model: Option<&str>) -> Result<Option<String>, Error> {
         )));
     }
     Ok(Some(model.to_owned()))
+}
+
+/// The repository a schedule of role `profile` stores for `given`: its clone's path, resolved now so a bad repo is
+/// refused when the schedule is written rather than at its first run, and a run never re-reads a name a new clone
+/// made ambiguous. `None` when none is given. Refused, in a dispatch's own words (`ticket_repo`), for an unknown role,
+/// a repo that names no clone or several, and a delivering role (the worker) given none in a workspace whose
+/// directory is no repository.
+fn check_repo(
+    db: &Db,
+    repos: RepoLookup<'_>,
+    key: &str,
+    profile: &str,
+    given: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let role = crate::roles::ticket_role(db, key, profile)?;
+    let given = given.map(str::trim).filter(|r| !r.is_empty());
+    let cwd = read_workspace(db, key)?.cwd;
+    let repo = ticket_repo(
+        repos.exec,
+        repos.env,
+        key,
+        cwd.as_deref(),
+        given,
+        role.profile,
+    )?;
+    Ok(given.map(|_| repo))
 }
 
 /// A user schedule's row, refused when it is a system row, 404 when the workspace has no row `name`.
@@ -396,6 +447,7 @@ fn view(
         profile: args.profile,
         model: args.model,
         prompt: args.prompt,
+        repo: args.repo,
         enabled: row.enabled,
         proposed_by: proposed_by(db, &row.workspace, &row.name)?,
         created: iso(Some(row.created_ts)).unwrap_or_default(),
@@ -475,10 +527,11 @@ fn authored(who: &Author, enabled: bool) -> (bool, Option<&str>) {
     }
 }
 
-/// Add a schedule. Refused in this order: unknown workspace, bad title, bad or taken name, bad cron, bad model, empty
-/// prompt.
+/// Add a schedule. Refused in this order: unknown workspace, bad title, bad or taken name, bad cron, unknown role or
+/// repository (`check_repo`), bad model, empty prompt.
 pub fn add(
     db: &Db,
+    repos: RepoLookup<'_>,
     key: &str,
     draft: &ScheduleDraft,
     who: &Author,
@@ -515,12 +568,13 @@ pub fn add(
         )));
     }
     trigger(&draft.schedule)?;
-    crate::roles::ticket_role(db, key, &draft.profile)?;
+    let repo = check_repo(db, repos, key, &draft.profile, draft.repo.as_deref())?;
     let args = ScheduleArgs {
         title: title.to_owned(),
         profile: draft.profile.clone(),
         model: check_model(draft.model.as_deref())?,
         prompt: draft.prompt.clone(),
+        repo,
     };
     check_prompt(&args.prompt)?;
     let (enabled, proposer) = authored(who, draft.enabled);
@@ -547,9 +601,11 @@ pub fn add(
     show(db, key, &name)
 }
 
-/// Change a schedule; its name stays. An agent's edit pauses it until the user enables it.
+/// Change a schedule; its name stays. An agent's edit pauses it until the user enables it. Its role and repository
+/// are checked again whatever changed (`check_repo`): an edit never keeps a schedule whose runs would be refused.
 pub fn edit(
     db: &Db,
+    repos: RepoLookup<'_>,
     key: &str,
     name: &str,
     change: &ScheduleChange,
@@ -569,9 +625,12 @@ pub fn edit(
         None => row.schedule.clone(),
     };
     if let Some(profile) = &change.profile {
-        crate::roles::ticket_role(db, key, profile)?;
         args.profile.clone_from(profile);
     }
+    if let Some(repo) = &change.repo {
+        args.repo.clone_from(repo);
+    }
+    args.repo = check_repo(db, repos, key, &args.profile, args.repo.as_deref())?;
     if let Some(model) = &change.model {
         args.model = check_model(model.as_deref())?;
     }

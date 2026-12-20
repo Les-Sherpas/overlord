@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{Ctx, Handler, Output, Registry};
 use crate::cron::explain::explain;
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{self, Author, DEFAULT_PROFILE, ScheduleChange, ScheduleDraft};
+use crate::cron::user::{self, Author, DEFAULT_PROFILE, RepoLookup, ScheduleChange, ScheduleDraft};
 use crate::model::Omp;
 
 fn author(ctx: &Ctx) -> Author {
@@ -26,6 +26,13 @@ fn prompt(ctx: &Ctx) -> Result<Option<String>, Error> {
         .str("promptFile")
         .map(|path| ctx.inputs.text(path))
         .transpose()
+}
+
+fn repos(ctx: &Ctx) -> RepoLookup<'_> {
+    RepoLookup {
+        exec: ctx.exec.as_ref(),
+        env: &ctx.env,
+    }
 }
 
 fn answer<T: serde::Serialize>(value: &T) -> Result<Output, Error> {
@@ -48,6 +55,7 @@ fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
     };
     answer(&user::add(
         ctx.db()?,
+        repos(ctx),
         ctx.key()?,
         &draft,
         &author(ctx),
@@ -62,10 +70,16 @@ fn edit_verb(ctx: &Ctx) -> Result<Output, Error> {
         profile: profile(ctx),
         model: ctx.args.str("model").map(|m| Some(m.to_owned())),
         prompt: prompt(ctx)?,
+        repo: match ctx.args.str("repo").map(str::trim) {
+            None => None,
+            Some("") => Some(None),
+            Some(given) => Some(ctx.inputs.repo_arg(Some(given))?),
+        },
         enabled: None,
     };
     answer(&user::edit(
         ctx.db()?,
+        repos(ctx),
         ctx.key()?,
         ctx.required("name")?,
         &change,

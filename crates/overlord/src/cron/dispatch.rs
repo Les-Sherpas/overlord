@@ -136,7 +136,7 @@ async fn run(
                 slug: &slug,
                 title: &title,
                 body: &body,
-                repo: None,
+                repo: args.repo.as_deref(),
                 todos: &[],
                 opened_by: None,
                 follows: None,

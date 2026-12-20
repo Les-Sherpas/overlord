@@ -338,6 +338,7 @@ describe("the new schedule form", () => {
       enabled: true,
       model: null,
       profile: "worker",
+      repo: null,
       schedule: "0 9 * * 1-5",
       title: "Digest",
     });

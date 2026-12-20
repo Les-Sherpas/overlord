@@ -222,6 +222,11 @@ function UserView({
               <span className="text-muted-foreground"> — {role.about}</span>
             )}
           </p>
+          <p className="font-mono text-xs [overflow-wrap:anywhere]">
+            {schedule.repo ?? (
+              <span className="text-muted-foreground">the workspace's repository</span>
+            )}
+          </p>
           <p className="font-mono text-xs">
             {schedule.model ?? (
               <span className="text-muted-foreground">

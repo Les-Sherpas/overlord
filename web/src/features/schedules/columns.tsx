@@ -25,17 +25,23 @@ export function kindLabel(kind: string): string {
   return kind === "user" ? "Yours" : "System";
 }
 
-/** What a row runs: a user schedule's role and model, a system row's queued action. */
+/** What a row runs: a user schedule's role, repository and model, a system row's queued action. */
 function Does({ row }: { readonly row: ScheduleTableRow }) {
   if (row.kind === "system") {
     return (
       <span className="font-mono text-muted-foreground text-xs">queues {row.cron.action}</span>
     );
   }
-  const { profile, model } = row.schedule;
+  const { profile, model, repo } = row.schedule;
   return (
     <span className="flex min-w-0 items-baseline gap-2">
       <span className="shrink-0">{profile}</span>
+      {repo === null ? null : (
+        <span className="shrink-0 font-mono text-xs" title={repo}>
+          {/* The clone by its directory name; the full path is the title's and the panel's. */}
+          {repo.split("/").findLast((part) => part !== "") ?? repo}
+        </span>
+      )}
       {model === null ? null : (
         <span className="min-w-0 truncate font-mono text-muted-foreground text-xs">{model}</span>
       )}

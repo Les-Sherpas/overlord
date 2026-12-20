@@ -2,6 +2,7 @@
 //! authorship rule (an agent's schedule waits, paused, for the user), and the wall between user and system rows. The
 //! run a schedule dispatches is `spawn_special/schedules.rs`; the HTTP routes are `api_schedules.rs`.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -11,13 +12,14 @@ use crate::cron::index::{CronRowInput, add as cron_add};
 use crate::cron::row::{find_row, format_row};
 use crate::cron::scheduler::FireDeps;
 use crate::cron::settings::cron_rows;
-use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft};
+use crate::cron::user::{self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft};
 use crate::model::{OneShot, model_failed};
 use crate::rpc::BoxFuture;
 use crate::store::stored::store_value;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::verb_support;
-use overlord_core::{Env, Error, FakeClock};
+use overlord_core::exec::{Call, Exec};
+use overlord_core::{Env, Error, FakeClock, RealExec};
 use overlord_db::Db;
 use overlord_testkit::World;
 use serde_json::{Value, json};
@@ -67,15 +69,61 @@ impl OneShot for FakeModel {
     }
 }
 
-/// The workspace (main session Lead) on a db file in a throwaway state dir, with the system row `backup`.
+/// A clone at `root/<name>` on `main` with one commit and `origin/HEAD` at it, its origin `origin` (none: no
+/// remote, so nothing fetches): what a ticket's worktree is cut from. Its real path.
+pub(super) fn clone_at(root: &Path, name: &str, origin: Option<&str>) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exec = RealExec::new(Env::for_tests());
+    let git = |args: &[&str]| {
+        let mut words = vec![
+            "git",
+            "-C",
+            dir.to_str().unwrap(),
+            "-c",
+            "user.email=t@w",
+            "-c",
+            "user.name=t",
+        ];
+        words.extend_from_slice(args);
+        let ran = exec.run(&Call::new(words));
+        assert_eq!(ran.code, 0, "git {args:?}: {}", ran.err);
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    if let Some(url) = origin {
+        git(&["remote", "add", "origin", url]);
+    }
+    std::fs::canonicalize(dir).unwrap()
+}
+
+/// The workspace (main session Lead, no repository) on a db file in a throwaway state dir, with the system row
+/// `backup`, and two clones under its code root: `app` (origin `acme/app`) and `site`.
 struct Fx {
     db: Arc<Mutex<Db>>,
     world: World,
+    exec: RealExec,
+    app: PathBuf,
+    site: PathBuf,
 }
 
 impl Fx {
     fn new() -> Fx {
-        let world = World::new();
+        let mut world = World::new();
+        let code = world.root().join("code");
+        let app = clone_at(&code, "app", Some("git@github.com:acme/app.git"));
+        let site = clone_at(&code, "site", None);
+        world.env = world
+            .env
+            .clone()
+            .with("OVERLORD_CODE_ROOTS", code.to_string_lossy());
+        let exec = RealExec::new(world.env.clone());
         std::fs::create_dir_all(world.state_dir()).unwrap();
         let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
         init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
@@ -94,6 +142,9 @@ impl Fx {
         Fx {
             db: Arc::new(Mutex::new(db)),
             world,
+            exec,
+            app,
+            site,
         }
     }
 
@@ -101,8 +152,15 @@ impl Fx {
         self.db.lock().unwrap()
     }
 
+    fn repos(&self) -> RepoLookup<'_> {
+        RepoLookup {
+            exec: &self.exec,
+            env: &self.world.env,
+        }
+    }
+
     fn add(&self, name: &str, who: &Author) -> user::UserSchedule {
-        user::add(&self.db(), KEY, &draft(name), who, T0).unwrap()
+        user::add(&self.db(), self.repos(), KEY, &draft(name), who, T0).unwrap()
     }
 
     fn deps() -> FireDeps {
@@ -136,7 +194,16 @@ fn draft(name: &str) -> ScheduleDraft {
         profile: "documentalist".to_owned(),
         model: None,
         prompt: "Read yesterday's merged pull requests and write a one-page summary.".to_owned(),
+        repo: None,
         enabled: true,
+    }
+}
+
+fn worker(name: &str, repo: Option<&str>) -> ScheduleDraft {
+    ScheduleDraft {
+        profile: "worker".to_owned(),
+        repo: repo.map(str::to_owned),
+        ..draft(name)
     }
 }
 
@@ -298,6 +365,7 @@ async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
 
     let edited = user::edit(
         &fx.db(),
+        fx.repos(),
         KEY,
         "digest",
         &ScheduleChange {
@@ -335,6 +403,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     let fx = Fx::new();
     let added = user::add(
         &fx.db(),
+        fx.repos(),
         KEY,
         &ScheduleDraft {
             name: None,
@@ -351,6 +420,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     );
     let clash = user::add(
         &fx.db(),
+        fx.repos(),
         KEY,
         &ScheduleDraft {
             name: None,
@@ -370,6 +440,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     );
     let bad = user::add(
         &fx.db(),
+        fx.repos(),
         KEY,
         &ScheduleDraft {
             schedule: "every day".to_owned(),
@@ -382,6 +453,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     assert!(bad.message().contains("schedule"), "{}", bad.message());
     let paused = user::add(
         &fx.db(),
+        fx.repos(),
         KEY,
         &ScheduleDraft {
             enabled: false,
@@ -410,6 +482,7 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
     refusals.push(
         user::edit(
             &fx.db(),
+            fx.repos(),
             KEY,
             "backup",
             &ScheduleChange::default(),
@@ -518,6 +591,8 @@ fn the_main_session_s_schedule_add_through_the_cli_waits_for_the_user() {
                 "Weekly audit",
                 "--schedule",
                 "0 8 * * 1",
+                "--repo",
+                "acme/app",
                 "--prompt-file",
                 "-",
             ],
@@ -530,6 +605,7 @@ fn the_main_session_s_schedule_add_through_the_cli_waits_for_the_user() {
             &added["enabled"],
             &added["proposed_by"],
             &added["profile"],
+            &added["repo"],
             &added["prompt"]
         ),
         (
@@ -537,9 +613,29 @@ fn the_main_session_s_schedule_add_through_the_cli_waits_for_the_user() {
             &json!(false),
             &json!("Lead"),
             &json!("worker"),
+            &json!(fx.app),
             &json!("Audit the guard's refusals.")
         )
     );
+    let no_repo = fx
+        .cli(
+            Some("Lead"),
+            &[
+                "schedule",
+                "add",
+                "--project",
+                KEY,
+                "--title",
+                "Weekly fixes",
+                "--schedule",
+                "0 8 * * 1",
+                "--prompt-file",
+                "-",
+            ],
+            "Fix what the audit found.",
+        )
+        .unwrap_err();
+    assert!(no_repo.contains("names no repository"), "{no_repo}");
     let refused = fx
         .cli(
             Some("Lead"),

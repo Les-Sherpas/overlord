@@ -184,7 +184,8 @@ text = '''
 id = "schedules"
 text = '''
 A {{ t_ticket }} {{ USER }} wants on a timer (every weekday, each Monday) is a schedule: `cron_explain` turns their words
-into a cron and shows the next runs, then `schedule_add` (`title`, `schedule`, `profile`, optional `model`, `prompt`
+into a cron and shows the next runs, then `schedule_add` (`title`, `schedule`, `profile`, optional `model`, `repo` the
+clone each run works in as `dispatch` takes it, needed for a worker where the workspace names no repository, `prompt`
 each run's {{ t_ticket }} asks); `schedule_list`, `schedule_edit`, `schedule_pause`, `schedule_remove`,
 `schedule_run_now` manage them. A schedule you add or edit stays paused until {{ USER }} enables it in the panel's
 Schedules page: tell them it waits there, and never try to resume or run it yourself. System schedules (the
