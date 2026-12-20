@@ -53,8 +53,8 @@ describe("Settings → Vault", () => {
     expect(await screen.findByText(/^No window is open/u)).toBeTruthy();
     expect(screen.getByText(/Touch ID on the Mac's vault node/u)).toBeTruthy();
     expect(screen.getByText("unlock_vault")).toBeTruthy();
-    expect(screen.getByText(/is installed and signed in there/u).textContent).toMatch(
-      /op \(1Password\) or bw \(Bitwarden\)/u,
+    expect(screen.getByText(/has run on the Mac/u).textContent).toMatch(
+      /overlord-mac-node vault setup has run on the Mac, or once the server's SSH fallback/u,
     );
     const node = within(screen.getByRole("list", { name: "Nodes" }));
     expect(node.getByText("laptop")).toBeTruthy();
@@ -78,7 +78,7 @@ describe("Settings → Vault", () => {
     expect(row.getByText(/^until/u).querySelector("time")).toBeTruthy();
     const nodes = within(screen.getByRole("list", { name: "laptop's vaults" }));
     expect(nodes.getByText("1Password")).toBeTruthy();
-    expect(screen.queryByText(/is installed and signed in there/u)).toBeNull();
+    expect(screen.queryByText(/has run on the Mac/u)).toBeNull();
   });
 
   it("shows each node's release, and a move to the central's that runs or failed", async () => {

@@ -4,7 +4,12 @@ import { type VaultView, vaultCapabilities } from "./vault";
 const VIEW: VaultView = {
   nodes: [
     {
-      capabilities: ["vault:1password", "vault:bitwarden", "vault-unlock", "authenticate:biometric"],
+      capabilities: [
+        "vault:1password",
+        "vault:bitwarden",
+        "vault-unlock",
+        "authenticate:biometric",
+      ],
       name: "mac-vault",
       node: "n-1",
       on_central_release: true,

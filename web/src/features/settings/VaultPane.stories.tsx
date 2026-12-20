@@ -112,7 +112,7 @@ export const Empty: Story = {
   parameters: { api: { "GET /api/vault": EMPTY } },
   play: async () => {
     await expect(await screen.findByText(/^No window is open/u)).toBeVisible();
-    await expect(screen.getByText(/is installed and signed in there/u)).toBeVisible();
+    await expect(screen.getByText(/vault setup/u)).toBeVisible();
   },
 };
 

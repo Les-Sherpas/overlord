@@ -1,7 +1,8 @@
 /**
  * Settings → Vault: the windows open now on the vault nodes' password managers, then each node with the vaults it can
  * open, whether it is online, the release it runs and its move to the central's release. An agent opens a window with
- * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node, which signs in and holds the session.
+ * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node (or over SSH with no Mac online), and the
+ * node signs in and holds the session.
  * Nothing here takes a password.
  */
 
@@ -177,9 +178,9 @@ function NodesSection({ nodes }: { readonly nodes: readonly VaultNodeView[] }) {
       )}
       {nodes.some((n) => vaultCapabilities(n).length > 0) ? null : (
         <p className={NOTE}>
-          A node offers a vault once <code className="font-mono">op</code> (1Password) or{" "}
-          <code className="font-mono">bw</code> (Bitwarden) is installed and signed in there, on a
-          Mac with Touch ID. It shows here within 5 minutes.
+          A vault node offers its vaults once{" "}
+          <code className="font-mono">overlord-mac-node vault setup</code> has run on the Mac, or
+          once the server's SSH fallback is set up. It shows here within 5 minutes.
         </p>
       )}
     </section>
@@ -193,9 +194,10 @@ export function VaultPane() {
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-measure text-pretty text-muted-foreground text-sm">
-        An agent opens a vault's window with <code className="font-mono">unlock_vault</code>, for
-        30 minutes to 6 hours, and you unlock it with Touch ID on the Mac's vault node. The node
-        signs in and keeps the session; agents get the values they use, never the password.
+        An agent opens a vault's window with <code className="font-mono">unlock_vault</code>, for 30
+        minutes to 6 hours, and you unlock it with Touch ID on the Mac's vault node, or over SSH
+        with your master password when no Mac is online. The node signs in and keeps the session;
+        agents get the values they use, never the password.
       </p>
       {vault.error === null ? null : (
         <Callout title="Vault not read" tone="fault">
@@ -220,11 +222,7 @@ export function VaultPane() {
             ) : (
               <ul aria-label="Open windows" className={ROW_LIST}>
                 {data.windows.map((window) => (
-                  <WindowRow
-                    key={`${window.node}/${window.provider}`}
-                    now={now}
-                    window={window}
-                  />
+                  <WindowRow key={`${window.node}/${window.provider}`} now={now} window={window} />
                 ))}
               </ul>
             )}

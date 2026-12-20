@@ -124,8 +124,7 @@ started (`logs node hub-forward` shows nothing); check the hub from the node ins
 (200), and `HUB_ADDR` in `~/.local/share/overlord-mac-node/node.env` is the hub's tailnet address.
 
 The vault is set up by one command, `overlord-mac-node vault setup <code>` (the code from `overlord node enroll
-<name>-vault`): it seals each master password to a Touch ID key (the old Keychain item is the source, then deleted; else
-a sheet), joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
+<name>-vault`): it seals each master password, typed once in the helper's sheet, to a Touch ID key, joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
 Secret Key, the master password and a two-step code, each in the helper's sheet on the Mac; the tool pipes them to
 `op`/`bw` in the vault node's container (environment and stdin, never a command line). Nobody runs `op` by hand.
 
@@ -198,7 +197,7 @@ $S '... overlord node enroll loup-laptop ...'     # the same command as in (d), 
 overlord-mac-node rejoin loup-laptop <code>       # compose down, forget the identity and hub key, join as loup-laptop, up -d
 ```
 
-The Keychain items stay; the helper reads the same ones. Check `overlord node list` shows `loup-laptop` online and
+Then `overlord-mac-node vault setup <code>` (above). Check `overlord node list` shows `loup-laptop` online and
 repeat proofs 2 to 4. Then merge an overlord-ansible change setting `overlord_node_state: absent` in
 `host_vars/loup-laptop/vars.yml`: otherwise the next `site.yml` run reinstalls the native node beside the container.
 

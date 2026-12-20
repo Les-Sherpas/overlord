@@ -489,8 +489,8 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
   describe("vault setup", () => {
     /**
      * The helper's wrapper, faked: each request's arguments go to $HOME/helper.log, one line each; the answer is
-     * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand, `seal-keychain` for a seal
-     * --from-keychain), its stderr `says <key>`.
+     * $HOME/helper/<key>.{code,out} (default 0 and nothing; key the subcommand), its stderr
+     * `says <key>`.
      */
     function fakeHelper(answers: Record<string, { code?: number; out?: string }>): void {
       const dir = join(home, "helper");
@@ -507,7 +507,7 @@ read -r magic; read -r token; read -r argc
 [ "$token" = "$(cat "$HOME/.config/overlord-mac-node/vault.token")" ] || { printf '64\\n\\n%s\\n' "$(printf 'wrong token' | base64)"; exit 0; }
 args=(); for _ in $(seq "$argc"); do read -r a; args+=("$(printf '%s' "$a" | base64 --decode)"); done
 echo "\${args[*]}" >>"$HOME/helper.log"
-key=\${args[0]}; [ "\${args[0]}" = seal ] && [ "\${args[2]:-}" = --from-keychain ] && key=seal-keychain
+key=\${args[0]}
 code=$(cat "$HOME/helper/$key.code" 2>/dev/null || echo 0)
 out=$(cat "$HOME/helper/$key.out" 2>/dev/null)
 [ "$key" = ask ] && out=$(printf '%s' "$out" | sed -n "$(grep -c '^ask' "$HOME/helper.log")p")
@@ -536,7 +536,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
         : [];
     const dockerLog = (): string => readFileSync(join(home, "docker.log"), "utf8");
 
-    it("migrates 1Password from the keychain, joins the vault node with the code, adds the account, then ups", () => {
+    it("seals 1Password from the sheet, joins the vault node with the code, adds the account, then ups", () => {
       joined(OP);
       writeFileSync(join(home, "vault-unjoined"), "");
       fakeHelper({ capabilities: { out: caps(true) }, ask: { out: "A3-SECRET-KEY\nMASTER-PW" } });
@@ -545,7 +545,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(helperLog()).toEqual([
         "capabilities",
         "keygen 1password",
-        "seal 1password --from-keychain",
+        "seal 1password",
         "ask --title Add your 1Password account --kind password --timeout 300 --message Your Secret Key (A3-…), for me@x.com at team.1password.com.",
         "ask --title Add your 1Password account --kind password --timeout 300 --message Your 1Password master password, for me@x.com at team.1password.com.",
       ]);
@@ -561,17 +561,6 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(dockerLog()).not.toContain("A3-SECRET-KEY");
       expect(dockerLog()).not.toContain("MASTER-PW");
       expect(composeUps()).toHaveLength(1);
-    });
-
-    it("seals from the sheet when the keychain holds no item", () => {
-      joined(OP);
-      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } });
-      expect(setup().status).toBe(0);
-      expect(helperLog().slice(1, 4)).toEqual([
-        "keygen 1password",
-        "seal 1password --from-keychain",
-        "seal 1password",
-      ]);
     });
 
     it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {
