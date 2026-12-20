@@ -65,7 +65,7 @@ SESAME_URL=https://sesame.sherpas.com SESAME_AUTH=key:overlord-node-loup-laptop:
 
 `OVERLORD_NODE_REPLICA_HOME` is where the native node keeps its replicas (loup-laptop's host_vars set no
 `overlord_node_replica_home`, so the daemon's default `~/.overlord/home`, where the Railway pilot's folder is): it must
-be under `$HOME`, the only Mac path the container sees.
+be a directory of its own under `$HOME` (never `$HOME`, `~/.config`, `~/Library`, `~/.ssh`): it is the only Mac path the container sees read-write.
 
 ## (c) Bootstrap: the first image, by hand
 
@@ -221,9 +221,8 @@ Sessions on the node drive Loup's everyday Chrome, signed-in profile included, t
 that Chrome, its native host on the Mac, `browser.open({ app: "relay" })` and `browser.targets()` in the session.
 
 How it fits together: Chrome starts omp's native host, which serves the relay on `127.0.0.1` and a port the OS picks
-and records it as the file `~/.omp/browser-relay/endpoints/<pid>-<port>`. The node's home is the Mac's (mounted at its
-own path), so those files are visible in the container. Compose's `relay-forward` service (node's network namespace,
-the Mac's home read-only) listens on the fixed `127.0.0.1:47824` (`OVERLORD_NODE_RELAY_PORT` in `node.env`) and, per
+and records it as the file `~/.omp/browser-relay/endpoints/<pid>-<port>`. Compose's `relay-forward` service (node's network namespace,
+only that directory of the Mac's home, read-only) listens on the fixed `127.0.0.1:47824` (`OVERLORD_NODE_RELAY_PORT` in `node.env`) and, per
 connection, dials the newest endpoint file whose port answers on `host.docker.internal`. Chrome restarting changes the
 port and nothing else: no state, no watcher. The node's omp setting `browser.relayUrl: http://127.0.0.1:47824` names it.
 No omp code is changed.
