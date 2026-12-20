@@ -631,7 +631,7 @@ mod node_send_reply {
 
     use super::*;
     use crate::notice::RecordingNotify;
-    use crate::rpc::remote::reply::{Delivery, REPLY_MAX_BYTES, reply_target, send};
+    use crate::rpc::remote::reply::{Delivery, REPLY_MAX_BYTES, reply_target, send, send_waiting};
 
     /// `N` placed on the node with a running child (its status is event 1; agent events follow from 2).
     async fn running_session(rig: &Rig) {
@@ -733,6 +733,68 @@ mod node_send_reply {
         assert!(!sent[0].1.contains("an earlier answer"), "{}", sent[0].1);
         assert!(sent[0].1.contains("from N"), "{}", sent[0].1);
         assert!(sent[0].1.contains("N answered"), "{}", sent[0].1);
+        rig.node.abort();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_user_message_containing_the_prompt_does_not_start_its_turn() {
+        let rig = rig().await;
+        running_session(&rig).await;
+        let notify = send_to_n(
+            &rig,
+            Delivery::Prompt {
+                reply_to: Some("A".to_owned()),
+            },
+        )
+        .await;
+        agent_event(
+            &rig,
+            2,
+            json!({ "type": "message_end", "message": { "role": "user", "content": "which tables? and which views?" } }),
+        );
+        agent_event(&rig, 3, assistant_message_end("an earlier answer"));
+        agent_event(&rig, 4, json!({ "type": "agent_end" }));
+        agent_event(&rig, 5, prompt_message_end());
+        agent_event(&rig, 6, assistant_message_end("x and y"));
+        agent_event(&rig, 7, json!({ "type": "agent_end" }));
+        let sink = Arc::clone(&notify);
+        until(|| !sent(&sink).is_empty()).await;
+        assert!(
+            sent(&notify)[0].1.contains("x and y"),
+            "{:?}",
+            sent(&notify)
+        );
+        rig.node.abort();
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_prompt_is_never_seen_tells_the_sender_once_the_wait_passes() {
+        let rig = rig().await;
+        running_session(&rig).await;
+        let notify = Arc::new(RecordingNotify::default());
+        send_waiting(
+            &rig.routed,
+            notify.clone(),
+            "N",
+            "which tables?",
+            Delivery::Prompt {
+                reply_to: Some("A".to_owned()),
+            },
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
+        agent_event(
+            &rig,
+            2,
+            assistant_message_end("an answer to something else"),
+        );
+        agent_event(&rig, 3, json!({ "type": "agent_end" }));
+        let sink = Arc::clone(&notify);
+        until(|| !sent(&sink).is_empty()).await;
+        let sent = sent(&notify);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("turn end was not seen"), "{}", sent[0].1);
         rig.node.abort();
     }
 

@@ -25,6 +25,10 @@ use crate::rpc::watch::WatchFrame;
 /// transcript is read where it is. A longer answer is cut at a character boundary, with a note.
 pub const REPLY_MAX_BYTES: usize = 16 * 1024;
 
+/// How long a send waits for the turn its prompt starts to end: past it the sender is told the end was not seen,
+/// so a reply never stays pending for good (a prompt the node never echoes, a turn that never ends).
+pub const REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// The `tag` of a reply's notice.
 pub const REPLY_TAG: &str = "node-reply";
 
@@ -57,6 +61,18 @@ pub async fn send(
     text: &str,
     delivery: Delivery,
 ) -> Result<(), Error> {
+    send_waiting(host, notify, session, text, delivery, REPLY_WAIT).await
+}
+
+/// [`send`], waiting at most `wait` for the turn's end.
+pub async fn send_waiting(
+    host: &dyn Backend,
+    notify: Arc<dyn Notify>,
+    session: &str,
+    text: &str,
+    delivery: Delivery,
+    wait: std::time::Duration,
+) -> Result<(), Error> {
     let reply_to = match delivery {
         Delivery::Notice => return host.notify(session, text).await,
         Delivery::Prompt { reply_to } => reply_to,
@@ -71,28 +87,36 @@ pub async fn send(
         .await?;
     let (session, prompt) = (session.to_owned(), text.to_owned());
     tokio::spawn(async move {
-        forward_reply(watch, notify.as_ref(), &session, &reply_to, &prompt).await;
+        forward_reply(watch, notify.as_ref(), &session, &reply_to, &prompt, wait).await;
     });
     Ok(())
 }
 
-/// Read `watch` past the user message carrying `prompt` up to the next `agent_end`, then tell `reply_to` what
-/// `session` answered; an `agent_end` before that message is an earlier turn's and is skipped. When the stream ends
-/// first, tell it the turn's end was not seen. Returns after one notice.
+/// Read `watch` past the user message whose text is `prompt` up to the next `agent_end`, then tell `reply_to` what
+/// `session` answered; an `agent_end` before that message is an earlier turn's and is skipped. When the stream ends,
+/// or `wait` passes, first, tell it the turn's end was not seen. Returns after one notice.
 pub async fn forward_reply(
     mut watch: WatchStream,
     notify: &dyn Notify,
     session: &str,
     reply_to: &str,
     prompt: &str,
+    wait: std::time::Duration,
 ) {
+    let deadline = tokio::time::Instant::now() + wait;
     let prompt = prompt.trim();
     let carries_prompt =
-        |message: &Value| message_text(message, "user").is_some_and(|text| text.contains(prompt));
+        |message: &Value| message_text(message, "user").is_some_and(|text| text.trim() == prompt);
     let mut seen_prompt = false;
     let mut last_assistant: Option<String> = None;
     let ended: Result<Option<String>, String> = loop {
-        match watch.next().await {
+        let Ok(frame) = tokio::time::timeout_at(deadline, watch.next()).await else {
+            break Err(format!(
+                "no end of that turn within {} min",
+                wait.as_secs() / 60
+            ));
+        };
+        match frame {
             Some(WatchFrame::Event { event, .. }) => match event_type(&event) {
                 Some("message_start" | "message_end") => {
                     let Some(message) = event.get("message") else {
