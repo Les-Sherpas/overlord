@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CpuIcon } from "lucide-react";
 import { StripCell } from "@/components/atoms/StripCell";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * The processing queue: `2 running · 3 queued`, or `no process running`, a link to the Processes page. A cell of the
@@ -23,12 +24,14 @@ export function ProcessCount({
   }
   const said = queueSummary(queue.entries);
   return (
-    <StripCell
-      icon={CpuIcon}
-      render={<Link search={{ project }} title={said} to="/processes" />}
-      variant={variant}
-    >
-      <span className="truncate">{said}</span>
-    </StripCell>
+    <Tip text={said}>
+      <StripCell
+        icon={CpuIcon}
+        render={<Link search={{ project }} to="/processes" />}
+        variant={variant}
+      >
+        <span className="truncate">{said}</span>
+      </StripCell>
+    </Tip>
   );
 }

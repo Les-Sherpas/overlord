@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/atoms/Select";
 import { Switch } from "@/components/atoms/Switch";
+import { Tip } from "@/components/atoms/Tooltip";
 import { Callout } from "@/components/molecules/Callout";
 import { ManageMarketplaces } from "./MarketplacesPane";
 import { ROW_LIST } from "./Row";
@@ -129,9 +130,9 @@ function SkillRow({
           {skill.name}
         </span>
         {skill.description === "" ? null : (
-          <span className="truncate text-muted-foreground text-xs" title={skill.description}>
-            {skill.description}
-          </span>
+          <Tip text={skill.description}>
+            <span className="truncate text-muted-foreground text-xs">{skill.description}</span>
+          </Tip>
         )}
       </div>
       <Badge className="max-w-32 shrink-0 truncate" variant="secondary">

@@ -6,6 +6,7 @@ import { keyboardOf, useTextField } from "@overlord/core/settings/textField";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Input } from "@/components/atoms/Input";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * A free value: text, a whole number with its minimum, or a secret setting typed into a masked field and never shown.
@@ -51,23 +52,24 @@ export function TextControl({
       }}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          {...keyboardOf(row)}
-          aria-describedby={describedBy(bad && errorId, rowIds)}
-          aria-invalid={bad}
-          aria-label={row.label}
-          className={
-            c.k === "text" && c.mono === true ? "font-mono placeholder:font-sans" : undefined
-          }
-          disabled={disabled}
-          min={c.k === "number" ? c.min : undefined}
-          onChange={(e) => field.setTyped(e.target.value)}
-          placeholder={placeholder}
-          step={c.k === "number" ? 1 : undefined}
-          title={secret ? undefined : typed}
-          type={inputType(row)}
-          value={typed}
-        />
+        <Tip text={secret ? undefined : typed}>
+          <Input
+            {...keyboardOf(row)}
+            aria-describedby={describedBy(bad && errorId, rowIds)}
+            aria-invalid={bad}
+            aria-label={row.label}
+            className={
+              c.k === "text" && c.mono === true ? "font-mono placeholder:font-sans" : undefined
+            }
+            disabled={disabled}
+            min={c.k === "number" ? c.min : undefined}
+            onChange={(e) => field.setTyped(e.target.value)}
+            placeholder={placeholder}
+            step={c.k === "number" ? 1 : undefined}
+            type={inputType(row)}
+            value={typed}
+          />
+        </Tip>
         {dirty ? (
           <>
             <Button disabled={disabled || bad} size="sm" type="submit">

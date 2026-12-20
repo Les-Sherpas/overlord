@@ -34,16 +34,15 @@ export function BrandZone({
     <>
       {folded ? null : (
         // The 4px gap sets the name on the rail's label column, as its items' 16px icon and 12px gap do.
-        <div
-          className="flex min-w-0 flex-1 items-center gap-1"
-          title={workspace === null || workspace === undefined ? undefined : project}
-        >
-          <BrandMark size="sm" />
-          <div className="grid min-w-0 text-left leading-tight">
-            <span className="truncate text-sm font-semibold">{name}</span>
-            <span className="truncate text-2xs text-muted-foreground">{PRODUCT_NAME}</span>
+        <Tip text={workspace === null || workspace === undefined ? undefined : project}>
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <BrandMark size="sm" />
+            <div className="grid min-w-0 text-left leading-tight">
+              <span className="truncate text-sm font-semibold">{name}</span>
+              <span className="truncate text-2xs text-muted-foreground">{PRODUCT_NAME}</span>
+            </div>
           </div>
-        </div>
+        </Tip>
       )}
       <FoldControl folded={folded} name={name} />
     </>

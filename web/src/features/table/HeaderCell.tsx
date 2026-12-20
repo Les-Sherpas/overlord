@@ -13,6 +13,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
+import { Tip } from "@/components/atoms/Tooltip";
 import { heightVar } from "@/lib/heightVar";
 import type { Features } from "./features";
 import { type Facets, FilterItems } from "./filters";
@@ -101,15 +102,16 @@ export function HeaderCell<T extends RowData>({
     >
       <span className="inline-flex items-center gap-0.5">
         {column.getCanSort() ? (
-          <button
-            className="-ml-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
-            onClick={column.getToggleSortingHandler()}
-            title="Sort; shift-click adds a key"
-            type="button"
-          >
-            {meta?.label}
-            <SortMark dir={dir} />
-          </button>
+          <Tip text="Sort; shift-click adds a key">
+            <button
+              className="-ml-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+              onClick={column.getToggleSortingHandler()}
+              type="button"
+            >
+              {meta?.label}
+              <SortMark dir={dir} />
+            </button>
+          </Tip>
         ) : (
           <span className={meta?.quiet ? "sr-only" : undefined}>{meta?.label}</span>
         )}

@@ -4,6 +4,7 @@
  * shipped part or rule the workspace edited, Reset to shipped. Restoring and resetting take the same preview and
  * confirm as any change (`useChangeFlow`), so a shared part's confirm names every role and session it reaches.
  */
+
 import type { PartV1, Profile, RevisionV1, RuleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useRevisions } from "@overlord/api/prompts/roles";
@@ -31,6 +32,7 @@ import { cn } from "cn";
 import { useState } from "react";
 import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useChangeFlow } from "./ChangeFlow";
 
 /** A diff of two texts, its kept lines folded away from the changes; "Same as now" when they do not differ. */
@@ -88,9 +90,11 @@ function SavedAt({ ts }: { readonly ts: number }) {
   const ms = msOf(ts);
   const now = useNowEvery(AGE_STEP_MS);
   return (
-    <time className="tabular-nums" dateTime={new Date(ms).toISOString()} title={fullDateTime(ms)}>
-      {agoOrDay(ms, now)}
-    </time>
+    <Tip text={fullDateTime(ms)}>
+      <time className="tabular-nums" dateTime={new Date(ms).toISOString()}>
+        {agoOrDay(ms, now)}
+      </time>
+    </Tip>
   );
 }
 

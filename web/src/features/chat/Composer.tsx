@@ -25,6 +25,7 @@ import {
   useState,
 } from "react";
 import { Spinner } from "@/components/atoms/Spinner";
+import { TooltipAt } from "@/components/atoms/Tooltip";
 import { CatFloor } from "@/features/cats/CatStripGate";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { WorkSlot } from "@/features/notify/WorkSlot";

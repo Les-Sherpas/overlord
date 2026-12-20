@@ -11,6 +11,7 @@ import { Button } from "@/components/atoms/Button";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { Kbd } from "@/components/atoms/Kbd";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
+import { Tip } from "@/components/atoms/Tooltip";
 import { ALT, ALT_NAME } from "./keys";
 import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
 import { PopoverHeading, PopoverSurface } from "./PopoverSurface";
@@ -159,9 +160,9 @@ function Row({
       role="option"
       tabIndex={-1}
     >
-      <span className="max-w-full min-w-0 truncate" title={row.name ?? row.id}>
-        {row.name ?? row.id}
-      </span>
+      <Tip text={row.name ?? row.id}>
+        <span className="max-w-full min-w-0 truncate">{row.name ?? row.id}</span>
+      </Tip>
       {row.name === undefined || row.name === row.id ? null : (
         <span className="min-w-0 truncate font-mono text-(length:--text-2xs) text-muted-foreground">
           {ref}

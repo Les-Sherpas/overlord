@@ -64,6 +64,7 @@ import {
   SelectValue,
 } from "@/components/atoms/Select";
 import { Switch } from "@/components/atoms/Switch";
+import { Tip } from "@/components/atoms/Tooltip";
 import { Callout } from "@/components/molecules/Callout";
 import { CopyButton } from "@/components/molecules/CopyButton";
 import {
@@ -195,12 +196,11 @@ function PluginRow({
           )}
         </span>
         {entry.description === null ? null : (
-          <span
-            className="truncate text-muted-foreground text-xs max-md:whitespace-normal"
-            title={entry.description}
-          >
-            {entry.description}
-          </span>
+          <Tip text={entry.description}>
+            <span className="truncate text-muted-foreground text-xs max-md:whitespace-normal">
+              {entry.description}
+            </span>
+          </Tip>
         )}
         {standing === null && !(screens && !plugin.shown) ? null : (
           <span className="text-muted-foreground text-xs">

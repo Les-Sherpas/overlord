@@ -244,13 +244,12 @@ export function TicketPanel({
               </Tooltip>
             )}
             {watcher?.stale === true ? (
-              <span
-                className="inline-flex min-w-0 items-center gap-1 text-warn"
-                title="Watcher behind or failing"
-              >
-                <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">Watcher behind or failing</span>
-              </span>
+              <Tip text="Watcher behind or failing">
+                <span className="inline-flex min-w-0 items-center gap-1 text-warn">
+                  <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">Watcher behind or failing</span>
+                </span>
+              </Tip>
             ) : null}
           </>
         }

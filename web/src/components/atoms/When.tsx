@@ -1,6 +1,7 @@
 import { useNowEvery } from "@overlord/core/now";
 import { clockTime, LOCALE } from "@overlord/core/time";
 import { cn } from "cn";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** How often a drawn time checks whether its day is still today. */
 const DAY_CHECK_MS = 60_000;
@@ -28,13 +29,14 @@ export function When({ at, className }: { readonly at: number; readonly classNam
   const now = useNowEvery(DAY_CHECK_MS) - DAY_CHECK_MS;
   const time = said(at, now);
   return (
-    <time
-      className={cn("shrink-0 text-(length:--chat-micro) tabular-nums", className)}
-      dateTime={new Date(at).toISOString()}
-      title={time.full}
-    >
-      {time.day === null ? null : <span data-day="">{time.day} </span>}
-      {time.time}
-    </time>
+    <Tip text={time.full}>
+      <time
+        className={cn("shrink-0 text-(length:--chat-micro) tabular-nums", className)}
+        dateTime={new Date(at).toISOString()}
+      >
+        {time.day === null ? null : <span data-day="">{time.day} </span>}
+        {time.time}
+      </time>
+    </Tip>
   );
 }

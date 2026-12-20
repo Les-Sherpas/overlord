@@ -255,15 +255,16 @@ function QueueRow({
       >
         {index}
       </span>
-      <span
-        className={cn(
-          "shrink-0 text-(length:--text-2xs) text-muted-foreground",
-          row.kind === "steering" && "font-medium text-accent-foreground",
-        )}
-        title={WHEN[row.kind].full}
-      >
-        {WHEN[row.kind].short}
-      </span>
+      <Tip text={WHEN[row.kind].full}>
+        <span
+          className={cn(
+            "shrink-0 text-(length:--text-2xs) text-muted-foreground",
+            row.kind === "steering" && "font-medium text-accent-foreground",
+          )}
+        >
+          {WHEN[row.kind].short}
+        </span>
+      </Tip>
       {/* On a phone the message takes the full width of a line of its own under its tag and buttons. */}
       <span className="flex min-w-0 flex-1 items-center gap-1.5 max-md:order-1 max-md:basis-full max-md:pl-6">
         {row.images.length === 0 ? null : (
@@ -276,12 +277,11 @@ function QueueRow({
         )}
         {line !== "" ? (
           // A phone has no tooltip: there the message wraps on up to two lines instead of cutting to a few words.
-          <span
-            className="truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal"
-            title={line}
-          >
-            {line}
-          </span>
+          <Tip text={line}>
+            <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal">
+              {line}
+            </span>
+          </Tip>
         ) : (
           // Pictures alone: the queue's text is empty, so the row says what it holds; pictures sent from elsewhere
           // reach this page without their bytes.
@@ -302,12 +302,11 @@ function QueueRow({
         // On a phone the failure and its recovery take a line of their own under the message, so Retry stays on screen,
         // and the reason wraps there in full: a phone shows no tooltip.
         <span className="flex shrink-0 items-center gap-1 max-md:order-last max-md:w-full max-md:items-start max-md:pl-6">
-          <span
-            className="max-w-48 truncate text-xs max-md:max-w-none max-md:min-w-0 max-md:flex-1 max-md:self-center max-md:whitespace-normal"
-            title={sent.error ?? undefined}
-          >
-            Not sent: {sent.error}
-          </span>
+          <Tip text={sent.error ?? undefined}>
+            <span className="max-w-48 truncate text-xs max-md:max-w-none max-md:min-w-0 max-md:flex-1 max-md:self-center max-md:whitespace-normal">
+              Not sent: {sent.error}
+            </span>
+          </Tip>
           <Button onClick={() => resend(sent.cid)} size="xs" variant="outline">
             Retry
           </Button>

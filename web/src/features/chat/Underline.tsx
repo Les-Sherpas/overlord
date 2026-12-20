@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { InfoIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Kbd } from "@/components/atoms/Kbd";
+import { Tip } from "@/components/atoms/Tooltip";
 import { DELIVERY_ICONS } from "./ActionButton";
 import { INVERT } from "./keys";
 
@@ -55,12 +56,11 @@ export function Underline({
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-destructive" role="alert">
           <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
           {/* A phone has no tooltip: there the reason wraps on up to two lines. */}
-          <span
-            className="min-w-0 truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal"
-            title={error}
-          >
-            {error}
-          </span>
+          <Tip text={error}>
+            <span className="min-w-0 truncate pointer-coarse:line-clamp-2 pointer-coarse:break-words pointer-coarse:whitespace-normal">
+              {error}
+            </span>
+          </Tip>
         </span>
         <button
           className="h-5.5 shrink-0 rounded-sm bg-card px-1.75 text-[length:calc(11.5px*var(--type-scale))] font-medium whitespace-nowrap text-foreground ring-1 ring-border ring-inset hover:bg-muted pointer-coarse:h-11"

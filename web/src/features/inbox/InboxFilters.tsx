@@ -28,6 +28,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
+import { Tip } from "@/components/atoms/Tooltip";
 import { SourceMark } from "@/components/molecules/SourceMark";
 import { FilterValueRow } from "@/features/table/filters";
 
@@ -132,9 +133,9 @@ function FilterMenu({
               {dim.label}
               <span className="sr-only">:</span>
             </span>{" "}
-            <span className="min-w-0 truncate font-medium" title={dimSummary(dim, chosen)}>
-              {chipSummary(dim, chosen)}
-            </span>
+            <Tip text={dimSummary(dim, chosen)}>
+              <span className="min-w-0 truncate font-medium">{chipSummary(dim, chosen)}</span>
+            </Tip>
             <ChevronDownIcon aria-hidden="true" className="size-3.5 opacity-70" />
           </Button>
         }

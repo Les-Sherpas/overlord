@@ -78,9 +78,9 @@ export function ArtifactAlone({
       )}
       {failure === null ? null : (
         <div className="flex flex-col items-start gap-2 p-4 text-sm" role="alert">
-          <p className="break-words text-destructive" title={failure.detail ?? undefined}>
-            {failure.words}
-          </p>
+          <Tip text={failure.detail ?? undefined}>
+            <p className="break-words text-destructive">{failure.words}</p>
+          </Tip>
           {failure.retry ? (
             <Button onClick={view.retry} size="sm" variant="outline">
               <RotateCwIcon aria-hidden="true" />

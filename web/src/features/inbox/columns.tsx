@@ -9,6 +9,7 @@ import { msOf } from "@overlord/core/time";
 import { stateWord, word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CornerDownRightIcon } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 import { SourceMark, SourceMarks } from "@/components/molecules/SourceMark";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { COL } from "@/features/table/columnScale";
@@ -57,11 +58,12 @@ function TitleCell({ todo }: { readonly todo: TodoRow["todo"] }) {
         {todo.unseen ? (
           // In the cell's left padding, centred on the title's first line: the title and the excerpt keep
           // one left edge whether the todo is seen or not.
-          <span
-            aria-hidden="true"
-            className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-xs bg-primary max-md:-left-2"
-            title="Not seen yet"
-          />
+          <Tip text="Not seen yet">
+            <span
+              aria-hidden="true"
+              className="absolute top-[0.5lh] -left-2.5 size-1.5 -translate-y-1/2 rounded-xs bg-primary max-md:-left-2"
+            />
+          </Tip>
         ) : null}
         <span
           className={cn(
@@ -112,18 +114,19 @@ function TaskCell({
     </>
   );
   return link === null ? (
-    <span className="flex w-full min-w-0 items-center gap-2" title={task.title}>
-      {carried}
-    </span>
+    <Tip text={task.title}>
+      <span className="flex w-full min-w-0 items-center gap-2">{carried}</span>
+    </Tip>
   ) : (
-    <a
-      className="flex w-full min-w-0 items-center gap-2 rounded-md hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-      href={link.href}
-      onClick={(event) => followInApp(event, link.follow)}
-      title={task.title}
-    >
-      {carried}
-    </a>
+    <Tip text={task.title}>
+      <a
+        className="flex w-full min-w-0 items-center gap-2 rounded-md hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        href={link.href}
+        onClick={(event) => followInApp(event, link.follow)}
+      >
+        {carried}
+      </a>
+    </Tip>
   );
 }
 

@@ -10,8 +10,8 @@ export const NOT_LIVE_WHY =
  */
 export function NotLive() {
   return (
-    <span className="text-warn" title={NOT_LIVE_WHY}>
-      Live updates paused
-    </span>
+    <Tip text={NOT_LIVE_WHY}>
+      <span className="text-warn">Live updates paused</span>
+    </Tip>
   );
 }

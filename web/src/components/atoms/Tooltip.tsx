@@ -98,3 +98,102 @@ function TooltipContent({
 
 /** How long a `slow` tip waits, on hover and on focus alike: long enough to stay out of a menu's way. */
 const SLOW_TIP_MS = 1000;
+
+/**
+ * `children` with `text` as its tooltip, opened after the provider's hover delay (at once on keyboard focus). `slow`
+ * waits `SLOW_TIP_MS` on focus too, for entries a menu highlights by focusing them; `hidden` keeps it closed (an entry
+ * whose own windows are open beside it). No `text` leaves it inert (same tree, so a tip that appears later does not remount `children`). `children` must take a ref and spread the
+ * props it is given onto its element (every design-system control and DOM element does).
+ */
+function Tip({
+  text,
+  side = "top",
+  align = "center",
+  slow = false,
+  hidden = false,
+  children,
+}: {
+  readonly text: ReactNode;
+  readonly side?: TooltipPrimitive.Positioner.Props["side"];
+  readonly align?: TooltipPrimitive.Positioner.Props["align"];
+  readonly slow?: boolean;
+  readonly hidden?: boolean;
+  readonly children: ReactElement;
+}) {
+  const [shown, show] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const empty = text === undefined || text === null || text === "";
+  const control = slow
+    ? {
+        onOpenChange: (open: boolean) => {
+          clearTimeout(timer.current);
+          if (open) {
+            timer.current = setTimeout(() => show(true), SLOW_TIP_MS);
+          } else {
+            show(false);
+          }
+        },
+        open: shown && !hidden,
+      }
+    : hidden
+      ? { open: false }
+      : {};
+  return (
+    <Tooltip disabled={empty} {...control}>
+      <TooltipTrigger delay={slow ? 0 : undefined} render={children} />
+      <TooltipContent align={align} side={side}>
+        {text}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * A tooltip drawn at the point `at` of its nearest positioned ancestor, at `z-pane-popover` (DESIGN.md, Layers): for a
+ * mark that is no element, such as a chip drawn over a textarea or a section of the chat's minimap. `side` "top" draws it
+ * above the point, never past the frame's right edge; "right" draws it beside the point, vertically centred on it. `id`
+ * is what the described control names in `aria-describedby`.
+ */
+function TooltipAt({
+  at,
+  side = "top",
+  children,
+  id,
+}: {
+  readonly at: { readonly left: number; readonly top: number };
+  readonly side?: "right" | "top";
+  readonly children: ReactNode;
+  readonly id?: string;
+}) {
+  const frame: CSSProperties = {
+    left: at.left,
+    maxWidth:
+      side === "top"
+        ? `min(var(--container-xs), max(4rem, calc(100% - ${Math.max(0, at.left)}px)))`
+        : "var(--container-xs)",
+    top: at.top,
+  };
+  return (
+    <div
+      className={cn(
+        BUBBLE,
+        "pointer-events-none absolute z-pane-popover",
+        side === "top" ? "-translate-y-[calc(100%+0.375rem)]" : "translate-x-1.5 -translate-y-1/2",
+      )}
+      data-slot="tooltip-content"
+      id={id}
+      role="tooltip"
+      style={frame}
+    >
+      {children}
+      <span
+        aria-hidden="true"
+        className={cn(ARROW, "absolute", side === "top" ? "left-2" : "top-1/2 -mt-1")}
+        data-side={side}
+      />
+    </div>
+  );
+}
+
+export { Tip, Tooltip, TooltipAt, TooltipContent, TooltipProvider, TooltipTrigger };

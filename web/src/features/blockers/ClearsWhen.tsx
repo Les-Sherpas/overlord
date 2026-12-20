@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * What ends a Blockers card or a host alert by itself, in words beside its icon: `clears when #687 lands`. A null
@@ -29,13 +30,14 @@ export function ClearsWhen({
     );
   }
   return (
-    <span
-      className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
-      data-slot="clears-when"
-      title={`${text.charAt(0).toUpperCase()}${text.slice(1)}`}
-    >
-      <Icon aria-hidden="true" className="size-3 shrink-0" />
-      <span className="truncate">{text}</span>
-    </span>
+    <Tip text={`${text.charAt(0).toUpperCase()}${text.slice(1)}`}>
+      <span
+        className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+        data-slot="clears-when"
+      >
+        <Icon aria-hidden="true" className="size-3 shrink-0" />
+        <span className="truncate">{text}</span>
+      </span>
+    </Tip>
   );
 }

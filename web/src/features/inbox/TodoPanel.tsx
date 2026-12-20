@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
 import { Fact } from "@/components/atoms/Fact";
+import { Tip } from "@/components/atoms/Tooltip";
 import { SourceMarks } from "@/components/molecules/SourceMark";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { useFocusedRef } from "@/lib/focusedRef";

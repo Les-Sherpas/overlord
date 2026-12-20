@@ -22,6 +22,7 @@ import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { Input } from "@/components/atoms/Input";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/atoms/Popover";
 import { Switch } from "@/components/atoms/Switch";
+import { Tip } from "@/components/atoms/Tooltip";
 import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { openLoginTab } from "@/lib/loginTab";
 import { SHEET_ROW, STRIP_CELL } from "@/lib/strip";
@@ -81,21 +82,22 @@ function AccountName({
       spellCheck={false}
     />
   ) : (
-    <button
-      aria-label={`Rename ${row.label}`}
-      className={cn(
-        "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        tone,
-      )}
-      onClick={() => {
-        ended.current = false;
-        setEditing(true);
-      }}
-      title="Rename"
-      type="button"
-    >
-      {row.label}
-    </button>
+    <Tip text="Rename">
+      <button
+        aria-label={`Rename ${row.label}`}
+        className={cn(
+          "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          tone,
+        )}
+        onClick={() => {
+          ended.current = false;
+          setEditing(true);
+        }}
+        type="button"
+      >
+        {row.label}
+      </button>
+    </Tip>
   );
 }
 

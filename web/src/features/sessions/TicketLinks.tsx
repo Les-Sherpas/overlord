@@ -1,6 +1,7 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
 import { type FailedCheckView, linkDetail, NO_LINKS } from "@overlord/core/sessions/links";
 import { CircleXIcon } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 import { CiProgress } from "./CiProgress";
 
 const LINK =
@@ -68,12 +69,11 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
         <span className="text-muted-foreground text-xs">{detail.slot}</span>
       )}
       {detail.selfReview === null ? null : (
-        <span
-          className="text-muted-foreground text-xs [overflow-wrap:anywhere]"
-          title={detail.selfReviewTitle ?? undefined}
-        >
-          {detail.selfReview}
-        </span>
+        <Tip text={detail.selfReviewTitle ?? undefined}>
+          <span className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+            {detail.selfReview}
+          </span>
+        </Tip>
       )}
       {detail.endedUnmerged || link.checks.runs.length === 0 ? (
         <span className="text-muted-foreground text-xs tabular-nums">{detail.ci}</span>

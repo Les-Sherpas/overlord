@@ -1,4 +1,5 @@
 import type { BlockedBy } from "@overlord/api/client/types.gen";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * The line a row's status cell shows under its status when its merge slot waits behind others through the `depends`
@@ -19,12 +20,13 @@ export function BlockedByChain({ chain }: { readonly chain: readonly BlockedBy[]
   }
   const text = blockedByText(chain);
   return (
-    <span
-      className="line-clamp-2 max-w-full min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-      data-slot="blocked-by-chain"
-      title={text}
-    >
-      {text}
-    </span>
+    <Tip text={text}>
+      <span
+        className="line-clamp-2 max-w-full min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+        data-slot="blocked-by-chain"
+      >
+        {text}
+      </span>
+    </Tip>
   );
 }
