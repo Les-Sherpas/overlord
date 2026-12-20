@@ -8,6 +8,7 @@ use std::fmt;
 use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
 use serde::Deserialize;
 
+use super::blacklist::ItemIds;
 use super::cli::{Clis, Tool};
 use super::matching;
 use super::secret::Secret;
@@ -226,14 +227,14 @@ fn segment<'a>(name: &'a str, id: &'a str, shared: bool) -> &'a str {
     }
 }
 
-/// Items `scope` covers whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no
-/// value. An item out of scope is never read.
+/// Items `within` keeps whose title matches `query`, each with its fields' refs (`op://<vault>/<item>/<field>`): no
+/// value. An item it leaves out is never read.
 pub async fn search(
     clis: &Clis,
     account: &str,
     token: &Secret,
     query: &str,
-    scope: &matching::Scope,
+    within: matching::Within<'_>,
 ) -> Result<Vec<FoundItem>, OpFailed> {
     let listed = in_session(clis, account, token, &["item", "list", "--format", "json"]).await?;
     let listed: Vec<OpListed> =
@@ -251,12 +252,7 @@ pub async fn search(
     }
     let covered: Vec<&OpListed> = listed
         .iter()
-        .filter(|item| {
-            scope.covers(
-                &[&item.vault.name, &item.vault.id],
-                &[&item.title, &item.id],
-            )
-        })
+        .filter(|item| within.keeps_op(&item.vault.name, &item.vault.id, &item.title, &item.id))
         .collect();
     let shown: Vec<&str> = covered.iter().map(|item| item.title.as_str()).collect();
     let mut found = Vec::new();
@@ -323,6 +319,39 @@ fn drop_values_and_build(
         id: item.id.clone(),
         fields,
     });
+}
+
+/// The ids of every item a ref segment pair names: `op item list --vault <vault>` (no value in it), then each item
+/// whose vault's name or id is `vault` and whose title or id is `item`, ignoring case. Every one is returned: a ref
+/// naming a title several items share may read any of them, so each must pass the blacklist. Empty when none.
+pub async fn item_ids(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    vault: &str,
+    item: &str,
+) -> Result<Vec<ItemIds>, OpFailed> {
+    let listed = in_session(
+        clis,
+        account,
+        token,
+        &["item", "list", "--vault", vault, "--format", "json"],
+    )
+    .await?;
+    let listed: Vec<OpListed> =
+        serde_json::from_slice(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    Ok(listed
+        .into_iter()
+        .filter(|listed| {
+            (same(&listed.vault.name, vault) || same(&listed.vault.id, vault))
+                && (same(&listed.title, item) || same(&listed.id, item))
+        })
+        .map(|listed| ItemIds::Op {
+            vault: listed.vault.id,
+            item: listed.id,
+        })
+        .collect())
 }
 
 /// Whether `reference` has the shape of a 1Password secret reference: `op://<vault>/<item>/[<section>/]<field>`.

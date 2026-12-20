@@ -2,6 +2,26 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [16.0.0](https://github.com/Les-Sherpas/overlord/compare/v15.5.0...v16.0.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **artifacts:** the `pin_*` tools are gone: publish documents with `artifact_publish` and read them with `artifact_list`. Plugin contract 1 is unchanged: its `pins.*` operations now answer no pins.
+
+### Features
+
+* **artifacts:** Artifacts replace Keep in mind ([#388](https://github.com/Les-Sherpas/overlord/issues/388)) ([8ff85e8](https://github.com/Les-Sherpas/overlord/commit/8ff85e858e412fce2ef9291d034d173279005996))
+* **lenses:** open a chat lens full screen ([#392](https://github.com/Les-Sherpas/overlord/issues/392)) ([a6b0e42](https://github.com/Les-Sherpas/overlord/commit/a6b0e42f043a770dae31e39d0631a95396cb89e4))
+* **lenses:** open a chat lens full screen ([#392](https://github.com/Les-Sherpas/overlord/issues/392)) ([a6b0e42](https://github.com/Les-Sherpas/overlord/commit/a6b0e42f043a770dae31e39d0631a95396cb89e4))
+* **vault:** Mac helper vault subcommands with Touch ID keys ([#393](https://github.com/Les-Sherpas/overlord/issues/393)) ([4d217f6](https://github.com/Les-Sherpas/overlord/commit/4d217f678bdde62c603deafa2a5667a5934c6d8e))
+
+
+### Bug Fixes
+
+* **browser:** let Google sign-in accept the server Chrome ([#387](https://github.com/Les-Sherpas/overlord/issues/387)) ([5154352](https://github.com/Les-Sherpas/overlord/commit/51543526c9980b75bf8d524117f1917a4006bea6))
+* **chat:** keep a skill chip where it was typed ([#390](https://github.com/Les-Sherpas/overlord/issues/390)) ([927e845](https://github.com/Les-Sherpas/overlord/commit/927e845639d7f3769fa5b5a769325c7916b9ee1d))
+
 ## [15.5.0](https://github.com/Les-Sherpas/overlord/compare/v15.4.0...v15.5.0) (2026-12-19)
 
 

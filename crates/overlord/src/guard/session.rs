@@ -368,7 +368,7 @@ fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> Stri
     match hit.rule {
         Rule::VaultHabit => {
             format!(
-                "Credentials come only from credential_grant, search_credential and with_credentials. {} was refused.",
+                "Credentials come only from unlock_vault, get_credential, search_credential, with_credentials and credential_grant. {} was refused.",
                 redact(&hit.matched)
             )
         }

@@ -160,6 +160,16 @@ pub trait Backend: Send + Sync + fmt::Debug {
     }
     /// One allowlisted agent command to the running child: its response's `data`, verbatim.
     fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value>;
+    /// A vault value given to, or taken back from, the session's running agent ([`SecretCommand`]): its response's
+    /// `data`. Refused by a backend that hosts no agent of its own.
+    fn secret<'a>(&'a self, session: &'a str, command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        let _ = command;
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: this session host holds no secret for its sessions"
+            )))
+        })
+    }
     fn steer<'a>(
         &'a self,
         session: &'a str,
@@ -182,6 +192,71 @@ pub trait Backend: Send + Sync + fmt::Debug {
         session: &'a str,
         after: Option<WatchCursor>,
     ) -> BoxFuture<'a, WatchStream>;
+}
+
+/// A secret command to a session's agent (omp's `register_secret`, `revoke_secret`): only overlordd's vault sends one,
+/// never the API, whose commands are [`AgentCommand`]'s allowlist. Its `Debug` never shows the value.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SecretCommand {
+    /// Hold `value` under `secret` for the agent's `bash` tool until `expires_at_ms` (epoch milliseconds): the agent
+    /// answers the `$$SECn$$` placeholder that stands for it.
+    Register {
+        secret: String,
+        value: String,
+        expires_at_ms: u64,
+    },
+    /// Drop `secret`: its placeholder fills nothing any more.
+    Revoke { secret: String },
+}
+
+impl SecretCommand {
+    /// The command's `type`.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            SecretCommand::Register { .. } => "register_secret",
+            SecretCommand::Revoke { .. } => "revoke_secret",
+        }
+    }
+
+    /// The frame written to the agent's stdin, without its `id`.
+    pub fn to_json(&self) -> Value {
+        match self {
+            SecretCommand::Register {
+                secret,
+                value,
+                expires_at_ms,
+            } => serde_json::json!({
+                "type": self.kind(),
+                "secret": secret,
+                "value": value,
+                "expiresAt": expires_at_ms,
+                "tools": ["bash"],
+            }),
+            SecretCommand::Revoke { secret } => {
+                serde_json::json!({ "type": self.kind(), "secret": secret })
+            }
+        }
+    }
+}
+
+impl fmt::Debug for SecretCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SecretCommand::Register {
+                secret,
+                expires_at_ms,
+                ..
+            } => f
+                .debug_struct("Register")
+                .field("secret", secret)
+                .field("value", &"[secret]")
+                .field("expires_at_ms", expires_at_ms)
+                .finish(),
+            SecretCommand::Revoke { secret } => {
+                f.debug_struct("Revoke").field("secret", secret).finish()
+            }
+        }
+    }
 }
 
 /// A watch: frames in order (one `hello`, the replay, live events, until a `reset`); dropping it is the unwatch.

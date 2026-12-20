@@ -8,9 +8,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use overlord_core::Error;
+use overlord_core::exec::Exec;
 use overlord_core::json::{repr, stringify};
 use overlord_core::state::iso;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +23,8 @@ use super::scheduler::FireDeps;
 use super::trigger::trigger;
 use crate::locks::lock;
 use crate::profile::Profile;
-use crate::store::workspaces::assert_workspace;
+use crate::store::workspaces::{assert_workspace, read_workspace};
+use crate::swarm::dispatch::ticket_repo;
 
 /// The job a user schedule's firing queues.
 pub const SCHEDULE_ACTION: &str = "schedule.dispatch";
@@ -61,6 +63,10 @@ pub struct ScheduleArgs {
     /// `None`: the role's model at run time (the workspace's default).
     pub model: Option<String>,
     pub prompt: String,
+    /// The clone each run's ticket works in, resolved when the schedule was written (`check_repo`); `None`: the
+    /// workspace's repository. Absent from the rows written before schedules named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// How one run of a schedule ended.
@@ -108,6 +114,9 @@ pub struct UserSchedule {
     #[schema(required = true)]
     pub model: Option<String>,
     pub prompt: String,
+    /// The clone each run's ticket works in (its path); `null`: the workspace's repository.
+    #[schema(required = true)]
+    pub repo: Option<String>,
     pub enabled: bool,
     /// The session whose add or edit waits for the user to enable it.
     #[schema(required = true)]
@@ -144,11 +153,27 @@ pub struct ScheduleDraft {
     pub profile: String,
     pub model: Option<String>,
     pub prompt: String,
+    /// A path, `owner/name` or a clone's name, as `dispatch --repo` takes it; `None` or empty: the workspace's.
+    pub repo: Option<String>,
     /// The user's choice; an agent's schedule is paused whatever it says.
     pub enabled: bool,
 }
 
-/// What an edit changes: each `Some` field replaces the stored one. `model: Some(None)` goes back to the role's model.
+/// Where a schedule's repository is looked up: the clones under the code roots of `env`, read through `exec` (git).
+#[derive(Clone, Copy)]
+pub struct RepoLookup<'a> {
+    pub exec: &'a dyn Exec,
+    pub env: &'a Env,
+}
+
+impl std::fmt::Debug for RepoLookup<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepoLookup").finish_non_exhaustive()
+    }
+}
+
+/// What an edit changes: each `Some` field replaces the stored one. `model: Some(None)` goes back to the role's model,
+/// `repo: Some(None)` (or empty) to the workspace's repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleChange {
     pub title: Option<String>,
@@ -156,6 +181,7 @@ pub struct ScheduleChange {
     pub profile: Option<String>,
     pub model: Option<Option<String>>,
     pub prompt: Option<String>,
+    pub repo: Option<Option<String>>,
     /// The user's choice; `None` keeps the row's state. Ignored for an agent, whose edit pauses the row.
     pub enabled: Option<bool>,
 }
@@ -244,6 +270,61 @@ fn check_model(model: Option<&str>) -> Result<Option<String>, Error> {
         )));
     }
     Ok(Some(model.to_owned()))
+}
+
+/// What a schedule's repository is resolved from, read under the db lock; [`RepoAsk::resolve`] runs `git` without it.
+struct RepoAsk {
+    /// The built-in the schedule's role runs on: whether it needs a repository.
+    profile: Profile,
+    /// The workspace's directory: its repository when the schedule names none.
+    cwd: Option<String>,
+    /// The repo given, trimmed; `None` for none or blank.
+    given: Option<String>,
+}
+
+impl RepoAsk {
+    /// Refused for an unknown role.
+    fn read(db: &Db, key: &str, profile: &str, given: Option<&str>) -> Result<RepoAsk, Error> {
+        Ok(RepoAsk {
+            profile: crate::roles::ticket_role(db, key, profile)?.profile,
+            cwd: read_workspace(db, key)?.cwd,
+            given: given
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_owned),
+        })
+    }
+
+    /// The repository the schedule stores: the given clone's path, resolved now so a bad repo is refused when the
+    /// schedule is written rather than at its first run, and a run never re-reads a name a new clone made ambiguous.
+    /// `None` when none is given. Refused, in a dispatch's own words (`ticket_repo`), for a repo that names no clone
+    /// or several, and for a delivering role (the worker) given none in a workspace whose directory is no repository.
+    fn resolve(&self, repos: RepoLookup<'_>, key: &str) -> Result<Option<String>, Error> {
+        let repo = ticket_repo(
+            repos.exec,
+            repos.env,
+            key,
+            self.cwd.as_deref(),
+            self.given.as_deref(),
+            self.profile,
+        )?;
+        Ok(self.given.as_ref().map(|_| repo))
+    }
+}
+
+/// Refused when the workspace already has a row `name`.
+fn check_free(db: &Db, key: &str, name: &str) -> Result<(), Error> {
+    let Some(taken) = find_row(db, key, name)? else {
+        return Ok(());
+    };
+    let what = if taken.action == SCHEDULE_ACTION {
+        "a schedule"
+    } else {
+        "a system schedule"
+    };
+    Err(Error::refused(format!(
+        "{what} named {name} already exists: pick another name"
+    )))
 }
 
 /// A user schedule's row, refused when it is a system row, 404 when the workspace has no row `name`.
@@ -396,6 +477,7 @@ fn view(
         profile: args.profile,
         model: args.model,
         prompt: args.prompt,
+        repo: args.repo,
         enabled: row.enabled,
         proposed_by: proposed_by(db, &row.workspace, &row.name)?,
         created: iso(Some(row.created_ts)).unwrap_or_default(),
@@ -475,56 +557,58 @@ fn authored(who: &Author, enabled: bool) -> (bool, Option<&str>) {
     }
 }
 
-/// Add a schedule. Refused in this order: unknown workspace, bad title, bad or taken name, bad cron, bad model, empty
-/// prompt.
+/// Add a schedule. Refused in this order: unknown workspace, bad title, bad or taken name, bad cron, unknown role,
+/// bad repository (`RepoAsk::resolve`), bad model, empty prompt. The db is not locked while `git` resolves the
+/// repository.
 pub fn add(
-    db: &Db,
+    db: &Mutex<Db>,
+    repos: RepoLookup<'_>,
     key: &str,
     draft: &ScheduleDraft,
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
-    assert_workspace(db, key)?;
-    let title = check_title(&draft.title)?;
-    let given = draft
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty());
-    let name = if let Some(given) = given {
-        given.to_owned()
-    } else {
-        let slug = slugify(title);
-        if slug.is_empty() {
-            return Err(Error::refused(format!(
-                "the title {} gives no name: pass a name (lower-case letters, digits and '-')",
-                repr(title)
-            )));
-        }
-        slug
-    };
-    check_name(&name)?;
-    if let Some(taken) = find_row(db, key, &name)? {
-        let what = if taken.action == SCHEDULE_ACTION {
-            "a schedule"
+    let (title, name, ask) = {
+        let db = lock(db);
+        assert_workspace(&db, key)?;
+        let title = check_title(&draft.title)?;
+        let given = draft
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let name = if let Some(given) = given {
+            given.to_owned()
         } else {
-            "a system schedule"
+            let slug = slugify(title);
+            if slug.is_empty() {
+                return Err(Error::refused(format!(
+                    "the title {} gives no name: pass a name (lower-case letters, digits and '-')",
+                    repr(title)
+                )));
+            }
+            slug
         };
-        return Err(Error::refused(format!(
-            "{what} named {name} already exists: pick another name"
-        )));
-    }
-    trigger(&draft.schedule)?;
-    crate::roles::ticket_role(db, key, &draft.profile)?;
+        check_name(&name)?;
+        check_free(&db, key, &name)?;
+        trigger(&draft.schedule)?;
+        let ask = RepoAsk::read(&db, key, &draft.profile, draft.repo.as_deref())?;
+        (title, name, ask)
+    };
+    let repo = ask.resolve(repos, key)?;
     let args = ScheduleArgs {
         title: title.to_owned(),
         profile: draft.profile.clone(),
         model: check_model(draft.model.as_deref())?,
         prompt: draft.prompt.clone(),
+        repo,
     };
     check_prompt(&args.prompt)?;
     let (enabled, proposer) = authored(who, draft.enabled);
     let args = stringify(&serde_json::to_value(&args)?);
+    let db = lock(db);
+    // Taken while `git` ran: refused as before, never a constraint error.
+    check_free(&db, key, &name)?;
     db.tx(|conn| {
         conn.execute(
             "INSERT INTO crons (workspace, name, schedule, action, args, enabled, created_ts, updated_ts, proposed_by)
@@ -543,51 +627,86 @@ pub fn add(
         )
         .map(|_| ())
     })?;
-    publish_change(db, key, &name)?;
-    show(db, key, &name)
+    publish_change(&db, key, &name)?;
+    show(&db, key, &name)
 }
 
-/// Change a schedule; its name stays. An agent's edit pauses it until the user enables it.
+/// `args` with the edit's role and repository applied: what the repository check reads.
+fn edited_args(mut args: ScheduleArgs, change: &ScheduleChange) -> ScheduleArgs {
+    if let Some(profile) = &change.profile {
+        args.profile.clone_from(profile);
+    }
+    if let Some(repo) = &change.repo {
+        args.repo.clone_from(repo);
+    }
+    args
+}
+
+/// Change a schedule; its name stays. An agent's edit pauses it until the user enables it. Its role and repository
+/// are checked again whatever changed (`RepoAsk`): an edit never keeps a schedule whose runs would be refused. The db
+/// is not locked while `git` resolves the repository.
 pub fn edit(
-    db: &Db,
+    db: &Mutex<Db>,
+    repos: RepoLookup<'_>,
     key: &str,
     name: &str,
     change: &ScheduleChange,
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
-    let row = user_row(db, key, name)?;
-    let mut args = args_of(&row)?;
+    let (validated, ask) = {
+        let db = lock(db);
+        let validated = edited_args(args_of(&user_row(&db, key, name)?)?, change);
+        let ask = RepoAsk::read(&db, key, &validated.profile, validated.repo.as_deref())?;
+        (validated, ask)
+    };
+    if let Some(title) = &change.title {
+        check_title(title)?;
+    }
+    if let Some(schedule) = &change.schedule {
+        trigger(schedule)?;
+    }
+    let resolved = ask.resolve(repos, key)?;
+    let model = change
+        .model
+        .as_ref()
+        .map(|m| check_model(m.as_deref()))
+        .transpose()?;
+    if let Some(prompt) = &change.prompt {
+        check_prompt(prompt)?;
+    }
+    let db = lock(db);
+    // The row as it is now, not as it was before `git` ran: a pause, a resume or an edit made meanwhile stays.
+    let row = user_row(&db, key, name)?;
+    let mut args = edited_args(args_of(&row)?, change);
+    if (&args.profile, &args.repo) != (&validated.profile, &validated.repo) {
+        return Err(Error::refused(format!(
+            "schedule {name} changed while its repository was being resolved: edit it again"
+        )));
+    }
+    args.repo = resolved;
     if let Some(title) = &change.title {
         check_title(title)?.clone_into(&mut args.title);
     }
-    let schedule = match &change.schedule {
-        Some(schedule) => {
-            trigger(schedule)?;
-            schedule.trim().to_owned()
-        }
-        None => row.schedule.clone(),
-    };
-    if let Some(profile) = &change.profile {
-        crate::roles::ticket_role(db, key, profile)?;
-        args.profile.clone_from(profile);
-    }
-    if let Some(model) = &change.model {
-        args.model = check_model(model.as_deref())?;
+    if let Some(model) = model {
+        args.model = model;
     }
     if let Some(prompt) = &change.prompt {
-        check_prompt(prompt)?;
         args.prompt.clone_from(prompt);
     }
+    let schedule = match &change.schedule {
+        Some(schedule) => schedule.trim().to_owned(),
+        None => row.schedule.clone(),
+    };
+    let args = serde_json::to_value(&args)?;
     let (enabled, proposer) = match who {
         Author::User => match change.enabled {
             Some(true) => (true, None),
-            Some(false) => (false, proposed_by(db, key, name)?),
-            None => (row.enabled, proposed_by(db, key, name)?),
+            Some(false) => (false, proposed_by(&db, key, name)?),
+            None => (row.enabled, proposed_by(&db, key, name)?),
         },
         Author::Agent(session) => (false, Some(session.clone())),
     };
-    let args = serde_json::to_value(&args)?;
     db.tx(|conn| {
         conn.execute(
             "UPDATE crons SET schedule=?, args=?, enabled=?, proposed_by=?, updated_ts=? WHERE workspace=? AND name=?",
@@ -595,8 +714,8 @@ pub fn edit(
         )
         .map(|_| ())
     })?;
-    publish_change(db, key, name)?;
-    show(db, key, name)
+    publish_change(&db, key, name)?;
+    show(&db, key, name)
 }
 
 /// Pause a schedule: anyone may; a proposal stays one.

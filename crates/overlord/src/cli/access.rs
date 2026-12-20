@@ -151,7 +151,9 @@ pub fn access_of(path: &str) -> Option<Access> {
         // session (the orchestrator, documentalists).
         | "credential grant"
         | "credential search"
-        | "credential run" => Access::Any,
+        | "credential run"
+        | "credential get"
+        | "vault unlock" => Access::Any,
 
         // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
         "plugin check" | "plugin lint" | "plugin screenshot" => Access::LocalOrTool,
@@ -229,7 +231,8 @@ pub fn access_of(path: &str) -> Option<Access> {
         // A command on a node, as the node daemon's user: the node runs only its read-only allowlist unattended and asks
         // the user on the node itself for anything else (`node::node_exec`).
         | "node exec"
-        | "panel-read" => Access::Main,
+        | "panel-read"
+        | "vault lock" => Access::Main,
 
         // A cron's job runs with any payload it is given.
         "cron add"

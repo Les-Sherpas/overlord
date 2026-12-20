@@ -716,21 +716,23 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
         ])),
         ("schedule", group("the user's schedules: each run dispatches a ticket. An agent's schedule starts paused until the user enables it in the panel", vec![
             ("list", keyed_verb("List the user's schedules: cron, role, model, prompt, state, next run and newest runs.\n\nA schedule with proposed_by set is an agent's proposal, paused until the user enables it in the Schedules page. System schedules (supervisor pass, backup…) are not listed.", vec![])),
-            ("add", keyed_verb("Add a schedule that dispatches a ticket on a cron: a role, an optional model and the prompt each run asks.\n\nAn agent's schedule starts paused: the user enables it in the Schedules page, and until then it never runs. Read words into a cron first with the explain verb. Refused for a taken name, a bad cron or model, an empty prompt. Returns the schedule.", vec![
+            ("add", keyed_verb("Add a schedule that dispatches a ticket on a cron: a role, an optional model and repository, and the prompt each run asks.\n\nAn agent's schedule starts paused: the user enables it in the Schedules page, and until then it never runs. Read words into a cron first with the explain verb. Refused for a taken name, a bad cron or model, a repo that names no clone or several, a worker schedule with no repo in a workspace that names no repository, an empty prompt. Returns the schedule.", vec![
                 Opt::string("title").required().help("one line of at most 80 characters, e.g. Summarise yesterday's merged PRs"),
                 Opt::string("name").help("its id: lower-case letters, digits and '-', at most 40; default: from the title"),
                 Opt::string("schedule").required().help("crontab, Europe/Paris, 5 fields, e.g. 0 9 * * 1-5"),
                 Opt::string("profile").default_str("worker").help("the ticket role each run dispatches to: worker changes code through a pull request; documentalist writes reports and research; or a custom role of the workspace (`role_list`), e.g. generic: runs a task, no repository, no pull request"),
                 Opt::string("model").help("provider/id each run starts on; default: the role's model"),
+                Opt::string("repo").help("the clone each run's ticket works in, as dispatch --repo takes it: a path, owner/name, or a name under ~/code/{perso,work}; stored as the clone's path; default the workspace's repository (a worker schedule needs one)"),
                 Opt::string("promptFile").required().help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
                 Opt::flag("paused").help("add it paused (an agent's schedule always is)"),
             ])),
-            ("edit", keyed_verb("Change a schedule: each option given replaces its value; the name stays.\n\nAn agent's edit pauses the schedule again until the user enables it in the Schedules page. An empty model goes back to the role's. Refused for a system schedule. Returns the schedule.", vec![
+            ("edit", keyed_verb("Change a schedule: each option given replaces its value; the name stays.\n\nAn agent's edit pauses the schedule again until the user enables it in the Schedules page. An empty model goes back to the role's, an empty repo to the workspace's repository. Refused for a system schedule, and as add refuses its role and repository. Returns the schedule.", vec![
                 Opt::string("name").required().help("the schedule's name"),
                 Opt::string("title").help("one line of at most 80 characters"),
                 Opt::string("schedule").help("crontab, Europe/Paris, 5 fields"),
                 Opt::string("profile").help("worker, documentalist or a custom role of the workspace (`role_list`)"),
                 Opt::string("model").help("provider/id; empty: the role's model"),
+                Opt::string("repo").help("a path, owner/name, or a name under ~/code/{perso,work}; empty: the workspace's repository"),
                 Opt::string("promptFile").help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
             ])),
             ("pause", keyed_verb("Pause a schedule: it does not run until resumed. Returns the schedule.", vec![
@@ -874,6 +876,19 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
                 Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),
+            ("get", keyed_verb("Give your session a credential through the open window of its vault (unlock_vault opens one): your bash tool reads it as the placeholder printed, filled only inside bash commands until the window closes, never shown. Prints {ref, placeholder, until_ts}.", vec![
+                Opt::positional("ref").help("op://Vault/Item/field or bw://<id>/<field>, as search_credential prints it"),
+            ])),
+        ])),
+        ("vault", group("the unlock window of the user's password manager: one per provider, opened on a node with Touch ID (or from the user's phone over SSH), read through by get_credential, search_credential and with_credentials until it closes", vec![
+            ("unlock", keyed_verb("Open the window of a vault: Touch ID on a node, its password sheet when Touch ID cannot run. A window open already is returned at once. Prints {provider, node, via, until_ts}; a refusal starts with its code (no_node, cancelled, timed_out, unavailable, role_denied, node_too_old, rekey, sign_in_failed).", vec![
+                Opt::string("vault").required().choices(["1password", "bitwarden"]).help("the password manager"),
+                Opt::int("duration-s").default_int(3600).help("seconds the window stays open, 1800 to 21600"),
+                Opt::string("reason").required().help("why, short and plain, e.g. \"AWS admin for the sesame rollout\": shown on the node (1 to 200)"),
+            ])),
+            ("lock", keyed_verb("Close the window of a vault now: every credential it gave a session is taken back. The main session or the user. Prints {provider, node, locked}.", vec![
+                Opt::string("vault").required().choices(["1password", "bitwarden"]).help("the password manager"),
+            ])),
         ])),
         ("config", group("settings: every runtime setting, and how each one changes", vec![
             ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
@@ -929,15 +944,15 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
         ])),
         ("role", group("db: the workspace's roles: the built-in profiles and the custom ticket roles the main session makes at runtime", vec![
             ("list", keyed_verb("List the roles: the built-in profiles (lead, worker, documentalist, orchestrator; their shape is fixed) and this workspace's custom ticket roles, each with what it is for. A dispatch's or a schedule's `profile` names a ticket role: worker, documentalist or a custom one.", vec![])),
-            ("show", keyed_verb("Read one role: a built-in's description, or a custom role's whole row (placement, tool groups, vault, model, prompt).", vec![
+            ("show", keyed_verb("Read one role: a built-in's description, or a custom role's whole row (placement, tool groups, vault providers, model, prompt).", vec![
                 Opt::string("name").required().help("the role's name, as `role_list` shows it"),
             ])),
-            ("set", keyed_verb("Create or replace a custom ticket role of this workspace; every session running it is rebriefed.\n\nThe main session (on the user's approval in the panel) or the user. A role picks among the shapes overlord enforces: placement `scratch` (its own directory, no repository, no branch, worktree, merge slot or review; the guard refuses it every commit, push, pull request and merge) or `worktree` (a branch delivered through a pull request, as a worker); its tool groups beyond the ticket verbs (`memory`, `lens`); whether it uses the vault. The hard limits hold for every role: no session merges, a push to a protected branch stays refused. Refused for a built-in's name, a bad name, description or prompt, and a placement change while a session runs the role.", vec![
+            ("set", keyed_verb("Create or replace a custom ticket role of this workspace; every session running it is rebriefed.\n\nThe main session (on the user's approval in the panel) or the user. A role picks among the shapes overlord enforces: placement `scratch` (its own directory, no repository, no branch, worktree, merge slot or review; the guard refuses it every commit, push, pull request and merge) or `worktree` (a branch delivered through a pull request, as a worker); its tool groups beyond the ticket verbs (`memory`, `lens`); which vault providers it uses. The hard limits hold for every role: no session merges, a push to a protected branch stays refused. Refused for a built-in's name, a bad name, description or prompt, and a placement change while a session runs the role.", vec![
                 Opt::string("name").required().help("lowercase letters, digits and '-', a letter first, at most 32, e.g. generic"),
                 Opt::string("description").required().help("one line: what the role is for, shown in the dispatch help and the Schedules picker, e.g. runs a task: no repository, no pull request"),
                 Opt::string("placement").required().choices(["scratch", "worktree"]).help("scratch: its own directory, nothing committed, pushed or merged; worktree: a branch delivered through a pull request"),
                 Opt::strings("tools").help("tool groups beyond the ticket verbs, one per value: memory (memory_recall, memory_retain), lens (lens_set, lens_remove); default none"),
-                Opt::flag("vault").help("let its sessions use the vault (credential_grant, search_credential, with_credentials)"),
+                Opt::strings("vault").help("the vault providers its sessions use (unlock_vault, get_credential, credential_grant, search_credential, with_credentials): 1password, bitwarden, both comma-separated, or none; default none"),
                 Opt::string("icon").help("one emoji its sessions' homes show; default the stored one, else 🧩"),
                 Opt::string("model").help("provider/id its sessions start on; default its placement's built-in's model"),
                 Opt::string("prompt").required().help("its role prompt, read as the brief after the common prompt and its placement's shared parts: a template, prose, no <rule> tags"),

@@ -27,11 +27,15 @@
 //! environment; timers run on the [`Clock`].
 
 pub mod bitwarden;
+pub mod blacklist;
 pub mod cli;
 mod matching;
 pub mod onepassword;
 pub mod platform;
 pub mod secret;
+mod unlock;
+pub mod unlock_socket;
+mod window;
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -47,14 +51,16 @@ use std::time::Duration;
 use overlord_core::{Clock, Env};
 use overlord_node_proto::Body;
 use overlord_node_proto::vault::{
-    APPROVAL_WITHIN_S, ClosedWhy, GRANT_ITEM_MAX_CHARS, GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX,
-    GrantInfo, Provider, RESOLVE_REFS_MAX, VaultAnswer, VaultBody, VaultCall, VaultRefusal,
-    VaultResultBody, grant_items, items_cover, items_problem,
+    APPROVAL_WITHIN_S, Authenticate, CAPABILITY_UNLOCK, ClosedWhy, GRANT_ITEM_MAX_CHARS,
+    GRANT_MAX_S, GRANT_MIN_S, GRANT_REFS_MAX, GrantInfo, Provider, RESOLVE_REFS_MAX, VaultAnswer,
+    VaultBody, VaultCall, VaultRefusal, VaultResultBody, WindowInfo, grant_items, items_cover,
+    items_problem,
 };
 
 use self::bitwarden::BwAccount;
+use self::blacklist::{Blacklist, Loaded};
 use self::cli::{Clis, Tool};
-use self::matching::{Scope, Seen, ref_item};
+use self::matching::{Scope, Seen, Within, ref_item};
 use self::onepassword::OpFailed;
 use self::platform::{Approval, AskKind, Asked, VaultPlatform};
 use self::secret::Secret;
@@ -90,26 +96,57 @@ pub struct VaultConfig {
     pub node: String,
     /// Set on every `op`/`bw` child besides the fixed variables: empty on a node; a test names its fake CLIs' log.
     pub extra_env: Vec<(String, String)>,
+    /// What the vault answers: per-session grants (a node that runs sessions), or unlock windows (a vault node).
+    pub mode: VaultMode,
+    /// A vault node's blacklist file ([`blacklist`]); none: an empty list.
+    pub blacklist: Option<PathBuf>,
 }
 
-/// The account of each provider the last probe found usable, and whether an approval can be drawn.
+/// What a node's vault answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultMode {
+    /// A node that runs sessions: grants approved per session (`grant`, `search`, `resolve`, `revoke`).
+    Grants,
+    /// A vault node (`overlord daemon --node <central> --vault-only`): workspace-wide windows (`unlock`, `lock`,
+    /// `find`, `read`), opened by Touch ID through the Mac's helper or by an SSH login on the node's machine.
+    Windows(Authenticate),
+}
+
+/// The account of each provider the last probe found usable, and whether an approval (grants) or an unlock (windows)
+/// can be drawn.
 #[derive(Debug, Clone, Default)]
 struct Probed {
     op: Option<String>,
     bw: Option<BwAccount>,
     approval: bool,
+    unlockable: bool,
 }
 
 impl Probed {
-    fn account(&self, provider: Provider) -> Option<Account> {
-        if !self.approval {
-            return None;
-        }
+    fn account_of(&self, provider: Provider) -> Option<Account> {
         match provider {
             Provider::OnePassword => self.op.clone().map(Account::Op),
             Provider::Bitwarden => self.bw.clone().map(Account::Bw),
         }
     }
+
+    fn account(&self, provider: Provider) -> Option<Account> {
+        self.approval.then(|| self.account_of(provider)).flatten()
+    }
+
+    /// The account a window of `provider` signs in to, when the node can unlock it.
+    fn window_account(&self, provider: Provider) -> Option<Account> {
+        self.unlockable.then(|| self.account_of(provider)).flatten()
+    }
+}
+
+/// What the node's `load` carries of its vault: no secret in any of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NodeVaultFacts {
+    /// `vault:<provider>`, and on a vault node `vault-unlock` and `authenticate:<how>`.
+    pub capabilities: Vec<String>,
+    pub grants: Vec<GrantInfo>,
+    pub windows: Vec<WindowInfo>,
 }
 
 /// The account a grant signs in to.
@@ -167,15 +204,20 @@ struct State {
     grants: BTreeMap<String, Open>,
     /// An approval (and its sign-in) is under way.
     approving: bool,
+    /// A vault node's windows, by provider.
+    windows: window::Windows<Arc<VaultSession>, VaultAnswer>,
 }
 
-/// The node's vault: its probe, its open grants and the answers to the central's `vault` calls.
+/// The node's vault: its probe, its open grants or windows and the answers to the central's `vault` calls.
 pub struct NodeVault {
     clis: Clis,
     platform: Arc<dyn VaultPlatform>,
     uplink: Arc<dyn Outgoing>,
     clock: Arc<dyn Clock>,
     node: String,
+    mode: VaultMode,
+    /// Read once at the start: a change takes a restart.
+    blacklist: Loaded,
     state: Mutex<State>,
 }
 
@@ -202,7 +244,7 @@ fn refused(code: VaultRefusal, detail: impl Into<String>) -> VaultAnswer {
 }
 
 /// A refusal on its way to becoming a call's answer: the error of the steps a call goes through.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Refusal {
     code: VaultRefusal,
     detail: String,
@@ -355,12 +397,20 @@ impl NodeVault {
         uplink: Arc<dyn Outgoing>,
         clock: Arc<dyn Clock>,
     ) -> Arc<NodeVault> {
+        let blacklist = Blacklist::load(config.blacklist.as_deref());
+        if let Loaded::Broken(why) = &blacklist {
+            tracing::warn!(
+                "node vault: the blacklist does not parse, every read is refused until it is fixed and the vault node restarts: {why}"
+            );
+        }
         Arc::new(NodeVault {
             clis: Clis::new(config.env, config.dir, config.extra_env, Arc::clone(&clock)),
             platform,
             uplink,
             clock,
             node: config.node,
+            mode: config.mode,
+            blacklist,
             state: Mutex::new(State::default()),
         })
     }
@@ -369,15 +419,25 @@ impl NodeVault {
         crate::locks::lock(&self.state)
     }
 
-    /// What the node's `load` carries: the capabilities of the last probe (`vault:1password`, `vault:bitwarden`) and
-    /// the open grants, oldest first. No secret in either.
-    pub fn facts(&self) -> (Vec<String>, Vec<GrantInfo>) {
+    /// What the node's `load` carries: the capabilities of the last probe (`vault:1password`, `vault:bitwarden`; on a
+    /// vault node with at least one, `vault-unlock` and `authenticate:<how>`), the open grants, oldest first, and the
+    /// open windows. No secret in any.
+    pub fn facts(&self) -> NodeVaultFacts {
         let state = self.state();
-        let capabilities = Provider::ALL
+        let mut capabilities: Vec<String> = Provider::ALL
             .into_iter()
-            .filter(|p| state.probed.account(*p).is_some())
+            .filter(|p| match self.mode {
+                VaultMode::Grants => state.probed.account(*p).is_some(),
+                VaultMode::Windows(_) => state.probed.window_account(*p).is_some(),
+            })
             .map(Provider::capability)
             .collect();
+        if let VaultMode::Windows(how) = self.mode
+            && !capabilities.is_empty()
+        {
+            capabilities.push(CAPABILITY_UNLOCK.to_owned());
+            capabilities.push(how.capability());
+        }
         let mut grants: Vec<GrantInfo> = state
             .grants
             .values()
@@ -388,12 +448,23 @@ impl NodeVault {
                 .total_cmp(&b.opened_ts)
                 .then_with(|| a.grant.cmp(&b.grant))
         });
-        (capabilities, grants)
+        NodeVaultFacts {
+            capabilities,
+            grants,
+            windows: state.windows.infos(),
+        }
     }
 
-    /// Probe now what the node can grant: each CLI and its account, and the platform's approval.
+    /// Probe now what the node can grant: each CLI and its account, and the platform's approval (grants) or whether it
+    /// can unlock (windows: the helper's `capabilities` answer on a biometric vault node; always on an SSH one).
     pub async fn probe(&self) {
-        let approval = self.platform.check().await;
+        let (approval, unlockable) = match self.mode {
+            VaultMode::Grants => (self.platform.check().await, false),
+            VaultMode::Windows(Authenticate::Biometric) => {
+                (false, self.platform.capabilities().await.is_some())
+            }
+            VaultMode::Windows(Authenticate::Ssh) => (false, true),
+        };
         let op = if self.clis.find(Tool::Op).is_some() {
             onepassword::account(&self.clis)
                 .await
@@ -410,7 +481,12 @@ impl NodeVault {
         } else {
             None
         };
-        self.state().probed = Probed { op, bw, approval };
+        self.state().probed = Probed {
+            op,
+            bw,
+            approval,
+            unlockable,
+        };
     }
 
     /// Probe now and every [`PROBE_EVERY`], for ever: the node daemon spawns it.
@@ -461,6 +537,19 @@ impl NodeVault {
                 session,
             } => self.resolve(&grant, session.as_deref(), &refs).await,
             VaultCall::Revoke { grant, session } => self.revoke(&grant, session.as_deref()).await,
+            VaultCall::Unlock {
+                provider,
+                duration_s,
+                reason,
+                session,
+            } => self.unlock(provider, duration_s, &reason, &session).await,
+            VaultCall::Lock { provider, session } => self.lock(provider, &session).await,
+            VaultCall::Find {
+                provider,
+                query,
+                session: _,
+            } => self.find(provider, &query).await,
+            VaultCall::Read { refs, session: _ } => self.read(&refs).await,
         }
     }
 
@@ -964,9 +1053,10 @@ impl NodeVault {
         }
     }
 
-    /// The node daemon stops: every grant closes, each vault session signs out once, and each `closed` (`stopped`)
-    /// is queued.
+    /// The node daemon stops: every grant and window closes, each vault session signs out once, and each `closed` and
+    /// `window_closed` (`stopped`) is queued.
     pub async fn close_all(&self) {
+        self.close_windows().await;
         let mut open: Vec<(String, Open)> = std::mem::take(&mut self.state().grants)
             .into_iter()
             .collect();
@@ -1025,14 +1115,18 @@ impl NodeVault {
         }
         let found = match vault_session.as_ref() {
             VaultSession::Op { account, token } => {
-                match onepassword::search(&self.clis, account, token, query, &scope).await {
+                match onepassword::search(&self.clis, account, token, query, Within::Scope(&scope))
+                    .await
+                {
                     Err(failed) if failed.signed_out => {
                         return self.expired_on_node(grant, &vault_session, &failed).await;
                     }
                     found => found.map_err(|failed| failed.why),
                 }
             }
-            VaultSession::Bw { token } => bitwarden::search(&self.clis, token, query, &scope).await,
+            VaultSession::Bw { token } => {
+                bitwarden::search(&self.clis, token, query, Within::Scope(&scope)).await
+            }
         };
         match found {
             Ok(items) => {

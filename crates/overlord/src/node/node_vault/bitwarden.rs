@@ -10,6 +10,7 @@ use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use super::blacklist::ItemIds;
 use super::cli::{Clis, Tool};
 use super::matching;
 use super::platform::{AskKind, Asked, VaultPlatform};
@@ -209,10 +210,27 @@ struct BwItem {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    folder_id: Option<String>,
+    #[serde(default)]
+    organization_id: Option<String>,
+    #[serde(default)]
+    collection_ids: Option<Vec<String>>,
     login: Option<BwLogin>,
     notes: Option<IgnoredAny>,
     #[serde(default)]
     fields: Option<Vec<BwCustom>>,
+}
+
+impl BwItem {
+    fn ids(&self) -> ItemIds {
+        ItemIds::Bw {
+            item: self.id.clone(),
+            folder: self.folder_id.clone(),
+            organization: self.organization_id.clone(),
+            collections: self.collection_ids.clone().unwrap_or_default(),
+        }
+    }
 }
 
 fn field(item: &BwItem, name: &str, kind: &str) -> FoundField {
@@ -254,19 +272,19 @@ fn fields_of(item: &BwItem) -> Vec<FoundField> {
     fields
 }
 
-/// Items `scope` covers whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
+/// Items `within` keeps whose name matches `query`, each with its fields' refs (`bw://<item id>/<field>`): no value.
 pub async fn search(
     clis: &Clis,
     token: &Secret,
     query: &str,
-    scope: &matching::Scope,
+    within: matching::Within<'_>,
 ) -> Result<Vec<FoundItem>, String> {
     let listed = in_session(clis, token, &["list", "items", "--search", query]).await?;
     let listed: Vec<BwItem> = serde_json::from_str(listed.trim())
         .map_err(|e| format!("`bw list items` is not JSON: {e}"))?;
     let covered: Vec<&BwItem> = listed
         .iter()
-        .filter(|item| scope.covers(&[], &[&item.name, &item.id]))
+        .filter(|item| within.keeps_bw(&item.name, &item.ids()))
         .collect();
     let names: Vec<&str> = covered.iter().map(|item| item.name.as_str()).collect();
     Ok(matching::pick(&names, query)
@@ -280,6 +298,15 @@ pub async fn search(
             fields: fields_of(item),
         })
         .collect())
+}
+
+/// The ids of the item `id` names (`bw get item <id>`): its own, its folder's, organization's and collections'. The
+/// values in the answer are skipped as it is read.
+pub async fn item_ids(clis: &Clis, token: &Secret, id: &str) -> Result<ItemIds, String> {
+    let got = in_session(clis, token, &["get", "item", id]).await?;
+    let item: BwItem = serde_json::from_str(got.trim())
+        .map_err(|e| format!("`bw get item {id}` is not JSON: {e}"))?;
+    Ok(item.ids())
 }
 
 /// `bw://<id>/<field>` as its id and field.

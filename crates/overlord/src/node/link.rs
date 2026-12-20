@@ -35,7 +35,9 @@ use overlord_db::Db;
 use overlord_node_proto::enroll::{
     CentralPublicKey, Challenge, ChallengeAnswer, ChallengeOffer, Handshake,
 };
-use overlord_node_proto::vault::{Provider, VaultAnswer, VaultBody, VaultCall};
+use overlord_node_proto::vault::{
+    CAPABILITY_UNLOCK, Provider, VaultAnswer, VaultBody, VaultCall, Via,
+};
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
     ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
@@ -54,7 +56,7 @@ use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions};
 use super::wire::Wire;
 use super::{enroll, registry};
-use crate::vault::{CentralGrant, CentralVault};
+use crate::vault::{CentralGrant, CentralVault, CentralWindow};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
 pub const LOAD_STALE: Duration = Duration::from_secs(45);
@@ -799,8 +801,41 @@ impl Links {
         self.vault.grants(self.clock.now())
     }
 
+    /// Every unlock window open now on a node that is online now: a window of a node whose link dropped is closed for
+    /// new reads (its next link's `load` says it again).
+    pub fn vault_windows(&self) -> Vec<CentralWindow> {
+        let online: Vec<NodeId> = self
+            .live()
+            .into_iter()
+            .filter(|n| n.online)
+            .map(|n| n.id)
+            .collect();
+        self.vault
+            .windows(self.clock.now())
+            .into_iter()
+            .filter(|w| online.contains(&w.node))
+            .collect()
+    }
+
+    /// The window a read of `provider` goes through: of the online nodes' open windows of it, one a node opened by
+    /// itself (Touch ID or its password sheet) first, then one an SSH login opened; then by node id.
+    pub fn window_node(&self, provider: Provider) -> Option<CentralWindow> {
+        let mut open: Vec<CentralWindow> = self
+            .vault_windows()
+            .into_iter()
+            .filter(|w| w.info.provider == provider)
+            .collect();
+        open.sort_by(|a, b| {
+            let ssh = |w: &CentralWindow| w.info.via == Via::Ssh;
+            ssh(a).cmp(&ssh(b)).then_with(|| a.node.cmp(&b.node))
+        });
+        open.into_iter().next()
+    }
+
     /// Ask `node` `call` and wait for its `vault_result`, at most `within` (the node's taking of the frame included).
-    /// Refused before anything is sent for a node that is not online, a `search`, `resolve` or `revoke` of a grant that
+    /// Refused before anything is sent for a node that is not online, a window call (`unlock`, `lock`, `find`, `read`)
+    /// to a node whose last `load` does not advertise [`CAPABILITY_UNLOCK`] (`node_too_old`), a `read` whose refs are
+    /// not all of one provider, a `search`, `resolve` or `revoke` of a grant that
     /// node does not hold open for the call's session, and a node whose last `load` does not advertise the provider's
     /// capability; refused when the node refuses the frame. Unanswered, naming the node and the seconds, when no answer
     /// came in time: a `grant` may still open (the node's next `load` reports it).
@@ -820,6 +855,16 @@ impl Links {
         if !live.online {
             return Err(Error::Unavailable(format!(
                 "node_unavailable: node {name} is not online: `overlord node list` shows the nodes and their state"
+            )));
+        }
+        let capabilities = live
+            .load
+            .as_ref()
+            .map_or(&[][..], |load| load.capabilities.as_slice());
+        if call.is_window_call() && !capabilities.iter().any(|c| c == CAPABILITY_UNLOCK) {
+            return Err(Error::refused(format!(
+                "node_too_old: node {name} does not advertise {CAPABILITY_UNLOCK}, so it opens no unlock window: \
+                 upgrade overlord on {name} and restart its vault service, then ask again"
             )));
         }
         let provider = self.vault_provider(node, &name, &call)?;
@@ -868,7 +913,19 @@ impl Links {
         call: &VaultCall,
     ) -> Result<Provider, Error> {
         let grant = match call {
-            VaultCall::Grant { provider, .. } => return Ok(*provider),
+            VaultCall::Grant { provider, .. }
+            | VaultCall::Unlock { provider, .. }
+            | VaultCall::Lock { provider, .. }
+            | VaultCall::Find { provider, .. } => return Ok(*provider),
+            VaultCall::Read { refs, .. } => {
+                let first = refs.first().and_then(|r| Provider::of_ref(r));
+                return match first {
+                    Some(p) if refs.iter().all(|r| Provider::of_ref(r) == Some(p)) => Ok(p),
+                    _ => Err(Error::refused(format!(
+                        "a read on node {name} names refs of one provider, each op://… or bw://…"
+                    ))),
+                };
+            }
             VaultCall::Search { grant, .. }
             | VaultCall::Resolve { grant, .. }
             | VaultCall::Revoke { grant, .. } => grant,
@@ -1337,7 +1394,8 @@ impl Links {
                 }
             }
             Body::Load(load) => {
-                self.vault.loaded(node, &link.name, &load.grants);
+                self.vault
+                    .loaded(node, &link.name, &load.grants, &load.windows);
                 if let Some(failed) = load
                     .upgrade
                     .as_ref()
@@ -1474,7 +1532,11 @@ impl Links {
             Body::VaultResult(result) => {
                 // Never logged whole: a `resolved` answer carries values.
                 let request = result.request.clone().unwrap_or_default();
-                if let Err(why) = self.vault.answered(node, &link.name, result) {
+                let capabilities = link
+                    .load
+                    .as_ref()
+                    .map_or(&[][..], |(load, _)| load.capabilities.as_slice());
+                if let Err(why) = self.vault.answered(node, &link.name, capabilities, result) {
                     tracing::warn!(
                         "node {}: its vault_result {request} is dropped: {why}",
                         link.name

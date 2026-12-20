@@ -5,16 +5,31 @@
 use super::*;
 use crate::cron::dispatch::dispatch_schedule;
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{self, Author, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus};
+use crate::cron::user::{
+    self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus,
+};
 use crate::jobs::JobPayload;
-use overlord_core::FakeClock;
+use crate::swarm::worktree::{WORKTREE_COMMAND, WORKTREES_ROOT};
+use crate::tests::schedules::clone_at;
 use overlord_core::exec::FakeExec;
+use overlord_core::{FakeClock, RealExec};
 
 const SCHEDULE_MODEL: &str = "openrouter/other/schedule-model";
 
 fn add(fx: &Fx, name: &str, profile: &str) {
+    add_in(fx, name, profile, None);
+}
+
+/// Add the user's schedule `name` of role `profile` working in `repo`, resolved through real `git` over the swarm's
+/// environment.
+fn add_in(fx: &Fx, name: &str, profile: &str, repo: Option<&str>) {
+    let exec = RealExec::new(fx.swarm.env.clone());
     user::add(
-        &fx.db(),
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &exec,
+            env: &fx.swarm.env,
+        },
         KEY,
         &ScheduleDraft {
             title: "Summarise yesterday's merged PRs".to_owned(),
@@ -24,12 +39,34 @@ fn add(fx: &Fx, name: &str, profile: &str) {
             model: Some(SCHEDULE_MODEL.to_owned()),
             prompt: "Read yesterday's merged pull requests and write a one-page summary."
                 .to_owned(),
+            repo: repo.map(str::to_owned),
             enabled: true,
         },
         &Author::User,
         T,
     )
     .unwrap();
+}
+
+/// The fixture with clones `app` and `site` under its code root and its worktrees under its own root: the clone of
+/// `app`.
+fn with_clones(fx: &mut Fx) -> std::path::PathBuf {
+    let root = fx.world.root().canonicalize().unwrap();
+    let code = root.join("code");
+    let app = clone_at(&code, "app", None);
+    clone_at(&code, "site", None);
+    fx.swarm.env = fx
+        .swarm
+        .env
+        .clone()
+        .with("OVERLORD_CODE_ROOTS", code.to_string_lossy())
+        .with(WORKTREES_ROOT, root.join("worktrees").to_string_lossy())
+        .with(
+            "OVERLORD_DAEMON_CONFIG",
+            root.join("overlordd.json").to_string_lossy(),
+        )
+        .without(WORKTREE_COMMAND);
+    app
 }
 
 /// Run `name` now: the payload of the job it queued.
@@ -121,15 +158,51 @@ async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() 
 }
 
 #[tokio::test]
+async fn a_worker_run_dispatches_into_the_schedule_s_clone_not_the_workspace_s() {
+    let mut fx = Fx::new();
+    let app = with_clones(&mut fx);
+    add_in(&fx, "fixes", "worker", Some("app"));
+    let payload = run_now(&fx, "fixes").await;
+    let exec = RealExec::new(fx.swarm.env.clone());
+    let out = dispatch_schedule(&fx.swarm, &exec, &payload).await.unwrap();
+    assert_eq!(out["ticket"], json!("fixes-20270115-0900"), "{out}");
+    let ticket = crate::store::tickets::record_of(&fx.db(), KEY, "fixes-20270115-0900").unwrap();
+    let worktree = fx
+        .world
+        .root()
+        .canonicalize()
+        .unwrap()
+        .join("worktrees/app/fixes-20270115-0900");
+    assert_eq!(
+        (
+            ticket.repo.as_deref(),
+            ticket.worktree.as_deref(),
+            ticket.branch.as_deref()
+        ),
+        (
+            app.to_str(),
+            worktree.to_str(),
+            Some("feat/fixes-20270115-0900")
+        )
+    );
+    assert!(worktree.join(".git").exists(), "the worktree is cut");
+}
+
+#[tokio::test]
 async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the_queue() {
-    let fx = Fx::new();
-    add(&fx, "fixes", "worker");
+    let mut fx = Fx::new();
+    let app = with_clones(&mut fx);
+    add_in(&fx, "fixes", "worker", Some(&app.to_string_lossy()));
+    std::fs::remove_dir_all(&app).unwrap();
     let payload = run_now(&fx, "fixes").await;
     let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
         .await
         .unwrap();
     let error = out["error"].as_str().unwrap();
-    assert!(error.contains("names no repository"), "{out}");
+    assert!(
+        error.contains("no such directory"),
+        "the clone is gone since the schedule was written: {out}"
+    );
     let runs = user::runs(&fx.db(), KEY, "fixes", 20).unwrap();
     assert_eq!(
         (
@@ -145,7 +218,11 @@ async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the
 async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refused() {
     let fx = Fx::new();
     let refused = user::add(
-        &fx.db(),
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &FakeExec::new(),
+            env: &fx.swarm.env,
+        },
         KEY,
         &ScheduleDraft {
             title: "Free disk space".to_owned(),
@@ -154,6 +231,7 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
             profile: "generic".to_owned(),
             model: None,
             prompt: "Free disk space.".to_owned(),
+            repo: None,
             enabled: true,
         },
         &Author::User,

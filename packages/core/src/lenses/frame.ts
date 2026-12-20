@@ -54,6 +54,41 @@ const SHEET_ID = "overlord-card-base";
 export const LENS_ANNOTATE = "overlord-lens-annotate";
 /** The message the picker posts for an element clicked while annotating: a `Picked`, in the frame's viewport. */
 export const LENS_ELEMENT = "overlord-lens-element";
+/**
+ * The message the frame posts for a plain click on its content (`OPEN_SCRIPT`): the user asks to see the lens full
+ * screen. A host that has a full-screen view opens it (`LensBody`'s `onOpen`); any other ignores it.
+ */
+export const LENS_OPEN = "overlord-lens-open";
+/**
+ * The message the frame posts for an Esc nothing in the lens took (`defaultPrevented`): a keydown in the frame never
+ * reaches the page, so a host drawn in a dialog closes it on this (`LensBody`'s `onEscape`).
+ */
+export const LENS_ESCAPE = "overlord-lens-escape";
+/**
+ * What a click inside a lens leaves to the lens: links, form controls, anything focusable or carrying a widget role or an
+ * inline click handler. A click on or inside one of these never opens the full-screen view.
+ */
+const LENS_INTERACTIVE =
+  "a[href],area[href],button,input,select,textarea,label,summary,details,option,audio,video,iframe,[contenteditable]:not([contenteditable=false]),[tabindex],[onclick],[role=button],[role=link],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=option],[role=slider],[role=textbox],[role=combobox],[role=spinbutton]";
+/** How far (CSS px) the pointer may travel between press and release for a click to still count as a plain click. */
+const LENS_CLICK_SLOP = 4;
+/** How long a click waits for a second press (a double or triple click selects a word or line) before it counts as a plain click. */
+const LENS_DOUBLE_CLICK_MS = 300;
+
+/**
+ * The frame's open-on-click script, in every lens document: a primary-button click the lens left alone (not
+ * `defaultPrevented`, not stopped before it bubbled to the window) on a part that is not interactive (`LENS_INTERACTIVE`,
+ * nor under a pointer cursor, which a lens's own clickable `<div>` sets) posts `LENS_OPEN`, unless the press moved past
+ * `LENS_CLICK_SLOP`, left a text selection (a selection drag) or is followed by another press within `LENS_DOUBLE_CLICK_MS` (a double click). A click with no press before it (the keyboard's Enter on
+ * a button) is never one. An Esc the lens left alone posts `LENS_ESCAPE`. It reaches nothing but its parent.
+ */
+export const OPEN_SCRIPT = `(()=>{
+let down=null;
+let wait=0;
+addEventListener("pointerdown",e=>{clearTimeout(wait);down=e.isPrimary&&e.button===0?{x:e.clientX,y:e.clientY}:null},true);
+addEventListener("click",e=>{const d=down;down=null;if(e.defaultPrevented||e.button!==0||e.detail>1||d===null||Math.hypot(e.clientX-d.x,e.clientY-d.y)>${LENS_CLICK_SLOP})return;const t=e.target instanceof Element?e.target:e.target&&e.target.parentElement;if(!t||t.closest(${JSON.stringify(LENS_INTERACTIVE)})||getComputedStyle(t).cursor==="pointer")return;wait=setTimeout(()=>{const s=getSelection();if(s!==null&&!s.isCollapsed&&s.toString()!=="")return;parent.postMessage({kind:"${LENS_OPEN}"},"*")},${LENS_DOUBLE_CLICK_MS})});
+addEventListener("keydown",e=>{if(e.key==="Escape"&&!e.defaultPrevented)parent.postMessage({kind:"${LENS_ESCAPE}"},"*")});
+})();`;
 /** The most characters of an element's words the picker reports. */
 const PICKED_TEXT_MAX = 2000;
 
@@ -185,7 +220,7 @@ export function lensDocument(
 ): string {
   const extra = bridge === undefined ? "" : `<script>${bridge}</script>`;
   const picker = annotate ? `<script>${PICKER_SCRIPT}</script>` : "";
-  return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script>${extra}${picker}${html}`;
+  return `<meta http-equiv="Content-Security-Policy" content="${LENS_CSP}"><style>${kit}</style><style id="${SHEET_ID}">${sheet}</style><script>${FRAME_SCRIPT}</script><script>${OPEN_SCRIPT}</script>${extra}${picker}${html}`;
 }
 
 /**
@@ -281,6 +316,16 @@ export function lensLoopGuard(
     tripped = changes.length > limit;
     return !tripped;
   };
+}
+
+/** Whether a frame's message is its `LENS_OPEN`: a plain click on the lens. */
+export function isLensOpen(data: unknown): boolean {
+  return typeof data === "object" && data !== null && "kind" in data && data.kind === LENS_OPEN;
+}
+
+/** Whether a frame's message is its `LENS_ESCAPE`: an Esc the lens left alone. */
+export function isLensEscape(data: unknown): boolean {
+  return typeof data === "object" && data !== null && "kind" in data && data.kind === LENS_ESCAPE;
 }
 
 /** Whether a frame's message is the shell's `LENS_READY`. */

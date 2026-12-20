@@ -5,10 +5,11 @@ import { type Lens, type LensQuestion, lensesKey, lensQuery } from "@overlord/ap
 import { answerAskOrThrow } from "@overlord/core/home/answerAsk";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensFrame } from "@/features/lenses/LensFrame";
+import { LensFullscreen, LensFullscreenButton } from "@/features/lenses/LensFullscreen";
 import { LensGone } from "@/features/lenses/LiveLensFrame";
 import { QuestionCard } from "@/features/questions/QuestionCard";
 import { FLASH } from "./flash";
@@ -74,6 +75,8 @@ export const LensMessage = memo(function LensMessage({
   const read = useQuery({ ...lensQuery(project, id), enabled: !revised });
   const lens = read.data;
   const annotate = useAgentationOn(project);
+  const [full, setFull] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
   const heading = lens?.title ?? title;
   const source = { at: entry.at ?? null, author: session, key: entry.key ?? null };
   return (
@@ -88,7 +91,8 @@ export const LensMessage = memo(function LensMessage({
       data-reply=""
       {...citeData(source)}
     >
-      <header className="flex items-baseline gap-2">
+      {/* The row's actions float over its top-right corner (`MessageActions`): the full-screen button sits left of them. */}
+      <header className="flex items-center gap-2 pr-24">
         <h3
           className="min-w-0 flex-1 font-medium text-muted-foreground text-pretty"
           data-cite-text=""
@@ -98,13 +102,37 @@ export const LensMessage = memo(function LensMessage({
         {revised ? (
           <span className="shrink-0 text-(length:--chat-meta) text-muted-foreground">Replaced</span>
         ) : null}
+        {revised || lens === undefined || lens === null || lens.question !== null ? null : (
+          <LensFullscreenButton onClick={() => setFull(true)} ref={opener} title={heading} />
+        )}
       </header>
       {revised || lens === undefined ? null : lens === null ? (
         <LensGone className="text-(length:--chat-meta) text-muted-foreground" />
       ) : (
         <>
           {lens.question === null ? (
-            <LensFrame annotate={annotate} host="chat" lens={lens} project={project} />
+            <>
+              <LensFrame
+                annotate={annotate}
+                host="chat"
+                lens={lens}
+                onOpen={() => setFull(true)}
+                project={project}
+              />
+              <LensFullscreen
+                finalFocus={opener}
+                onOpenChange={setFull}
+                open={full}
+                title={heading}
+              >
+                <LensFrame
+                  host="fullscreen"
+                  lens={lens}
+                  onEscape={() => setFull(false)}
+                  project={project}
+                />
+              </LensFullscreen>
+            </>
           ) : (
             <ChatQuestion lens={lens} project={project} question={lens.question} />
           )}

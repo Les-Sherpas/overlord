@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use overlord_core::Error;
+use overlord_core::{Error, RealExec};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -16,7 +16,9 @@ use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, Project};
 use crate::cron::explain::{CronExplain, explain as explain_text};
 use crate::cron::scheduler::FireDeps;
-use crate::cron::user::{self, Author, ScheduleChange, ScheduleDraft, ScheduleRole, UserSchedule};
+use crate::cron::user::{
+    self, Author, RepoLookup, ScheduleChange, ScheduleDraft, ScheduleRole, UserSchedule,
+};
 use crate::model::{Omp, OneShot};
 use crate::store::workspaces::assert_workspace;
 
@@ -68,6 +70,10 @@ pub struct UserScheduleInput {
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
     pub prompt: String,
+    /// The clone each run's ticket works in: a path, `owner/name` or a clone's name, as `dispatch --repo` takes it,
+    /// stored as the clone's path; absent, null or empty: the workspace's repository (a `worker` schedule needs one).
+    #[serde(default)]
+    pub repo: Option<String>,
     pub enabled: bool,
 }
 
@@ -145,7 +151,7 @@ async fn schedules_list(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such workspace", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words: not the user's panel, a taken name, a bad cron or model", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words: not the user's panel, a taken name, a bad cron or model, a repo that names no clone, a worker schedule with no repo in a workspace that names none", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -164,9 +170,22 @@ async fn schedule_add(
         profile: body.profile,
         model: body.model,
         prompt: body.prompt,
+        repo: body.repo,
         enabled: body.enabled,
     };
-    let added = user::add(&call.deps.db(), &key, &draft, &Author::User, call.now())?;
+    let exec = RealExec::new(call.deps.env.clone());
+    let repos = RepoLookup {
+        exec: &exec,
+        env: &call.deps.env,
+    };
+    let added = user::add(
+        &call.deps.db,
+        repos,
+        &key,
+        &draft,
+        &Author::User,
+        call.now(),
+    )?;
     ok(added)
 }
 
@@ -182,7 +201,7 @@ async fn schedule_add(
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such workspace or schedule", body = schema::Error),
-        (status = 409, description = "Refused, in the CLI's own words: not the user's panel, a system schedule, a bad cron or model", body = schema::Error),
+        (status = 409, description = "Refused, in the CLI's own words: not the user's panel, a system schedule, a bad cron or model, a repo that names no clone, a worker schedule with no repo in a workspace that names none", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -201,10 +220,17 @@ async fn schedule_edit(
         profile: Some(body.profile),
         model: Some(body.model),
         prompt: Some(body.prompt),
+        repo: Some(body.repo),
         enabled: Some(body.enabled),
     };
+    let exec = RealExec::new(call.deps.env.clone());
+    let repos = RepoLookup {
+        exec: &exec,
+        env: &call.deps.env,
+    };
     let edited = user::edit(
-        &call.deps.db(),
+        &call.deps.db,
+        repos,
         &key,
         &name,
         &change,

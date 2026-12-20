@@ -156,6 +156,24 @@ export function ScheduleForm({
           roles={roles}
           value={draft.profile}
         />
+        <Field
+          hint="The clone each run works in: owner/name, a clone's name or a path. Empty: the default repository; a worker needs one when there is no default."
+          label="Repository"
+          optional
+        >
+          {(attrs) => (
+            <Input
+              {...attrs}
+              autoCapitalize="off"
+              autoComplete="off"
+              className="font-mono"
+              onChange={(event) => form.set({ repo: event.target.value })}
+              placeholder="Les-Sherpas/overlord · overlord · ~/code/work/overlord"
+              spellCheck={false}
+              value={draft.repo}
+            />
+          )}
+        </Field>
         <Field label="Model" optional>
           {(attrs) => (
             <ModelPicker

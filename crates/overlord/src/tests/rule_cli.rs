@@ -818,7 +818,7 @@ fn role_set_is_the_mains_on_the_users_approval_and_a_builtin_stays_out_of_reach(
     let out = set.json();
     assert_eq!(out["role"]["placement"], json!("scratch"));
     assert_eq!(out["role"]["tools"], json!(["memory"]));
-    assert_eq!(out["role"]["vault"], json!(false));
+    assert_eq!(out["role"]["vault"], json!([]));
     assert_eq!(out["role"]["created_by"], json!(MAIN));
     assert_eq!(
         out["changed"],

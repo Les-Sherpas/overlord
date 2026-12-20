@@ -188,6 +188,10 @@ impl SessionHost for Sessions {
         self.inner.fresh_session(pane)
     }
 
+    fn move_session<'a>(&'a self, pane: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        self.inner.move_session(pane, dir)
+    }
+
     fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
         let mut nodes = self.inner.nodes();
         nodes.extend(self.linked.lock().unwrap().iter().cloned());
@@ -553,7 +557,7 @@ fn make_generic(fx: &Fx) -> crate::roles::CustomRole {
             icon: Some("🧰"),
             placement: crate::roles::Placement::Scratch,
             tools: &[crate::roles::ToolGroup::Memory],
-            vault: false,
+            vault: &[],
             model: None,
             prompt: "You are {{ W }}, a generic session: do the task with the tools and skills you have, report the result in your ticket note, and close the ticket with `subject_close` when done.",
             by: "Lead",

@@ -202,20 +202,26 @@ fn cli_calls(rig: &Rig, prefix: &str) -> usize {
 #[tokio::test]
 async fn advertises_a_provider_only_with_its_cli_account_and_approval() {
     let full = rig(FakeVaultWorld::new()).await;
-    assert_eq!(full.vault.facts().0, ["vault:1password", "vault:bitwarden"]);
+    assert_eq!(
+        full.vault.facts().capabilities,
+        ["vault:1password", "vault:bitwarden"]
+    );
 
     let no_op = rig(FakeVaultWorld::new().without(Tool::Op)).await;
-    assert_eq!(no_op.vault.facts().0, ["vault:bitwarden"]);
+    assert_eq!(no_op.vault.facts().capabilities, ["vault:bitwarden"]);
 
     let world = FakeVaultWorld::new();
     std::fs::write(world.home().join(".fake-bw-no-account"), "").unwrap();
     let no_bw_account = rig(world).await;
-    assert_eq!(no_bw_account.vault.facts().0, ["vault:1password"]);
+    assert_eq!(
+        no_bw_account.vault.facts().capabilities,
+        ["vault:1password"]
+    );
 
     let world = FakeVaultWorld::new();
     world.platform.set_unavailable();
     let no_approval = rig(world).await;
-    assert_eq!(no_approval.vault.facts().0, Vec::<String>::new());
+    assert_eq!(no_approval.vault.facts().capabilities, Vec::<String>::new());
     assert_eq!(
         refusal(
             &no_approval
@@ -269,7 +275,11 @@ async fn an_approved_grant_signs_in_with_the_stored_password_and_asks_nothing() 
              Items: GitHub, Work/AWS prod"
         ]
     );
-    let (capabilities, grants) = rig.vault.facts();
+    let super::NodeVaultFacts {
+        capabilities,
+        grants,
+        ..
+    } = rig.vault.facts();
     assert_eq!(capabilities.len(), 2);
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].grant, id);
@@ -397,7 +407,7 @@ async fn a_typed_password_that_fails_is_refused_sign_in_failed() {
     assert_eq!(refusal(&answer), VaultRefusal::SignInFailed);
     assert_eq!(calls_starting(&rig, "ask"), 1);
     assert_eq!(calls_starting(&rig, "store"), 0);
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
 }
 
 #[tokio::test]
@@ -414,7 +424,7 @@ async fn a_refused_cancelled_or_unanswered_approval_opens_nothing() {
             refusal(&rig.vault.answer(grant(Provider::OnePassword, 1)).await),
             code
         );
-        assert_eq!(rig.vault.facts().1, Vec::new());
+        assert_eq!(rig.vault.facts().grants, Vec::new());
         assert!(!rig.world.log().contains("signin"));
     }
     for (ask, code) in [
@@ -618,7 +628,7 @@ async fn another_session_cannot_search_resolve_or_revoke_a_grant() {
     }
     assert_eq!(cli_calls(&rig, "op item"), 0, "{}", rig.world.log());
     assert_eq!(cli_calls(&rig, "op read"), 0);
-    assert_eq!(rig.vault.facts().1.len(), 1, "the grant is still open");
+    assert_eq!(rig.vault.facts().grants.len(), 1, "the grant is still open");
     assert_eq!(
         titles(&rig.vault.answer(search(&id, "github")).await),
         ["GitHub"]
@@ -774,7 +784,7 @@ async fn a_grant_naming_its_items_by_ref_covers_those_items() {
             .answer(grant_of(Provider::OnePassword, SESSION, &item_refs, 3600))
             .await,
     );
-    let (_, grants) = rig.vault.facts();
+    let grants = rig.vault.facts().grants;
     assert_eq!(
         grants[0].items,
         ["Loup Shared/AWS - Sherpas - Loup", "Work/AWS prod"],
@@ -856,7 +866,7 @@ async fn a_grant_closes_exhausted_once_it_has_resolved_its_refs() {
         next_closed(&mut rig).await,
         (id.clone(), ClosedWhy::Exhausted)
     );
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
     assert_eq!(
         refusal(
             &rig.vault
@@ -889,7 +899,7 @@ async fn revoke_signs_out_and_forgets_the_grant() {
     let answer = rig.vault.answer(revoke_as(SESSION, &id)).await;
     assert_eq!(answer, VaultAnswer::Revoked { grant: id.clone() });
     assert!(rig.world.log().contains("op signout --account USERUUID1"));
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
     let again = rig.vault.answer(revoke_as(SESSION, &id)).await;
     assert_eq!(refusal(&again), VaultRefusal::NoGrant);
 }
@@ -912,7 +922,7 @@ async fn an_open_1password_grant_asks_1password_every_ten_minutes_and_never_past
     assert_eq!(cli_calls(&rig, KEEPALIVE_CALL), 5);
     assert_eq!(cli_calls(&rig, "op whoami"), 0);
     rig.world.clock.advance(KEEPALIVE_EVERY);
-    until(|| rig.vault.facts().1.is_empty()).await;
+    until(|| rig.vault.facts().grants.is_empty()).await;
     assert_eq!(
         cli_calls(&rig, KEEPALIVE_CALL),
         5,
@@ -938,7 +948,7 @@ async fn a_failed_keepalive_closes_every_grant_on_the_session_failed() {
     let mut want = vec![(mine, ClosedWhy::Failed), (other, ClosedWhy::Failed)];
     want.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(closed, want);
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
 }
 
 /// 1Password drops the shared session mid-grant (its 30-minute idle expiry, the Mac asleep past it): the next call is
@@ -965,7 +975,7 @@ async fn a_session_1password_dropped_mid_grant_closes_it_and_the_next_grant_sign
         next_closed(&mut rig).await,
         (first.clone(), ClosedWhy::Failed)
     );
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
 
     let second = open(&rig, Provider::OnePassword).await;
     assert_ne!(second, first);
@@ -993,7 +1003,13 @@ async fn a_grant_on_a_session_1password_dropped_is_not_reused_nor_shared() {
     assert_eq!(next_closed(&mut rig).await, (first, ClosedWhy::Failed));
     assert_eq!(calls_starting(&rig, "approve"), 2);
     assert_eq!(cli_calls(&rig, "op signin"), 2);
-    let open: Vec<String> = rig.vault.facts().1.into_iter().map(|g| g.grant).collect();
+    let open: Vec<String> = rig
+        .vault
+        .facts()
+        .grants
+        .into_iter()
+        .map(|g| g.grant)
+        .collect();
     assert_eq!(open, vec![second.clone()]);
     titles(&rig.vault.answer(search(&second, "GitHub")).await);
 }
@@ -1025,7 +1041,7 @@ async fn at_its_deadline_a_grant_signs_out_and_says_closed_expired() {
     let log = rig.world.log();
     assert!(log.contains("op signout --account USERUUID1"), "{log}");
     assert!(log.contains("bw lock"), "{log}");
-    assert_eq!(rig.vault.facts().1, Vec::new());
+    assert_eq!(rig.vault.facts().grants, Vec::new());
 }
 
 #[tokio::test]
@@ -1251,7 +1267,7 @@ async fn a_linked_fake_node_advertises_its_vault_and_answers_the_central() {
         .await
         .unwrap();
     let (id, _) = granted(&answer);
-    assert_eq!(node.vault.as_ref().unwrap().facts().1.len(), 1);
+    assert_eq!(node.vault.as_ref().unwrap().facts().grants.len(), 1);
     let found = links
         .vault_call(&live.id, search(&id, "github"), within)
         .await

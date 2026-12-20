@@ -1518,6 +1518,15 @@ END;",
     // question of that session (its chat lens beside it), except the two stale upgrade notes; job and artifact pins go.
     // `pins` is dropped with its indexes.
     &pins_become_artifacts_and_questions,
+    // 135: a custom role's vault use becomes the providers it uses (`overlord::roles`): `vault_providers`, a JSON array
+    // of `1password` and `bitwarden`, replaces `vault`; a role that used the vault uses both, one that did not none.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE roles ADD COLUMN vault_providers TEXT NOT NULL DEFAULT '[]';
+             UPDATE roles SET vault_providers = '[\"1password\",\"bitwarden\"]' WHERE vault = 1;
+             ALTER TABLE roles DROP COLUMN vault;",
+        )
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.

@@ -164,6 +164,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
         &[
             id("nodes.replica.generated"),
             id("vault.node-preference"),
+            id("vault.ssh-fallback"),
             id("nodes.placement.min-disk-free-gib"),
             adv("nodes.approval-request-ttl-seconds"),
             adv("nodes.approval-run-seconds"),

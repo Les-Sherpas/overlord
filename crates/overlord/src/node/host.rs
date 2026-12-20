@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use overlord_core::Env;
-use overlord_node_proto::vault::GrantInfo;
 use overlord_node_proto::{
     ExecMode, HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps, NodeUpgrade,
 };
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
+use super::node_vault::NodeVaultFacts;
 use super::uplink::Probe;
 use crate::doctor::host::which_on_path;
 
@@ -34,7 +34,7 @@ pub const TOOLS: [&str; 11] = [
 pub type RunningSessions = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// What the node's vault can grant and the grants open on it ([`super::node_vault::NodeVault::facts`]).
-pub type VaultFacts = Arc<dyn Fn() -> (Vec<String>, Vec<GrantInfo>) + Send + Sync>;
+pub type VaultFacts = Arc<dyn Fn() -> NodeVaultFacts + Send + Sync>;
 
 /// Where the node's move to the central's release stands ([`super::follow::Follow::upgrade`]).
 pub type UpgradeFacts = Arc<dyn Fn() -> Option<NodeUpgrade> + Send + Sync>;
@@ -132,7 +132,11 @@ impl Probe for HostProbe {
     }
 
     fn load(&self) -> LoadBody {
-        let (capabilities, grants) = (self.vault)();
+        let NodeVaultFacts {
+            capabilities,
+            grants,
+            windows,
+        } = (self.vault)();
         LoadBody {
             sessions: (self.sessions)(),
             load_average: System::load_average().map_or(0.0, |load| load.one),
@@ -141,6 +145,7 @@ impl Probe for HostProbe {
             queue_len: 0,
             capabilities,
             grants,
+            windows,
             upgrade: (self.upgrade)(),
             peers: (self.peers)(),
             exec_mode: Some(

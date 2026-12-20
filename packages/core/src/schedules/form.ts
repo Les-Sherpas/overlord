@@ -10,6 +10,8 @@ export type ScheduleDraft = {
   readonly profile: string;
   /** The model a run starts on; null for the role's default at run time. */
   readonly model: string | null;
+  /** The clone each run works in, as typed (a path, `owner/name` or a clone's name); empty for the workspace's. */
+  readonly repo: string;
   /** The When field: plain words (English or French) or a crontab expression. */
   readonly when: string;
   readonly prompt: string;
@@ -22,13 +24,22 @@ export type Preview = { readonly text: string; readonly explain: CronExplain };
 /** The form for a new schedule (`schedule` null: started on, as a worker on the default model), or `schedule` as stored. */
 export function draftOf(schedule: UserSchedule | null): ScheduleDraft {
   if (schedule === null) {
-    return { enabled: true, model: null, profile: "worker", prompt: "", title: "", when: "" };
+    return {
+      enabled: true,
+      model: null,
+      profile: "worker",
+      prompt: "",
+      repo: "",
+      title: "",
+      when: "",
+    };
   }
   return {
     enabled: schedule.enabled,
     model: schedule.model,
     profile: schedule.profile,
     prompt: schedule.prompt,
+    repo: schedule.repo ?? "",
     title: schedule.title,
     when: schedule.schedule,
   };
@@ -71,6 +82,7 @@ export function inputOf(draft: ScheduleDraft, preview: Preview): UserScheduleInp
     model: draft.model,
     profile: draft.profile,
     prompt: draft.prompt,
+    repo: draft.repo.trim() === "" ? null : draft.repo.trim(),
     schedule: preview.explain.schedule,
     title: draft.title.trim(),
   };

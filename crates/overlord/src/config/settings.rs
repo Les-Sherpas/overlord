@@ -325,6 +325,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(PLACEMENT_MIN_DISK_SETTING),
     Stored(crate::node::replica::GENERATED_SETTING),
     Stored(crate::vault::route::NODE_PREFERENCE_SETTING),
+    Daemon(crate::vault::route::SSH_FALLBACK_SETTING),
     // `merge.auto-merge` leads the Merge section, then the user's ladders: `--admin`, then a push to a protected branch.
     Stored(crate::merge::policy::AUTO_MERGE),
     Stored(super::stored::ADMIN_MERGE),
