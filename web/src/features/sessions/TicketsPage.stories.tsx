@@ -312,7 +312,7 @@ export const ParkedTicketPanel: Story = {
   },
 };
 
-/** The main session asking too: no Asks panel above the table; the asks show as each row's chip and the summary's count. */
+/** The main session asking too: no Asks panel above the table; its ask is the Questions dock's, the count stays the task rows'. */
 export const MainSessionAsking: Story = {
   args: {
     snapshot: snapshotOf({
@@ -323,7 +323,7 @@ export const MainSessionAsking: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.queryByRole("region", { name: "Asks" })).toBeNull();
-    await expect(canvas.getByText("asking you")).toBeTruthy();
+    await expect(canvas.getByText("asking you").closest("li")?.textContent).toBe("2asking you");
   },
 };
 
