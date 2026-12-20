@@ -244,6 +244,16 @@ fn force_grant_held(
         .find(|g| g.branch == branch && g.session == session))
 }
 
+/// End every force yes of `key`, with no event: a write or reset of `guard.push` or `guard.push-force` voids them
+/// (`crate::config::stored::write_stored`, `forget_stored`).
+pub fn void_force_grants(db: &Db, key: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "DELETE FROM protected_force_push_grant WHERE workspace=?1",
+        params![key],
+    )?;
+    Ok(())
+}
+
 /// Every force yes that holds now: what `merge push status` lists.
 pub fn force_grants(db: &Db, key: &str) -> Result<Vec<ForceGrant>, Error> {
     holding_force_grants(db, key, None)
@@ -1226,5 +1236,43 @@ mod tests {
             ForcePush::Refused,
             "guard.push changed"
         );
+    }
+
+    /// A write or a reset of either setting through `config` ends every force yes, a reset included (it leaves no
+    /// `updated_ts` behind to compare a yes against).
+    #[test]
+    fn a_config_write_or_reset_of_either_setting_ends_every_force_yes() {
+        for (id, reset) in [
+            (PROTECTED_PUSH, false),
+            (PROTECTED_PUSH, true),
+            (FORCE_PUSH, true),
+        ] {
+            let db = world();
+            set_level(&db, "off");
+            store_value(&db, KEY, FORCE_PUSH, "ask", 0.0).unwrap();
+            store_value(&db, KEY, PROTECTED_PUSH, "off", 0.0).unwrap();
+            grant_force(&db, KEY, REPO, "main", ANN, Tips::default(), LEAD, T0).unwrap();
+            if reset {
+                crate::config::stored::forget_stored(&db, KEY, id).unwrap();
+            } else {
+                let spec = crate::config::stored::stored_spec(id).unwrap();
+                crate::config::stored::write_stored(
+                    &db,
+                    KEY,
+                    spec,
+                    "off",
+                    &crate::vocab::Vocabulary::default(),
+                    0.0,
+                )
+                .unwrap();
+            }
+            store_value(&db, KEY, FORCE_PUSH, "ask", 0.0).unwrap();
+            store_value(&db, KEY, PROTECTED_PUSH, "off", 0.0).unwrap();
+            assert_eq!(
+                force_for(&db, ANN),
+                ForcePush::Refused,
+                "{id} reset={reset}"
+            );
+        }
     }
 }

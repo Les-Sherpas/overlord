@@ -1719,11 +1719,22 @@ pub fn write_stored(
         }
     };
     assert_workspace(db, key)?;
-    store_value(db, key, spec.id, &stored, now)
+    store_value(db, key, spec.id, &stored, now)?;
+    void_force_yeses_on(db, key, spec.id)
 }
 
 /// Give stored setting `id` its default back.
 pub fn forget_stored(db: &Db, key: &str, id: &str) -> Result<(), Error> {
     assert_workspace(db, key)?;
-    forget_value(db, key, id)
+    forget_value(db, key, id)?;
+    void_force_yeses_on(db, key, id)
+}
+
+/// A write or reset of [`PROTECTED_PUSH`] or [`FORCE_PUSH`] ends every force yes of the workspace: a yes is the user's
+/// word under the settings it was given at (a reset leaves no `updated_ts` for the push grants to compare against).
+fn void_force_yeses_on(db: &Db, key: &str, id: &str) -> Result<(), Error> {
+    if id == PROTECTED_PUSH || id == FORCE_PUSH {
+        crate::merge::push_grants::void_force_grants(db, key)?;
+    }
+    Ok(())
 }

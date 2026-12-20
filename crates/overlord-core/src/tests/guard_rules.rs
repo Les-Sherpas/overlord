@@ -1509,6 +1509,26 @@ fn a_force_push_follows_the_force_mode_and_is_recorded_with_its_lease() {
         None
     );
     assert_eq!(leased.pushed.borrow().as_slice(), ["o/r@main"]);
+    // One force push of a branch per command line: a second one would run on the same answer, unrecorded.
+    for command in [
+        "git push -f origin main; git push -f origin feat:main",
+        "git push -f origin main && git push --force-with-lease=main:abcdef0 origin main",
+    ] {
+        assert_eq!(
+            check(command, &world(Some("any")), &ann()),
+            Some("git-push-protected"),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        check(
+            "git push -f origin main; git push origin main",
+            &world(Some("any")),
+            &ann()
+        ),
+        None,
+        "a plain push after it is guard.push's"
+    );
     // Each branch a push forces is its own question: `master` has no force answer.
     assert_eq!(
         check("git push --force origin main master", &any, &ann()),

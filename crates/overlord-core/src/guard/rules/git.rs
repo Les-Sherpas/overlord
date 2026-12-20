@@ -1309,7 +1309,22 @@ fn settle_push(
     let Some(slug) = github_repo_of(remote, ctx)? else {
         return refused();
     };
-    for aim in aims {
+    // One force push of a branch per command line: a force yes covers one, and a second one queued behind the first
+    // would run on the same answer before either is recorded.
+    let forced_before =
+        |branch: &str, upto: usize| {
+            ctx.protected_pushes.borrow().iter().any(|p| {
+                p.forced.is_some() && p.repo.eq_ignore_ascii_case(&slug) && p.branch == branch
+            }) || aims
+                .get(..upto)
+                .unwrap_or_default()
+                .iter()
+                .any(|a| a.forced.is_some() && a.branch == branch)
+        };
+    for (i, aim) in aims.iter().enumerate() {
+        if aim.forced.is_some() && forced_before(&aim.branch, i) {
+            return refused();
+        }
         let allowed = match &aim.forced {
             None => ctx.probe.protected_push(&slug, &aim.branch)?,
             Some(forced) => ctx.probe.force_push(&slug, &aim.branch)?.lets(forced),
