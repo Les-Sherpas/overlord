@@ -230,8 +230,8 @@ impl CentralVault {
     /// `node`'s `vault_result`: the grants and windows follow what it says (`granted`, `revoked`, `closed`,
     /// `unlocked`, `locked`, `window_closed`), then the answer goes to whoever waits for its request. Refused (the
     /// frame dropped) for a request nobody waits for, or one sent to another node; an unprompted `closed` or
-    /// `window_closed` waits for no one. An unprompted `unlocked` (an SSH login opened the window) is kept only from a
-    /// node whose `capabilities` (its last `load`'s) advertise the provider; from another it is refused.
+    /// `window_closed` waits for no one. An `unlocked` (prompted, or unprompted when an SSH login opened the window) is kept only
+    /// from a node whose `capabilities` (its last `load`'s) advertise the provider; from another it is refused.
     pub fn answered(
         &self,
         node: &NodeId,
@@ -241,13 +241,12 @@ impl CentralVault {
     ) -> Result<(), String> {
         match &result.answer {
             VaultAnswer::Unlocked { window, .. } => {
-                if result.request.is_none()
-                    && !capabilities
-                        .iter()
-                        .any(|c| *c == window.provider.capability())
+                if !capabilities
+                    .iter()
+                    .any(|c| *c == window.provider.capability())
                 {
                     return Err(format!(
-                        "an unprompted unlocked of {} from a node that does not advertise {}",
+                        "an unlocked of {} from a node that does not advertise {}",
                         window.provider.as_str(),
                         window.provider.capability()
                     ));
