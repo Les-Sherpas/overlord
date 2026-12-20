@@ -363,9 +363,36 @@ rejoin() {
   join "$(required OVERLORD_NODE_CENTRAL)" "$code"
 }
 
+# installed_version: the X.Y.Z of the pinned image (its /opt/overlord/version.json, read from the image by digest, which
+# pull verified), empty when none is pinned; exits non-zero when one is pinned but its version cannot be read.
+installed_version() {
+  local img v
+  img=$(image)
+  [ -n "$img" ] || return 0
+  v=$(docker run --rm --entrypoint cat "$img" /opt/overlord/version.json 2>/dev/null \
+    | sed -n 's/.*"version": *"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+  [ -n "$v" ] || return 1
+  echo "$v"
+}
+
+# version_newer <a> <b>: X.Y.Z <a> is strictly newer than <b>.
+version_newer() {
+  local IFS=. i
+  local -a a b
+  read -r -a a <<<"$1"
+  read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ] && return 0
+    [ "$((10#${a[i]}))" -lt "$((10#${b[i]}))" ] && return 1
+  done
+  return 1
+}
+
 # The upgrade job (packaging/linux/overlord-upgrade.sh's contract): the node renames queue/request (one line X.Y.Z)
 # in; this takes it by renaming it out within 30 s, refuses one older than 10 minutes or not X.Y.Z, and writes
-# `last` = "<epoch> <X.Y.Z> <exit code>" once a valid request ran, its output in upgrade.log.
+# `last` = "<epoch> <X.Y.Z> <exit code>" once a valid request ran, its output in upgrade.log. Only a release newer
+# than the pinned image is followed (4 otherwise): the queue is the node's to write, and an older release, signed as
+# it is, could bring back a compose.yml that hides less of the Mac from the node. Going back is `rollback`, by hand.
 follow() {
   local dir=$upgrade queue req stale target rc=0
   queue=$dir/queue
@@ -394,6 +421,17 @@ follow() {
     echo "overlord-mac-node: request for $target is older than 10 minutes; refused"
     record 3
     exit 3
+  fi
+  local installed
+  if ! installed=$(installed_version); then
+    echo "overlord-mac-node: cannot read the pinned image's version; $target refused"
+    record 4
+    exit 4
+  fi
+  if [ -n "$installed" ] && ! version_newer "$target" "$installed"; then
+    echo "overlord-mac-node: $target is not newer than the pinned $installed; refused (\`overlord-mac-node rollback\` goes back)"
+    record 4
+    exit 4
   fi
   if [ -n "${OVERLORD_MAC_NODE_UPGRADE:-}" ]; then
     $OVERLORD_MAC_NODE_UPGRADE "v$target" || rc=$?
@@ -478,7 +516,7 @@ vault_helper() {
     } | "$share/overlord-mac-helper"
   ) || die "the helper's wrapper failed: $share/overlord-mac-helper"
   code=$(printf '%s\n' "$reply" | sed -n 1p)
-  [[ $code =~ ^[0-9]+$ ]] || die "the helper answered no exit code (its log: ~/Library/Logs/overlord-mac-helper.log)"
+  [[ $code =~ ^[0-9]+$ ]] || die "the helper answered no exit code (its log: ~/Library/Logs/overlord-mac-helper/helper.log)"
   printf '%s\n' "$reply" | sed -n 3p | base64 --decode >&2
   printf '%s\n' "$reply" | sed -n 2p | base64 --decode
   return "$code"

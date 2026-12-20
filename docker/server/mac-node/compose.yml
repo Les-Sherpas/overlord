@@ -60,6 +60,10 @@ services:
       - type: tmpfs
         target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
         tmpfs: { size: 65536 }
+      # the helper's log, which it appends to as the user
+      - type: tmpfs
+        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
+        tmpfs: { size: 65536 }
       # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
       # as the user at the next helper request or follow run
       - type: tmpfs
@@ -175,6 +179,10 @@ services:
       # the compiled helper the wrapper runs as the user on every request
       - type: tmpfs
         target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
+        tmpfs: { size: 65536 }
+      # the helper's log, which it appends to as the user
+      - type: tmpfs
+        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
         tmpfs: { size: 65536 }
       # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
       # as the user at the next helper request or follow run

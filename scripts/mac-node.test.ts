@@ -117,6 +117,7 @@ describe("compose.yml", () => {
       ".local/state/overlord-mac-node",
       "Library/LaunchAgents",
       "Library/Caches/overlord-mac-helper",
+      "Library/Logs/overlord-mac-helper",
       ".local/bin",
       ".orbstack",
     ];
@@ -738,6 +739,47 @@ describe("overlord-mac-node follow", () => {
     expect(last().slice(1)).toEqual(["1.2.3", "0"]);
     expect(Math.abs(Number(last()[0]) - Date.now() / 1000)).toBeLessThan(60);
     expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain("upgrading");
+  });
+
+  /** A pinned image whose /opt/overlord/version.json says `version` (fake docker, first on the script's PATH). */
+  function pinned(version: string | null): void {
+    const share = join(home, ".local/share/overlord-mac-node");
+    mkdirSync(share, { recursive: true });
+    writeFileSync(join(share, "images.env"), "OVERLORD_SERVER_IMAGE=r/overlord-server@sha256:00\n");
+    const orb = join(home, ".orbstack/bin");
+    mkdirSync(orb, { recursive: true });
+    const answer =
+      version === null ? "exit 1" : `echo '{"version": "${version}", "commit": "abc"}'`;
+    writeFileSync(
+      join(orb, "docker"),
+      `#!/bin/bash\n[ "$*" = "run --rm --entrypoint cat r/overlord-server@sha256:00 /opt/overlord/version.json" ] || exit 9\n${answer}\n`,
+    );
+    chmodSync(join(orb, "docker"), 0o755);
+  }
+
+  it("follows only a release newer than the pinned image", () => {
+    pinned("16.1.0");
+    for (const older of ["16.1.0", "16.0.9", "9.99.99"]) {
+      ask(older);
+      const run = follow();
+      expect(run.status).toBe(4);
+      expect(upgraded()).toBeNull();
+      expect(last().slice(1)).toEqual([older, "4"]);
+      expect(readFileSync(join(dir(), "upgrade.log"), "utf8")).toContain(
+        "not newer than the pinned 16.1.0",
+      );
+    }
+    ask("16.10.0");
+    expect(follow().status).toBe(0);
+    expect(upgraded()).toBe("v16.10.0");
+  });
+
+  it("refuses when the pinned image's version cannot be read", () => {
+    pinned(null);
+    ask("99.0.0");
+    expect(follow().status).toBe(4);
+    expect(upgraded()).toBeNull();
+    expect(last().slice(1)).toEqual(["99.0.0", "4"]);
   });
 
   it("records a failed upgrade's exit code", () => {
