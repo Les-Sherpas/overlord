@@ -104,7 +104,7 @@ export function LensFullscreen({
             </DialogPrimitive.Title>
             <DialogPrimitive.Close
               aria-label="Close full screen"
-              render={<Button size="icon-header" title="Close (Esc)" variant="ghost" />}
+              render={<Button size="icon" title="Close (Esc)" variant="ghost" />}
             >
               <XIcon />
             </DialogPrimitive.Close>
