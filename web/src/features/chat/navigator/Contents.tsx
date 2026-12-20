@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { KIND_STYLE, KindIcon } from "./kinds";
 
 /** One line's height, in pixels: every line is one line of text, so the list can draw only what shows. */
@@ -286,7 +286,6 @@ export function Contents({
               data-node={section ? "section" : "moment"}
               onClick={() => jump(line.key)}
               tabIndex={at === stop ? 0 : -1}
-              title={compact ? undefined : title}
               type="button"
             >
               {children}
@@ -305,12 +304,14 @@ export function Contents({
                   <TooltipContent side="right">{`${KIND_LABELS[line.kind]}: ${title}`}</TooltipContent>
                 </Tooltip>
               ) : (
-                lineButton(
-                  <>
-                    {node}
-                    <span className="truncate">{title}</span>
-                  </>,
-                )
+                <Tip text={title}>
+                  {lineButton(
+                    <>
+                      {node}
+                      <span className="truncate">{title}</span>
+                    </>,
+                  )}
+                </Tip>
               )}
             </li>
           );

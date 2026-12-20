@@ -22,7 +22,7 @@ import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
 import { CopyText } from "@/components/atoms/CopyText";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";

@@ -33,7 +33,6 @@ import { ContextGauge } from "@/features/usage/ContextGauge";
 import { postNotice } from "@/lib/notify";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { FileChips, ImageChips } from "./AttachmentChips";
-import { ChipTip } from "./ChipTip";
 import { CitedList } from "./CitedList";
 import { ComposerDialogs } from "./ComposerDialogs";
 import { type AttachKind, AttachMenu, MoreMenu } from "./ComposerMenus";
@@ -350,9 +349,9 @@ export const Composer = memo(function Composer({
                 : `Chips: ${refs.map((r) => chipSpoken(r.chip, catalog)).join(", ")}`}
             </span>
             {hinting.hinted === undefined || hinting.hintAt === null ? null : (
-              <ChipTip at={hinting.hintAt} id={chipHintId}>
+              <TooltipAt at={hinting.hintAt} id={chipHintId}>
                 {chipHint(hinting.hinted.chip, catalog)}
-              </ChipTip>
+              </TooltipAt>
             )}
             <textarea
               aria-activedescendant={items.length === 0 ? undefined : `${menu}-${at}`}

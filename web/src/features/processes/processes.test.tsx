@@ -3,12 +3,14 @@ import type {
   ProcessEntry,
   ProcessesView,
 } from "@overlord/api/client/types.gen";
+import { LOAD_WORD } from "@overlord/core/processes/rows";
 import type { View } from "@overlord/core/table/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { PROCESSES_VIEW, ProcessesPage } from "./ProcessesPage";
@@ -112,16 +114,18 @@ function renderPage(
   const untrack = vi.fn();
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <SidebarProvider>
-        <Harness
-          cancel={cancel}
-          data={data}
-          fallbacks={fallbacks}
-          force={force}
-          initial={view}
-          untrack={untrack}
-        />
-      </SidebarProvider>
+      <TooltipProvider delay={0}>
+        <SidebarProvider>
+          <Harness
+            cancel={cancel}
+            data={data}
+            fallbacks={fallbacks}
+            force={force}
+            initial={view}
+            untrack={untrack}
+          />
+        </SidebarProvider>
+      </TooltipProvider>
     </QueryClientProvider>,
   );
   return { cancel, force, untrack };
@@ -297,7 +301,7 @@ describe("the Processes page", () => {
     expect(screen.getByRole("button", { name: "Actions for bun run dev" })).toBeTruthy();
   });
 
-  it("says on the load why it is what it is: the rank, or the launcher and the ranking's state", () => {
+  it("says on the load why it is what it is: the rank, or the launcher and the ranking's state", async () => {
     renderPage({
       ...BUSY,
       entries: [
@@ -321,12 +325,26 @@ describe("the Processes page", () => {
         }),
       ],
     });
-    const titles = screen.getAllByTitle(/./u).map((e) => e.getAttribute("title"));
-    expect(titles).toContain("test (package.json): the whole suite");
-    expect(titles).toContain(
+    /** The tooltip on the load badge of the row running `command`. */
+    const loadTip = async (command: string) => {
+      const row = within(screen.getByRole("table", { name: "Processes" }))
+        .getAllByRole("row")
+        .find((r) => r.textContent?.includes(command));
+      if (row === undefined) {
+        throw new Error(`no row for ${command}`);
+      }
+      const load = within(row).getByText(LOAD_WORD.heavy);
+      await userEvent.hover(load);
+      const tip = (await screen.findByRole("tooltip")).textContent;
+      await userEvent.unhover(load);
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      return tip;
+    };
+    expect(await loadTip("bun test ./test")).toBe("test (package.json): the whole suite");
+    expect(await loadTip("bun run e2e")).toBe(
       "Estimated from the command; this repository's commands are still being measured",
     );
-    expect(titles).toContain(
+    expect(await loadTip("cargo build")).toBe(
       "Estimated from the command; measuring this repository's commands failed (402 Payment Required)",
     );
     // Only the row whose measuring failed wears the small estimate marker.

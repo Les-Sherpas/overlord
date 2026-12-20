@@ -12,7 +12,7 @@ import { AnimatedItem, AnimatedList } from "@/components/atoms/AnimatedList";
 import { Button } from "@/components/atoms/Button";
 import { sectionHeading } from "@/components/atoms/SectionHeading";
 import { Spinner } from "@/components/atoms/Spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { ImageStrip, numbered } from "@/components/organisms/ImageThumb";
 import { useReducedMotion } from "@/lib/motion";
 import { postFailure } from "@/lib/notify";

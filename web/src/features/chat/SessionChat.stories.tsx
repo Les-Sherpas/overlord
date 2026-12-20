@@ -544,9 +544,9 @@ export const Home: Story = {
   ...HOME,
   play: async ({ canvasElement }) => {
     const head = canvasElement.querySelector("header");
-    await waitFor(() => expect(head?.querySelector('[title="Questions"]')).not.toBeNull());
+    await waitFor(() => expect(head?.querySelector('[aria-label="Questions"]')).not.toBeNull());
     const terminal = head?.querySelector('[aria-label="Open a terminal"]')?.getBoundingClientRect();
-    const questions = head?.querySelector('[title="Questions"]')?.getBoundingClientRect();
+    const questions = head?.querySelector('[aria-label="Questions"]')?.getBoundingClientRect();
     await expect(terminal?.height).toBe(questions?.height);
     await expect((questions?.left ?? 0) - (terminal?.right ?? 0)).toBe(4);
   },

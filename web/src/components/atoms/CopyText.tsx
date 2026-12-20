@@ -1,4 +1,5 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useCopy } from "@/lib/copy";
 
 /**

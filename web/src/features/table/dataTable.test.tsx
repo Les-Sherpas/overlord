@@ -393,10 +393,12 @@ describe("DataTable column widths", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(private readonly cb: () => void) {}
+        // Called as the browser does, with its entries (none here): the resize handle's tooltip observes too.
+        constructor(private readonly cb: (entries: ResizeObserverEntry[]) => void) {}
         observe() {
-          this.cb();
+          this.cb([]);
         }
+        unobserve() {}
         disconnect() {}
       },
     );

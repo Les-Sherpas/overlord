@@ -28,7 +28,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { Badge } from "@/components/atoms/Badge";
 import { buttonVariants } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";

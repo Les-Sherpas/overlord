@@ -45,6 +45,8 @@ describe("the image viewer", () => {
     const dialog = await screen.findByRole("dialog", { name: "Image 1 of 2" });
     await user.keyboard("f");
     expect(within(dialog).getByRole("button", { name: "Exit full screen" })).toBeTruthy();
+    // The viewer focuses its Close, which shows its tooltip; one Escape still reaches the dialog.
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/^Close/u);
     await user.keyboard("{Escape}");
     expect(within(dialog).getByRole("button", { name: "Expand to full screen" })).toBeTruthy();
     expect(screen.getByRole("dialog")).toBeTruthy();

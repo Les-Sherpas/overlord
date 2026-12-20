@@ -2,6 +2,7 @@ import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import type { ChipServed } from "@overlord/core/chat/served";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRef, type RefObject, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelChip } from "./ModelChip";
@@ -198,7 +199,7 @@ describe("the model picker", () => {
       expect(auto.dataset.tone).toBe("auto");
     });
 
-    it("with auto routing, shows the model and effort that served the last request on the auto fill", () => {
+    it("with auto routing, shows the model and effort that served the last request on the auto fill", async () => {
       draw({
         live: "auto",
         open: false,
@@ -209,10 +210,13 @@ describe("the model picker", () => {
       });
       expect(auto.textContent).toBe("opus-5-5·high");
       expect(auto.dataset.tone).toBe("auto");
-      expect(auto.title).toMatch(/^Mimic auto routing: last request served on opus-5-5 at high\n/u);
+      await userEvent.hover(auto);
+      expect((await screen.findByRole("tooltip")).textContent).toMatch(
+        /^Mimic auto routing: last request served on opus-5-5 at high\n/u,
+      );
     });
 
-    it("names the fallback provider on its own fill, and drops the level of a model served with none", () => {
+    it("names the fallback provider on its own fill, and drops the level of a model served with none", async () => {
       draw({
         live: "auto",
         open: false,
@@ -226,7 +230,10 @@ describe("the model picker", () => {
       });
       expect(fallback.textContent).toBe("deepseek/deepseek-v4.1-flash·OpenRouter");
       expect(fallback.dataset.tone).toBe("fallback");
-      expect(fallback.title).toMatch(/^Mimic fell back to OpenRouter: /u);
+      await userEvent.hover(fallback);
+      expect((await screen.findByRole("tooltip")).textContent).toMatch(
+        /^Mimic fell back to OpenRouter: /u,
+      );
     });
 
     it("closes on Escape in the search, focus back on the chip", async () => {

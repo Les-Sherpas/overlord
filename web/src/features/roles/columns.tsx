@@ -11,7 +11,7 @@ import {
 } from "@overlord/core/roles/rows";
 import { ago } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { type Col, oneOf } from "@/features/table/features";
 

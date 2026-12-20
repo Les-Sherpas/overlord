@@ -7,7 +7,7 @@ import { PanelLeftCloseIcon } from "lucide-react";
 import { BrandMark, PRODUCT_NAME } from "@/components/atoms/BrandMark";
 import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { HEADER_BAR, HEADER_INSET } from "@/components/organisms/PageHeader";
 import { useSidebar } from "@/components/organisms/Sidebar";
 

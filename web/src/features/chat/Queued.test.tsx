@@ -51,7 +51,7 @@ describe("queued messages", () => {
     expect(button(`Remove from the queue: ${REBASE}`)).toBeDefined();
   });
 
-  it("numbers the messages in the order they reach the session, each saying when it goes", () => {
+  it("numbers the messages in the order they reach the session, each saying when it goes", async () => {
     draw({ queue: { followUp: [REBASE], steering: [HTTPS] } });
     const rows = within(
       screen.getByRole("list", { name: "Queued and steering messages" }),
@@ -60,8 +60,14 @@ describe("queued messages", () => {
       expect.stringMatching(/^1next stepUse the https remote instead\./u),
       expect.stringMatching(/^2after this turnAnd then rebase #588\./u),
     ]);
-    expect(screen.getByTitle("into this turn, at its next step")).toBeDefined();
-    expect(screen.getByTitle("sent once this turn ends")).toBeDefined();
+    await userEvent.hover(screen.getByText("next step"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "into this turn, at its next step",
+    );
+    await userEvent.unhover(screen.getByText("next step"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await userEvent.hover(screen.getByText("after this turn"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("sent once this turn ends");
     expect(screen.getByText("Queue").parentElement?.textContent).toContain("2");
     expect(screen.getByText("1 of these reaches the turn at its next step")).toBeDefined();
   });

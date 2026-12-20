@@ -51,7 +51,7 @@ import { useId, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Spinner } from "@/components/atoms/Spinner";
 import { FollowupDialog } from "./FollowupDialog";
-import { Tip } from "./Tip";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * The side panel's "Follow up": each follow-up the scout proposed, with its buttons, or what it did. Nothing shows
@@ -123,7 +123,7 @@ function FollowupItem({
           <FollowupSummary followup={followup} todoTitle={todo.title} />
         </div>
         {aside ? (
-          <Tip side="top" text="Set this follow-up aside: nothing is sent or changed.">
+          <Tip slow side="top" text="Set this follow-up aside: nothing is sent or changed.">
             <Button
               aria-label="Set aside"
               className="-my-1 text-muted-foreground pointer-coarse:size-11"
@@ -302,7 +302,7 @@ function FollowupButtons({
             Yes
           </Button>
         </Tip>
-        <Tip side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
+        <Tip slow side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"
@@ -331,7 +331,7 @@ function FollowupButtons({
             Accept
           </Button>
         </Tip>
-        <Tip side="top" text="Draft your refusal, with your reason, to check before it goes.">
+        <Tip slow side="top" text="Draft your refusal, with your reason, to check before it goes.">
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"

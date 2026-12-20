@@ -849,6 +849,8 @@ describe("Composer", () => {
     // The picture opens the viewer and the chip stays; the × takes it back out.
     await user.click(chip);
     expect(await screen.findByRole("dialog", { name: "Attached image 1 of 1" })).toBeTruthy();
+    // The viewer focuses its Close, which shows its tooltip; one Escape still reaches the dialog.
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/^Close/u);
     await user.keyboard("{Escape}");
     expect(
       screen.getByRole("button", { name: "Open attached image 1 of 1 full size" }),
@@ -1110,7 +1112,8 @@ describe("Composer", () => {
     expect(screen.getByLabelText("Preparing image 1")).toBeTruthy();
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.hasAttribute("disabled")).toBe(true);
-    expect(send.getAttribute("title")).toBe("An image is still being prepared.");
+    // A disabled Send takes no pointer, so its tooltip never opens: the line under the box says why it is held.
+    expect(screen.getByText("An image is still being prepared.")).toBeTruthy();
     await user.type(input, "{Enter}");
     expect(prompt).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toBe(
@@ -1148,9 +1151,7 @@ describe("Composer", () => {
       clipboardData: { files: [new File(["bad"], "bad.png", { type: "image/png" })] },
     });
     const retry = await screen.findByRole("button", { name: /^Retry image 1/u });
-    expect(screen.getByRole("button", { name: "Send" }).getAttribute("title")).toBe(
-      "An image did not attach: retry or remove it.",
-    );
+    expect(screen.getByRole("button", { name: "Send" }).hasAttribute("disabled")).toBe(true);
     await user.click(retry);
     expect(screen.getByLabelText("Preparing image 1")).toBeTruthy();
   });
@@ -1351,8 +1352,9 @@ describe("Composer", () => {
       fireEvent.pointerMove(input, { clientX: 120, clientY: 150 });
       const tip = await screen.findByRole("tooltip");
       expect(tip.textContent).toBe("Audit the code");
+      // At the chip's top-left corner in the box's frame; the bubble's own CSS lifts it above that point.
       expect(tip.style.left).toBe("10px");
-      expect(tip.style.top).toBe("34px");
+      expect(tip.style.top).toBe("40px");
       fireEvent.pointerMove(input, { clientX: 400, clientY: 150 });
       await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
       fireEvent.pointerMove(input, { clientX: 120, clientY: 150 });

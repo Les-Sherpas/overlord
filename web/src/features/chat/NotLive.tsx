@@ -1,3 +1,4 @@
+import { Tip } from "@/components/atoms/Tooltip";
 /** What the owner can rely on while the chat's event stream is down. */
 export const NOT_LIVE_WHY =
   "This chat is not receiving updates, so it may be behind what the session said or did. It keeps trying to reconnect on its own.";

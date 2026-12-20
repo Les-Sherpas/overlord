@@ -93,9 +93,11 @@ describe("the composer's attach door", () => {
   it("words overlordd's upload cap in whole megabytes", async () => {
     render(<AttachMenu disabled={false} onPick={vi.fn()} />);
     const door = screen.getByRole("button", { name: "Attach a file" });
-    expect(door.getAttribute("title")).toBe(
+    await userEvent.hover(door);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
       "Attach an image, a video or any file up to 100 MB (or paste or drop one)",
     );
+    await userEvent.unhover(door);
     await open("Attach a file");
     expect((await screen.findByRole("menuitem", { name: /File or video/u })).textContent).toBe(
       "File or videoup to 100 MB",

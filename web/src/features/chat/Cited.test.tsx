@@ -40,6 +40,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The source line's button to the cited message, named by who said it. */
+const jumpButton = () => screen.queryByRole("button", { name: /Lead/u });
+
 function draw(source: Citation = citation) {
   return render(
     <>
@@ -54,7 +57,11 @@ describe("a cited excerpt's source line", () => {
     stubMatchMedia(false);
     vi.useFakeTimers();
     draw();
-    fireEvent.click(screen.getByTitle("Show the cited message"));
+    const button = jumpButton();
+    if (button === null) {
+      throw new Error("no button to the cited message");
+    }
+    fireEvent.click(button);
     const row = screen.getByTestId("row");
     expect(scrolled).toEqual([{ options: { behavior: "smooth", block: "center" }, row }]);
     expect(row.dataset.flash).toBe("");
@@ -67,14 +74,14 @@ describe("a cited excerpt's source line", () => {
   it("scrolls at once for one who asked for less motion", async () => {
     stubMatchMedia(true);
     draw();
-    await userEvent.click(screen.getByTitle("Show the cited message"));
+    await userEvent.click(screen.getByRole("button", { name: /Lead/u }));
     expect(scrolled[0]?.options).toEqual({ behavior: "auto", block: "center" });
   });
 
   it("does nothing when the cited message is out of view", async () => {
     stubMatchMedia(false);
     draw({ ...citation, source: { ...citation.source, key: "assistant:gone" } });
-    await userEvent.click(screen.getByTitle("Show the cited message"));
+    await userEvent.click(screen.getByRole("button", { name: /Lead/u }));
     expect(scrolled).toEqual([]);
     expect(screen.getByTestId("row").dataset.flash).toBeUndefined();
   });
@@ -82,7 +89,8 @@ describe("a cited excerpt's source line", () => {
   it("is no button for a citation that names no message", () => {
     stubMatchMedia(false);
     draw({ ...citation, source: { ...citation.source, key: null } });
-    expect(screen.queryByTitle("Show the cited message")).toBeNull();
+    expect(screen.getByText(/Lead/u)).toBeTruthy();
+    expect(jumpButton()).toBeNull();
   });
 });
 
@@ -93,10 +101,16 @@ describe("an artifact citation's source line", () => {
   );
   const part: Citation = { excerpt: "Two months free", source };
 
-  it("names the artifact, never offering the chat jump", () => {
+  it("names the artifact, never offering the chat jump", async () => {
     render(<Cited citation={part} jump={true} />);
     expect(screen.getByText("Artifact Billing options · div")).toBeTruthy();
-    expect(screen.queryByTitle("Show the cited message")).toBeNull();
+    const [only, ...rest] = screen.getAllByRole("button");
+    expect(rest).toEqual([]);
+    if (only === undefined) {
+      throw new Error("no button");
+    }
+    await userEvent.hover(only);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Open the artifact at this part");
   });
 
   it("says which part it cites, and draws no empty quote for a form with no text", () => {

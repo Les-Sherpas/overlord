@@ -46,7 +46,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
-import { Tip } from "./Tip";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** The marks' icons, by the state they set. */
 export const MARK_ICONS: Readonly<Record<Closing, LucideIcon>> = {
@@ -99,14 +99,14 @@ export function ActionMenuItems({ handlers }: { readonly handlers: Handlers }) {
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel>Actions</DropdownMenuLabel>
-        <Tip text={handOff.why ?? handOffTip(words)}>
+        <Tip slow text={handOff.why ?? handOffTip(words)}>
           <DropdownMenuItem className={why} disabled={handOff.why !== null} onClick={handOff.run}>
             <SendIcon aria-hidden="true" />
             <Described text={handOff.why ?? handOffTip(words)}>{HAND_OFF_LABEL}</Described>
           </DropdownMenuItem>
         </Tip>
         <DropdownMenuSub onOpenChange={setWindowsOpen}>
-          <Tip hidden={windowsOpen} text={postponeTip(words)}>
+          <Tip slow hidden={windowsOpen} text={postponeTip(words)}>
             <DropdownMenuSubTrigger label={POSTPONE_LABEL}>
               <ClockIcon aria-hidden="true" />
               <Described text={postponeTip(words)}>{POSTPONE_LABEL}</Described>
@@ -128,7 +128,7 @@ export function ActionMenuItems({ handlers }: { readonly handlers: Handlers }) {
               return no === null ? (
                 item
               ) : (
-                <Tip key={w.window} text={no}>
+                <Tip slow key={w.window} text={no}>
                   {item}
                 </Tip>
               );
@@ -144,7 +144,7 @@ export function ActionMenuItems({ handlers }: { readonly handlers: Handlers }) {
           const no = handlers.markWhy(state);
           const text = no ?? tip(words);
           return (
-            <Tip key={state} text={text}>
+            <Tip slow key={state} text={text}>
               <DropdownMenuItem
                 className={why}
                 disabled={no !== null}
@@ -198,7 +198,7 @@ export function ActionGroups({
     readonly className?: string;
     readonly main?: boolean;
   }) => (
-    <Tip key={args.key} side="top" text={args.why ?? args.tip}>
+    <Tip slow key={args.key} side="top" text={args.why ?? args.tip}>
       <Button
         className={cn("data-disabled:opacity-50", args.className)}
         disabled={args.why !== null}
@@ -263,7 +263,7 @@ function PostponeMenu({
   const words = useWords(handlers.count);
   return (
     <DropdownMenu>
-      <Tip side="top" text={postponeTip(words)}>
+      <Tip slow side="top" text={postponeTip(words)}>
         <DropdownMenuTrigger
           render={
             <Button className={className} size="sm" variant="outline">

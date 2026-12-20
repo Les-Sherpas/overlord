@@ -9,6 +9,7 @@ import { useCallback, useRef, useState } from "react";
 import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useScheme } from "@/lib/useScheme";
 import { ArtifactFrameView } from "./ArtifactFrameView";
 import { closedWords, type Failure, failureOf, STATE_BADGE } from "./states";
@@ -58,12 +59,11 @@ export function ArtifactAlone({
       <DockRow
         facts={
           <>
-            <h1
-              className="min-w-0 truncate font-semibold text-foreground"
-              title={title ?? undefined}
-            >
-              {title ?? (view.error === null ? "Opening…" : "Artifact")}
-            </h1>
+            <Tip text={title ?? undefined}>
+              <h1 className="min-w-0 truncate font-semibold text-foreground">
+                {title ?? (view.error === null ? "Opening…" : "Artifact")}
+              </h1>
+            </Tip>
             {state === null ? null : <Badge variant={STATE_BADGE[state]}>{state}</Badge>}
           </>
         }
