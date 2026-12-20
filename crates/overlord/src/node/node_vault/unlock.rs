@@ -674,6 +674,8 @@ impl NodeVault {
         Ok(Some(ids))
     }
 
+    /// The values of `refs` through their provider's open window; refused when any is empty (a field the item has,
+    /// holding nothing).
     pub(super) async fn read(&self, refs: &[String]) -> VaultAnswer {
         if refs.is_empty() || refs.len() > RESOLVE_REFS_MAX {
             return refused(
@@ -740,7 +742,22 @@ impl NodeVault {
             VaultSession::Bw { token } => bitwarden::resolve(&self.clis, token, refs).await,
         };
         match values {
-            Ok(values) => VaultAnswer::Resolved { values },
+            Ok(values) => match values
+                .iter()
+                .find(|v| v.value.is_empty() && v.value_base64.is_none())
+            {
+                // An empty field is never a credential: filled as it is, the caller's command would run with an empty
+                // variable and fail without saying why.
+                Some(empty) => refused(
+                    VaultRefusal::BadRef,
+                    format!(
+                        "{}: the {} field is empty: search_credential lists the item's fields and their refs",
+                        empty.reference,
+                        provider.as_str()
+                    ),
+                ),
+                None => VaultAnswer::Resolved { values },
+            },
             Err(why) => refused(VaultRefusal::BadRef, why),
         }
     }
