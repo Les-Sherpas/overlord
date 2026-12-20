@@ -8,7 +8,13 @@ import { NotifyBell } from "./Bell";
 /** Two unread notices: a failure, then an agent's FYI. */
 function unread() {
   postFailure("Couldn't send", "The network dropped the request.", { area: "Chat" });
-  postNotice({ area: "Ask", cause: "agent", kind: "decision", session: "Ann", title: "Ship it?" });
+  postNotice({
+    area: "PRs",
+    cause: "agent",
+    kind: "info",
+    session: "Ann",
+    title: "Opened PR #1204",
+  });
 }
 
 const meta = {
