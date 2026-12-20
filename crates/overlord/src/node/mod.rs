@@ -14,8 +14,8 @@
 //! back ([`replica`]); the approvals a machine change waits for ([`approval`]): the central's cards and the user's
 //! decision, the node's hash check and run; a session's transcript as it travels ([`transcript`]) and a holder's end of
 //! its transfer ([`transfer`]); one command the central runs on a node directly, with no session ([`node_exec`]); the
-//! node's own confirm, on its own screen, of what the central asks it to run ([`local_approval`]); the vault grants a node holds
-//! for the central's agents ([`node_vault`]); a
+//! node's own confirm, on its own screen, of what the central asks it to run ([`local_approval`]); a vault node's windows on the user's
+//! password managers for the central's agents ([`node_vault`]); a
 //! node session's session file as the central keeps a copy of it for its panel: the central's copy ([`mirror`]) and the
 //! node's end that feeds it ([`tail`]).
 

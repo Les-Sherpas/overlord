@@ -140,13 +140,11 @@ Run by the main session on the central (its `overlord` verbs; the session tools 
 the Mac for each Touch ID, each with its expected result:
 
 1. `overlord node list` shows `loup-laptop-docker` enrolled and online.
-2. A Touch ID grant. A grant goes to the first online node advertising `vault:1password`, ordered by the workspace
-   setting `vault.node-preference`, so during the trial point it at the container node first:
-   `overlord config set --id vault.node-preference --value loup-laptop-docker,loup-laptop`. Then
-   `overlord credential grant --provider 1password --items GitHub --duration 15m --reason "mac-node trial"` waits for
-   Touch ID on the Mac (the sheet names `overlord-mac-helper`); `overlord credential search GitHub` lists the item's
-   refs; `overlord credential run --command 'test -n "$T" && echo filled' --env T=op://Private/GitHub/password` prints
-   `filled`. Put the preference back (`overlord config unset --id vault.node-preference`) after the trial.
+2. A Touch ID unlock. After `overlord-mac-node vault setup <code>`, the vault node (`loup-laptop-vault`) advertises
+   `vault:1password` and `authenticate:biometric`; `overlord vault unlock --vault 1password --duration 1800 --reason
+   "mac-node trial"` waits for Touch ID on the Mac (the sheet names `overlord-mac-helper`) and prints the window;
+   `overlord credential search GitHub` lists the item's refs; `overlord credential run --command 'test -n "$T" && echo
+   filled' --env T=op://Private/GitHub/password` prints `filled`; `overlord vault lock --vault 1password` closes it.
 3. A node exec needing the confirm: `overlord node exec loup-laptop-docker --argv ls --argv /` (not on the read-only
    list) draws the confirm dialog on the Mac; Approve, then Touch ID; `exit_code` 0 and the listing come back. Deny
    once too: nothing runs, the answer says denied.
