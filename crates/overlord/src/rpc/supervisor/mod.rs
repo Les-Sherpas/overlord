@@ -36,7 +36,7 @@ use process::Processes;
 use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
 
 use super::agent_commands::AgentCommand;
-use super::backend::{AskSink, Backend, BoxFuture, WatchStream};
+use super::backend::{AskSink, Backend, BoxFuture, SecretCommand, WatchStream};
 use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
@@ -2094,6 +2094,10 @@ impl Backend for Supervisor {
 
     fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
         Box::pin(Supervisor::command(self, session, command))
+    }
+
+    fn secret<'a>(&'a self, session: &'a str, command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        Box::pin(Supervisor::secret(self, session, command))
     }
 
     fn steer<'a>(

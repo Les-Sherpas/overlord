@@ -972,6 +972,7 @@ impl Probe for LaptopProbe {
             queue_len: 0,
             capabilities: Vec::new(),
             grants: Vec::new(),
+            windows: Vec::new(),
             peers: Vec::new(),
             exec_mode: None,
         }

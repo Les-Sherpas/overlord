@@ -33,7 +33,7 @@ use overlord_node_proto::{
 use serde_json::Value;
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, WatchStream};
+use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
@@ -426,6 +426,15 @@ impl Backend for RemoteBackend {
         Box::pin(async move { Err(no_frame(session, "run an agent command")) })
     }
 
+    fn secret<'a>(&'a self, session: &'a str, _command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{session} runs on a node, and overlord-node/1 carries no frame to hand its agent a secret: \
+                 get_credential reaches only sessions the central hosts; use with_credentials"
+            )))
+        })
+    }
+
     fn steer<'a>(
         &'a self,
         session: &'a str,
@@ -546,7 +555,10 @@ pub struct Routed {
 }
 
 impl Routed {
+    /// `local` beside `links`' nodes; the vault takes a closed window's secrets back through `local`, the only host
+    /// that registers one ([`crate::vault::CentralVault::revoke_through`]).
     pub fn new(local: Arc<dyn Backend>, links: Arc<Links>) -> Routed {
+        links.vault.revoke_through(Arc::downgrade(&local));
         Routed {
             local,
             remote: RemoteBackend::new(links),
@@ -675,6 +687,10 @@ impl Backend for Routed {
 
     fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
         Box::pin(async move { self.of(session).await?.command(session, command).await })
+    }
+
+    fn secret<'a>(&'a self, session: &'a str, command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        Box::pin(async move { self.of(session).await?.secret(session, command).await })
     }
 
     fn steer<'a>(

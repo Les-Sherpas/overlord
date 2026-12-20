@@ -126,6 +126,7 @@ impl Probe for NodeProbe {
             queue_len: 0,
             capabilities: Vec::new(),
             grants: Vec::new(),
+            windows: Vec::new(),
             upgrade: self.follow.upgrade(),
             peers: Vec::new(),
             exec_mode: None,

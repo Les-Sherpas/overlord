@@ -74,6 +74,7 @@ async fn set(mut ctx: Ctx) -> Result<Output, Error> {
         .map(|t| ToolGroup::parse(t))
         .collect::<Result<Vec<_>, _>>()?;
     let placement = Placement::parse(ctx.required("placement")?)?;
+    let vault = roles::parse_vault(ctx.args.strs("vault").unwrap_or_default())?;
     let by = proven_spawned(&ctx.caller()).unwrap_or_else(|| "user".to_owned());
     let set = RoleSet {
         name: ctx.required("name")?,
@@ -81,7 +82,7 @@ async fn set(mut ctx: Ctx) -> Result<Output, Error> {
         icon: ctx.args.str("icon"),
         placement,
         tools: &tools,
-        vault: ctx.args.flag("vault"),
+        vault: &vault,
         model: ctx.args.str("model"),
         prompt: ctx.required("prompt")?,
         by: &by,

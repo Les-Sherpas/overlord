@@ -68,6 +68,7 @@ fn load() -> LoadBody {
         queue_len: 0,
         capabilities: Vec::new(),
         grants: Vec::new(),
+        windows: Vec::new(),
         peers: Vec::new(),
         exec_mode: None,
     }
@@ -751,11 +752,17 @@ mod vault {
 
     use overlord_core::Error;
     use overlord_node_proto::vault::{
-        ClosedWhy, GrantInfo, Provider, VaultAnswer, VaultCall, VaultResultBody,
+        ClosedWhy, GrantInfo, Provider, VaultAnswer, VaultCall, VaultResultBody, Via, WindowInfo,
     };
     use overlord_node_proto::{AckBody, Body, MAJOR};
 
-    use super::{Central, LAPTOP, NodeEnd, central, hello, load};
+    use super::{Central, LAPTOP, Links, NodeEnd, central, hello, load};
+    use crate::caller::{Caller, Principal};
+    use crate::cli::Keyed;
+    use crate::cli::credential::get_credential;
+    use crate::rpc::backend::{Backend, SecretCommand};
+    use crate::rpc::fake::{FakeChild, FakeHost, FakeRpc};
+    use crate::vault::Registered;
 
     fn grant_info(id: &str) -> GrantInfo {
         GrantInfo {

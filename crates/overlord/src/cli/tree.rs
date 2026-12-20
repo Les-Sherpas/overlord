@@ -874,6 +874,19 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
                 Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),
+            ("get", keyed_verb("Give your session a credential through the open window of its vault (unlock_vault opens one): your bash tool reads it as the placeholder printed, filled only inside bash commands until the window closes, never shown. Prints {ref, placeholder, until_ts}.", vec![
+                Opt::positional("ref").help("op://Vault/Item/field or bw://<id>/<field>, as search_credential prints it"),
+            ])),
+        ])),
+        ("vault", group("the unlock window of the user's password manager: one per provider, opened on a node with Touch ID (or from the user's phone over SSH), read through by get_credential, search_credential and with_credentials until it closes", vec![
+            ("unlock", keyed_verb("Open the window of a vault: Touch ID on a node, its password sheet when Touch ID cannot run. A window open already is returned at once. Prints {provider, node, via, until_ts}; a refusal starts with its code (no_node, cancelled, timed_out, unavailable, role_denied, node_too_old, rekey, sign_in_failed).", vec![
+                Opt::string("vault").required().choices(["1password", "bitwarden"]).help("the password manager"),
+                Opt::int("duration-s").default_int(3600).help("seconds the window stays open, 1800 to 21600"),
+                Opt::string("reason").required().help("why, short and plain, e.g. \"AWS admin for the sesame rollout\": shown on the node (1 to 200)"),
+            ])),
+            ("lock", keyed_verb("Close the window of a vault now: every credential it gave a session is taken back. The main session or the user. Prints {provider, node, locked}.", vec![
+                Opt::string("vault").required().choices(["1password", "bitwarden"]).help("the password manager"),
+            ])),
         ])),
         ("config", group("settings: every runtime setting, and how each one changes", vec![
             ("get", keyed_verb("Read every runtime setting: its id, value, where it lives, whether a change applies live or at restart, and the verb that changes it; secrets read null.", vec![])),
@@ -929,15 +942,15 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
         ])),
         ("role", group("db: the workspace's roles: the built-in profiles and the custom ticket roles the main session makes at runtime", vec![
             ("list", keyed_verb("List the roles: the built-in profiles (lead, worker, documentalist, orchestrator; their shape is fixed) and this workspace's custom ticket roles, each with what it is for. A dispatch's or a schedule's `profile` names a ticket role: worker, documentalist or a custom one.", vec![])),
-            ("show", keyed_verb("Read one role: a built-in's description, or a custom role's whole row (placement, tool groups, vault, model, prompt).", vec![
+            ("show", keyed_verb("Read one role: a built-in's description, or a custom role's whole row (placement, tool groups, vault providers, model, prompt).", vec![
                 Opt::string("name").required().help("the role's name, as `role_list` shows it"),
             ])),
-            ("set", keyed_verb("Create or replace a custom ticket role of this workspace; every session running it is rebriefed.\n\nThe main session (on the user's approval in the panel) or the user. A role picks among the shapes overlord enforces: placement `scratch` (its own directory, no repository, no branch, worktree, merge slot or review; the guard refuses it every commit, push, pull request and merge) or `worktree` (a branch delivered through a pull request, as a worker); its tool groups beyond the ticket verbs (`memory`, `lens`); whether it uses the vault. The hard limits hold for every role: no session merges, a push to a protected branch stays refused. Refused for a built-in's name, a bad name, description or prompt, and a placement change while a session runs the role.", vec![
+            ("set", keyed_verb("Create or replace a custom ticket role of this workspace; every session running it is rebriefed.\n\nThe main session (on the user's approval in the panel) or the user. A role picks among the shapes overlord enforces: placement `scratch` (its own directory, no repository, no branch, worktree, merge slot or review; the guard refuses it every commit, push, pull request and merge) or `worktree` (a branch delivered through a pull request, as a worker); its tool groups beyond the ticket verbs (`memory`, `lens`); which vault providers it uses. The hard limits hold for every role: no session merges, a push to a protected branch stays refused. Refused for a built-in's name, a bad name, description or prompt, and a placement change while a session runs the role.", vec![
                 Opt::string("name").required().help("lowercase letters, digits and '-', a letter first, at most 32, e.g. generic"),
                 Opt::string("description").required().help("one line: what the role is for, shown in the dispatch help and the Schedules picker, e.g. runs a task: no repository, no pull request"),
                 Opt::string("placement").required().choices(["scratch", "worktree"]).help("scratch: its own directory, nothing committed, pushed or merged; worktree: a branch delivered through a pull request"),
                 Opt::strings("tools").help("tool groups beyond the ticket verbs, one per value: memory (memory_recall, memory_retain), lens (lens_set, lens_remove); default none"),
-                Opt::flag("vault").help("let its sessions use the vault (credential_grant, search_credential, with_credentials)"),
+                Opt::strings("vault").help("the vault providers its sessions use (unlock_vault, get_credential, credential_grant, search_credential, with_credentials): 1password, bitwarden, both comma-separated, or none; default none"),
                 Opt::string("icon").help("one emoji its sessions' homes show; default the stored one, else 🧩"),
                 Opt::string("model").help("provider/id its sessions start on; default its placement's built-in's model"),
                 Opt::string("prompt").required().help("its role prompt, read as the brief after the common prompt and its placement's shared parts: a template, prose, no <rule> tags"),

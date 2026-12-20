@@ -140,6 +140,64 @@ services:
     depends_on:
       node: { condition: service_started, restart: true }
 
+  # The vault node (design art-kteplztg §2): `overlord daemon --node <central> --vault-only`, as overlord-vault (uid 2600)
+  # in a container of its own, with its own state (vault-home: its node identity, `op`'s account and Secret Key, `bw`'s
+  # data) and its own helper token (vault.token, which the helper lets call ask, capabilities, keygen, seal, unlock and
+  # forget, never the node's). Joined as its own node (`overlord-mac-node vault setup`, e.g. loup-laptop-vault). It runs
+  # no session: nothing of the node container reaches its files. It shares the node's network namespace only to reach
+  # the hub through hub-forward; it listens on no port.
+  vault:
+    image: ${OVERLORD_SERVER_IMAGE}
+    command: [vault, --node, "${OVERLORD_NODE_CENTRAL:?OVERLORD_NODE_CENTRAL is unset in node.env}", --vault-only]
+    network_mode: service:node
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TZ: ${TZ:-UTC}
+      OVERLORD_NODE_HELPER_SOCKET: /run/overlord-vault-helper/helper.sock
+      OVERLORD_NODE_HELPER_TOKEN_FILE: /etc/overlord-mac-helper-vault.token
+      OVERLORD_VAULT_BLACKLIST: /etc/overlord-vault/blacklist.toml
+    volumes:
+      - vault-home:/var/lib/overlord-vault
+      - vault-helper-run:/run/overlord-vault-helper
+      - type: bind
+        source: ${OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE:-${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.config/overlord-mac-node/vault.token}
+        target: /etc/overlord-mac-helper-vault.token
+        read_only: true
+        bind: { create_host_path: false }
+      # The blacklist's directory (blacklist.toml in it, absent meaning an empty list), read once at the start.
+      - type: bind
+        source: ${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node/vault
+        target: /etc/overlord-vault
+        read_only: true
+        bind: { create_host_path: false }
+    depends_on:
+      node: { condition: service_started, restart: true }
+      vault-helper-bridge: { condition: service_started }
+
+  # helper-bridge's twin for the vault node: its socket in a volume only overlord-vault reaches (uid 2600, 0600).
+  vault-helper-bridge:
+    image: ${OVERLORD_SERVER_IMAGE}
+    user: "2600:2600"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - vault-helper-run:/run/overlord-vault-helper
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - /usr/bin/socat
+      - -t
+      - "660"
+      - UNIX-LISTEN:/run/overlord-vault-helper/helper.sock,fork,mode=0600,unlink-early
+      - TCP:host.docker.internal:${OVERLORD_MAC_HELPER_PORT:-47821}
+    command: []
+
   helper-bridge:
     image: ${OVERLORD_SERVER_IMAGE}
     user: "1000:1000"
@@ -167,3 +225,8 @@ volumes:
   # Named outright: `overlord-mac-node join` mounts it in a one-off container, outside compose.
   node-home:
     name: overlord-node-home
+  # vault-helper-bridge's socket; the image's /run/overlord-vault-helper is overlord-vault's, so the empty volume is too.
+  vault-helper-run:
+  # The vault node's state: named outright, for `overlord-mac-node vault setup`'s one-off join container.
+  vault-home:
+    name: overlord-vault-home

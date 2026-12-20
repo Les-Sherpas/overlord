@@ -8,7 +8,8 @@
 //!   session runs with the documentalist's standing, so the guard refuses it every commit, push, pull request and
 //!   merge) or `worktree` (a worktree and branch and the whole delivery cycle, the worker's standing and rules);
 //! - its [`ToolGroup`]s, a fixed catalogue of overlord tools on top of its ticket verbs;
-//! - whether it uses the vault (`credential_grant` and the rest);
+//! - which vault providers its sessions use (`credential_grant`, `unlock_vault`, `get_credential` and the rest), none
+//!   to all of [`Provider::ALL`];
 //! - its model (none: its placement's built-in's) and its prompt, read as its brief in place of the built-in's own part.
 //!
 //! The hard limits apply to every role whatever its row says: no session merges, a push to a protected branch and a
@@ -23,6 +24,7 @@ use overlord_core::Error;
 use overlord_core::json::repr;
 use overlord_core::template::{render, unknown_placeholders};
 use overlord_db::Db;
+use overlord_node_proto::vault::Provider;
 use rusqlite::{OptionalExtension as _, Row, params};
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -149,7 +151,9 @@ pub struct CustomRole {
     pub icon: String,
     pub placement: Placement,
     pub tools: Vec<ToolGroup>,
-    pub vault: bool,
+    /// The vault providers its sessions use (`1password`, `bitwarden`), in [`Provider::ALL`]'s order; empty: none.
+    #[schema(value_type = Vec<String>)]
+    pub vault: Vec<Provider>,
     /// Its sessions' model; `null`: its placement's built-in's.
     #[schema(required = true)]
     pub model: Option<String>,
@@ -172,7 +176,52 @@ impl CustomRole {
     }
 }
 
-const COLUMNS: &str = "name, description, icon, placement, tools, vault, model, prompt, created_by, created_ts, updated_ts";
+const COLUMNS: &str = "name, description, icon, placement, tools, vault_providers, model, prompt, created_by, created_ts, updated_ts";
+
+/// The vault providers a session of built-in `role` running custom role `custom` uses: the custom role's own, else
+/// both for a builder and the main session, none for any other.
+pub fn vault_providers(role: crate::profile::Role, custom: Option<&CustomRole>) -> Vec<Provider> {
+    use crate::profile::Role;
+    match custom {
+        Some(c) => c.vault.clone(),
+        None if matches!(role, Role::Builder | Role::Main) => Provider::ALL.to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// `providers` as a role keeps them: each once, in [`Provider::ALL`]'s order.
+pub fn vault_set(providers: &[Provider]) -> Vec<Provider> {
+    Provider::ALL
+        .into_iter()
+        .filter(|p| providers.contains(p))
+        .collect()
+}
+
+/// The providers `role set --vault` names: each value `1password`, `bitwarden`, a comma-separated list of them, or
+/// `none` alone.
+pub fn parse_vault(values: &[String]) -> Result<Vec<Provider>, Error> {
+    let names: Vec<&str> = values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names == ["none"] {
+        return Ok(Vec::new());
+    }
+    let providers = names
+        .iter()
+        .map(|name| {
+            Provider::parse(name).ok_or_else(|| {
+                Error::refused(format!(
+                    "vault {}: the providers are 1password and bitwarden, or none alone",
+                    repr(name)
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(vault_set(&providers))
+}
 
 fn role_row(r: &Row<'_>) -> rusqlite::Result<CustomRole> {
     let placement: String = r.get(3)?;
@@ -368,7 +417,7 @@ pub struct RoleSet<'a> {
     pub icon: Option<&'a str>,
     pub placement: Placement,
     pub tools: &'a [ToolGroup],
-    pub vault: bool,
+    pub vault: &'a [Provider],
     pub model: Option<&'a str>,
     pub prompt: &'a str,
     /// The session or `user` writing it.
@@ -462,13 +511,20 @@ pub fn set(db: &Db, key: &str, s: &RoleSet<'_>) -> Result<CustomRole, Error> {
     tools.dedup();
     let tools_json = serde_json::to_string(&tools.iter().map(|g| g.name()).collect::<Vec<_>>())
         .map_err(Error::internal)?;
+    let vault_json = serde_json::to_string(
+        &vault_set(s.vault)
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .map_err(Error::internal)?;
     let model = s.model.map(str::trim).filter(|m| !m.is_empty());
     db.tx(|conn| {
         conn.execute(
-            "INSERT INTO roles (workspace, name, description, icon, placement, tools, vault, model, prompt, created_by, created_ts, updated_ts)
+            "INSERT INTO roles (workspace, name, description, icon, placement, tools, vault_providers, model, prompt, created_by, created_ts, updated_ts)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)
              ON CONFLICT(workspace, name) DO UPDATE SET description=excluded.description, icon=excluded.icon,
-               placement=excluded.placement, tools=excluded.tools, vault=excluded.vault, model=excluded.model,
+               placement=excluded.placement, tools=excluded.tools, vault_providers=excluded.vault_providers, model=excluded.model,
                prompt=excluded.prompt, updated_ts=excluded.updated_ts",
             params![
                 key,
@@ -477,7 +533,7 @@ pub fn set(db: &Db, key: &str, s: &RoleSet<'_>) -> Result<CustomRole, Error> {
                 icon,
                 s.placement.name(),
                 tools_json,
-                s.vault,
+                vault_json,
                 model,
                 prompt,
                 s.by,
@@ -616,7 +672,7 @@ mod tests {
             icon: None,
             placement: Placement::Scratch,
             tools: &[ToolGroup::Memory],
-            vault: false,
+            vault: &[],
             model: None,
             prompt,
             by: "Main",

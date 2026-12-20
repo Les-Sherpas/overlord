@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
-use vault::{GrantInfo, VaultBody, VaultResultBody};
+use vault::{GrantInfo, VaultBody, VaultResultBody, WindowInfo};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
 pub const MAJOR: u32 = 1;
@@ -388,13 +388,18 @@ pub struct LoadBody {
     pub disk_free_bytes: u64,
     /// Spawns waiting to start.
     pub queue_len: u32,
-    /// What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`.
+    /// What the node can do beyond running sessions, as of its last probe: `vault:1password`, `vault:bitwarden`, and
+    /// on a vault node `vault-unlock` and `authenticate:biometric` or `authenticate:ssh`.
     /// Absent from a node older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
     /// The vault grants open on the node, no secret in them: a central that restarted learns them again here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<GrantInfo>,
+    /// The unlock windows open on the node (a vault node), no secret in them: a central that restarted learns them
+    /// again here. Absent from a node older than windows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowInfo>,
     /// Where the node's move to the central's release stands; absent when none is under way and the last did not
     /// fail, and from a node older than the self-upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]

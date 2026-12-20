@@ -20,11 +20,12 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 52] = [
+pub const DAEMON_SETTINGS: [&str; 53] = [
     crate::github_broker::TOKEN_SOURCE_SETTING,
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
     BACKUP_WORKSPACE,
+    crate::vault::route::SSH_FALLBACK_SETTING,
     "OVERLORD_BACKUP_RECIPIENT",
     "SOPS_AGE_KEY_FILE",
     "OVERLORD_OTEL_ENABLED",
@@ -878,6 +879,24 @@ pub const DAEMON_ROWS: &[DaemonRow] = &[
                 "backup.workspace is a workspace's key, an absolute path such as /path/to/workspace, not {}",
                 repr(v)
             )))
+        },
+        warning: None,
+        control: text_mono,
+        fallback: None,
+    },
+    DaemonRow {
+        id: crate::vault::route::SSH_FALLBACK_SETTING,
+        name: crate::vault::route::SSH_FALLBACK_SETTING,
+        section: Section::Nodes,
+        label: "Vault window from your phone",
+        note: || {
+            "For every workspace on this Mac: the SSH destination (user@host) where the user opens a vault window from their phone when no node can open one by itself; `unlock_vault` names `ssh <it>` when it finds none. Unset, it names nothing.".to_owned()
+        },
+        applies: Applies::Live,
+        current: |env| Ok(vault_ssh_fallback(env)?.unwrap_or_default()),
+        check: |_, v| match crate::vault::route::ssh_fallback_problem(v) {
+            Some(problem) => Err(Error::refused(problem)),
+            None => Ok(()),
         },
         warning: None,
         control: text_mono,

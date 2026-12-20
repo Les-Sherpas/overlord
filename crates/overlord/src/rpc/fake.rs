@@ -13,7 +13,7 @@ use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, WatchStream};
+use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{Queue, WatchCursor, WatchFrame};
@@ -333,6 +333,29 @@ impl FakeRpc {
         Ok(dir.to_owned())
     }
 
+    /// A secret command, recorded `secret A <kind> <secret>` (never its value): a registered one answers the
+    /// placeholder `$$SEC<n>$$`, `n` counting the registrations, a revoked one `{}`.
+    fn secret(&mut self, session: &str, command: &SecretCommand) -> Result<Value, Error> {
+        self.running(session)?;
+        let (kind, secret) = match command {
+            SecretCommand::Register { secret, .. } | SecretCommand::Revoke { secret } => {
+                (command.kind(), secret)
+            }
+        };
+        self.calls.push(format!("secret {session} {kind} {secret}"));
+        Ok(match command {
+            SecretCommand::Register { secret, .. } => {
+                let n = self
+                    .calls
+                    .iter()
+                    .filter(|c| c.contains(" register_secret "))
+                    .count();
+                json!({ "secret": secret, "placeholder": format!("$$SEC{n}$$") })
+            }
+            SecretCommand::Revoke { .. } => json!({}),
+        })
+    }
+
     fn command(&mut self, session: &str, command: &AgentCommand) -> Result<Value, Error> {
         let child = self.running(session)?;
         let answer = match command {
@@ -541,6 +564,9 @@ impl Backend for FakeHost {
     }
     fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
         self.reply("command", |r| r.command(session, command))
+    }
+    fn secret<'a>(&'a self, session: &'a str, command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        self.reply("secret", |r| r.secret(session, command))
     }
     fn steer<'a>(
         &'a self,

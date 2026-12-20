@@ -4,6 +4,8 @@
 
 use overlord_node_proto::vault::{FoundItem, SEARCH_ITEMS_MAX};
 
+use super::blacklist::{Blacklist, ItemIds};
+
 /// How well `title` matches `query`, lower better: 0 the same title, 1 it starts with the query, 2 it holds it, 3 it
 /// holds each of its words; none when it matches none of these.
 pub fn score(title: &str, query: &str) -> Option<u8> {
@@ -73,6 +75,36 @@ impl Scope {
                     names_one(vault, vaults) && names_one(item, names)
                 })
         })
+    }
+}
+
+/// Which items a search returns and reads the fields of: those a grant's [`Scope`] covers, or, through a vault node's
+/// window, every item its [`Blacklist`] does not hold (matched by ids alone).
+#[derive(Debug, Clone, Copy)]
+pub enum Within<'a> {
+    Scope(&'a Scope),
+    Unlisted(&'a Blacklist),
+}
+
+impl Within<'_> {
+    /// Whether a 1Password item is within: its title and id, in a vault of that name and id.
+    pub fn keeps_op(&self, vault_name: &str, vault_id: &str, title: &str, id: &str) -> bool {
+        match self {
+            Within::Scope(scope) => scope.covers(&[vault_name, vault_id], &[title, id]),
+            Within::Unlisted(blacklist) => !blacklist.blocks(&ItemIds::Op {
+                vault: vault_id.to_owned(),
+                item: id.to_owned(),
+            }),
+        }
+    }
+
+    /// Whether a Bitwarden item known by `ids`, named `name`, is within.
+    pub fn keeps_bw(&self, name: &str, ids: &ItemIds) -> bool {
+        match (self, ids) {
+            (Within::Scope(scope), ItemIds::Bw { item, .. }) => scope.covers(&[], &[name, item]),
+            (Within::Scope(_), ItemIds::Op { .. }) => false,
+            (Within::Unlisted(blacklist), ids) => !blacklist.blocks(ids),
+        }
     }
 }
 

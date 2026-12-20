@@ -32,6 +32,88 @@ pub const RESOLVE_REFS_MAX: usize = 32;
 /// The most items a `found` answer lists.
 pub const SEARCH_ITEMS_MAX: usize = 10;
 
+/// The shortest unlock window, in seconds: thirty minutes.
+pub const WINDOW_MIN_S: u32 = 30 * 60;
+/// The longest unlock window, in seconds: six hours.
+pub const WINDOW_MAX_S: u32 = 6 * 3600;
+/// How long the node waits for Touch ID, then for the password sheet, before it refuses `timed_out`.
+pub const UNLOCK_WITHIN_S: u32 = 180;
+/// The capability a node advertises when it answers the window calls ([`VaultCall::Unlock`], [`VaultCall::Lock`],
+/// [`VaultCall::Find`], [`VaultCall::Read`]). The central refuses those calls to a node without it, `node_too_old`.
+pub const CAPABILITY_UNLOCK: &str = "vault-unlock";
+
+/// How a vault node opens a window: by itself on the central's `unlock` (Touch ID or the Mac's password sheet), or
+/// only from an SSH login on its own machine (the central's fallback, which never receives `unlock`). Advertised as
+/// `authenticate:<how>` beside `vault:<provider>`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Authenticate {
+    Biometric,
+    Ssh,
+}
+
+impl Authenticate {
+    pub const ALL: [Authenticate; 2] = [Authenticate::Biometric, Authenticate::Ssh];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Authenticate::Biometric => "biometric",
+            Authenticate::Ssh => "ssh",
+        }
+    }
+
+    /// `authenticate:biometric`, `authenticate:ssh`.
+    pub fn capability(self) -> String {
+        format!("authenticate:{}", self.as_str())
+    }
+
+    /// The way `capabilities` advertise, if any: the first in [`Authenticate::ALL`]'s order.
+    pub fn of_capabilities(capabilities: &[String]) -> Option<Authenticate> {
+        Authenticate::ALL
+            .into_iter()
+            .find(|how| capabilities.iter().any(|c| *c == how.capability()))
+    }
+}
+
+/// How a window was opened: Touch ID, the password typed in the Mac's sheet, or the password typed in an SSH login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    Biometric,
+    Password,
+    Ssh,
+}
+
+impl Via {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Via::Biometric => "biometric",
+            Via::Password => "password",
+            Via::Ssh => "ssh",
+        }
+    }
+}
+
+/// An open unlock window, as the node reports it in `load`, `unlocked` and `window_closed`: one per provider per
+/// vault node, workspace-wide (any allowed session reads through it), no secret in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowInfo {
+    pub provider: Provider,
+    pub via: Via,
+    /// The session whose `unlock_vault` opened it; none when it opened from an SSH login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
+    /// Why, as the central said it; none when it opened from an SSH login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When it opened (epoch seconds).
+    pub opened_ts: f64,
+    /// When it closes (epoch seconds).
+    pub until_ts: f64,
+}
+
 /// A password manager a node can grant access to.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -216,6 +298,39 @@ pub enum VaultCall {
         #[serde(default)]
         session: Option<String>,
     },
+    /// Open `provider`'s window: Touch ID on the node, the password sheet when Touch ID cannot run, then the node signs
+    /// in. A window open already is answered as it is (`reused`, no prompt, its own `until_ts`); an unlock under way
+    /// is joined (one prompt per provider). Sent only to a node advertising [`CAPABILITY_UNLOCK`] and
+    /// `authenticate:biometric`.
+    Unlock {
+        provider: Provider,
+        #[schemars(range(min = WINDOW_MIN_S, max = WINDOW_MAX_S))]
+        duration_s: u32,
+        /// Why, shown to the user quoted as the central's words: 1 to 200 characters.
+        #[schemars(length(min = 1, max = 200))]
+        reason: String,
+        /// The session that asks, as the central authenticated it: shown to the user.
+        session: String,
+    },
+    /// Close `provider`'s window now: the node signs out. Answered `locked` whether or not one was open.
+    Lock {
+        provider: Provider,
+        /// Who locks: a session, or `user` from the panel. Kept in the node's log only.
+        session: String,
+    },
+    /// Find items of `provider`'s open window whose title matches `query`, blacklisted ones left out: refs only.
+    Find {
+        provider: Provider,
+        query: String,
+        session: String,
+    },
+    /// The values `refs` name, through the open window of their provider (each ref of the same one). A ref whose
+    /// item resolves to a blacklisted id, or whose ids cannot be resolved, refuses the whole call `blacklisted`.
+    Read {
+        #[schemars(length(min = 1, max = RESOLVE_REFS_MAX))]
+        refs: Vec<String>,
+        session: String,
+    },
 }
 
 impl VaultCall {
@@ -223,11 +338,26 @@ impl VaultCall {
     /// predating session binding).
     pub fn session(&self) -> Option<&str> {
         match self {
-            VaultCall::Grant { session, .. } => Some(session),
             VaultCall::Search { session, .. }
             | VaultCall::Resolve { session, .. }
             | VaultCall::Revoke { session, .. } => session.as_deref(),
+            VaultCall::Grant { session, .. }
+            | VaultCall::Unlock { session, .. }
+            | VaultCall::Lock { session, .. }
+            | VaultCall::Find { session, .. }
+            | VaultCall::Read { session, .. } => Some(session),
         }
+    }
+
+    /// Whether the call is one of the window calls, which only a node advertising [`CAPABILITY_UNLOCK`] answers.
+    pub const fn is_window_call(&self) -> bool {
+        matches!(
+            self,
+            VaultCall::Unlock { .. }
+                | VaultCall::Lock { .. }
+                | VaultCall::Find { .. }
+                | VaultCall::Read { .. }
+        )
     }
 }
 
@@ -368,6 +498,14 @@ pub enum VaultRefusal {
     Busy,
     /// The call does not fit (a duration out of range, an empty reason, no session or no items).
     Invalid,
+    /// A ref names an item the node's blacklist holds (by its resolved id), or one whose ids could not be resolved,
+    /// or the blacklist file does not parse: the node refuses every read then.
+    Blacklisted,
+    /// No window of the provider is open on the node.
+    NoWindow,
+    /// The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not
+    /// re-seal: the user runs the Mac's vault setup.
+    Rekey,
 }
 
 impl VaultRefusal {
@@ -384,6 +522,9 @@ impl VaultRefusal {
             VaultRefusal::Exhausted => "exhausted",
             VaultRefusal::Busy => "busy",
             VaultRefusal::Invalid => "invalid",
+            VaultRefusal::Blacklisted => "blacklisted",
+            VaultRefusal::NoWindow => "no_window",
+            VaultRefusal::Rekey => "rekey",
         }
     }
 }

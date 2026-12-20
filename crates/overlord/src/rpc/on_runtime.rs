@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, WatchStream};
+use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
@@ -129,6 +129,10 @@ impl Backend for OnRuntime {
     fn command<'a>(&'a self, session: &'a str, command: &'a AgentCommand) -> BoxFuture<'a, Value> {
         let (inner, session, command) = (self.inner(), session.to_owned(), command.clone());
         self.on(async move { inner.command(&session, &command).await })
+    }
+    fn secret<'a>(&'a self, session: &'a str, command: &'a SecretCommand) -> BoxFuture<'a, Value> {
+        let (inner, session, command) = (self.inner(), session.to_owned(), command.clone());
+        self.on(async move { inner.secret(&session, &command).await })
     }
     fn steer<'a>(
         &'a self,

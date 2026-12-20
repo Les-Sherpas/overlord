@@ -4,7 +4,7 @@
 # ambient set only what the systemd unit it replaces gave (spec §2). Nothing here caps CPU, memory, processes or files.
 set -euo pipefail
 
-role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
+role=${1:?role: setup, overlord, vault, mimic, vigie, chrome, caddy}
 shift || true
 lib=/usr/local/lib/overlord-server
 
@@ -32,6 +32,18 @@ case $role in
   overlord)
     export HOME=/var/lib/overlord USER=overlord LOGNAME=overlord SHELL=/usr/bin/zsh
     drop overlord /var/lib/overlord - /opt/overlord/bin/overlord daemon "$@"
+    ;;
+  vault)
+    # A vault node (`overlord daemon --node <central> --vault-only …`): its own account, so no session of the node
+    # container (overlord) reads its state, its helper token or its vault CLIs' config.
+    # `vault join <central> <code>` enrolls it (a one-off container: `overlord-stack vault-join`,
+    # `overlord-mac-node vault setup`).
+    umask 0077
+    export HOME=/var/lib/overlord-vault USER=overlord-vault LOGNAME=overlord-vault SHELL=/usr/sbin/nologin
+    if [ "${1:-}" = join ]; then
+      drop overlord-vault /var/lib/overlord-vault - /opt/overlord/bin/overlord node join "${2:?central}" "${3:?code}"
+    fi
+    drop overlord-vault /var/lib/overlord-vault - /opt/overlord/bin/overlord daemon "$@"
     ;;
   mimic)
     umask 0077

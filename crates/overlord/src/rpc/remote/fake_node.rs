@@ -130,7 +130,11 @@ impl Probe for NodeProbe {
     }
 
     fn load(&self) -> LoadBody {
-        let (capabilities, grants) = self
+        let crate::node::node_vault::NodeVaultFacts {
+            capabilities,
+            grants,
+            windows,
+        } = self
             .vault
             .as_ref()
             .map_or_else(Default::default, |v| v.facts());
@@ -143,6 +147,7 @@ impl Probe for NodeProbe {
             queue_len: 0,
             capabilities,
             grants,
+            windows,
             peers: Vec::new(),
             exec_mode: Some(*self.exec_mode.lock().unwrap()),
         }

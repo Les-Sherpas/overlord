@@ -138,7 +138,8 @@ fn ready_frame(entry: &mut Entry, frame: &Map<String, Value>) {
     }
 }
 
-/// The child's answer to a request: its `data`, or a refusal naming the command and the child's error.
+/// The child's answer to a request: its `data`, or a refusal naming the command, the child's error and its `code`
+/// when it gave one (`… [secrets_disabled]`).
 fn response_frame(entry: &mut Entry, session: &str, frame: &Map<String, Value>) {
     let Some(reply) = text_of(frame, "id").and_then(|id| entry.pending.remove(&id)) else {
         return;
@@ -147,9 +148,10 @@ fn response_frame(entry: &mut Entry, session: &str, frame: &Map<String, Value>) 
         Ok(frame.get("data").cloned().unwrap_or(Value::Null))
     } else {
         Err(Error::refused(format!(
-            "rpc {session} {}: {}",
+            "rpc {session} {}: {}{}",
             text_of(frame, "command").unwrap_or_else(|| "?".to_owned()),
-            text_of(frame, "error").unwrap_or_else(|| "failed".to_owned())
+            text_of(frame, "error").unwrap_or_else(|| "failed".to_owned()),
+            text_of(frame, "code").map_or_else(String::new, |code| format!(" [{code}]"))
         )))
     };
     let _ = reply.send(answer);

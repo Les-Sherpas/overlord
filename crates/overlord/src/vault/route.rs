@@ -1,9 +1,11 @@
-//! Which node a new grant goes to (spec section 2, D3): the first online node advertising `vault:<provider>`, ordered
-//! by the workspace setting `vault.node-preference` (node names, comma-separated; the names it lists first, in its
-//! order), then by node id.
+//! Which node a new grant or unlock window goes to (spec section 2, D3): the first online node advertising
+//! `vault:<provider>` (a window: and `vault-unlock` and `authenticate:biometric`, since a node that opens windows only
+//! from an SSH login never receives `unlock`), ordered by the workspace setting `vault.node-preference` (node names,
+//! comma-separated; the names it lists first, in its order), then by node id. With no such node, the daemon setting
+//! `vault.ssh-fallback` names where the user opens a window from their phone.
 
 use overlord_core::Error;
-use overlord_node_proto::vault::Provider;
+use overlord_node_proto::vault::{Authenticate, CAPABILITY_UNLOCK, Provider};
 
 use crate::node::link::LiveNode;
 
@@ -58,16 +60,7 @@ pub fn choose_node(
             "no node is enrolled: a vault grant is held by a node (`node enroll`)".to_owned(),
         );
     }
-    let mut ordered: Vec<&LiveNode> = live.iter().collect();
-    ordered.sort_by(|a, b| {
-        let rank = |n: &LiveNode| {
-            preference
-                .iter()
-                .position(|name| *name == n.name)
-                .unwrap_or(usize::MAX)
-        };
-        rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id))
-    });
+    let ordered = ordered(live, preference);
     let mut why = Vec::with_capacity(ordered.len());
     for node in ordered {
         if !node.online {
@@ -101,7 +94,9 @@ mod tests {
     use overlord_node_proto::vault::Provider;
     use overlord_node_proto::{LoadBody, NodeId};
 
-    use super::{check_preference, choose_node, preference_of};
+    use super::{
+        check_preference, choose_node, choose_unlock_node, preference_of, ssh_fallback_problem,
+    };
     use crate::node::link::LiveNode;
 
     fn node(id: &str, name: &str, online: bool, capabilities: &[&str]) -> LiveNode {
@@ -120,6 +115,7 @@ mod tests {
                 queue_len: 0,
                 capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
                 grants: Vec::new(),
+                windows: Vec::new(),
                 peers: Vec::new(),
                 exec_mode: None,
             }),

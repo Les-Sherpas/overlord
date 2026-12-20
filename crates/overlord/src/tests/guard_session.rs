@@ -734,7 +734,7 @@ fn a_vault_habit_is_refused_with_the_grant_tools_and_what_was_caught() {
     let text = reason(&hit(Rule::VaultHabit, "op read"), Some(&worker()));
     assert_eq!(
         text,
-        "overlord guard: refused before it ran (rule `vault-habit`): op read\nCredentials come only from credential_grant, search_credential and with_credentials. op read was refused."
+        "overlord guard: refused before it ran (rule `vault-habit`): op read\nCredentials come only from unlock_vault, get_credential, search_credential, with_credentials and credential_grant. op read was refused."
     );
 }
 

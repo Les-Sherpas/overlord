@@ -71,8 +71,80 @@ pub enum Asked {
     TimedOut,
 }
 
+/// What the Mac's helper reports it can unlock (`capabilities`, the vault token's): whether Touch ID can decrypt
+/// now, and which providers have a sealed password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperCapabilities {
+    pub biometric: bool,
+    pub sealed: Vec<Provider>,
+}
+
+impl HelperCapabilities {
+    /// `capabilities`' stdout: `{"biometric":bool,"providers":{"1password":{"sealed":bool},…}}`, other fields
+    /// ignored.
+    pub fn parse(stdout: &str) -> Result<HelperCapabilities, String> {
+        #[derive(serde::Deserialize)]
+        struct Sealed {
+            #[serde(default)]
+            sealed: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Reported {
+            #[serde(default)]
+            biometric: bool,
+            #[serde(default)]
+            providers: std::collections::BTreeMap<String, Sealed>,
+        }
+        let reported: Reported = serde_json::from_str(stdout.trim())
+            .map_err(|e| format!("the helper's capabilities are not JSON: {e}"))?;
+        Ok(HelperCapabilities {
+            biometric: reported.biometric,
+            sealed: Provider::ALL
+                .into_iter()
+                .filter(|p| reported.providers.get(p.as_str()).is_some_and(|s| s.sealed))
+                .collect(),
+        })
+    }
+}
+
+/// The helper's answer to `unlock`.
+#[derive(Debug)]
+pub enum UnlockAnswer {
+    /// The master password: decrypted with Touch ID, or typed in the sheet.
+    Password(Secret),
+    Cancelled,
+    TimedOut,
+    /// Touch ID cannot run (no finger, lid closed, no sealed file), or no helper.
+    Unavailable,
+    /// The enrolled fingers changed: the sealed file needs a new identity.
+    Rekey,
+    /// age or its plugin failed otherwise: their words.
+    Failed(String),
+}
+
 /// The machine's approval, prompt and password store.
 pub trait VaultPlatform: Send + Sync + fmt::Debug {
+    /// What a vault node can unlock here; none when no helper answers.
+    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>>;
+
+    /// Unlock `provider`: Touch ID on its sealed password, or with `sheet` the Mac's password sheet, showing `reason`,
+    /// at most `timeout`.
+    fn unlock<'a>(
+        &'a self,
+        provider: Provider,
+        reason: &'a str,
+        timeout: Duration,
+        sheet: bool,
+    ) -> Pending<'a, UnlockAnswer>;
+
+    /// Seal `secret` (a password that just signed in) as `provider`'s, after a new identity when `keygen`.
+    fn reseal<'a>(
+        &'a self,
+        provider: Provider,
+        secret: &'a Secret,
+        keygen: bool,
+    ) -> Pending<'a, Result<(), String>>;
+
     /// Whether an approval can be drawn here: what the capability probe asks.
     fn check(&self) -> Pending<'_, bool>;
 
@@ -265,7 +337,98 @@ fn parse_answer(answer: &[u8]) -> Result<HelperRun, String> {
     })
 }
 
+/// `unlock`'s exit code and output as an answer: 0 the password on stdout, 1 cancelled, 2 timed out, 4 unavailable,
+/// 5 rekey, 6 failed (age's words on stderr); anything else failed.
+pub(crate) fn unlock_answer(run: HelperRun) -> UnlockAnswer {
+    match run.code {
+        Some(0) if !run.stdout.is_empty() => UnlockAnswer::Password(Secret::new(run.stdout)),
+        Some(1) => UnlockAnswer::Cancelled,
+        Some(2) => UnlockAnswer::TimedOut,
+        Some(4) => UnlockAnswer::Unavailable,
+        Some(5) => UnlockAnswer::Rekey,
+        code => UnlockAnswer::Failed(format!(
+            "the helper's unlock exited {code:?}: {}",
+            super::cli::cut(&run.stderr)
+        )),
+    }
+}
+
 impl VaultPlatform for MacHelper {
+    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+        Box::pin(async move {
+            let run = self
+                .run(&["capabilities"], None, Duration::from_secs(10))
+                .await?;
+            if run.code != Some(0) {
+                tracing::info!(
+                    "node vault: the helper's capabilities exited {:?}: {}",
+                    run.code,
+                    super::cli::cut(&run.stderr)
+                );
+                return None;
+            }
+            HelperCapabilities::parse(&run.stdout)
+                .map_err(|why| tracing::warn!("node vault: {why}"))
+                .ok()
+        })
+    }
+
+    fn unlock<'a>(
+        &'a self,
+        provider: Provider,
+        reason: &'a str,
+        timeout: Duration,
+        sheet: bool,
+    ) -> Pending<'a, UnlockAnswer> {
+        Box::pin(async move {
+            let seconds = timeout.as_secs().to_string();
+            let mut args = vec!["unlock", provider.as_str()];
+            if sheet {
+                args.push("--password-sheet");
+            }
+            args.extend(["--reason", reason, "--timeout", &seconds]);
+            match self.run(&args, None, timeout).await {
+                Some(run) => unlock_answer(run),
+                None => UnlockAnswer::TimedOut,
+            }
+        })
+    }
+
+    fn reseal<'a>(
+        &'a self,
+        provider: Provider,
+        secret: &'a Secret,
+        keygen: bool,
+    ) -> Pending<'a, Result<(), String>> {
+        Box::pin(async move {
+            let within = Duration::from_secs(60);
+            if keygen {
+                match self.run(&["keygen", provider.as_str()], None, within).await {
+                    Some(run) if run.code == Some(0) => {}
+                    Some(run) => {
+                        return Err(format!(
+                            "the helper's keygen failed: {}",
+                            super::cli::cut(&run.stderr)
+                        ));
+                    }
+                    None => return Err("the helper's keygen did not run".to_owned()),
+                }
+            }
+            let args = ["seal", provider.as_str(), "--from-stdin"];
+            match self
+                .run(&args, Some(secret.expose().as_bytes()), within)
+                .await
+            {
+                Some(run) if run.code == Some(0) => Ok(()),
+                Some(run) => Err(format!(
+                    "the helper did not seal the password: {}",
+                    super::cli::cut(&run.stderr)
+                )),
+                None => Err("the helper's seal did not run".to_owned()),
+            }
+        })
+    }
+
     fn check(&self) -> Pending<'_, bool> {
         Box::pin(async move {
             self.run(&["check"], None, Duration::from_secs(10))

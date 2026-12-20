@@ -67,6 +67,7 @@ fn load(queue_len: u32, memory_gib: u64, disk_gib: u64) -> LoadBody {
         queue_len,
         capabilities: Vec::new(),
         grants: Vec::new(),
+        windows: Vec::new(),
         peers: Vec::new(),
         exec_mode: None,
     }
@@ -306,4 +307,15 @@ fn a_node_under_the_workspace_s_disk_floor_takes_no_work_by_capability_but_its_n
         lands(&db, &live, &asks(Some("laptop"), None, false, &[])),
         Ok(Some("laptop".to_owned()))
     );
+}
+
+#[test]
+fn a_vault_only_node_is_never_a_placement_candidate() {
+    let (db, mut live) = registry();
+    let laptop = live.iter_mut().find(|n| n.name == "laptop").unwrap();
+    laptop.hello.as_mut().unwrap().caps.session_layer = 0;
+    let states = node_states(&db, &live).unwrap();
+    let by = |name: &str| states.iter().find(|n| n.name == name).unwrap().clone();
+    assert!(!by("laptop").online, "a node running no session takes none");
+    assert!(by("mini").online, "a node with a session layer still does");
 }
