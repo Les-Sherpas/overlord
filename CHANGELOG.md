@@ -2,6 +2,18 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [16.2.0](https://github.com/Les-Sherpas/overlord/compare/v16.1.0...v16.2.0) (2026-12-20)
+
+
+### Features
+
+* **tasks:** remove the obsolete Asks panel from the Tasks page ([#403](https://github.com/Les-Sherpas/overlord/issues/403)) ([ff89a2b](https://github.com/Les-Sherpas/overlord/commit/ff89a2b2abb65764e6f15feca027748b405351c0))
+
+
+### Bug Fixes
+
+* **mac-node:** hide the home's Mac-side controls from the node's sessions ([#405](https://github.com/Les-Sherpas/overlord/issues/405)) ([ac9cf17](https://github.com/Les-Sherpas/overlord/commit/ac9cf171465739899d82d46d10c0b67d01c7f370))
+
 ## [16.1.0](https://github.com/Les-Sherpas/overlord/compare/v16.0.0...v16.1.0) (2026-12-20)
 
 
