@@ -2,6 +2,19 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.1.0](https://github.com/Les-Sherpas/overlord/compare/v17.0.0...v17.1.0) (2026-12-20)
+
+
+### Features
+
+* **omp:** run the Les Sherpas omp 19.8.6-spare.1, which holds vault secrets per tool ([#410](https://github.com/Les-Sherpas/overlord/issues/410)) ([718e139](https://github.com/Les-Sherpas/overlord/commit/718e1396a672c9d7ff5b3651342453e3f0734dba))
+
+
+### Bug Fixes
+
+* **plugins:** plugin screens follow a live theme switch ([#413](https://github.com/Les-Sherpas/overlord/issues/413)) ([373e80c](https://github.com/Les-Sherpas/overlord/commit/373e80cc190f9e565a38fa39d0418f49748d471b))
+* **web:** panel tooltips follow the theme ([#412](https://github.com/Les-Sherpas/overlord/issues/412)) ([aa9a0b5](https://github.com/Les-Sherpas/overlord/commit/aa9a0b5fe3b9f618df444985e77c0df9d2f6fbda))
+
 ## [17.0.0](https://github.com/Les-Sherpas/overlord/compare/v16.2.0...v17.0.0) (2026-12-20)
 
 
