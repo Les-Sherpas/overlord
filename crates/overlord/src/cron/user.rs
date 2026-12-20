@@ -660,13 +660,13 @@ pub fn edit(
         let ask = RepoAsk::read(&db, key, &validated.profile, validated.repo.as_deref())?;
         (validated, ask)
     };
-    let resolved = ask.resolve(repos, key)?;
     if let Some(title) = &change.title {
         check_title(title)?;
     }
     if let Some(schedule) = &change.schedule {
         trigger(schedule)?;
     }
+    let resolved = ask.resolve(repos, key)?;
     let model = change
         .model
         .as_ref()
