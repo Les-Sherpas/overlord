@@ -33,7 +33,8 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mac-node-test-"));
   bin = join(home, "bin");
   mkdirSync(bin);
-  // The compiled "helper": its arguments and stdin as JSON on stdout, "helper-err" on stderr, exit FAKE_EXIT.
+  // The compiled "helper": its arguments and stdin as JSON on stdout and appended to $HOME/helper-calls (host-exec's
+  // confirm sends the helper's stdout nowhere), "helper-err" on stderr, exit FAKE_EXIT.
   script(
     "swiftc",
     `out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
@@ -41,7 +42,9 @@ echo compiled >>"$HOME/compiles"
 if [ -n "\${FAKE_SWIFTC_FAIL:-}" ]; then echo "error: no SDK" >&2; exit 1; fi
 cat >"$out" <<'EOF'
 #!/bin/bash
-python3 -c 'import json, sys; print(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}))' "$@"
+call=$(python3 -c 'import json, sys; print(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}))' "$@")
+printf '%s\\n' "$call"
+printf '%s\\n' "$call" >>"$HOME/helper-calls"
 echo helper-err >&2
 exit "\${FAKE_EXIT:-0}"
 EOF`,
@@ -168,6 +171,20 @@ describe("compose.yml", () => {
       });
     }
     expect(mounts("vault")).toContain("vault.token");
+  });
+
+  it("gives the node neither the vault token (which may call host-exec) nor anything under the Mac's Library/", () => {
+    const node = JSON.stringify(composeFile().services["node"]?.volumes ?? []);
+    expect(node).not.toContain("vault.token");
+    expect(node).not.toContain("Library/");
+  });
+
+  it("lets vault-helper-bridge wait 780 s for an answer: a 120 s confirm then a command of up to 600 s", () => {
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { entrypoint?: string[] }>;
+    };
+    const entrypoint = compose.services["vault-helper-bridge"]?.entrypoint ?? [];
+    expect(entrypoint[entrypoint.indexOf("-t") + 1]).toBe("780");
   });
 
   it("gives the node no Mac SSH agent", () => {
@@ -382,6 +399,365 @@ describe("overlord-mac-helper tokens", () => {
       expect(r.stderr).toContain("holds the same token");
     }
     expect(compiles()).toBe(0);
+  });
+});
+
+// host-exec (overlord-mac-host-exec): a command on macOS itself for the vault token, through the wrapper's real wire.
+// The login shell is $SHELL=/bin/bash here (bash -l on Linux, HOME the temp home); commands are named by absolute path,
+// since a login shell may reset PATH.
+describe("overlord-mac-helper host-exec", () => {
+  beforeEach(() => {
+    writeToken();
+    writeVaultToken();
+  });
+
+  const NEVER_ASK = ["--mode", "never-ask", "--who", "main session", "--timeout", "10"];
+  const PRINT_ARGV = [
+    "/usr/bin/python3",
+    "-c",
+    "import json, sys; print(json.dumps(sys.argv[1:]))",
+  ];
+  const grantFile = (): string =>
+    join(home, "Library/Application Support/overlord-mac-helper/host-exec.grant");
+  const ran = (): string => join(home, "ran");
+  const touchRan = (): string[] => ["/usr/bin/touch", join(home, "ran")];
+
+  /** The NUL-terminated argv host-exec reads on stdin. */
+  const nulArgv = (argv: readonly string[]): string => argv.map((a) => `${a}\0`).join("");
+
+  /** One host-exec request; its response lines as a map (stdout, stderr and detail decoded). */
+  function hostExec(
+    options: readonly string[],
+    stdin: string,
+    extra: Record<string, string> = {},
+    token = VAULT_TOKEN,
+  ) {
+    const r = call(request(["host-exec", ...options], stdin, token), {
+      SHELL: "/bin/bash",
+      ...extra,
+    });
+    const lines = r.stdout.split("\n");
+    const fields: Record<string, string> = {};
+    for (const line of lines.slice(1, -1)) {
+      const space = line.indexOf(" ");
+      fields[line.slice(0, space)] = line.slice(space + 1);
+    }
+    return {
+      code: r.code,
+      stderr: r.stderr,
+      magic: lines[0],
+      keys: lines.slice(1, -1).map((l) => l.slice(0, l.indexOf(" "))),
+      fields,
+      stdout: unb64(fields["stdout"] ?? ""),
+      commandStderr: unb64(fields["stderr"] ?? ""),
+      detail: unb64(fields["detail"] ?? ""),
+    };
+  }
+
+  /** The helper's confirm calls so far: their arguments and the text on their stdin. */
+  const confirms = (): { args: string[]; stdin: string }[] =>
+    existsSync(join(home, "helper-calls"))
+      ? readFileSync(join(home, "helper-calls"), "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((l) => JSON.parse(l) as { args: string[]; stdin: string })
+          .filter((c) => c.args[0] === "confirm")
+      : [];
+
+  function writeConfig(text: string): void {
+    writeFileSync(join(home, ".config/overlord-mac-node/config"), text);
+  }
+
+  it("answers the contract's lines in order, the command's stdout and exit code", () => {
+    const r = hostExec(NEVER_ASK, nulArgv(["/bin/sh", "-c", "echo out; echo err >&2; exit 7"]));
+    expect(r.code).toBe(0);
+    expect(r.magic).toBe("overlord-host-exec/1");
+    expect(r.keys).toEqual([
+      "outcome",
+      "mode",
+      "until",
+      "exit",
+      "killed",
+      "duration-ms",
+      "stdout-truncated",
+      "stderr-truncated",
+      "stdout",
+      "stderr",
+      "detail",
+    ]);
+    expect(r.fields).toMatchObject({
+      outcome: "ran",
+      mode: "never-ask",
+      until: "0",
+      exit: "7",
+      killed: "0",
+    });
+    expect([r.stdout, r.commandStderr, r.detail]).toEqual(["out\n", "err\n", ""]);
+    expect(Number(r.fields["duration-ms"])).toBeGreaterThanOrEqual(0);
+    expect(confirms()).toHaveLength(0);
+  });
+
+  it("hands the command its argv exactly, through no shell string", () => {
+    const args = [
+      "two  words",
+      `"double" 'single'`,
+      "$(touch pwned)",
+      "; touch pwned",
+      "`touch pwned`",
+      "line\nbreak",
+      "",
+      "trailing\\",
+    ];
+    const r = hostExec([...NEVER_ASK, "--cwd", home], nulArgv([...PRINT_ARGV, ...args]));
+    expect(r.fields["outcome"]).toBe("ran");
+    expect(r.fields["exit"]).toBe("0");
+    expect(JSON.parse(r.stdout)).toEqual(args);
+    expect(existsSync(join(home, "pwned"))).toBe(false);
+  });
+
+  it("refuses host-exec and host-exec-lock to the node token, running nothing; the vault token may call both", () => {
+    for (const subcommand of ["host-exec", "host-exec-lock"]) {
+      const r = call(request([subcommand, ...NEVER_ASK], nulArgv(touchRan()), TOKEN), {
+        SHELL: "/bin/bash",
+      });
+      expect(r.code).toBe(64);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain(`the node token may not call ${subcommand}`);
+    }
+    expect(existsSync(ran())).toBe(false);
+    expect(compiles()).toBe(0);
+    expect(hostExec(NEVER_ASK, nulArgv(touchRan())).fields["outcome"]).toBe("ran");
+    expect(existsSync(ran())).toBe(true);
+    expect(call(request(["host-exec-lock"], "", VAULT_TOKEN))).toEqual({
+      code: 0,
+      stderr: "",
+      stdout: "locked\n",
+    });
+  });
+
+  it("keeps the first 131072 bytes of each stream, saying it cut them", () => {
+    const r = hostExec(
+      NEVER_ASK,
+      nulArgv([
+        "/usr/bin/python3",
+        "-c",
+        "import sys; sys.stdout.write('a' * 200000); sys.stderr.write('b' * 131073)",
+      ]),
+    );
+    expect(r.fields).toMatchObject({
+      outcome: "ran",
+      "stdout-truncated": "1",
+      "stderr-truncated": "1",
+    });
+    expect(r.stdout).toBe("a".repeat(131072));
+    expect(r.commandStderr).toBe("b".repeat(131072));
+    const exact = hostExec(
+      NEVER_ASK,
+      nulArgv(["/usr/bin/python3", "-c", "import sys; sys.stdout.write('a' * 131072)"]),
+    );
+    expect(exact.fields).toMatchObject({ "stdout-truncated": "0", "stderr-truncated": "0" });
+    expect(exact.stdout).toHaveLength(131072);
+  });
+
+  it("reads an endless stream away while it runs, keeping only the cap, and stops at --timeout", () => {
+    const r = hostExec(
+      ["--mode", "never-ask", "--who", "main", "--timeout", "1"],
+      nulArgv(["/usr/bin/yes"]),
+    );
+    expect(r.fields).toMatchObject({ outcome: "ran", exit: "124", "stdout-truncated": "1" });
+    expect(r.stdout).toHaveLength(131072);
+  });
+
+  it("answers within the drain grace when the command leaves a process holding its output", () => {
+    const started = Date.now();
+    const r = hostExec(
+      NEVER_ASK,
+      nulArgv(["/bin/sh", "-c", "echo hi; (/bin/sleep 30 &) ; exit 3"]),
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(r.fields).toMatchObject({ outcome: "ran", exit: "3" });
+    expect(r.stdout).toBe("hi\n");
+  });
+
+  it("stops the command's whole process group at --timeout: exit 124, killed 1, the grandchild dead too", () => {
+    const pidFile = join(home, "grandchild.pid");
+    const started = Date.now();
+    const r = hostExec(
+      ["--mode", "never-ask", "--who", "main", "--timeout", "1"],
+      nulArgv(["/bin/sh", "-c", '/bin/sleep 30 & echo $! >"$0"; /bin/sleep 30', pidFile]),
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(r.fields).toMatchObject({ outcome: "ran", exit: "124", killed: "1" });
+    expect(Number(r.fields["duration-ms"])).toBeGreaterThanOrEqual(1000);
+    const pid = readFileSync(pidFile, "utf8").trim();
+    // Gone, or a zombie its new parent has not reaped yet: either way no longer running.
+    const state = existsSync(`/proc/${pid}/stat`)
+      ? (readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1] ?? "").charAt(0)
+      : "gone";
+    expect(["gone", "Z", "X"]).toContain(state);
+  });
+
+  it("ask: draws the confirm on every call, the argv quoted one per line, and runs only on approval", () => {
+    const options = ["--mode", "ask", "--who", "main session", "--timeout", "10", "--cwd", home];
+    const r = hostExec(options, nulArgv([...touchRan(), "; touch pwned"]));
+    expect(r.fields).toMatchObject({ outcome: "ran", mode: "ask", until: "0" });
+    expect(hostExec(options, nulArgv(touchRan())).fields["outcome"]).toBe("ran");
+    const drawn = confirms();
+    expect(drawn).toHaveLength(2);
+    expect(drawn[0]?.args).toEqual([
+      "confirm",
+      "--title",
+      "Run a command on this Mac",
+      "--timeout",
+      "120",
+    ]);
+    expect(drawn[0]?.stdin).toContain("main session");
+    expect(drawn[0]?.stdin).toContain(`  /usr/bin/touch\n  ${home}/ran\n  \\;\\ touch\\ pwned\n`);
+    expect(drawn[0]?.stdin).toContain(home);
+    expect(drawn[0]?.stdin).toContain("10 s");
+    expect(existsSync(join(home, "pwned"))).toBe(false);
+  });
+
+  it.each([
+    ["1", "denied"],
+    ["2", "timed-out"],
+    ["4", "unavailable"],
+  ])("ask: a confirm that exits %s answers %s, running nothing", (exit, outcome) => {
+    const r = hostExec(["--mode", "ask", "--who", "main", "--timeout", "10"], nulArgv(touchRan()), {
+      FAKE_EXIT: exit,
+    });
+    expect(r.code).toBe(0);
+    expect(r.fields).toMatchObject({
+      outcome,
+      mode: "ask",
+      exit: "",
+      killed: "0",
+      "duration-ms": "0",
+    });
+    expect(r.detail).not.toBe("");
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it("grant-30m: one confirm opens a 30-minute window, host-exec-lock closes it, an expired one asks again", () => {
+    const options = ["--mode", "grant-30m", "--who", "main", "--timeout", "10"];
+    const before = Math.floor(Date.now() / 1000);
+    const first = hostExec(options, nulArgv(touchRan()));
+    expect(first.fields).toMatchObject({ outcome: "ran", mode: "grant-30m" });
+    expect(confirms()).toHaveLength(1);
+    expect(confirms()[0]?.stdin).toContain("30-minute window");
+    expect(confirms()[0]?.stdin).toContain("host-exec-lock");
+    const end = Number(readFileSync(grantFile(), "utf8").trim());
+    expect(end).toBeGreaterThanOrEqual(before + 1800);
+    expect(end).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1800);
+    expect(first.fields["until"]).toBe(String(end));
+    expect(statSync(grantFile()).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(grantFile())).mode & 0o777).toBe(0o700);
+
+    const second = hostExec(options, nulArgv(touchRan()));
+    expect(second.fields).toMatchObject({ outcome: "ran", until: String(end) });
+    expect(confirms()).toHaveLength(1);
+
+    expect(call(request(["host-exec-lock"], "", VAULT_TOKEN)).stdout).toBe("locked\n");
+    expect(existsSync(grantFile())).toBe(false);
+    hostExec(options, nulArgv(touchRan()));
+    expect(confirms()).toHaveLength(2);
+
+    writeFileSync(grantFile(), `${Math.floor(Date.now() / 1000) - 10}\n`);
+    hostExec(options, nulArgv(touchRan()));
+    expect(confirms()).toHaveLength(3);
+  });
+
+  it("grant-30m: a denied confirm opens no window", () => {
+    const r = hostExec(
+      ["--mode", "grant-30m", "--who", "main", "--timeout", "10"],
+      nulArgv(touchRan()),
+      {
+        FAKE_EXIT: "1",
+      },
+    );
+    expect(r.fields).toMatchObject({ outcome: "denied", until: "0" });
+    expect(existsSync(grantFile())).toBe(false);
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it("the Mac's floor: ask makes a never-ask request draw the confirm", () => {
+    writeConfig("OVERLORD_MAC_HOST_EXEC=ask\n");
+    const r = hostExec(NEVER_ASK, nulArgv(touchRan()));
+    expect(r.fields).toMatchObject({ outcome: "ran", mode: "ask" });
+    expect(confirms()).toHaveLength(1);
+  });
+
+  it("the Mac's floor never loosens a stricter request", () => {
+    writeConfig("OVERLORD_MAC_HOST_EXEC=never-ask\n");
+    expect(
+      hostExec(["--mode", "ask", "--who", "m", "--timeout", "5"], nulArgv(touchRan())).fields[
+        "mode"
+      ],
+    ).toBe("ask");
+    expect(confirms()).toHaveLength(1);
+  });
+
+  it.each([
+    ["off", "OVERLORD_MAC_HOST_EXEC=off"],
+    ["sometimes", "OVERLORD_MAC_HOST_EXEC=sometimes"],
+  ])("the Mac's floor %s: outcome off, nothing runs, no confirm", (value, line) => {
+    writeConfig(`OTHER=1\n${line}\n`);
+    const r = hostExec(NEVER_ASK, nulArgv(touchRan()));
+    expect(r.fields).toMatchObject({ outcome: "off", mode: "off", exit: "", "duration-ms": "0" });
+    expect(r.detail).toContain(value);
+    expect(existsSync(ran())).toBe(false);
+    expect(confirms()).toHaveLength(0);
+  });
+
+  it("runs in --cwd, $HOME by default", () => {
+    const sub = join(home, "sub dir");
+    mkdirSync(sub);
+    expect(hostExec([...NEVER_ASK, "--cwd", sub], nulArgv(["/bin/pwd"])).stdout).toBe(
+      `${realpathSync(sub)}\n`,
+    );
+    expect(hostExec(NEVER_ASK, nulArgv(["/bin/pwd"])).stdout).toBe(`${realpathSync(home)}\n`);
+  });
+
+  it.each([
+    ["a relative --cwd", ["--cwd", "sub"], nulArgv(touchRan())],
+    ["a --cwd that does not exist", ["--cwd", "/nonexistent/dir"], nulArgv(touchRan())],
+    ["an empty argv", [], ""],
+    ["a last argument with no NUL", [], `${nulArgv(touchRan())}extra`],
+    ["257 arguments", [], nulArgv(["/bin/true", ...Array(256).fill("x")])],
+    ["an argv over 65536 bytes", [], nulArgv(["/bin/true", "x".repeat(65536)])],
+  ])("answers invalid for %s, running nothing", (_, cwd, stdin) => {
+    const r = hostExec([...NEVER_ASK, ...cwd], stdin);
+    expect(r.code).toBe(0);
+    expect(r.fields).toMatchObject({ outcome: "invalid", exit: "", "duration-ms": "0" });
+    expect(r.detail).not.toBe("");
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it.each([
+    ["no --mode", ["--who", "m", "--timeout", "5"]],
+    ["an unknown --mode", ["--mode", "always", "--who", "m", "--timeout", "5"]],
+    ["--timeout 0", ["--mode", "never-ask", "--who", "m", "--timeout", "0"]],
+    ["--timeout 601", ["--mode", "never-ask", "--who", "m", "--timeout", "601"]],
+    ["an unknown option", [...NEVER_ASK, "--shell", "/bin/sh"]],
+  ])("exits 64 for %s, running nothing", (_, options) => {
+    const r = call(request(["host-exec", ...options], nulArgv(touchRan()), VAULT_TOKEN), {
+      SHELL: "/bin/bash",
+    });
+    expect(r.code).toBe(64);
+    expect(r.stdout).toBe("");
+    expect(existsSync(ran())).toBe(false);
+  });
+
+  it("capabilities reports the Mac's floor as host_exec: never-ask by default, the config's value, off when unknown", () => {
+    const floor = (): string =>
+      JSON.parse(call(request(["capabilities"], "", VAULT_TOKEN)).stdout).host_exec;
+    expect(floor()).toBe("never-ask");
+    writeConfig("OVERLORD_MAC_HOST_EXEC=off\n");
+    expect(floor()).toBe("off");
+    writeConfig("OVERLORD_MAC_HOST_EXEC=grant-30m\n");
+    expect(floor()).toBe("grant-30m");
+    writeConfig("OVERLORD_MAC_HOST_EXEC=yes\n");
+    expect(floor()).toBe("off");
   });
 });
 

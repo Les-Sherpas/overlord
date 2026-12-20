@@ -55,9 +55,10 @@ response: <exit code>\n <stdout base64>\n <stderr base64>\n
 
 Two tokens, each with its row of subcommands (the vault's biometric unlock design §4): the node token
 (`helper.token`, which the node container's sessions can read) may call `ask` and `confirm`; the vault token (`vault.token`, mounted into the vault node alone, named by
-`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`. `ask` and `confirm` are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
+`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`,
+`host-exec`, `host-exec-lock`. `ask` and `confirm` are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
 current-biometry access control, one identity and one sealed file per provider; the header of that script is their
-contract, exit codes included). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
+contract, exit codes included); `host-exec` and `host-exec-lock` are `overlord-mac-host-exec`'s (§2a). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
 arguments, a bad magic line, a wrong token, and every request while both token files hold the same token. Secrets
 travel only in the stdin and stdout parts, never in arguments, never on disk: the wrapper pipes the helper's stdout
 straight to `base64`.
@@ -75,6 +76,32 @@ password (`OP_BIOMETRIC_UNLOCK_ENABLED=false`), which the helper hands over afte
 
 The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket (`platform::for_node`,
 `local_approval::for_node`), on any OS: the transport changes, the platform trait and its callers do not.
+
+### 2a. Commands on macOS itself (`host-exec`)
+
+The central's main session (and the user's shell) runs one command on the Mac itself, as the user, outside every
+container: `node_host_exec` (`overlord node host-exec <vault node> --argv … [--cwd] [--timeout-s]`) → the vault node's
+uplink (`host_exec` frame) → the vault token → `overlord-mac-host-exec`. Use it for what only macOS does (`brew`,
+`sw_vers`, `ssh`/`ssh-copy-id` through the user's own agent or Secretive, a file outside a node's replica); `node_exec`
+stays inside a node's Linux container.
+
+- **Who.** The access table (`Main`) and the verb itself (`require_main_or_user`) refuse every other session, workers
+  and sessions placed on a node alike. Only the vault node holds `vault.token`, and it runs no session; the node
+  container (whose sessions read `helper.token`) cannot call `host-exec`: the wrapper refuses it off the node token's
+  row, and the node container never mounts `vault.token` (`scripts/mac-node.test.ts` holds both).
+- **How the Mac confirms.** The workspace setting `nodes.host-exec` (Settings → Security, the user's alone): `ask`
+  (default: a dialog with the exact argv, one argument a line, then Touch ID, each time), `grant-30m` (one Touch ID
+  opens a 30-minute window; `node_host_exec_lock` closes it), `never-ask` (no prompt: a compromised central then runs
+  code as the user on the Mac), `off` (refused on the central before anything is sent). The Mac's own floor
+  `OVERLORD_MAC_HOST_EXEC` in `~/.config/overlord-mac-node/config` (same words; unset is `never-ask`, an unknown word
+  `off`) wins when stricter. Denied, or no answer within 120 s: refused, nothing ran.
+- **Running.** argv on stdin, NUL-terminated, never through a shell string; the user's login shell (`-l`, so
+  Homebrew's PATH) execs it in `--cwd` (default home), stdin `/dev/null`, its own process group stopped at
+  `--timeout-s` (1 to 600 s; exit 124). The first 128 KiB of each stream come back.
+- **Advertised.** The vault node advertises `host-exec` only when its helper's `capabilities` reports a floor other than
+  `off` (a helper without `overlord-mac-host-exec` reports none, which is `off`).
+- **Audited.** Each call is a `web_audit` row `node.host_exec` (`node.host_exec_lock`): who, the node, the argv, its
+  cwd and timeout, the mode asked and applied, the exit code or the refusal; never the output.
 
 ## 3. The node container
 
@@ -169,11 +196,12 @@ lists the index digest. The chrome image stays amd64.
 - The release builds twice as much on Linux (an arm64 deb and image beside the amd64 ones), on GitHub's arm runners.
 - Replicas live on the Mac's disk through VirtioFS (§3), so a build in a worktree is slower than on the VM's disk; the
   caches are on the volume.
-- Approved machine changes on the Mac (`brew`, `sudo` from a node session) no longer exist.
+- Approved machine changes on the Mac (`brew`, `sudo` from a node session) no longer exist; only the main session's
+  `node_host_exec` (§2a) reaches macOS.
 - The helper's first request after an install or a change of its source compiles it (a few seconds); the Touch ID sheet
   names `overlord-mac-helper` instead of `overlord-vault-helper`.
-- `node exec` runs Linux: `sw_vers` and macOS tools are gone from its read-only allowlist's reach; `ansible-playbook`
-  runs as `uvx --from ansible-core ansible-playbook`.
+- `node exec` runs Linux: `sw_vers` and macOS tools are gone from its read-only allowlist's reach (the main session's
+  `node_host_exec` runs them on macOS, §2a); `ansible-playbook` runs as `uvx --from ansible-core ansible-playbook`.
 - Upgrades need OrbStack, the Mac's follow job and the broker (through the Mac's tailnet proxy, or the tailnet itself
   on a direct Mac); a Mac asleep when the central upgrades catches up on its next connection.
 - A direct Mac reads the hub's address at each `up` (an upgrade is one): run `overlord-mac-node up` after the hub's

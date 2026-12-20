@@ -14,8 +14,11 @@
 # Subcommands; bad arguments exit 64, and stderr says why whatever the exit:
 #
 #   capabilities
-#       exit 0, stdout one JSON object: {"biometric":B,"age":B,"plugin":B,"pq":B,"providers":{"1password":
-#       {"identity":B,"sealed":B,"rekey":B},"bitwarden":{…}}}. biometric: an unlock without the sheet can run now
+#       exit 0, stdout one JSON object: {"biometric":B,"age":B,"plugin":B,"pq":B,"host_exec":F,"providers":{"1password":
+#       {"identity":B,"sealed":B,"rekey":B},"bitwarden":{…}}}. host_exec: the Mac's floor for host-exec
+#       (overlord-mac-host-exec, beside this script): OVERLORD_MAC_HOST_EXEC in ${OVERLORD_MAC_NODE_CONFIG:-
+#       ~/.config/overlord-mac-node/config}, off|ask|grant-30m|never-ask, never-ask when absent, off when unknown or
+#       when that script is missing. biometric: an unlock without the sheet can run now
 #       (age and age-plugin-se on PATH, a finger enrolled and Touch ID reachable). pq: age-plugin-se makes a
 #       post-quantum key here and age encrypts to it (macOS 26+, a plugin built with Swift 6.2+, age 1.3+). rekey: the
 #       fingers changed since keygen, so the identity no longer opens <p>.age.
@@ -134,6 +137,21 @@ seconds() {
   echo "$((10#$1))"
 }
 
+# host_exec_floor: the Mac's floor for host-exec, as overlord-mac-host-exec reads it; off without that script.
+host_exec_floor() {
+  local config=${OVERLORD_MAC_NODE_CONFIG:-$HOME/.config/overlord-mac-node/config} floor
+  [ -x "${0%/*}/overlord-mac-host-exec" ] || {
+    echo off
+    return
+  }
+  floor=$([ -f "$config" ] && sed -n 's/^OVERLORD_MAC_HOST_EXEC=//p' "$config" | sed -n '$p')
+  case $floor in
+    '') echo never-ask ;;
+    off | ask | grant-30m | never-ask) echo "$floor" ;;
+    *) echo off ;;
+  esac
+}
+
 capabilities() {
   local age=false plugin=false biometric=false pq=false state= q identity sealed rekey sep=
   has age && age=true
@@ -144,7 +162,8 @@ capabilities() {
     state=
   fi
   pq_supported && pq=true
-  printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"providers":{' $biometric $age $plugin $pq
+  printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"host_exec":"%s","providers":{' $biometric $age $plugin $pq \
+    "$(host_exec_floor)"
   for q in 1password bitwarden; do
     identity=false sealed=false rekey=false
     [ -s "$dir/$q.identity" ] && identity=true

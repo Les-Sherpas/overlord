@@ -208,6 +208,38 @@ const FORCE_PUSH_OPTIONS: &[StoredOption] = &[
         description: "Any force push goes through, as the user's would; each is recorded.",
     },
 ];
+/// How the main session's `node host-exec` (a command on a Mac itself, as its user, outside the node's containers,
+/// through its vault node: [`overlord_node_proto::host_exec`]) is confirmed on the Mac: `off` runs none, `ask` (the
+/// default) asks Touch ID for each command, `grant-30m` asks once for a 30-minute window, `never-ask` asks for none.
+/// The Mac applies the stricter of this and its own `OVERLORD_MAC_HOST_EXEC`. The user's alone
+/// ([`super::USER_DECIDES_PREFIXES`]).
+pub const HOST_EXEC: &str = "nodes.host-exec";
+/// [`HOST_EXEC`]'s modes, tightest first: [`overlord_node_proto::host_exec::HostExecMode`]'s words.
+pub const HOST_EXEC_MODES: [&str; 4] = ["off", "ask", "grant-30m", "never-ask"];
+pub const HOST_EXEC_DEFAULT: &str = "ask";
+/// Each `nodes.host-exec` mode as the Security section's submenu describes it.
+const HOST_EXEC_OPTIONS: &[StoredOption] = &[
+    StoredOption {
+        value: "off",
+        label: "Off",
+        description: "No command runs on a Mac: `node host-exec` is refused before anything is sent.",
+    },
+    StoredOption {
+        value: "ask",
+        label: "Ask every time",
+        description: "Each command shows a prompt on the Mac with its exact arguments, then Touch ID; a denial or no answer in two minutes refuses it.",
+    },
+    StoredOption {
+        value: "grant-30m",
+        label: "Ask once for 30 minutes",
+        description: "One Touch ID opens a 30-minute window in which the main session's commands run on the Mac without asking; `node host-exec-lock` closes it sooner.",
+    },
+    StoredOption {
+        value: "never-ask",
+        label: "Never ask",
+        description: "Every command runs at once, with no prompt on the Mac. A compromised central then runs code as you on your Mac.",
+    },
+];
 /// The minutes an `ask-until-revoked` yes to push lasts: 24 hours by default.
 pub const PROTECTED_PUSH_WINDOW: &str = "guard.push.window-minutes";
 pub const PROTECTED_PUSH_WINDOW_MINUTES: i64 = 24 * 60;
@@ -1060,6 +1092,26 @@ pub const STORED: &[StoredSpec] = &[
             FORCE_PUSH,
             Section::Merge,
             choice(FORCE_PUSH_DEFAULT, &FORCE_PUSH_MODES),
+        )
+    },
+    StoredSpec {
+        label: |_| "Commands on your Mac (host-exec)".to_owned(),
+        note: |_| {
+            "Whether the main session may run a command on a Mac itself, as you, outside the node's containers \
+             (`node host-exec` through the Mac's vault node, e.g. Homebrew, `ssh` through your own agent), and how \
+             the Mac confirms it. Off: never. Ask every time: each command shows its exact arguments on the Mac, then \
+             Touch ID. Ask once for 30 minutes: one Touch ID lets the main session's commands run for 30 minutes \
+             without asking (`node host-exec-lock` closes the window sooner). Never ask: every command runs at once; a \
+             compromised central then runs code as you on your Mac. The Mac applies the stricter of this and its own \
+             OVERLORD_MAC_HOST_EXEC (in ~/.config/overlord-mac-node/config). Only the main session can call it; each \
+             command is audited without its output."
+                .to_owned()
+        },
+        options: HOST_EXEC_OPTIONS,
+        ..plain(
+            HOST_EXEC,
+            Section::Security,
+            choice(HOST_EXEC_DEFAULT, &HOST_EXEC_MODES),
         )
     },
     StoredSpec {

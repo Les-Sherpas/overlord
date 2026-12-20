@@ -155,10 +155,11 @@ services:
 
   # The vault node (design art-kteplztg §2): `overlord daemon --node <central> --vault-only`, as overlord-vault (uid 2600)
   # in a container of its own, with its own state (vault-home: its node identity, `op`'s account and Secret Key, `bw`'s
-  # data) and its own helper token (vault.token, which the helper lets call ask, capabilities, keygen, seal, unlock and
-  # forget, never the node's). Joined as its own node (`overlord-mac-node vault setup`, e.g. loup-laptop-vault). It runs
-  # no session: nothing of the node container reaches its files. It shares the node's network namespace only to reach
-  # the hub through hub-forward; it listens on no port.
+  # data) and its own helper token (vault.token, which the helper lets call ask, capabilities, keygen, seal, unlock,
+  # forget, host-exec and host-exec-lock, never the node's: host-exec runs a command on macOS itself as the user, for
+  # the central's main session). Joined as its own node (`overlord-mac-node vault setup`, e.g. loup-laptop-vault). It
+  # runs no session: nothing of the node container reaches its files, and the node never mounts vault.token. It shares
+  # the node's network namespace only to reach the hub through hub-forward; it listens on no port.
   vault:
     image: ${OVERLORD_SERVER_IMAGE}
     command: [vault, --node, "${OVERLORD_NODE_CENTRAL:?OVERLORD_NODE_CENTRAL is unset in node.env}", --vault-only]
@@ -191,6 +192,8 @@ services:
       vault-helper-bridge: { condition: service_started }
 
   # helper-bridge's twin for the vault node: its socket in a volume only overlord-vault reaches (uid 2600, 0600).
+  # -t 780: after the vault node closes its write side, host-exec may take a 120 s confirm then its whole --timeout
+  # (600 s at most) before it answers, plus slack.
   vault-helper-bridge:
     image: ${OVERLORD_SERVER_IMAGE}
     user: "2600:2600"
@@ -206,7 +209,7 @@ services:
       - --
       - /usr/bin/socat
       - -t
-      - "660"
+      - "780"
       - UNIX-LISTEN:/run/overlord-vault-helper/helper.sock,fork,mode=0600,unlink-early
       - TCP:host.docker.internal:${OVERLORD_MAC_HELPER_PORT:-47821}
     command: []

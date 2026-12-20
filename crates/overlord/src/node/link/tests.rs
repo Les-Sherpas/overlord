@@ -1485,3 +1485,167 @@ mod sealed {
         assert_eq!(central.links.live(), Vec::new());
     }
 }
+
+// ── commands on a vault node's Mac (host_exec) ───────────────────────────────────────────────────────────────────
+
+mod host_exec {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use overlord_core::Error;
+    use overlord_node_proto::host_exec::{
+        HostExecAnswer, HostExecCall, HostExecMode, HostExecRefusal, HostExecResultBody,
+    };
+    use overlord_node_proto::{AckBody, Body, MAJOR};
+
+    use super::{Central, LAPTOP, NodeEnd, central, hello, load};
+
+    fn sw_vers() -> HostExecCall {
+        HostExecCall::Run {
+            argv: vec!["sw_vers".to_owned()],
+            cwd: None,
+            timeout_s: 30,
+            mode: HostExecMode::Ask,
+            who: "session:Lead".to_owned(),
+        }
+    }
+
+    /// The node linked with a hello and a load advertising `capabilities`.
+    async fn linked(
+        central: &Central,
+        identity: &crate::node::identity::NodeIdentity,
+        capabilities: &[&str],
+    ) -> NodeEnd {
+        let (mut node, _) = NodeEnd::answer(central.connect(), identity).await;
+        node.send("n1", 1, Body::Hello(hello(vec![MAJOR])));
+        assert_eq!(node.ack().await, 1);
+        let mut heartbeat = load();
+        heartbeat.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        node.send("n2", 2, Body::Load(heartbeat));
+        assert_eq!(node.ack().await, 2);
+        node
+    }
+
+    fn call_on(
+        central: &Central,
+        call: HostExecCall,
+    ) -> tokio::task::JoinHandle<Result<HostExecAnswer, Error>> {
+        let links = Arc::clone(&central.links);
+        tokio::spawn(async move { links.host_exec(LAPTOP, call).await })
+    }
+
+    #[tokio::test]
+    async fn a_host_exec_goes_to_the_vault_node_that_advertises_it_and_its_answer_comes_back() {
+        let (central, identity) = central();
+        let mut node = linked(&central, &identity, &["host-exec"]).await;
+        let waiting = call_on(&central, sw_vers());
+        let frame = node.frame().await;
+        let Body::HostExec(sent) = frame.body else {
+            panic!("not a host_exec: {frame:?}");
+        };
+        assert_eq!(sent.call, sw_vers());
+        node.send("n3", 3, Body::Ack(AckBody { through: frame.seq }));
+        assert_eq!(node.ack().await, 3);
+        node.send(
+            "n4",
+            4,
+            Body::HostExecResult(HostExecResultBody {
+                request: sent.request,
+                answer: HostExecAnswer::Ran {
+                    mode: HostExecMode::Ask,
+                    window_until_ts: None,
+                    exit_code: 0,
+                    timed_out: false,
+                    stdout: "ProductName: macOS\n".to_owned(),
+                    stdout_truncated: false,
+                    stderr: String::new(),
+                    stderr_truncated: false,
+                    duration_ms: 12,
+                },
+            }),
+        );
+        let answer = waiting.await.unwrap().unwrap();
+        assert!(
+            matches!(&answer, HostExecAnswer::Ran { exit_code: 0, stdout, .. } if stdout == "ProductName: macOS\n"),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_that_does_not_advertise_host_exec_is_refused_before_anything_is_sent() {
+        let (central, identity) = central();
+        // A node that runs sessions advertises vault capabilities at most, never host-exec.
+        let _node = linked(&central, &identity, &["vault:1password", "vault-unlock"]).await;
+        let refused = central
+            .links
+            .host_exec(LAPTOP, sw_vers())
+            .await
+            .unwrap_err();
+        assert!(refused.is_refusal(), "{refused:?}");
+        assert!(
+            refused.message().contains("does not advertise host-exec"),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_the_mac_could_not_run_is_refused_before_anything_is_sent() {
+        let (central, identity) = central();
+        let _node = linked(&central, &identity, &["host-exec"]).await;
+        for (argv, cwd, timeout_s, says) in [
+            (Vec::new(), None, 30, "1 to 256"),
+            (vec!["a\0b".to_owned()], None, 30, "NUL"),
+            (
+                vec!["ls".to_owned()],
+                Some("relative".to_owned()),
+                30,
+                "absolute",
+            ),
+            (vec!["ls".to_owned()], None, 601, "1 to 600"),
+        ] {
+            let call = HostExecCall::Run {
+                argv,
+                cwd,
+                timeout_s,
+                mode: HostExecMode::Ask,
+                who: "user".to_owned(),
+            };
+            let refused = central.links.host_exec(LAPTOP, call).await.unwrap_err();
+            assert!(refused.message().contains(says), "{says}: {refused:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_answer_within_the_confirm_and_the_timeout_is_unanswered_and_a_late_one_is_dropped()
+    {
+        let (central, identity) = central();
+        let mut node = linked(&central, &identity, &["host-exec"]).await;
+        let waiting = call_on(&central, sw_vers());
+        let frame = node.frame().await;
+        let Body::HostExec(sent) = frame.body else {
+            panic!("not a host_exec: {frame:?}");
+        };
+        node.send("n3", 3, Body::Ack(AckBody { through: frame.seq }));
+        assert_eq!(node.ack().await, 3);
+        // 120 s of confirm, 30 s of command, then the grace.
+        central
+            .clock
+            .advance(Duration::from_secs(120 + 30) + crate::node::node_exec::EXEC_ANSWER_GRACE);
+        let lost = waiting.await.unwrap().unwrap_err();
+        assert!(matches!(lost, Error::Unanswered(_)), "{lost:?}");
+        assert!(lost.message().contains("may have run"), "{lost:?}");
+        node.send(
+            "n4",
+            4,
+            Body::HostExecResult(HostExecResultBody {
+                request: sent.request,
+                answer: HostExecAnswer::Refused {
+                    code: HostExecRefusal::TimedOut,
+                    mode: Some(HostExecMode::Ask),
+                    detail: "late".to_owned(),
+                },
+            }),
+        );
+        assert_eq!(node.ack().await, 4, "a late answer is taken and dropped");
+    }
+}

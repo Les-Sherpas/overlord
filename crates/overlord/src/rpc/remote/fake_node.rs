@@ -12,6 +12,7 @@ use overlord_core::Env;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::Db;
+use overlord_node_proto::host_exec::{HostExecAnswer, HostExecRefusal, HostExecResultBody};
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{Authenticate, VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
@@ -208,7 +209,8 @@ fn push_tails(tails: &NodeTails, sender: &UplinkSender, seqs: &mut BTreeMap<Stri
 /// ([`node_exec::run`], with this process's `PATH`, in `sessions` when it names no directory), recorded in `execs`. A
 /// `tail` is run as a node's ([`NodeTails`]), what the files grew by sent after each frame and every 5 ms, as a node's
 /// poll does. A `vault` goes to the node's vault when it holds one ([`link_fake_vault_node`]), else it is refused
-/// `unavailable` as a node with no vault refuses it. An `exec_mode` sets `exec_mode` as a node whose user approves it
+/// `unavailable` as a node with no vault refuses it; a `host_exec` likewise, as a vault node's or as a node with no Mac
+/// helper refuses it. An `exec_mode` sets `exec_mode` as a node whose user approves it
 /// does (the node's own decision is [`node_exec::NodeExecs::set_mode`]'s business).
 async fn play(
     mut uplink: Uplink,
@@ -274,6 +276,21 @@ async fn play(
                             answer: VaultAnswer::Refused {
                                 code: VaultRefusal::Unavailable,
                                 detail: "this node holds no vault".to_owned(),
+                            },
+                        }))
+                        .unwrap();
+                }
+            },
+            Body::HostExec(body) => match &vault {
+                Some(vault) => vault.handle_host_exec(body),
+                None => {
+                    sender
+                        .send(Body::HostExecResult(HostExecResultBody {
+                            request: body.request,
+                            answer: HostExecAnswer::Refused {
+                                code: HostExecRefusal::Unavailable,
+                                mode: None,
+                                detail: "this node holds no Mac helper".to_owned(),
                             },
                         }))
                         .unwrap();

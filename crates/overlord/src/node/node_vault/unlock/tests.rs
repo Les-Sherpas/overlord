@@ -875,7 +875,8 @@ fn the_helper_s_unlock_exit_codes_map_to_answers() {
         .unwrap(),
         HelperCapabilities {
             biometric: true,
-            sealed: vec![Provider::OnePassword]
+            sealed: vec![Provider::OnePassword],
+            host_exec: overlord_node_proto::host_exec::HostExecMode::Off,
         }
     );
     assert!(HelperCapabilities::parse("not json").is_err());

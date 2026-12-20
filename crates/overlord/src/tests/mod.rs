@@ -22,6 +22,7 @@ mod fake_agent;
 mod guard_check;
 mod guard_run_process;
 mod history;
+mod host_exec_verbs;
 pub(crate) mod in_process;
 mod jobs;
 mod lavish_support;

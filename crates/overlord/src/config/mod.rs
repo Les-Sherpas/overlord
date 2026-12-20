@@ -26,10 +26,11 @@ pub use settings::{
 /// The setting prefixes whose rows only the user's own hand changes: what decides the guard and the merge ladder
 /// (`guard.`, `merge.`), what every session runs with (`sessions.` MCP servers and skills, `prompt.` texts, `models.`,
 /// `plugins.`), where data or code comes from or goes (`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `github.`), who
-/// may sign in (`auth.`) and the secrets (`secret.`). The bearer and every client token sit in files a session can read, so a write to one of these
+/// may sign in (`auth.`), the secrets (`secret.`), and what a node or a Mac runs without asking (`nodes.exec.`,
+/// `nodes.host-exec`). The bearer and every client token sit in files a session can read, so a write to one of these
 /// through the API is the web session's (`Call::user_only`), and through a verb waits for the user's approval in
 /// the panel (`crate::approvals`).
-pub const USER_DECIDES_PREFIXES: [&str; 15] = [
+pub const USER_DECIDES_PREFIXES: [&str; 16] = [
     "guard.",
     "merge.",
     "sessions.",
@@ -46,6 +47,8 @@ pub const USER_DECIDES_PREFIXES: [&str; 15] = [
     "auth.",
     // What a node runs without asking its user: the node still asks them before it lets more run.
     "nodes.exec.",
+    // What the main session runs on a Mac itself, as its user: the Mac still applies its own floor.
+    "nodes.host-exec",
 ];
 
 /// Whether the setting `id` is one only the user's own hand changes ([`USER_DECIDES_PREFIXES`]).

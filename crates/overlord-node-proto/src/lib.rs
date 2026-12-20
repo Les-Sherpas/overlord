@@ -12,6 +12,7 @@
 //! person, and a session's own output travels as data inside `event`.
 
 pub mod enroll;
+pub mod host_exec;
 pub mod replica;
 pub mod session;
 pub mod vault;
@@ -25,6 +26,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use host_exec::{HostExecBody, HostExecResultBody};
 use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
 use vault::{GrantInfo, VaultBody, VaultResultBody, WindowInfo};
 
@@ -166,6 +168,11 @@ pub enum Body {
     Vault(VaultBody),
     /// Node to central: the answer to a `vault`, by its `request`, or a window opening or closing by itself.
     VaultResult(VaultResultBody),
+    /// Central to node: one command on the vault node's Mac itself, or the close of its window ([`host_exec`]). Sent
+    /// only to a vault node whose `load` advertises [`host_exec::CAPABILITY_HOST_EXEC`].
+    HostExec(HostExecBody),
+    /// Node to central: the answer to a `host_exec`, by its `request`.
+    HostExecResult(HostExecResultBody),
     /// Node to central: a machine change waits for the user's answer.
     Approval(ApprovalBody),
     /// Central to node.
@@ -254,6 +261,8 @@ frame_types! {
     Upgrade => "upgrade" (UpgradeBody),
     Vault => "vault" (VaultBody),
     VaultResult => "vault_result" (VaultResultBody),
+    HostExec => "host_exec" (HostExecBody),
+    HostExecResult => "host_exec_result" (HostExecResultBody),
     Peers => "peers" (PeersBody),
     Irc => "irc" (IrcBody),
     IrcResult => "irc_result" (IrcResultBody),
@@ -287,6 +296,8 @@ impl Body {
             Body::Upgrade(_) => FrameType::Upgrade,
             Body::Vault(_) => FrameType::Vault,
             Body::VaultResult(_) => FrameType::VaultResult,
+            Body::HostExec(_) => FrameType::HostExec,
+            Body::HostExecResult(_) => FrameType::HostExecResult,
             Body::Peers(_) => FrameType::Peers,
             Body::Irc(_) => FrameType::Irc,
             Body::IrcResult(_) => FrameType::IrcResult,

@@ -270,6 +270,40 @@
       ]
     },
     {
+      "description": "Central to node: one command on the vault node's Mac itself, or the close of its window ([`host_exec`]). Sent\nonly to a vault node whose `load` advertises [`host_exec::CAPABILITY_HOST_EXEC`].",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "host_exec"
+        },
+        "body": {
+          "$ref": "#/$defs/HostExecBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
+      "description": "Node to central: the answer to a `host_exec`, by its `request`.",
+      "type": "object",
+      "properties": {
+        "t": {
+          "type": "string",
+          "const": "host_exec_result"
+        },
+        "body": {
+          "$ref": "#/$defs/HostExecResultBody"
+        }
+      },
+      "required": [
+        "t",
+        "body"
+      ]
+    },
+    {
       "description": "Node to central: a machine change waits for the user's answer.",
       "type": "object",
       "properties": {
@@ -2247,6 +2281,259 @@
           "description": "The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not\nre-seal: the user runs the Mac's vault setup.",
           "type": "string",
           "const": "rekey"
+        }
+      ]
+    },
+    "HostExecBody": {
+      "description": "`host_exec`: the central asks the vault node something of its Mac's commands.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The central's id for this call; the `host_exec_result` names it.",
+          "type": "string"
+        },
+        "call": {
+          "$ref": "#/$defs/HostExecCall"
+        }
+      },
+      "required": [
+        "request",
+        "call"
+      ]
+    },
+    "HostExecCall": {
+      "description": "What a `host_exec` asks.",
+      "oneOf": [
+        {
+          "description": "Run `argv` on the Mac, as its user, through its login shell's environment (no shell parses `argv`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "argv": {
+              "description": "The program and its arguments, as they are.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            },
+            "cwd": {
+              "description": "An absolute directory on the Mac; none: the user's home.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "mode": {
+              "description": "The central's `nodes.host-exec`: never `off` (the central refuses those itself).",
+              "$ref": "#/$defs/HostExecMode"
+            },
+            "who": {
+              "description": "Who asks, as the central authenticated it (`session:<name>`, `user`): shown in the Mac's prompt.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "argv",
+            "timeout_s",
+            "mode",
+            "who"
+          ]
+        },
+        {
+          "description": "Close the `grant-30m` window now. Answered `locked` whether or not one was open.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock"
+            },
+            "who": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "who"
+          ]
+        }
+      ]
+    },
+    "HostExecMode": {
+      "description": "How the Mac confirms a command, ordered from the strictest: `off` runs none, `ask` asks Touch ID for each,\n`grant-30m` asks once for a 30-minute window, `never-ask` asks for none.",
+      "type": "string",
+      "enum": [
+        "off",
+        "ask",
+        "grant-30m",
+        "never-ask"
+      ]
+    },
+    "HostExecResultBody": {
+      "description": "`host_exec_result`: the node's answer to a `host_exec`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "string"
+        },
+        "answer": {
+          "$ref": "#/$defs/HostExecAnswer"
+        }
+      },
+      "required": [
+        "request",
+        "answer"
+      ]
+    },
+    "HostExecAnswer": {
+      "description": "What a `host_exec_result` says.",
+      "oneOf": [
+        {
+          "description": "The command ran (and ended, or was stopped at its timeout).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ran"
+            },
+            "mode": {
+              "description": "The mode the Mac applied: the stricter of the call's and the Mac's floor.",
+              "$ref": "#/$defs/HostExecMode"
+            },
+            "window_until_ts": {
+              "description": "When the `grant-30m` window it ran under closes (epoch seconds); none under another mode.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "exit_code": {
+              "description": "Its exit code; 124 when it was stopped at its timeout.",
+              "type": "integer",
+              "format": "int32"
+            },
+            "timed_out": {
+              "description": "True when the Mac stopped it at its `timeout_s`.",
+              "type": "boolean"
+            },
+            "stdout": {
+              "description": "The first [`HOST_EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.",
+              "type": "string"
+            },
+            "stdout_truncated": {
+              "type": "boolean"
+            },
+            "stderr": {
+              "type": "string"
+            },
+            "stderr_truncated": {
+              "type": "boolean"
+            },
+            "duration_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "mode",
+            "exit_code",
+            "timed_out",
+            "stdout",
+            "stdout_truncated",
+            "stderr",
+            "stderr_truncated",
+            "duration_ms"
+          ]
+        },
+        {
+          "description": "The answer to `lock`: no window is open now.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "locked"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Nothing ran.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "refused"
+            },
+            "code": {
+              "$ref": "#/$defs/HostExecRefusal"
+            },
+            "mode": {
+              "description": "The mode the Mac applied, when it got that far.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HostExecMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "detail": {
+              "description": "For a person.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "detail"
+          ]
+        }
+      ]
+    },
+    "HostExecRefusal": {
+      "description": "Why a command did not run.",
+      "oneOf": [
+        {
+          "description": "The user pressed Deny, or cancelled Touch ID.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "Nobody answered the Mac's confirm within [`HOST_EXEC_CONFIRM_S`].",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The Mac's floor is `off`.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "The Mac's helper did not answer, or could not draw its confirm.",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "An argv, a cwd or a timeout the Mac does not take.",
+          "type": "string",
+          "const": "invalid"
         }
       ]
     },

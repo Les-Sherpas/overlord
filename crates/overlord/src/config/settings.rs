@@ -358,6 +358,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
 
 /// The secrets' clocks, after the secrets rows, then OpenTelemetry's.
 const SECRET_AND_OTEL_ROWS: &[ById] = &[
+    Stored(super::stored::HOST_EXEC),
     Daemon(super::daemon::SECRET_COOLDOWN),
     Daemon(super::daemon::SECRET_AUTHORIZATION_TTL),
     Daemon("otel.enabled"),

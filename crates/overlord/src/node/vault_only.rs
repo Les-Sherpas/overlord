@@ -1,7 +1,8 @@
 //! `overlord daemon --node <central> --vault-only [--vault-unlock-socket <path>]`: a vault node (design art-kteplztg
-//! §2). It links to its central with its own identity, like any node, but runs no session, no command and no omp: its
-//! `hello` offers nothing but the node feature (`session_layer` 0, so placement never picks it), and the only frames it
-//! answers are `vault` ones, through its [`NodeVault`]. It is the only node that holds a vault.
+//! §2). It links to its central with its own identity, like any node, but runs no session and no omp: its `hello`
+//! offers nothing but the node feature (`session_layer` 0, so placement never picks it), and the only frames it answers
+//! are `vault` ones and `host_exec` ones (a command on its Mac itself, through the helper's vault token), through its
+//! [`NodeVault`]. It is the only node that holds a vault, and the only one that runs a command on its Mac.
 //!
 //! - Without a socket it opens windows with Touch ID through the Mac's helper (`authenticate:biometric`): the helper
 //!   socket and the vault token file are the same settings as a node's (`OVERLORD_NODE_HELPER_SOCKET`,
@@ -92,11 +93,12 @@ impl Probe for VaultProbe {
     }
 }
 
-/// Answer `body` when it is a `vault` frame. Any other is logged and dropped: the central sends a vault node none, its
-/// `hello` offering no session, command, mesh nor upgrade.
+/// Answer `body` when it is a `vault` or a `host_exec` frame. Any other is logged and dropped: the central sends a
+/// vault node none, its `hello` offering no session, node command, mesh nor upgrade.
 fn handle(vault: &Arc<NodeVault>, body: Body) {
     match body {
         Body::Vault(call) => vault.handle(call),
+        Body::HostExec(call) => vault.handle_host_exec(call),
         other => tracing::warn!(
             "vault node: a `{}` frame is dropped: a vault node runs no session nor command",
             other.frame_type().as_str()

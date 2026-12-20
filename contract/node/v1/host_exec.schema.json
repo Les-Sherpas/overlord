@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HostExecBody",
+  "description": "`host_exec`: the central asks the vault node something of its Mac's commands.",
+  "type": "object",
+  "properties": {
+    "request": {
+      "description": "The central's id for this call; the `host_exec_result` names it.",
+      "type": "string"
+    },
+    "call": {
+      "$ref": "#/$defs/HostExecCall"
+    }
+  },
+  "required": [
+    "request",
+    "call"
+  ],
+  "$defs": {
+    "HostExecCall": {
+      "description": "What a `host_exec` asks.",
+      "oneOf": [
+        {
+          "description": "Run `argv` on the Mac, as its user, through its login shell's environment (no shell parses `argv`).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "argv": {
+              "description": "The program and its arguments, as they are.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 256
+            },
+            "cwd": {
+              "description": "An absolute directory on the Mac; none: the user's home.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_s": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "mode": {
+              "description": "The central's `nodes.host-exec`: never `off` (the central refuses those itself).",
+              "$ref": "#/$defs/HostExecMode"
+            },
+            "who": {
+              "description": "Who asks, as the central authenticated it (`session:<name>`, `user`): shown in the Mac's prompt.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "argv",
+            "timeout_s",
+            "mode",
+            "who"
+          ]
+        },
+        {
+          "description": "Close the `grant-30m` window now. Answered `locked` whether or not one was open.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lock"
+            },
+            "who": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "who"
+          ]
+        }
+      ]
+    },
+    "HostExecMode": {
+      "description": "How the Mac confirms a command, ordered from the strictest: `off` runs none, `ask` asks Touch ID for each,\n`grant-30m` asks once for a 30-minute window, `never-ask` asks for none.",
+      "type": "string",
+      "enum": [
+        "off",
+        "ask",
+        "grant-30m",
+        "never-ask"
+      ]
+    }
+  }
+}

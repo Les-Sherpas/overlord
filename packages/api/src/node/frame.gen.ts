@@ -74,6 +74,14 @@ export type Frame = {
       body: VaultResultBody;
     }
   | {
+      t: "host_exec";
+      body: HostExecBody;
+    }
+  | {
+      t: "host_exec_result";
+      body: HostExecResultBody;
+    }
+  | {
       t: "approval";
       body: ApprovalBody;
     }
@@ -506,6 +514,104 @@ export type VaultRefusal =
   | "blacklisted"
   | "no_window"
   | "rekey";
+/**
+ * What a `host_exec` asks.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecCall".
+ */
+export type HostExecCall =
+  | {
+      kind: "run";
+      /**
+       * The program and its arguments, as they are.
+       *
+       * @minItems 1
+       * @maxItems 256
+       */
+      argv: [string, ...string[]];
+      /**
+       * An absolute directory on the Mac; none: the user's home.
+       */
+      cwd?: string | null;
+      timeout_s: number;
+      /**
+       * The central's `nodes.host-exec`: never `off` (the central refuses those itself).
+       */
+      mode: "off" | "ask" | "grant-30m" | "never-ask";
+      /**
+       * Who asks, as the central authenticated it (`session:<name>`, `user`): shown in the Mac's prompt.
+       */
+      who: string;
+    }
+  | {
+      kind: "lock";
+      who: string;
+    };
+/**
+ * How the Mac confirms a command, ordered from the strictest: `off` runs none, `ask` asks Touch ID for each,
+ * `grant-30m` asks once for a 30-minute window, `never-ask` asks for none.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecMode".
+ */
+export type HostExecMode = "off" | "ask" | "grant-30m" | "never-ask";
+/**
+ * What a `host_exec_result` says.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecAnswer".
+ */
+export type HostExecAnswer =
+  | {
+      kind: "ran";
+      /**
+       * The mode the Mac applied: the stricter of the call's and the Mac's floor.
+       */
+      mode: "off" | "ask" | "grant-30m" | "never-ask";
+      /**
+       * When the `grant-30m` window it ran under closes (epoch seconds); none under another mode.
+       */
+      window_until_ts?: number | null;
+      /**
+       * Its exit code; 124 when it was stopped at its timeout.
+       */
+      exit_code: number;
+      /**
+       * True when the Mac stopped it at its `timeout_s`.
+       */
+      timed_out: boolean;
+      /**
+       * The first [`HOST_EXEC_OUTPUT_MAX_BYTES`] of its stdout, as lossy UTF-8.
+       */
+      stdout: string;
+      stdout_truncated: boolean;
+      stderr: string;
+      stderr_truncated: boolean;
+      duration_ms: number;
+    }
+  | {
+      kind: "locked";
+    }
+  | {
+      kind: "refused";
+      code: HostExecRefusal;
+      /**
+       * The mode the Mac applied, when it got that far.
+       */
+      mode?: HostExecMode | null;
+      /**
+       * For a person.
+       */
+      detail: string;
+    };
+/**
+ * Why a command did not run.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecRefusal".
+ */
+export type HostExecRefusal = "denied" | "timed_out" | "off" | "unavailable" | "invalid";
 /**
  * What `event` reports.
  *
@@ -1197,6 +1303,29 @@ export interface ResolvedRef {
    * a DER certificate): the central takes these over `value`.
    */
   value_base64?: string | null;
+}
+/**
+ * `host_exec`: the central asks the vault node something of its Mac's commands.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecBody".
+ */
+export interface HostExecBody {
+  /**
+   * The central's id for this call; the `host_exec_result` names it.
+   */
+  request: string;
+  call: HostExecCall;
+}
+/**
+ * `host_exec_result`: the node's answer to a `host_exec`.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "HostExecResultBody".
+ */
+export interface HostExecResultBody {
+  request: string;
+  answer: HostExecAnswer;
 }
 /**
  * `approval`: a machine change a node's session wants to make, shown to the user before anything runs.

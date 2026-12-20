@@ -230,6 +230,10 @@ pub fn access_of(path: &str) -> Option<Access> {
         // A command on a node, as the node daemon's user: the node runs only its read-only allowlist unattended and asks
         // the user on the node itself for anything else (`node::node_exec`).
         | "node exec"
+        // A command on a Mac itself, as its user, outside the node's containers, through its vault node: the verb
+        // refuses any other session again, `nodes.host-exec` decides how the Mac confirms it (`cli::host_exec`).
+        | "node host-exec"
+        | "node host-exec-lock"
         | "panel-read"
         | "vault lock" => Access::Main,
 
@@ -418,6 +422,13 @@ mod tests {
         assert_eq!(access_of("secret set"), Some(Access::User));
         assert_eq!(access_of("restore"), Some(Access::User));
         assert_eq!(access_of("no such verb"), None);
+    }
+
+    #[test]
+    fn commands_on_a_mac_are_the_main_session_s_and_the_user_s_alone() {
+        for path in ["node host-exec", "node host-exec-lock"] {
+            assert_eq!((path, access_of(path)), (path, Some(Access::Main)));
+        }
     }
 
     #[test]

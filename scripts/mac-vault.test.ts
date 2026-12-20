@@ -145,6 +145,7 @@ describe("capabilities", () => {
     expect(JSON.parse(r.stdout)).toEqual({
       age: true,
       biometric: true,
+      host_exec: "never-ask",
       plugin: true,
       pq: true,
       providers: {

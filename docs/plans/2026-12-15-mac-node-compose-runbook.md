@@ -178,7 +178,14 @@ the Mac for each Touch ID, each with its expected result:
    echo "OVERLORD_NODE_SECRETIVE_SOCKET=$HOME/.local/state/overlord-mac-helper/secretive.sock" >> ~/.config/overlord-mac-node/config
    overlord-mac-node up
    ```
-6. Version-follow: upgrade the central to the next release (`overlord-stack upgrade vX.Y.Z+1` on overlord-srv, once its
+6. A command on macOS itself (spec §2a), once the release carrying `host-exec` runs on the central and the Mac
+   (`overlord-mac-node upgrade` brings the helper's `overlord-mac-host-exec`): `overlord node list` shows
+   `loup-laptop-vault` advertising `host-exec`; with `nodes.host-exec` at its default `ask`, the main session's
+   `overlord node host-exec loup-laptop-vault --argv sw_vers` draws "Run a command on this Mac" with `sw_vers` on the
+   Mac; Approve, then Touch ID; `exit_code` 0 and `ProductName: macOS` come back. To forbid it from the Mac whatever the
+   central says: `echo OVERLORD_MAC_HOST_EXEC=off >> ~/.config/overlord-mac-node/config` (or `ask`, a floor the
+   central's setting cannot loosen); the vault node stops advertising it at its next probe.
+7. Version-follow: upgrade the central to the next release (`overlord-stack upgrade vX.Y.Z+1` on overlord-srv, once its
    image exists); within about a minute `overlord node list` shows `loup-laptop-docker` on the new version, and on the Mac
    `cat ~/.local/state/overlord-mac-node/upgrade/last` is `<epoch> X.Y.Z+1 0` and `upgrade.log` has the run.
    **UNPROVEN**: the node writing `queue/request` into the bind-mounted directory as the container's `overlord` user
