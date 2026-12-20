@@ -120,21 +120,34 @@ pub fn validate_dispatch(
         }
         read_workspace(&db, key)?.cwd
     };
-    // A worker's repo that resolves to no clone, or to several, or none at all, sends nothing. A documentalist needs
-    // none: it only reads the one it is given, or the workspace's.
-    let repo = match d.repo {
-        None => workspace_repo(exec, cwd.as_deref()),
-        Some(given) => Some(clone_of(exec, &s.env, given)?),
+    ticket_repo(exec, &s.env, key, cwd.as_deref(), d.repo, d.profile)
+}
+
+/// The clone a ticket of `profile` works in: `given` (`clone_of`: a path, `owner/name` or a name), else the repository
+/// the workspace's directory `cwd` is. A worker's repo that resolves to no clone, or to several, or none at all, is
+/// refused. A profile that does not deliver needs none: it only reads the one it is given, or the workspace's; empty
+/// when neither names one. Schedules check theirs here too (`cron::user`), so a bad repo is refused when the schedule
+/// is written, in the words a dispatch uses.
+pub fn ticket_repo(
+    exec: &dyn Exec,
+    env: &overlord_core::Env,
+    key: &str,
+    cwd: Option<&str>,
+    given: Option<&str>,
+    profile: Profile,
+) -> Result<String, Error> {
+    let repo = match given {
+        None => workspace_repo(exec, cwd),
+        Some(given) => Some(clone_of(exec, env, given)?),
     };
-    if !d.profile.delivers() {
+    if !profile.delivers() {
         return Ok(repo.unwrap_or_default());
     }
-    let Some(repo) = repo else {
-        return Err(Error::refused(format!(
+    repo.ok_or_else(|| {
+        Error::refused(format!(
             "workspace {key} names no repository: pass --repo <path|owner/name|name> for the clone this ticket works in"
-        )));
-    };
-    Ok(repo)
+        ))
+    })
 }
 
 /// The ids Vigie holds `given` (ids or unique prefixes, old ids too) under, each asked of `GET /v1/todos/{id}` and

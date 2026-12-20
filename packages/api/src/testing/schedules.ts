@@ -48,6 +48,7 @@ export function userSchedule(
     profile: "documentalist",
     prompt: "Summarise yesterday's merged pull requests.",
     proposed_by: null,
+    repo: null,
     runs: [],
     schedule: "0 9 * * 1-5",
     updated: "2027-01-10T08:00:00Z",

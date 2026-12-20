@@ -716,21 +716,23 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
         ])),
         ("schedule", group("the user's schedules: each run dispatches a ticket. An agent's schedule starts paused until the user enables it in the panel", vec![
             ("list", keyed_verb("List the user's schedules: cron, role, model, prompt, state, next run and newest runs.\n\nA schedule with proposed_by set is an agent's proposal, paused until the user enables it in the Schedules page. System schedules (supervisor pass, backup…) are not listed.", vec![])),
-            ("add", keyed_verb("Add a schedule that dispatches a ticket on a cron: a role, an optional model and the prompt each run asks.\n\nAn agent's schedule starts paused: the user enables it in the Schedules page, and until then it never runs. Read words into a cron first with the explain verb. Refused for a taken name, a bad cron or model, an empty prompt. Returns the schedule.", vec![
+            ("add", keyed_verb("Add a schedule that dispatches a ticket on a cron: a role, an optional model and repository, and the prompt each run asks.\n\nAn agent's schedule starts paused: the user enables it in the Schedules page, and until then it never runs. Read words into a cron first with the explain verb. Refused for a taken name, a bad cron or model, a repo that names no clone or several, a worker schedule with no repo in a workspace that names no repository, an empty prompt. Returns the schedule.", vec![
                 Opt::string("title").required().help("one line of at most 80 characters, e.g. Summarise yesterday's merged PRs"),
                 Opt::string("name").help("its id: lower-case letters, digits and '-', at most 40; default: from the title"),
                 Opt::string("schedule").required().help("crontab, Europe/Paris, 5 fields, e.g. 0 9 * * 1-5"),
                 Opt::string("profile").default_str("worker").help("the ticket role each run dispatches to: worker changes code through a pull request; documentalist writes reports and research; or a custom role of the workspace (`role_list`), e.g. generic: runs a task, no repository, no pull request"),
                 Opt::string("model").help("provider/id each run starts on; default: the role's model"),
+                Opt::string("repo").help("the clone each run's ticket works in, as dispatch --repo takes it: a path, owner/name, or a name under ~/code/{perso,work}; stored as the clone's path; default the workspace's repository (a worker schedule needs one)"),
                 Opt::string("promptFile").required().help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
                 Opt::flag("paused").help("add it paused (an agent's schedule always is)"),
             ])),
-            ("edit", keyed_verb("Change a schedule: each option given replaces its value; the name stays.\n\nAn agent's edit pauses the schedule again until the user enables it in the Schedules page. An empty model goes back to the role's. Refused for a system schedule. Returns the schedule.", vec![
+            ("edit", keyed_verb("Change a schedule: each option given replaces its value; the name stays.\n\nAn agent's edit pauses the schedule again until the user enables it in the Schedules page. An empty model goes back to the role's, an empty repo to the workspace's repository. Refused for a system schedule, and as add refuses its role and repository. Returns the schedule.", vec![
                 Opt::string("name").required().help("the schedule's name"),
                 Opt::string("title").help("one line of at most 80 characters"),
                 Opt::string("schedule").help("crontab, Europe/Paris, 5 fields"),
                 Opt::string("profile").help("worker, documentalist or a custom role of the workspace (`role_list`)"),
                 Opt::string("model").help("provider/id; empty: the role's model"),
+                Opt::string("repo").help("a path, owner/name, or a name under ~/code/{perso,work}; empty: the workspace's repository"),
                 Opt::string("promptFile").help(format!("what each run's ticket asks, in Markdown{}", crate::cli::tools::FILE_HELP_SUFFIX)),
             ])),
             ("pause", keyed_verb("Pause a schedule: it does not run until resumed. Returns the schedule.", vec![

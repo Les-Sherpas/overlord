@@ -80,6 +80,7 @@ const MINE: readonly UserSchedule[] = [
     model: "mimic/claude-opus-5-5",
     name: "weekly-report",
     profile: "worker",
+    repo: "/home/loup/code/work/overlord",
     runs: [
       scheduleRun({
         at: "2027-01-15T07:30:00Z",

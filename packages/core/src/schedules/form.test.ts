@@ -37,8 +37,15 @@ describe("the schedule form's Save", () => {
       model: null,
       profile: "worker",
       prompt: "Do it.",
+      repo: null,
       schedule: "0 9 * * 1-5",
       title: "Digest",
     });
+  });
+
+  it("sends a blank repository as none, the workspace's, and a named one trimmed", () => {
+    expect(inputOf({ ...FILLED, repo: "  " }, PREVIEW).repo).toBeNull();
+    expect(inputOf({ ...FILLED, repo: " acme/app " }, PREVIEW).repo).toBe("acme/app");
+    expect(draftOf(null).repo).toBe("");
   });
 });

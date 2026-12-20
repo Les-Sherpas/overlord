@@ -188,6 +188,10 @@ impl SessionHost for Sessions {
         self.inner.fresh_session(pane)
     }
 
+    fn move_session<'a>(&'a self, pane: &'a str, dir: &'a str) -> BoxFuture<'a, String> {
+        self.inner.move_session(pane, dir)
+    }
+
     fn nodes(&self) -> Vec<crate::node::link::LiveNode> {
         let mut nodes = self.inner.nodes();
         nodes.extend(self.linked.lock().unwrap().iter().cloned());

@@ -13055,7 +13055,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words: not the user's panel, a taken name, a bad cron or model",
+            "description": "Refused, in the CLI's own words: not the user's panel, a taken name, a bad cron or model, a repo that names no clone, a worker schedule with no repo in a workspace that names none",
             "content": {
               "application/json": {
                 "schema": {
@@ -13165,7 +13165,7 @@
             }
           },
           "409": {
-            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule, a bad cron or model",
+            "description": "Refused, in the CLI's own words: not the user's panel, a system schedule, a bad cron or model, a repo that names no clone, a worker schedule with no repo in a workspace that names none",
             "content": {
               "application/json": {
                 "schema": {
@@ -38912,6 +38912,7 @@
           "profile",
           "model",
           "prompt",
+          "repo",
           "enabled",
           "proposed_by",
           "created",
@@ -38944,6 +38945,13 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The clone each run's ticket works in (its path); `null`: the workspace's repository."
           },
           "enabled": {
             "type": "boolean"
@@ -39028,6 +39036,13 @@
             "type": "string",
             "description": "What each run's ticket asks.",
             "minLength": 1
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The clone each run's ticket works in: a path, `owner/name` or a clone's name, as `dispatch --repo` takes it,\nstored as the clone's path; absent, null or empty: the workspace's repository (a `worker` schedule needs one)."
           },
           "enabled": {
             "type": "boolean"
