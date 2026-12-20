@@ -518,7 +518,20 @@ impl One<'_> {
             .iter()
             .map(|(op, needed)| ((*op).to_owned(), json!(needed)))
             .collect();
-        let init = init_frame(self.manifest, self.plugin, self.version, screen, scheme);
+        let opened = if self.rig.live {
+            scheme.other()
+        } else {
+            scheme
+        };
+        let init = init_frame(self.manifest, self.plugin, self.version, screen, opened);
+        let switch = if self.rig.live {
+            json!(PluginBridgeToFrame::Theme {
+                theme: theme_of(scheme),
+                v: 1,
+            })
+        } else {
+            Value::Null
+        };
         let shot = Arc::new(Shot {
             token: token.clone(),
             cap: cap.clone(),
