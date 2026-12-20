@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  isLensEscape,
+  isLensOpen,
   LENS_ANNOTATE,
   LENS_CSP,
   LENS_ELEMENT,
+  LENS_ESCAPE,
   LENS_FRAME_CSP,
   LENS_HEIGHT,
   LENS_IMAGE,
+  LENS_OPEN,
   LENS_WHEEL,
   type LensTheme,
   lensBaseSheet,
@@ -15,6 +19,7 @@ import {
   lensImageOf,
   lensLoopGuard,
   lensWheelOf,
+  OPEN_SCRIPT,
 } from "./frame";
 
 const TEXT = { family: "Geist, sans-serif", leading: "1.6", mono: "monospace", size: "13px" };
@@ -198,5 +203,15 @@ describe("the wheel turn a frame hands to its host", () => {
     ).toBeNull();
     expect(lensWheelOf({ deltaMode: 0, deltaX: "0", deltaY: 1, kind: LENS_WHEEL })).toBeNull();
     expect(lensWheelOf({ deltaMode: 7, deltaX: 0, deltaY: 1, kind: LENS_WHEEL })).toBeNull();
+  });
+});
+
+describe("a lens document's open-on-click script", () => {
+  it("is part of every document, and its two messages are read by their kind alone", () => {
+    expect(lensDocument("<p>x</p>", "", "")).toContain(`<script>${OPEN_SCRIPT}</script>`);
+    expect(isLensOpen({ kind: LENS_OPEN })).toBe(true);
+    expect(isLensOpen({ kind: LENS_ESCAPE })).toBe(false);
+    expect(isLensEscape({ kind: LENS_ESCAPE })).toBe(true);
+    expect(isLensEscape(null)).toBe(false);
   });
 });
