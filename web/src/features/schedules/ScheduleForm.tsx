@@ -157,7 +157,7 @@ export function ScheduleForm({
           value={draft.profile}
         />
         <Field
-          hint="The clone each run works in: owner/name, a clone's name or a path. Empty: the workspace's repository; a worker needs one when the workspace has none."
+          hint="The clone each run works in: owner/name, a clone's name or a path. Empty: the default repository; a worker needs one when there is no default."
           label="Repository"
           optional
         >
