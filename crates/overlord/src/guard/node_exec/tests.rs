@@ -5,7 +5,7 @@ use overlord_db::{Db, testdb};
 use overlord_node_proto::ExecBody;
 
 use super::refusal;
-use crate::config::stored::PROTECTED_PUSH;
+use crate::config::stored::{FORCE_PUSH, PROTECTED_PUSH};
 use crate::store::stored::store_value;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
@@ -169,6 +169,165 @@ fn a_push_to_a_protected_branch_follows_the_workspace_s_push_ladder() {
             "https://github.com/o/r",
             "HEAD:main",
         ]),
+        "git-push-protected",
+    );
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// `git push` to `main` of `o/r` by URL, with `flags` before the remote and `spec` as its refspec.
+fn push_main(flags: &[&str], spec: &str) -> ExecBody {
+    let mut argv = vec!["git", "push"];
+    argv.extend_from_slice(flags);
+    argv.extend_from_slice(&["https://github.com/o/r", spec]);
+    exec(&argv)
+}
+
+/// The pushes of `main` the audit trail holds: each `pushed` event's detail, oldest first.
+fn pushed_details(db: &Db) -> Vec<String> {
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT detail FROM protected_push_event
+              WHERE workspace=?1 AND repo='o/r' AND branch='main' AND kind='pushed' ORDER BY id",
+        )
+        .unwrap();
+    stmt.query_map([KEY], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap()
+}
+
+/// Each `guard.push-force` mode against a plain push, `--force`, `+main`, a bare lease, a pinned lease and a deletion,
+/// with `guard.push` at `off` (so a plain push goes through): what passes, and that each push let through lands in the
+/// audit trail with how it forced. A deletion is refused in every mode.
+#[test]
+fn each_force_push_mode_lets_through_only_its_force_pushes_and_records_them() {
+    let lease = format!("--force-with-lease=main:{SHA}");
+    let cases: [(&str, ExecBody); 7] = [
+        ("plain", push_main(&[], "HEAD:main")),
+        ("--force", push_main(&["--force"], "HEAD:main")),
+        ("+main", push_main(&[], "+HEAD:main")),
+        (
+            "bare lease",
+            push_main(&["--force-with-lease"], "HEAD:main"),
+        ),
+        (
+            "unpinned lease",
+            push_main(&["--force-with-lease=main"], "HEAD:main"),
+        ),
+        ("pinned lease", push_main(&[lease.as_str()], "HEAD:main")),
+        ("deletion", push_main(&["--delete"], "main")),
+    ];
+    for (mode, passes) in [
+        ("refuse", ["plain"].as_slice()),
+        ("ask", &["plain"]),
+        ("with-lease", &["plain", "pinned lease"]),
+        (
+            "allow",
+            &[
+                "plain",
+                "--force",
+                "+main",
+                "bare lease",
+                "unpinned lease",
+                "pinned lease",
+            ],
+        ),
+    ] {
+        let db = world();
+        store_value(&db, KEY, PROTECTED_PUSH, "off", T0).unwrap();
+        store_value(&db, KEY, FORCE_PUSH, mode, T0).unwrap();
+        for (name, body) in &cases {
+            let ran = verdict(&db, body).is_none();
+            assert_eq!(ran, passes.contains(name), "{mode}: {name}");
+            if !ran {
+                assert_refused(&db, body, "git-push-protected");
+            }
+        }
+        let forced = passes.len() - 1;
+        let details = pushed_details(&db);
+        assert_eq!(details.len(), passes.len(), "{mode}: {details:?}");
+        assert_eq!(
+            details.iter().filter(|d| d.starts_with("force")).count(),
+            forced,
+            "{mode}: {details:?}"
+        );
+        if passes.contains(&"pinned lease") {
+            assert!(
+                details.iter().any(
+                    |d| d == &format!("force (lease on {}) at {FORCE_PUSH} {mode}", &SHA[..12])
+                ),
+                "{mode}: {details:?}"
+            );
+        }
+    }
+}
+
+/// Under `ask`, a force push waits for the user's yes to that branch for that session; the yes lets one force push
+/// through, of any kind, and that push spends it. `guard.push` at `on` refuses every force push whatever the mode.
+#[test]
+fn an_ask_force_yes_covers_one_force_push_and_guard_push_on_refuses_them_all() {
+    let db = world();
+    store_value(&db, KEY, PROTECTED_PUSH, "ask-every-time", T0).unwrap();
+    store_value(&db, KEY, FORCE_PUSH, "ask", T0).unwrap();
+    let force = push_main(&["--force"], "HEAD:main");
+    assert_refused(&db, &force, "git-push-protected");
+    crate::merge::push_grants::grant_force(
+        &db,
+        KEY,
+        "o/r",
+        "main",
+        LEAD,
+        crate::merge::push_grants::Tips::default(),
+        LEAD,
+        T0,
+    )
+    .unwrap();
+    assert_refused(&db, &push_main(&[], "HEAD:main"), "git-push-protected");
+    assert_eq!(verdict(&db, &force), None, "the force yes lets it through");
+    assert_eq!(
+        pushed_details(&db),
+        [format!("force (no lease) at {FORCE_PUSH} ask")]
+    );
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(&db, &push_main(&["--delete"], "main"), "git-push-protected");
+
+    // A yes naming the old tip covers only a lease pinning that tip.
+    crate::merge::push_grants::grant_force(
+        &db,
+        KEY,
+        "o/r",
+        "main",
+        LEAD,
+        crate::merge::push_grants::Tips {
+            old: Some(&SHA[..7]),
+            new: None,
+        },
+        LEAD,
+        T0,
+    )
+    .unwrap();
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(
+        &db,
+        &push_main(&["--force-with-lease=main:fedcba9"], "HEAD:main"),
+        "git-push-protected",
+    );
+    assert_eq!(
+        verdict(
+            &db,
+            &push_main(&[&format!("--force-with-lease=main:{SHA}")], "HEAD:main")
+        ),
+        None
+    );
+
+    store_value(&db, KEY, PROTECTED_PUSH, "on", T0).unwrap();
+    store_value(&db, KEY, FORCE_PUSH, "allow", T0).unwrap();
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(
+        &db,
+        &push_main(&[&format!("--force-with-lease=main:{SHA}")], "HEAD:main"),
         "git-push-protected",
     );
 }

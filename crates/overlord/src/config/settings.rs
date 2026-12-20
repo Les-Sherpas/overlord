@@ -331,6 +331,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(super::stored::ADMIN_MERGE),
     Stored(super::stored::ADMIN_MERGE_WINDOW),
     Stored(super::stored::PROTECTED_PUSH),
+    Stored(super::stored::FORCE_PUSH),
     Stored(super::stored::PROTECTED_PUSH_WINDOW),
     Stored(STUCK_SETTING),
     Stored(CI_RED_SETTING),

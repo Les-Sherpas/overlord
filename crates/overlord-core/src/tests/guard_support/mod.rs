@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::guard::{
-    Defs, FileKind, Probe, ProbeError, RepoForm, RowRef, Rule, ScanHit, ScanKind, Standing, Who,
-    check_bash, collect_defs,
+    Defs, FileKind, ForcePush, Forced, Probe, ProbeError, ProtectedPush, RepoForm, RowRef, Rule,
+    ScanHit, ScanKind, Standing, Who, check_bash, collect_defs,
 };
 
 /// The directory every command runs in.
@@ -45,9 +45,12 @@ pub struct World {
     pub owners: BTreeMap<String, String>,
     /// The pushes the workspace's `guard.push` ladder lets through, by `<repo>@<branch>`.
     pub push: std::collections::BTreeSet<String>,
+    /// What a force push may do, by `<repo>@<branch>` (`force` field, value `pinned-lease` or `any`); absent: refused.
+    pub force: BTreeMap<String, ForcePush>,
     /// The branches a land asked the orchestrator to renumber and push, by `<repo>@<branch>`.
     pub renumber: std::collections::BTreeSet<String>,
-    /// The pushes the guard let through and recorded, by `<repo>@<branch>`: `record_protected_push`'s writes.
+    /// The pushes the guard let through and recorded, by `<repo>@<branch>`, a force push followed by ` force` (no
+    /// lease) or ` lease:<sha>`: `record_protected_push`'s writes.
     pub pushed: std::cell::RefCell<Vec<String>>,
     /// The session's own environment.
     pub env: BTreeMap<String, String>,
@@ -87,6 +90,7 @@ impl Default for World {
             rc: None,
             owners: BTreeMap::new(),
             push: std::collections::BTreeSet::new(),
+            force: BTreeMap::new(),
             renumber: std::collections::BTreeSet::new(),
             pushed: std::cell::RefCell::new(Vec::new()),
             env: BTreeMap::new(),
@@ -167,6 +171,14 @@ impl World {
                 }
                 "renumber" => {
                     w.renumber.insert(key.clone());
+                }
+                "force" => {
+                    let may = match value.as_str() {
+                        "pinned-lease" => ForcePush::PinnedLease,
+                        "any" => ForcePush::Any,
+                        other => panic!("force: `{other}` is no ForcePush (pinned-lease, any)"),
+                    };
+                    w.force.insert(key, may);
                 }
                 "env" => {
                     w.env.insert(key, value);
@@ -314,8 +326,23 @@ impl Probe for World {
         Ok(self.push.contains(&format!("{repo}@{branch}")))
     }
 
-    fn record_protected_push(&self, repo: &str, branch: &str) -> Result<(), ProbeError> {
-        self.pushed.borrow_mut().push(format!("{repo}@{branch}"));
+    fn force_push(&self, repo: &str, branch: &str) -> Result<ForcePush, ProbeError> {
+        Ok(self
+            .force
+            .get(&format!("{repo}@{branch}"))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn record_protected_push(&self, push: &ProtectedPush) -> Result<(), ProbeError> {
+        let how = match &push.forced {
+            None => String::new(),
+            Some(Forced::Unpinned) => " force".to_owned(),
+            Some(Forced::Lease(sha)) => format!(" lease:{sha}"),
+        };
+        self.pushed
+            .borrow_mut()
+            .push(format!("{}@{}{how}", push.repo, push.branch));
         Ok(())
     }
 

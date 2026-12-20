@@ -14,7 +14,7 @@ use overlord_core::Error;
 use overlord_core::cli::argv::Opt;
 use overlord_core::clock::to_ms;
 use overlord_core::exec::Abort;
-use overlord_core::guard::RowRef;
+use overlord_core::guard::{Forced, RowRef};
 use overlord_core::state::StateDir;
 use serde_json::{Map, Value, json};
 
@@ -82,8 +82,9 @@ async fn guard_facts(ctx: Ctx) -> Result<Output, Error> {
 }
 
 /// `guard push-record`, on overlordd: a push to a protected branch the guard let through, recorded on its ticket and the
-/// ladder's log with the caller it proved ([`crate::merge::push_grants::record_push`]), spending an `ask-every-time`
-/// yes. No workspace or no proof records nothing and answers false: the push was authorised already.
+/// ladder's log with the caller it proved ([`crate::merge::push_grants::record_push`]), spending the `ask-every-time`
+/// or force yes it used. `--force` says how a force push forced: `unpinned`, or `lease:<sha>`. No workspace or no
+/// proof records nothing and answers false: the push was authorised already.
 fn guard_push_record(ctx: &Ctx) -> Result<Output, Error> {
     let Some(session) = proven_spawned(&ctx.caller()) else {
         return Ok(Output::Json(json!({ "recorded": false })));
@@ -93,9 +94,28 @@ fn guard_push_record(ctx: &Ctx) -> Result<Output, Error> {
             "guard push-record: --repo <owner/name> and --branch <name> name the push",
         ));
     };
+    let forced = match ctx.args.str("force") {
+        None => None,
+        Some("unpinned") => Some(Forced::Unpinned),
+        Some(how) => match how.strip_prefix("lease:") {
+            Some(sha) if !sha.is_empty() => Some(Forced::Lease(sha.to_owned())),
+            _ => {
+                return Err(Error::refused(format!(
+                    "guard push-record: --force is `unpinned` or `lease:<sha>`, not `{how}`"
+                )));
+            }
+        },
+    };
     let db = ctx.db()?;
     let key = ctx.key()?;
-    crate::merge::push_grants::record_push(db, key, &session, repo, branch, ctx.now)?;
+    crate::merge::push_grants::record_push(
+        db,
+        key,
+        &session,
+        (repo, branch),
+        forced.as_ref(),
+        ctx.now,
+    )?;
     Ok(Output::Json(json!({ "recorded": true })))
 }
 
@@ -488,6 +508,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
         vec![
             Opt::string("repo").required(),
             Opt::string("branch").required(),
+            Opt::string("force"),
         ],
         Handler::sync(|ctx| guard_push_record(&ctx)),
     )?;

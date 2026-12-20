@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use overlord_core::guard::RowRef;
+use overlord_core::guard::{ForcePush, RowRef};
 use overlord_core::{Env, Error};
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
@@ -32,6 +32,11 @@ pub struct Facts {
     /// predates it sends none: refused, as the default level does.
     #[serde(default)]
     pub protected_push: bool,
+    /// What a force push to the row's branch of the row's repository may do for the session that asked: the workspace's
+    /// `guard.push-force` mode with `guard.push` and the force yes stored for that session and branch, read now. An
+    /// overlordd that predates it sends none: refused, as the default mode does.
+    #[serde(default)]
+    pub force_push: ForcePush,
     /// Whether the session that asked, the orchestrator, may push to the row's branch of the row's repository: a land
     /// asked it to renumber the head of the called slot whose pull request has that branch. An overlordd that predates
     /// it sends none: refused.
@@ -197,22 +202,24 @@ pub fn facts_of(
         Some(row) => owner_of(db, key, row)?,
         None => None,
     };
-    let (protected_push, renumber_push) = match row {
+    let (protected_push, force_push, renumber_push) = match row {
         Some(RowRef {
             repo: Some(repo),
             branch: Some(branch),
             ..
         }) => (
             crate::merge::push_grants::allowed(db, key, repo, branch, session, now)?,
+            crate::merge::push_grants::force_allowed(db, key, repo, branch, session, now)?,
             crate::merge::renumber::renumber_push_allowed(db, key, repo, branch, session)?,
         ),
-        _ => (false, false),
+        _ => (false, ForcePush::Refused, false),
     };
     let (rules_skipped, once_passes) = super::rule_grants::skipped_for(db, key, session, now)?;
     Ok(Facts {
         main,
         row_owner,
         protected_push,
+        force_push,
         renumber_push,
         repos: known_repos(db)?,
         protected_branches: Vec::new(),
@@ -507,6 +514,7 @@ mod tests {
                 main: Some("Lead".to_owned()),
                 row_owner: Some("Ann".to_owned()),
                 protected_push: false,
+                force_push: ForcePush::Refused,
                 renumber_push: false,
                 repos: Vec::new(),
                 protected_branches: Vec::new(),

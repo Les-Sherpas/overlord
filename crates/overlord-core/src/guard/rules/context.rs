@@ -20,7 +20,7 @@ use regex::Regex;
 
 use crate::guard::path::resolve;
 use crate::guard::shell::{Command, LimitKind, ParseError, ParseLimit};
-use crate::guard::{Defs, Hit, Policy, Probe, ProbeError, Rule, Run, Trace, Who};
+use crate::guard::{Defs, Hit, Policy, Probe, ProbeError, ProtectedPush, Rule, Run, Trace, Who};
 use crate::json::SPACE;
 
 /// `words` as one shell line: each quoted by `shlex` where the shell would split or expand it, joined by spaces. A NUL
@@ -226,10 +226,10 @@ pub struct Ctx<'a> {
     /// `cat` of known text, `None` for any other writer (an append, `cp`, `curl -o`, `tee`…). Files outlive the shell
     /// that wrote them, so every context of the line, a child process's included, shares one map.
     pub written: Rc<RefCell<BTreeMap<String, Option<String>>>>,
-    /// The pushes to a protected branch (`repo`, branch) this command line would make, in the order it makes them:
+    /// The pushes to a protected branch this command line would make, in the order it makes them:
     /// recorded once the whole line passes, never before a later segment could still refuse it. A child process shares
     /// the line's queue; a scratch evaluation (an alias being defined) owns one nobody reads.
-    pub protected_pushes: Rc<RefCell<Vec<(String, String)>>>,
+    pub protected_pushes: Rc<RefCell<Vec<ProtectedPush>>>,
     /// What `$0` is: `bash` at top level, a shell's script path or the name `bash -c TEXT NAME` gives.
     pub zero: Rc<str>,
     pub depth: usize,
