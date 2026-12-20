@@ -3,11 +3,12 @@ import type { TaskGraph, TaskGraphTask } from "@overlord/core/sessions/taskGraph
 import { taskStatusOf } from "@overlord/core/sessions/taskStatus";
 import type { Ref } from "react";
 import { ProgressBar } from "../ProgressBar";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { TaskStatusChip } from "../TaskStatusChip";
 
 /** What a task waits on, in task names rather than slugs: the card's and the needs-a-look list's second line. */
-export function reasonOf(task: TaskGraphTask, graph: TaskGraph, vocab: Vocab): string | null {
-  const condition = taskStatusOf(task.row, vocab).condition;
+export function reasonOf(task: TaskGraphTask, graph: TaskGraph, waits: WaitContext): string | null {
+  const condition = taskStatusOf(task.row, waits).condition;
   if (condition === null) {
     return null;
   }
@@ -24,17 +25,19 @@ export function GraphCard({
   task,
   graph,
   vocab,
+  waits,
   at,
   cardRef,
 }: {
   readonly task: TaskGraphTask;
   readonly graph: TaskGraph;
   readonly vocab: Vocab;
+  readonly waits: WaitContext;
   readonly at: { readonly x: number; readonly y: number };
   readonly cardRef: Ref<HTMLDivElement>;
 }) {
-  const status = taskStatusOf(task.row, vocab);
-  const reason = reasonOf(task, graph, vocab);
+  const status = taskStatusOf(task.row, waits);
+  const reason = reasonOf(task, graph, waits);
   const state = task.row.state;
   const pr = task.row.subject.links.find((l) => l.pr !== null)?.pr ?? null;
   const session = task.row.subject.session;

@@ -84,17 +84,42 @@ const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
 };
 
 /**
- * What a held state waits on, said in place of its age: "waiting on B12" for the Blockers card that holds it, "waiting
- * on <ticket>" for a task link; null for any other hold (queued, handed back), whose age is the fact worth reading.
+ * Who a held state waits on, in words: "waits for you", "waits on a PR", "waits on a task", "waits on a session", "waits
+ * on a timer"; null for any other hold (queued, handed back), whose age is the fact worth reading.
  */
 export function heldOn(s: TableTicket): string | null {
-  if (s.waiting?.kind === "blocker" && s.waiting.card !== undefined) {
-    return `waiting on ${s.waiting.card.id}`;
+  const w = s.waiting;
+  if (w === undefined) {
+    return null;
   }
-  if (s.waiting?.kind === "dep" && s.waiting.ticket !== undefined) {
-    return `waiting on ${s.waiting.ticket}`;
+  if (w.kind === "dep") {
+    return "waits on a task";
   }
-  return null;
+  if (w.kind === "ask" || w.kind === "merge_awaits_user") {
+    return "waits for you";
+  }
+  const card = w.card;
+  if (card === undefined) {
+    return null;
+  }
+  if (card.owner === "user") {
+    return "waits for you";
+  }
+  switch (card.clears.kind) {
+    case "checks":
+    case "trunk-checks":
+    case "run":
+    case "merged":
+    case "outside-pr":
+      return "waits on a PR";
+    case "task":
+      return "waits on a task";
+    case "time":
+    case "window":
+      return "waits on a timer";
+    default:
+      return "waits on a session";
+  }
 }
 
 /**

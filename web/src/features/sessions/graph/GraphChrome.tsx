@@ -15,6 +15,7 @@ import { Button } from "@/components/atoms/Button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/atoms/Popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { TaskStatusChip } from "../TaskStatusChip";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { reasonOf } from "./GraphCard";
 import { type DotLook, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
 
@@ -168,12 +169,14 @@ export function NeedsLook({
   tasks,
   graph,
   vocab,
+  waits,
   onPick,
   phone,
 }: {
   readonly tasks: readonly TaskGraphTask[];
   readonly graph: TaskGraph;
   readonly vocab: Vocab;
+  readonly waits: WaitContext;
   readonly onPick: (slug: string) => void;
   readonly phone: boolean;
 }) {
@@ -192,11 +195,11 @@ export function NeedsLook({
           >
             <span className="font-medium text-foreground">{t.title}</span>
             <TaskStatusChip
-              status={{ ...taskStatusOf(t.row, vocab), condition: null }}
+              status={{ ...taskStatusOf(t.row, waits), condition: null }}
               vocab={vocab}
             />
             <span className="min-w-0 basis-full truncate text-muted-foreground">
-              {reasonOf(t, graph, vocab) ?? ""}
+              {reasonOf(t, graph, waits) ?? ""}
             </span>
           </button>
         </li>

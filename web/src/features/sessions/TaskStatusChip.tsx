@@ -1,4 +1,5 @@
 import type { Vocab } from "@overlord/api/vocab";
+import type { WaitActor } from "@overlord/core/sessions/waitSentence";
 import {
   TASK_STATUS_TONE,
   type TaskCondition,
@@ -18,11 +19,14 @@ import {
   ClockIcon,
   FlagIcon,
   GitMergeIcon,
+  GitPullRequestIcon,
   type LucideIcon,
   MessageCircleQuestionIcon,
+  MessageSquareIcon,
   OctagonXIcon,
   PauseIcon,
   ShieldAlertIcon,
+  UserIcon,
 } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
 import { StatusDot } from "@/components/atoms/StatusDot";
@@ -91,9 +95,19 @@ export function TaskStatusChip({
   );
 }
 
+/** Who must act for a wait, by its icon: the owner's person first; the rest by what they are. */
+const ACTOR_ICONS: Readonly<Record<WaitActor, LucideIcon>> = {
+  other: CircleDashedIcon,
+  pr: GitPullRequestIcon,
+  session: MessageSquareIcon,
+  task: FlagIcon,
+  timer: ClockIcon,
+  you: UserIcon,
+};
+
 /**
- * What ends the wait, beside the chip: "until #306 merges", a probe's script by name with its description on hover, the
- * ticket it waits behind as a link.
+ * The wait's sentence beside the chip, in full and wrapped: who acts by its icon, the sentence, and under it why it
+ * cannot fire, in the warning tone. Its hint, when there is one, is on hover; a wait behind a task links to it.
  */
 export function TaskConditionLine({
   condition,
@@ -104,11 +118,23 @@ export function TaskConditionLine({
 }) {
   const link = condition.ticket === null ? null : ticketLink(condition.ticket);
   const className =
-    "line-clamp-2 max-w-full min-w-0 rounded-sm text-xs text-muted-foreground [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
+    "flex max-w-full min-w-0 items-start gap-1.5 rounded-sm text-xs text-muted-foreground [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
+  const Icon = ACTOR_ICONS[condition.actor];
   const words = (
     <>
-      <span className="text-subtle-foreground">until </span>
-      {condition.text}
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 size-3.5 shrink-0",
+          condition.actor === "you" ? "text-foreground" : "text-subtle-foreground",
+        )}
+      />
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className={cn(condition.actor === "you" && "font-medium text-foreground")}>
+          {condition.text}
+        </span>
+        {condition.stuck === null ? null : <span className="text-warn">{condition.stuck}</span>}
+      </span>
     </>
   );
   const line =

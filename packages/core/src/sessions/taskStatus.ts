@@ -1,15 +1,14 @@
 /**
  * A ticket's status as the Tasks table's chip says it: one of a fixed set, derived only from overlordd's facts (the row's
  * status from the session's turn and pane, and `Subject.waiting`: its card, its ask, its merge slot, its checks), never
- * from the watcher. Beside the chip, the condition that ends the wait when one is known: a card's close condition
- * (`clearsLabel`), the script a probe runs, or the ticket it waits behind.
+ * from the watcher. Beside the chip, the sentence of what the wait is for (`waitSentence`).
  */
 
-import type { BlockerJson, WaitingOn } from "@overlord/api/client/types.gen";
+import type { BlockerJson, TableTicket, WaitingOn } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
-import { byHandLabel, clearsLabel, willNotFireLabel } from "../blockers/blockers";
 import { word } from "../vocab";
 import type { SubjectRow } from "./rows";
+import { type WaitActor, type WaitContext, waitSentence } from "./waitSentence";
 
 /** Every status the chip says, in the order the column sorts them: what needs the eye first. */
 export const TASK_STATUSES = [
@@ -40,9 +39,11 @@ export type TaskStatusTone =
   | "outline"
   | "secondary";
 
-/** What ends the wait: its words, the sentence its tooltip adds, and the ticket it waits behind (a link). */
+/** The wait's sentence (`waitSentence`): who acts, the sentence itself, why it cannot fire, the ticket it waits behind. */
 export type TaskCondition = {
+  readonly actor: WaitActor;
   readonly text: string;
+  readonly stuck: string | null;
   readonly hint: string | null;
   readonly ticket: string | null;
 };
@@ -163,39 +164,6 @@ function cardKey(card: BlockerJson): TaskStatusKey {
   }
 }
 
-/**
- * A card's close condition: a probe's script by name with its description as the hint, a catalog condition in words
- * (`#306 merges`), else, for a card only a hand clears, what its session wrote it waits for, with who clears it as the
- * hint. A probe that cannot fire now says so first (`will not fire: Bob is idle`), its name as the hint.
- */
-function cardCondition(card: BlockerJson, vocab: Vocab): TaskCondition | null {
-  if (card.clears.kind === "probe") {
-    const name = card.probe?.name ?? card.clears.ref;
-    const stuck = willNotFireLabel(card);
-    if (stuck !== null) {
-      return { hint: name, text: stuck, ticket: null };
-    }
-    return name === null
-      ? null
-      : { hint: card.probe?.description ?? null, text: name, ticket: null };
-  }
-  const label = clearsLabel(card.clears, vocab);
-  if (label !== null) {
-    return {
-      hint: null,
-      text: label,
-      ticket: card.clears.kind === "task" ? card.clears.ref : null,
-    };
-  }
-  const prose = card.prose.trim();
-  return prose === "" ? null : { hint: byHandLabel(card.clears), text: prose, ticket: null };
-}
-
-/** The ticket a wait names, as its condition: "<ticket> closes". */
-function ticketCondition(slug: string, vocab: Vocab): TaskCondition {
-  return { hint: null, text: `${word(vocab, "ticket")} ${slug} closes`, ticket: slug };
-}
-
 /** The status of a ticket nobody works now, from what overlordd says it waits on. */
 function waitingKey(waiting: WaitingOn): TaskStatusKey {
   switch (waiting.kind) {
@@ -231,11 +199,10 @@ function waitingKey(waiting: WaitingOn): TaskStatusKey {
   }
 }
 
-function waitingCondition(waiting: WaitingOn, vocab: Vocab): TaskCondition | null {
-  if (waiting.card !== undefined) {
-    return cardCondition(waiting.card, vocab);
-  }
-  return waiting.ticket === undefined ? null : ticketCondition(waiting.ticket, vocab);
+/** The wait's sentence as the chip's condition. */
+function conditionOf(ticket: TableTicket, waiting: WaitingOn, ctx: WaitContext): TaskCondition {
+  const s = waitSentence(ticket, waiting, ctx);
+  return { actor: s.actor, hint: s.hint, stuck: s.stuck, text: s.text, ticket: s.ticket };
 }
 
 /** The sentence a stopped session's chip says on hover. */
@@ -268,10 +235,10 @@ export function taskStatusKeyOf(row: SubjectRow): TaskStatusKey {
 }
 
 /** A row's status with the condition that ends its wait and overlordd's sentence for it. */
-export function taskStatusOf(row: SubjectRow, vocab: Vocab): TaskStatus {
+export function taskStatusOf(row: SubjectRow, ctx: WaitContext): TaskStatus {
   const waiting = waitOf(row);
   return {
-    condition: waiting === null ? null : waitingCondition(waiting, vocab),
+    condition: waiting === null ? null : conditionOf(row.subject, waiting, ctx),
     detail: row.status === "stopped" ? STOPPED : (waiting?.detail ?? null),
     key: taskStatusKeyOf(row),
   };

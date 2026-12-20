@@ -17,6 +17,7 @@ import { progressText, remainderText } from "@overlord/core/sessions/progress";
 import { heldMark, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { taskStatusOf } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { useTicketArtifacts } from "@overlord/core/sessions/ticketPanel";
 import { agoPast } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
@@ -164,8 +165,11 @@ export function TicketPanel({
   now,
   progress,
   onClose,
+  waits,
 }: {
   readonly row: SubjectRow;
+  /** The page's wait context: the wait sentence reads its titles and clock (`waitContextOf`). */
+  readonly waits: WaitContext;
   /** The workspace's pending asks: the task menu offers to answer its session's. */
   readonly asks: readonly AskJson[];
   /** The ticket's session chat; null for a ticket with no session. */
@@ -184,7 +188,7 @@ export function TicketPanel({
   const ticket: TableTicket = row.subject;
   const watcher: WatcherOut | undefined = ticket.watcher;
   const state = row.state;
-  const status = taskStatusOf(row, vocab);
+  const status = taskStatusOf(row, waits);
   const stalled = stalledReason(ticket);
   // The panel is portaled into the dock once its host exists, after the page's own focus effect ran: it takes the
   // focus as it mounts (a row swapped in is a new mount, keyed by slug), so Escape and its actions answer at once.

@@ -7,6 +7,7 @@ import { type GraphGroup, taskGraphOf } from "@overlord/core/sessions/taskGraph"
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import type { View } from "@overlord/core/table/view";
+import { waitContextOf } from "@overlord/core/sessions/waitSentence";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
@@ -124,6 +125,7 @@ export function TicketsPage({
         : "repo";
   const [lit, setLit] = useState<PulseClass | null>(null);
   const graphShown = graphOn && mode === "graph" && rows.length > 0;
+  const waits = waitContextOf(rows, vocab, now);
   const list = useDataTable<PanelRow>({
     columns: panelColumns({
       asks,
@@ -132,6 +134,7 @@ export function TicketsPage({
       projectTitles: graph.projectTitles,
       ticketLink,
       vocab,
+      waits,
     }),
     defaults: {
       folded: ["band:closed"],
@@ -197,8 +200,9 @@ export function TicketsPage({
               now={now}
               onClose={() => show(null)}
               ref={peek}
-              progress={progress}
-              row={openRow}
+               progress={progress}
+               row={openRow}
+               waits={waits}
               ticketLink={ticketLink}
             />
           )}
@@ -258,6 +262,7 @@ export function TicketsPage({
           <TaskGraphView
             graph={graph}
             group={group}
+            waits={waits}
             lit={lit}
             onLit={setLit}
             onPin={show}

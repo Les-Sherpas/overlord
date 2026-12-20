@@ -756,14 +756,14 @@ describe("the Tasks page", () => {
     expect(chip?.getAttribute("aria-label")).toBe("Waiting on merge");
     expect(chip?.textContent).toBe("Merge");
     const condition = row.querySelector("[data-slot=task-condition]");
-    expect(condition?.textContent).toBe("until #306 merges");
+    expect(condition?.textContent).toBe("Waits for PR #306 on overlord to merge");
     expect(chip?.closest("td")).toBe(condition?.closest("td"));
     expect(row.textContent).not.toContain("waiting");
     await userEvent.click(within(row).getByText("Bust the asset cache"));
     const panel = screen.getByRole("region", { name: "Bust the asset cache" });
     const state = panel.querySelector("[data-slot=ticket-state]")?.textContent ?? "";
     expect(state).toContain("Merge");
-    expect(state).toContain("#306 merges");
+    expect(state).toContain("Waits for PR #306 on overlord to merge");
     expect(state).toContain("A card holds it.");
   });
 
@@ -814,7 +814,7 @@ describe("the Tasks page", () => {
     const row = rowOf("Bust the asset cache");
     expect(row.querySelector("[data-slot=task-status]")?.textContent).toBe("Waiting");
     const condition = row.querySelector<HTMLElement>("[data-slot=task-condition]");
-    expect(condition?.textContent).toBe("until staging-green");
+    expect(condition?.textContent).toBe("Waits until the staging deploy is green");
     if (condition === null) {
       throw new Error("no condition");
     }
@@ -1258,7 +1258,7 @@ describe("what a ticket waits on", () => {
     expect(chipOf("Ticket row-dep")).toEqual(["task", "Waiting on task"]);
     expect(chipOf("Ticket row-wrap")).toEqual(["not-started", "Not started"]);
     const dep = rowOf("Ticket row-dep");
-    await userEvent.click(within(dep).getByRole("link", { name: /task cache-bust closes/u }));
+    await userEvent.click(within(dep).getByRole("link", { name: /task “Bust the asset cache” to close/u }));
     expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
   });
 
