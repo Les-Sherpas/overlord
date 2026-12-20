@@ -49,7 +49,7 @@ done
 plan=$(
   echo "uid 1000 overlord"; echo "gid 1000 overlord"; echo "gid 2201 overlord-cdp"
   echo "uid 2200 overlord-chrome"; echo "uid 2300 mimic"; echo "gid 2300 mimic"; echo "uid 2400 caddy"; echo "gid 2400 caddy"
-  echo "gid 2500 onepassword-cli"; echo "uid 2600 overlord-vault"; echo "gid 2600 overlord-vault"
+  echo "gid 2500 onepassword-cli"
 )
 for kind in uid gid; do
   dup=$(awk -v k=$kind '$1 == k {print $2}' <<<"$plan" | sort | uniq -d)

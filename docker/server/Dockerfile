@@ -226,8 +226,6 @@ RUN groupadd -g 1000 overlord && groupadd -g 2201 overlord-cdp \
  && useradd -r -u 2200 -g overlord-cdp -d /var/lib/overlord-chrome -M -s /usr/sbin/nologin overlord-chrome \
  && groupadd -g 2300 mimic && useradd -r -u 2300 -g mimic -d /var/lib/mimic -M -s /usr/sbin/nologin mimic \
  && groupadd -g 2400 caddy && useradd -r -u 2400 -g caddy -d /var/lib/caddy -M -s /usr/sbin/nologin caddy \
- && groupadd -g 2600 overlord-vault \
- && useradd -r -u 2600 -g overlord-vault -d /var/lib/overlord-vault -M -s /usr/sbin/nologin overlord-vault \
  && usermod -aG overlord-cdp overlord \
  && passwd -l overlord >/dev/null
 

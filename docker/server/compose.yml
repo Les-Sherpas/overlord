@@ -179,11 +179,15 @@ services:
     <<: *common
     profiles: [vault]
     image: ${OVERLORD_SERVER_IMAGE}
-    command: [vault]
+    # The image's `vault` role (docker/server/entrypoint): `overlord daemon` as overlord-vault with these arguments.
+    command:
+      - vault
+      - --node
+      - ${OVERLORD_VAULT_CENTRAL:-http://127.0.0.1:7380}
+      - --vault-only
+      - --vault-unlock-socket
+      - /run/overlord-vault/unlock.sock
     cap_add: [SETUID, SETGID]
-    environment:
-      TZ: ${TZ:-UTC}
-      OVERLORD_VAULT_CENTRAL: ${OVERLORD_VAULT_CENTRAL:-http://127.0.0.1:7380}
     depends_on:
       setup: { condition: service_completed_successfully }
       overlord: { condition: service_started }

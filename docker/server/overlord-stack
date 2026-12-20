@@ -223,7 +223,7 @@ vault_client() {
 vault_join() {
   local code=${1:?vault-join <code> (from \`overlord node enroll <name>\` on this server)}
   vault_on || die "the vault profile is off: COMPOSE_PROFILES in $dir/host.env (overlord-ansible: vault_ssh_keys)"
-  compose run --rm --no-deps vault vault join "$code"
+  compose run --rm --no-deps vault vault join "$(setting OVERLORD_VAULT_CENTRAL | grep . || echo http://127.0.0.1:7380)" "$code"
   compose up -d vault
 }
 

@@ -197,6 +197,13 @@ describe("the stack's compose.yml", () => {
 
   it("runs the vault node only under the vault profile", () => {
     expect(vault?.profiles).toEqual(["vault"]);
-    expect(vault?.command).toEqual(["vault"]);
+    expect(vault?.command).toEqual([
+      "vault",
+      "--node",
+      "${OVERLORD_VAULT_CENTRAL:-http://127.0.0.1:7380}",
+      "--vault-only",
+      "--vault-unlock-socket",
+      "/run/overlord-vault/unlock.sock",
+    ]);
   });
 });
