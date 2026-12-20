@@ -97,9 +97,6 @@ services:
       # Made by `overlord-stack up`; the rest of the directory is root's, so read-only here.
       - /var/lib/overlord-stack-upgrade:/var/lib/overlord-stack-upgrade:ro
       - /var/lib/overlord-stack-upgrade/queue:/var/lib/overlord-stack-upgrade/queue
-      # The ops and bws shell functions (overlord-ansible's roles/shell/files/session-tools.zsh), which name the team's
-      # vault servers: the host's copy, read-only, where the zshrc's Oh My Zsh looks for its custom files.
-      - /usr/local/share/oh-my-zsh-custom:/usr/local/share/oh-my-zsh-custom:ro
     # The host's /dev/shm, uncapped (a container's own is a 64 MB tmpfs): test runners and browsers the agents start use it.
     ipc: host
     healthcheck:

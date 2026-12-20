@@ -1,7 +1,6 @@
 # Written to ~overlord/.zshrc by the server image's setup (docker/server/setup) on every start. Personal additions go in ~/.zshrc.local.
 
 export ZSH=/usr/local/share/oh-my-zsh
-ZSH_CUSTOM=/usr/local/share/oh-my-zsh-custom  # session-tools.zsh: ops and bws
 ZSH_CACHE_DIR=$HOME/.cache/oh-my-zsh           # $ZSH belongs to root
 ZSH_THEME="robbyrussell"
 zstyle ':omz:update' mode disabled             # pinned by the image (OHMYZSH_COMMIT)

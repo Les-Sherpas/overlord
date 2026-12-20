@@ -82,7 +82,6 @@ stack read the same disk and a rollback needs no chown.
 | /var/lib/overlord-chrome, /run/overlord-chrome | Chrome's profile, its socket dir | overlord-chrome, 0700 / 0750 |
 | /var/lib/overlord-tmp | every service's /tmp and overlordd's /var/tmp | root 1777 |
 | /var/lib/caddy | certificates | caddy 0700 |
-| /usr/local/share/oh-my-zsh-custom | the `ops`/`bws` shell functions (host play's roles/shell file), mounted read-only into overlordd's container | root 0755 |
 
 ## 5. `setup`, at every `up`
 
