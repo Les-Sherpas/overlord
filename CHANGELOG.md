@@ -2,6 +2,25 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.0.0](https://github.com/Les-Sherpas/overlord/compare/v16.2.0...v17.0.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **vault:** `credential_grant` and per-item grants are gone; agents call `unlock_vault`, then `search_credential`, `get_credential` or `with_credentials`. The Mac helper no longer has `check`, `approve` or `store`; run `overlord-mac-node vault setup` before upgrading.
+* **mac-node:** sessions on a Mac node see only the replica home: no ~/.ssh, ~/.gitconfig, Mac SSH agent or repositories elsewhere. Give them keys with overlord-ansible overlord_node_ssh_identities (or ~/.config/overlord-mac-node/node-home/ssh-keys) and authorize the printed public halves.
+
+### Features
+
+* **mac-node:** the Mac node container sees only the replica home, with its own ssh keys ([#407](https://github.com/Les-Sherpas/overlord/issues/407)) ([ed2df1c](https://github.com/Les-Sherpas/overlord/commit/ed2df1c48650b9590d4c4678736051bfd78b962e))
+* **notify:** no pop-up when a session asks a question ([#406](https://github.com/Les-Sherpas/overlord/issues/406)) ([33c58df](https://github.com/Les-Sherpas/overlord/commit/33c58df693f46dafa53a12b344b27a7ae283b1e2))
+* **vault:** windows only, credential_grant and the Keychain path gone ([#401](https://github.com/Les-Sherpas/overlord/issues/401)) ([e01fc97](https://github.com/Les-Sherpas/overlord/commit/e01fc973c5891ef5b653db60f65768f8a4e7ae7c))
+
+
+### Bug Fixes
+
+* **mac-node:** one vault helper window, with paste ([#409](https://github.com/Les-Sherpas/overlord/issues/409)) ([384720e](https://github.com/Les-Sherpas/overlord/commit/384720e1bbee3ef7dd8bd4bfe2c61f5a3a5a1170))
+
 ## [16.2.0](https://github.com/Les-Sherpas/overlord/compare/v16.1.0...v16.2.0) (2026-12-20)
 
 
