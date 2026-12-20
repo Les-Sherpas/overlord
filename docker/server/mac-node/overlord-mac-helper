@@ -14,12 +14,15 @@
 #                `overlord-mac-node install`, mounted into the node's container, whose sessions share its uid and can
 #                read it): ask, confirm.
 #   vault token  $OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE (default ~/.config/overlord-mac-node/vault.token, mounted into
-#                the vault node alone): ask, capabilities, keygen, seal, unlock, forget.
+#                the vault node alone, which runs no session): ask, capabilities, keygen, seal, unlock, forget,
+#                host-exec, host-exec-lock.
 #
 # ask and confirm are overlord-mac-helper.swift's, with its arguments and exit codes;
-# capabilities, keygen, seal, unlock and forget are overlord-mac-vault's (beside this file), which this wrapper runs
-# with the compiled helper in $OVERLORD_MAC_HELPER_BIN. A subcommand off the token's row, an unknown one, a bad magic
-# line or argc out of range: exit 64, stderr says why, nothing runs.
+# capabilities, keygen, seal, unlock and forget are overlord-mac-vault's, host-exec (a command run on macOS itself, as
+# this user, for the central's main session) and host-exec-lock are overlord-mac-host-exec's (both beside this file),
+# which this wrapper runs with the compiled helper in $OVERLORD_MAC_HELPER_BIN, the subcommand as first argument. A
+# subcommand off the token's row, an unknown one, a bad magic line or argc out of range: exit 64, stderr says why,
+# nothing runs.
 #
 # Any local process, of any user, and any container can open a loopback port: a request without a token is refused
 # (exit 64) before anything else is read or run, so no prompt is drawn and no secret handed out for it. Tokens are
@@ -39,8 +42,9 @@ source=$here/overlord-mac-helper.swift
 identifier=io.spare-cycles.overlord.mac-helper
 # The token table: the subcommands each token may call.
 node_row=" ask confirm "
-vault_row=" ask capabilities keygen seal unlock forget "
+vault_row=" ask capabilities keygen seal unlock forget host-exec host-exec-lock "
 vault_subcommands=" capabilities keygen seal unlock forget "
+host_exec_subcommands=" host-exec host-exec-lock "
 
 # launchd's inetd mode may hand the connection to fd 2 too: this script's own diagnostics go to a log instead.
 # In a directory of its own, which the node's containers do not see (compose.yml masks it): a node that could swap the
@@ -114,7 +118,7 @@ done
 case ${args[0]} in "" | *[[:space:]]*) refuse "bad subcommand name" ;; esac
 case "$node_row$vault_row" in
   *" ${args[0]} "*) ;;
-  *) refuse "unknown subcommand '${args[0]}' (ask, confirm, capabilities, keygen, seal, unlock, forget)" ;;
+  *) refuse "unknown subcommand '${args[0]}' (ask, confirm, capabilities, keygen, seal, unlock, forget, host-exec, host-exec-lock)" ;;
 esac
 case $row in *" ${args[0]} "*) ;; *) refuse "the $role token may not call ${args[0]} (it may call:$row)" ;; esac
 
@@ -139,5 +143,6 @@ fi
 
 run=("$bin")
 case $vault_subcommands in *" ${args[0]} "*) run=(env "OVERLORD_MAC_HELPER_BIN=$bin" "$here/overlord-mac-vault") ;; esac
+case $host_exec_subcommands in *" ${args[0]} "*) run=(env "OVERLORD_MAC_HELPER_BIN=$bin" "$here/overlord-mac-host-exec") ;; esac
 out=$({ "${run[@]}" "${args[@]}" 2>"$tmp/err"; echo $? >"$tmp/rc"; } | b64)
 answer "$(cat "$tmp/rc")" "$out" "$tmp/err"

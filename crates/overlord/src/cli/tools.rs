@@ -288,6 +288,8 @@ const TABLE: &[Entry] = &[
     entry("node move", MAIN),
     entry("node sessions", MAIN),
     entry("node exec", MAIN),
+    entry("node host-exec", MAIN),
+    entry("node host-exec-lock", MAIN),
     // The user's password manager, through the open window of its vault: builders and the main session alone (the
     // spec's D11).
     named("credential search", "search_credential", BUILDER_MAIN),

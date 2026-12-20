@@ -47,8 +47,10 @@
 # bitwarden.com) and OVERLORD_VAULT_BW_METHOD (its two-step method: 0 authenticator app, the default; 1 email; 3 YubiKey); a provider is set up when its email is set.
 #
 # The vault node (design art-kteplztg §2) is the compose service `vault`: its own account (overlord-vault) and volume
-# (overlord-vault-home), and the vault token, which the helper lets call ask, capabilities, keygen, seal, unlock and
-# forget. `up` starts it only once its volume holds a node identity (`vault setup` joins it).
+# (overlord-vault-home), and the vault token, which the helper lets call ask, capabilities, keygen, seal, unlock,
+# forget, host-exec and host-exec-lock (overlord-mac-host-exec: a command on macOS itself, as the user, for the
+# central's main session; OVERLORD_MAC_HOST_EXEC in config, off|ask|grant-30m|never-ask, is the Mac's floor, never-ask
+# when unset). `up` starts it only once its volume holds a node identity (`vault setup` joins it).
 #
 # OVERLORD_NODE_HUB_ROUTE, how the node reaches the hub: `socks` (the default) through the Mac's SOCKS5 proxy on
 # 127.0.0.1:<OVERLORD_NODE_SOCKS_PORT> (a userspace tailscaled), by compose's hub-forward; `direct` for a Mac on the

@@ -978,6 +978,7 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
     doctor::register(&mut registry)?;
     enroll::register(&mut registry)?;
     node::register(&mut registry)?;
+    host_exec::register(&mut registry)?;
     credential::register(&mut registry)?;
     guard::register(&mut registry)?;
     ask::register(&mut registry)?;

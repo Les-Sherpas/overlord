@@ -16,9 +16,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use overlord_core::Env;
 use overlord_core::state::TEST_MARK;
+use overlord_node_proto::host_exec::{HostExecAnswer, HostExecMode, HostExecRefusal};
 use overlord_node_proto::vault::Provider;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::host_exec::{HostExecRequest, parse_lock, parse_reply};
 use super::secret::Secret;
 
 /// A platform call in flight.
@@ -61,16 +63,28 @@ pub enum Asked {
 }
 
 /// What the Mac's helper reports it can unlock (`capabilities`, the vault token's): whether Touch ID can decrypt
-/// now, and which providers have a sealed password.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// now, which providers have a sealed password, and the Mac's own floor for `host-exec`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperCapabilities {
     pub biometric: bool,
     pub sealed: Vec<Provider>,
+    /// The Mac's `OVERLORD_MAC_HOST_EXEC` floor; `off` from a helper without `host-exec`, which reports none.
+    pub host_exec: HostExecMode,
+}
+
+impl Default for HelperCapabilities {
+    fn default() -> HelperCapabilities {
+        HelperCapabilities {
+            biometric: false,
+            sealed: Vec::new(),
+            host_exec: HostExecMode::Off,
+        }
+    }
 }
 
 impl HelperCapabilities {
-    /// `capabilities`' stdout: `{"biometric":bool,"providers":{"1password":{"sealed":bool},…}}`, other fields
-    /// ignored.
+    /// `capabilities`' stdout: `{"biometric":bool,"providers":{"1password":{"sealed":bool},…},"host_exec":"<mode>"}`,
+    /// other fields ignored; a `host_exec` absent or no mode is `off`.
     pub fn parse(stdout: &str) -> Result<HelperCapabilities, String> {
         #[derive(serde::Deserialize)]
         struct Sealed {
@@ -83,6 +97,8 @@ impl HelperCapabilities {
             biometric: bool,
             #[serde(default)]
             providers: std::collections::BTreeMap<String, Sealed>,
+            #[serde(default)]
+            host_exec: Option<String>,
         }
         let reported: Reported = serde_json::from_str(stdout.trim())
             .map_err(|e| format!("the helper's capabilities are not JSON: {e}"))?;
@@ -92,6 +108,11 @@ impl HelperCapabilities {
                 .into_iter()
                 .filter(|p| reported.providers.get(p.as_str()).is_some_and(|s| s.sealed))
                 .collect(),
+            host_exec: reported
+                .host_exec
+                .as_deref()
+                .and_then(HostExecMode::parse)
+                .unwrap_or(HostExecMode::Off),
         })
     }
 }
@@ -136,6 +157,21 @@ pub trait VaultPlatform: Send + Sync + fmt::Debug {
 
     /// A native prompt titled `title` for a `kind`, at most `timeout`.
     fn ask<'a>(&'a self, title: &'a str, kind: AskKind, timeout: Duration) -> Pending<'a, Asked>;
+
+    /// Run `request` on the Mac itself, as its user ([`super::host_exec`]): the Mac confirms it as its mode says.
+    fn host_exec<'a>(&'a self, request: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer>;
+
+    /// Close the Mac's `grant-30m` window now.
+    fn host_exec_lock(&self) -> Pending<'_, HostExecAnswer>;
+}
+
+/// The refusal of a machine that has no helper to run a command on.
+fn no_host_helper() -> HostExecAnswer {
+    HostExecAnswer::Refused {
+        code: HostExecRefusal::Unavailable,
+        mode: None,
+        detail: "this vault node has no Mac helper: it runs no command on a Mac".to_owned(),
+    }
 }
 
 /// No unlock can be drawn: no helper socket, a test process.
@@ -170,6 +206,14 @@ impl VaultPlatform for NoHelper {
 
     fn ask<'a>(&'a self, _: &'a str, _: AskKind, _: Duration) -> Pending<'a, Asked> {
         Box::pin(std::future::ready(Asked::Cancelled))
+    }
+
+    fn host_exec<'a>(&'a self, _: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer> {
+        Box::pin(std::future::ready(no_host_helper()))
+    }
+
+    fn host_exec_lock(&self) -> Pending<'_, HostExecAnswer> {
+        Box::pin(std::future::ready(no_host_helper()))
     }
 }
 
@@ -431,6 +475,24 @@ impl VaultPlatform for MacHelper {
                 Some(2) => Asked::TimedOut,
                 _ => Asked::Cancelled,
             }
+        })
+    }
+
+    fn host_exec<'a>(&'a self, request: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer> {
+        Box::pin(async move {
+            let args = request.args();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let stdin = request.stdin();
+            parse_reply(self.run(&args, Some(&stdin), request.within()).await)
+        })
+    }
+
+    fn host_exec_lock(&self) -> Pending<'_, HostExecAnswer> {
+        Box::pin(async move {
+            parse_lock(
+                self.run(&["host-exec-lock"], None, Duration::from_secs(10))
+                    .await,
+            )
         })
     }
 }

@@ -35,6 +35,10 @@ use overlord_db::Db;
 use overlord_node_proto::enroll::{
     CentralPublicKey, Challenge, ChallengeAnswer, ChallengeOffer, Handshake,
 };
+use overlord_node_proto::host_exec::{
+    CAPABILITY_HOST_EXEC, HOST_EXEC_CONFIRM_S, HostExecAnswer, HostExecBody, HostExecCall,
+    HostExecResultBody, host_exec_problem,
+};
 use overlord_node_proto::vault::{
     CAPABILITY_UNLOCK, Provider, VaultAnswer, VaultBody, VaultCall, Via,
 };
@@ -233,6 +237,9 @@ pub struct Links {
     pub approvals: Approvals,
     /// The direct commands sent to the nodes, each waiting for its `exec_result` ([`Links::exec`]).
     execs: Answers<ExecResultBody>,
+    /// The commands sent to the vault nodes for their Macs, each waiting for its `host_exec_result`
+    /// ([`Links::host_exec`]).
+    host_execs: Answers<HostExecResultBody>,
     /// The changes of a node's `nodes.exec`, each waiting for its `exec_mode_result` ([`Links::set_exec_mode`]).
     exec_modes: Answers<ExecModeResultBody>,
     /// The last change of each node's `nodes.exec` asked from the settings, by node name ([`Links::ask_exec_mode`]).
@@ -351,6 +358,7 @@ impl Links {
             mirrors: TranscriptMirrors::new(transcripts),
             approvals: Approvals::default(),
             execs: Answers::default(),
+            host_execs: Answers::default(),
             exec_modes: Answers::default(),
             exec_mode_asks: Mutex::new(BTreeMap::new()),
             vault: CentralVault::new(),
@@ -584,6 +592,7 @@ impl Links {
             .park_node(node, ParkReason::Revoked, self.clock.now());
         self.approvals.forget_node(node);
         self.execs.forget_node(node);
+        self.host_execs.forget_node(node);
         self.exec_modes.forget_node(node);
         self.vault.forget_node(node);
         if link.is_some() || !parked.is_empty() {
@@ -692,6 +701,69 @@ impl Links {
                 self.execs.forget(&request);
                 Err(Error::Unanswered(format!(
                     "node {node} took exec {request} and did not answer within {} s: the command may have run",
+                    within.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Ask the vault node named `node` `call` on its Mac itself and wait for its `host_exec_result`: the command's end,
+    /// or why nothing ran. Refused before anything is sent for a command [`host_exec_problem`] names, a node that is
+    /// not online, and one whose last `load` does not advertise [`CAPABILITY_HOST_EXEC`] (a node that runs sessions
+    /// never does: only a vault node, which holds the helper's vault token). Unanswered when the node took it but its
+    /// answer did not come within the Mac's confirm, the command's `timeout_s` and [`EXEC_ANSWER_GRACE`]: the command
+    /// may still have run.
+    pub async fn host_exec(&self, node: &str, call: HostExecCall) -> Result<HostExecAnswer, Error> {
+        let timeout_s = match &call {
+            HostExecCall::Run {
+                argv,
+                cwd,
+                timeout_s,
+                ..
+            } => {
+                if let Some(problem) = host_exec_problem(argv, cwd.as_deref(), *timeout_s) {
+                    return Err(Error::refused(problem));
+                }
+                *timeout_s
+            }
+            HostExecCall::Lock { .. } => 0,
+        };
+        let Some(live) = self.node_named(node).filter(|n| n.online) else {
+            return Err(Error::Unavailable(format!(
+                "node_unavailable: node {node} is not online: `overlord node list` shows the nodes and their state"
+            )));
+        };
+        let advertises = live
+            .load
+            .as_ref()
+            .is_some_and(|load| load.capabilities.iter().any(|c| c == CAPABILITY_HOST_EXEC));
+        if !advertises {
+            return Err(Error::refused(format!(
+                "node {node} does not advertise {CAPABILITY_HOST_EXEC}: only a Mac's vault node (e.g. \
+                 loup-laptop-vault) runs commands on its Mac, once its helper has host-exec and the Mac's \
+                 OVERLORD_MAC_HOST_EXEC is not off; `overlord node list` shows each node's capabilities"
+            )));
+        }
+        let request = self.new_frame_id().0;
+        let within = Duration::from_secs(u64::from(HOST_EXEC_CONFIRM_S) + u64::from(timeout_s))
+            + EXEC_ANSWER_GRACE;
+        let answer = self.host_execs.wait(&live.id, &request);
+        let body = Body::HostExec(HostExecBody {
+            request: request.clone(),
+            call,
+        });
+        if let Err(e) = self.call(&live.id, body).await {
+            self.host_execs.forget(&request);
+            return Err(e);
+        }
+        tokio::select! {
+            answered = answer => answered.map(|result| result.answer).map_err(|_| Error::Unanswered(format!(
+                "node_unavailable: node {node} was revoked before it answered host_exec {request}"
+            ))),
+            () = self.clock.sleep(within) => {
+                self.host_execs.forget(&request);
+                Err(Error::Unanswered(format!(
+                    "node {node} took host_exec {request} and did not answer within {} s: the command may have run",
                     within.as_secs()
                 )))
             }
@@ -1460,6 +1532,16 @@ impl Links {
                     );
                 }
             }
+            Body::HostExecResult(result) => {
+                // Never logged whole: it carries the command's output.
+                let request = result.request.clone();
+                if let Err(why) = self.host_execs.answered(node, result) {
+                    tracing::warn!(
+                        "node {}: its host_exec_result {request} is dropped: {why}",
+                        link.name
+                    );
+                }
+            }
             Body::ExecModeResult(result) => {
                 if let Some((load, _)) = link.load.as_mut() {
                     load.exec_mode = Some(result.mode);
@@ -1530,6 +1612,7 @@ impl Links {
             | Body::ExecMode(_)
             | Body::Upgrade(_)
             | Body::Vault(_)
+            | Body::HostExec(_)
             | Body::Approve(_)
             | Body::Deny(_) => {
                 let t = frame.body.frame_type().as_str();

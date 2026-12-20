@@ -269,6 +269,13 @@ impl Answer for ExecModeResultBody {
     }
 }
 
+impl Answer for overlord_node_proto::host_exec::HostExecResultBody {
+    const FRAME: &'static str = "host_exec_result";
+    fn request(&self) -> &str {
+        &self.request
+    }
+}
+
 /// The central's calls waiting for their answer `T`, by request id, each with the node it was sent to.
 #[derive(Debug)]
 pub struct Answers<T> {

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9E53",
+  "seq": 53,
+  "node": "nd_7kq2m4x9w3r8t5v1c6b0n2h4jd",
+  "t": "host_exec_result",
+  "body": {
+    "request": "01JF7Q8M2X3Y4Z5A6B7C8D9EH1",
+    "answer": {
+      "kind": "ran",
+      "mode": "grant-30m",
+      "window_until_ts": 1797780000.0,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "ProductName:\t\tmacOS\nProductVersion:\t\t26.1\n",
+      "stdout_truncated": false,
+      "stderr": "",
+      "stderr_truncated": false,
+      "duration_ms": 38
+    }
+  }
+}

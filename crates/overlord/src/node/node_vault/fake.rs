@@ -12,10 +12,12 @@ use std::time::Duration;
 use overlord_core::Env;
 use overlord_core::clock::FakeClock;
 use overlord_node_proto::Body;
+use overlord_node_proto::host_exec::{HostExecAnswer, HostExecRefusal};
 use overlord_node_proto::vault::{Authenticate, Provider};
 use tokio::sync::{Notify, mpsc};
 
 use super::cli::Tool;
+use super::host_exec::HostExecRequest;
 use super::platform::{AskKind, Asked, HelperCapabilities, Pending, UnlockAnswer, VaultPlatform};
 use super::secret::Secret;
 use super::{NodeVault, VaultConfig};
@@ -85,6 +87,8 @@ struct FakeState {
     unlocks: VecDeque<FakeUnlock>,
     asks: VecDeque<FakeAsk>,
     stored: BTreeMap<&'static str, String>,
+    /// What the next `host-exec`s answer, in order; none scripted: `unavailable`.
+    host_execs: VecDeque<HostExecAnswer>,
     calls: Vec<String>,
 }
 
@@ -126,12 +130,18 @@ impl FakePlatform {
             .insert(provider.as_str(), password.to_owned());
     }
 
+    /// The next `host-exec` answers `answer`.
+    pub fn then_host_exec(&self, answer: HostExecAnswer) {
+        self.state().host_execs.push_back(answer);
+    }
+
     pub fn stored(&self, provider: Provider) -> Option<String> {
         self.state().stored.get(provider.as_str()).cloned()
     }
 
     /// Each call: `ask <kind>: <title>`, `capabilities`, `unlock <item>: <text>`, `sheet <item>: <text>`,
-    /// `reseal <item>` (`reseal <item> keygen`).
+    /// `reseal <item>` (`reseal <item> keygen`), `host-exec <args…>` (the helper's arguments, then `--`, then the
+    /// command's argv), `host-exec-lock`.
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
     }
@@ -209,6 +219,28 @@ impl VaultPlatform for FakePlatform {
             FakeAsk::Cancel => Asked::Cancelled,
         };
         Box::pin(std::future::ready(answer))
+    }
+
+    fn host_exec<'a>(&'a self, request: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer> {
+        let mut state = self.state();
+        let mut call = request.args();
+        call.push("--".to_owned());
+        call.extend(request.argv.iter().cloned());
+        state.calls.push(call.join(" "));
+        let answer = state
+            .host_execs
+            .pop_front()
+            .unwrap_or(HostExecAnswer::Refused {
+                code: HostExecRefusal::Unavailable,
+                mode: None,
+                detail: "no host-exec scripted".to_owned(),
+            });
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn host_exec_lock(&self) -> Pending<'_, HostExecAnswer> {
+        self.state().calls.push("host-exec-lock".to_owned());
+        Box::pin(std::future::ready(HostExecAnswer::Locked))
     }
 }
 
@@ -314,6 +346,7 @@ impl FakeVaultWorld {
             self.platform.set_capabilities(Some(HelperCapabilities {
                 biometric: true,
                 sealed: Provider::ALL.to_vec(),
+                ..HelperCapabilities::default()
             }));
         }
         let platform: Arc<dyn VaultPlatform> = self.platform.clone();

@@ -717,6 +717,7 @@ fn handle_message(
         | Body::ExecResult(_)
         | Body::ExecModeResult(_)
         | Body::VaultResult(_)
+        | Body::HostExecResult(_)
         | Body::Event(_)
         | Body::Artifact(_)
         | Body::Ask(_) => {
@@ -736,6 +737,7 @@ fn handle_message(
         | Body::Exec(_)
         | Body::ExecMode(_)
         | Body::Vault(_)
+        | Body::HostExec(_)
         | Body::Approve(_)
         | Body::Deny(_)
         | Body::Session(_)

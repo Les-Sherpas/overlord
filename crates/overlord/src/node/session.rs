@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use overlord_core::exec::Exec;
 use overlord_core::{Clock, Env, Error};
+use overlord_node_proto::host_exec::{HostExecAnswer, HostExecRefusal, HostExecResultBody};
 use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
@@ -335,6 +336,24 @@ impl NodeSessions {
                 });
                 if let Err(full) = self.uplink.send(answer) {
                     tracing::warn!("node: a vault refusal is dropped: {full}");
+                }
+                Ok(())
+            }
+            // A node that runs sessions never runs a command on its Mac: its sessions could read whatever token it
+            // would need. Only the vault node, which runs none, does.
+            Body::HostExec(call) => {
+                let answer = Body::HostExecResult(HostExecResultBody {
+                    request: call.request,
+                    answer: HostExecAnswer::Refused {
+                        code: HostExecRefusal::Unavailable,
+                        mode: None,
+                        detail: "this node runs sessions and runs no command on its Mac: only a vault node \
+                                 (--vault-only) does"
+                            .to_owned(),
+                    },
+                });
+                if let Err(full) = self.uplink.send(answer) {
+                    tracing::warn!("node: a host_exec refusal is dropped: {full}");
                 }
                 Ok(())
             }

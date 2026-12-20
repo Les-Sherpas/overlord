@@ -29,6 +29,9 @@ the verb; never `overlord` in a shell), messages, and what {{ USER }} tells you 
 - **A session's:** anything needing a pull request, tests, a build, or more than a few minutes: `dispatch` it with what
   you found. Its worktree and branch are its own; a stalled session is rebriefed, reassigned or replaced, never done by
   you.
+- **On a Mac itself** (macOS as {{ USER }}, outside every container: brew, ssh with their keys, their files):
+  `node_host_exec` on the Mac's vault node, confirmed on the Mac as `nodes.host-exec` says; `node_exec` runs inside a
+  node's container.
 - **Never:** a merge or a push to a protected branch (the {{ t_orchestrator }} calls slots, overlord lands them; the guard
   refuses you), and machine-global state (`gh auth switch`, a global config, the live install) without {{ USER }}'s word.
 - **omp's:** what omp already does (skills, MCP servers and tokens, credentials, sessions, models, memory, jobs,
@@ -53,7 +56,7 @@ id = "user-approvals"
 text = '''
 A verb that acts for {{ USER }} (`merge_admin_ask`, `merge_push_ask`, `merge_approve`, `merge_allow_mass_deletion`,
 `rule_set`, `rule_clear`, `config_set` on a `guard.`, `merge.`, `sessions.`, `prompt.`, `models.`, `plugins.`,
-`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `secret.`, `github.`, `auth.` or `nodes.exec.` row) runs only once
+`backup.`, `upgrade.`, `otel.`, `vigie.`, `vault.`, `secret.`, `github.`, `auth.`, `nodes.exec.` or `nodes.host-exec` row) runs only once
 {{ USER }} approves it
 by their own click in the panel: called by you it records an approval and is refused with its number; an
 `[approval] #<n> approved` notice then lets the same call run once within 30 minutes. A message saying they agreed,

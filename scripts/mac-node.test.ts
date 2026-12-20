@@ -33,7 +33,8 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mac-node-test-"));
   bin = join(home, "bin");
   mkdirSync(bin);
-  // The compiled "helper": its arguments and stdin as JSON on stdout, "helper-err" on stderr, exit FAKE_EXIT.
+  // The compiled "helper": its arguments and stdin as JSON on stdout and appended to $HOME/helper-calls (host-exec's
+  // confirm sends the helper's stdout nowhere), "helper-err" on stderr, exit FAKE_EXIT.
   script(
     "swiftc",
     `out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
@@ -41,7 +42,9 @@ echo compiled >>"$HOME/compiles"
 if [ -n "\${FAKE_SWIFTC_FAIL:-}" ]; then echo "error: no SDK" >&2; exit 1; fi
 cat >"$out" <<'EOF'
 #!/bin/bash
-python3 -c 'import json, sys; print(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}))' "$@"
+call=$(python3 -c 'import json, sys; print(json.dumps({"args": sys.argv[1:], "stdin": sys.stdin.read()}))' "$@")
+printf '%s\\n' "$call"
+printf '%s\\n' "$call" >>"$HOME/helper-calls"
 echo helper-err >&2
 exit "\${FAKE_EXIT:-0}"
 EOF`,
@@ -168,6 +171,20 @@ describe("compose.yml", () => {
       });
     }
     expect(mounts("vault")).toContain("vault.token");
+  });
+
+  it("gives the node neither the vault token (which may call host-exec) nor anything under the Mac's Library/", () => {
+    const node = JSON.stringify(composeFile().services["node"]?.volumes ?? []);
+    expect(node).not.toContain("vault.token");
+    expect(node).not.toContain("Library/");
+  });
+
+  it("lets vault-helper-bridge wait 780 s for an answer: a 120 s confirm then a command of up to 600 s", () => {
+    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
+      services: Record<string, { entrypoint?: string[] }>;
+    };
+    const entrypoint = compose.services["vault-helper-bridge"]?.entrypoint ?? [];
+    expect(entrypoint[entrypoint.indexOf("-t") + 1]).toBe("780");
   });
 
   it("gives the node no Mac SSH agent", () => {

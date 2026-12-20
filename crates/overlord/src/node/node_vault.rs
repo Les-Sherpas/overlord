@@ -10,6 +10,7 @@
 pub mod bitwarden;
 pub mod blacklist;
 pub mod cli;
+pub mod host_exec;
 mod matching;
 pub mod onepassword;
 pub mod platform;
@@ -30,6 +31,10 @@ use std::time::Duration;
 
 use overlord_core::{Clock, Env};
 use overlord_node_proto::Body;
+use overlord_node_proto::host_exec::{
+    CAPABILITY_HOST_EXEC, HostExecAnswer, HostExecBody, HostExecCall, HostExecMode,
+    HostExecRefusal, HostExecResultBody, host_exec_problem,
+};
 use overlord_node_proto::vault::{
     Authenticate, CAPABILITY_UNLOCK, PROMPT_WITHIN_S, Provider, VaultAnswer, VaultBody, VaultCall,
     VaultRefusal, VaultResultBody, WindowInfo,
@@ -79,12 +84,14 @@ pub struct VaultConfig {
     pub blacklist: Option<PathBuf>,
 }
 
-/// The account of each provider the last probe found usable, and whether an unlock can be drawn.
+/// The account of each provider the last probe found usable, whether an unlock can be drawn, and the Mac's
+/// `host-exec` floor (none: no helper, or a helper without `host-exec`).
 #[derive(Debug, Clone, Default)]
 struct Probed {
     op: Option<String>,
     bw: Option<BwAccount>,
     unlockable: bool,
+    host_exec: Option<HostExecMode>,
 }
 
 impl Probed {
@@ -104,7 +111,7 @@ impl Probed {
 /// What the node's `load` carries of its vault: no secret in any of it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeVaultFacts {
-    /// `vault:<provider>`, `vault-unlock` and `authenticate:<how>`.
+    /// `vault:<provider>`, `vault-unlock`, `authenticate:<how>`, and `host-exec`.
     pub capabilities: Vec<String>,
     pub windows: Vec<WindowInfo>,
 }
@@ -273,7 +280,8 @@ impl NodeVault {
     }
 
     /// What the node's `load` carries: the capabilities of the last probe (`vault:1password`, `vault:bitwarden`; with
-    /// at least one, `vault-unlock` and `authenticate:<how>`) and the open windows. No secret in any.
+    /// at least one, `vault-unlock` and `authenticate:<how>`; [`CAPABILITY_HOST_EXEC`] when its Mac's helper runs
+    /// `host-exec` and the Mac's floor is not `off`) and the open windows. No secret in any.
     pub fn facts(&self) -> NodeVaultFacts {
         let state = self.state();
         let mut capabilities: Vec<String> = Provider::ALL
@@ -285,18 +293,29 @@ impl NodeVault {
             capabilities.push(CAPABILITY_UNLOCK.to_owned());
             capabilities.push(self.authenticate.capability());
         }
+        if state
+            .probed
+            .host_exec
+            .is_some_and(|floor| floor != HostExecMode::Off)
+        {
+            capabilities.push(CAPABILITY_HOST_EXEC.to_owned());
+        }
         NodeVaultFacts {
             capabilities,
             windows: state.windows.infos(),
         }
     }
 
-    /// Probe now what the node can open: each CLI and its account, and whether it can unlock (the helper's
-    /// `capabilities` answer on a biometric vault node; always on an SSH one).
+    /// Probe now what the node can open: each CLI and its account, whether it can unlock (the helper's
+    /// `capabilities` answer on a biometric vault node; always on an SSH one), and the Mac's `host-exec` floor (none on
+    /// an SSH one, which has no Mac helper).
     pub async fn probe(&self) {
-        let unlockable = match self.authenticate {
-            Authenticate::Biometric => self.platform.capabilities().await.is_some(),
-            Authenticate::Ssh => true,
+        let (unlockable, host_exec) = match self.authenticate {
+            Authenticate::Biometric => match self.platform.capabilities().await {
+                Some(caps) => (true, Some(caps.host_exec)),
+                None => (false, None),
+            },
+            Authenticate::Ssh => (true, None),
         };
         let op = if self.clis.find(Tool::Op).is_some() {
             onepassword::account(&self.clis)
@@ -314,7 +333,12 @@ impl NodeVault {
         } else {
             None
         };
-        self.state().probed = Probed { op, bw, unlockable };
+        self.state().probed = Probed {
+            op,
+            bw,
+            unlockable,
+            host_exec,
+        };
     }
 
     /// Probe now and every [`PROBE_EVERY`], for ever: the node daemon spawns it.

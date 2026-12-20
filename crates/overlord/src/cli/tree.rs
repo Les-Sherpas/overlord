@@ -852,6 +852,15 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::int("timeout-s").default_int(60).help("seconds before its process group is stopped, 1 to 600"),
                 Opt::string("stdin").help("text for its stdin"),
             ])),
+            ("host-exec", keyed_verb("Run one command on macOS itself, as the Mac's user with their login environment (Homebrew, their SSH agent), outside its node's containers, through the Mac's vault node: brew, ssh with the user's keys, macOS files. `node_exec` runs inside a node's container instead. Main session only; audited without its output.\n\n`nodes.host-exec` sets how the Mac confirms: Touch ID on the exact argv each time (the default), one Touch ID for 30 minutes (`node_host_exec_lock` ends it), never, or off. Denied or unanswered in 120 s: refused. Prints {node, mode, window_until_ts, exit_code, timed_out, duration_ms, stdout, stdout_truncated, stderr, stderr_truncated, refused}, 128 KiB per stream; {node, mode, refused, detail} when nothing ran.", vec![
+                Opt::positional("node").help("the Mac's vault node"),
+                Opt::strings("argv").required().help("the program and its arguments, no shell; a shell line is /bin/zsh -c <line>"),
+                Opt::string("cwd").help("an absolute directory on the Mac; default: home"),
+                Opt::int("timeout-s").default_int(60).help("seconds it may run, 1 to 600, after the Mac's confirm"),
+            ])),
+            ("host-exec-lock", keyed_verb("End the Mac's 30-minute host-exec window now: the next `node_host_exec` asks Touch ID again. Main session only. Prints {node, locked}.", vec![
+                Opt::positional("node").help("the Mac's vault node"),
+            ])),
             ("sessions", db_verb("List the sessions placed on nodes: [{session, node, running, status (working, idle, blocked), pid, file, cwd, parked}], as their nodes report them; `parked` is null, or {since, reason (silent, revoked), choice (wait, fail), events_through} once the node went silent or was revoked. Main session only.", vec![])),
             ("ask-approval", keyed_verb("Ask the user to let this session change the machine it runs on: install something, run a `sudo`, anything outside the replica. The session must run on a node; its request becomes a card in the user's chat on the central, showing the exact command and the why, and nothing runs before they approve it.\n\nApproved, the command runs on the node in the session's directory, once, with no stdin; a `sudo` in it asks for the password in the node's own dialog, and a cancelled dialog runs nothing. The result (its exit code and the end of its output) reaches the session as a notice, as does a denial. Prints {node, command_sha256}.", vec![
                 Opt::string("command").required().help("the exact command line the user approves and the node runs, as one shell command (`sh -c`), e.g. `sh -c 'apt-get install -y jq'`"),
