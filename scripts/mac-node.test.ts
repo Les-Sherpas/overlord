@@ -252,6 +252,17 @@ describe("overlord-mac-helper tokens", () => {
     expect(bad.stderr).toContain("the provider is 1password or bitwarden");
   });
 
+  it.each(["ask confirm", "capabilities keygen", " unlock", ""])(
+    "refuses the subcommand name '%s' that only matches a row as a substring",
+    (name) => {
+      for (const token of [TOKEN, VAULT_TOKEN]) {
+        const r = call(request([name], "", token));
+        expect(r.code).toBe(64);
+      }
+      expect(compiles()).toBe(0);
+    },
+  );
+
   it("refuses a token that is neither, and an unknown subcommand under either", () => {
     expect(call(request(["capabilities"], "", "e".repeat(64))).stderr).toContain(
       "token is not this Mac's",

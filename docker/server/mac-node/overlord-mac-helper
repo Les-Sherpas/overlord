@@ -109,6 +109,7 @@ while [ "$i" -lt "$argc" ]; do
   i=$((i + 1))
 done
 
+case ${args[0]} in "" | *[[:space:]]*) refuse "bad subcommand name" ;; esac
 case "$node_row$vault_row" in
   *" ${args[0]} "*) ;;
   *) refuse "unknown subcommand '${args[0]}' (ask, confirm, check, approve, store, capabilities, keygen, seal, unlock, forget)" ;;
