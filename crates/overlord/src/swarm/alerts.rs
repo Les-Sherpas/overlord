@@ -287,6 +287,16 @@ pub struct BackupFact {
     pub runs: i64,
     pub since: Option<String>,
     pub error: String,
+    /// The episode's token ([`backup_episode`]): the current cause's streak and how many whole days it has lasted.
+    pub episode: String,
+}
+
+/// A failing backup's episode token: when its current cause started failing (epoch seconds, three decimals) and the
+/// whole days since. A new cause is a new episode, and so is each day the same cause keeps failing: an off-host backup
+/// failing for days is told again every day, never once and then silent.
+pub fn backup_episode(cause_since: f64, now: f64) -> String {
+    let days = ((now - cause_since) / 86_400.0).floor().max(0.0);
+    format!("{cause_since:.3}:day{days:.0}")
 }
 
 /// A `backup.target` configured with no hourly schedule to fill it: the one breakage a failed run never shows, because
@@ -484,8 +494,8 @@ fn singleton_alerts(facts: &AlertFacts) -> Vec<Alert> {
         let since = clock_of(backup.since.as_deref());
         found.push(Alert {
             session: None,
-            // One episode per run of failures: a success ends it, the next run of failures is a new one.
-            key: format!("backup:{}", backup.since.as_deref().unwrap_or("")),
+            // One episode per cause and per day it lasts ([`backup_episode`]); a success ends it.
+            key: format!("backup:{}", backup.episode),
             kind: AlertKind::Backup,
             // Nothing else tells anyone: the job only records each failure and retries.
             notice: MainNotice::Notice,
@@ -674,6 +684,7 @@ pub async fn alerts_now(
             runs: b.runs,
             since: iso(Some(b.since)),
             error: b.error,
+            episode: backup_episode(b.cause_since, now),
         }),
         backup_schedule: backup_schedule_problem(&db, &s.env, key)?.map(|p| BackupScheduleFact {
             cause: p.cause.as_str().to_owned(),
