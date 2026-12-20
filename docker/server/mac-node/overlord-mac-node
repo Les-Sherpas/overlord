@@ -662,6 +662,9 @@ vault_op() {
     password=$(vault_ask "Seal your 1Password master password" \
       "For $email at $address. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
       "password:Master password") || die "1password: no master password"
+    # The account's own sign-in proves the password before it is sealed: a typo is never sealed.
+    printf '%s' "$password" | as_vault "$img" -i -- op signin --account "$address" --raw >/dev/null \
+      || die "1password: that master password does not sign in to $address: nothing sealed"
     vault_seal_typed 1password "$password"
     return 0
   fi
@@ -690,6 +693,11 @@ vault_bw() {
     password=$(vault_ask "Seal your Bitwarden master password" \
       "For $email. This Mac's Secure Enclave seals it; reading it back takes Touch ID." \
       "password:Master password") || die "bitwarden: no master password"
+    # bw's own unlock proves the password before it is sealed: a typo is never sealed.
+    OVERLORD_BW_PASSWORD=$password as_vault "$img" -e OVERLORD_BW_PASSWORD -- \
+      bw unlock --passwordenv OVERLORD_BW_PASSWORD --raw >/dev/null \
+      || die "bitwarden: that master password does not unlock $email: nothing sealed"
+    as_vault "$img" -- bw lock >/dev/null 2>&1 || true
     vault_seal_typed bitwarden "$password"
     return 0
   fi

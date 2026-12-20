@@ -129,7 +129,7 @@ finish
 [ "$rc" = 1 ] && [ ! -s "$work/stdout" ] || fail "Esc gave exit $rc and stdout '$(cat "$work/stdout")', not 1 and nothing"
 
 echo "== the timeout"
-start "$helper" ask --title "Unlock 1Password" --timeout 3 --message "A made-up reason." --field "password:Master password"
+start "$helper" ask --title "Unlock 1Password" --timeout 8 --message "A made-up reason." --field "password:Master password"
 finish
 [ "$rc" = 2 ] || fail "the timeout gave exit $rc, not 2"
 

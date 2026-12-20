@@ -420,6 +420,7 @@ case " $* " in
   *" --entrypoint bw "*" login "*) case " $* " in *" --code "*) echo "$@" >"$HOME/bw-code-login" ;; *) [ ! -e "$HOME/bw-says" ] || { cat "$HOME/bw-says" >&2; exit 1; } ;; esac ;;
   *" --entrypoint op "*" account add "*) cat >"$HOME/op-stdin"; echo "$OP_SECRET_KEY" >"$HOME/op-key" ;;
   *" --entrypoint op "*" account list "*) cat "$HOME/op-accounts" 2>/dev/null || echo "[]" ;;
+  *" --entrypoint op "*" signin "*) cat >"$HOME/op-signin-stdin"; [ ! -e "$HOME/op-wrong" ] ;;
 esac
 `,
     );
@@ -770,6 +771,18 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
         "seal 1password --from-stdin",
       ]);
       expect(readFileSync(join(home, "helper", "seal-stdin.stdin"), "utf8")).toBe("MASTER-PW");
+      expect(readFileSync(join(home, "op-signin-stdin"), "utf8")).toBe("MASTER-PW");
+    });
+
+    it("seals nothing when the typed master password does not sign in", () => {
+      joined(OP);
+      writeFileSync(join(home, "op-accounts"), '[{"url":"team.1password.com"}]');
+      writeFileSync(join(home, "op-wrong"), "");
+      fakeHelper({ capabilities: { out: caps(true) }, "seal-keychain": { code: 3 } }, ["TYPO-PW"]);
+      const run = setup();
+      expect(run.status).toBe(1);
+      expect(run.stderr.toString()).toContain("does not sign in");
+      expect(helperLog()).not.toContain("seal 1password --from-stdin");
     });
 
     it("a cancelled window stops setup, adding and sealing nothing", () => {
