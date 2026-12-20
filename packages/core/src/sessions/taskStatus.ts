@@ -7,7 +7,7 @@
 
 import type { BlockerJson, WaitingOn } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
-import { byHandLabel, clearsLabel } from "../blockers/blockers";
+import { byHandLabel, clearsLabel, willNotFireLabel } from "../blockers/blockers";
 import { word } from "../vocab";
 import type { SubjectRow } from "./rows";
 
@@ -144,6 +144,10 @@ function cardKey(card: BlockerJson): TaskStatusKey {
     default:
       break;
   }
+  // A wait only the user's step ends (an Overlord upgrade, `overlord-live`): theirs to act on.
+  if (card.owner === "user") {
+    return "you";
+  }
   switch (card.clears.kind) {
     case "checks":
     case "trunk-checks":
@@ -162,11 +166,15 @@ function cardKey(card: BlockerJson): TaskStatusKey {
 /**
  * A card's close condition: a probe's script by name with its description as the hint, a catalog condition in words
  * (`#306 merges`), else, for a card only a hand clears, what its session wrote it waits for, with who clears it as the
- * hint.
+ * hint. A probe that cannot fire now says so first (`will not fire: Bob is idle`), its name as the hint.
  */
 function cardCondition(card: BlockerJson, vocab: Vocab): TaskCondition | null {
   if (card.clears.kind === "probe") {
     const name = card.probe?.name ?? card.clears.ref;
+    const stuck = willNotFireLabel(card);
+    if (stuck !== null) {
+      return { hint: name, text: stuck, ticket: null };
+    }
     return name === null
       ? null
       : { hint: card.probe?.description ?? null, text: name, ticket: null };

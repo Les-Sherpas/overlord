@@ -43,6 +43,11 @@ function Chip({ chip }: { readonly chip: LinkChip }) {
                 <span className="sr-only">(opens in a new tab)</span>
               </a>
             )}
+            {chip.ended === null ? null : (
+              <span aria-hidden="true" className="shrink-0 italic">
+                {chip.ended}
+              </span>
+            )}
             {chip.slot === null ? null : <CopyText label="merge slot" text={chip.slot} />}
             <span className="sr-only">{chip.words}</span>
           </span>

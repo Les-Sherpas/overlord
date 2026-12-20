@@ -642,7 +642,7 @@ async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overl
     ));
     round(&fx, T0 + 2.0).await;
     round(&fx, T0 + 3.0).await;
-    let planned = crate::merge::slots::plan(&fx.db(), KEY).unwrap();
+    let planned = crate::merge::slots::plan(&fx.db(), KEY, T0 + 3.0).unwrap();
     assert!(
         !planned.callable.contains(&1),
         "the plan defers #1 behind the called #2: {:?}",

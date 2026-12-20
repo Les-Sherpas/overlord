@@ -44,6 +44,30 @@ describe("a link's CI verdict", () => {
   });
 });
 
+describe("a link that ended without merging", () => {
+  const PENDING_CHECKS: LinkChecks = { ...NO_CHECKS, pending: 11 };
+
+  it("draws no CI dot, says it is closed, and leaves its never-run checks out of its words", () => {
+    const chip = linkChip(link({ checks: PENDING_CHECKS, state: "closed" }));
+    expect(chip.ci).toBe("none");
+    expect(chip.ended).toBe("closed");
+    expect(chip.words).toBe("overlord #1077 closed without merging");
+  });
+
+  it("keeps an open link's CI dot beside it", () => {
+    const chip = linkChip(link({ checks: PENDING_CHECKS }));
+    expect(chip.ci).toBe("pending");
+    expect(chip.ended).toBeNull();
+  });
+
+  it("lists no failed check and no CI progress for it in the panel", () => {
+    const detail = linkDetail(link({ checks: { ...NO_CHECKS, fail: [FAILED] }, state: "closed" }));
+    expect(detail.endedUnmerged).toBe(true);
+    expect(detail.failed).toEqual([]);
+    expect(detail.ci).toBe("CI not counted: it will not merge");
+  });
+});
+
 describe("a PR column chip", () => {
   it("names the repository by its short name and the pull request by its number, linked", () => {
     const chip = linkChip(link());
@@ -120,6 +144,7 @@ describe("a link in the ticket panel", () => {
       ),
     ).toEqual({
       ci: "CI 12 passed · 1 pending · 2 ignored",
+      endedUnmerged: false,
       failed: [],
       key: 1,
       selfReview: "self-review: 2 open",

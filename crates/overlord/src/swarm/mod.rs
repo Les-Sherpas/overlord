@@ -22,6 +22,7 @@ pub mod build_cache;
 pub mod checkout_guard;
 pub mod dispatch;
 pub mod fallback;
+pub mod follow_overlap;
 pub mod fresh;
 pub mod handoff;
 pub mod hooks;

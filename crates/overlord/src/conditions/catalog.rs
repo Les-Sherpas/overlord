@@ -81,7 +81,10 @@ pub const CATALOG: &[CatalogTool] = &[
         name: "session-turn-started",
         title: "Session started a turn",
         description: "Passes when the session started a turn after this card was raised, so it has seen what \
-            happened since. Not yet while its latest turn is older. `session` is the session's name.",
+            happened since. Not yet while its latest turn is older. `session` is the session's name. For the main session \
+            acting on your message only: never wait on another session's turn, wait on the thing you need from it \
+            (its ticket closed, its pull request merged). A card on a session that is idle with nothing due to wake it \
+            shows \"will not fire\" and its holder is told once.",
         params: &["session"],
         script: include_str!("../../conditions/session-turn-started.py"),
     },

@@ -59,6 +59,10 @@ pub struct BlockerJson {
     /// A parked card nothing can watch: the user presses Done when they did their step. False for every card a
     /// condition watches, which clears itself.
     pub done_button: bool,
+    /// Why the card's condition cannot fire now (`<session> is idle`: a `session-turn-started` wait on a session
+    /// nothing will wake); null while it can. The card shows "will not fire: <why>".
+    #[schema(required = true)]
+    pub will_not_fire: Option<String>,
 }
 
 /// What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it
@@ -203,9 +207,9 @@ pub struct ProbeJson {
     pub next: Option<String>,
 }
 
-fn tone(kind: BlockerKind, broken_probe: bool) -> &'static str {
+fn tone(kind: BlockerKind, stuck: bool) -> &'static str {
     match kind {
-        BlockerKind::Wait if broken_probe => "warn",
+        BlockerKind::Wait if stuck => "warn",
         BlockerKind::Wait | BlockerKind::Parked => "info",
         BlockerKind::Rule => "warn",
         BlockerKind::BrokenInfra | BlockerKind::BrokenAgent => "danger",
@@ -225,6 +229,13 @@ fn card_json(
         .flatten()
         .filter(|c| row.kind == BlockerKind::Wait || matches!(c, Case::Probe(_)));
     let clears = card_clears(db, key, &row, case.as_ref(), session.as_deref())?;
+    // Only the user's upgrade makes an Overlord commit live: the card is theirs to act on.
+    let owner = match (row.kind, &case) {
+        (BlockerKind::Wait, Some(Case::OverlordLive)) => {
+            row.owner.clone().or_else(|| Some("user".to_owned()))
+        }
+        _ => row.owner.clone(),
+    };
     let (name, probe) = match (row.kind, case) {
         (BlockerKind::Wait | BlockerKind::Parked, Some(Case::Probe(p))) => {
             let probe = lookup(db, key, &p)?.map(|c| ProbeJson {
@@ -249,7 +260,7 @@ fn card_json(
         (BlockerKind::Wait, Some(case)) => (case.slug(), None),
         _ => (row.name.clone(), None),
     };
-    let broken = probe.as_ref().is_some_and(|p| p.broken);
+    let stuck = probe.as_ref().is_some_and(|p| p.broken) || row.will_not_fire.is_some();
     let rule = match (row.kind, Rule::parse(&row.name)) {
         (BlockerKind::Rule, Some(rule)) => Some(RuleSwitchJson {
             setting: switch_id(rule),
@@ -268,14 +279,14 @@ fn card_json(
     Ok(BlockerJson {
         id: format!("B{}", row.id),
         kind: row.kind.as_str().to_owned(),
-        tone: tone(row.kind, broken).to_owned(),
+        tone: tone(row.kind, stuck).to_owned(),
         slug: row.slug,
         session,
         name,
         target: row.target,
         prose: row.prose,
         detail: row.detail,
-        owner: row.owner,
+        owner,
         raised_by: row.raised_by,
         raised: iso(Some(row.raised_ts)).unwrap_or_default(),
         probe,
@@ -283,6 +294,7 @@ fn card_json(
         rule,
         clears,
         done_button,
+        will_not_fire: row.will_not_fire,
     })
 }
 
@@ -326,6 +338,7 @@ pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, E
                 rule: None,
                 clears: ClearsJson::new("task", Some(dep.on_slug.clone())),
                 done_button: false,
+                will_not_fire: None,
             },
         ));
     }

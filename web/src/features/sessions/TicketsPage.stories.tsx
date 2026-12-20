@@ -420,6 +420,7 @@ function cardWait(
       raised: "2027-01-15T08:00:00Z",
       raised_by: "Bob",
       done_button: false,
+      will_not_fire: null,
       rule: null,
       rung: 0,
       session: "Bob",
@@ -589,6 +590,37 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
     ],
   },
 });
+
+/**
+ * One open ticket with a superseded pull request (closed without merging, its 11 checks never run) beside the open one
+ * that replaced it: only the open one draws CI progress, the closed one reads "closed". Synthetic data.
+ */
+const CLOSED_PR_SNAPSHOT: Snapshot = snapshotOf({
+  ...fixture,
+  asks: [],
+  table: {
+    ...fixture.table,
+    subjects: [
+      statusRow("S1", "recordings-to-gcs", "Move recordings to GCS", {
+        links: [
+          taskLink(41, "les-sherpas/sherpas-api", {
+            checks: withRuns({ fail: [], pass: 0, pending: 11, queued: 11 }),
+            pr: 6352,
+            state: "closed",
+          }),
+          taskLink(42, "les-sherpas/sherpas-api", {
+            checks: withRuns({ fail: [], pass: 5, pending: 3 }),
+            pr: 6360,
+            state: "open",
+          }),
+        ],
+      }),
+    ],
+  },
+});
+
+/** A ticket's closed, superseded pull request drawn as closed, with no CI bar, beside its open replacement. */
+export const ClosedPullRequestBesideAnOpenOne: Story = { args: { snapshot: CLOSED_PR_SNAPSHOT } };
 
 /** The Status column's every kind of row, light. */
 export const StatusColumn: Story = { args: { snapshot: STATUS_SNAPSHOT } };

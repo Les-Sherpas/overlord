@@ -60,6 +60,7 @@ function card(kind: string, clears: ClearsJson, extra: Partial<BlockerJson> = {}
     slug: "fix-login",
     target: null,
     tone: "info",
+    will_not_fire: null,
     ...extra,
   } as BlockerJson;
 }
@@ -111,6 +112,12 @@ describe("taskStatusKeyOf", () => {
     );
   });
 
+  it("puts a wait only the user's upgrade ends with the user", () => {
+    expect(
+      taskStatusKeyOf(held(card("wait", { kind: "live", ref: "abc1234" }, { owner: "user" }))),
+    ).toBe("you");
+  });
+
   it("reads idle when overlordd sent no fact for an open ticket nobody works", () => {
     expect(taskStatusKeyOf(row("between"))).toBe("idle");
   });
@@ -143,6 +150,24 @@ describe("taskStatusOf's condition", () => {
     expect(status.condition).toEqual({
       hint: "the staging deploy reports green",
       text: "staging-green",
+      ticket: null,
+    });
+  });
+
+  it("says a probe that cannot fire now will not fire, naming why, the probe as the hint", () => {
+    const status = taskStatusOf(
+      held(
+        card(
+          "wait",
+          { kind: "probe", ref: "session-turn-started" },
+          { will_not_fire: "Bob is idle" },
+        ),
+      ),
+      VOCAB,
+    );
+    expect(status.condition).toEqual({
+      hint: "session-turn-started",
+      text: "will not fire: Bob is idle",
       ticket: null,
     });
   });

@@ -65,6 +65,9 @@ pub struct BlockerRow {
     pub cleared_by: Option<String>,
     pub outcome: Option<String>,
     pub woken_ts: Option<f64>,
+    /// Why the card's condition cannot fire now (`session-turn-started` on an idle session nothing will wake); null
+    /// while it can. Set and cleared by the engine's probe pass ([`set_will_not_fire`]).
+    pub will_not_fire: Option<String>,
 }
 
 /// What [`raise`] records.
@@ -83,7 +86,7 @@ pub struct NewBlocker<'a> {
 }
 
 const COLUMNS: &str = "id, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts, next_ts, every_s, \
-                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts";
+                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts, will_not_fire";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     let kind: String = r.get(2)?;
@@ -114,6 +117,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
         cleared_by: r.get(17)?,
         outcome: r.get(18)?,
         woken_ts: r.get(19)?,
+        will_not_fire: r.get(20)?,
     })
 }
 
@@ -252,6 +256,16 @@ pub fn record_probe_run(
         "UPDATE blockers SET next_ts=?3, checks=?4, broken_runs=?5, detail=?6, last_ts=?7
          WHERE workspace=?1 AND id=?2",
         &[&key, &id, &next_ts, &checks, &broken_runs, &detail, &now],
+    )
+}
+
+/// Why an open card's condition cannot fire now, or none once it can again.
+pub fn set_will_not_fire(db: &Db, key: &str, id: i64, why: Option<&str>) -> Result<(), Error> {
+    update(
+        db,
+        "UPDATE blockers SET will_not_fire=?3
+         WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL AND will_not_fire IS NOT ?3",
+        &[&key, &id, &why],
     )
 }
 

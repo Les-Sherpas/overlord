@@ -213,9 +213,9 @@ Refused: itself, a closed ticket, an open duplicate, a cycle. `clear` drops a li
             ])),
             ("block", keyed_verb("Record what your ticket waits for as a Blockers card Overlord checks by itself, then end your turn; free-text-only conditions are refused.
 
-`case`: a built-in event (argument in `target`) or `probe` (a named condition run on a schedule). Wait on the real condition: a fact a command or an API can read is your own probe. Only when nothing can watch it, `timeout` (`target` 10m to 60m) ends the card and wakes you to look again.
+`case`: a built-in event (argument in `target`) or `probe` (a named condition run on a schedule). Wait on the real condition: a fact a command or an API can read is your own probe. Only when nothing can watch it, `timeout` (`target` 10m to 60m) ends the card and wakes you to look again. Never hold a ticket open for an Overlord upgrade only the user can do (`overlord-live`): close on merge and hand the post-upgrade check to the main session.
 
-Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first. A condition already true or naming nothing is refused.", vec![
+Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot), ci-green-on-head (pr), release-tag-exists (repo, tag), credential-exists (scope, name), node-version-at-least (node, version), ticket-closed (ticket), session-turn-started (session). Never wait on another session's turn for what it owes you: wait on the thing you need (its ticket closed, its pull request merged, a credential that exists); session-turn-started is for the main session acting on your message, and a card on a session that is idle with nothing to wake it shows \"will not fire\" and tells you once. Your own: `script` (Python or Bun, read-only, public API; exit 0 done, 1 not yet, 3 missing, 4 never), `title`, `description`, `params`; the main session reads it first. A condition already true or naming nothing is refused.", vec![
                 Opt::string("session").help("whose declaration: default your own; another only as the main session or the user"),
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("case").help("a built-in case name or `probe`; required unless `clear`"),
@@ -826,10 +826,11 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("model").help("its model, provider/id; default the node's omp default"),
                 Opt::string("prompt").help("its first message, sent once its agent is ready (within 120 s)"),
             ])),
-            ("send", db_verb("Send a session on a node a message: a prompt queued after its turn, or as a notice one of overlord's notices (the node's omp mesh, as overlord). Main session only. Prints {sent, node}.", vec![
+            ("send", db_verb("Send a session on a node a message: a prompt queued after its turn, or as a notice one of overlord's notices (the node's omp mesh, as overlord). Main session only. Prints {sent, node, reply_to}.\n\nA prompt is answered by message: when the node session's turn ends, its final assistant message arrives in your inbox as a `[node-reply]` message naming the session (cut at 16 KiB with a note of where to read the rest), once; you need not poll its chat. Without a calling session (a human's shell) and without `reply_to` no reply comes (`reply_to` is null). A notice starts no turn and has no reply. A restart of overlordd drops a reply still pending; one whose turn end was never seen is told as such.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),
                 Opt::positional("text").help("the message to send, as the user would type it"),
-                Opt::flag("notice").help("as a notice from overlord, not a user's prompt"),
+                Opt::flag("notice").help("as a notice from overlord, not a user's prompt; no reply"),
+                Opt::string("reply-to").help("send the reply to this session instead of the calling one"),
             ])),
             ("stop", keyed_verb("Stop a session on a node at its quiet point (its turn ended; killed after 60 s) and retire it: its session token stops proving it. Main session only. Prints {stopped, node}.", vec![
                 Opt::positional("session").help("the session's name, as `node sessions` lists it"),

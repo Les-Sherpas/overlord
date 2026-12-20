@@ -790,6 +790,8 @@ impl Backend for Routed {
     }
 }
 
+pub mod reply;
+
 #[cfg(test)]
 pub(crate) mod fake_node;
 

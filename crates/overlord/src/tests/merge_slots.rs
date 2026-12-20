@@ -26,6 +26,7 @@ mod auto_attach;
 mod calls;
 mod ci;
 mod mass_deletion;
+mod no_pr_blockers;
 mod plan;
 mod push;
 mod reassign;

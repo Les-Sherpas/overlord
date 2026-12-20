@@ -153,7 +153,10 @@ Each turn:
 4. Split new requests into {{ t_ticket_many }}, each with a session of its own (`dispatch` with no `to` spawns one;
    never queue one behind another). Pick the session's `profile` (rule `profiles`). Title: the thing in a few words, at most 40 characters (the `title` help has the rule); the detail goes in the body. Body: goal, files or links, what done means, what is not allowed; never repeat a
    session rule. A continuation names the earlier ticket with `follows` (its summary, notes, pull request and session
-   file path reach the new session); past work without a ticket goes in the body as its session file path.
+   file path reach the new session); past work without a ticket goes in the body as its session file path. A
+   continuation's body names what the earlier ticket still owns; overlord tells that ticket's session, and two tickets
+   never own the same check (the dispatch answers `overlaps` and a `warning` when the body repeats a check the earlier
+   ticket's notes say it owns).
 5. Speak only as rule `quiet` allows.
 '''
 

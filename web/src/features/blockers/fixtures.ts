@@ -23,6 +23,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     slug: "billing-v2",
     target: "db-migration",
     tone: "info",
+    will_not_fire: null,
   },
   {
     clears: { kind: "probe", ref: "staging-green" },
@@ -53,6 +54,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     slug: "search-index",
     target: null,
     tone: "info",
+    will_not_fire: null,
   },
   {
     clears: { kind: "moved-on", ref: "Cy" },
@@ -88,6 +90,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     slug: "hotfix-login",
     target: null,
     tone: "warn",
+    will_not_fire: null,
   },
   {
     clears: { kind: "hand", ref: "user" },
@@ -108,6 +111,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     slug: "invoice-backfill-quarterly",
     target: null,
     tone: "info",
+    will_not_fire: null,
   },
   {
     clears: { kind: "declared-or-works", ref: "Ann" },
@@ -127,6 +131,7 @@ export const BLOCKERS: readonly BlockerJson[] = [
     slug: "docs-sweep",
     target: null,
     tone: "danger",
+    will_not_fire: null,
   },
 ];
 
@@ -150,4 +155,39 @@ export const LOCAL_JOBS_WAIT: BlockerJson = {
   slug: "billing-v2",
   target: "48213",
   tone: "info",
+  will_not_fire: null,
+};
+
+/** A wait on another session's turn that cannot fire: that session is idle with nothing due to wake it. */
+export const TURN_WAIT_WILL_NOT_FIRE: BlockerJson = {
+  clears: { kind: "probe", ref: "session-turn-started" },
+  detail: "session Bob has not started a turn since the card was raised",
+  done_button: false,
+  id: "B42",
+  kind: "wait",
+  name: "wait-session-turn-started",
+  owner: null,
+  probe: {
+    args: { session: "Bob" },
+    broken: false,
+    checks: 61,
+    description:
+      "Passes when the session started a turn after this card was raised, so it has seen what happened since.",
+    name: "session-turn-started",
+    next: null,
+    reasons: null,
+    review: "catalog",
+    script: "#!/usr/bin/env python3\n",
+    title: "Session started a turn",
+  },
+  prose: "Waits for Bob to read the SQL request and answer",
+  raised: ago(330),
+  raised_by: "Ann",
+  rule: null,
+  rung: 0,
+  session: "Ann",
+  slug: "recordings-export",
+  target: '{"session":"Bob"}',
+  tone: "warn",
+  will_not_fire: "Bob is idle",
 };

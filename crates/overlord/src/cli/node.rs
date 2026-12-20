@@ -34,6 +34,7 @@ use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
+use crate::rpc::remote::reply::{Delivery, reply_target, send};
 use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::{
     add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
@@ -360,22 +361,39 @@ fn node_session_spec(
 }
 
 /// A message to a node's session: a prompt queued after its turn, or with `--notice` one of overlordd's notices.
+///
+/// A prompt has a reply path ([`crate::rpc::remote::reply`]): the session's final assistant message of the turn the
+/// prompt starts comes back as a notice to `--reply-to` (a session's name), else to the calling session. No caller
+/// session (a human's shell) and no `--reply-to`: no reply. A notice starts no turn, so it has none.
 async fn send_verb(ctx: Ctx) -> Result<Output, Error> {
     let session = ctx.required("session")?;
     let text = ctx.required("text")?;
     let rpc = ctx.rpc()?;
+    let caller = match ctx.caller().principal {
+        Some(Principal::Session { name, .. }) => Some(name),
+        _ => None,
+    };
+    let reply_to = reply_target(ctx.args.str("reply-to"), caller.as_deref())?;
     let Some(node) = rpc.node_of(session) else {
         return Err(Error::refused(format!(
             "{session} runs on no node: `overlord node sessions` lists the ones that do"
         )));
     };
-    if ctx.args.flag("notice") {
-        rpc.notify(session, text).await?;
+    let notice = ctx.args.flag("notice");
+    let delivery = if notice {
+        Delivery::Notice
     } else {
-        rpc.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
-            .await?;
-    }
-    Ok(Output::Json(json!({ "sent": session, "node": node })))
+        Delivery::Prompt {
+            reply_to: reply_to.clone(),
+        }
+    };
+    let notify = Arc::new(crate::notice::RpcNotify::new(Arc::clone(&rpc)));
+    send(rpc.as_ref(), notify, session, text, delivery).await?;
+    Ok(Output::Json(json!({
+        "sent": session,
+        "node": node,
+        "reply_to": if notice { None } else { reply_to },
+    })))
 }
 
 /// Stop a node session of the caller's workspace at its quiet point, and retire its row: its token stops proving it.

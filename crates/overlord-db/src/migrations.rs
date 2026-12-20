@@ -1547,6 +1547,10 @@ END;",
             ) WITHOUT ROWID;",
         )
     },
+    // 137: a wait card whose condition cannot fire now (`overlord::idleness::engine::turn_wait_will_not_fire`): a
+    // `session-turn-started` card on a session that is idle with nothing due to wake it. `will_not_fire` is the reason
+    // the card shows, null while the card can fire; its holder is told once, when it turns non-null.
+    &|c: &Connection| c.execute_batch("ALTER TABLE blockers ADD COLUMN will_not_fire TEXT;"),
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.

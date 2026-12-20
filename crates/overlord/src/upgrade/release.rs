@@ -339,6 +339,34 @@ pub fn contains(exec: &dyn Exec, app: Option<&GhAuth>, installed: &str, sha: &st
     Some(matches!(out.trim(), "ahead" | "identical"))
 }
 
+/// The first installable release whose tag contains `sha`, asked of GitHub now: walking the release list from the newest
+/// down while each still contains it (releases are cut from main in order, so the walk stops at the first that does
+/// not). `Some(None)` when no release contains it yet; `None` when GitHub cannot say.
+pub fn first_release_containing(
+    exec: &dyn Exec,
+    app: Option<&GhAuth>,
+    sha: &str,
+) -> Option<Option<Release>> {
+    let json = gh(
+        exec,
+        app,
+        &["api", &format!("repos/{RELEASE_REPO}/releases?per_page=30")],
+    )
+    .ok()?;
+    let releases: Vec<GhRelease> = serde_json::from_str(&json).ok()?;
+    let mut installable: Vec<(SemVer, Release)> = releases.iter().filter_map(release_of).collect();
+    installable.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
+    let mut first = None;
+    for (_, release) in installable {
+        if contains(exec, app, &release.tag, sha)? {
+            first = Some(release);
+        } else {
+            break;
+        }
+    }
+    Some(first)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
@@ -391,6 +419,29 @@ mod tests {
         assert_eq!(latest.tag, "v0.10.0");
         assert!(latest.notes_url.ends_with("/releases/tag/v0.10.0"));
         assert_eq!(latest_of("[]").unwrap(), None);
+    }
+
+    #[test]
+    fn the_first_release_containing_a_commit_is_the_oldest_of_the_newest_run_that_contains_it() {
+        let list = serde_json::json!([full("v1.2.0"), full("v1.1.0"), full("v1.0.0")]).to_string();
+        let compare = |tag: &str| format!("compare/abc1234...{tag}");
+        let exec = logged_in()
+            .on("releases?per_page=30", Ran::ok(list.clone()))
+            .on(&compare("v1.2.0"), Ran::ok("ahead\n"))
+            .on(&compare("v1.1.0"), Ran::ok("identical\n"))
+            .on(&compare("v1.0.0"), Ran::ok("behind\n"));
+        let first = first_release_containing(&exec, None, "abc1234")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.tag, "v1.1.0");
+        // Newer than every release: none contains it yet.
+        let exec = logged_in()
+            .on("releases?per_page=30", Ran::ok(list))
+            .on("compare/", Ran::ok("diverged\n"));
+        assert_eq!(first_release_containing(&exec, None, "abc1234"), Some(None));
+        // GitHub cannot say.
+        let exec = logged_in().on("releases?per_page=30", Ran::code(1).with_err("HTTP 502"));
+        assert_eq!(first_release_containing(&exec, None, "abc1234"), None);
     }
 
     #[test]

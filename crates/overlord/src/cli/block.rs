@@ -27,6 +27,7 @@ use crate::conditions::watch::{
     Condition, Review, check_params, lookup, park_refusal, parse_args, run_with_token, target_of,
 };
 use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
+use crate::idleness::autoclose;
 use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
     parse_timeout, parse_window,
@@ -36,6 +37,7 @@ use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{Clearer, clear_entry, may_clear};
 use crate::notice::{Notice, RpcNotify, tell};
+use crate::rpc::backend::Backend;
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
 use crate::store::nudges::{Nudge, nudge_once};
 use crate::store::sessions::{find_session, main_name, read_session};
@@ -127,8 +129,20 @@ fn dep_json(d: &task_deps::DepRow) -> Value {
     })
 }
 
-/// `subject depend`: link `--slug` to the task it waits on, or with `--clear` drop the link.
-fn depend(ctx: &Ctx) -> Result<Output, Error> {
+/// `subject depend`: link `--slug` to the task it waits on, or with `--clear` drop the link (the main session's or the
+/// user's: the live holder is told, as by `blocker clear`).
+async fn depend(ctx: Ctx) -> Result<Output, Error> {
+    let (out, cleared) = depend_now(&ctx)?;
+    if let Some(cleared) = cleared.filter(|c| c.holder.is_some()) {
+        let rpc = ctx.rpc()?;
+        let key = ctx.key()?;
+        cleared.tell(rpc, key).await;
+    }
+    Ok(out)
+}
+
+/// [`depend`]'s store work: its output, and the hand clear to tell when `--clear` dropped an open link.
+fn depend_now(ctx: &Ctx) -> Result<(Output, Option<HandClear>), Error> {
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let who = actor(db, key, ctx.args.str("session"), &ctx.caller())?;
     let on = ctx.required("on")?;
@@ -139,14 +153,124 @@ fn depend(ctx: &Ctx) -> Result<Output, Error> {
                 who.name
             )));
         }
-        return Ok(Output::Json(
-            json!({ "resolved": task_deps::resolve(db, key, slug, on, &who.name, ctx.now)? }),
-        ));
+        let link = task_deps::open_of(db, key, slug)?
+            .into_iter()
+            .find(|d| d.on_slug == on);
+        let resolved = task_deps::resolve(db, key, slug, on, &who.name, ctx.now)?;
+        let cleared = match link.filter(|_| resolved) {
+            Some(link) => Some(HandClear::read(
+                db,
+                key,
+                &HandClearOf {
+                    slug,
+                    id: &format!("B{}", link.card_id),
+                    prose: &format!("Waits on {}: {}", link.on_slug, link.reason),
+                    hold: true,
+                },
+                (&who.name, &who.name),
+                None,
+                ctx.now,
+            )?),
+            None => None,
+        };
+        return Ok((Output::Json(json!({ "resolved": resolved })), cleared));
     }
     require_declarer(db, key, slug, &who)?;
     let reason = ctx.args.str("reason").unwrap_or("");
     let dep = task_deps::declare(db, key, slug, on, reason, &who.name, ctx.now)?;
-    Ok(Output::Json(json!({ "dep": dep_json(&dep) })))
+    Ok((Output::Json(json!({ "dep": dep_json(&dep) })), None))
+}
+
+/// The entry a hand clear ended, as [`HandClear::read`] reads it.
+struct HandClearOf<'a> {
+    slug: &'a str,
+    /// Its `B<n>`.
+    id: &'a str,
+    prose: &'a str,
+    /// A wait or parked card, or a task link: what keeps a merged ticket open (`autoclose::nothing_holds`).
+    hold: bool,
+}
+
+/// A hold of a ticket ended by someone other than its holder (the main session, the user), read right after the clear:
+/// who to tell and whether it was the ticket's last hold. Autoclose keeps the ticket open until its holder takes a turn
+/// after such a clear (`idleness::autoclose`), so the holder is told, which gives it that turn.
+struct HandClear {
+    /// The live session holding the ticket, when it is not the clearer.
+    holder: Option<String>,
+    slug: String,
+    id: String,
+    /// Who cleared it, as the notice's sender.
+    from: String,
+    /// The notice's subject and body.
+    subject: String,
+    body: String,
+    /// The entry was a hold and nothing holds the open ticket now: every pull request merged, no other hold.
+    last_hold: bool,
+}
+
+impl HandClear {
+    /// Read the clear of `entry` by `by` (`from` as the notice's sender), saying `reason` when one was given.
+    fn read(
+        db: &Db,
+        key: &str,
+        entry: &HandClearOf<'_>,
+        (by, from): (&str, &str),
+        reason: Option<&str>,
+        now: f64,
+    ) -> Result<HandClear, Error> {
+        let record = record_of(db, key, entry.slug)?;
+        let last_hold = match record.session.as_deref() {
+            Some(session) if entry.hold && record.is_open() => {
+                autoclose::nothing_holds(db, key, entry.slug, session, now)?
+            }
+            _ => false,
+        };
+        let holder = match record.session.filter(|s| s.as_str() != by) {
+            Some(s) => read_session(db, key, &s)?
+                .is_some_and(|r| r.retired_ts.is_none() && r.gone_ts.is_none())
+                .then_some(s),
+            None => None,
+        };
+        let closes = if last_hold {
+            " It was your ticket's last hold and every pull request merged: if you end this turn with nothing declared, \
+             overlord closes your ticket."
+        } else {
+            ""
+        };
+        let why = reason.map_or_else(String::new, |r| format!(": {r}"));
+        Ok(HandClear {
+            holder,
+            slug: entry.slug.to_owned(),
+            id: entry.id.to_owned(),
+            from: from.to_owned(),
+            subject: format!("{} cleared by {from}", entry.id),
+            body: format!(
+                "{from} cleared {} ({}){why}\n\nIf your ticket still waits on it, declare it again (`subject_block` or \
+                 `subject_depend`), then end your turn; otherwise go on with your work.{closes}",
+                entry.id, entry.prose
+            ),
+            last_hold,
+        })
+    }
+
+    /// Tell the live holder, if any: `[<slug>] B<n> cleared by <who>`. The session told, or `None` when there was none
+    /// or the tell failed (logged: the clear stands).
+    async fn tell(&self, rpc: std::sync::Arc<dyn Backend>, key: &str) -> Option<String> {
+        let session = self.holder.as_deref()?;
+        let notice = Notice {
+            tag: &self.slug,
+            subject: &self.subject,
+            from: &self.from,
+            body: &self.body,
+        };
+        match tell(&RpcNotify::new(rpc), session, &notice).await {
+            Ok(()) => Some(session.to_owned()),
+            Err(e) => {
+                tracing::info!("clear: {key} {}: tell {session}: {}", self.id, e.message());
+                None
+            }
+        }
+    }
 }
 
 /// `B12` or `12` as a card id.
@@ -161,7 +285,14 @@ fn card_id(text: &str) -> Result<i64, Error> {
         })
 }
 
-fn clear(ctx: &Ctx, who: &Actor, slug: &str, id_text: &str) -> Result<Output, Error> {
+/// `subject block --clear B<id>`: end a card of `slug`. When `who` is the main session or the user, the live holder is
+/// to be told: the [`HandClear`] that comes back.
+fn clear(
+    ctx: &Ctx,
+    who: &Actor,
+    slug: &str,
+    id_text: &str,
+) -> Result<(Output, Option<HandClear>), Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
     let id = card_id(id_text)?;
     let row = blockers::get(db, key, id)?
@@ -177,9 +308,25 @@ fn clear(ctx: &Ctx, who: &Actor, slug: &str, id_text: &str) -> Result<Output, Er
         Clearer::Session(&who.name)
     };
     may_clear(db, key, &row, by)?;
-    Ok(Output::Json(
-        json!({ "cleared": blockers::clear(db, key, id, &who.name, "cleared", ctx.now)? }),
-    ))
+    let cleared = blockers::clear(db, key, id, &who.name, "cleared", ctx.now)?;
+    let hand = if cleared && who.any_slug {
+        Some(HandClear::read(
+            db,
+            key,
+            &HandClearOf {
+                slug,
+                id: &format!("B{id}"),
+                prose: &row.prose,
+                hold: matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked),
+            },
+            (&who.name, &who.name),
+            None,
+            ctx.now,
+        )?)
+    } else {
+        None
+    };
+    Ok((Output::Json(json!({ "cleared": cleared })), hand))
 }
 
 /// The pull request `url` names, as `(owner/repo lowercased, number)`.
@@ -780,7 +927,12 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let who = actor(db, key, ctx.args.str("session"), &ctx.caller())?;
     if let Some(id) = ctx.args.str("clear") {
-        return clear(&ctx, &who, slug, id);
+        let (out, cleared) = clear(&ctx, &who, slug, id)?;
+        if let Some(cleared) = cleared.filter(|c| c.holder.is_some()) {
+            let rpc = ctx.rpc()?;
+            cleared.tell(rpc, key).await;
+        }
+        return Ok(out);
     }
     require_declarer(db, key, slug, &who)?;
     match case_name {
@@ -953,8 +1105,25 @@ const BLOCKER_CLEAR_GATE: Gate = Gate {
     instead: "end a card of your own ticket with `subject_block --clear B<id>`, or message the main session which card is stale and why",
 };
 
+/// What `blocker clear` adds to its output when the entry it ended was the ticket's last hold and every pull request
+/// link of the ticket merged: overlord closes the ticket once its session takes a turn and declares nothing.
+fn last_hold_warning(told: bool) -> String {
+    let tell = if told {
+        "the session was told"
+    } else {
+        "no live session was told"
+    };
+    format!(
+        "this was the ticket's last hold and every PR merged: overlord closes the ticket once its session takes a turn \
+         and declares nothing; {tell}"
+    )
+}
+
 /// `blocker clear`: the main session (or the user) ends any open card or task link of the workspace, recording who and
-/// `cleared: <reason>`, then tells the live session holding its ticket, so it declares again if it still waits.
+/// `cleared: <reason>`, then tells the live session holding its ticket, so it declares again if it still waits. When
+/// the entry was a hold (a wait or parked card, a task link) and nothing holds the ticket after it
+/// ([`autoclose::nothing_holds`]: every PR merged, no other hold), the output carries a `warning`: autoclose closes the
+/// ticket once its session took a turn after this clear with nothing declared.
 async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
     let now = ctx.clock.now();
     let id = card_id(ctx.required("id")?)?;
@@ -970,55 +1139,49 @@ async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
         Some(name) => (name, Clearer::Session(name), name),
         None => ("user", Clearer::User, USER_SENDER),
     };
-    let (entry, holder) = {
+    let (entry, cleared) = {
         let db = k.db();
+        // A card id names a card; any other is a task link's, which is a hold too.
+        let hold = blockers::get(&db, &k.key, id)?
+            .is_none_or(|r| matches!(r.kind, BlockerKind::Wait | BlockerKind::Parked));
         let entry = clear_entry(&db, &k.key, id, who, by, &format!("cleared: {reason}"), now)?;
-        let holder = record_of(&db, &k.key, &entry.slug)?
-            .session
-            .filter(|s| s.as_str() != by);
-        let live = match holder {
-            Some(s) => read_session(&db, &k.key, &s)?
-                .is_some_and(|r| r.retired_ts.is_none() && r.gone_ts.is_none())
-                .then_some(s),
-            None => None,
-        };
-        (entry, live)
+        let cleared = HandClear::read(
+            &db,
+            &k.key,
+            &HandClearOf {
+                slug: &entry.slug,
+                id: &entry.id,
+                prose: &entry.prose,
+                hold,
+            },
+            (by, from),
+            Some(&reason),
+            now,
+        )?;
+        (entry, cleared)
     };
-    let mut told = None;
-    if let Some(session) = holder {
-        let body = format!(
-            "{from} cleared {} ({}): {reason}\n\nIf your ticket still waits on it, declare it again (`subject_block` or \
-             `subject_depend`), then end your turn; otherwise go on with your work.",
-            entry.id, entry.prose
-        );
-        let notice = Notice {
-            tag: &entry.slug,
-            subject: &format!("{} cleared by {from}", entry.id),
-            from,
-            body: &body,
-        };
-        let notify = RpcNotify::new(ctx.rpc()?);
-        match tell(&notify, &session, &notice).await {
-            Ok(()) => told = Some(session),
-            Err(e) => tracing::info!(
-                "blocker clear: {} {}: tell {session}: {}",
-                k.key,
-                entry.id,
-                e.message()
-            ),
+    let told = match &cleared.holder {
+        Some(_) => {
+            let rpc = ctx.rpc()?;
+            cleared.tell(rpc, &k.key).await
         }
+        None => None,
+    };
+    let warning = cleared.last_hold.then(|| last_hold_warning(told.is_some()));
+    let mut out = serde_json::Map::new();
+    out.insert("id".to_owned(), json!(entry.id));
+    out.insert("cleared".to_owned(), json!(true));
+    out.insert("slug".to_owned(), json!(entry.slug));
+    out.insert("told".to_owned(), json!(told));
+    if let Some(warning) = warning {
+        out.insert("warning".to_owned(), json!(warning));
     }
-    Ok(Output::Json(json!({
-        "id": entry.id,
-        "cleared": true,
-        "slug": entry.slug,
-        "told": told,
-    })))
+    Ok(Output::Json(Value::Object(out)))
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("blocker clear", Handler::async_fn(blocker_clear))?;
-    registry.set("subject depend", Handler::sync(|ctx| depend(&ctx)))?;
+    registry.set("subject depend", Handler::async_fn(depend))?;
     registry.set("subject block", Handler::async_fn(block))?;
     registry.set("subject park", Handler::async_fn(park))?;
     registry.add_hidden(
@@ -1374,6 +1537,101 @@ mod tests {
             r.json()["told"],
             Value::Null,
             "a ticket no session holds tells nobody"
+        );
+    }
+
+    #[test]
+    fn clearing_the_last_hold_of_a_ticket_whose_prs_all_merged_warns_and_tells_the_holder_it_may_close()
+     {
+        let s = Suite::new();
+        s.link("ann-work", "merged", 7);
+        let id = raw_card(&s, "ann-work", BlockerKind::Wait, "Ann");
+        let r = blocker_clear(&s, "Q", &format!("B{id}"), "the probe is stale");
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(r.json()["told"], "Ann");
+        assert_eq!(r.json()["cleared"], true, "the existing fields stay");
+        let warning = r.json()["warning"].as_str().unwrap_or_default().to_owned();
+        assert!(warning.contains("last hold"), "{warning}");
+        assert!(
+            warning.contains("closes the ticket once its session takes a turn"),
+            "{warning}"
+        );
+        assert!(warning.contains("the session was told"), "{warning}");
+        let told = notices_to(&s, "Ann");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!("[ann-work] B{id} cleared by Q")),
+            "{}",
+            told[0]
+        );
+        assert!(told[0].contains("the probe is stale"), "{}", told[0]);
+        assert!(
+            told[0].contains("overlord closes your ticket"),
+            "{}",
+            told[0]
+        );
+    }
+
+    #[test]
+    fn clearing_a_hold_while_another_holds_the_ticket_or_a_pr_is_open_warns_nothing() {
+        let s = Suite::new();
+        s.link("ann-work", "merged", 7);
+        let first = raw_card(&s, "ann-work", BlockerKind::Wait, "Ann");
+        let second = raw_card(&s, "ann-work", BlockerKind::Parked, "Ann");
+        let r = blocker_clear(&s, "Q", &format!("B{first}"), "stale");
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(r.json()["warning"], Value::Null, "B{second} still holds it");
+        let told = notices_to(&s, "Ann");
+        assert!(!told[0].contains("closes your ticket"), "{}", told[0]);
+
+        s.link("bob-work", "open", 8);
+        let bob = raw_card(&s, "bob-work", BlockerKind::Wait, "Bob");
+        let r = blocker_clear(&s, "Q", &format!("B{bob}"), "stale");
+        assert_eq!(
+            r.json()["warning"],
+            Value::Null,
+            "a pull request is still open"
+        );
+    }
+
+    #[test]
+    fn the_main_session_clearing_a_card_or_dropping_a_link_with_subject_verbs_tells_the_holder() {
+        let s = Suite::new();
+        let id = format!("B{}", raw_card(&s, "ann-work", BlockerKind::Wait, "Ann"));
+        let r = s.verb("Q", "block", &["--slug", "ann-work", "--clear", &id]);
+        assert_eq!(r.json()["cleared"], true, "{}{}", r.out, r.err);
+        let made = s.verb(
+            "Q",
+            "depend",
+            &["--slug", "ann-work", "--on", "loose", "--reason", "order"],
+        );
+        let link = made.json()["dep"]["id"].as_str().unwrap().to_owned();
+        let r = s.verb(
+            "Q",
+            "depend",
+            &["--slug", "ann-work", "--on", "loose", "--clear"],
+        );
+        assert_eq!(r.json()["resolved"], true, "{}{}", r.out, r.err);
+        let told = notices_to(&s, "Ann");
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!("[ann-work] {id} cleared by Q")),
+            "{}",
+            told[0]
+        );
+        assert!(
+            told[1].starts_with(&format!("[ann-work] {link} cleared by Q")),
+            "{}",
+            told[1]
+        );
+
+        let own = format!("B{}", raw_card(&s, "ann-work", BlockerKind::Wait, "Ann"));
+        let r = s.verb("Ann", "block", &["--slug", "ann-work", "--clear", &own]);
+        assert_eq!(r.json()["cleared"], true, "{}{}", r.out, r.err);
+        assert_eq!(
+            notices_to(&s, "Ann").len(),
+            2,
+            "the holder's own clear tells nobody"
         );
     }
 

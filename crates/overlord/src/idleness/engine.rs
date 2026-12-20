@@ -63,6 +63,18 @@ pub enum MergeFact {
     Closed,
 }
 
+/// The first overlord release that contains a commit, as GitHub answers (`overlord-live` cards).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FirstRelease {
+    /// That release's tag: `v1.4.0`.
+    Tag(String),
+    /// No release contains it yet.
+    NoneYet,
+    /// GitHub could not say.
+    #[default]
+    Unknown,
+}
+
 /// How long a card's networked read stands before it is read again: GitHub has no push to overlordd, so a card whose
 /// condition only GitHub knows (a run, a pull request no slot of this workspace holds) looks again every minute, over
 /// REST's `ETags`. What the store already knows (a slot or link that settled) is read every round, with no wait.
@@ -276,9 +288,14 @@ pub trait EngineOps: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<'a, (PrState, Option<String>)>;
     /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
     fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
+    /// The first overlord release that contains `sha`.
+    fn first_release<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, FirstRelease>;
     fn node_online(&self, node: &str) -> bool;
     /// What the agent of `pane` runs of its own now: its sub-agents and background jobs, as omp says.
     fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs>;
+    /// The status word of `pane` as its host reports it (`working`, `idle`, `blocked`); none when the host knows no
+    /// such pane or its child has not said yet.
+    fn pane_status<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, Option<String>>;
     /// One run of `condition` for `card`, on a read-scoped token minted for it.
     fn probe<'a>(
         &'a self,
@@ -361,6 +378,30 @@ impl EngineOps for RealOps {
         })
     }
 
+    fn first_release<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, FirstRelease> {
+        Box::pin(async move {
+            let app = s
+                .github
+                .app_auth(overlord_core::version::RELEASE_REPO)
+                .await
+                .unwrap_or_default();
+            let (exec, sha) = (Arc::clone(&self.exec), sha.to_owned());
+            tokio::task::spawn_blocking(move || {
+                match crate::upgrade::release::first_release_containing(
+                    exec.as_ref(),
+                    app.as_ref(),
+                    &sha,
+                ) {
+                    Some(Some(release)) => FirstRelease::Tag(release.tag),
+                    Some(None) => FirstRelease::NoneYet,
+                    None => FirstRelease::Unknown,
+                }
+            })
+            .await
+            .map_err(Error::internal)
+        })
+    }
+
     fn node_online(&self, node: &str) -> bool {
         // A name a revoked node held may enroll again: the sessions the old one parked for good never resume on it.
         let revoked = self.links.placed.all().into_iter().any(|p| {
@@ -371,6 +412,10 @@ impl EngineOps for RealOps {
 
     fn local_jobs<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, LocalJobs> {
         s.host.local_jobs(pane)
+    }
+
+    fn pane_status<'a>(&'a self, s: &'a Swarm, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { Ok(s.host.status(pane).await?.and_then(|p| p.status)) })
     }
 
     fn probe<'a>(
@@ -924,9 +969,44 @@ async fn settle_card(
             if let Some(jobs) = &facts.local_jobs {
                 keep_local_jobs(s, key, card, jobs, now).await?;
             }
+            if case == Case::OverlordLive && facts.live == Some(false) {
+                name_the_upgrade(s, ops, key, card).await?;
+            }
         }
     }
     Ok(())
+}
+
+/// What an `overlord-live` card that holds waits on, as its sentence: the user's upgrade to a release containing the
+/// commit, and the first one that does (`v1.4.0`), or that none does yet.
+pub(crate) fn upgrade_prose(user: &str, sha: &str, first: &FirstRelease) -> String {
+    let sha7 = crate::sha::short(sha);
+    let release = match first {
+        FirstRelease::Tag(tag) => format!("first release: {tag}"),
+        FirstRelease::NoneYet => "no release contains it yet".to_owned(),
+        FirstRelease::Unknown => "first release unknown: GitHub did not say".to_owned(),
+    };
+    format!("Needs {user} to upgrade to a version containing {sha7} ({release})")
+}
+
+/// Name in the sentence of the `overlord-live` card `card`, not live yet, who it waits on and for what
+/// ([`upgrade_prose`]); once it names a release GitHub is not asked again.
+async fn name_the_upgrade(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    key: &str,
+    card: &BlockerRow,
+) -> Result<(), Error> {
+    let Some(sha) = card.target.as_deref() else {
+        return Ok(());
+    };
+    if card.prose.contains("(first release: ") {
+        return Ok(());
+    }
+    let first = ops.first_release(s, sha).await?;
+    let user = crate::vocab::user_name(&s.db(), key)?.unwrap_or_else(|| "the user".to_owned());
+    let prose = upgrade_prose(&user, sha, &first);
+    blockers::set_text(&s.db(), key, card.id, &prose, card.detail.as_deref())
 }
 
 /// Tell the session that holds `slug` `subject` (a notice from Overlord, the detail fenced as data); whether it went.
@@ -1124,6 +1204,9 @@ async fn run_probes(
                     Some(&out),
                     now,
                 )?;
+                if condition.name == TURN_STARTED {
+                    mark_turn_wait(s, ops, key, card).await;
+                }
                 continue;
             }
             ProbeRun::Broken(why) => {
@@ -1163,6 +1246,92 @@ async fn run_probes(
         }
     }
     Ok(())
+}
+
+/// The catalog condition a card waits on another session's turn with: the one wait that can stall for good, when that
+/// session waits too.
+const TURN_STARTED: &str = "session-turn-started";
+
+/// Why the `session-turn-started` card `card` cannot fire now, or none when it can. It cannot when the session it
+/// waits on is idle (its host says so) and nothing is due to wake that session: no question of its waits on the user,
+/// and its open tickets hold no open card (one that cannot fire itself aside) nor task link that ends without the
+/// holder. A card of that session's that waits on the holder's own turn, or a link on the holder's ticket, is no wake:
+/// the two wait on each other. A session with no pane, one that works, and the main session (the user types into it)
+/// can still start a turn.
+async fn turn_wait_will_not_fire(
+    s: &Swarm,
+    ops: &dyn EngineOps,
+    key: &str,
+    card: &BlockerRow,
+) -> Result<Option<String>, Error> {
+    let Some(target) = watch::args_of(card.target.as_deref()).remove("session") else {
+        return Ok(None);
+    };
+    let pane = find_session(&s.db(), &target, Some(key))?
+        .filter(|rec| !rec.main)
+        .and_then(|rec| rec.pane);
+    let Some(pane) = pane.filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if ops.pane_status(s, &pane).await?.as_deref() != Some("idle") {
+        return Ok(None);
+    }
+    let db = s.db();
+    let holder = record_of(&db, key, &card.slug)?.session;
+    if !crate::store::asks::pending_asks(&db, std::slice::from_ref(&target))?.is_empty() {
+        return Ok(None);
+    }
+    for ticket in tickets::open_of_session(&db, key, &target)? {
+        let wakes = blockers::open_of(&db, key, &ticket.slug)?
+            .iter()
+            .any(|other| {
+                other.id != card.id
+                    && other.will_not_fire.is_none()
+                    && !waits_on_turn_of(other, holder.as_deref())
+            });
+        let links = task_deps::open_of(&db, key, &ticket.slug)?
+            .iter()
+            .any(|dep| dep.on_slug != card.slug);
+        if wakes || links {
+            return Ok(None);
+        }
+    }
+    Ok(Some(format!("{target} is idle")))
+}
+
+/// Whether `card` waits on `session`'s turn (`session-turn-started` with `session=<it>`).
+fn waits_on_turn_of(card: &BlockerRow, session: Option<&str>) -> bool {
+    session.is_some_and(|session| {
+        card.name == format!("probe:{TURN_STARTED}")
+            && watch::args_of(card.target.as_deref())
+                .get("session")
+                .is_some_and(|s| s == session)
+    })
+}
+
+/// Record whether the `session-turn-started` card `card`, just found not yet, can fire, and tell its holder once, as
+/// it turns unable to: the card names why until it can again.
+async fn mark_turn_wait(s: &Swarm, ops: &dyn EngineOps, key: &str, card: &BlockerRow) {
+    let why = match turn_wait_will_not_fire(s, ops, key, card).await {
+        Ok(why) => why,
+        Err(e) => {
+            tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
+            return;
+        }
+    };
+    if let Err(e) = blockers::set_will_not_fire(&s.db(), key, card.id, why.as_deref()) {
+        tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
+        return;
+    }
+    if let (Some(why), None) = (why, card.will_not_fire.as_ref()) {
+        let subject = format!("B{} wait-{TURN_STARTED} will not fire: {why}", card.id);
+        let detail = format!(
+            "{why} and nothing is due to wake it (no open card, task link or question of its own), so it starts no \
+             turn and this card never ends. Message it what you need if you have not, and wait on the thing you need \
+             (its pull request merged, its ticket closed, a credential that exists) instead of its turn."
+        );
+        tell_holder(s, key, &card.slug, &subject, Some(&detail)).await;
+    }
 }
 
 /// Resolve the open link of every target ticket that closed: done when every pull request it had merged (or it had
@@ -1582,6 +1751,13 @@ mod tests {
         online: Mutex<bool>,
         /// What every session's agent runs of its own; none fails the read.
         jobs: Mutex<Option<LocalJobs>>,
+        /// Every pane's status word.
+        pane_status: Mutex<Option<String>>,
+        /// Whether every overlord commit is live; none panics on a read.
+        live: Mutex<Option<bool>>,
+        /// The first release containing any commit, as GitHub would answer.
+        first_release: Mutex<FirstRelease>,
+        release_reads: Mutex<usize>,
     }
 
     impl EngineOps for FakeOps {
@@ -1615,7 +1791,17 @@ mod tests {
             Box::pin(async { panic!("no pull request read here") })
         }
         fn sha_live<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, Option<bool>> {
-            Box::pin(async { panic!("no commit read here") })
+            Box::pin(async move {
+                Ok(Some(
+                    self.live.lock().unwrap().expect("no commit read here"),
+                ))
+            })
+        }
+        fn first_release<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, FirstRelease> {
+            Box::pin(async move {
+                *self.release_reads.lock().unwrap() += 1;
+                Ok(self.first_release.lock().unwrap().clone())
+            })
         }
         fn node_online(&self, _: &str) -> bool {
             *self.online.lock().unwrap()
@@ -1628,6 +1814,9 @@ mod tests {
                     .clone()
                     .ok_or_else(|| Error::Unavailable("the agent does not answer".to_owned()))
             })
+        }
+        fn pane_status<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move { Ok(self.pane_status.lock().unwrap().clone()) })
         }
         fn probe<'a>(
             &'a self,
@@ -2107,6 +2296,154 @@ mod tests {
         round(&fx, &ops, &mut memory, T0 + 800.0).await;
         assert_eq!(fx.sent().len(), 1, "told once per streak");
         assert!(row(&fx, id).cleared_ts.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_overlord_live_card_says_the_user_must_upgrade_and_to_which_release_then_stops_asking()
+     {
+        let fx = Fixture::new();
+        crate::store::stored::store_value(
+            &fx.db(),
+            KEY,
+            crate::vocab::USER_NAME_SETTING,
+            "Loup",
+            T0,
+        )
+        .unwrap();
+        let id = card(&fx, "a", "overlord-live", Some("abc1234def"));
+        let ops = FakeOps::default();
+        *ops.live.lock().unwrap() = Some(false);
+        *ops.first_release.lock().unwrap() = FirstRelease::NoneYet;
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(
+            row(&fx, id).prose,
+            "Needs Loup to upgrade to a version containing abc1234 (no release contains it yet)"
+        );
+        *ops.first_release.lock().unwrap() = FirstRelease::Tag("v16.0.0".into());
+        round(&fx, &ops, &mut memory, T0 + 100.0).await;
+        assert_eq!(
+            row(&fx, id).prose,
+            "Needs Loup to upgrade to a version containing abc1234 (first release: v16.0.0)"
+        );
+        round(&fx, &ops, &mut memory, T0 + 200.0).await;
+        assert_eq!(
+            *ops.release_reads.lock().unwrap(),
+            2,
+            "a named release is not asked again"
+        );
+        let card_row = row(&fx, id);
+        let json = super::super::json::blocker_card_json(&fx.db(), KEY, card_row, T0).unwrap();
+        assert_eq!(json.owner.as_deref(), Some("user"), "the user's to act on");
+        // The upgrade lands: the card ends.
+        *ops.live.lock().unwrap() = Some(true);
+        round(&fx, &ops, &mut memory, T0 + 300.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("live"));
+    }
+
+    /// Ann's ticket `a` waits on Bob's turn; Bob runs in pane `p-bob` and holds ticket `b`.
+    fn turn_card_on_bob(fx: &Fixture) -> i64 {
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE sessions SET pane='p-bob' WHERE workspace=?1 AND name='Bob'",
+                params![KEY],
+            )
+            .unwrap();
+        let id = card(
+            fx,
+            "a",
+            "probe:session-turn-started",
+            Some(r#"{"session":"Bob"}"#),
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE blockers SET next_ts=?1, every_s=300 WHERE id=?2",
+                params![T0, id],
+            )
+            .unwrap();
+        id
+    }
+
+    fn not_yet_runs(ops: &FakeOps, n: usize) {
+        ops.probes
+            .lock()
+            .unwrap()
+            .extend((0..n).map(|_| ProbeRun::NotYet("no turn since".into())));
+    }
+
+    #[tokio::test]
+    async fn a_turn_wait_on_an_idle_session_nothing_wakes_shows_it_will_not_fire_and_tells_its_holder_once()
+     {
+        let fx = Fixture::new();
+        let id = turn_card_on_bob(&fx);
+        // Bob waits on Ann's turn in return: no wake for either.
+        card(
+            &fx,
+            "b",
+            "probe:session-turn-started",
+            Some(r#"{"session":"Ann"}"#),
+        );
+        let ops = FakeOps::default();
+        *ops.pane_status.lock().unwrap() = Some("idle".into());
+        not_yet_runs(&ops, 20);
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(row(&fx, id).will_not_fire.as_deref(), Some("Bob is idle"));
+        let to_ann: Vec<_> = fx
+            .sent()
+            .into_iter()
+            .filter(|(to, _)| to == "Ann")
+            .collect();
+        assert_eq!(to_ann.len(), 1, "{to_ann:?}");
+        assert!(
+            to_ann[0]
+                .1
+                .contains("wait-session-turn-started will not fire: Bob is idle"),
+            "{to_ann:?}"
+        );
+        assert!(
+            to_ann[0].1.contains("wait on the thing you need"),
+            "{to_ann:?}"
+        );
+        let card_row = row(&fx, id);
+        let json = super::super::json::blocker_card_json(&fx.db(), KEY, card_row, T0).unwrap();
+        assert_eq!(json.will_not_fire.as_deref(), Some("Bob is idle"));
+        assert_eq!(json.tone, "warn");
+        // Still stuck on the next runs: no second notice.
+        round(&fx, &ops, &mut memory, T0 + 400.0).await;
+        round(&fx, &ops, &mut memory, T0 + 800.0).await;
+        assert_eq!(
+            fx.sent().iter().filter(|(to, _)| to == "Ann").count(),
+            1,
+            "told once"
+        );
+        // Bob works again: the card can fire, and says so.
+        *ops.pane_status.lock().unwrap() = Some("working".into());
+        round(&fx, &ops, &mut memory, T0 + 1200.0).await;
+        assert_eq!(row(&fx, id).will_not_fire, None);
+    }
+
+    #[tokio::test]
+    async fn a_turn_wait_on_a_session_something_will_wake_or_that_works_can_still_fire() {
+        for (bob_status, bob_waits_on_time) in [("idle", true), ("working", false)] {
+            let fx = Fixture::new();
+            let id = turn_card_on_bob(&fx);
+            if bob_waits_on_time {
+                card(&fx, "b", "datetime-reached", Some("2030-01-01T09:00+01:00"));
+            }
+            let ops = FakeOps::default();
+            *ops.pane_status.lock().unwrap() = Some(bob_status.into());
+            not_yet_runs(&ops, 4);
+            round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+            assert_eq!(row(&fx, id).will_not_fire, None, "{bob_status}");
+            assert!(
+                fx.sent().iter().all(|(to, _)| to != "Ann"),
+                "{bob_status}: {:?}",
+                fx.sent()
+            );
+        }
     }
 
     #[tokio::test]
