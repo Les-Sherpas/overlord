@@ -2,9 +2,10 @@
 //! delivered to the session that sent it as one notice ([`crate::notice`], over omp's IRC) naming the node session.
 //!
 //! The turn is the one the prompt joins: a session idle starts a run with it, a session mid-run takes it as a
-//! follow-up inside the run it is in (omp's agent loop picks follow-ups up before it ends the run). Either way the
-//! first `agent_end` after the prompt went is the end of that turn, and the reply is the last assistant message the
-//! agent wrote up to it.
+//! follow-up inside the run it is in (omp's agent loop picks follow-ups up before it ends the run). A run that ends
+//! before the prompt reaches the agent is an earlier turn's, so the reply waits for the user message carrying the
+//! prompt's text; the first `agent_end` after it ends that turn, and the reply is the last assistant message the agent
+//! wrote between the two.
 //!
 //! Pending replies live in a task per send, inside overlordd: a restart of overlordd drops them (the node session
 //! still answers in its own chat, and the sender is told nothing), and so does a session whose child stops before
@@ -68,35 +69,57 @@ pub async fn send(
     let watch = host.watch(session, None).await?;
     host.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
         .await?;
-    let session = session.to_owned();
+    let (session, prompt) = (session.to_owned(), text.to_owned());
     tokio::spawn(async move {
-        forward_reply(watch, notify.as_ref(), &session, &reply_to).await;
+        forward_reply(watch, notify.as_ref(), &session, &reply_to, &prompt).await;
     });
     Ok(())
 }
 
-/// Read `watch` up to the first `agent_end`, then tell `reply_to` what `session` answered; when the stream ends
+/// Read `watch` past the user message carrying `prompt` up to the next `agent_end`, then tell `reply_to` what
+/// `session` answered; an `agent_end` before that message is an earlier turn's and is skipped. When the stream ends
 /// first, tell it the turn's end was not seen. Returns after one notice.
 pub async fn forward_reply(
     mut watch: WatchStream,
     notify: &dyn Notify,
     session: &str,
     reply_to: &str,
+    prompt: &str,
 ) {
+    let prompt = prompt.trim();
+    let carries_prompt =
+        |message: &Value| message_text(message, "user").is_some_and(|text| text.contains(prompt));
+    let mut seen_prompt = false;
     let mut last_assistant: Option<String> = None;
     let ended: Result<Option<String>, String> = loop {
         match watch.next().await {
             Some(WatchFrame::Event { event, .. }) => match event_type(&event) {
-                Some("message_end") => {
-                    if let Some(text) = event.get("message").and_then(assistant_text) {
+                Some("message_start" | "message_end") => {
+                    let Some(message) = event.get("message") else {
+                        continue;
+                    };
+                    if carries_prompt(message) {
+                        seen_prompt = true;
+                        last_assistant = None;
+                    } else if let Some(text) = assistant_text(message).filter(|_| seen_prompt) {
                         last_assistant = Some(text);
                     }
                 }
                 Some("agent_end") => {
-                    let final_message = event
+                    let messages = event
                         .get("messages")
                         .and_then(Value::as_array)
-                        .and_then(|messages| messages.iter().rev().find_map(assistant_text));
+                        .map_or(&[][..], Vec::as_slice);
+                    // The run's own messages, when it carries them: those after the prompt's.
+                    let after_prompt = messages
+                        .iter()
+                        .rposition(&carries_prompt)
+                        .and_then(|at| messages.get(at + 1..));
+                    if !seen_prompt && after_prompt.is_none() {
+                        continue;
+                    }
+                    let final_message =
+                        after_prompt.and_then(|tail| tail.iter().rev().find_map(assistant_text));
                     break Ok(final_message.or(last_assistant));
                 }
                 _ => {}
@@ -137,10 +160,15 @@ fn event_type(event: &Map<String, Value>) -> Option<&str> {
     event.get("type").and_then(Value::as_str)
 }
 
-/// The text of an assistant `message` (a string, or its `text` blocks joined by line breaks); `None` for another
-/// role or a message with no text.
+/// The text of an assistant `message`; `None` for another role or a message with no text.
 fn assistant_text(message: &Value) -> Option<String> {
-    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+    message_text(message, "assistant")
+}
+
+/// The text of a `message` of `role` (a string, or its `text` blocks joined by line breaks); `None` for another role
+/// or a message with no text.
+fn message_text(message: &Value, role: &str) -> Option<String> {
+    if message.get("role").and_then(Value::as_str) != Some(role) {
         return None;
     }
     let text = match message.get("content")? {

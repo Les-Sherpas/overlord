@@ -663,6 +663,15 @@ mod node_send_reply {
             .unwrap();
     }
 
+    /// The user message carrying the prompt `send_to_n` sends: where its turn's reply starts.
+    fn prompt_message_end() -> Value {
+        json!({
+            "type": "message_end",
+            "messageId": "u1",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "which tables?" }] },
+        })
+    }
+
     fn assistant_message_end(text: &str) -> Value {
         json!({
             "type": "message_end",
@@ -699,12 +708,16 @@ mod node_send_reply {
             },
         )
         .await;
-        agent_event(&rig, 2, json!({ "type": "agent_start" }));
-        agent_event(&rig, 3, assistant_message_end("let me look"));
-        agent_event(&rig, 4, assistant_message_end("the tables are x and y"));
-        agent_event(&rig, 5, json!({ "type": "agent_end", "messages": [] }));
+        // A run that ends before the prompt reaches the agent is an earlier turn's: not the reply.
+        agent_event(&rig, 2, assistant_message_end("an earlier answer"));
+        agent_event(&rig, 3, json!({ "type": "agent_end", "messages": [] }));
+        agent_event(&rig, 4, json!({ "type": "agent_start" }));
+        agent_event(&rig, 5, prompt_message_end());
+        agent_event(&rig, 6, assistant_message_end("let me look"));
+        agent_event(&rig, 7, assistant_message_end("the tables are x and y"));
+        agent_event(&rig, 8, json!({ "type": "agent_end", "messages": [] }));
         // The end observed twice (a replayed frame, a second turn) is not a second reply.
-        agent_event(&rig, 6, json!({ "type": "agent_end", "messages": [] }));
+        agent_event(&rig, 9, json!({ "type": "agent_end", "messages": [] }));
         let sink = Arc::clone(&notify);
         until(|| !sent(&sink).is_empty()).await;
         settle().await;
@@ -717,6 +730,7 @@ mod node_send_reply {
             sent[0].1
         );
         assert!(!sent[0].1.contains("let me look"), "{}", sent[0].1);
+        assert!(!sent[0].1.contains("an earlier answer"), "{}", sent[0].1);
         assert!(sent[0].1.contains("from N"), "{}", sent[0].1);
         assert!(sent[0].1.contains("N answered"), "{}", sent[0].1);
         rig.node.abort();
@@ -737,6 +751,7 @@ mod node_send_reply {
             &rig,
             2,
             json!({ "type": "agent_end", "messages": [
+                { "role": "assistant", "content": "before the prompt" },
                 { "role": "user", "content": "which tables?" },
                 { "role": "assistant", "content": "first" },
                 { "role": "assistant", "content": [{ "type": "text", "text": "last" }] },
@@ -746,6 +761,7 @@ mod node_send_reply {
         until(|| !sent(&sink).is_empty()).await;
         assert!(sent(&notify)[0].1.contains("last"));
         assert!(!sent(&notify)[0].1.contains("first"));
+        assert!(!sent(&notify)[0].1.contains("before the prompt"));
         rig.node.abort();
     }
 
@@ -775,8 +791,9 @@ mod node_send_reply {
             },
         )
         .await;
-        agent_event(&rig, 2, assistant_message_end("M"));
-        agent_event(&rig, 3, json!({ "type": "agent_end" }));
+        agent_event(&rig, 2, prompt_message_end());
+        agent_event(&rig, 3, assistant_message_end("M"));
+        agent_event(&rig, 4, json!({ "type": "agent_end" }));
         let sink = Arc::clone(&routed);
         until(|| !sent(&sink).is_empty()).await;
         settle().await;
@@ -810,8 +827,9 @@ mod node_send_reply {
         )
         .await;
         let long = "é".repeat(REPLY_MAX_BYTES);
-        agent_event(&rig, 2, assistant_message_end(&long));
-        agent_event(&rig, 3, json!({ "type": "agent_end" }));
+        agent_event(&rig, 2, prompt_message_end());
+        agent_event(&rig, 3, assistant_message_end(&long));
+        agent_event(&rig, 4, json!({ "type": "agent_end" }));
         let sink = Arc::clone(&notify);
         until(|| !sent(&sink).is_empty()).await;
         let text = sent(&notify)[0].1.clone();
