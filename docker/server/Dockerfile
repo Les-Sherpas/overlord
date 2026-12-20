@@ -226,6 +226,8 @@ RUN groupadd -g 1000 overlord && groupadd -g 2201 overlord-cdp \
  && useradd -r -u 2200 -g overlord-cdp -d /var/lib/overlord-chrome -M -s /usr/sbin/nologin overlord-chrome \
  && groupadd -g 2300 mimic && useradd -r -u 2300 -g mimic -d /var/lib/mimic -M -s /usr/sbin/nologin mimic \
  && groupadd -g 2400 caddy && useradd -r -u 2400 -g caddy -d /var/lib/caddy -M -s /usr/sbin/nologin caddy \
+ && groupadd -g 2600 overlord-vault \
+ && useradd -r -u 2600 -g overlord-vault -d /var/lib/overlord-vault -M -s /usr/sbin/nologin overlord-vault \
  && usermod -aG overlord-cdp overlord \
  && passwd -l overlord >/dev/null
 
@@ -270,7 +272,7 @@ FROM server-base AS server
 # The release's /opt/overlord (dist/), and the stack's own files.
 COPY dist/ /opt/overlord/
 COPY setup entrypoint overlord-stack renumber-accounts daemon-settings.py vigie-pair.py vigie-seed.py \
-     /usr/local/lib/overlord-server/
+     overlord-vault-unlock /usr/local/lib/overlord-server/
 COPY compose.yml Caddyfile shell/zshrc /usr/local/share/overlord-server/
 # AdminAccessRole for the sessions (aws, jq, session-manager-plugin; op only without AWS_ADMIN_* in the env).
 COPY bin/aws-admin-run bin/k3s-shell /usr/local/bin/

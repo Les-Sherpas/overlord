@@ -4,7 +4,7 @@
 # ambient set only what the systemd unit it replaces gave (spec §2). Nothing here caps CPU, memory, processes or files.
 set -euo pipefail
 
-role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy}
+role=${1:?role: setup, overlord, mimic, vigie, chrome, caddy, vault}
 shift || true
 lib=/usr/local/lib/overlord-server
 
@@ -60,6 +60,20 @@ case $role in
     export HOME=/var/lib/caddy
     drop caddy /var/lib/caddy net_bind_service \
       /usr/local/bin/caddy run --config /usr/local/share/overlord-server/Caddyfile "$@"
+    ;;
+  vault)
+    # The central vault node (design art-kteplztg §2, F2): its own node of the central, as overlord-vault, its state
+    # and its unlock socket in directories only that account reaches (setup: 0700). It hosts no session and runs no
+    # exec; the master password reaches it only through the socket, from the SSH login's forced command
+    # (overlord-vault-unlock). `vault join <code>`: enroll it once (`overlord-stack vault-join <code>`).
+    umask 0077
+    export HOME=/var/lib/overlord-vault USER=overlord-vault LOGNAME=overlord-vault SHELL=/usr/sbin/nologin
+    central=${OVERLORD_VAULT_CENTRAL:-http://127.0.0.1:7380}
+    if [ "${1:-}" = join ]; then
+      drop overlord-vault /var/lib/overlord-vault - /opt/overlord/bin/overlord node join "$central" "${2:?vault join <code>}"
+    fi
+    drop overlord-vault /var/lib/overlord-vault - /opt/overlord/bin/overlord daemon --node "$central" --vault-only \
+      --vault-unlock-socket /run/overlord-vault/unlock.sock "$@"
     ;;
   *)
     exec "$role" "$@"

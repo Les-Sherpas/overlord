@@ -11,6 +11,8 @@
 #   overlord-stack keys                      mint the Mimic hub keys that are missing (overlordd's, Vigie's)
 #   overlord-stack mimic-login [code#state]  connect a Claude account to the hub: prints the sign-in link, takes the code
 #   overlord-stack status                    the services, their state and health
+#   overlord-stack vault-join <code>         enroll the central vault node (the code: `overlord node enroll <name>`)
+#   overlord-stack vault-check               prove overlordd's uid reaches neither the vault's socket nor its state
 #   overlord-stack compose <args...>         `docker compose` on the stack, with its env files
 #
 # Files (all in /opt/overlord-stack): compose.yml (from the image), host.env (the host play's settings: the broker,
@@ -34,6 +36,9 @@ state=${OVERLORD_STACK_STATE:-/var/lib/overlord/.local/state/overlord}
 hub_url=${OVERLORD_STACK_HUB_URL:-http://127.0.0.1:8080}
 upgrade_dir=${OVERLORD_STACK_UPGRADE_DIR:-/var/lib/overlord-stack-upgrade}
 units=${OVERLORD_STACK_UNITS:-/etc/systemd/system}
+# The central vault node's unlock socket and the forced command of its SSH login (the vault profile).
+vault_socket=/run/overlord-vault/unlock.sock
+vault_client=${OVERLORD_STACK_VAULT_CLIENT:-/usr/local/sbin/overlord-vault-unlock}
 # overlordd's uid and gid in the image (docker/server/Dockerfile): the one writer of the queue.
 overlord_id=1000:1000
 
@@ -204,9 +209,84 @@ follow() {
   exit "$rc"
 }
 
+# The `vault` profile (the central vault node): its SSH login's forced command, the one in the pinned image, at
+# $vault_client (root's, 0755), which overlord-ansible's sshd drop-in and authorized_keys name.
+vault_on() { [[ ,$(setting COMPOSE_PROFILES), == *,vault,* ]]; }
+vault_client() {
+  vault_on || return 0
+  extract "$(sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$dir/images.env")" /usr/local/lib/overlord-server/overlord-vault-unlock \
+    "$vault_client" 0755
+}
+
+# vault_join <code>: the central vault node's enrollment, in a one-off container of its service (its identity lands in
+# its own state), then the service started.
+vault_join() {
+  local code=${1:?vault-join <code> (from \`overlord node enroll <name>\` on this server)}
+  vault_on || die "the vault profile is off: COMPOSE_PROFILES in $dir/host.env (overlord-ansible: vault_ssh_keys)"
+  compose run --rm --no-deps vault vault join "$code"
+  compose up -d vault
+}
+
+# connect_as <user> <socket>: `ok`, or the errno name connecting to the socket as that user (its groups too) gives.
+connect_as() {
+  setpriv --reuid "$1" --regid "$(id -g "$1")" --init-groups -- python3 -c 'import errno, socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+    print("ok")
+except OSError as e:
+    print(errno.errorcode.get(e.errno, e.errno))' "$2"
+}
+
+# What the vault's isolation rests on, read on the live host (design art-kteplztg §9, F2): its state and socket
+# directories overlord-vault's 0700, its socket 0600; overlordd's uid can neither list them nor connect, the login
+# account can; overlordd's container mounts neither. One line per check; exit 1 when one fails.
+vault_check() {
+  local bad=0 d now id mounts
+  pass() { echo "ok   $*"; }
+  failed() { echo "FAIL $*"; bad=1; }
+  for d in /var/lib/overlord-vault /run/overlord-vault; do
+    now=$(stat -c '%U:%G %a' "$d" 2>&1) || true
+    [ "$now" = "overlord-vault:overlord-vault 700" ] && pass "$d is overlord-vault's, 0700" \
+      || failed "$d is $now, not overlord-vault:overlord-vault 700"
+    if setpriv --reuid overlord --regid overlord --init-groups -- ls -A "$d" >/dev/null 2>&1; then
+      failed "overlordd's uid lists $d"
+    else
+      pass "overlordd's uid cannot list $d"
+    fi
+  done
+  if [ -S "$vault_socket" ]; then
+    now=$(stat -c '%U %a' "$vault_socket")
+    [ "$now" = "overlord-vault 600" ] && pass "$vault_socket is overlord-vault's, 0600" \
+      || failed "$vault_socket is $now, not overlord-vault 600"
+    now=$(connect_as overlord "$vault_socket")
+    [ "$now" = EACCES ] && pass "overlordd's uid is refused the socket (EACCES)" \
+      || failed "overlordd's uid connecting to $vault_socket: $now, not EACCES"
+    now=$(connect_as overlord-vault "$vault_socket")
+    [ "$now" = ok ] && pass "the login overlord-vault reaches the socket" \
+      || failed "the login overlord-vault connecting to $vault_socket: $now"
+  else
+    failed "no socket $vault_socket: is the vault service up (\`overlord-stack status\`) and enrolled (vault-join)?"
+  fi
+  id=$(compose ps -q overlord 2>/dev/null) || true
+  if [ -n "$id" ]; then
+    mounts=$(docker inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}}{{"\n"}}{{end}}' "$id")
+    grep -q overlord-vault <<<"$mounts" && failed "overlordd's container mounts $(grep overlord-vault <<<"$mounts" | head -1)" \
+      || pass "overlordd's container mounts neither vault directory"
+  else
+    failed "overlordd's container is not running: its mounts are unchecked"
+  fi
+  # Docker's group is root's equivalent: a member could mount the vault's directories into a container of its own.
+  id -nG overlord | tr ' ' '\n' | grep -qx docker && failed "overlordd's user is in the docker group" \
+    || pass "overlordd's user is not in the docker group"
+  [ -x "$vault_client" ] && pass "$vault_client is installed" || failed "no $vault_client: \`overlord-stack up\`"
+  return "$bad"
+}
+
 up() {
   [ -f "$dir/images.env" ] || die "no $dir/images.env: \`overlord-stack pull <tag>\` first"
   follow_job
+  vault_client
   compose up -d --remove-orphans
   wait_healthy
   hub_says
@@ -227,6 +307,7 @@ rollback() {
   server=$(sed -n 's/^OVERLORD_SERVER_IMAGE=//p' "$dir/images.env")
   extract "$server" /usr/local/share/overlord-server/compose.yml "$dir/compose.yml" 0644
   follow_job
+  vault_client
   compose up -d --remove-orphans
   wait_healthy
   say "rolled back to $server (the images it replaced: $dir/images.env.rolled-back)"
@@ -393,5 +474,7 @@ case $cmd in
   mimic-login) mimic_login "$@" ;;
   status) compose ps ;;
   compose) compose "$@" ;;
-  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+  vault-join) vault_join "$@" ;;
+  vault-check) vault_check ;;
+  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
 esac

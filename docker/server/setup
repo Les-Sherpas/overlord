@@ -7,6 +7,7 @@
 # Environment (compose passes /etc/overlord/overlord.env and the stack's .env):
 #   OVERLORD_BACKUP_TARGET, OVERLORD_BACKUP_WORKSPACE, OVERLORD_BACKUP_RECIPIENT, SOPS_AGE_KEY_FILE   the off-host backup
 #   VIGIE_ENABLED (1), VIGIE_INIT (1: make an empty Vigie when none), VIGIE_HOME (a workspace key), VIGIE_LISTEN
+#   OVERLORD_VAULT_SSH   the central vault node's SSH login (overlord-vault@<tailnet name>), named by unlock_vault's no_node
 set -euo pipefail
 
 lib=/usr/local/lib/overlord-server
@@ -47,7 +48,7 @@ if_present() {
 }
 
 for m in "$H" /var/lib/mimic /var/lib/overlord-chrome /run/overlord-chrome /var/lib/caddy \
-  /var/lib/overlord-tmp; do
+  /var/lib/overlord-tmp /var/lib/overlord-vault /run/overlord-vault; do
   mountpoint -q "$m" || { echo "setup: $m is not a bind mount of the host: run the stack's compose.yml" >&2; exit 1; }
 done
 
@@ -97,6 +98,11 @@ dir /var/lib/overlord-chrome overlord-chrome overlord-cdp 0700
 dir /run/overlord-chrome overlord-chrome overlord-cdp 0750
 dir /var/lib/caddy caddy caddy 0700
 dir /var/lib/overlord-tmp root root 1777
+# The central vault node's state (its node identity, the vault CLIs' config) and its unlock socket's directory:
+# overlord-vault's alone, so overlordd's uid and every session's reach neither (`overlord-stack vault-check`). The host
+# login overlord-vault (same uid, overlord-ansible's roles/stack) reaches the socket through it.
+dir /var/lib/overlord-vault overlord-vault overlord-vault 0700
+dir /run/overlord-vault overlord-vault overlord-vault 0700
 
 # --- overlordd's own settings file: the off-host backup and Vigie (roles/overlord, roles/vigie), merged, never a secret
 settings=(
@@ -104,6 +110,7 @@ settings=(
   "backup.workspace=${OVERLORD_BACKUP_WORKSPACE:-}"
   "OVERLORD_BACKUP_RECIPIENT=${OVERLORD_BACKUP_RECIPIENT:-}"
   "SOPS_AGE_KEY_FILE=${SOPS_AGE_KEY_FILE:-}"
+  "vault.ssh-fallback=${OVERLORD_VAULT_SSH:-}"
 )
 vigie_listen=${VIGIE_LISTEN:-127.0.0.1:8790}
 if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
@@ -111,7 +118,7 @@ if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
 fi
 dir "$H/.config/overlord" overlord overlord 0700
 changed=$(as_overlord python3 "$lib/daemon-settings.py" "$H/.config/overlord/overlordd.json" "${settings[@]}")
-[ -z "$changed" ] || say "merged backup and Vigie settings into $H/.config/overlord/overlordd.json"
+[ -z "$changed" ] || say "merged backup, Vigie and vault settings into $H/.config/overlord/overlordd.json"
 
 # --- Vigie (roles/vigie): its state, a fresh one when asked, its MCP servers, the pairing with overlordd
 if [ "${VIGIE_ENABLED:-0}" = 1 ]; then

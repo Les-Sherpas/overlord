@@ -1,0 +1,137 @@
+#!/usr/bin/python3
+"""overlord-vault-unlock: the forced command of the server's `overlord-vault` SSH login (the central vault node's F2
+unlock, when no Mac vault node is online). It runs nothing else: sshd's ForceCommand and the authorized_keys
+`restrict,pty,command=` lines both name it, and it refuses any command the client asked for.
+
+It asks which vault and for how long, reads the master password with echo off from the login's terminal, and writes
+one JSON line to the central vault node's Unix socket (owner overlord-vault, mode 0600):
+
+  in:  {"provider": "1password"|"bitwarden", "duration_s": 1800..21600, "password": "..."}
+  out: {"ok": true, "until": <unix seconds>}  or  {"ok": false, "error": "<code>", "message": "..."}
+
+The password goes only to that socket: never argv, the environment, a file or this program's output. Installed on the
+host by `overlord-stack up` (from the server image) at /usr/local/sbin/overlord-vault-unlock. Python standard library
+only: it runs on the host's python3.
+
+  overlord-vault-unlock [--socket PATH]     the node's socket (default /run/overlord-vault/unlock.sock)
+"""
+
+import datetime
+import getpass
+import json
+import os
+import socket
+import sys
+from typing import NoReturn
+
+SOCKET = "/run/overlord-vault/unlock.sock"
+PROVIDERS = ("1password", "bitwarden")
+MIN_S, MAX_S, DEFAULT_S = 1800, 21600, 3600
+# The node signs in with the provider's CLI before it answers: a slow vault server is waited for, a dead node is not.
+REPLY_TIMEOUT_S = 180
+
+
+def fail(message: str, code: int = 1) -> NoReturn:
+    print(f"overlord-vault-unlock: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def ask(prompt: str) -> str:
+    print(prompt, end="", flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        fail("no answer (end of input)")
+    return line.strip()
+
+
+def ask_provider() -> str:
+    while True:
+        answer = ask("Vault: [1] 1password  [2] bitwarden  (1): ").lower() or "1"
+        if answer in ("1", PROVIDERS[0]):
+            return PROVIDERS[0]
+        if answer in ("2", PROVIDERS[1]):
+            return PROVIDERS[1]
+        print(f"  {answer!r}: answer 1 or 2")
+
+
+def ask_duration() -> int:
+    while True:
+        answer = ask(f"How long, in hours ({MIN_S / 3600:g} to {MAX_S / 3600:g})  ({DEFAULT_S / 3600:g}): ") or str(
+            DEFAULT_S / 3600
+        )
+        try:
+            seconds = round(float(answer.replace(",", ".")) * 3600)
+        except ValueError:
+            print(f"  {answer!r} is no number of hours")
+            continue
+        if MIN_S <= seconds <= MAX_S:
+            return seconds
+        print(f"  {answer} h is outside {MIN_S / 3600:g} to {MAX_S / 3600:g} h")
+
+
+def unlock(path: str, provider: str, duration_s: int, password: str) -> dict:
+    request = json.dumps({"provider": provider, "duration_s": duration_s, "password": password}, separators=(",", ":")).encode() + b"\n"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(REPLY_TIMEOUT_S)
+            conn.connect(path)
+            conn.sendall(request)
+            conn.shutdown(socket.SHUT_WR)
+            reply = b""
+            while not reply.endswith(b"\n"):
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+    except FileNotFoundError:
+        fail(f"the central vault node is not running: no {path} (on the server: `overlord-stack status`)")
+    except PermissionError:
+        fail(f"{path} refuses this account: it must be overlord-vault's, mode 0600 (`overlord-stack vault-check`)")
+    except socket.timeout:
+        fail(f"the vault node did not answer within {REPLY_TIMEOUT_S} s")
+    except OSError as err:
+        fail(f"{path}: {err.strerror or err}")
+    try:
+        answer = json.loads(reply)
+    except ValueError:
+        fail(f"the vault node answered no JSON line ({len(reply)} bytes)")
+    if not isinstance(answer, dict):
+        fail("the vault node answered no JSON object")
+    return answer
+
+
+def main(argv: list) -> int:
+    path = SOCKET
+    args = argv[1:]
+    if args[:1] == ["--socket"] and len(args) == 2:
+        path = args[1]
+    elif args:
+        fail("usage: overlord-vault-unlock [--socket PATH]", 2)
+    # sshd puts the command the client asked for here; this login runs none.
+    asked = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if asked:
+        fail(f"this login only unlocks the vault and runs no command (asked: {asked!r}); run `ssh` with none", 2)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        fail("needs a terminal for the password, read with echo off: connect with `ssh -t`", 2)
+    provider = ask_provider()
+    duration_s = ask_duration()
+    password = getpass.getpass(f"{provider} master password (not shown): ")
+    if not password:
+        fail("no password: nothing unlocked")
+    answer = unlock(path, provider, duration_s, password)
+    del password
+    if answer.get("ok") is True and isinstance(answer.get("until"), int):
+        until = datetime.datetime.fromtimestamp(answer["until"]).astimezone()
+        print(f"{provider} unlocked until {until:%Y-%m-%d %H:%M %Z}")
+        return 0
+    code = answer.get("error", "unknown")
+    message = answer.get("message", "")
+    fail(f"not unlocked: {code}{': ' + message if message else ''}")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        print()
+        fail("cancelled: nothing unlocked", 130)
