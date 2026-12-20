@@ -449,7 +449,9 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(vaultToken).toMatch(/^[0-9a-f]{64}$/u);
     expect(vaultToken).not.toBe(readFileSync(join(conf, "helper.token"), "utf8"));
     expect(statSync(join(conf, "vault")).mode & 0o777).toBe(0o700);
-    expect(nodeEnv()).toContain(`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE=${join(conf, "vault.token")}\n`);
+    expect(nodeEnv()).toContain(
+      `OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE=${join(conf, "vault.token")}\n`,
+    );
     expect(up().status).toBe(0);
     expect(readFileSync(join(conf, "vault.token"), "utf8")).toBe(vaultToken);
   });
@@ -518,8 +520,14 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | ba
       fakeHelper({ capabilities: { out: caps(true) } });
       const run = setup("CODE-1");
       expect(run.status).toBe(0);
-      expect(helperLog()).toEqual(["capabilities", "keygen 1password", "seal 1password --from-keychain"]);
-      expect(dockerLog()).toContain("r/overlord-server@sha256:00 vault join https://c.example CODE-1");
+      expect(helperLog()).toEqual([
+        "capabilities",
+        "keygen 1password",
+        "seal 1password --from-keychain",
+      ]);
+      expect(dockerLog()).toContain(
+        "r/overlord-server@sha256:00 vault join https://c.example CODE-1",
+      );
       expect(dockerLog()).toContain(
         "-it --user overlord-vault -e HOME=/var/lib/overlord-vault -w /var/lib/overlord-vault -v overlord-vault-home:/var/lib/overlord-vault --entrypoint op r/overlord-server@sha256:00 account add --address team.1password.com --email me@x.com",
       );
@@ -540,7 +548,9 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | ba
     it("touches nothing already sealed under a live key, nor an account already added, nor a joined node", () => {
       joined(OP);
       writeFileSync(join(home, "op-accounts"), '[{"url":"team.1password.com"}]');
-      fakeHelper({ capabilities: { out: caps(true, { identity: true, sealed: true, rekey: false }) } });
+      fakeHelper({
+        capabilities: { out: caps(true, { identity: true, sealed: true, rekey: false }) },
+      });
       expect(setup().status).toBe(0);
       expect(helperLog()).toEqual(["capabilities"]);
       expect(dockerLog()).not.toContain("vault join");
@@ -549,7 +559,9 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(cat "$HOME/helper/$key.out" 2>/dev/null | ba
 
     it("makes a new key when the fingers changed", () => {
       joined(OP);
-      fakeHelper({ capabilities: { out: caps(true, { identity: true, sealed: true, rekey: true }) } });
+      fakeHelper({
+        capabilities: { out: caps(true, { identity: true, sealed: true, rekey: true }) },
+      });
       expect(setup().status).toBe(0);
       expect(helperLog().slice(1, 2)).toEqual(["keygen 1password"]);
     });
