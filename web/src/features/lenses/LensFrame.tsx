@@ -73,12 +73,18 @@ export function LensFrame({
   project,
   host,
   annotate = false,
+  onOpen,
+  onEscape,
 }: {
   readonly lens: Lens;
   readonly project: string;
   readonly host: LensHost;
   /** The workspace's Agentation flag is on: the frame offers Annotate (`LensBody`). */
   readonly annotate?: boolean;
+  /** A plain click on the lens asks for its full-screen view (`LensBody`). */
+  readonly onOpen?: () => void;
+  /** An Esc pressed inside the frame (`LensBody`). */
+  readonly onEscape?: () => void;
 }) {
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const settle = (item: Pending) => setPending((all) => all.filter((p) => p !== item));
@@ -117,6 +123,8 @@ export function LensFrame({
           host={host}
           html={lens.html}
           lensId={lens.id}
+          onEscape={onEscape}
+          onOpen={onOpen}
           onRequest={onRequest}
           title={lens.title}
         />

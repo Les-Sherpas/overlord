@@ -5,6 +5,8 @@ import {
   lensRequestOf,
 } from "@overlord/core/lenses/bridge";
 import {
+  isLensEscape,
+  isLensOpen,
   isLensReady,
   LENS_ANNOTATE,
   LENS_DOCUMENT,
@@ -111,6 +113,8 @@ export const LENS_HOSTS = {
   pin: { foldAtRem: 20, near: false, still: false },
   /** A Questions or Blockers reader: the lens is the content, whole; the reader scrolls. */
   reader: { foldAtRem: null, near: false, still: false },
+  /** The full-screen view of a chat lens (`LensFullscreen`): whole and still; the overlay's body scrolls. */
+  fullscreen: { foldAtRem: null, near: false, still: true },
 } as const satisfies Record<string, { foldAtRem: number | null; near: boolean; still: boolean }>;
 
 export type LensHost = keyof typeof LENS_HOSTS;
@@ -209,7 +213,8 @@ function themeAt(element: Element): LensTheme {
  * full size in the app's image viewer. `lensId` names the frame (`data-lens-id`) for Agentation's notes on the panel.
  * `annotate` (the workspace's project, with the Agentation flag on): the document carries the element picker, and an
  * Annotate toggle above the frame has a click on an element open Agentation's comment popup, whose note goes to the
- * session of `overlord://lens/<lensId>`.
+ * session of `overlord://lens/<lensId>`. `onOpen`: a plain click on the lens (`LENS_OPEN`, never while annotating) asks
+ * for its full-screen view. `onEscape`: an Esc pressed inside the frame (`LENS_ESCAPE`), which the page never sees.
  */
 export function LensBody({
   html,
@@ -218,12 +223,16 @@ export function LensBody({
   lensId,
   annotate,
   onRequest,
+  onOpen,
+  onEscape,
 }: {
   readonly html: string;
   readonly title: string;
   readonly host: LensHost;
   readonly lensId?: string;
   readonly annotate?: string | undefined;
+  readonly onOpen?: (() => void) | undefined;
+  readonly onEscape?: (() => void) | undefined;
   /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
   readonly onRequest?: (
     request: LensRequest,
@@ -232,6 +241,10 @@ export function LensBody({
 }) {
   const handler = useRef(onRequest);
   handler.current = onRequest;
+  const opener = useRef(onOpen);
+  opener.current = onOpen;
+  const escaper = useRef(onEscape);
+  escaper.current = onEscape;
   const bridged = onRequest !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
   // Each `html` (or bridge) gets a fresh shell: the frame is keyed by its generation, so the old document's scripts and
@@ -313,6 +326,16 @@ export function LensBody({
         if (annotatingNow.current) {
           target.postMessage({ kind: LENS_ANNOTATE, on: true }, "*");
         }
+        return;
+      }
+      if (isLensOpen(event.data)) {
+        if (!annotatingNow.current) {
+          opener.current?.();
+        }
+        return;
+      }
+      if (isLensEscape(event.data)) {
+        escaper.current?.();
         return;
       }
       const reported = lensHeightOf(event.data);

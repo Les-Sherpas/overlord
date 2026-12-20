@@ -2,6 +2,7 @@ import type { Question, QuestionState } from "@overlord/api/client/types.gen";
 import type { TranscriptEntry } from "@overlord/api/events";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { LENS_ESCAPE, LENS_OPEN } from "@overlord/core/lenses/frame";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -9,7 +10,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
@@ -114,6 +115,49 @@ describe("a lens in the chat", () => {
     expect(
       calls.some((c) => c.path === "/api/lenses/release" && c.query["project"] === PROJECT),
     ).toBe(true);
+  });
+
+  it("opens full screen from its button and from a plain click in the frame; Esc, the close button and back close it, and focus returns", async () => {
+    read = infoRead;
+    renderLens();
+    const article = await screen.findByRole("article", { name: "Lens: Ship the release?" });
+    const button = await within(article).findByRole("button", {
+      name: "Open Ship the release? full screen",
+    });
+    await userEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "Ship the release?" });
+    expect(dialog.querySelector("iframe")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(button);
+
+    const inline = article.querySelector("iframe") as HTMLIFrameElement;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data: { kind: LENS_OPEN }, source: inline.contentWindow }),
+      );
+    });
+    const again = await screen.findByRole("dialog", { name: "Ship the release?" });
+    const inside = again.querySelector("iframe") as HTMLIFrameElement;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { data: { kind: LENS_ESCAPE }, source: inside.contentWindow }),
+      );
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(button);
+
+    await userEvent.click(button);
+    await userEvent.click(await screen.findByRole("button", { name: "Close full screen" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await userEvent.click(button);
+    await screen.findByRole("dialog");
+    act(() => {
+      window.history.back();
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(button);
   });
 
   it("draws a question as the native card, with no frame, and answers through the ask answer route", async () => {
