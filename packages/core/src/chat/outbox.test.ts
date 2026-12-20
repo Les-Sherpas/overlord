@@ -61,7 +61,7 @@ describe("a send", () => {
     });
     expect(one.status).toBe("sending");
     const skill = sentOf("b", { message: "/skill:do ship it" }, AT).entry;
-    expect([skill.skill, skill.text]).toEqual(["do", "ship it"]);
+    expect([skill.skill, skill.text]).toEqual(["do", "/skill:do ship it"]);
   });
 
   it("waits in the queue the prompt asked for, or in the transcript when it starts a turn", () => {
@@ -128,7 +128,7 @@ describe("the agent's echo", () => {
     const args =
       'Use to improve this screen.\nI want a CRON editor, see if there are "off the shelf" libraries.';
     const box = sends({ images: [image], message });
-    expect(box.sent[0]?.entry).toMatchObject({ skill: "impeccable", text: args });
+    expect(box.sent[0]?.entry).toMatchObject({ skill: "impeccable", text: message });
     const echo = agent({
       message: {
         content: [{ text: "[skill text]", type: "text" }, image],
@@ -149,8 +149,9 @@ describe("the agent's echo", () => {
       const { skill, text } = sentOf("a", { message }, AT).entry;
       return [skill, text];
     };
-    expect(read("ship it /skill:do")).toEqual(["do", "ship it"]);
-    expect(read("/skill:do")).toEqual(["do", ""]);
+    expect(read("ship it /skill:do")).toEqual(["do", "ship it /skill:do"]);
+    expect(read("ship /skill:do it")).toEqual(["do", "ship /skill:do it"]);
+    expect(read("/skill:do")).toEqual(["do", "/skill:do"]);
     expect(read("!echo /skill:do")).toEqual([undefined, "!echo /skill:do"]);
     expect(read("$ echo /skill:do")).toEqual([undefined, "$ echo /skill:do"]);
     expect(read("see a/skill:do")).toEqual([undefined, "see a/skill:do"]);

@@ -29,9 +29,9 @@ export const MissingSkill: Story = {
   },
 };
 
-/** A message a `/skill:<name>` invoked: the skill leads the words typed after it. */
+/** A message a `/skill:<name>` invoked: the skill's chip is where it was typed. */
 export const LedBySkill: Story = {
-  args: { session: "Ann", skill: "feature", text: "the login redirect" },
+  args: { session: "Ann", text: "/skill:feature the login redirect" },
   parameters: {
     api: {
       "GET /api/sessions/Ann/commands": {

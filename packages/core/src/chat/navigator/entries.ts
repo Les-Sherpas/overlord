@@ -128,8 +128,11 @@ export function navKind(entry: TranscriptEntry): NavKind {
 function titleOf(entry: TranscriptEntry): string {
   if (entry.role === "user") {
     const body = parseCited(entry.text).body;
+    // The skill keeps its place in the words, shortened to `/<name>`.
     const words =
-      entry.skill === undefined || entry.skill === null ? body : `/${entry.skill} ${body}`;
+      entry.skill === undefined || entry.skill === null
+        ? body
+        : body.replace(`/skill:${entry.skill}`, `/${entry.skill}`);
     return shortTitle(words) || "Image";
   }
   if (entry.role === "card" && entry.card !== undefined && entry.card !== null) {

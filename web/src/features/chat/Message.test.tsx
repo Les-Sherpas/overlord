@@ -124,7 +124,7 @@ describe("a sent message's chips", () => {
             key: "user:1",
             role: "user",
             skill: "audit",
-            text: "then /skill:nope and [task C · docs-sweep · Sweep the README]",
+            text: "run /skill:audit then /skill:nope and [task C · docs-sweep · Sweep the README]",
             ts: null,
           }}
         />
@@ -140,7 +140,9 @@ describe("a sent message's chips", () => {
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole("button", { name: "skill audit" })).toBeTruthy();
+    // The skill's chip stands where it was typed, between the words around it.
+    const audit = await screen.findByRole("button", { name: "skill audit" });
+    expect(audit.parentElement?.textContent).toMatch(/^run\s*audit\s*then\s*nope/u);
     expect(await screen.findByRole("button", { name: "no such skill nope" })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Sweep the README/u })).toBeTruthy();
     // Never the wire text: each chip is drawn in its place.

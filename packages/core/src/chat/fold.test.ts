@@ -185,16 +185,16 @@ describe("fold", () => {
       drawnRows(state).map((row) =>
         row.kind === "message" ? [row.entry.role, row.entry.text, row.entry.skill] : [row.kind],
       );
-    expect(drawn()).toEqual([["user", "I merged the PR", "do"]]);
+    expect(drawn()).toEqual([["user", "/skill:do I merged the PR", "do"]]);
     const persisted = entry({
       key: `custom:${AT}`,
       role: "user",
       skill: "do",
-      text: "I merged the PR",
+      text: "/skill:do I merged the PR",
     });
     state = fold(state, entryFrame("100:1:e1", persisted), AT);
     expect(state.live).toHaveLength(0);
-    expect(drawn()).toEqual([["user", "I merged the PR", "do"]]);
+    expect(drawn()).toEqual([["user", "/skill:do I merged the PR", "do"]]);
   });
 
   it("draws an IRC message as its words from its sender, live then as its entry, never as the user's", () => {
@@ -1392,8 +1392,29 @@ describe("messageEntries", () => {
         role: "custom",
         timestamp: AT,
       }).map((e) => [e.role, e.text, e.skill]);
-    expect(skill({ args: " babiou ", name: " voice " })).toEqual([["user", "babiou", "voice"]]);
+    expect(skill({ args: " babiou ", name: " voice " })).toEqual([
+      ["user", "/skill:voice babiou", "voice"],
+    ]);
     expect(skill(undefined)).toEqual([["user", "", undefined]]);
+  });
+
+  it("keeps a skill where the user typed it: the agent's prompt is the text, never hoisted to the front", () => {
+    const skill = (details: unknown) =>
+      messageEntries({
+        content: "the skill's own text",
+        customType: "skill-prompt",
+        details,
+        display: true,
+        role: "custom",
+        timestamp: AT,
+      }).map((e) => [e.text, e.skill]);
+    expect(
+      skill({
+        args: "Use to improve this screen.",
+        name: "impeccable",
+        prompt: "Use /skill:impeccable  to improve this screen.",
+      }),
+    ).toEqual([["Use /skill:impeccable  to improve this screen.", "impeccable"]]);
   });
 
   it("draws a result by its call, with no text when it has no content, and none when it names no call", () => {

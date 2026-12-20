@@ -33614,7 +33614,7 @@
                   },
                   "skill": {
                     "type": "string",
-                    "description": "The skill a user's `/skill:<name> <args>` invoked; its `text` is the `<args>` typed."
+                    "description": "The skill a user's `/skill:<name>` invoked; its `text` is the whole message typed, `/skill:<name>` where the user\nput it."
                   },
                   "images": {
                     "type": "array",
@@ -38259,7 +38259,7 @@
           },
           "skill": {
             "type": "string",
-            "description": "The skill a user's `/skill:<name> <args>` invoked; its `text` is the `<args>` typed."
+            "description": "The skill a user's `/skill:<name>` invoked; its `text` is the whole message typed, `/skill:<name>` where the user\nput it."
           },
           "images": {
             "type": "array",

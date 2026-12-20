@@ -465,7 +465,7 @@ fn reads_a_skill_invocation_as_the_users_words_never_the_skills_text() {
                 "key": "custom:7000",
                 "ts": "1970-01-01T00:00:07Z",
                 "role": "user",
-                "text": "I merged the PR",
+                "text": "/skill:do I merged the PR",
                 "skill": "do",
             })
         );
@@ -474,6 +474,28 @@ fn reads_a_skill_invocation_as_the_users_words_never_the_skills_text() {
             "{entries:?}"
         );
     }
+}
+
+#[test]
+fn keeps_a_skill_where_the_user_typed_it_never_hoisted_to_the_front() {
+    let (_dir, file) = base_session();
+    let prompt = "Use /skill:impeccable  to improve this screen.";
+    append(
+        &file,
+        &line(&json!({
+            "attribution": "user",
+            "content": "[IMPORTANT: User invoked the \"impeccable\" skill.]\n\nUser: Use to improve this screen.",
+            "customType": "skill-prompt",
+            "details": { "args": "Use to improve this screen.", "name": "impeccable", "prompt": prompt },
+            "display": true,
+            "id": "s2",
+            "timestamp": crate::date_parse::utc_iso(8.0),
+            "type": "custom_message",
+        })),
+    );
+    let said = read(&file, None, false).entries.last().unwrap().to_json();
+    assert_eq!(said["text"], json!(prompt));
+    assert_eq!(said["skill"], json!("impeccable"));
 }
 
 #[test]
@@ -1354,7 +1376,7 @@ async fn sends_a_skill_invocation_the_file_holds_once_as_its_entry_never_again_l
         drawn(&frames),
         [
             "overlord hello",
-            "entry I merged the PR",
+            "entry /skill:do I merged the PR",
             "agent_end undefined"
         ]
     );
