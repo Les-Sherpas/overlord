@@ -1,4 +1,5 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useCopy } from "@/lib/copy";
 
 /**
@@ -18,26 +19,27 @@ export function CopyText({
   const { copied, copy } = useCopy(`The ${label} couldn't be copied`);
   return (
     <>
-      <button
-        aria-label={`Copy ${label} ${text}`}
-        className="group/copy -mx-1 inline-flex cursor-copy items-center gap-1 rounded-sm px-1 py-0.5 font-mono text-xs text-subtle-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
-        onClick={(event) => {
-          event.stopPropagation();
-          copy(text);
-        }}
-        title={copied ? "Copied" : `Copy ${label}`}
-        type="button"
-      >
-        {shown ?? text}
-        {copied ? (
-          <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
-        ) : (
-          <CopyIcon
-            aria-hidden="true"
-            className="size-3 shrink-0 opacity-0 group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100"
-          />
-        )}
-      </button>
+      <Tip text={copied ? "Copied" : `Copy ${label}`}>
+        <button
+          aria-label={`Copy ${label} ${text}`}
+          className="group/copy -mx-1 inline-flex cursor-copy items-center gap-1 rounded-sm px-1 py-0.5 font-mono text-xs text-subtle-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+          onClick={(event) => {
+            event.stopPropagation();
+            copy(text);
+          }}
+          type="button"
+        >
+          {shown ?? text}
+          {copied ? (
+            <CheckIcon aria-hidden="true" className="size-3 shrink-0" />
+          ) : (
+            <CopyIcon
+              aria-hidden="true"
+              className="size-3 shrink-0 opacity-0 group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100"
+            />
+          )}
+        </button>
+      </Tip>
       <span aria-live="polite" className="sr-only">
         {copied ? `${label} ${text} copied` : ""}
       </span>

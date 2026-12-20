@@ -8,6 +8,7 @@ import { CircleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { createPopoverHandle } from "@/components/atoms/Popover";
+import { Tip } from "@/components/atoms/Tooltip";
 import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { NoPopUpOverChat } from "@/features/notify/PopUp";
@@ -176,9 +177,9 @@ export function SessionChat({
             )}
             {phone || node === null ? null : <NodeBadge className="max-w-48" node={node} />}
             {state === null || state.reason === null ? null : (
-              <span className="min-w-0 truncate max-md:hidden" title={state.reason}>
-                {state.reason}
-              </span>
+              <Tip text={state.reason}>
+                <span className="min-w-0 truncate max-md:hidden">{state.reason}</span>
+              </Tip>
             )}
             {/* A phone's head has room for the state alone: a queue shows over the box, a lost stream on the chip. */}
             {phone ? null : <ChatNotices notLive={notLive} queued={queued} />}

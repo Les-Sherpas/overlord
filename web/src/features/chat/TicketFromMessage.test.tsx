@@ -110,9 +110,8 @@ describe("Spin off as task", () => {
         query: { project: PROJECT },
       }),
     );
-    expect((await screen.findByRole("link", { name: /fold/iu })).getAttribute("title")).toContain(
-      "fold-the-guard",
-    );
+    await userEvent.hover(await screen.findByRole("link", { name: /fold/iu }));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("fold-the-guard");
   });
 
   it("shows the daemon's refusal in the dialog", async () => {

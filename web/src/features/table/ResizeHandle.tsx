@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { useRef, useState } from "react";
+import { Tip } from "@/components/atoms/Tooltip";
 
 export type ResizeProps = {
   /**
@@ -88,58 +89,59 @@ export function ResizeHandle({
     }
   };
   return (
-    // biome-ignore lint/a11y/useSemanticElements: an `hr` takes no focus nor keys; a focusable separator is the ARIA window splitter.
-    <div
-      aria-label={`Resize ${label}`}
-      aria-orientation="vertical"
-      aria-valuemax={max}
-      aria-valuemin={min}
-      aria-valuenow={width}
-      className={cn(
-        "absolute inset-y-0 z-[1] w-2 cursor-col-resize touch-none outline-none select-none pointer-coarse:w-5",
-        "after:absolute after:inset-y-1.5 after:w-0.5 after:rounded-full after:transition-colors",
-        "group-hover/head:after:bg-border hover:after:bg-ring focus-visible:after:bg-ring data-dragging:after:bg-ring",
-        edge === "end" ? "right-0 after:right-0" : "left-0 after:left-0",
-      )}
-      data-dragging={dragging ? "" : undefined}
-      onDoubleClick={onReset}
-      onKeyDown={(event) => {
-        const step = event.shiftKey ? RESIZE_STEP * 4 : RESIZE_STEP;
-        const to = {
-          ArrowDown: width - step,
-          ArrowLeft: width - step,
-          ArrowRight: width + step,
-          ArrowUp: width + step,
-          End: max,
-          Home: min,
-        }[event.key];
-        if (to !== undefined) {
+    <Tip text="Drag to resize; double-click for its default width">
+      {/* biome-ignore lint/a11y/useSemanticElements: an `hr` takes no focus nor keys; a focusable separator is the ARIA window splitter. */}
+      <div
+        aria-label={`Resize ${label}`}
+        aria-orientation="vertical"
+        aria-valuemax={max}
+        aria-valuemin={min}
+        aria-valuenow={width}
+        className={cn(
+          "absolute inset-y-0 z-[1] w-2 cursor-col-resize touch-none outline-none select-none pointer-coarse:w-5",
+          "after:absolute after:inset-y-1.5 after:w-0.5 after:rounded-full after:transition-colors",
+          "group-hover/head:after:bg-border hover:after:bg-ring focus-visible:after:bg-ring data-dragging:after:bg-ring",
+          edge === "end" ? "right-0 after:right-0" : "left-0 after:left-0",
+        )}
+        data-dragging={dragging ? "" : undefined}
+        onDoubleClick={onReset}
+        onKeyDown={(event) => {
+          const step = event.shiftKey ? RESIZE_STEP * 4 : RESIZE_STEP;
+          const to = {
+            ArrowDown: width - step,
+            ArrowLeft: width - step,
+            ArrowRight: width + step,
+            ArrowUp: width + step,
+            End: max,
+            Home: min,
+          }[event.key];
+          if (to !== undefined) {
+            event.preventDefault();
+            onWidth(to);
+          }
+        }}
+        onLostPointerCapture={stop}
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          // No text selection, no scroll: the pointer is the edge's until it lets go.
           event.preventDefault();
-          onWidth(to);
-        }
-      }}
-      onLostPointerCapture={stop}
-      onPointerDown={(event) => {
-        if (event.button !== 0) {
-          return;
-        }
-        // No text selection, no scroll: the pointer is the edge's until it lets go.
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        from.current = { width, x: event.clientX };
-        setDragging(true);
-        onDrag(true);
-      }}
-      onPointerMove={(event) => {
-        const start = from.current;
-        if (start !== null && event.clientX !== start.x) {
-          onWidth(start.width + sign * (event.clientX - start.x));
-        }
-      }}
-      onPointerUp={stop}
-      role="separator"
-      tabIndex={0}
-      title="Drag to resize; double-click for its default width"
-    />
+          event.currentTarget.setPointerCapture(event.pointerId);
+          from.current = { width, x: event.clientX };
+          setDragging(true);
+          onDrag(true);
+        }}
+        onPointerMove={(event) => {
+          const start = from.current;
+          if (start !== null && event.clientX !== start.x) {
+            onWidth(start.width + sign * (event.clientX - start.x));
+          }
+        }}
+        onPointerUp={stop}
+        role="separator"
+        tabIndex={0}
+      />
+    </Tip>
   );
 }

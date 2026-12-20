@@ -1,5 +1,6 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
+import { withTip } from "@/components/atoms/Tooltip";
 
 const statusDotVariants = cva("inline-flex shrink-0", {
   compoundVariants: [
@@ -38,7 +39,7 @@ const statusDotVariants = cva("inline-flex shrink-0", {
   },
 });
 
-type StatusDotProps = Omit<React.ComponentProps<"span">, "children"> &
+type StatusDotProps = Omit<React.ComponentProps<"span">, "children" | "title"> &
   VariantProps<typeof statusDotVariants>;
 
 /**
@@ -56,14 +57,16 @@ export function StatusDot({
   halo,
   rim,
   pulse,
+  title,
   ...props
-}: StatusDotProps) {
-  return (
+}: StatusDotProps & { readonly title?: string }) {
+  return withTip(
+    title,
     <span
       aria-hidden={props["aria-label"] === undefined ? true : undefined}
       className={cn(statusDotVariants({ halo, pulse, rim, shape, size, tone }), className)}
       data-slot="status-dot"
       {...props}
-    />
+    />,
   );
 }

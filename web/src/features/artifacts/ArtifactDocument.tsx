@@ -11,6 +11,7 @@ import { DownloadIcon, ExternalLinkIcon, ImageOffIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { buttonVariants } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
+import { Tip } from "@/components/atoms/Tooltip";
 import { ViewableImage } from "@/components/molecules/ImageViewer";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useFocusRequest } from "@/features/dock/DockProvider";
@@ -172,42 +173,44 @@ export function ArtifactDocument({ entry }: { readonly entry: ArtifactEntry }) {
           <>
             <DockFullScreen />
             {single === null ? null : (
-              <a
-                aria-label="Download"
-                // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
-                className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
-                download={single.split("/").pop() ?? single}
-                href={fileUrl(single, true)}
-                title="Download"
-              >
-                <DownloadIcon aria-hidden="true" />
-              </a>
+              <Tip text="Download">
+                <a
+                  aria-label="Download"
+                  // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
+                  className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
+                  download={single.split("/").pop() ?? single}
+                  href={fileUrl(single, true)}
+                >
+                  <DownloadIcon aria-hidden="true" />
+                </a>
+              </Tip>
             )}
           </>
         }
         facts={
           <>
             <Icon aria-hidden="true" className="size-3.5 shrink-0 text-subtle-foreground" />
-            <span className="min-w-12 truncate font-semibold text-foreground" title={entry.title}>
-              {entry.title}
-            </span>
+            <Tip text={entry.title}>
+              <span className="min-w-12 truncate font-semibold text-foreground">{entry.title}</span>
+            </Tip>
             <span className="shrink-0">{KIND_WORDS[entry.kind].one}</span>
             {ticket === "" ? null : (
-              <span className="min-w-0 truncate @max-md/row:hidden" title={entry.slug ?? undefined}>
-                {ticket}
-              </span>
+              <Tip text={entry.slug ?? undefined}>
+                <span className="min-w-0 truncate @max-md/row:hidden">{ticket}</span>
+              </Tip>
             )}
             {entry.pr === null ? null : (
-              <a
-                className="inline-flex shrink-0 items-center gap-1 font-mono text-primary underline-offset-2 hover:underline"
-                href={prUrl(entry.pr)}
-                rel="noreferrer"
-                target="_blank"
-                title={`Pull request ${prRef(entry.pr)} on GitHub`}
-              >
-                {prRef(entry.pr)}
-                <ExternalLinkIcon aria-hidden="true" className="size-3" />
-              </a>
+              <Tip text={`Pull request ${prRef(entry.pr)} on GitHub`}>
+                <a
+                  className="inline-flex shrink-0 items-center gap-1 font-mono text-primary underline-offset-2 hover:underline"
+                  href={prUrl(entry.pr)}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  {prRef(entry.pr)}
+                  <ExternalLinkIcon aria-hidden="true" className="size-3" />
+                </a>
+              </Tip>
             )}
           </>
         }

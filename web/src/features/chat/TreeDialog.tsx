@@ -4,6 +4,7 @@ import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { Spinner } from "@/components/atoms/Spinner";
+import { Tip } from "@/components/atoms/Tooltip";
 import {
   Dialog,
   DialogClose,
@@ -59,30 +60,33 @@ export function TreeDialog({
         <ul aria-label="Messages" className="max-h-[60svh] overflow-y-auto text-sm">
           {rows.map((row) => (
             <li key={row.id} style={{ paddingLeft: `${row.depth}rem` }}>
-              <button
-                aria-busy={going === row.id}
-                aria-current={row.leaf ? "step" : undefined}
-                className={cn(
-                  "flex w-full items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-muted disabled:hover:bg-transparent pointer-coarse:py-3",
-                  row.active ? "text-foreground" : "text-muted-foreground",
-                  going === row.id && "bg-accent text-accent-foreground disabled:hover:bg-accent",
-                )}
-                disabled={pending}
-                onClick={() => rewind(row)}
-                title={row.leaf ? "The conversation is here already" : undefined}
-                type="button"
-              >
-                <span className="w-20 shrink-0 truncate text-xs">
-                  {row.role === "user" ? `To ${session}` : session}
-                </span>
-                <span className="min-w-0 truncate">{row.text}</span>
-                {row.label === undefined ? null : <Badge variant="outline">{row.label}</Badge>}
-                {row.leaf ? <Badge variant="info">latest</Badge> : null}
-                {going === row.id ? (
-                  <Spinner aria-hidden="true" className="size-3.5 shrink-0 self-center" />
-                ) : null}
-                {row.active ? null : <span className="ml-auto shrink-0 text-xs">other branch</span>}
-              </button>
+              <Tip text={row.leaf ? "The conversation is here already" : undefined}>
+                <button
+                  aria-busy={going === row.id}
+                  aria-current={row.leaf ? "step" : undefined}
+                  className={cn(
+                    "flex w-full items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-muted disabled:hover:bg-transparent pointer-coarse:py-3",
+                    row.active ? "text-foreground" : "text-muted-foreground",
+                    going === row.id && "bg-accent text-accent-foreground disabled:hover:bg-accent",
+                  )}
+                  disabled={pending}
+                  onClick={() => rewind(row)}
+                  type="button"
+                >
+                  <span className="w-20 shrink-0 truncate text-xs">
+                    {row.role === "user" ? `To ${session}` : session}
+                  </span>
+                  <span className="min-w-0 truncate">{row.text}</span>
+                  {row.label === undefined ? null : <Badge variant="outline">{row.label}</Badge>}
+                  {row.leaf ? <Badge variant="info">latest</Badge> : null}
+                  {going === row.id ? (
+                    <Spinner aria-hidden="true" className="size-3.5 shrink-0 self-center" />
+                  ) : null}
+                  {row.active ? null : (
+                    <span className="ml-auto shrink-0 text-xs">other branch</span>
+                  )}
+                </button>
+              </Tip>
             </li>
           ))}
         </ul>

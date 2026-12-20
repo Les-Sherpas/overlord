@@ -45,6 +45,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
+import { Tip } from "@/components/atoms/Tooltip";
 import { HeaderIconButton } from "@/components/molecules/HeaderIconButton";
 import { SheetClose } from "@/components/molecules/Sheet";
 import { SourceMark } from "@/components/molecules/SourceMark";
@@ -356,72 +357,74 @@ function DockTab({
       role="presentation"
       transition={{ layout: LAYOUT_SPRING }}
     >
-      <button
-        aria-controls={panelId(tab)}
-        aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
-        aria-selected={current}
-        className={cn(
-          "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-          // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
-          // its row from inside (Escape), the focused tab from the keyboard (Delete).
-          view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
-          current && "font-semibold text-foreground",
-        )}
-        id={tabId(tab)}
-        onClick={onActivate}
-        ref={(el) => {
-          if (el === null) {
-            buttons.current.delete(tab);
-          } else {
-            buttons.current.set(tab, el);
-          }
-        }}
-        role="tab"
-        tabIndex={current ? 0 : -1}
-        title={view.subtitle == null ? undefined : `${view.label} · ${view.subtitle}`}
-        type="button"
-      >
-        {current ? (
-          <m.span
-            aria-hidden="true"
-            className="absolute inset-x-2.5 -bottom-px h-0.5 rounded-t-full bg-primary"
-            layoutDependency={tab}
-            layoutId="dock-tab-underline"
-            transition={{ layout: LAYOUT_SPRING }}
-          />
-        ) : null}
-        {view.icon}
-        <span className={cn(view.truncate && "max-w-40 truncate")}>{view.label}</span>
-        {view.badge == null ? null : (
-          <span className="rounded-sm bg-muted px-1.5 text-2xs font-semibold text-muted-foreground tabular-nums">
-            <span aria-hidden="true">
-              {view.badge.count === null ? null : <Count value={view.badge.count} />}
-            </span>
-            <span className="sr-only">
-              {" "}
-              {view.badge.count} {view.badge.label}
-            </span>
-          </span>
-        )}
-      </button>
-      {view.closable ? (
+      <Tip text={view.subtitle == null ? undefined : `${view.label} · ${view.subtitle}`}>
         <button
-          aria-hidden="true"
-          // Hidden from assistive tech: a tablist holds tabs only; the focused tab's Delete closes it.
+          aria-controls={panelId(tab)}
+          aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
+          aria-selected={current}
           className={cn(
-            "my-auto grid size-6 place-items-center rounded-sm text-subtle-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11",
-            // Only the shown tab, or the one under the pointer, shows its ×; a touch screen always does.
-            !current &&
-              "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-            view.item && "max-md:hidden",
+            "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+            // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
+            // its row from inside (Escape), the focused tab from the keyboard (Delete).
+            view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
+            current && "font-semibold text-foreground",
           )}
-          onClick={onClose}
-          tabIndex={-1}
-          title={`Close ${view.label} (Delete)`}
+          id={tabId(tab)}
+          onClick={onActivate}
+          ref={(el) => {
+            if (el === null) {
+              buttons.current.delete(tab);
+            } else {
+              buttons.current.set(tab, el);
+            }
+          }}
+          role="tab"
+          tabIndex={current ? 0 : -1}
           type="button"
         >
-          <XIcon className="size-3" />
+          {current ? (
+            <m.span
+              aria-hidden="true"
+              className="absolute inset-x-2.5 -bottom-px h-0.5 rounded-t-full bg-primary"
+              layoutDependency={tab}
+              layoutId="dock-tab-underline"
+              transition={{ layout: LAYOUT_SPRING }}
+            />
+          ) : null}
+          {view.icon}
+          <span className={cn(view.truncate && "max-w-40 truncate")}>{view.label}</span>
+          {view.badge == null ? null : (
+            <span className="rounded-sm bg-muted px-1.5 text-2xs font-semibold text-muted-foreground tabular-nums">
+              <span aria-hidden="true">
+                {view.badge.count === null ? null : <Count value={view.badge.count} />}
+              </span>
+              <span className="sr-only">
+                {" "}
+                {view.badge.count} {view.badge.label}
+              </span>
+            </span>
+          )}
         </button>
+      </Tip>
+      {view.closable ? (
+        <Tip text={`Close ${view.label} (Delete)`}>
+          <button
+            aria-hidden="true"
+            // Hidden from assistive tech: a tablist holds tabs only; the focused tab's Delete closes it.
+            className={cn(
+              "my-auto grid size-6 place-items-center rounded-sm text-subtle-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11",
+              // Only the shown tab, or the one under the pointer, shows its ×; a touch screen always does.
+              !current &&
+                "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+              view.item && "max-md:hidden",
+            )}
+            onClick={onClose}
+            tabIndex={-1}
+            type="button"
+          >
+            <XIcon className="size-3" />
+          </button>
+        </Tip>
       ) : null}
     </m.span>
   );

@@ -421,8 +421,8 @@ describe("the Inbox", () => {
     renderInbox(page.items, SNAPSHOT, { counts: page.counts, total: page.total });
     const work = table().querySelector<HTMLElement>('[data-source="gmail-work"]');
     const slack = table().querySelector<HTMLElement>('[data-source="slack"]');
-    expect(work?.title).toBe("Gmail (work)");
-    expect(slack?.title).toBe("Slack");
+    expect(work?.getAttribute("aria-label")).toBe("Gmail (work)");
+    expect(slack?.getAttribute("aria-label")).toBe("Slack");
     expect(work?.innerHTML).not.toBe(slack?.innerHTML);
   });
 
@@ -438,9 +438,9 @@ describe("the Inbox", () => {
       sources: [],
     };
     renderInbox([accepted]);
-    expect(table().querySelector<HTMLElement>('[data-source="gmail-perso"]')?.title).toBe(
-      "Gmail (personal)",
-    );
+    expect(
+      table().querySelector<HTMLElement>('[data-source="gmail-perso"]')?.getAttribute("aria-label"),
+    ).toBe("Gmail (personal)");
   });
 
   it("draws each todo on two lines, its sender and text under the title, a blank second line when it has neither", () => {
@@ -545,7 +545,9 @@ describe("the Inbox", () => {
     await userEvent.click(within(table()).getByText("Buy the mattress"));
     const panel = screen.getByRole("region", { name: "Buy the mattress" });
     const age = within(panel).getByText("you said 3d ago");
-    expect(age.getAttribute("title")).toMatch(/^You said .+ on WhatsApp$/);
+    await userEvent.hover(age);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/^You said .+ on WhatsApp$/);
+    await userEvent.unhover(age);
     expect(within(panel).queryByText(/added/)).toBeNull();
     expect(within(panel).queryByText("committed")).toBeNull();
     expect(within(table()).getByText("3d ago")).toBeTruthy();
@@ -828,7 +830,7 @@ describe("the Inbox", () => {
     const mark = table().querySelector<HTMLElement>('[data-source="scout"]');
     expect(mark?.querySelector("svg")).toBeTruthy();
     expect(mark?.textContent).toBe("");
-    expect(mark?.title).toBe("scout");
+    expect(mark?.getAttribute("aria-label")).toBe("scout");
   });
 
   it("draws a todo's source as its service's logo, named by the source", () => {

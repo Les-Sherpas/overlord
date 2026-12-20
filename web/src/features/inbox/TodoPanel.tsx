@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
 import { Fact } from "@/components/atoms/Fact";
+import { Tip } from "@/components/atoms/Tooltip";
 import { SourceMarks } from "@/components/molecules/SourceMark";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { useFocusedRef } from "@/lib/focusedRef";
@@ -45,7 +46,6 @@ import { CommittedBadge } from "./CommittedBadge";
 import { FollowupList } from "./FollowupList";
 import { LevelPicker } from "./LevelPicker";
 import { StatePicker } from "./StatePicker";
-import { Tip } from "./Tip";
 import { TodoActions } from "./TodoActions";
 import { TodoAge } from "./TodoAge";
 
@@ -246,7 +246,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
     <div className="flex flex-col items-start gap-2">
       <TodoActions
         actions={
-          <Tip side="top" text={investigateTip(word(vocab, "todo"))}>
+          <Tip slow side="top" text={investigateTip(word(vocab, "todo"))}>
             <Button onClick={investigate} size="sm" variant="outline">
               <SearchIcon aria-hidden="true" data-icon="inline-start" />
               Investigate

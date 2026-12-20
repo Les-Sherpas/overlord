@@ -27,6 +27,7 @@ import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { Input } from "@/components/atoms/Input";
 import { Spinner } from "@/components/atoms/Spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
+import { Tip } from "@/components/atoms/Tooltip";
 import { EmptyState } from "@/components/molecules/EmptyState";
 import { ConfirmDialog } from "@/components/organisms/ConfirmDialog";
 import { FeatureOff } from "@/components/organisms/FeatureOff";
@@ -86,9 +87,9 @@ function MemoryRowView({
             {row.subject}
           </a>
         )}
-        <time dateTime={new Date(at).toISOString()} title={fullDateTime(at)}>
-          {agoOrDay(Math.min(at, now), now)}
-        </time>
+        <Tip text={fullDateTime(at)}>
+          <time dateTime={new Date(at).toISOString()}>{agoOrDay(Math.min(at, now), now)}</time>
+        </Tip>
         <span className="ml-auto">
           {row.deletable ? (
             <Button

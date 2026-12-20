@@ -9,7 +9,7 @@ import {
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import {
   Sheet,
   SheetContent,
@@ -300,24 +300,25 @@ function SidebarRail({ className }: { className?: string }) {
   const rail = React.useContext(RailWidthContext);
   if (state === "collapsed" || isMobile || rail === null) {
     return (
-      <button
-        data-sidebar="rail"
-        data-slot="sidebar-rail"
-        aria-label="Toggle sidebar"
-        tabIndex={-1}
-        onClick={toggleSidebar}
-        title="Toggle sidebar"
-        type="button"
-        className={cn(
-          RAIL_EDGE,
-          "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
-          "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
-          "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full hover:group-data-[collapsible=offcanvas]:bg-sidebar",
-          "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
-          "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
-          className,
-        )}
-      />
+      <Tip text="Toggle sidebar">
+        <button
+          data-sidebar="rail"
+          data-slot="sidebar-rail"
+          aria-label="Toggle sidebar"
+          tabIndex={-1}
+          onClick={toggleSidebar}
+          type="button"
+          className={cn(
+            RAIL_EDGE,
+            "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",
+            "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
+            "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full hover:group-data-[collapsible=offcanvas]:bg-sidebar",
+            "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
+            "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
+            className,
+          )}
+        />
+      </Tip>
     );
   }
 
@@ -361,66 +362,67 @@ function SidebarRailHandle({
     }
   };
   return (
-    <div
-      data-sidebar="rail"
-      data-slot="sidebar-rail"
-      aria-label="Resize the sidebar"
-      aria-orientation="vertical"
-      aria-valuemax={RAIL_WIDTH_MAX_PX}
-      aria-valuemin={RAIL_WIDTH_MIN_PX}
-      aria-valuenow={rail.width}
-      aria-valuetext={`${rail.width} pixels`}
-      role="separator"
-      tabIndex={0}
-      title="Drag to resize, click to fold"
-      onClick={() => {
-        if (swallowClick.current) {
+    <Tip text="Drag to resize, click to fold">
+      <div
+        data-sidebar="rail"
+        data-slot="sidebar-rail"
+        aria-label="Resize the sidebar"
+        aria-orientation="vertical"
+        aria-valuemax={RAIL_WIDTH_MAX_PX}
+        aria-valuemin={RAIL_WIDTH_MIN_PX}
+        aria-valuenow={rail.width}
+        aria-valuetext={`${rail.width} pixels`}
+        role="separator"
+        tabIndex={0}
+        onClick={() => {
+          if (swallowClick.current) {
+            swallowClick.current = false;
+            return;
+          }
+          toggleSidebar();
+        }}
+        onKeyDown={onKeyDown}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
           swallowClick.current = false;
-          return;
-        }
-        toggleSidebar();
-      }}
-      onKeyDown={onKeyDown}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        event.currentTarget.setPointerCapture(event.pointerId);
-        swallowClick.current = false;
-        const sign = event.currentTarget.closest("[data-side=right]") === null ? 1 : -1;
-        press.current = {
-          x: event.clientX,
-          from: rail.width,
-          to: rail.width,
-          sign,
-          dragged: false,
-        };
-      }}
-      onPointerMove={(event) => {
-        const current = press.current;
-        if (current === null || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        const dx = (event.clientX - current.x) * current.sign;
-        if (!current.dragged && Math.abs(dx) < RAIL_DRAG_START_PX) return;
-        if (!current.dragged) {
-          current.dragged = true;
-          rail.setResizing(true);
-        }
-        current.to = current.from + dx;
-        rail.resize(current.to, false);
-      }}
-      onLostPointerCapture={() => {
-        const current = press.current;
-        press.current = null;
-        if (current?.dragged === true) {
-          swallowClick.current = true;
-          rail.setResizing(false);
-          rail.resize(current.to, true);
-        }
-      }}
-      className={cn(
-        RAIL_EDGE,
-        "cursor-col-resize touch-none outline-none focus-visible:after:bg-ring",
-        className,
-      )}
-    />
+          const sign = event.currentTarget.closest("[data-side=right]") === null ? 1 : -1;
+          press.current = {
+            x: event.clientX,
+            from: rail.width,
+            to: rail.width,
+            sign,
+            dragged: false,
+          };
+        }}
+        onPointerMove={(event) => {
+          const current = press.current;
+          if (current === null || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const dx = (event.clientX - current.x) * current.sign;
+          if (!current.dragged && Math.abs(dx) < RAIL_DRAG_START_PX) return;
+          if (!current.dragged) {
+            current.dragged = true;
+            rail.setResizing(true);
+          }
+          current.to = current.from + dx;
+          rail.resize(current.to, false);
+        }}
+        onLostPointerCapture={() => {
+          const current = press.current;
+          press.current = null;
+          if (current?.dragged === true) {
+            swallowClick.current = true;
+            rail.setResizing(false);
+            rail.resize(current.to, true);
+          }
+        }}
+        className={cn(
+          RAIL_EDGE,
+          "cursor-col-resize touch-none outline-none focus-visible:after:bg-ring",
+          className,
+        )}
+      />
+    </Tip>
   );
 }
 

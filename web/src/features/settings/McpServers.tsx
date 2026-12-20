@@ -34,6 +34,7 @@ import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Switch } from "@/components/atoms/Switch";
 import { Textarea } from "@/components/atoms/Textarea";
+import { Tip } from "@/components/atoms/Tooltip";
 import { Callout } from "@/components/molecules/Callout";
 import {
   Dialog,
@@ -95,12 +96,11 @@ function ServerFacts({ server }: { readonly server: McpServer }) {
         <span className="font-normal text-muted-foreground text-xs">{server.transport}</span>
       </span>
       {/* Truncated at the desk, where the title shows it on hover; written in full on a phone or a touch screen. */}
-      <span
-        className="truncate font-mono text-muted-foreground text-xs max-md:whitespace-normal max-md:wrap-anywhere pointer-coarse:whitespace-normal pointer-coarse:wrap-anywhere"
-        title={serverTarget(server)}
-      >
-        {serverTarget(server)}
-      </span>
+      <Tip text={serverTarget(server)}>
+        <span className="truncate font-mono text-muted-foreground text-xs max-md:whitespace-normal max-md:wrap-anywhere pointer-coarse:whitespace-normal pointer-coarse:wrap-anywhere">
+          {serverTarget(server)}
+        </span>
+      </Tip>
       {server.managed ? (
         <span className="text-muted-foreground text-xs">
           Overlord's own server: always mounted, kept by Overlord.

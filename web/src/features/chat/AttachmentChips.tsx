@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { FileIcon, FileVideoIcon, RotateCwIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/atoms/Button";
 import { Spinner } from "@/components/atoms/Spinner";
+import { Tip } from "@/components/atoms/Tooltip";
 import { ViewableImage } from "@/components/molecules/ImageViewer";
 
 /** The files a paste, a drop or the picker carries: images ride in the prompt, any other file is uploaded. */
@@ -42,9 +43,9 @@ export function FileChips({
             ) : (
               <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            <span className="truncate" title={file.path ?? file.name}>
-              {file.name}
-            </span>
+            <Tip text={file.path ?? file.name}>
+              <span className="truncate">{file.name}</span>
+            </Tip>
             <span className="shrink-0 text-muted-foreground tabular-nums">
               {file.path === null ? `uploading ${sizeWords(file.size)}…` : sizeWords(file.size)}
             </span>

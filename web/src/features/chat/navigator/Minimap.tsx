@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { TooltipAt } from "@/components/atoms/Tooltip";
 import { userScrolls } from "../useStickToBottom";
 import { KIND_STYLE } from "./kinds";
 import { drawLook, type Palette } from "./looks";
@@ -259,18 +260,6 @@ function useMapDrawing(
   }, [canvas, marks, boxes, column, shift, palette, look, width]);
 }
 
-/** The title of the section under the pointer, beside the map at `y`. */
-function SectionTip({ title, y }: { readonly title: string; readonly y: number }) {
-  return (
-    <div
-      className="pointer-events-none absolute left-full z-10 ml-2 max-w-56 -translate-y-1/2 truncate rounded-md border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
-      style={{ top: y }}
-    >
-      {title}
-    </div>
-  );
-}
-
 /**
  * The rows the log holds in miniature, at `MAP_SCALE`: each row a mark at its place, in its kind's colour, drawn in one
  * of two looks (`looks.ts`), each moment's kind a shape in the lane at the right as well as a colour; the cursor over it
@@ -423,7 +412,11 @@ export function Minimap({
         style={{ height: view.height, top: view.top }}
         tabIndex={0}
       />
-      {hover === null || hover.title === "" ? null : <SectionTip title={hover.title} y={hover.y} />}
+      {hover === null || hover.title === "" ? null : (
+        <TooltipAt at={{ left: width, top: hover.y }} side="right">
+          {hover.title}
+        </TooltipAt>
+      )}
     </div>
   );
 }

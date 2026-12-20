@@ -22,6 +22,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/atoms/DropdownMenu";
+import { Tip } from "@/components/atoms/Tooltip";
 import { CiteItem } from "@/features/dashboard/CiteItem";
 import { holdAnswer } from "@/features/readers/heldAnswers";
 import { AskMain } from "@/features/workspace/Alerts";
@@ -164,15 +165,18 @@ function OpenChat({
       : sessionLink(blocker.session, project);
   const name = blocker.session === null ? `Open ${blocker.slug}` : `Open ${blocker.session}'s chat`;
   return (
-    <a
-      className={buttonVariants({ variant: "outline" })}
-      href={hrefOf(link)}
-      onClick={(event) => followInApp(event, () => open(link))}
-      title={blocker.session === null ? name : `Open ${blocker.slug} in ${blocker.session}'s chat`}
+    <Tip
+      text={blocker.session === null ? name : `Open ${blocker.slug} in ${blocker.session}'s chat`}
     >
-      <MessageSquareIcon aria-hidden="true" />
-      {name}
-    </a>
+      <a
+        className={buttonVariants({ variant: "outline" })}
+        href={hrefOf(link)}
+        onClick={(event) => followInApp(event, () => open(link))}
+      >
+        <MessageSquareIcon aria-hidden="true" />
+        {name}
+      </a>
+    </Tip>
   );
 }
 

@@ -28,7 +28,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { Badge } from "@/components/atoms/Badge";
 import { buttonVariants } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 import { useFocusedRef } from "@/lib/focusedRef";
 import { followInApp, type InAppLink } from "@/lib/links";
@@ -244,13 +244,12 @@ export function TicketPanel({
               </Tooltip>
             )}
             {watcher?.stale === true ? (
-              <span
-                className="inline-flex min-w-0 items-center gap-1 text-warn"
-                title="Watcher behind or failing"
-              >
-                <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">Watcher behind or failing</span>
-              </span>
+              <Tip text="Watcher behind or failing">
+                <span className="inline-flex min-w-0 items-center gap-1 text-warn">
+                  <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">Watcher behind or failing</span>
+                </span>
+              </Tip>
             ) : null}
           </>
         }

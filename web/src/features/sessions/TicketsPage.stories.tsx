@@ -724,7 +724,12 @@ const LONG_SNAPSHOT: Snapshot = snapshotOf({
 
 /** A long summary wraps to two lines and ends in an ellipsis; its "ago" leads its first line, inside the cell. */
 async function summaryClamped(canvasElement: HTMLElement): Promise<void> {
-  const summary = within(canvasElement).getByTitle(LONG_SUMMARY);
+  const summary = [...canvasElement.querySelectorAll<HTMLElement>(".line-clamp-2")].find((el) =>
+    el.textContent?.includes(LONG_SUMMARY),
+  );
+  if (summary === undefined) {
+    throw new Error("the clamped summary is not drawn");
+  }
   const line = Number.parseFloat(getComputedStyle(summary).lineHeight);
   await expect(summary.clientHeight).toBeGreaterThan(line * 1.5);
   await expect(summary.clientHeight).toBeLessThanOrEqual(line * 2 + 1);

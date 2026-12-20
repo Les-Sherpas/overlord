@@ -1,3 +1,4 @@
+import { Tip } from "@/components/atoms/Tooltip";
 /** What the owner can rely on while the chat's event stream is down. */
 export const NOT_LIVE_WHY =
   "This chat is not receiving updates, so it may be behind what the session said or did. It keeps trying to reconnect on its own.";
@@ -9,8 +10,8 @@ export const NOT_LIVE_WHY =
  */
 export function NotLive() {
   return (
-    <span className="text-warn" title={NOT_LIVE_WHY}>
-      Live updates paused
-    </span>
+    <Tip text={NOT_LIVE_WHY}>
+      <span className="text-warn">Live updates paused</span>
+    </Tip>
   );
 }

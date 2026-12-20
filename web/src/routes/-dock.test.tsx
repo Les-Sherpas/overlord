@@ -16,7 +16,9 @@ import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/rea
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { routeTree } from "@/routeTree.gen";
+import { closeOfTab } from "@/test/dockTabs";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { stubPaneWidth } from "@/test/paneWidth";
@@ -123,7 +125,9 @@ async function openAt(path: string, search: Record<string, string> = {}) {
   await router.load();
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <TooltipProvider delay={0}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
   return router;
@@ -325,7 +329,7 @@ describe("the right dock", () => {
     await waitFor(() => expect(router.state.location.search).toMatchObject({ todo: "E" }));
     await screen.findByRole("region", { name: "Renew the domain" });
 
-    await userEvent.click(screen.getByTitle(/^Close Renew the domain/u));
+    await userEvent.click(await closeOfTab(/^Renew the domain/u, /^Close Renew the domain/u));
     await waitFor(() =>
       expect(screen.queryByRole("tab", { name: /^Renew the domain/u })).toBeNull(),
     );
@@ -381,7 +385,7 @@ describe("the right dock", () => {
     expect(router.state.location.search).toMatchObject({ artifact: "art-k3j9x2qd" });
     const panel = await screen.findByRole("tabpanel", { name: /^Artifacts/u });
     await within(panel).findByTitle("Artifact: Login redirect options");
-    await userEvent.click(screen.getByTitle(/^Close Artifacts/u));
+    await userEvent.click(await closeOfTab(/^Artifacts/u, /^Close Artifacts/u));
     await waitFor(() => expect(screen.queryByRole("tab", { name: /^Artifacts/u })).toBeNull());
     expect(router.state.location.search).not.toHaveProperty("artifact");
   });

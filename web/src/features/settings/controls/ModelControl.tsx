@@ -7,6 +7,7 @@ import { capitalise } from "@overlord/core/text";
 import { ChevronDownIcon } from "lucide-react";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
+import { Tip } from "@/components/atoms/Tooltip";
 import {
   InputGroup,
   InputGroupAddon,
@@ -61,9 +62,9 @@ export function ModelControl({
           <InputGroup>
             {named === null ? null : (
               <InputGroupAddon className="max-w-[45%] text-foreground text-sm max-md:hidden">
-                <span className="truncate" title={named}>
-                  {named}
-                </span>
+                <Tip text={named}>
+                  <span className="truncate">{named}</span>
+                </Tip>
               </InputGroupAddon>
             )}
             <Autocomplete.Input

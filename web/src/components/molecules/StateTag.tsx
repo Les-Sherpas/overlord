@@ -2,6 +2,7 @@ import { cn } from "cn";
 import type { LucideIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
+import { Tip } from "@/components/atoms/Tooltip";
 
 export type StateTagTone = "outline" | "ghost" | "ok" | "warn" | "info" | "destructive" | "purple";
 
@@ -116,10 +117,12 @@ function Tag({
           className={look === "lead" || look === "aside" ? "size-3 shrink-0" : undefined}
         />
       )}
-      <span className="truncate" title={title === undefined ? word : undefined}>
-        {srPrefix === undefined ? null : <span className="sr-only">{srPrefix}</span>}
-        {word}
-      </span>
+      <Tip text={title === undefined ? word : undefined}>
+        <span className="truncate">
+          {srPrefix === undefined ? null : <span className="sr-only">{srPrefix}</span>}
+          {word}
+        </span>
+      </Tip>
       {detail === null || detail === undefined ? null : (
         <span className="shrink-0 border-border border-l pl-1">{detail}</span>
       )}
@@ -127,18 +130,19 @@ function Tag({
   );
   if (look === "lead" || look === "aside") {
     return (
-      <span
-        {...props}
-        className={cn(
-          "inline-flex max-w-full min-w-0 items-center gap-1 text-xs",
-          look === "lead" && "font-medium",
-          look === "aside" || quiet ? "text-muted-foreground" : LINE_TONE[tone],
-          className,
-        )}
-        title={title}
-      >
-        {body}
-      </span>
+      <Tip text={title}>
+        <span
+          {...props}
+          className={cn(
+            "inline-flex max-w-full min-w-0 items-center gap-1 text-xs",
+            look === "lead" && "font-medium",
+            look === "aside" || quiet ? "text-muted-foreground" : LINE_TONE[tone],
+            className,
+          )}
+        >
+          {body}
+        </span>
+      </Tip>
     );
   }
   if (look === "bracket") {

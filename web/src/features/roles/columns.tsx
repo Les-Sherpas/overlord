@@ -11,7 +11,7 @@ import {
 } from "@overlord/core/roles/rows";
 import { ago } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { StatusBadge } from "@/components/molecules/StatusBadge";
 import { type Col, oneOf } from "@/features/table/features";
 
@@ -80,9 +80,9 @@ function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Voca
   const { session: facts, watcher } = row;
   if (watcher !== null) {
     return (
-      <span className="block max-w-64 truncate text-muted-foreground" title={watcher.model}>
-        {watcher.model}
-      </span>
+      <Tip text={watcher.model}>
+        <span className="block max-w-64 truncate text-muted-foreground">{watcher.model}</span>
+      </Tip>
     );
   }
   if (facts === null) {
@@ -93,13 +93,14 @@ function ModelCell({ row, vocab }: { readonly row: RoleRow; readonly vocab: Voca
     return <span className="text-subtle-foreground">{`${workspace} default`}</span>;
   }
   return (
-    <span
-      className="block max-w-64 truncate text-muted-foreground"
-      title={facts.inherited ? `${facts.model} (the ${workspace}'s)` : facts.model}
-    >
-      {facts.model}
-      {facts.inherited ? <span className="text-subtle-foreground">{` · ${workspace}`}</span> : null}
-    </span>
+    <Tip text={facts.inherited ? `${facts.model} (the ${workspace}'s)` : facts.model}>
+      <span className="block max-w-64 truncate text-muted-foreground">
+        {facts.model}
+        {facts.inherited ? (
+          <span className="text-subtle-foreground">{` · ${workspace}`}</span>
+        ) : null}
+      </span>
+    </Tip>
   );
 }
 

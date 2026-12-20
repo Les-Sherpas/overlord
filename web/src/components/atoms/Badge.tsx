@@ -1,6 +1,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
+import { withTip } from "@/components/atoms/Tooltip";
 
 /** The kit's tones (`kit/kit.css`, `.ov-badge[data-tone]`): the badge's `variant`. */
 type BadgeVariant =
@@ -22,8 +23,11 @@ function Badge({
   shape = "square",
   font = "sans",
   render,
+  title,
   ...props
-}: useRender.ComponentProps<"span"> & {
+}: Omit<useRender.ComponentProps<"span">, "title"> & {
+  /** The badge's tooltip (`Tip`), never the browser's native one. */
+  readonly title?: string | undefined;
   readonly variant?: BadgeVariant;
   readonly shape?: "pill" | "square";
   readonly font?: "mono" | "sans";
@@ -33,7 +37,7 @@ function Badge({
     "data-shape": shape,
     "data-tone": variant,
   };
-  return useRender({
+  const badge = useRender({
     defaultTagName: "span",
     props: mergeProps<"span">(
       {
@@ -48,6 +52,7 @@ function Badge({
       variant,
     },
   });
+  return withTip(title, badge);
 }
 
 export { Badge };

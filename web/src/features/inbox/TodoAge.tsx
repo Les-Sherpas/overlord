@@ -3,6 +3,7 @@ import { agedFrom, ageTitle, askedWord, dateTime, dueOf } from "@overlord/core/i
 import { agoOrDay, msOf, spanShort } from "@overlord/core/time";
 import { Age } from "@/components/atoms/Age";
 import { Badge } from "@/components/atoms/Badge";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useIsMobile } from "@/lib/useIsMobile";
 
 /**
@@ -48,9 +49,9 @@ export function TodoAge({
       {due.text}
     </Badge>
   ) : (
-    <span className="text-xs text-foreground tabular-nums" title={dueTitle}>
-      {due.text}
-    </span>
+    <Tip text={dueTitle}>
+      <span className="text-xs text-foreground tabular-nums">{due.text}</span>
+    </Tip>
   );
   return verb ? (
     <>

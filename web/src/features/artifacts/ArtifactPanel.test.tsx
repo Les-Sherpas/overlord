@@ -12,7 +12,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -342,9 +342,8 @@ describe("ArtifactPanel", () => {
     await renderPanel();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("This artifact's page is gone.");
-    expect(alert.querySelector("[title]")?.getAttribute("title")).toContain(
-      "is gone: /Users/octocat",
-    );
+    await userEvent.hover(within(alert).getByText("This artifact's page is gone."));
+    expect((await screen.findByRole("tooltip")).textContent).toContain("is gone: /Users/octocat");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 

@@ -308,6 +308,8 @@ Surfaces are flat: structure comes from 1px rules and the step between `backgrou
 - **Elevation 2**: popovers, menus, comboboxes: a soft drop plus a hairline ring.
 - **Elevation 3**: dialogs and sheets.
 
+**Tooltips** are one component, `Tip` (`web/src/components/atoms/Tooltip.tsx`): a popover-coloured bubble (`--popover`, `--popover-foreground`, a `--border` hairline, `--radius-md`, elevation 2), 12px UI text wrapping inside 20rem, with an arrow, portaled at `z-overlay` over the docks and the right zone. It follows both schemes and every colour theme because it reads only tokens. `Button`, `Badge`, `StatusDot` and `Age` take `title` as their tooltip; any other element is wrapped in `<Tip text=…>`; `TooltipAt` draws one at a point of its frame (a chip in the composer). `tooltipGuard.test.ts` refuses a native `title` on a DOM element (an iframe's `title` is its name, not a tooltip), a hand-made `role="tooltip"` box and a direct Base UI tooltip import.
+
 ## Layers
 
 One scale, named in `web/src/index.css`; no raw `z-10` to `z-50` in a component.

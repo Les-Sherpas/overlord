@@ -127,6 +127,8 @@ describe("a lens in the chat", () => {
     await userEvent.click(button);
     const dialog = await screen.findByRole("dialog", { name: "Ship the release?" });
     expect(dialog.querySelector("iframe")).not.toBeNull();
+    // The viewer focuses its Close, which shows its tooltip; one Escape still reaches the dialog.
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/^Close/u);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.activeElement).toBe(button);

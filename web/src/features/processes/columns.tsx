@@ -13,6 +13,7 @@ import {
 import { spanShort } from "@overlord/core/time";
 import { Badge, BRACKET_TAG } from "@/components/atoms/Badge";
 import { CopyText } from "@/components/atoms/CopyText";
+import { Tip } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
@@ -80,12 +81,11 @@ function WhoCell({
       {who}
       {/* A phone wraps it whole (two lines from 360px, three at 320); a desk keeps it to one, the rest on hover. */}
       {fallback === undefined ? null : (
-        <span
-          className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1"
-          title={fallbackWhy(fallback)}
-        >
-          on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
-        </span>
+        <Tip text={fallbackWhy(fallback)}>
+          <span className="max-w-full text-2xs [overflow-wrap:anywhere] text-warn sm:line-clamp-1">
+            on fallback <span className="font-mono">{fallback.model}</span>: {fallback.reason}
+          </span>
+        </Tip>
       )}
       <span className="line-clamp-2 max-w-full font-mono text-xs break-all text-muted-foreground sm:hidden">
         {entry.command}
@@ -116,9 +116,9 @@ function LoadCell({ entry }: { readonly entry: ProcessEntry }) {
         {LOAD_WORD[entry.load]}
       </Badge>
       {loadIsEstimate(entry) ? (
-        <span className="text-2xs text-muted-foreground" title={loadWhy(entry)}>
-          estimate
-        </span>
+        <Tip text={loadWhy(entry)}>
+          <span className="text-2xs text-muted-foreground">estimate</span>
+        </Tip>
       ) : null}
     </span>
   );
@@ -198,12 +198,9 @@ export function processColumns(
     {
       accessorFn: (r) => r.command,
       cell: ({ row }) => (
-        <span
-          className="block truncate font-mono text-xs"
-          title={`${row.original.command}\nin ${row.original.cwd}`}
-        >
-          {row.original.command}
-        </span>
+        <Tip text={`${row.original.command}\nin ${row.original.cwd}`}>
+          <span className="block truncate font-mono text-xs">{row.original.command}</span>
+        </Tip>
       ),
       id: "command",
       meta: { from: "sm", headerSortOnly: true, label: "Command", search: true },

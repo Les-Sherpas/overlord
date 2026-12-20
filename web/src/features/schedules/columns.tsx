@@ -2,6 +2,7 @@ import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import type { LastRun, ScheduleKind, ScheduleTableRow } from "@overlord/core/schedules/rows";
 import { ago } from "@overlord/core/time";
 import { cn } from "cn";
+import { Tip } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import { followInApp, type InAppLink } from "@/lib/links";
@@ -37,10 +38,12 @@ function Does({ row }: { readonly row: ScheduleTableRow }) {
     <span className="flex min-w-0 items-baseline gap-2">
       <span className="shrink-0">{profile}</span>
       {repo === null ? null : (
-        <span className="shrink-0 font-mono text-xs" title={repo}>
-          {/* The clone by its directory name; the full path is the title's and the panel's. */}
-          {repo.split("/").findLast((part) => part !== "") ?? repo}
-        </span>
+        <Tip text={repo}>
+          <span className="shrink-0 font-mono text-xs">
+            {/* The clone by its directory name; the full path is the title's and the panel's. */}
+            {repo.split("/").findLast((part) => part !== "") ?? repo}
+          </span>
+        </Tip>
       )}
       {model === null ? null : (
         <span className="min-w-0 truncate font-mono text-muted-foreground text-xs">{model}</span>
@@ -163,12 +166,11 @@ export function scheduleColumns({
       cell: ({ getValue }) => {
         const at = getValue();
         return typeof at === "number" ? (
-          <span
-            className="whitespace-nowrap text-muted-foreground text-xs tabular-nums"
-            title={`${formatRun(at, now)}, ${SCHEDULE_ZONE}`}
-          >
-            {ago(at, now)}
-          </span>
+          <Tip text={`${formatRun(at, now)}, ${SCHEDULE_ZONE}`}>
+            <span className="whitespace-nowrap text-muted-foreground text-xs tabular-nums">
+              {ago(at, now)}
+            </span>
+          </Tip>
         ) : (
           <span className="text-subtle-foreground">—</span>
         );

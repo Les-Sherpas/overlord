@@ -14,6 +14,7 @@ import { ArrowUpRightIcon, QuoteIcon, XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
+import { Tip } from "@/components/atoms/Tooltip";
 import { useArtifactOpener } from "@/features/artifacts/opener";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
@@ -55,15 +56,16 @@ function ArtifactCaption({
     return <span className="truncate">{source}</span>;
   }
   return (
-    <button
-      className={cn(CAPTION_BUTTON, "inline-flex min-w-0 items-center gap-0.5")}
-      onClick={() => openArtifact(from.id, from.selector)}
-      title="Open the artifact at this part"
-      type="button"
-    >
-      <span className="truncate">{source}</span>
-      <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
-    </button>
+    <Tip text="Open the artifact at this part">
+      <button
+        className={cn(CAPTION_BUTTON, "inline-flex min-w-0 items-center gap-0.5")}
+        onClick={() => openArtifact(from.id, from.selector)}
+        type="button"
+      >
+        <span className="truncate">{source}</span>
+        <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
+      </button>
+    </Tip>
   );
 }
 
@@ -83,14 +85,11 @@ function Caption({
   }
   if (jump && isMessageSource(from) && from.key !== null) {
     return (
-      <button
-        className={CAPTION_BUTTON}
-        onClick={() => showCited(from.key)}
-        title="Show the cited message"
-        type="button"
-      >
-        {source}
-      </button>
+      <Tip text="Show the cited message">
+        <button className={CAPTION_BUTTON} onClick={() => showCited(from.key)} type="button">
+          {source}
+        </button>
+      </Tip>
     );
   }
   return <span className="truncate">{source}</span>;

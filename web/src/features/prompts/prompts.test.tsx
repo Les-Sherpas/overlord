@@ -19,9 +19,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeAll, describe, expect, it } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
 import { DockTabs } from "@/features/dock/DockTabs";
 import { webPlatform } from "@/platform";
+import { closeOfTab } from "@/test/dockTabs";
 import { RoleFinalPrompt } from "./RoleFinalPrompt";
 import { SessionPromptTab } from "./SessionPromptTab";
 
@@ -49,7 +51,9 @@ async function renderInDock(children: ReactNode) {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <RouterProvider router={router} />
+      <TooltipProvider delay={0}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -81,7 +85,9 @@ describe("a session's prompt tab", () => {
     const tab = await screen.findByRole("tab", { name: `Prompt · ${SAMPLE_SESSION}` });
     expect(tab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getAllByRole("tab")).toHaveLength(2);
-    await userEvent.click(screen.getByTitle(`Close Prompt · ${SAMPLE_SESSION} (Delete)`));
+    await userEvent.click(
+      await closeOfTab(`Prompt · ${SAMPLE_SESSION}`, `Close Prompt · ${SAMPLE_SESSION} (Delete)`),
+    );
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
   });
 

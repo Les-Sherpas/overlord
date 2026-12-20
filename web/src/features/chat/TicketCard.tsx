@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 import { Button } from "@/components/atoms/Button";
+import { Tip } from "@/components/atoms/Tooltip";
 import { type StateLook, StateTag } from "@/components/molecules/StateTag";
 import { UpgradeDialog } from "@/features/upgrade/UpgradeDialog";
 import { TaskChip } from "./TaskChip";
@@ -57,19 +58,20 @@ function PrLink({ pr }: { readonly pr: { readonly number: number; readonly url: 
     return <span className={look}>{body}</span>;
   }
   return (
-    <a
-      className={cn(
-        look,
-        "hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-      )}
-      href={pr.url}
-      rel="noreferrer"
-      target="_blank"
-      title={`Open pull request #${pr.number} on GitHub`}
-    >
-      {body}
-      <ArrowUpRightIcon aria-hidden="true" className="size-3" />
-    </a>
+    <Tip text={`Open pull request #${pr.number} on GitHub`}>
+      <a
+        className={cn(
+          look,
+          "hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+        )}
+        href={pr.url}
+        rel="noreferrer"
+        target="_blank"
+      >
+        {body}
+        <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+      </a>
+    </Tip>
   );
 }
 

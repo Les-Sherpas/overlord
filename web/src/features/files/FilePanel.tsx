@@ -4,6 +4,7 @@ import { ArrowLeftIcon, ArrowRightIcon, DownloadIcon } from "lucide-react";
 import { useRef } from "react";
 import { Button, buttonVariants } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
+import { Tip } from "@/components/atoms/Tooltip";
 import { CopyButton } from "@/components/molecules/CopyButton";
 import { DockFullScreen } from "@/features/dock/DockFullScreen";
 import { useDock, useFocusRequest } from "@/features/dock/DockProvider";
@@ -43,16 +44,17 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
             <CopyButton label="path" text={path} />
             <DockFullScreen />
             {read.isError ? null : (
-              <a
-                aria-label="Download"
-                // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
-                className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
-                download={name}
-                href={fileUrl(path, true)}
-                title="Download"
-              >
-                <DownloadIcon aria-hidden="true" />
-              </a>
+              <Tip text="Download">
+                <a
+                  aria-label="Download"
+                  // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
+                  className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
+                  download={name}
+                  href={fileUrl(path, true)}
+                >
+                  <DownloadIcon aria-hidden="true" />
+                </a>
+              </Tip>
             )}
           </>
         }
@@ -78,15 +80,14 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
             >
               <ArrowRightIcon />
             </Button>
-            <span className="min-w-12 truncate font-semibold text-foreground" title={path}>
-              {name}
-            </span>
-            <span
-              className="min-w-0 truncate font-mono text-2xs [direction:rtl] max-w-[40%] @max-xl/row:hidden"
-              title={path}
-            >
-              {parts.join("/")}
-            </span>
+            <Tip text={path}>
+              <span className="min-w-12 truncate font-semibold text-foreground">{name}</span>
+            </Tip>
+            <Tip text={path}>
+              <span className="min-w-0 truncate font-mono text-2xs [direction:rtl] max-w-[40%] @max-xl/row:hidden">
+                {parts.join("/")}
+              </span>
+            </Tip>
             <span className="min-w-0 flex-1 truncate" role="status">
               {factsLine(read.data, read.isError)}
             </span>

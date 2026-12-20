@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
 import { StatusDot } from "@/components/atoms/StatusDot";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { followInApp, type InAppLink } from "@/lib/links";
 
 const ICONS: Readonly<Record<TaskStatusKey, LucideIcon>> = {
@@ -143,7 +143,6 @@ export function TaskConditionLine({
         className={className}
         data-slot="task-condition"
         tabIndex={condition.hint === null ? undefined : 0}
-        title={condition.hint === null ? condition.text : undefined}
       >
         {words}
       </span>
@@ -158,7 +157,7 @@ export function TaskConditionLine({
       </a>
     );
   if (condition.hint === null) {
-    return line;
+    return link === null ? <Tip text={condition.text}>{line}</Tip> : line;
   }
   return (
     <Tooltip>

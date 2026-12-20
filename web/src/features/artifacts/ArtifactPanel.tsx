@@ -19,6 +19,7 @@ import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Toggle } from "@/components/atoms/Toggle";
+import { Tip } from "@/components/atoms/Tooltip";
 import { CiteActions } from "@/components/molecules/CiteActions";
 import { artifactPage } from "@/features/agentation/agentationClient";
 import {
@@ -189,24 +190,25 @@ export function ArtifactPanel({
           <>
             {state === "open" ? (
               <>
-                <Toggle
-                  aria-label="Cite element"
-                  disabled={artifact === undefined}
-                  onPressedChange={(on) => {
-                    if (on) {
-                      setAnnotating(false);
-                      setAnnotation(null);
-                    }
-                    citing.setCiting(on);
-                  }}
-                  pressed={citing.citing}
-                  size="row"
-                  title="Click an element of the page to cite it"
-                  variant="button"
-                >
-                  <MousePointerClickIcon aria-hidden="true" />
-                  <span className="@max-[23rem]/row:hidden">Cite element</span>
-                </Toggle>
+                <Tip text="Click an element of the page to cite it">
+                  <Toggle
+                    aria-label="Cite element"
+                    disabled={artifact === undefined}
+                    onPressedChange={(on) => {
+                      if (on) {
+                        setAnnotating(false);
+                        setAnnotation(null);
+                      }
+                      citing.setCiting(on);
+                    }}
+                    pressed={citing.citing}
+                    size="row"
+                    variant="button"
+                  >
+                    <MousePointerClickIcon aria-hidden="true" />
+                    <span className="@max-[23rem]/row:hidden">Cite element</span>
+                  </Toggle>
+                </Tip>
                 {agentationOn ? (
                   <AnnotateToggle
                     onPressedChange={(on) => {
@@ -241,9 +243,9 @@ export function ArtifactPanel({
                 {view.error === null ? "Opening…" : "Artifact"}
               </span>
             ) : (
-              <span className="min-w-0 truncate font-semibold text-foreground" title={title}>
-                {title}
-              </span>
+              <Tip text={title}>
+                <span className="min-w-0 truncate font-semibold text-foreground">{title}</span>
+              </Tip>
             )}
             {state === null ? null : (
               <span className={state === "open" ? "@max-sm/row:hidden" : "@max-xs/row:hidden"}>
@@ -275,9 +277,9 @@ export function ArtifactPanel({
       </div>
       {failure === null ? null : (
         <div className="flex flex-col items-start gap-2 p-4 text-sm" role="alert">
-          <p className="break-words text-destructive" title={failure.detail ?? undefined}>
-            {failure.words}
-          </p>
+          <Tip text={failure.detail ?? undefined}>
+            <p className="break-words text-destructive">{failure.words}</p>
+          </Tip>
           {failure.retry ? (
             <Button onClick={view.retry} size="sm" variant="outline">
               <RotateCwIcon aria-hidden="true" />

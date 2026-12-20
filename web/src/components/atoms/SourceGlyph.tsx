@@ -11,6 +11,7 @@ import gmail from "@/assets/source-icons/gmail.svg";
 import imessage from "@/assets/source-icons/imessage.svg";
 import slack from "@/assets/source-icons/slack.svg";
 import whatsapp from "@/assets/source-icons/whatsapp.svg";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /**
  * Each known channel's logo; none for what the user typed themself, which is no service. Names and corner letters:
@@ -53,38 +54,40 @@ export function SourceGlyph({
   const s = SIZES[size];
   const named = decorative
     ? ({ "aria-hidden": true } as const)
-    : ({ "aria-label": label, role: "img", title: label } as const);
+    : ({ "aria-label": label, role: "img" } as const);
   const Fallback = channel === "panel" ? PencilLineIcon : InboxIcon;
   const logo = icon ?? LOGOS[channel] ?? null;
   return (
-    <span
-      className={`relative inline-flex shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground ${s.chip}`}
-      data-source={channel}
-      {...named}
-    >
-      {logo === null ? (
-        <Fallback aria-hidden="true" className={s.glyph} />
-      ) : (
-        <img
-          alt=""
-          className={
-            icon === null
-              ? `size-full object-contain ${s.logo}`
-              : "size-full rounded-full object-cover"
-          }
-          draggable={false}
-          src={logo}
-        />
-      )}
-      {icon === null && badge !== undefined ? (
-        <span
-          aria-hidden="true"
-          className={`absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full bg-foreground font-semibold leading-none text-background ring-2 ring-card ${s.badge}`}
-          data-badge={badge}
-        >
-          {badge}
-        </span>
-      ) : null}
-    </span>
+    <Tip text={decorative ? undefined : label}>
+      <span
+        className={`relative inline-flex shrink-0 items-center justify-center rounded-full border border-border bg-card text-muted-foreground ${s.chip}`}
+        data-source={channel}
+        {...named}
+      >
+        {logo === null ? (
+          <Fallback aria-hidden="true" className={s.glyph} />
+        ) : (
+          <img
+            alt=""
+            className={
+              icon === null
+                ? `size-full object-contain ${s.logo}`
+                : "size-full rounded-full object-cover"
+            }
+            draggable={false}
+            src={logo}
+          />
+        )}
+        {icon === null && badge !== undefined ? (
+          <span
+            aria-hidden="true"
+            className={`absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full bg-foreground font-semibold leading-none text-background ring-2 ring-card ${s.badge}`}
+            data-badge={badge}
+          >
+            {badge}
+          </span>
+        ) : null}
+      </span>
+    </Tip>
   );
 }

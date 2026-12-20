@@ -13,7 +13,9 @@ import {
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { webPlatform } from "@/platform";
+import { closeOfTab } from "@/test/dockTabs";
 import { lastNotice } from "@/test/notices";
 import { DockProvider, useDock } from "./DockProvider";
 import { DockTabs } from "./DockTabs";
@@ -100,7 +102,9 @@ async function renderStrip() {
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <RouterProvider router={router} />
+      <TooltipProvider delay={0}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -115,7 +119,7 @@ describe("the strip with plugin screens", () => {
     await renderStrip();
     const board = await screen.findByRole("tab", { name: /Board/u });
     expect(board.querySelector("svg")).not.toBeNull();
-    expect(screen.queryByTitle(/Close Board/u)).toBeNull();
+    expect(board.nextElementSibling).toBeNull();
     expect(board.getAttribute("aria-keyshortcuts")).toBeNull();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Dashboard",
@@ -132,7 +136,7 @@ describe("the strip with plugin screens", () => {
     const extra = await screen.findByRole("tab", { name: "Extra" });
     expect(extra.getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByRole("button", { name: "Open a screen" })).toBeNull();
-    await userEvent.click(screen.getByTitle(/Close Extra/u));
+    await userEvent.click(await closeOfTab("Extra", "Close Extra (Delete)"));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Extra" })).toBeNull());
     expect(screen.getByRole("button", { name: "Open a screen" })).toBeTruthy();
   });
@@ -144,7 +148,8 @@ describe("the strip with plugin screens", () => {
     await userEvent.click(screen.getByRole("button", { name: "badge" }));
     await userEvent.click(screen.getByRole("button", { name: "subtitle" }));
     expect(within(board).getByText(/3 cards/u)).toBeTruthy();
-    expect(board.getAttribute("title")).toBe("Board · Today");
+    await userEvent.hover(board);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Board · Today");
   });
 
   it("keeps the strip as before while overlordd lists no plugin", async () => {
@@ -233,7 +238,7 @@ describe("the strip's own tabs", () => {
     await renderStrip();
     await screen.findByRole("tab", { name: /Board/u });
     await userEvent.click(screen.getByRole("button", { name: "terminal" }));
-    await userEvent.click(screen.getByTitle("Close zsh (Delete)"));
+    await userEvent.click(await closeOfTab("zsh", "Close zsh (Delete)"));
     await waitFor(() =>
       expect(lastNotice()).toMatchObject({
         area: "Actions",

@@ -288,7 +288,7 @@ describe("the Roles & jobs page", () => {
     expect(within(orla).getByRole("link", { name: /Orla/u }).getAttribute("href")).toBe(
       "/sessions/Orla",
     );
-    expect(within(orla).getByTitle("Working")).toBeTruthy();
+    expect(within(orla).getByText("Working").closest("[data-slot=badge]")).not.toBeNull();
     expect(orla.textContent).toContain("anthropic/claude-opus-5-5");
     expect(orla.textContent).not.toContain("workspace");
     expect(orla.textContent).toContain("active 2m ago");

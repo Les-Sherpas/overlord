@@ -50,8 +50,8 @@ import {
 import { useId, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Spinner } from "@/components/atoms/Spinner";
+import { Tip } from "@/components/atoms/Tooltip";
 import { FollowupDialog } from "./FollowupDialog";
-import { Tip } from "./Tip";
 
 /**
  * The side panel's "Follow up": each follow-up the scout proposed, with its buttons, or what it did. Nothing shows
@@ -123,7 +123,7 @@ function FollowupItem({
           <FollowupSummary followup={followup} todoTitle={todo.title} />
         </div>
         {aside ? (
-          <Tip side="top" text="Set this follow-up aside: nothing is sent or changed.">
+          <Tip slow side="top" text="Set this follow-up aside: nothing is sent or changed.">
             <Button
               aria-label="Set aside"
               className="-my-1 text-muted-foreground pointer-coarse:size-11"
@@ -154,6 +154,7 @@ function FollowupItem({
       {offersDone(todo, followup) && reply?.state !== "sending" ? (
         <div className="flex flex-wrap gap-2">
           <Tip
+            slow
             side="top"
             text={`Draft a message telling ${destination(followup)} it's done, in your voice, to check before it goes.`}
           >
@@ -292,7 +293,11 @@ function FollowupButtons({
   if (followup.kind === "decision" && followup.decision !== null) {
     return (
       <>
-        <Tip side="top" text={`Draft a Yes to check before it goes: “${followup.decision.yes}”`}>
+        <Tip
+          slow
+          side="top"
+          text={`Draft a Yes to check before it goes: “${followup.decision.yes}”`}
+        >
           <Button
             onClick={() => onOpen({ answer: "yes", id: followup.id })}
             size="sm"
@@ -302,7 +307,7 @@ function FollowupButtons({
             Yes
           </Button>
         </Tip>
-        <Tip side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
+        <Tip slow side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"
@@ -319,6 +324,7 @@ function FollowupButtons({
     return (
       <>
         <Tip
+          slow
           side="top"
           text={`Send ${destination(followup)} a short acknowledgement in your voice now, and keep this in progress as yours.`}
         >
@@ -331,7 +337,7 @@ function FollowupButtons({
             Accept
           </Button>
         </Tip>
-        <Tip side="top" text="Draft your refusal, with your reason, to check before it goes.">
+        <Tip slow side="top" text="Draft your refusal, with your reason, to check before it goes.">
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
             size="sm"
@@ -347,6 +353,7 @@ function FollowupButtons({
   const op = followup.calendar?.op ?? "create";
   return (
     <Tip
+      slow
       side="top"
       text={`See the exact change to your ${calendarName(followup)} before it is made.`}
     >

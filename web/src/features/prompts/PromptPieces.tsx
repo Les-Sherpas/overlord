@@ -10,6 +10,7 @@ import {
 import { useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Toggle } from "@/components/atoms/Toggle";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** A piece longer than `FOLD_OVER` lines shows its first `FOLDED_LINES` and offers the rest: omp's base prompt alone runs to hundreds. */
 const FOLD_OVER = 20;
@@ -56,13 +57,13 @@ export function PromptPieceList({ pieces }: { readonly pieces: readonly PromptPi
           key={piece.key}
         >
           <div className={`${META} flex min-w-0 flex-col @2xl:pt-0.5`}>
-            <span className="truncate font-medium" title={piece.label}>
-              {piece.label}
-            </span>
+            <Tip text={piece.label}>
+              <span className="truncate font-medium">{piece.label}</span>
+            </Tip>
             {piece.detail === null ? null : (
-              <span className="truncate" title={piece.detail}>
-                {piece.detail}
-              </span>
+              <Tip text={piece.detail}>
+                <span className="truncate">{piece.detail}</span>
+              </Tip>
             )}
           </div>
           <PieceText text={piece.text} />

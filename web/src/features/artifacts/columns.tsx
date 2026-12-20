@@ -17,6 +17,7 @@ import {
   NotebookTextIcon,
   WorkflowIcon,
 } from "lucide-react";
+import { Tip } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 
@@ -126,9 +127,11 @@ export function artifactColumns({
         row.original.slug === null ? (
           <span className="text-subtle-foreground text-xs">{main}</span>
         ) : (
-          <span className="min-w-0 text-xs [overflow-wrap:anywhere]" title={row.original.slug}>
-            {ticketOf(row.original)}
-          </span>
+          <Tip text={row.original.slug}>
+            <span className="min-w-0 text-xs [overflow-wrap:anywhere]">
+              {ticketOf(row.original)}
+            </span>
+          </Tip>
         ),
       filterFn: oneOf,
       id: "ticket",
@@ -195,12 +198,11 @@ export function artifactColumns({
       cell: ({ getValue }) => {
         const at = Number(getValue()) * 1000;
         return (
-          <span
-            className="whitespace-nowrap text-muted-foreground text-xs tabular-nums"
-            title={fullDateTime(at)}
-          >
-            {ago(at, now)}
-          </span>
+          <Tip text={fullDateTime(at)}>
+            <span className="whitespace-nowrap text-muted-foreground text-xs tabular-nums">
+              {ago(at, now)}
+            </span>
+          </Tip>
         );
       },
       id: "created",

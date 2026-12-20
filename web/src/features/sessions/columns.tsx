@@ -22,7 +22,7 @@ import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
 import { Badge } from "@/components/atoms/Badge";
 import { CopyText } from "@/components/atoms/CopyText";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
+import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
@@ -120,20 +120,18 @@ function TitleCell({
           )}
           {row.node === null ? null : <NodeBadge node={row.node} />}
         </span>
-        <span
-          className={`line-clamp-2 min-w-0 text-xs text-muted-foreground ${row.held ? "italic" : ""}`}
-          title={summary === "" ? undefined : summary}
-        >
-          {at === null ? null : (
-            <span
-              className="text-subtle-foreground tabular-nums"
-              title={row.held ? `Last state, ${heldMark(row.subject, now)}` : undefined}
-            >
-              {ageWord} ·{" "}
-            </span>
-          )}
-          {summary === "" ? "\u00a0" : summary}
-        </span>
+        <Tip text={summary === "" ? undefined : summary}>
+          <span
+            className={`line-clamp-2 min-w-0 text-xs text-muted-foreground ${row.held ? "italic" : ""}`}
+          >
+            {at === null ? null : (
+              <Tip text={row.held ? `Last state, ${heldMark(row.subject, now)}` : undefined}>
+                <span className="text-subtle-foreground tabular-nums">{ageWord} · </span>
+              </Tip>
+            )}
+            {summary === "" ? "\u00a0" : summary}
+          </span>
+        </Tip>
       </span>
       {/* After the title in the DOM, so a screen reader names the task before its session's activity; drawn first. */}
       <ActivityDot

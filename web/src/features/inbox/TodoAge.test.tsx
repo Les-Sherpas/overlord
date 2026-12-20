@@ -2,6 +2,7 @@ import type { Todo } from "@overlord/api/client/types.gen";
 import { zTodo } from "@overlord/api/client/zod.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { TodoAge } from "./TodoAge";
 
@@ -25,10 +26,11 @@ describe("TodoAge", () => {
     expect(container.textContent).toBe("due tomorrowyou said 3d ago");
   });
 
-  it("marks an overdue commitment as a badge of its own and leaves the age out without `verb`", () => {
+  it("marks an overdue commitment as a badge of its own and leaves the age out without `verb`", async () => {
     render(<TodoAge now={NOW} todo={{ ...OPEN, due_ts: NOW_S - 2 * DAY_S }} />);
     const badge = screen.getByText("overdue 2d");
-    expect(badge.getAttribute("title")).toMatch(/^Due /u);
+    await userEvent.hover(badge);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/^Due /u);
     expect(screen.queryByText(/ago/u)).toBeNull();
   });
 });

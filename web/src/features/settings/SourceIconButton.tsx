@@ -13,6 +13,7 @@ import { sourceLabel } from "@overlord/core/sources";
 import { PencilIcon } from "lucide-react";
 import { useContext, useRef } from "react";
 import { SourceGlyph } from "@/components/atoms/SourceGlyph";
+import { Tip } from "@/components/atoms/Tooltip";
 import { ACCEPTED, base64Of, checkPick, rasterize } from "./rasterize";
 
 export function SourceIconButton({
@@ -58,23 +59,24 @@ export function SourceIconButton({
   };
   return (
     <div className="flex shrink-0 flex-col items-center gap-0.5">
-      <button
-        aria-busy={busy}
-        aria-label={`Change ${label} icon`}
-        className="group/icon relative inline-flex items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-progress pointer-coarse:size-11"
-        disabled={busy}
-        onClick={() => input.current?.click()}
-        title={`Change ${label} icon`}
-        type="button"
-      >
-        <SourceGlyph channel={channel} decorative={true} icon={icon} size="md" />
-        <span
-          aria-hidden="true"
-          className="absolute inset-0 m-auto inline-flex size-8 items-center justify-center rounded-full bg-background/75 text-foreground opacity-0 transition-opacity group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 group-aria-busy/icon:opacity-100 pointer-coarse:inset-auto pointer-coarse:top-0 pointer-coarse:right-0 pointer-coarse:m-0 pointer-coarse:size-4 pointer-coarse:bg-background pointer-coarse:opacity-100 pointer-coarse:ring-1 pointer-coarse:ring-border"
+      <Tip text={`Change ${label} icon`}>
+        <button
+          aria-busy={busy}
+          aria-label={`Change ${label} icon`}
+          className="group/icon relative inline-flex items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-progress pointer-coarse:size-11"
+          disabled={busy}
+          onClick={() => input.current?.click()}
+          type="button"
         >
-          <PencilIcon className="size-3.5 pointer-coarse:size-2.5" />
-        </span>
-      </button>
+          <SourceGlyph channel={channel} decorative={true} icon={icon} size="md" />
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 m-auto inline-flex size-8 items-center justify-center rounded-full bg-background/75 text-foreground opacity-0 transition-opacity group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 group-aria-busy/icon:opacity-100 pointer-coarse:inset-auto pointer-coarse:top-0 pointer-coarse:right-0 pointer-coarse:m-0 pointer-coarse:size-4 pointer-coarse:bg-background pointer-coarse:opacity-100 pointer-coarse:ring-1 pointer-coarse:ring-border"
+          >
+            <PencilIcon className="size-3.5 pointer-coarse:size-2.5" />
+          </span>
+        </button>
+      </Tip>
       <input
         accept={ACCEPTED.join(",")}
         className="sr-only"

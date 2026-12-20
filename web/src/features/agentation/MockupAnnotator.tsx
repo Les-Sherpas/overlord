@@ -2,6 +2,7 @@ import type { FrameRect, Picked } from "@overlord/core/artifacts/kit/messages";
 import { MessageSquarePlusIcon } from "lucide-react";
 import { type ComponentProps, lazy, Suspense } from "react";
 import { Toggle } from "@/components/atoms/Toggle";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** An element picked in a mockup's frame, with the frame's box in the window when it was. */
 export type MockupPick = { readonly frameRect: FrameRect; readonly picked: Picked };
@@ -31,17 +32,18 @@ export function AnnotateToggle({
   readonly disabled?: boolean;
 }) {
   return (
-    <Toggle
-      aria-label="Annotate"
-      disabled={disabled}
-      onPressedChange={onPressedChange}
-      pressed={pressed}
-      size="row"
-      title="Click an element of the mockup to leave a note for the agent"
-      variant="button"
-    >
-      <MessageSquarePlusIcon aria-hidden="true" />
-      <span className="@max-[23rem]/row:hidden">Annotate</span>
-    </Toggle>
+    <Tip text="Click an element of the mockup to leave a note for the agent">
+      <Toggle
+        aria-label="Annotate"
+        disabled={disabled}
+        onPressedChange={onPressedChange}
+        pressed={pressed}
+        size="row"
+        variant="button"
+      >
+        <MessageSquarePlusIcon aria-hidden="true" />
+        <span className="@max-[23rem]/row:hidden">Annotate</span>
+      </Toggle>
+    </Tip>
   );
 }

@@ -2,6 +2,7 @@ import { type ResolvedFile, useResolvedFiles } from "@overlord/api/files/resolve
 import { FileTextIcon } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
 import { InlineCode } from "@/components/atoms/InlineCode";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** What a message's links need: the paths resolved for it, by what the session wrote, and how to open one. */
 type FileLinks = {
@@ -61,20 +62,21 @@ export function FileLink({
   readonly children: ReactNode;
 }) {
   return (
-    <button
-      className="inline cursor-pointer text-left text-prose-link underline decoration-prose-link/40 decoration-[0.06em] underline-offset-[0.2em] [overflow-wrap:anywhere] hover:decoration-prose-link focus-visible:outline-2 focus-visible:outline-ring"
-      onClick={() => open(file)}
-      title={`Open ${file.resolved} in the side panel`}
-      type="button"
-    >
-      {code ? (
-        <InlineCode variant="prose">{children}</InlineCode>
-      ) : (
-        <>
-          <FileTextIcon aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-0.15em]" />
-          {children}
-        </>
-      )}
-    </button>
+    <Tip text={`Open ${file.resolved} in the side panel`}>
+      <button
+        className="inline cursor-pointer text-left text-prose-link underline decoration-prose-link/40 decoration-[0.06em] underline-offset-[0.2em] [overflow-wrap:anywhere] hover:decoration-prose-link focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={() => open(file)}
+        type="button"
+      >
+        {code ? (
+          <InlineCode variant="prose">{children}</InlineCode>
+        ) : (
+          <>
+            <FileTextIcon aria-hidden="true" className="mr-0.5 inline size-3.5 align-[-0.15em]" />
+            {children}
+          </>
+        )}
+      </button>
+    </Tip>
   );
 }

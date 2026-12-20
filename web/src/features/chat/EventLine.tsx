@@ -2,6 +2,7 @@ import { useRowOpen } from "@overlord/core/chat/openRows";
 import { cn } from "cn";
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { Tip } from "@/components/atoms/Tooltip";
 
 /** An opened row's prose (a message's words, a thought): the chat's label size, its line breaks kept. */
 export const EVENT_PROSE =
@@ -149,26 +150,27 @@ export function EventLine({
         )}
       >
         {opens ? (
-          <button
-            aria-controls={drawn ? `${id}-body` : undefined}
-            aria-expanded={open}
-            className={cn(
-              "group/event flex min-w-0 flex-1 cursor-pointer gap-1.5 self-stretch rounded-sm text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-              wrapped ? "items-start" : "items-center",
-            )}
-            onClick={() => {
-              clicked.current = true;
-              setOpen(!open);
-            }}
-            title={title}
-            type="button"
-          >
-            {line}
-          </button>
+          <Tip text={title}>
+            <button
+              aria-controls={drawn ? `${id}-body` : undefined}
+              aria-expanded={open}
+              className={cn(
+                "group/event flex min-w-0 flex-1 cursor-pointer gap-1.5 self-stretch rounded-sm text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                wrapped ? "items-start" : "items-center",
+              )}
+              onClick={() => {
+                clicked.current = true;
+                setOpen(!open);
+              }}
+              type="button"
+            >
+              {line}
+            </button>
+          </Tip>
         ) : (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5" title={title}>
-            {line}
-          </div>
+          <Tip text={title}>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">{line}</div>
+          </Tip>
         )}
         {actions}
         {time === undefined ? null : (
