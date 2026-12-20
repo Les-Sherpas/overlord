@@ -51,8 +51,9 @@
 # OVERLORD_NODE_SECRETIVE_SOCKET in the config (a leading ~/ expanded), when a socket, is the child's SSH_AUTH_SOCK (the
 # user's Secretive agent); otherwise the inherited one. The child leads its own process group (perl's setpgrp); past
 # --timeout seconds the group gets TERM, 2 s later KILL, and the outcome is ran with exit 124 and killed 1. stdout and
-# stderr go to files in this run's private temp directory; of each, the first 131072 bytes are kept, *-truncated 1 when
-# it was longer. Nothing of the command's output goes to the helper's log.
+# stderr go through FIFOs to sinks that write only their first 131072 bytes (and one more, to tell truncation) to this
+# run's private temp directory and read the rest away, so no disk fills while it runs; *-truncated 1 when a stream was
+# longer. Nothing of the command's output goes to the helper's log.
 #
 # Bash 3.2 (macOS's /bin/bash); perl (macOS's) for the process group, the local time and the milliseconds.
 set -u
@@ -219,11 +220,23 @@ case $secretive in "~") secretive=$HOME ;; "~/"*) secretive=$HOME/${secretive#\~
 unset OVERLORD_MAC_HELPER_BIN
 
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time() * 1000'; }
+# Each stream goes through a FIFO to a sink that keeps its first $stream_cap + 1 bytes and reads the rest away, so a
+# command that writes without end (`yes`) fills no disk while it runs; one byte past the cap says it was truncated.
+mkfifo "$tmp/stdout.fifo" "$tmp/stderr.fifo" || finish unavailable "could not make this run's pipes"
+sink() {
+  exec perl -e 'binmode STDIN; open(my $o, ">", $ARGV[0]) or exit 1; binmode $o; my $left = $ARGV[1];
+    while (my $n = sysread(STDIN, my $b, 65536)) { next if $left <= 0; my $w = $n < $left ? $n : $left;
+      syswrite($o, $b, $w); $left -= $w }' "$1" "$((stream_cap + 1))" <"$2"
+}
+sink "$tmp/stdout" "$tmp/stdout.fifo" &
+sink_out=$!
+sink "$tmp/stderr" "$tmp/stderr.fifo" &
+sink_err=$!
 started=$(now_ms)
 # The child leads its own process group (perl's setpgrp, then exec): the watchdog's kill reaches its children too.
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127' -- \
   "$shell" -l -c 'cd -- "$1" || exit 126; shift; exec "$@"' overlord-host-exec "$cwd" "${argv[@]}" \
-  </dev/null >"$tmp/stdout" 2>"$tmp/stderr" &
+  </dev/null >"$tmp/stdout.fifo" 2>"$tmp/stderr.fifo" &
 pid=$!
 (
   sleep "$timeout" &
@@ -249,6 +262,12 @@ else
   wait "$dog" 2>/dev/null
 fi
 duration_ms=$(($(now_ms) - started))
+# The sinks end when the last writer closes its end; a process the command left in the background may still hold it,
+# so they get 2 s to drain what is buffered, then stop.
+( sleep 2; kill "$sink_out" "$sink_err" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+drain=$!
+wait "$sink_out" "$sink_err" 2>/dev/null
+kill "$drain" 2>/dev/null
 
 # stream_b64 <file>: its first $stream_cap bytes in base64.
 stream_b64() { head -c "$stream_cap" "$1" | b64; }

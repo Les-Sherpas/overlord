@@ -559,6 +559,26 @@ describe("overlord-mac-helper host-exec", () => {
     expect(exact.stdout).toHaveLength(131072);
   });
 
+  it("reads an endless stream away while it runs, keeping only the cap, and stops at --timeout", () => {
+    const r = hostExec(
+      ["--mode", "never-ask", "--who", "main", "--timeout", "1"],
+      nulArgv(["/usr/bin/yes"]),
+    );
+    expect(r.fields).toMatchObject({ outcome: "ran", exit: "124", "stdout-truncated": "1" });
+    expect(r.stdout).toHaveLength(131072);
+  });
+
+  it("answers within the drain grace when the command leaves a process holding its output", () => {
+    const started = Date.now();
+    const r = hostExec(
+      NEVER_ASK,
+      nulArgv(["/bin/sh", "-c", "echo hi; (/bin/sleep 30 &) ; exit 3"]),
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(r.fields).toMatchObject({ outcome: "ran", exit: "3" });
+    expect(r.stdout).toBe("hi\n");
+  });
+
   it("stops the command's whole process group at --timeout: exit 124, killed 1, the grandchild dead too", () => {
     const pidFile = join(home, "grandchild.pid");
     const started = Date.now();
