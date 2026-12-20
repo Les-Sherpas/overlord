@@ -150,6 +150,14 @@ function Tip({
 }
 
 /**
+ * `element` with `title` as its tooltip, or alone when there is none: how `Button`, `Badge`, `StatusDot` and `Age` take
+ * their `title`, so the many of them in a table that carry none mount no tooltip root.
+ */
+function withTip(title: string | undefined, element: ReactElement): ReactElement {
+  return title === undefined ? element : <Tip text={title}>{element}</Tip>;
+}
+
+/**
  * A tooltip drawn at the point `at` of its nearest positioned ancestor, at `z-pane-popover` (DESIGN.md, Layers): for a
  * mark that is no element, such as a chip drawn over a textarea or a section of the chat's minimap. `side` "top" draws it
  * above the point, never past the frame's right edge; "right" draws it beside the point, vertically centred on it. `id`
@@ -196,4 +204,4 @@ function TooltipAt({
   );
 }
 
-export { Tip, Tooltip, TooltipAt, TooltipContent, TooltipProvider, TooltipTrigger };
+export { Tip, Tooltip, TooltipAt, TooltipContent, TooltipProvider, TooltipTrigger, withTip };

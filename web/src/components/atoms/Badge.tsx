@@ -1,7 +1,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
-import { Tip } from "@/components/atoms/Tooltip";
+import { withTip } from "@/components/atoms/Tooltip";
 
 /** The kit's tones (`kit/kit.css`, `.ov-badge[data-tone]`): the badge's `variant`. */
 type BadgeVariant =
@@ -52,7 +52,7 @@ function Badge({
       variant,
     },
   });
-  return <Tip text={title}>{badge}</Tip>;
+  return withTip(title, badge);
 }
 
 export { Badge };

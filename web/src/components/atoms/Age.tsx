@@ -1,6 +1,6 @@
 import { agoPast } from "@overlord/core/time";
 import { cn } from "cn";
-import { Tip } from "@/components/atoms/Tooltip";
+import { withTip } from "@/components/atoms/Tooltip";
 
 /**
  * How long ago `at` was, `3h ago`, in tabular figures that never wrap; nothing when `at` is unknown. `stale` turns it
@@ -25,20 +25,21 @@ export function Age({
   readonly label?: string;
 }) {
   const age = label ?? agoPast(at, now);
-  return age === "" ? null : (
-    <Tip text={title}>
-      <span
-        className={cn(
-          "shrink-0 whitespace-nowrap tabular-nums",
-          stale && "font-semibold text-warn",
-          className,
-        )}
-        data-slot="age"
-        {...props}
-      >
-        {verb === undefined ? null : <span className="sr-only">{verb} </span>}
-        {age}
-      </span>
-    </Tip>
-  );
+  return age === ""
+    ? null
+    : withTip(
+        title,
+        <span
+          className={cn(
+            "shrink-0 whitespace-nowrap tabular-nums",
+            stale && "font-semibold text-warn",
+            className,
+          )}
+          data-slot="age"
+          {...props}
+        >
+          {verb === undefined ? null : <span className="sr-only">{verb} </span>}
+          {age}
+        </span>,
+      );
 }
