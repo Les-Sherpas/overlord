@@ -73,7 +73,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
 async function inPty(answers: [string, string][], env: Record<string, string> = {}) {
   const child = Bun.spawn(
     ["python3", "-c", DRIVER, JSON.stringify([CLIENT, "--socket", sock]), JSON.stringify(answers)],
-    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env }, stderr: "pipe", stdout: "pipe" },
+    {
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...env },
+      stderr: "pipe",
+      stdout: "pipe",
+    },
   );
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -175,7 +179,7 @@ describe("the stack's compose.yml", () => {
   const compose = Bun.YAML.parse(readFileSync(COMPOSE, "utf8")) as {
     services: Record<string, Service>;
   };
-  const vault = compose.services.vault;
+  const vault = compose.services["vault"];
 
   it("mounts the vault's state and socket in the vault node and setup only, never in overlordd's", () => {
     const reaching = Object.entries(compose.services)

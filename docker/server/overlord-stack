@@ -256,13 +256,13 @@ vault_check() {
     fi
   done
   if [ -S "$vault_socket" ]; then
-    now=$(stat -c '%U %a' "$vault_socket")
+    now=$(stat -c '%U %a' "$vault_socket" 2>&1) || true
     [ "$now" = "overlord-vault 600" ] && pass "$vault_socket is overlord-vault's, 0600" \
       || failed "$vault_socket is $now, not overlord-vault 600"
-    now=$(connect_as overlord "$vault_socket")
+    now=$(connect_as overlord "$vault_socket" 2>&1) || true
     [ "$now" = EACCES ] && pass "overlordd's uid is refused the socket (EACCES)" \
       || failed "overlordd's uid connecting to $vault_socket: $now, not EACCES"
-    now=$(connect_as overlord-vault "$vault_socket")
+    now=$(connect_as overlord-vault "$vault_socket" 2>&1) || true
     [ "$now" = ok ] && pass "the login overlord-vault reaches the socket" \
       || failed "the login overlord-vault connecting to $vault_socket: $now"
   else

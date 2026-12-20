@@ -61,7 +61,7 @@ def ask_duration() -> int:
         )
         try:
             seconds = round(float(answer.replace(",", ".")) * 3600)
-        except ValueError:
+        except (ValueError, OverflowError):
             print(f"  {answer!r} is no number of hours")
             continue
         if MIN_S <= seconds <= MAX_S:
