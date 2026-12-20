@@ -160,7 +160,7 @@ impl Fx {
     }
 
     fn add(&self, name: &str, who: &Author) -> user::UserSchedule {
-        user::add(&self.db(), self.repos(), KEY, &draft(name), who, T0).unwrap()
+        user::add(&self.db, self.repos(), KEY, &draft(name), who, T0).unwrap()
     }
 
     fn deps() -> FireDeps {
@@ -364,7 +364,7 @@ async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
     assert_eq!((enabled.enabled, enabled.proposed_by), (true, None));
 
     let edited = user::edit(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         "digest",
@@ -402,7 +402,7 @@ async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
 fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed() {
     let fx = Fx::new();
     let added = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -419,7 +419,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         ("resume-des-pr-fusionnees", true, None)
     );
     let clash = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -439,7 +439,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         clash.message()
     );
     let bad = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -452,7 +452,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
     .unwrap_err();
     assert!(bad.message().contains("schedule"), "{}", bad.message());
     let paused = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -480,7 +480,7 @@ fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path
         ("by-prefix", "si", &site),
     ] {
         let added = user::add(
-            &fx.db(),
+            &fx.db,
             fx.repos(),
             KEY,
             &worker(name, Some(given)),
@@ -496,7 +496,7 @@ fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path
         );
     }
     let documentalist = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -522,7 +522,7 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
         ("/no/such/dir", "--repo /no/such/dir: no such directory"),
     ] {
         let refused = user::add(
-            &fx.db(),
+            &fx.db,
             fx.repos(),
             KEY,
             &worker("fixes", Some(given)),
@@ -537,7 +537,7 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
         );
     }
     let refused = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &ScheduleDraft {
@@ -558,7 +558,7 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
 fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_add_and_edit() {
     let fx = Fx::new();
     let refused = user::add(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         &worker("fixes", None),
@@ -576,7 +576,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
 
     fx.add("digest", &Author::User);
     let to_worker = user::edit(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         "digest",
@@ -593,7 +593,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         "{to_worker}"
     );
     let edited = user::edit(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         "digest",
@@ -611,7 +611,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         ("worker", fx.app.to_str())
     );
     let cleared = user::edit(
-        &fx.db(),
+        &fx.db,
         fx.repos(),
         KEY,
         "digest",
@@ -649,7 +649,7 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
     refusals.push(user::resume(&fx.db(), KEY, "backup", &Author::User, T0).unwrap_err());
     refusals.push(
         user::edit(
-            &fx.db(),
+            &fx.db,
             fx.repos(),
             KEY,
             "backup",
@@ -669,15 +669,8 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
     for refused in refusals {
         assert_eq!(refused, Error::refused(system));
     }
-    let clash = user::add(
-        &fx.db(),
-        fx.repos(),
-        KEY,
-        &draft("backup"),
-        &Author::User,
-        T0,
-    )
-    .unwrap_err();
+    let clash =
+        user::add(&fx.db, fx.repos(), KEY, &draft("backup"), &Author::User, T0).unwrap_err();
     assert!(
         clash.message().contains("a system schedule named backup"),
         "{}",

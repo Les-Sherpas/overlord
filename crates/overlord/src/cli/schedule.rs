@@ -43,14 +43,14 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
     answer(&user::list(ctx.db()?, ctx.key()?)?)
 }
 
-fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
+fn add_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let draft = ScheduleDraft {
         title: ctx.required("title")?.to_owned(),
         name: ctx.args.str("name").map(str::to_owned),
         schedule: ctx.required("schedule")?.to_owned(),
-        profile: profile(ctx).unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
+        profile: profile(&ctx).unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
         model: ctx.args.str("model").map(str::to_owned),
-        prompt: prompt(ctx)?.unwrap_or_default(),
+        prompt: prompt(&ctx)?.unwrap_or_default(),
         repo: ctx.inputs.repo_arg(
             ctx.args
                 .str("repo")
@@ -59,23 +59,24 @@ fn add_verb(ctx: &Ctx) -> Result<Output, Error> {
         )?,
         enabled: !ctx.args.flag("paused"),
     };
+    let db = Mutex::new(ctx.take_db()?);
     answer(&user::add(
-        ctx.db()?,
-        repos(ctx),
+        &db,
+        repos(&ctx),
         ctx.key()?,
         &draft,
-        &author(ctx),
+        &author(&ctx),
         ctx.now,
     )?)
 }
 
-fn edit_verb(ctx: &Ctx) -> Result<Output, Error> {
+fn edit_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let change = ScheduleChange {
         title: ctx.args.str("title").map(str::to_owned),
         schedule: ctx.args.str("schedule").map(str::to_owned),
-        profile: profile(ctx),
+        profile: profile(&ctx),
         model: ctx.args.str("model").map(|m| Some(m.to_owned())),
-        prompt: prompt(ctx)?,
+        prompt: prompt(&ctx)?,
         repo: match ctx.args.str("repo").map(str::trim) {
             None => None,
             Some("") => Some(None),
@@ -83,13 +84,14 @@ fn edit_verb(ctx: &Ctx) -> Result<Output, Error> {
         },
         enabled: None,
     };
+    let db = Mutex::new(ctx.take_db()?);
     answer(&user::edit(
-        ctx.db()?,
-        repos(ctx),
+        &db,
+        repos(&ctx),
         ctx.key()?,
         ctx.required("name")?,
         &change,
-        &author(ctx),
+        &author(&ctx),
         ctx.now,
     )?)
 }
@@ -143,8 +145,8 @@ async fn explain_verb(mut ctx: Ctx) -> Result<Output, Error> {
 /// Replace the stubs of the `schedule` verbs.
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("schedule list", Handler::sync(|ctx| list_verb(&ctx)))?;
-    registry.set("schedule add", Handler::sync(|ctx| add_verb(&ctx)))?;
-    registry.set("schedule edit", Handler::sync(|ctx| edit_verb(&ctx)))?;
+    registry.set("schedule add", Handler::sync(add_verb))?;
+    registry.set("schedule edit", Handler::sync(edit_verb))?;
     registry.set("schedule pause", Handler::sync(|ctx| pause_verb(&ctx)))?;
     registry.set("schedule resume", Handler::sync(|ctx| resume_verb(&ctx)))?;
     registry.set("schedule rm", Handler::sync(|ctx| rm_verb(&ctx)))?;

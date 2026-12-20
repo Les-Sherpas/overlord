@@ -25,7 +25,7 @@ fn add(fx: &Fx, name: &str, profile: &str) {
 fn add_in(fx: &Fx, name: &str, profile: &str, repo: Option<&str>) {
     let exec = RealExec::new(fx.swarm.env.clone());
     user::add(
-        &fx.db(),
+        &fx.swarm.db,
         RepoLookup {
             exec: &exec,
             env: &fx.swarm.env,
@@ -218,7 +218,7 @@ async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the
 async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refused() {
     let fx = Fx::new();
     let refused = user::add(
-        &fx.db(),
+        &fx.swarm.db,
         RepoLookup {
             exec: &FakeExec::new(),
             env: &fx.swarm.env,

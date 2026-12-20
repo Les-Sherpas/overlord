@@ -179,7 +179,7 @@ async fn schedule_add(
         env: &call.deps.env,
     };
     let added = user::add(
-        &call.deps.db(),
+        &call.deps.db,
         repos,
         &key,
         &draft,
@@ -229,7 +229,7 @@ async fn schedule_edit(
         env: &call.deps.env,
     };
     let edited = user::edit(
-        &call.deps.db(),
+        &call.deps.db,
         repos,
         &key,
         &name,
