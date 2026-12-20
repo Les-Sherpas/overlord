@@ -1098,7 +1098,7 @@ pub const STORED: &[StoredSpec] = &[
         label: |_| "Commands on your Mac (host-exec)".to_owned(),
         note: |_| {
             "Whether the main session may run a command on a Mac itself, as you, outside the node's containers \
-             (`node host-exec` through the Mac's vault node, e.g. `brew install`, `ssh` through your own agent), and how \
+             (`node host-exec` through the Mac's vault node, e.g. Homebrew, `ssh` through your own agent), and how \
              the Mac confirms it. Off: never. Ask every time: each command shows its exact arguments on the Mac, then \
              Touch ID. Ask once for 30 minutes: one Touch ID lets the main session's commands run for 30 minutes \
              without asking (`node host-exec-lock` closes the window sooner). Never ask: every command runs at once; a \
