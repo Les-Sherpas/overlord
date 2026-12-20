@@ -65,10 +65,16 @@ pub struct Plan {
 /// the board shows where work in flight will land. Overlap only orders slots that hold a pull request: a
 /// slot with none (`ordered`) never holds a ready one back, whatever areas it declared. Out of the order, each with its
 /// reason: `merge.auto-merge` being `no`, a dependency its session named that is not merged or cancelled (a cycle is said so, and
-/// `merge waive` is the way out), and a slot riding a merge train.
-pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
+/// `merge waive` is the way out; one on a slot with no pull request yet says for how long, as of `now`), and a slot
+/// riding a merge train.
+pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let slots = live_slots(db, key)?;
     let states: BTreeMap<i64, SlotState> = slots.iter().map(|s| (s.slot_no, s.state)).collect();
+    let ordered_of: BTreeMap<i64, f64> = slots
+        .iter()
+        .filter(|s| s.state == SlotState::Ordered)
+        .map(|s| (s.slot_no, s.ordered_ts))
+        .collect();
     let depends_of: BTreeMap<i64, Vec<i64>> = slots
         .iter()
         .map(|s| (s.slot_no, s.depends.clone()))
@@ -76,10 +82,14 @@ pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
     let mode = auto_merge(db, key)?;
     let mut queues: BTreeMap<(String, String), Vec<Slot>> = BTreeMap::new();
     let mut out_of_order: Vec<Place> = Vec::new();
+    let read = DependsRead {
+        states: &states,
+        depends_of: &depends_of,
+        ordered_of: &ordered_of,
+        now,
+    };
     for slot in slots {
-        if let Some((waiting, after)) =
-            out_of_order_reason(db, key, &slot, mode, &states, &depends_of)?
-        {
+        if let Some((waiting, after)) = out_of_order_reason(db, key, &slot, mode, &read)? {
             out_of_order.push(Place {
                 waiting,
                 after,
@@ -111,16 +121,32 @@ pub fn plan(db: &Db, key: &str) -> Result<Plan, Error> {
     Ok(Plan { places, callable })
 }
 
+/// What the plan reads of the live slots to say why a dependency holds one back.
+struct DependsRead<'a> {
+    /// Every live slot's state, by number.
+    states: &'a BTreeMap<i64, SlotState>,
+    /// Every live slot's `depends`, by number.
+    depends_of: &'a BTreeMap<i64, Vec<i64>>,
+    /// When each live slot with no pull request yet (`ordered`) was ordered, by number.
+    ordered_of: &'a BTreeMap<i64, f64>,
+    now: f64,
+}
+
 /// Why a live slot stays out of the order, as its plan line says it, with the unmerged dependency it waits behind; None
-/// when it joins its queue. `states` and `depends_of` are the live slots' states and `depends`.
+/// when it joins its queue.
 fn out_of_order_reason(
     db: &Db,
     key: &str,
     slot: &Slot,
     mode: AutoMerge,
-    states: &BTreeMap<i64, SlotState>,
-    depends_of: &BTreeMap<i64, Vec<i64>>,
+    read: &DependsRead<'_>,
 ) -> Result<Option<(String, Option<SlotAfter>)>, Error> {
+    let DependsRead {
+        states,
+        depends_of,
+        ordered_of,
+        now,
+    } = *read;
     if mode == AutoMerge::No {
         return Ok(Some((
             format!(
@@ -158,6 +184,9 @@ fn out_of_order_reason(
             "must land after slot #{unmet} ({held}), which has not merged: its dependencies loop back to this \
              slot, so none can move until the orchestrator drops one (`merge waive`)"
         )
+    } else if let Some(ordered_ts) = ordered_of.get(&unmet) {
+        // A dependency with no pull request waits on its session's work, not on the merge: say whose and for how long.
+        super::stalled::no_pr_wait(unmet, *ordered_ts, now)
     } else {
         format!(
             "must land after slot #{unmet} ({held}), which has not merged: its session named it in depends"

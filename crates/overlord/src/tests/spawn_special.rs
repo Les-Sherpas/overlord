@@ -206,6 +206,8 @@ impl SessionHost for Sessions {
 /// The swarm and its fakes. Fields drop in order: the host before the world's dir that holds its socket.
 struct Fx {
     swarm: Swarm,
+    /// What `swarm.notify` was asked to deliver.
+    notices: Arc<crate::notice::RecordingNotify>,
     rpc: Arc<Mutex<FakeRpc>>,
     sessions: Arc<Sessions>,
     _host: verb_support::Hosted,
@@ -259,9 +261,10 @@ impl Fx {
             env: world.env.clone(),
             mcp_at_start: Mutex::new(Vec::new()),
         });
+        let notices = Arc::new(crate::notice::RecordingNotify::default());
         let swarm = Swarm {
             host: Arc::<Sessions>::clone(&sessions),
-            notify: Arc::new(crate::notice::RecordingNotify::default()),
+            notify: Arc::<crate::notice::RecordingNotify>::clone(&notices),
             random: Arc::new(|| 0.0),
             db,
             models: Arc::new(FakeModels),
@@ -274,6 +277,7 @@ impl Fx {
         };
         Fx {
             swarm,
+            notices,
             rpc,
             sessions,
             _host: host,
@@ -520,6 +524,113 @@ async fn a_dispatch_records_follows_and_inherits_the_followed_tickets_project_un
         (Some("other".to_owned()), Some("audit-graph".to_owned())),
         "a named project wins"
     );
+}
+
+/// A documentalist ticket `old` with a note saying it owns the edu proof, then `new` dispatched with `follows: old`
+/// and `brief` as its body; `close_old` closes `old` in between.
+async fn follow_with_brief(fx: &Fx, brief: &str, close_old: bool) -> (Value, String) {
+    let exec = overlord_core::exec::FakeExec::new();
+    let first = dispatch(
+        &fx.swarm,
+        &exec,
+        KEY,
+        &documentalist_dispatch("recordings-to-gcs", None),
+    )
+    .await
+    .unwrap();
+    let old_session = first["session"].as_str().unwrap().to_owned();
+    crate::store::notes::add_note(
+        &fx.db(),
+        KEY,
+        "recordings-to-gcs",
+        &old_session,
+        "This ticket owns the edu proof of the upload.\nStill to do: nothing else.",
+        T,
+    )
+    .unwrap();
+    if close_old {
+        crate::store::tickets::close(&fx.db(), KEY, "recordings-to-gcs", "Lead", "done", T)
+            .unwrap();
+    }
+    let next = Dispatch {
+        follows: Some("recordings-to-gcs"),
+        body: brief,
+        ..documentalist_dispatch("recordings-follow-up", None)
+    };
+    let out = dispatch(&fx.swarm, &exec, KEY, &next).await.unwrap();
+    (out, old_session)
+}
+
+fn told(fx: &Fx, session: &str) -> Vec<String> {
+    fx.notices
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(to, _)| to == session)
+        .map(|(_, text)| text.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_continuation_repeating_an_open_predecessors_owned_check_gets_the_overlap_and_a_warning_and_tells_the_predecessor_once()
+ {
+    let fx = Fx::new();
+    let (out, old) = follow_with_brief(
+        &fx,
+        "Prove it.\nRun the edu proof of the upload again.",
+        false,
+    )
+    .await;
+    assert_eq!(
+        out["overlaps"],
+        json!([{
+            "note": "This ticket owns the edu proof of the upload.",
+            "brief_line": "Run the edu proof of the upload again."
+        }])
+    );
+    assert!(
+        out["warning"]
+            .as_str()
+            .unwrap()
+            .contains("recordings-to-gcs"),
+        "{out}"
+    );
+    let sent = told(&fx, &old);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].starts_with(
+            "[recordings-to-gcs] recordings-follow-up follows this ticket: say in a note what you still own; it owns the rest\nfrom overlord"
+        ),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("Run the edu proof of the upload again."),
+        "{}",
+        sent[0]
+    );
+}
+
+#[tokio::test]
+async fn a_continuation_with_no_overlap_has_empty_overlaps_no_warning_and_still_tells_the_predecessor()
+ {
+    let fx = Fx::new();
+    let (out, old) = follow_with_brief(&fx, "Write the changelog entry.", false).await;
+    assert_eq!(out["overlaps"], json!([]));
+    assert!(out.get("warning").is_none(), "{out}");
+    let sent = told(&fx, &old);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!sent[0].contains("overlaps its brief line"), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn a_continuation_of_a_closed_predecessor_tells_nobody_and_reports_no_overlap() {
+    let fx = Fx::new();
+    let (out, old) = follow_with_brief(&fx, "Run the edu proof of the upload again.", true).await;
+    assert_eq!(out["overlaps"], json!([]));
+    assert!(out.get("warning").is_none(), "{out}");
+    assert_eq!(told(&fx, &old), Vec::<String>::new());
 }
 
 #[tokio::test]

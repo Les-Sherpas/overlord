@@ -36,6 +36,7 @@ const meta = {
     ref: createRef<HTMLElement>(),
     row: rowOf("fix-login"),
     ticketLink: () => ({ follow: fn(), href: "#" }),
+    waits: { now: NOW, titles: new Map(), vocab: {} },
   },
   component: TicketPanel,
   decorators: [

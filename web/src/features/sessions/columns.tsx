@@ -4,15 +4,9 @@ import { plainLine } from "@overlord/core/markdown/plainLine";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
 import { attentionOf } from "@overlord/core/sessions/attention";
 import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
-import { linkDetail, linksSortValue } from "@overlord/core/sessions/links";
+import { linkDetail, linkEndedUnmerged, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
-import {
-  heldAt,
-  heldMark,
-  heldOn,
-  type PanelRow,
-  type SubjectRow,
-} from "@overlord/core/sessions/rows";
+import { heldAt, heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
 import {
@@ -22,6 +16,7 @@ import {
   taskStatusOf,
   taskStatusWord,
 } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
@@ -33,6 +28,7 @@ import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
 import { ActivityDot } from "./ActivityDot";
 import { AskChip } from "./AskChip";
+import { BlockedByChain } from "./BlockedByChain";
 import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
@@ -61,6 +57,8 @@ function bandWord(band: Band, vocab: Vocab): string {
 type PanelColumnsOpts = {
   readonly vocab: Vocab;
   readonly now: number;
+  /** The page's wait context: the titles and the clock the wait sentences read (`waitContextOf`). */
+  readonly waits: WaitContext;
   readonly asks: readonly AskJson[];
   /** A ticket's panel as a link, by slug: the ticket a row waits behind. */
   readonly ticketLink: (slug: string) => InAppLink;
@@ -99,7 +97,7 @@ function TitleCell({
     at === null
       ? ""
       : row.held
-        ? (heldOn(row.subject) ?? `as of ${agoPast(heldAt(row.subject), now)}`)
+        ? `as of ${agoPast(heldAt(row.subject), now)}`
         : `updated ${agoPast(at, now)}`;
   return (
     <span className="flex min-w-0 items-start gap-2">
@@ -165,16 +163,25 @@ function ProgressCell({
   if (state === null) {
     return <span className="text-subtle-foreground">—</span>;
   }
+  // A task still held at a full bar reads as finished: its pull requests land as a count instead.
+  const links = row.subject.links;
+  const landed = links.filter((l) => l.state === "merged").length;
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            <ProgressBar
-              confidence={state.confidence.value}
-              progress={state.progress}
-              tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
-            />
+            {row.subject.closed === null && state.progress >= 1 ? (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {links.length === 0 ? "waits" : `${landed}/${links.length} PRs merged`}
+              </span>
+            ) : (
+              <ProgressBar
+                confidence={state.confidence.value}
+                progress={state.progress}
+                tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
+              />
+            )}
             {watcher.stale ? (
               <TriangleAlertIcon
                 aria-label="Watcher behind or failing"
@@ -202,13 +209,17 @@ function ProgressCell({
 
 /**
  * The CI bars of an open ticket whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on
- * its merge commit, the queue build of its candidate): their progress goes under the chip.
+ * its merge commit, the queue build of its candidate): their progress goes under the chip. A link closed without
+ * merging (`linkEndedUnmerged`) draws none: its checks never count.
  */
 function ciBars(row: PanelRow) {
   if (!isOpen(row.subject)) {
     return [];
   }
   return row.subject.links.flatMap((link) => {
+    if (linkEndedUnmerged(link)) {
+      return [];
+    }
     const title = linkDetail(link).title;
     const branch =
       ciRunning(link.checks) || ciFailed(link.checks)
@@ -232,13 +243,15 @@ function StatusCell({
   ticketLink,
   staleMark,
   vocab,
+  waits,
 }: {
   readonly row: PanelRow;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly staleMark: boolean;
   readonly vocab: Vocab;
+  readonly waits: WaitContext;
 }) {
-  const status = taskStatusOf(row, vocab);
+  const status = taskStatusOf(row, waits);
   const stale = staleMark && row.subject.watcher?.stale === true;
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
@@ -257,6 +270,7 @@ function StatusCell({
       {status.condition === null ? null : (
         <TaskConditionLine condition={status.condition} ticketLink={ticketLink} />
       )}
+      <BlockedByChain chain={row.subject.blocked_by} />
       {ciBars(row).map((bar) => (
         <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
       ))}
@@ -293,6 +307,7 @@ export function panelColumns({
   ticketLink,
   progress,
   projectTitles,
+  waits,
 }: PanelColumnsOpts): Col<PanelRow>[] {
   const bandRank = (v: unknown) => BANDS.findIndex((b) => b === v);
   const statusRank = (v: unknown) => {
@@ -377,6 +392,7 @@ export function panelColumns({
           staleMark={!progress}
           ticketLink={ticketLink}
           vocab={vocab}
+          waits={waits}
         />
       ),
       filterFn: oneOf,
@@ -430,7 +446,7 @@ export function panelColumns({
     {
       // Drawn as the Status chip and its condition; searched, never a column.
       accessorFn: (r) => {
-        const status = taskStatusOf(r, vocab);
+        const status = taskStatusOf(r, waits);
         return [
           taskStatusWord(status.key, vocab),
           status.condition?.text ?? "",

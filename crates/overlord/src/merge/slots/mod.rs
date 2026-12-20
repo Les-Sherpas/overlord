@@ -26,6 +26,7 @@ mod queries;
 mod rows;
 mod self_review;
 mod settle;
+mod stalled;
 mod transitions;
 mod views;
 
@@ -45,5 +46,6 @@ pub use self_review::{
     NewSelfReview, ReviewTool, SelfReview, record_self_review, self_review_label, self_review_on,
 };
 pub use settle::*;
+pub use stalled::*;
 pub use transitions::*;
 pub use views::*;

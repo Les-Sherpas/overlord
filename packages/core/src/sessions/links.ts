@@ -40,6 +40,17 @@ export function linkStateWords(state: string): string {
   return STATE_WORDS[state] ?? state;
 }
 
+/**
+ * The states of a link that will never land: `closed` (closed on GitHub without merging, superseded or dropped) and
+ * `refused`. Its checks count for nothing: no CI bar, no pending dot, no failed check to fix.
+ */
+const ENDED_UNMERGED: Readonly<Record<string, true>> = { closed: true, refused: true };
+
+/** Whether `link` ended without merging (`ENDED_UNMERGED`): the task's CI and merge progress ignore it. */
+export function linkEndedUnmerged(link: TaskLink): boolean {
+  return ENDED_UNMERGED[link.state] === true;
+}
+
 /** What a slot's state means to the reader; a state this build does not know reads "live". */
 const SLOT_WORDS: Readonly<Record<string, string>> = {
   called: "called to merge",
@@ -97,10 +108,16 @@ export type LinkChip = {
   /** `#1077`, or the branch of a link with no pull request yet. */
   readonly label: string;
   readonly url: string | null;
+  /** Its CI dot; `none` for a link that ended without merging, whose checks no longer count. */
   readonly ci: LinkCi;
   /** The merge slot carrying it (`#86`), copied on click; null with none. */
   readonly slot: string | null;
-  /** The link in words, its state, slot, self-review and CI: the chip's tooltip and accessible name. */
+  /** `closed` or `refused`, drawn after the label, for a link that ended without merging; null otherwise. */
+  readonly ended: string | null;
+  /**
+   * The link in words, its state, slot, self-review and CI (left out for a link that ended without merging): the chip's
+   * tooltip and accessible name.
+   */
   readonly words: string;
 };
 
@@ -108,14 +125,16 @@ export function linkChip(link: TaskLink): LinkChip {
   const repo = repoName(link.repo);
   const label = linkLabel(link);
   const slot = link.slot === null ? null : `#${link.slot}`;
+  const ended = linkEndedUnmerged(link);
   const words = [
     `${repo} ${label} ${linkStateWords(link.state)}`,
     slot === null ? null : `merge slot ${slot} ${slotWords(link.slot_state)}`,
     selfReviewText(link),
-    ciWords(link.checks),
+    ended ? null : ciWords(link.checks),
   ].filter((part) => part !== null);
   return {
-    ci: ciOf(link.checks),
+    ci: ended ? "none" : ciOf(link.checks),
+    ended: ended ? link.state : null,
     key: link.link,
     label,
     repo,
@@ -165,6 +184,8 @@ export type LinkDetail = {
   readonly title: string;
   readonly url: string | null;
   readonly state: string;
+  /** It ended without merging (`linkEndedUnmerged`): the panel draws no CI progress and no failed check for it. */
+  readonly endedUnmerged: boolean;
   /** `les-sherpas/overlord into main`: the whole repository and the base. */
   readonly target: string;
   /** `Merge slot #86 called to merge`; null with no slot. */
@@ -173,7 +194,10 @@ export type LinkDetail = {
   readonly selfReview: string | null;
   /** The tool, head and summary of that self-review (`omp-review on abc1234: …`); null with none recorded. */
   readonly selfReviewTitle: string | null;
-  /** `CI 12 passed · 1 pending · 2 failed · 2 ignored`, or that no check was read yet. */
+  /**
+   * `CI 12 passed · 1 pending · 2 failed · 2 ignored`, that no check was read yet, or that its CI no longer counts
+   * once it ended without merging.
+   */
   readonly ci: string;
   readonly failed: readonly FailedCheckView[];
 };
@@ -198,10 +222,15 @@ function failedView(check: FailedCheck): FailedCheckView {
   };
 }
 
+/** The CI line of a link that ended without merging: its checks, run or not, are not the task's. */
+export const ENDED_UNMERGED_CI = "CI not counted: it will not merge";
+
 export function linkDetail(link: TaskLink): LinkDetail {
+  const endedUnmerged = linkEndedUnmerged(link);
   return {
-    ci: ciLine(link.checks),
-    failed: link.checks.fail.map(failedView),
+    ci: endedUnmerged ? ENDED_UNMERGED_CI : ciLine(link.checks),
+    endedUnmerged,
+    failed: endedUnmerged ? [] : link.checks.fail.map(failedView),
     key: link.link,
     selfReview: selfReviewText(link),
     selfReviewTitle:

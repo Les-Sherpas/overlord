@@ -43,6 +43,7 @@ function Graph({
       <TaskGraphView
         graph={graph}
         group={group}
+        waits={{ now: 1_800_000_020_000, titles: new Map(), vocab: {} }}
         lit={lit}
         onLit={setLit}
         onPin={setPinned}

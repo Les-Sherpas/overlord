@@ -2,7 +2,10 @@
 //! GitHub read, the session host asleep) never holds it back. Two kinds close here:
 //! - a ticket whose every pull request link merged, whose session settled and that has no open ask, task link or card
 //!   (`idleness::autoclose`): its work is done. A ticket may open several pull requests, so one merge closes nothing
-//!   while another link is open; a card or link still open on it (a release to wait for, a follow-up) keeps it open;
+//!   while another link is open; a card or link still open on it (a release to wait for, a follow-up) keeps it open.
+//!   A hold cleared by hand (`blocker clear`: the main session, the user) keeps it open too until its idle session's
+//!   activity moves past that clear: the holder takes a turn and sees its hold gone before overlord closes its ticket.
+//!   An open `overlord-live` card alone holds nothing: the user's upgrade of overlordd may never come;
 //! - a documentalist's ticket, which has no pull request: it closes once its session was idle
 //!   `tickets.documentalist_close_after_idle` minutes, read only from what overlord already keeps (its session's
 //!   profile and `last_activity_ts`, its merge slots).
@@ -22,7 +25,7 @@ use crate::config::stored::{
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
-use crate::idleness::autoclose;
+use crate::idleness::autoclose::{self, Holder};
 use crate::merge::slots::ticket_live_slot_sql;
 use crate::store::stored::stored_int;
 use crate::store::tickets::{self, OPEN_TICKET_SQL};
@@ -68,12 +71,12 @@ pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String
     for (slug, session) in done {
         // Settled: its agent is idle, or gone (the host knows no such home). A host that cannot answer, and an agent whose
         // state is not known yet (starting, restarting), settle nothing.
-        let settled = swarm
-            .host
-            .status(&session)
-            .await
-            .is_ok_and(|pane| pane.is_none_or(|p| p.status.as_deref() == Some("idle")));
-        let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, settled, now)?;
+        let holder = match swarm.host.status(&session).await {
+            Ok(None) => Holder::Gone,
+            Ok(Some(pane)) if pane.status.as_deref() == Some("idle") => Holder::Idle,
+            Ok(Some(_)) | Err(_) => Holder::Busy,
+        };
+        let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, holder, now)?;
         if let Some(c) = closed_now {
             swarm.tickets.closed(swarm, key, &c).await;
             closed.push(slug);

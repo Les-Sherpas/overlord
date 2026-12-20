@@ -35,10 +35,14 @@ const CLEARS_BOX = {
 
 /**
  * What to do when the probe a card waits on cannot run: the card clears by hand, or the holder is asked for a probe that
- * passes review. Null while the probe can run.
+ * passes review; when its condition cannot fire now, why and what to wait on instead. Null while the probe can run and fire.
  */
 function probeAdvice(blocker: BlockerJson): string | null {
   const probe = blocker.probe;
+  if (blocker.will_not_fire !== null) {
+    const holder = blocker.session ?? blocker.slug;
+    return `Will not fire: ${blocker.will_not_fire}, and nothing is due to wake it. ${holder} was told once to wait on the thing it needs instead of a turn.`;
+  }
   if (probe === null || !probeCannotRun(blocker)) {
     return null;
   }

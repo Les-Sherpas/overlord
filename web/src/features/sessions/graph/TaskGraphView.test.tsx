@@ -36,6 +36,7 @@ function view(overrides: Partial<Parameters<typeof TaskGraphView>[0]> = {}) {
     pinned: null,
     reduced: true,
     vocab: {},
+    waits: { now: 1_800_000_020_000, titles: new Map(), vocab: {} },
     workspace: "test",
     ...overrides,
   };

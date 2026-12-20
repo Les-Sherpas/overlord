@@ -85,6 +85,7 @@ const PROVIDER_INCIDENT: BlockerJson = {
   clears: { kind: "provider", ref: null },
   detail: "429 Too Many Requests: rate_limit_error",
   done_button: false,
+  will_not_fire: null,
   id: "B21",
   kind: "broken-infra",
   name: "provider-incident",

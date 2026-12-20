@@ -9,8 +9,15 @@ import { describe, expect, it } from "vitest";
 import type { SubjectRow } from "./rows";
 import type { StatusKey } from "./status";
 import { statusFlash, type TaskStatusKey, taskStatusKeyOf, taskStatusOf } from "./taskStatus";
+import type { WaitContext } from "./waitSentence";
 
 const VOCAB = { ticket: { many: "tasks", one: "task" } };
+
+const CTX: WaitContext = {
+  now: Date.parse("2027-01-15T12:00:00Z"),
+  titles: new Map([["db-migration", "Migrate the database"]]),
+  vocab: VOCAB,
+};
 
 const SUBJECT: TableTicket = {
   all_merged: false,
@@ -60,6 +67,7 @@ function card(kind: string, clears: ClearsJson, extra: Partial<BlockerJson> = {}
     slug: "fix-login",
     target: null,
     tone: "info",
+    will_not_fire: null,
     ...extra,
   } as BlockerJson;
 }
@@ -111,71 +119,116 @@ describe("taskStatusKeyOf", () => {
     );
   });
 
+  it("puts a wait only the user's upgrade ends with the user", () => {
+    expect(
+      taskStatusKeyOf(held(card("wait", { kind: "live", ref: "abc1234" }, { owner: "user" }))),
+    ).toBe("you");
+  });
+
   it("reads idle when overlordd sent no fact for an open ticket nobody works", () => {
     expect(taskStatusKeyOf(row("between"))).toBe("idle");
   });
 });
 
 describe("taskStatusOf's condition", () => {
-  it("words a catalog condition with its argument", () => {
-    const status = taskStatusOf(held(card("wait", { kind: "merged", ref: "o/r#306" })), VOCAB);
-    expect(status.condition).toEqual({ hint: null, text: "#306 merges", ticket: null });
+  it("says a catalog merge wait as a sentence, its actor the pull request", () => {
+    const status = taskStatusOf(held(card("wait", { kind: "merged", ref: "o/r#306" })), CTX);
+    expect(status.condition).toMatchObject({ actor: "pr", stuck: null, ticket: null });
+    expect(status.condition?.text).toMatch(/^Waits for PR #306 on .+ to merge$/);
     expect(status.detail).toBe("detail of blocker");
   });
 
   it("names a custom script with its description as the hint", () => {
     const probe = {
+      args: {},
       broken: false,
       checks: 2,
       description: "the staging deploy reports green",
       name: "staging-green",
       next: null,
-      script: "#!/bin/sh\nexit 0",
-      args: {},
       reasons: null,
       review: "accepted",
+      script: "#!/bin/sh\nexit 0",
       title: "the staging deploy is green",
     } as BlockerJson["probe"];
     const status = taskStatusOf(
       held(card("wait", { kind: "probe", ref: "staging-green" }, { probe })),
-      VOCAB,
+      CTX,
     );
     expect(status.condition).toEqual({
+      actor: "other",
       hint: "the staging deploy reports green",
-      text: "staging-green",
+      stuck: null,
+      text: "Waits until the staging deploy is green",
       ticket: null,
     });
   });
 
-  it("links the ticket a dependency or a task card waits behind", () => {
+  it("says a session-turn wait that cannot fire will not fire, as its own warning line", () => {
+    const probe = {
+      args: { session: "Bob" },
+      broken: false,
+      checks: 1,
+      description: "",
+      name: "session-turn-started",
+      next: null,
+      reasons: null,
+      review: "catalog",
+      script: "",
+      title: "",
+    } as BlockerJson["probe"];
+    const status = taskStatusOf(
+      held(
+        card(
+          "wait",
+          { kind: "probe", ref: "session-turn-started" },
+          { probe, will_not_fire: "Bob is idle" },
+        ),
+      ),
+      CTX,
+    );
+    expect(status.condition).toMatchObject({
+      actor: "session",
+      stuck: "will not fire: Bob is idle",
+      text: "Waits for Bob's session to start a turn",
+    });
+  });
+
+  it("links the ticket a dependency or a task card waits behind, by its title", () => {
     expect(
-      taskStatusOf(row("between", wait("dep", { ticket: "db-migration" })), VOCAB).condition,
-    ).toEqual({ hint: null, text: "task db-migration closes", ticket: "db-migration" });
-    const status = taskStatusOf(held(card("wait", { kind: "task", ref: "api-v2" })), VOCAB);
+      taskStatusOf(row("between", wait("dep", { ticket: "db-migration" })), CTX).condition,
+    ).toMatchObject({
+      actor: "task",
+      text: "Waits for task “Migrate the database” to close",
+      ticket: "db-migration",
+    });
+    const status = taskStatusOf(held(card("wait", { kind: "task", ref: "api-v2" })), CTX);
     expect(status.condition?.ticket).toBe("api-v2");
   });
 
-  it("gives a parked card's written condition, who clears it as the hint", () => {
+  it("says a parked card's written wait as a wait on the user", () => {
     const status = taskStatusOf(
       held(card("parked", { kind: "hand", ref: "user" }, { prose: "Loup signs the DPA" })),
-      VOCAB,
+      CTX,
     );
     expect(status.key).toBe("parked");
-    expect(status.condition).toEqual({
-      hint: "clears only by hand (your call)",
-      text: "Loup signs the DPA",
+    expect(status.condition).toMatchObject({
+      actor: "you",
+      text: "Waits for you: Loup signs the DPA",
       ticket: null,
     });
   });
 
-  it("has none while the ticket is worked, done or waits on nothing named", () => {
-    expect(taskStatusOf(row("working", wait("ci_running")), VOCAB).condition).toBeNull();
-    expect(taskStatusOf(row("done"), VOCAB)).toEqual({
+  it("has none while the ticket is worked or done, and the fact's sentence while it waits", () => {
+    expect(taskStatusOf(row("working", wait("ci_running")), CTX).condition).toBeNull();
+    expect(taskStatusOf(row("done"), CTX)).toEqual({
       condition: null,
       detail: null,
       key: "done",
     });
-    expect(taskStatusOf(row("between", wait("ci_running")), VOCAB).condition).toBeNull();
+    expect(taskStatusOf(row("between", wait("ci_running")), CTX).condition?.text).toBe(
+      "Waits for checks on its PR to finish",
+    );
   });
 });
 

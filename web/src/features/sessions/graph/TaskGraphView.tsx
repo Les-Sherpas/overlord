@@ -9,6 +9,7 @@ import {
   type TaskGraph,
   type TaskGraphTask,
 } from "@overlord/core/sessions/taskGraph";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import {
   MOTION_DURATION_S,
   MOTION_EASE,
@@ -104,6 +105,7 @@ function shortTitle(title: string, max: number): string {
 export function TaskGraphView({
   graph,
   vocab,
+  waits,
   workspace,
   group,
   pinned,
@@ -115,6 +117,8 @@ export function TaskGraphView({
 }: {
   readonly graph: TaskGraph;
   readonly vocab: Vocab;
+  /** The page's wait context: each task's sentence reads its titles and clock (`waitContextOf`). */
+  readonly waits: WaitContext;
   /** The workspace key positions are remembered under. */
   readonly workspace: string;
   readonly group: GraphGroup;
@@ -730,7 +734,14 @@ export function TaskGraphView({
           <XIcon />
         </Button>
       )}
-      <NeedsLook graph={graph} onPick={onPin} phone={phone} tasks={needsLook} vocab={vocab} />
+      <NeedsLook
+        graph={graph}
+        onPick={onPin}
+        phone={phone}
+        tasks={needsLook}
+        vocab={vocab}
+        waits={waits}
+      />
       <div
         className={cn(
           "relative min-h-[26rem] overflow-hidden rounded-md bg-background",
@@ -886,7 +897,14 @@ export function TaskGraphView({
           </svg>
         )}
         {hoverTask?.kind === "task" && cardAt !== null ? (
-          <GraphCard at={cardAt} cardRef={card} graph={graph} task={hoverTask} vocab={vocab} />
+          <GraphCard
+            at={cardAt}
+            cardRef={card}
+            graph={graph}
+            task={hoverTask}
+            vocab={vocab}
+            waits={waits}
+          />
         ) : null}
         {phone ? null : (
           <div className="absolute right-2 bottom-2 flex gap-1 rounded-md bg-card p-1">

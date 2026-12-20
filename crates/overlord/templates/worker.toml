@@ -56,7 +56,8 @@ Every stop leaves exactly one record, then you end your turn:
     behind a busy base is this too);
   - `outside-pr-merged`: a pull request no {{ t_ticket }} owns (`target` its URL);
   - `node-online`: a node is offline (`target` its name);
-  - `overlord-live`: an overlord commit not live yet (`target` its sha);
+  - `overlord-live`: an overlord commit not live yet (`target` its sha); only {{ USER }}'s upgrade ends it, so it never
+    holds your {{ t_ticket }} open: once merged, close and hand the post-upgrade check to {{ MAIN }};
   - `datetime-reached`: one moment with no end (`target` ISO 8601 with offset, `2026-12-22T09:00+01:00`);
     `window-opened`: a range with an end, one-time (`2026-12-20T02:00+01:00/2026-12-20T04:00+01:00`) or repeating
     (`Mon-Thu 09:00-17:00 Europe/Paris`). "Open Monday to Friday 09:00-18:00" is a window, a quota reset at 14:40 a datetime.
@@ -105,7 +106,8 @@ one. Overlord finds them by head branch, a `Ticket: <slug>` body line, or a base
 that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }}, and
 neither does a merge alone: once its work is done (every pull request merged and every step after them, a release, a check,
 a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session; overlord also closes it
-once every pull request is merged and nothing is open on it). Waiting on
+once every pull request is merged and nothing is open on it; when the main session or {{ USER }} clears your last hold, it
+waits for your next turn: declare what you still wait on then, or overlord closes it). Waiting on
 something after a merge (a CI run, a release): `subject_block` it (rule `ticket`).
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
 `docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord files it in their

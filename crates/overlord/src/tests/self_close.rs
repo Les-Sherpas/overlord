@@ -4,7 +4,8 @@
 //! - a documentalist's ticket, which has no pull request, once its session was idle
 //!   `tickets.documentalist_close_after_idle` minutes.
 //!
-//! A merged ticket with a card or link open, a pull request still open, or a session still working stays open.
+//! A merged ticket with a card or link open, a pull request still open, or a session still working stays open; so does
+//! one whose hold was cleared by hand after its idle session's last activity, until that session takes a turn.
 #![allow(clippy::assert_is_empty)]
 
 use crate::tests::notice_support::Told;
@@ -317,6 +318,104 @@ async fn a_merged_ticket_stays_open_while_its_session_works_or_anything_still_re
         rusqlite::params![KEY],
     );
     assert_eq!(fx.close(T0 + 7300.0).await, ["busy"]);
+}
+
+/// The 2026-12-20 case: every pull request merged and the main session cleared by hand the ticket's only wait card. The
+/// idle holder has not taken a turn since, so it never saw its hold go: the ticket stays open until its activity moves
+/// past the clear, then closes as before.
+#[tokio::test]
+async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_waits_for_its_sessions_next_turn() {
+    let fx = Fx::new();
+    fx.merged("held", "Les-Sherpas/app", 922);
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 50.0, KEY],
+    );
+    fx.sql(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts, cleared_ts, cleared_by, outcome)
+         VALUES (?, 'held', 'wait', 'probe', 'credentials', 'Ann', ?, ?, 'Lead', 'cleared: stale probe')",
+        rusqlite::params![KEY, T0, T0 + 100.0],
+    );
+    assert_eq!(fx.close(T0 + 130.0).await, NONE);
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 100.0, KEY],
+    );
+    assert_eq!(
+        fx.close(T0 + 160.0).await,
+        NONE,
+        "activity no later than the clear is not a turn after it"
+    );
+    assert_eq!(fx.closed(&["held"]), [false]);
+    assert!(!fx.retired("Ann"));
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 200.0, KEY],
+    );
+    assert_eq!(fx.close(T0 + 260.0).await, ["held"]);
+}
+
+/// A task link the main session dropped by hand holds the ticket the same way; one its target's close ended does not.
+#[tokio::test]
+async fn a_task_link_dropped_by_hand_waits_for_the_next_turn_and_one_the_engine_ended_does_not() {
+    let fx = Fx::new();
+    fx.merged("linked", "Les-Sherpas/app", 9);
+    fx.merged("ended", "Les-Sherpas/app", 10);
+    fx.ticket("x", "Ann", T0);
+    fx.sql(
+        "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, card_id, resolved_ts, resolved_by)
+         VALUES (?1, 'linked', 'x', 'r', 'Ann', ?2, 900, ?3, 'Lead'),
+                (?1, 'ended', 'x', 'r', 'Ann', ?2, 901, ?3, 'done:x')",
+        rusqlite::params![KEY, T0, T0 + 100.0],
+    );
+    assert_eq!(fx.close(T0 + 130.0).await, ["ended"]);
+}
+
+/// A card overlord's own engine ended (its condition held) is no hand clear: the merged ticket closes at once.
+#[tokio::test]
+async fn a_merged_ticket_whose_card_overlord_ended_closes_without_waiting_for_a_turn() {
+    let fx = Fx::new();
+    fx.merged("held", "Les-Sherpas/app", 9);
+    fx.sql(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts, cleared_ts, cleared_by, outcome)
+         VALUES (?, 'held', 'wait', 'probe', 'credentials', 'Ann', ?, ?, 'overlord', 'held')",
+        rusqlite::params![KEY, T0, T0 + 100.0],
+    );
+    assert_eq!(fx.close(T0 + 130.0).await, ["held"]);
+}
+
+/// An open `overlord-live` card waits for the user's upgrade of overlordd, which may never come within the ticket's life:
+/// alone it does not keep a merged ticket open. Beside another open card, the ticket stays open.
+#[tokio::test]
+async fn a_merged_ticket_whose_only_open_card_is_overlord_live_closes() {
+    let fx = Fx::new();
+    fx.merged("live", "Les-Sherpas/app", 9);
+    fx.sql(
+        "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+         VALUES (?1, 'live', 'wait', 'overlord-live', 'abc123', 'Waits for abc123 to be live', 'Ann', ?2),
+                (?1, 'live', 'wait', 'pr-merged', NULL, 'the release', 'Ann', ?2)",
+        rusqlite::params![KEY, T0],
+    );
+    assert_eq!(fx.close(T0 + 60.0).await, NONE);
+    fx.sql(
+        "UPDATE blockers SET cleared_ts=?, cleared_by='overlord', outcome='held' WHERE workspace=? AND name='pr-merged'",
+        rusqlite::params![T0 + 100.0, KEY],
+    );
+    assert_eq!(fx.close(T0 + 130.0).await, ["live"]);
+}
+
+/// A gone holder takes no turn: a hand clear does not keep its merged ticket open.
+#[tokio::test]
+async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_closes_when_its_session_is_gone() {
+    let fx = Fx::new();
+    fx.merged("left", "Les-Sherpas/app", 9);
+    fx.sql(
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts, cleared_ts, cleared_by, outcome)
+         VALUES (?, 'left', 'wait', 'probe', 'credentials', 'Ann', ?, ?, 'Lead', 'cleared: stale')",
+        rusqlite::params![KEY, T0, T0 + 100.0],
+    );
+    fx.gone.store(true, Ordering::SeqCst);
+    assert_eq!(fx.close(T0 + 130.0).await, ["left"]);
 }
 
 /// A merged ticket whose session is gone (the host knows no such home) has nobody left to settle: it closes.

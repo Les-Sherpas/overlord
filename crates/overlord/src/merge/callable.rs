@@ -104,7 +104,7 @@ pub async fn tell_callable(
             return;
         }
     };
-    let planned = plan(&s.db(), key);
+    let planned = plan(&s.db(), key, now);
     let callable = match planned {
         Ok(plan) => plan.callable,
         Err(e) => {

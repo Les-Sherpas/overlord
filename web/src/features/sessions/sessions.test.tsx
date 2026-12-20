@@ -20,11 +20,6 @@ const PROJECT = "/test/workspace";
 /** The fixture's own clock (`T0 + 20` of the suite it was captured from), so every "ago" is stable. */
 const NOW = 1_800_000_020_000;
 const SNAPSHOT: Snapshot = snapshotOf(fixture);
-/** The fixture with its one ask coming from the main session, the only asks the panel draws. */
-const MAIN_ASKS: Snapshot = snapshotOf({
-  ...fixture,
-  asks: fixture.asks.map((a) => ({ ...a, session: "Lead" })),
-});
 
 /** The fixture with `patch` applied to the status session `name`. */
 function withStatus(name: string, patch: Record<string, unknown>): Snapshot {
@@ -391,6 +386,62 @@ describe("the Tasks page", () => {
     expect(row.queryByRole("button", { name: /CI \d+\/\d+ done/u })).toBeNull();
   });
 
+  it("draws no CI bar for a pull request closed without merging and reads it as closed, while an open one beside it keeps its bar", () => {
+    const run = (name: string, state: string) => ({
+      finished: null,
+      name,
+      started: state === "queued" ? null : Math.floor(Date.now() / 1000) - 60,
+      state,
+      usual: null,
+    });
+    const checks = (runs: unknown[]) => ({
+      fail: [],
+      head: "h1",
+      ignored: 0,
+      pass: 0,
+      pending: runs.length,
+      runs,
+    });
+    renderPanel(
+      snapshotOf({
+        ...fixture,
+        table: {
+          ...fixture.table,
+          subjects: fixture.table.subjects.map((s) =>
+            s.slug === "cache-bust"
+              ? {
+                  ...s,
+                  links: [
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "queued"), run("rust", "queued")]),
+                      link: 70,
+                      pr: 6352,
+                      state: "closed",
+                    },
+                    {
+                      ...s.links[0],
+                      checks: checks([run("lint", "running")]),
+                      link: 71,
+                      pr: 6360,
+                      state: "open",
+                    },
+                  ],
+                }
+              : s,
+          ),
+        },
+      }),
+    );
+    const row = within(rowOf("Bust the asset cache"));
+    const bars = row.getAllByRole("button", { name: /CI \d+\/\d+ done/u });
+    expect(bars).toHaveLength(1);
+    expect(bars[0]?.getAttribute("aria-label")).toContain("#6360");
+    expect(row.queryByRole("button", { name: /#6352.*CI/u })).toBeNull();
+    expect(row.getByText("closed")).toBeTruthy();
+    expect(row.getByText(/overlord #6352 closed without merging$/u)).toBeTruthy();
+  });
+
   it("draws a ticket's main CI and queue build under its branch CI, told apart by label", () => {
     const run = (name: string, state: string) => ({
       finished: null,
@@ -505,14 +556,6 @@ describe("the Tasks page", () => {
   it("keeps an open ticket whose session is retired, with no word of its session", () => {
     renderPanel(withSession("Bob", { retired: "2027-01-15T08:00:05Z" }));
     expect(rowOf("Bust the asset cache").textContent).not.toContain("Bob");
-  });
-
-  it("draws only the main session's asks above the table, never a worker's", () => {
-    renderPanel();
-    expect(screen.queryByRole("region", { name: "Asks" })).toBeNull();
-    cleanup();
-    renderPanel(MAIN_ASKS);
-    expect(within(screen.getByRole("region", { name: "Asks" })).getByText("Ship it?")).toBeTruthy();
   });
 
   it("keeps the table live beside a ticket's panel: another row swaps it, Escape closes it", async () => {
@@ -679,6 +722,7 @@ describe("the Tasks page", () => {
       raised: "2027-01-15T08:00:00Z",
       raised_by: "Bob",
       done_button: false,
+      will_not_fire: null,
       rule: null,
       rung: 0,
       session: "Bob",
@@ -699,14 +743,14 @@ describe("the Tasks page", () => {
     expect(chip?.getAttribute("aria-label")).toBe("Waiting on merge");
     expect(chip?.textContent).toBe("Merge");
     const condition = row.querySelector("[data-slot=task-condition]");
-    expect(condition?.textContent).toBe("until #306 merges");
+    expect(condition?.textContent).toBe("Waits for PR #306 on overlord to merge");
     expect(chip?.closest("td")).toBe(condition?.closest("td"));
     expect(row.textContent).not.toContain("waiting");
     await userEvent.click(within(row).getByText("Bust the asset cache"));
     const panel = screen.getByRole("region", { name: "Bust the asset cache" });
     const state = panel.querySelector("[data-slot=ticket-state]")?.textContent ?? "";
     expect(state).toContain("Merge");
-    expect(state).toContain("#306 merges");
+    expect(state).toContain("Waits for PR #306 on overlord to merge");
     expect(state).toContain("A card holds it.");
   });
 
@@ -739,6 +783,7 @@ describe("the Tasks page", () => {
               raised: "2027-01-15T08:00:00Z",
               raised_by: "Bob",
               done_button: false,
+              will_not_fire: null,
               rule: null,
               rung: 0,
               session: "Bob",
@@ -756,7 +801,7 @@ describe("the Tasks page", () => {
     const row = rowOf("Bust the asset cache");
     expect(row.querySelector("[data-slot=task-status]")?.textContent).toBe("Waiting");
     const condition = row.querySelector<HTMLElement>("[data-slot=task-condition]");
-    expect(condition?.textContent).toBe("until staging-green");
+    expect(condition?.textContent).toBe("Waits until the staging deploy is green");
     if (condition === null) {
       throw new Error("no condition");
     }
@@ -865,30 +910,13 @@ describe("the Tasks page", () => {
     expect(within(table()).queryByText("Fix the login redirect")).toBeNull();
   });
 
-  it("opens the main session's oldest ask on A, but not while the reader types", async () => {
-    const before = getReaderRequest()?.seq ?? 0;
-    renderPanel(MAIN_ASKS);
-    await userEvent.click(screen.getByRole("textbox", { name: "Search" }));
-    await userEvent.keyboard("a");
-    expect(getReaderRequest()?.seq ?? 0).toBe(before);
-    await userEvent.keyboard("{Escape}{Escape}");
-    await userEvent.keyboard("a");
-    expect(getReaderRequest()?.seq).toBeGreaterThan(before);
-  });
-
-  it("with the one-key shortcuts off, A opens nothing and no control names A or /", async () => {
+  it("with the one-key shortcuts off, the search names no / key", () => {
     setSingleKeys(false);
-    const before = getReaderRequest()?.seq ?? 0;
     try {
-      renderPanel(MAIN_ASKS);
-      const [answer] = await screen.findAllByRole("button", { name: /^Open .*ask/u });
-      expect(answer?.getAttribute("aria-keyshortcuts")).toBeNull();
-      expect(answer?.getAttribute("title")).toBeNull();
+      renderPanel();
       const search = screen.getByRole("textbox", { name: "Search" });
       expect(search.getAttribute("aria-keyshortcuts")).toBeNull();
       expect(search.getAttribute("placeholder")).not.toMatch(/^\//u);
-      await userEvent.keyboard("a");
-      expect(getReaderRequest()?.seq ?? 0).toBe(before);
     } finally {
       setSingleKeys(true);
     }
@@ -1104,13 +1132,6 @@ describe("the Tasks page", () => {
     expect(within(dialog).queryByText(/working on it/iu)).toBeNull();
   });
 
-  it("says 'No asks left' once the main session's last ask is answered", () => {
-    const { rerender } = renderPanel(MAIN_ASKS);
-    expect(screen.queryByText("No asks left")).toBeNull();
-    rerender(snapshotOf({ ...fixture, asks: [] }));
-    expect(screen.getByText("No asks left")).toBeTruthy();
-  });
-
   it("heads itself in the workspace's word for tasks, the toolbar inside its header", () => {
     renderPanel();
     const header = screen.getByRole("heading", { level: 1, name: "Tasks" }).closest("header");
@@ -1200,7 +1221,9 @@ describe("what a ticket waits on", () => {
     expect(chipOf("Ticket row-dep")).toEqual(["task", "Waiting on task"]);
     expect(chipOf("Ticket row-wrap")).toEqual(["not-started", "Not started"]);
     const dep = rowOf("Ticket row-dep");
-    await userEvent.click(within(dep).getByRole("link", { name: /task cache-bust closes/u }));
+    await userEvent.click(
+      within(dep).getByRole("link", { name: /task “Bust the asset cache” to close/u }),
+    );
     expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
   });
 

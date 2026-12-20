@@ -312,6 +312,24 @@ export const ParkedTicketPanel: Story = {
   },
 };
 
+/** The main session asking too: no Asks panel above the table; its ask is the Questions dock's, the count stays the task rows'. */
+export const MainSessionAsking: Story = {
+  args: {
+    snapshot: snapshotOf({
+      ...ACTIVITY_SNAPSHOT,
+      asks: [...ACTIVITY_SNAPSHOT.asks, { ...DEE_ASK, id: 3, session: "Lead", slug: null }],
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.queryByRole("region", { name: "Asks" })).toBeNull();
+    await expect(canvas.getByText("asking you").closest("li")?.textContent).toBe("2asking you");
+  },
+};
+
+/** The main session asking, in the dark. */
+export const MainSessionAskingDark: Story = { ...MainSessionAsking, globals: { theme: "dark" } };
+
 /** The same page in the dark. */
 export const Dark: Story = { globals: { theme: "dark" } };
 
@@ -420,6 +438,7 @@ function cardWait(
       raised: "2027-01-15T08:00:00Z",
       raised_by: "Bob",
       done_button: false,
+      will_not_fire: null,
       rule: null,
       rung: 0,
       session: "Bob",
@@ -553,6 +572,41 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
           },
         ),
       }),
+      statusRow("R20", "gcs-recordings", "Record the GCS recordings", {
+        progress: 0.5,
+        summary: "Waits for Peppy to pick it up.",
+        waiting: cardWait(
+          "wait",
+          { kind: "probe", ref: "session-turn-started" },
+          {
+            probe: {
+              args: { session: "Peppy" },
+              broken: false,
+              checks: 1,
+              description: "Passes once the session starts a turn.",
+              name: "session-turn-started",
+              next: null,
+              reasons: null,
+              review: "catalog",
+              script: "",
+              title: "",
+            },
+            will_not_fire: "Peppy is idle",
+          },
+        ),
+      }),
+      statusRow("R21", "login-route", "Drop the old login route", {
+        links: [
+          taskLink(33, "les-sherpas/sherpas-front-static", {
+            pr: 412,
+            slot: 412,
+            slot_state: "ready",
+          }),
+        ],
+        progress: 1,
+        summary: "Done; the pull request waits to merge.",
+        waiting: cardWait("wait", { kind: "merged", ref: "les-sherpas/sherpas-front-static#412" }),
+      }),
       statusRow("R9", "guard-push", "Push the hotfix to main", {
         progress: 0.6,
         summary: "The guard refused a push to main.",
@@ -589,6 +643,37 @@ const STATUS_SNAPSHOT: Snapshot = snapshotOf({
     ],
   },
 });
+
+/**
+ * One open ticket with a superseded pull request (closed without merging, its 11 checks never run) beside the open one
+ * that replaced it: only the open one draws CI progress, the closed one reads "closed". Synthetic data.
+ */
+const CLOSED_PR_SNAPSHOT: Snapshot = snapshotOf({
+  ...fixture,
+  asks: [],
+  table: {
+    ...fixture.table,
+    subjects: [
+      statusRow("S1", "recordings-to-gcs", "Move recordings to GCS", {
+        links: [
+          taskLink(41, "les-sherpas/sherpas-api", {
+            checks: withRuns({ fail: [], pass: 0, pending: 11, queued: 11 }),
+            pr: 6352,
+            state: "closed",
+          }),
+          taskLink(42, "les-sherpas/sherpas-api", {
+            checks: withRuns({ fail: [], pass: 5, pending: 3 }),
+            pr: 6360,
+            state: "open",
+          }),
+        ],
+      }),
+    ],
+  },
+});
+
+/** A ticket's closed, superseded pull request drawn as closed, with no CI bar, beside its open replacement. */
+export const ClosedPullRequestBesideAnOpenOne: Story = { args: { snapshot: CLOSED_PR_SNAPSHOT } };
 
 /** The Status column's every kind of row, light. */
 export const StatusColumn: Story = { args: { snapshot: STATUS_SNAPSHOT } };

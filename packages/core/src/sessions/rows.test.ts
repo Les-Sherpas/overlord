@@ -56,18 +56,34 @@ describe("heldMark", () => {
 
   it("names the card a quiet ticket waits on, aged from its last read turns", () => {
     const held = ticket({
-      card: { id: "B12" },
+      card: { clears: { kind: "checks", ref: "o/r#3" }, id: "B12", owner: null, prose: "" },
       detail: "",
       kind: "blocker",
       text: "wait-pr-checks-done",
     });
-    expect(heldOn(held)).toBe("waiting on B12");
-    expect(heldMark(held, NOW)).toBe("as of 2h ago, waiting on B12");
+    expect(heldOn(held)).toBe("waits on a PR");
+    expect(heldMark(held, NOW)).toBe("as of 2h ago, waits on a PR");
+  });
+
+  it("says who a guard card waits on as the status sentence does: the user", () => {
+    const guard = ticket({
+      card: {
+        clears: { kind: "moved-on", ref: "w1" },
+        id: "B13",
+        kind: "rule",
+        owner: null,
+        prose: "",
+      },
+      detail: "",
+      kind: "blocker",
+      text: "rule",
+    });
+    expect(heldOn(guard)).toBe("waits for you");
   });
 
   it("names the task a quiet ticket waits on", () => {
     expect(heldOn(ticket({ detail: "", kind: "dep", text: "Waits on v", ticket: "v" }))).toBe(
-      "waiting on v",
+      "waits on a task",
     );
   });
 

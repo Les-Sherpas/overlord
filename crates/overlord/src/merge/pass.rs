@@ -699,6 +699,14 @@ impl Pass for SlotsPass {
                     tracing::info!("overlordd: slots {key}: post-merge CI: {}", e.message());
                 }
                 tell_callable(s, &self.exec, &mut self.lanes, &key, &heads, now).await;
+                if let Err(e) =
+                    super::slots::tell_no_pr_blockers(&s.db, s.notify.as_ref(), &key, now).await
+                {
+                    tracing::info!(
+                        "overlordd: slots {key}: slots blocking with no pull request: {}",
+                        e.message()
+                    );
+                }
             }
             let quota = &s.github.ledger().quota;
             if let Err(e) =

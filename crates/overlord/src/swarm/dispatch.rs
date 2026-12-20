@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::Swarm;
 use super::brief_notice::{Notice, brief_notice, notice_delivered};
+use super::follow_overlap::{Continuation, continuation, tell_predecessor, warning};
 use super::fresh::{between_tickets, fresh_for_ticket};
 use super::handoff::handoff;
 use super::panes::session_dir;
@@ -332,6 +333,10 @@ pub async fn dispatch(
         Some(follows) => handoff(&s.db(), key, follows, s.now())?,
         None => String::new(),
     };
+    let continuation = match d.follows {
+        Some(follows) => Some(continuation(&s.db(), key, follows, d.body)?),
+        None => None,
+    };
     let job = Job {
         s,
         exec,
@@ -340,7 +345,39 @@ pub async fn dispatch(
         todos: &todos,
         handoff: &handoff,
     };
-    dispatch_assigned(job, &repo).await
+    let mut out = dispatch_assigned(job, &repo).await?;
+    if let (Some(follows), Some(continuation)) = (d.follows, continuation) {
+        answer_continuation(s, d.slug, follows, &continuation, &mut out).await;
+    }
+    Ok(out)
+}
+
+/// A dispatch that follows a ticket: its answer gains `overlaps` (empty when none) and, when some, a `warning`; the
+/// predecessor's session, when it is open and has one, is told once that this ticket follows it. A notice that cannot
+/// be delivered is logged: the ticket already started.
+async fn answer_continuation(
+    s: &Swarm,
+    slug: &str,
+    follows: &str,
+    continuation: &Continuation,
+    out: &mut Value,
+) {
+    if let Some(session) = &continuation.session
+        && let Err(e) = tell_predecessor(
+            s.notify.as_ref(),
+            session,
+            follows,
+            slug,
+            &continuation.overlaps,
+        )
+        .await
+    {
+        tracing::info!("dispatch {slug}: {session} not told: {}", e.message());
+    }
+    out["overlaps"] = json!(continuation.overlaps);
+    if let Some(warning) = warning(follows, &continuation.overlaps) {
+        out["warning"] = warning.into();
+    }
 }
 
 /// One dispatch under way: the swarm, the runner and the workspace, what is sent, and what rides with it.

@@ -5,6 +5,7 @@ import { byHandLabel, clearsLabel, kindLabel, sortBlockers, toneOf, worstTone } 
 const card = (id: string, raised: string, tone = "info"): BlockerJson => ({
   detail: null,
   done_button: false,
+  will_not_fire: null,
   id,
   kind: "wait",
   name: "wait-pr-checks-done",

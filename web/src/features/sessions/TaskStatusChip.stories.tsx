@@ -36,7 +36,13 @@ export const WithCondition: Story = {
       <div className="flex flex-col items-start gap-0.5">
         <TaskStatusChip status={{ condition: null, detail: null, key: "merge" }} vocab={vocab} />
         <TaskConditionLine
-          condition={{ hint: null, text: "#306 merges", ticket: null }}
+          condition={{
+            actor: "pr",
+            hint: null,
+            stuck: null,
+            text: "Waits for PR #306 on overlord to merge",
+            ticket: null,
+          }}
           ticketLink={() => ({ follow: () => undefined, href: "#" })}
         />
       </div>
@@ -47,8 +53,10 @@ export const WithCondition: Story = {
         />
         <TaskConditionLine
           condition={{
+            actor: "other",
             hint: "Exits 0 once the nightly build is green.",
-            text: "nightly-green ran",
+            stuck: null,
+            text: "Waits until nightly-green ran",
             ticket: null,
           }}
           ticketLink={() => ({ follow: () => undefined, href: "#" })}
@@ -57,7 +65,13 @@ export const WithCondition: Story = {
       <div className="flex flex-col items-start gap-0.5">
         <TaskStatusChip status={{ condition: null, detail: null, key: "task" }} vocab={vocab} />
         <TaskConditionLine
-          condition={{ hint: null, text: "port-the-queue closes", ticket: "port-the-queue" }}
+          condition={{
+            actor: "task",
+            hint: null,
+            stuck: null,
+            text: "Waits for task “port-the-queue” to close",
+            ticket: "port-the-queue",
+          }}
           ticketLink={() => ({ follow: () => undefined, href: "#" })}
         />
       </div>
