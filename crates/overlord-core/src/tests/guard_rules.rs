@@ -1411,6 +1411,109 @@ fn a_plain_push_to_a_protected_branch_follows_the_ladder_and_is_recorded() {
     assert_eq!(on_main.pushed.borrow().as_slice(), ["o/r@main"]);
 }
 
+/// A force push to a protected branch is read per branch as git applies the flags (`--force`, `-f`, a `+` refspec, a
+/// bare lease, a lease per ref, pinned or not) and judged by what the probe's `guard.push-force` answer allows: under
+/// `pinned-lease` only `--force-with-lease=<branch>:<sha>`, under `any` every force; a deletion and `--prune` stay
+/// refused whatever it says. Each one let through is recorded with how it forced.
+#[test]
+fn a_force_push_follows_the_force_mode_and_is_recorded_with_its_lease() {
+    const SHA: &str = "abcdef0123456789abcdef0123456789abcdef01";
+    let forces = [
+        "git push --force origin main",
+        "git push -f origin main",
+        "git push -uf origin HEAD:main",
+        "git push origin +main",
+        "git push --force-with-lease origin main",
+        "git push --force-with-lease=main origin main",
+        "git push --force-with-lease=main:origin/main origin main",
+        "git push --force-with-lease=main:abc origin main",
+        "git push --force-with-lease=main:abcdef0 --force origin main",
+    ];
+    let pinned = [
+        format!("git push --force-with-lease=main:{SHA} origin main"),
+        format!("git push --force-with-lease=refs/heads/main:{SHA} origin HEAD:main"),
+        format!("git push --force-with-lease=main:{SHA} --force-if-includes origin main"),
+    ];
+    let deletions = [
+        "git push origin :main",
+        "git push origin --delete main",
+        "git push -d origin main",
+        "git push origin +:main",
+        "git push --prune origin main",
+    ];
+    let world = |force: Option<&str>| {
+        let mut spec = vec![
+            ("config", "remote.origin.url", "git@github.com:o/r.git"),
+            ("push", "o/r@main", ""),
+        ];
+        if let Some(force) = force {
+            spec.push(("force", "o/r@main", force));
+        }
+        World::with(&spec)
+    };
+    for (force, passes_unpinned, passes_pinned) in [
+        (None, false, false),
+        (Some("pinned-lease"), false, true),
+        (Some("any"), true, true),
+    ] {
+        let w = world(force);
+        for command in forces {
+            let want = (!passes_unpinned).then_some("git-push-protected");
+            assert_eq!(check(command, &w, &ann()), want, "{force:?}: {command}");
+        }
+        for command in &pinned {
+            let want = (!passes_pinned).then_some("git-push-protected");
+            assert_eq!(check(command, &w, &ann()), want, "{force:?}: {command}");
+        }
+        for command in deletions {
+            assert_eq!(
+                check(command, &w, &ann()),
+                Some("git-push-protected"),
+                "{force:?}: {command}"
+            );
+        }
+        assert_eq!(check("git push origin main", &w, &ann()), None, "plain");
+    }
+    let any = world(Some("any"));
+    for command in [
+        "git push --force origin main",
+        "git push origin +main",
+        format!(
+            "git push --force-with-lease=main:{} origin main",
+            SHA.to_ascii_uppercase()
+        )
+        .as_str(),
+        "git push origin main",
+    ] {
+        assert_eq!(check(command, &any, &ann()), None, "{command}");
+    }
+    assert_eq!(
+        any.pushed.borrow().as_slice(),
+        [
+            "o/r@main force".to_owned(),
+            "o/r@main force".to_owned(),
+            format!("o/r@main lease:{SHA}"),
+            "o/r@main".to_owned(),
+        ]
+    );
+    // A lease on another ref forces nothing here: the push to `main` is a plain one, `guard.push`'s.
+    let leased = world(Some("pinned-lease"));
+    assert_eq!(
+        check(
+            &format!("git push --force-with-lease=feat:{SHA} origin main"),
+            &leased,
+            &ann()
+        ),
+        None
+    );
+    assert_eq!(leased.pushed.borrow().as_slice(), ["o/r@main"]);
+    // Each branch a push forces is its own question: `master` has no force answer.
+    assert_eq!(
+        check("git push --force origin main master", &any, &ann()),
+        Some("git-push-protected")
+    );
+}
+
 /// Defining an alias runs nothing: a push the alias would make is not recorded, so under `ask-every-time` the yes is
 /// still there for the push that calls it.
 #[test]
@@ -1850,8 +1953,18 @@ fn map_branch(dir: &str, branch: &str) -> std::collections::BTreeMap<String, Opt
 }
 
 #[test]
-fn a_force_push_a_deletion_a_pattern_and_an_unreadable_remote_stay_refused_at_every_level() {
+fn a_force_push_under_the_default_mode_a_deletion_a_pattern_and_an_unreadable_remote_stay_refused()
+{
     let allowed = pusher();
+    // `--force-if-includes` alone forces nothing (git ignores it without a lease): a plain push, the ladder's.
+    assert_eq!(
+        check(
+            "git push --force-if-includes origin main",
+            &pusher(),
+            &ann()
+        ),
+        None
+    );
     for command in [
         "git push -f origin main",
         "git push --force origin main",

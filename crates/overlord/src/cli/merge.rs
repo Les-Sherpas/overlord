@@ -1827,9 +1827,45 @@ async fn push_request(mut ctx: Ctx) -> Result<Output, Error> {
         instead: "ask the session that holds the work to request it",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let level = {
-        let db = k.db();
-        push_grants::request(&db, &k.key, &repo, &branch, &caller, ctx.now)?
+    let (level, body) = if force {
+        let tips = push_grants::Tips {
+            old: old.as_deref(),
+            new: new.as_deref(),
+        };
+        let mode = {
+            let db = k.db();
+            push_grants::request_force(&db, &k.key, &repo, &branch, &caller, tips, ctx.now)?
+        };
+        let shown =
+            |sha: Option<&str>| sha.map_or_else(|| "unknown".to_owned(), |s| format!("`{s}`"));
+        let flags = [("old", &old), ("new", &new)]
+            .iter()
+            .filter_map(|(name, sha)| sha.as_ref().map(|s| format!(" --{name} {s}")))
+            .collect::<String>();
+        (
+            mode,
+            format!(
+                "{caller} asks to FORCE-push `{branch}` of {repo}: it rewrites the branch's history (old tip {}, new tip \
+                 {}). `{FORCE_PUSH}` is `{mode}`; the yes covers one force push and stands for the `{PROTECTED_PUSH}` \
+                 yes. If the user says yes: `merge push ask --repo {repo} --branch {branch} --session {caller} \
+                 --force{flags}`.",
+                shown(old.as_deref()),
+                shown(new.as_deref()),
+            ),
+        )
+    } else {
+        let level = {
+            let db = k.db();
+            push_grants::request(&db, &k.key, &repo, &branch, &caller, ctx.now)?
+        };
+        (
+            level,
+            format!(
+                "{caller} asks to `git push` to `{branch}` of {repo} (a plain push; a force push is asked with `force`, \
+                 a deletion stays refused); `{PROTECTED_PUSH}` is `{level}`. If the user says yes: `merge push ask \
+                 --repo {repo} --branch {branch} --session {caller}`."
+            ),
+        )
     };
     let subject = if force {
         format!("{repo}@{branch} (force)")

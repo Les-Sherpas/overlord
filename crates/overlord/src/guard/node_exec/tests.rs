@@ -202,6 +202,111 @@ fn pushed_details(db: &Db) -> Vec<String> {
 /// with `guard.push` at `off` (so a plain push goes through): what passes, and that each push let through lands in the
 /// audit trail with how it forced. A deletion is refused in every mode.
 #[test]
+fn each_force_push_mode_lets_through_only_its_force_pushes_and_records_them() {
+    let lease = format!("--force-with-lease=main:{SHA}");
+    let cases: [(&str, ExecBody); 7] = [
+        ("plain", push_main(&[], "HEAD:main")),
+        ("--force", push_main(&["--force"], "HEAD:main")),
+        ("+main", push_main(&[], "+HEAD:main")),
+        (
+            "bare lease",
+            push_main(&["--force-with-lease"], "HEAD:main"),
+        ),
+        (
+            "unpinned lease",
+            push_main(&["--force-with-lease=main"], "HEAD:main"),
+        ),
+        ("pinned lease", push_main(&[lease.as_str()], "HEAD:main")),
+        ("deletion", push_main(&["--delete"], "main")),
+    ];
+    for (mode, passes) in [
+        ("refuse", ["plain"].as_slice()),
+        ("ask", &["plain"]),
+        ("with-lease", &["plain", "pinned lease"]),
+        (
+            "allow",
+            &[
+                "plain",
+                "--force",
+                "+main",
+                "bare lease",
+                "unpinned lease",
+                "pinned lease",
+            ],
+        ),
+    ] {
+        let db = world();
+        store_value(&db, KEY, PROTECTED_PUSH, "off", T0).unwrap();
+        store_value(&db, KEY, FORCE_PUSH, mode, T0).unwrap();
+        for (name, body) in &cases {
+            let ran = verdict(&db, body).is_none();
+            assert_eq!(ran, passes.contains(name), "{mode}: {name}");
+            if !ran {
+                assert_refused(&db, body, "git-push-protected");
+            }
+        }
+        let forced = passes.len() - 1;
+        let details = pushed_details(&db);
+        assert_eq!(details.len(), passes.len(), "{mode}: {details:?}");
+        assert_eq!(
+            details.iter().filter(|d| d.starts_with("force")).count(),
+            forced,
+            "{mode}: {details:?}"
+        );
+        if passes.contains(&"pinned lease") {
+            assert!(
+                details.iter().any(
+                    |d| d == &format!("force (lease on {}) at {FORCE_PUSH} {mode}", &SHA[..12])
+                ),
+                "{mode}: {details:?}"
+            );
+        }
+    }
+}
+
+/// Under `ask`, a force push waits for the user's yes to that branch for that session; the yes lets one force push
+/// through, of any kind, and that push spends it. `guard.push` at `on` refuses every force push whatever the mode.
+#[test]
+fn an_ask_force_yes_covers_one_force_push_and_guard_push_on_refuses_them_all() {
+    let db = world();
+    store_value(&db, KEY, PROTECTED_PUSH, "ask-every-time", T0).unwrap();
+    store_value(&db, KEY, FORCE_PUSH, "ask", T0).unwrap();
+    let force = push_main(&["--force"], "HEAD:main");
+    assert_refused(&db, &force, "git-push-protected");
+    crate::merge::push_grants::grant_force(
+        &db,
+        KEY,
+        "o/r",
+        "main",
+        LEAD,
+        crate::merge::push_grants::Tips {
+            old: Some("aaaaaaa"),
+            new: Some("bbbbbbb"),
+        },
+        LEAD,
+        T0,
+    )
+    .unwrap();
+    assert_refused(&db, &push_main(&[], "HEAD:main"), "git-push-protected");
+    assert_eq!(verdict(&db, &force), None, "the force yes lets it through");
+    assert_eq!(
+        pushed_details(&db),
+        [format!("force (no lease) at {FORCE_PUSH} ask")]
+    );
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(&db, &push_main(&["--delete"], "main"), "git-push-protected");
+
+    store_value(&db, KEY, PROTECTED_PUSH, "on", T0).unwrap();
+    store_value(&db, KEY, FORCE_PUSH, "allow", T0).unwrap();
+    assert_refused(&db, &force, "git-push-protected");
+    assert_refused(
+        &db,
+        &push_main(&[&format!("--force-with-lease=main:{SHA}")], "HEAD:main"),
+        "git-push-protected",
+    );
+}
+
+#[test]
 fn a_command_whose_push_target_lives_in_the_node_s_git_state_is_refused_not_guessed() {
     let db = world();
     let text = verdict(&db, &shell("cd /repo && git push")).unwrap();

@@ -568,6 +568,60 @@ mod tests {
     /// A force yes waits for the user's click, its card saying FORCE, only where one is given: `guard.push-force` at
     /// `ask` and `guard.push` not `on`. Elsewhere the verb answers by itself (a refusal), and no card asks for nothing.
     #[test]
+    fn a_force_push_yes_waits_for_the_user_only_under_the_ask_mode() {
+        let typed = words(&[
+            "merge",
+            "push",
+            "ask",
+            "--repo",
+            "o/r",
+            "--branch",
+            "main",
+            "--session",
+            "Ann",
+            "--force",
+            "--old",
+            "aaaaaaa",
+            "--new",
+            "bbbbbbb",
+        ]);
+        let inputs = Inputs::default();
+        let main = main_session();
+        let force_call = |db: &Db| {
+            gate(
+                db,
+                &Call {
+                    path: "merge push ask",
+                    ..call(&typed, &inputs, &main, Hand::Token, 1.0)
+                },
+            )
+        };
+        for (level, mode, waits) in [
+            ("ask-every-time", "ask", true),
+            ("off", "ask", true),
+            ("on", "ask", false),
+            ("off", "refuse", false),
+            ("off", "with-lease", false),
+            ("off", "allow", false),
+        ] {
+            let db = ladder_at(level);
+            store_value(&db, "/w", "guard.push-force", mode, 0.0).unwrap();
+            let gated = force_call(&db);
+            assert_eq!(gated.is_err(), waits, "{level} {mode}: {gated:?}");
+            if waits {
+                let id = approval_of(&gated.unwrap_err());
+                let card = list(&db, 1.0)
+                    .unwrap()
+                    .into_iter()
+                    .find(|a| a.id == id)
+                    .unwrap();
+                assert!(card.why.contains("FORCE"), "{}", card.why);
+                assert!(card.argv.iter().any(|w| w == "aaaaaaa"), "{:?}", card.argv);
+            }
+        }
+    }
+
+    #[test]
     fn an_approval_binds_the_exact_call_and_its_requester() {
         let db = ladder_at("ask-every-time");
         let typed = words(&[

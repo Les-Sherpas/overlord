@@ -1042,6 +1042,26 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
+        label: |_| "Force push to a protected branch".to_owned(),
+        note: |_| {
+            "Whether a session may force-push (`--force`, `-f`, `+branch`, `--force-with-lease`) to main, master or the \
+             default branch. The row above must let it push to that branch too: under `on` every force push is refused. \
+             Refuse: never. Ask: refused until the user says yes to that force push of that branch for that session \
+             (the session asks with `merge push request` and `force`; the main session gives it with `merge push ask` \
+             and `force` on your word); the yes stands for the row above's and its push spends it. With a pinned lease: \
+             only `--force-with-lease=<branch>:<sha>` goes through; `--force` and a lease with no sha stay refused. \
+             Allow: any force push. Each force push let through is recorded on its ticket. A branch deletion stays \
+             refused whatever this says."
+                .to_owned()
+        },
+        options: FORCE_PUSH_OPTIONS,
+        ..plain(
+            FORCE_PUSH,
+            Section::Merge,
+            choice(FORCE_PUSH_DEFAULT, &FORCE_PUSH_MODES),
+        )
+    },
+    StoredSpec {
         label: |_| "Push ask once until revoked: minutes a yes lasts".to_owned(),
         note: |_| {
             "An `ask until revoked` yes to push covers its branch this many minutes and then lapses, unless the user \
