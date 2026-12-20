@@ -312,6 +312,24 @@ export const ParkedTicketPanel: Story = {
   },
 };
 
+/** The main session asking too: no Asks panel above the table; the asks show as each row's chip and the summary's count. */
+export const MainSessionAsking: Story = {
+  args: {
+    snapshot: snapshotOf({
+      ...ACTIVITY_SNAPSHOT,
+      asks: [...ACTIVITY_SNAPSHOT.asks, { ...DEE_ASK, id: 3, session: "Lead", slug: null }],
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.queryByRole("region", { name: "Asks" })).toBeNull();
+    await expect(canvas.getByText("asking you")).toBeTruthy();
+  },
+};
+
+/** The main session asking, in the dark. */
+export const MainSessionAskingDark: Story = { ...MainSessionAsking, globals: { theme: "dark" } };
+
 /** The same page in the dark. */
 export const Dark: Story = { globals: { theme: "dark" } };
 

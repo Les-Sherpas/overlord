@@ -1,5 +1,4 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
-import { useEffect, useRef, useState } from "react";
 import { useLiveChanges } from "../table/liveChanges";
 import { readAlerts } from "../workspace/alerts";
 import { type PanelRow, panelRows, subjectRow } from "./rows";
@@ -7,14 +6,12 @@ import { ticketFacts } from "./status";
 import { taskStatusKeyOf } from "./taskStatus";
 
 /**
- * What the Tasks page reads from the snapshot: the panel, the main session's asks, the table's rows with the state
- * changes a live update just made, the alerts, the ticket whose panel is open (`shown`, by
- * slug) and the polite announcement when the last ask is answered.
+ * What the Tasks page reads from the snapshot: the asks, the table's rows with the state changes a live update just
+ * made, the alerts and the ticket whose panel is open (`shown`, by slug).
  */
 export function useTicketsPage(snapshot: Snapshot, shown: string | null, now: number) {
   const vocab = snapshot.vocab;
   const main = snapshot.table.workspace.main ?? null;
-  const mainAsks = snapshot.asks.filter((a) => a.session === main);
   const fresh = panelRows(snapshot);
   const changes = useLiveChanges(
     fresh,
@@ -29,20 +26,12 @@ export function useTicketsPage(snapshot: Snapshot, shown: string | null, now: nu
           const from = changes.get(r.subject.slug);
           return from === undefined ? r : { ...r, from };
         });
-  const hadAsks = useRef(mainAsks.length > 0);
-  const [announcement, announce] = useState("");
-  useEffect(() => {
-    announce(hadAsks.current && mainAsks.length === 0 ? "No asks left" : "");
-    hadAsks.current = mainAsks.length > 0;
-  }, [mainAsks.length]);
   const openSubject =
     shown === null ? null : (snapshot.table.subjects.find((s) => s.slug === shown) ?? null);
   return {
     alerts: readAlerts(snapshot, now),
-    announcement,
     asks: snapshot.asks,
     main,
-    mainAsks,
     openRow:
       openSubject === null ? null : subjectRow(openSubject, ticketFacts(snapshot), snapshot.asks),
     rows,

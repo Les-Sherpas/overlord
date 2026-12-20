@@ -20,10 +20,8 @@ import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { usePanelFocus } from "@/features/table/panelParts";
 import { useDataTable } from "@/features/table/useDataTable";
 import { Alerts } from "@/features/workspace/Alerts";
-import { Asks } from "@/features/workspace/Asks";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { followInApp } from "@/lib/links";
-import { useMediaQuery } from "@/lib/media";
 import { useReducedMotion } from "@/lib/motion";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { panelColumns } from "./columns";
@@ -42,11 +40,11 @@ export const TICKETS_VIEW: View = {
 };
 
 /**
- * The Tasks page (`/tasks`): its header bar (the title and the table's toolbar), then what is the user's own (the main
- * session's asks, the alerts), then one flat table of the tickets: the open ones, what needs
- * the eye first, then the closed ones, folded. No row is a session and none names one: which session runs a ticket, and
- * how sessions are reused, is machinery the logs keep. A ticket's row opens its panel beside the table. A opens the main
- * session's oldest ask; when the last one is answered, "No asks left" is said aloud.
+ * The Tasks page (`/tasks`): its header bar (the title and the table's toolbar), then the alerts, then one flat table
+ * of the tickets: the open ones, what needs the eye first, then the closed ones, folded. No row is a session and none
+ * names one: which session runs a ticket, and how sessions are reused, is machinery the logs keep. A ticket's row opens
+ * its panel beside the table. Open asks are the Questions dock's: the page shows them only as each row's chip and the
+ * summary bar's "asking you" count.
  */
 
 export function TicketsPage({
@@ -84,13 +82,7 @@ export function TicketsPage({
   /** Switches the view; absent where the page has no Graph view to offer. */
   readonly onMode?: (mode: TasksMode) => void;
 }) {
-  const { alerts, announcement, asks, main, mainAsks, openRow, rows, vocab } = useTicketsPage(
-    snapshot,
-    shown,
-    now,
-  );
-  // A phone has no use for a key hint.
-  const coarse = useMediaQuery("(pointer: coarse)");
+  const { alerts, asks, main, openRow, rows, vocab } = useTicketsPage(snapshot, shown, now);
   const chatLink = (name: string) => {
     const link = sessionLink(name, project);
     return { follow: () => open(link), href: hrefOf(link) };
@@ -232,10 +224,6 @@ export function TicketsPage({
           title={title}
           toolbar={list.toolbar}
         />
-        <p aria-live="polite" className="sr-only">
-          {announcement}
-        </p>
-        <Asks asks={mainAsks} shortcut={!coarse} />
         <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
         {rows.length === 0 ? null : (
           <Pulse
