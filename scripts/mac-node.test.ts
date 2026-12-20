@@ -351,7 +351,12 @@ esac
     );
     writeFileSync(join(share(), "node.env"), "HUB_HOST=hub.tail.example\nHUB_PORT=8080\n");
     // This release's compose.yml, which `pull` installs (the route tests run against the real file).
-    writeFileSync(join(share(), "compose.yml"), readFileSync(join(DIR, "compose.yml")));
+    const compose = readFileSync(join(DIR, "compose.yml"), "utf8");
+    // The vault node's service arrives with its own change; until the base has it, the script only needs the name.
+    writeFileSync(
+      join(share(), "compose.yml"),
+      /^ {2}vault:/mu.test(compose) ? compose : `${compose}\n  vault: {}\n`,
+    );
     socket(secretive);
     // The helper's agent: loaded, its port open (fake launchctl, nc).
     script("launchctl", `echo "$@" >>"$HOME/launchctl.log"`);
@@ -455,6 +460,14 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     );
     expect(up().status).toBe(0);
     expect(readFileSync(join(conf, "vault.token"), "utf8")).toBe(vaultToken);
+  });
+
+  it("starts a release without a vault service as before, with no vault volume", () => {
+    joined("");
+    writeFileSync(join(share(), "compose.yml"), "services: {}\n");
+    expect(up().status).toBe(0);
+    expect(composeUps()[0]).toEndWith("up -d --remove-orphans");
+    expect(readFileSync(join(home, "docker.log"), "utf8")).not.toContain("overlord-vault-home");
   });
 
   it("keeps the vault node at 0 until its volume holds an identity", () => {

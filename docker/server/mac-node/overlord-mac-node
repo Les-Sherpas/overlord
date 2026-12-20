@@ -277,10 +277,13 @@ up() {
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
   mkdir -p "$upgrade/queue"
   prepare_volume "$img"
-  prepare_vault_volume "$img"
   local scale=()
-  # Unjoined, the vault node would only crash and restart: it waits for `vault setup`.
-  vault_joined "$img" || scale+=(--scale vault=0)
+  # A release before the vault node (a rollback to one) has neither the service nor the overlord-vault account.
+  if grep -q '^  vault:' "$share/compose.yml"; then
+    prepare_vault_volume "$img"
+    # Unjoined, the vault node would only crash and restart: it waits for `vault setup`.
+    vault_joined "$img" || scale+=(--scale vault=0)
+  fi
   if [ "$(hub_route)" = direct ]; then
     # An older release's compose.yml ignores HUB_ADDR and would leave the hub's name on a forwarder this starts at 0.
     grep -q 'HUB_ADDR' "$share/compose.yml" || die "the installed compose.yml predates OVERLORD_NODE_HUB_ROUTE=direct: pull a release that has it"
@@ -569,6 +572,7 @@ vault_setup() {
   [ -n "$img" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
   [ -x "$share/overlord-mac-helper" ] || die "no $share/overlord-mac-helper: \`overlord-mac-node pull <tag>\` first"
   need docker python3
+  grep -q '^  vault:' "$share/compose.yml" || die "the installed compose.yml has no vault service: pull a release that has the vault node"
   op_email=$(setting OVERLORD_VAULT_OP_EMAIL)
   op_address=$(setting OVERLORD_VAULT_OP_ADDRESS)
   bw_email=$(setting OVERLORD_VAULT_BW_EMAIL)
