@@ -77,6 +77,7 @@ read)
   case $2 in
   'op://Private/GitHub/token') printf %s ghp_FAKEVALUE0000000000000000001 ;;
   'op://Private/GitHub/username') printf %s octocat-op ;;
+  'op://Private/GitHub/port') ;;
   'op://Private/GitHub Enterprise/token') printf %s ghe_FAKEVALUE000002 ;;
   'op://Work/AWS prod/access key') printf %s AKIAFAKEVALUE0003 ;;
   'op://Work/AWS prod/secret') printf %s aws-secret-FAKE-VALUE-42 ;;

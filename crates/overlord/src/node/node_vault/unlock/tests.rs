@@ -711,6 +711,31 @@ async fn a_malformed_blacklist_refuses_every_read_and_search() {
 }
 
 #[tokio::test]
+async fn a_read_naming_an_empty_field_is_refused_with_its_ref_and_fills_nothing() {
+    let rig = biometric().await;
+    open(&rig, Provider::OnePassword).await;
+    let answer = rig
+        .vault
+        .answer(read(&[
+            "op://Private/GitHub/token",
+            "op://Private/GitHub/port",
+        ]))
+        .await;
+    let VaultAnswer::Refused { code, detail } = answer else {
+        panic!("an empty field must be refused, got {answer:?}");
+    };
+    assert_eq!(code, VaultRefusal::BadRef);
+    assert!(
+        detail.contains("op://Private/GitHub/port") && detail.contains("empty"),
+        "the refusal names the empty ref: {detail}"
+    );
+    assert!(
+        !detail.contains("ghp_FAKEVALUE"),
+        "no value in a refusal: {detail}"
+    );
+}
+
+#[tokio::test]
 async fn a_ref_whose_item_cannot_be_resolved_is_never_read() {
     let rig = blacklisted(BLACKLIST).await;
     open(&rig, Provider::OnePassword).await;
