@@ -60,6 +60,7 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             runs: 3,
             since: Some("2026-12-06T08:00:00Z".to_owned()),
             error: "rsync: timeout\nsecond line".to_owned(),
+            episode: "1796544000.000:day0".to_owned(),
         }),
         backup_schedule: Some(BackupScheduleFact {
             cause: "off".to_owned(),
@@ -78,7 +79,7 @@ fn each_fact_becomes_one_alert_keyed_by_its_episode_in_the_order_the_panel_draws
             "subject:fix:assigned-no-turn:",
             "subject:fix:wait-released:2026-12-06T11:00:00Z",
             "checkout",
-            "backup:2026-12-06T08:00:00Z",
+            "backup:1796544000.000:day0",
             "backup-schedule:off",
         ]
     );
