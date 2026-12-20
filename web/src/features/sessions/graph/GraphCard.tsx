@@ -1,9 +1,9 @@
 import type { Vocab } from "@overlord/api/vocab";
 import type { TaskGraph, TaskGraphTask } from "@overlord/core/sessions/taskGraph";
 import { taskStatusOf } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import type { Ref } from "react";
 import { ProgressBar } from "../ProgressBar";
-import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { TaskStatusChip } from "../TaskStatusChip";
 
 /** What a task waits on, in task names rather than slugs: the card's and the needs-a-look list's second line. */

@@ -21,6 +21,7 @@ import {
   ticketFacts,
 } from "./status";
 import type { TaskStatusKey } from "./taskStatus";
+import { type WaitActor, waitSentence } from "./waitSentence";
 
 /** A ticket, its status, its session's activity and its watcher's state as every page draws them. */
 export type SubjectRow = {
@@ -89,38 +90,26 @@ const HELD_BY: Partial<Record<WaitingOn["kind"], string>> = {
  */
 export function heldOn(s: TableTicket): string | null {
   const w = s.waiting;
-  if (w === undefined) {
+  // Only a card or a dependency says who it waits on; any other hold's age is the fact worth reading.
+  if (
+    w === undefined ||
+    (w.card === undefined && w.kind !== "dep" && w.kind !== "ask" && w.kind !== "merge_awaits_user")
+  ) {
     return null;
   }
-  if (w.kind === "dep") {
-    return "waits on a task";
-  }
-  if (w.kind === "ask" || w.kind === "merge_awaits_user") {
-    return "waits for you";
-  }
-  const card = w.card;
-  if (card === undefined) {
-    return null;
-  }
-  if (card.owner === "user") {
-    return "waits for you";
-  }
-  switch (card.clears.kind) {
-    case "checks":
-    case "trunk-checks":
-    case "run":
-    case "merged":
-    case "outside-pr":
-      return "waits on a PR";
-    case "task":
-      return "waits on a task";
-    case "time":
-    case "window":
-      return "waits on a timer";
-    default:
-      return "waits on a session";
-  }
+  // The actor alone: it reads neither titles nor the clock.
+  return HELD_ON[waitSentence(s, w, { now: 0, titles: new Map(), vocab: {} }).actor];
 }
+
+/** Who a held state waits on, by the actor of its wait sentence. */
+const HELD_ON: Readonly<Record<WaitActor, string | null>> = {
+  other: null,
+  pr: "waits on a PR",
+  session: "waits on a session",
+  task: "waits on a task",
+  timer: "waits on a timer",
+  you: "waits for you",
+};
 
 /**
  * When a held state was last read from new turns: the state's own stamp (overlordd writes it on every read that found

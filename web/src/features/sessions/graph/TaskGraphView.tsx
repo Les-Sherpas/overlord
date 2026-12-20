@@ -9,6 +9,7 @@ import {
   type TaskGraph,
   type TaskGraphTask,
 } from "@overlord/core/sessions/taskGraph";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import {
   MOTION_DURATION_S,
   MOTION_EASE,
@@ -16,7 +17,6 @@ import {
   MOTION_FAST_S,
   MOTION_SLOW_S,
 } from "@overlord/core/tokens/motion";
-import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { NetworkIcon, XIcon } from "lucide-react";

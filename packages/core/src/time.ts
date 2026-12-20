@@ -91,7 +91,9 @@ export function spanTwo(ms: number): string {
     return head;
   }
   const rest = Math.floor((s - count * first[1]) / second[1]);
-  return rest === 0 ? head : `${head} ${narrow(second[0], second[2]).format({ [`${second[0]}s`]: rest })}`;
+  return rest === 0
+    ? head
+    : `${head} ${narrow(second[0], second[2]).format({ [`${second[0]}s`]: rest })}`;
 }
 
 /** `12m ago`, `in 12m`. */

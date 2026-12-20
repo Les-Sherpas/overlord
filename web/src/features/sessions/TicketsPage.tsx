@@ -6,8 +6,8 @@ import type { PanelRow } from "@overlord/core/sessions/rows";
 import { type GraphGroup, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
-import type { View } from "@overlord/core/table/view";
 import { waitContextOf } from "@overlord/core/sessions/waitSentence";
+import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
@@ -200,9 +200,9 @@ export function TicketsPage({
               now={now}
               onClose={() => show(null)}
               ref={peek}
-               progress={progress}
-               row={openRow}
-               waits={waits}
+              progress={progress}
+              row={openRow}
+              waits={waits}
               ticketLink={ticketLink}
             />
           )}

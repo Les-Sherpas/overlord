@@ -8,6 +8,7 @@ import {
   type TaskGraphTask,
 } from "@overlord/core/sessions/taskGraph";
 import { TASK_STATUSES, taskStatusOf, taskStatusShort } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { word } from "@overlord/core/vocab";
 import { ChevronDownIcon, CircleHelpIcon } from "lucide-react";
 import { useState } from "react";
@@ -15,7 +16,6 @@ import { Button } from "@/components/atoms/Button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/atoms/Popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { TaskStatusChip } from "../TaskStatusChip";
-import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { reasonOf } from "./GraphCard";
 import { type DotLook, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
 

@@ -209,7 +209,10 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
   const ref = card.clears.ref;
   const session = holderOf(ref ?? card.session, ctx);
   if (card.kind === "wait" && card.owner === "user" && card.clears.kind === "live") {
-    return sentence("you", `Waits for you: upgrade overlord so ${ref?.slice(0, 7) ?? "its commit"} goes live`);
+    return sentence(
+      "you",
+      `Waits for you: upgrade overlord so ${ref?.slice(0, 7) ?? "its commit"} goes live`,
+    );
   }
   switch (card.clears.kind) {
     case "checks": {
@@ -246,7 +249,10 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
         ? sentence("task", `Waits for another ${word(ctx.vocab, "ticket")} to close`)
         : sentence("task", `Waits for ${ticketName(ref, ctx)} to close`, { ticket: ref });
     case "moved-on":
-      return sentence("you", `Waits for you: the guard refused ${session}'s call; allow it, or ${session} moves on`);
+      return sentence(
+        "you",
+        `Waits for you: the guard refused ${session}'s call; allow it, or ${session} moves on`,
+      );
     case "declared":
       return sentence("session", `Waits for ${session} to record what it waits on`);
     case "declared-or-works":
@@ -264,7 +270,9 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
   const prose = card.prose.trim();
   const what = prose === "" ? "a step by hand" : prose;
   if (card.owner === "user" || card.clears.ref === "user") {
-    return sentence("you", `Waits for you: ${what}`, { hint: card.done_button ? "Press Done once it is." : null });
+    return sentence("you", `Waits for you: ${what}`, {
+      hint: card.done_button ? "Press Done once it is." : null,
+    });
   }
   const owner = card.owner ?? word(ctx.vocab, "main-session");
   return sentence("other", `Waits for ${owner}: ${what}`);
@@ -274,7 +282,11 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
  * The sentence of what overlordd says a ticket waits on (`Subject.waiting`). A card says it from what clears it; every
  * other fact is named by its kind, with overlordd's own sentence as the hint.
  */
-export function waitSentence(ticket: TableTicket, waiting: WaitingOn, ctx: WaitContext): WaitSentence {
+export function waitSentence(
+  ticket: TableTicket,
+  waiting: WaitingOn,
+  ctx: WaitContext,
+): WaitSentence {
   const scope: Scope = { ...ctx, links: ticket.links, session: ticket.session ?? null };
   if (waiting.card !== undefined) {
     return cardSentence(waiting.card, scope);
@@ -296,10 +308,17 @@ function factSentence(waiting: WaitingOn, ctx: Scope): WaitSentence {
       return sentence("session", `Starts once ${session}'s current turn ends`, { hint });
     case "queued":
       return other === null
-        ? sentence("session", `Waits for ${session} to finish its current ${word(ctx.vocab, "ticket")}`, { hint })
-        : sentence("task", `Waits for ${session} to finish ${ticketName(other, ctx)} first`, { hint, ticket: other });
+        ? sentence(
+            "session",
+            `Waits for ${session} to finish its current ${word(ctx.vocab, "ticket")}`,
+            { hint },
+          )
+        : sentence("task", `Waits for ${session} to finish ${ticketName(other, ctx)} first`, {
+            hint,
+            ticket: other,
+          });
     case "session_gone":
-      return sentence("other", waiting.text, { hint });
+      return sentence("other", "Waits for a new session: its session is gone", { hint });
     case "blocker":
       return sentence("other", waiting.text, { hint });
     case "ask":
@@ -307,31 +326,50 @@ function factSentence(waiting: WaitingOn, ctx: Scope): WaitSentence {
     case "merge_awaits_user":
       return sentence("you", `Waits for you to approve merging ${prPhrase(pr)}`, { hint });
     case "rebase_needed":
-      return sentence("pr", `Waits for ${session} to rebase ${prPhrase(pr)} onto its base`, { hint });
+      return sentence("pr", `Waits for ${session} to rebase ${prPhrase(pr)} onto its base`, {
+        hint,
+      });
     case "dep":
       return other === null
         ? sentence("task", `Waits for another ${word(ctx.vocab, "ticket")} to close`, { hint })
         : sentence("task", `Waits for ${ticketName(other, ctx)} to close`, { hint, ticket: other });
     case "ci_failing":
-      return sentence("pr", `Waits for ${session} to fix the failing checks on ${prPhrase(pr)}`, { hint });
+      return sentence("pr", `Waits for ${session} to fix the failing checks on ${prPhrase(pr)}`, {
+        hint,
+      });
     case "ci_running":
-      return sentence("pr", `Waits for checks on ${prPhrase(pr)} to finish${checksTail(link)}`, { hint });
+      return sentence("pr", `Waits for checks on ${prPhrase(pr)} to finish${checksTail(link)}`, {
+        hint,
+      });
     case "merge_preparing":
-      return sentence("pr", `Waits for ${session} to mark ${prPhrase(pr)} ready to merge`, { hint });
+      return sentence("pr", `Waits for ${session} to mark ${prPhrase(pr)} ready to merge`, {
+        hint,
+      });
     case "merge_call":
       return sentence("pr", `Waits for its merge call: ${prPhrase(pr)} is ready`, { hint });
     case "merge_called":
       return sentence("pr", `Waits for overlord to land ${prPhrase(pr)}`, { hint });
     case "merge_expired":
-      return sentence("pr", `Waits for ${session} to requeue ${prPhrase(pr)}: its merge call ran out`, {
-        hint,
-      });
+      return sentence(
+        "pr",
+        `Waits for ${session} to requeue ${prPhrase(pr)}: its merge call ran out`,
+        {
+          hint,
+        },
+      );
     case "base_busy":
       return other === null
         ? sentence("pr", `Waits for another merge on its base to land first`, { hint })
-        : sentence("pr", `Waits for ${ticketName(other, ctx)} to merge first`, { hint, ticket: other });
+        : sentence("pr", `Waits for ${ticketName(other, ctx)} to merge first`, {
+            hint,
+            ticket: other,
+          });
     case "unknown":
-      return sentence("other", `Nothing recorded that it waits on: ask ${session} where it stands`, { hint });
+      return sentence(
+        "other",
+        `Nothing recorded that it waits on: ask ${session} where it stands`,
+        { hint },
+      );
     default:
       return waiting.kind satisfies never;
   }

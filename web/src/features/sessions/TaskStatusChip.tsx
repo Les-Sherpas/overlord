@@ -1,5 +1,4 @@
 import type { Vocab } from "@overlord/api/vocab";
-import type { WaitActor } from "@overlord/core/sessions/waitSentence";
 import {
   TASK_STATUS_TONE,
   type TaskCondition,
@@ -8,6 +7,7 @@ import {
   taskStatusShort,
   taskStatusWord,
 } from "@overlord/core/sessions/taskStatus";
+import type { WaitActor } from "@overlord/core/sessions/waitSentence";
 import { cn } from "cn";
 import {
   ActivityIcon,

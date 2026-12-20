@@ -1258,7 +1258,9 @@ describe("what a ticket waits on", () => {
     expect(chipOf("Ticket row-dep")).toEqual(["task", "Waiting on task"]);
     expect(chipOf("Ticket row-wrap")).toEqual(["not-started", "Not started"]);
     const dep = rowOf("Ticket row-dep");
-    await userEvent.click(within(dep).getByRole("link", { name: /task “Bust the asset cache” to close/u }));
+    await userEvent.click(
+      within(dep).getByRole("link", { name: /task “Bust the asset cache” to close/u }),
+    );
     expect(screen.getByRole("region", { name: "Bust the asset cache" })).toBeTruthy();
   });
 

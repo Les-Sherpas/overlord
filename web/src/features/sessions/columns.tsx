@@ -6,12 +6,7 @@ import { attentionOf } from "@overlord/core/sessions/attention";
 import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
 import { linkDetail, linkEndedUnmerged, linksSortValue } from "@overlord/core/sessions/links";
 import { progressText } from "@overlord/core/sessions/progress";
-import {
-  heldAt,
-  heldMark,
-  type PanelRow,
-  type SubjectRow,
-} from "@overlord/core/sessions/rows";
+import { heldAt, heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
 import { stalledReason } from "@overlord/core/sessions/stagnation";
 import { isOpen } from "@overlord/core/sessions/status";
 import {
@@ -21,6 +16,7 @@ import {
   taskStatusOf,
   taskStatusWord,
 } from "@overlord/core/sessions/taskStatus";
+import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { agoPast, instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
 import { TriangleAlertIcon } from "lucide-react";
@@ -38,7 +34,6 @@ import { LinksCell } from "./LinksCell";
 import { NodeBadge } from "./NodeBadge";
 import { ProgressBar } from "./ProgressBar";
 import { TaskMenu } from "./TaskMenu";
-import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import { TaskConditionLine, TaskStatusChip } from "./TaskStatusChip";
 
 /** The bands the table groups its tickets in, in its order: the open ones, then the closed ones. */

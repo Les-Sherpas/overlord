@@ -109,7 +109,11 @@ describe("a wait as one sentence", () => {
   it("names a merge wait's pull request by number and repository, with its checks while they run", () => {
     const checks = { ...NO_CHECKS, pass: 5, pending: 1 };
     expect(
-      waitSentence(ticket([link({ checks })]), card({ kind: "merged", ref: "Les-Sherpas/oh-my-pi#30" }), CTX),
+      waitSentence(
+        ticket([link({ checks })]),
+        card({ kind: "merged", ref: "Les-Sherpas/oh-my-pi#30" }),
+        CTX,
+      ),
     ).toMatchObject({
       actor: "pr",
       stuck: null,
@@ -162,7 +166,10 @@ describe("a wait as one sentence", () => {
       actor: "you",
       text: "Waits for you: answer its session's question",
     });
-    const parked = card({ kind: "hand", ref: "user" }, { kind: "parked", owner: "user", prose: "sign the DPA" });
+    const parked = card(
+      { kind: "hand", ref: "user" },
+      { kind: "parked", owner: "user", prose: "sign the DPA" },
+    );
     expect(waitSentence(ticket(), parked, CTX)).toMatchObject({
       actor: "you",
       text: "Waits for you: sign the DPA",
