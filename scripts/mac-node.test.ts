@@ -751,7 +751,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
       expect(composeUps()).toHaveLength(1);
     });
 
-    it("the account already added, one window asks the master password alone, one window asks the master password alone", () => {
+    it("the account already added, one window asks the master password alone, checked by op before sealing", () => {
       joined(OP);
       writeFileSync(join(home, "op-accounts"), '[{"url":"team.1password.com"}]');
       fakeHelper({ capabilities: { out: caps(true) } }, ["MASTER-PW"]);
@@ -801,7 +801,7 @@ printf '%s\\n%s\\n%s\\n' "$code" "$(printf '%s' "$out" | base64 | tr -d '\\n')" 
 
     const BW = "OVERLORD_VAULT_BW_EMAIL=me@x.com\n";
 
-    it("Bitwarden: a two-step demand is answered from a second sheet, the code the only secret on a command line", () => {
+    it("Bitwarden: a two-step demand is answered from a second window, the code the only secret on a command line", () => {
       joined(BW);
       writeFileSync(join(home, "bw-says"), "Two-step login code required. Use --code.\n");
       fakeHelper({ capabilities: { out: caps(true) } }, ["MASTER-PW", "123456"]);
