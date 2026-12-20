@@ -7,12 +7,15 @@ import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -104,39 +107,73 @@ const compiles = (): number =>
     ? readFileSync(join(home, "compiles"), "utf8").split("\n").length - 1
     : 0;
 
-describe("compose.yml", () => {
-  it("hides the home's Mac-side controls from every service that mounts the home", () => {
-    type Mount = string | { type?: string; source?: string; target?: string };
-    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
-      services: Record<string, { volumes?: Mount[] }>;
-    };
-    const home = "${OVERLORD_NODE_HOST_HOME}";
-    const hidden = [
-      ".config/overlord-mac-node",
-      ".local/share/overlord-mac-node",
-      ".local/state/overlord-mac-node",
-      "Library/LaunchAgents",
-      "Library/Caches/overlord-mac-helper",
-      "Library/Logs/overlord-mac-helper",
-      ".local/bin",
-      ".orbstack",
-    ];
-    // The home itself, as a long-syntax bind or a short `<home>:<target>[:<mode>]` string.
-    const homeSource = /^\$\{OVERLORD_NODE_HOST_HOME(:\?[^}]*)?\}\/?$/u;
-    const mountsHome = (m: Mount): boolean =>
-      typeof m === "string"
-        ? homeSource.test(m.split(/:(?![?])/u)[0] ?? "")
-        : m.type === "bind" && homeSource.test(m.source ?? "");
-    const homeServices = Object.entries(compose.services).filter(([, s]) =>
-      (s.volumes ?? []).some(mountsHome),
-    );
-    expect(homeServices.map(([name]) => name).sort()).toEqual(["node", "relay-forward"]);
-    for (const [name, service] of homeServices) {
-      const masked = (service.volumes ?? [])
-        .filter((m): m is Exclude<Mount, string> => typeof m === "object" && m.type === "tmpfs")
-        .map((m) => m.target);
-      expect({ name, masked }).toEqual({ name, masked: hidden.map((p) => `${home}/${p}`) });
+type ComposeMount =
+  | string
+  | { type?: string; source?: string; target?: string; read_only?: boolean };
+type ComposeFile = {
+  services: Record<
+    string,
+    { volumes?: ComposeMount[]; environment?: Record<string, string>; network_mode?: string }
+  >;
+};
+const composeFile = (path = join(DIR, "compose.yml")): ComposeFile =>
+  Bun.YAML.parse(readFileSync(path, "utf8")) as ComposeFile;
+
+/** compose's interpolation of `${VAR}`, `${VAR:-default}` and `${VAR:?error}`, innermost first, from `vars`. */
+function interpolate(text: string, vars: Record<string, string>): string {
+  const inner = /\$\{([A-Z0-9_]+)(?::([-?])([^{}]*))?\}/u;
+  let out = text;
+  for (let m = inner.exec(out); m; m = inner.exec(out)) {
+    const [whole, name = "", op, arg = ""] = m;
+    const value = vars[name] ?? "";
+    if (op === "?" && value === "") throw new Error(`${name} unset: ${arg}`);
+    out = out.replace(whole, op === "-" && value === "" ? arg : value);
+  }
+  return out;
+}
+
+/** Each bind of `service` as `<source> -> <target> [ro]`, its paths interpolated from `vars`. */
+function binds(compose: ComposeFile, service: string, vars: Record<string, string>): string[] {
+  return (compose.services[service]?.volumes ?? []).flatMap((m) => {
+    // A short-syntax entry is a named volume here; a path source would be a bind the test must see.
+    if (typeof m === "string") {
+      expect({ service, mount: m }).toEqual({
+        service,
+        mount: expect.stringMatching(/^[a-z-]+:/u),
+      });
+      return [];
     }
+    if (m.type !== "bind") return [];
+    const ro = m.read_only === true ? " ro" : "";
+    return [`${interpolate(m.source ?? "", vars)} -> ${interpolate(m.target ?? "", vars)}${ro}`];
+  });
+}
+
+describe("compose.yml", () => {
+  it("lets only the vault node mount the vault's token and its directory, never the node or a forwarder", () => {
+    const compose = composeFile();
+    const mounts = (name: string): string => JSON.stringify(compose.services[name]?.volumes ?? []);
+    for (const name of Object.keys(compose.services).filter((n) => n !== "vault")) {
+      expect({ name, vaultToken: mounts(name).includes("vault.token") }).toEqual({
+        name,
+        vaultToken: false,
+      });
+      expect({ name, vaultDir: mounts(name).includes("overlord-mac-node/vault") }).toEqual({
+        name,
+        vaultDir: false,
+      });
+      expect({ name, vaultRun: mounts(name).includes("vault-helper-run") }).toEqual({
+        name,
+        vaultRun: name === "vault-helper-bridge",
+      });
+    }
+    expect(mounts("vault")).toContain("vault.token");
+  });
+
+  it("gives the node no Mac SSH agent", () => {
+    const node = composeFile().services["node"];
+    expect(Object.keys(node?.environment ?? {})).not.toContain("SSH_AUTH_SOCK");
+    expect(JSON.stringify(node?.volumes ?? [])).not.toContain("ssh-auth.sock");
   });
 
   it("gives the node only the upgrade queue to write, never the follow job's own files", () => {
@@ -525,27 +562,97 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(readFileSync(join(home, "docker.log"), "utf8")).not.toContain("overlord-vault-home");
   });
 
-  it("makes every path compose.yml masks over the home before compose starts", () => {
+  it("makes relay-forward's endpoints directory before compose starts, and refuses a replica home that exposes the Mac's controls", () => {
     joined("");
     expect(up().status).toBe(0);
-    const compose = Bun.YAML.parse(readFileSync(join(DIR, "compose.yml"), "utf8")) as {
-      services: Record<string, { volumes?: (string | { type?: string; target?: string })[] }>;
-    };
-    const targets = new Set(
-      Object.values(compose.services).flatMap((s) =>
-        (s.volumes ?? []).flatMap((m) =>
-          typeof m === "object" && m.type === "tmpfs" ? [m.target ?? ""] : [],
-        ),
-      ),
-    );
-    expect(targets.size).toBeGreaterThan(0);
-    for (const target of targets) {
-      const path = target.replace("${OVERLORD_NODE_HOST_HOME}", home);
-      expect({ path, made: existsSync(path) && statSync(path).isDirectory() }).toEqual({
-        path,
-        made: true,
-      });
+    expect(statSync(join(home, ".omp/browser-relay/endpoints")).isDirectory()).toBe(true);
+    for (const bad of [
+      home,
+      join(home, ".config"),
+      join(home, "Library/LaunchAgents"),
+      join(home, ".ssh"),
+      "/tmp",
+    ]) {
+      rmSync(join(home, "secretive.sock"), { force: true });
+      joined(`OVERLORD_NODE_REPLICA_HOME=${bad}\n`);
+      const run = up();
+      expect({ bad, status: run.status }).toEqual({ bad, status: 1 });
+      expect(run.stderr.toString()).toContain("OVERLORD_NODE_REPLICA_HOME");
     }
+    // A symlink inside the home that leads to the home's config is resolved, not trusted.
+    symlinkSync(join(home, ".config"), join(home, "sneaky"));
+    rmSync(join(home, "secretive.sock"), { force: true });
+    joined(`OVERLORD_NODE_REPLICA_HOME=${join(home, "sneaky")}\n`);
+    expect(up().status).toBe(1);
+  });
+
+  it("hands compose a replica home inside the home, and nothing else of the home reaches the node", () => {
+    joined("");
+    expect(up().status).toBe(0);
+    const vars = Object.fromEntries(
+      nodeEnv()
+        .split("\n")
+        .filter((l) => l.includes("="))
+        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+    );
+    const real = realpathSync(home);
+    expect(vars["OVERLORD_NODE_HOME"]).toBe(join(real, ".overlord/home"));
+    const compose = composeFile();
+    const seen = [...binds(compose, "node", vars), ...binds(compose, "relay-forward", vars)];
+    // Every bind of a path under the home: the session folders, one token file, the upgrade directory (read-only, its
+    // queue/ writable), Secretive's socket (made in the home by the test), the relay's endpoint files (read-only).
+    const underHome = seen.filter((b) => b.startsWith(`${real}/`) || b.startsWith(`${home}/`));
+    expect(underHome.map((b) => b.replaceAll(real, "~").replaceAll(home, "~")).sort()).toEqual(
+      [
+        "~/.config/overlord-mac-node/helper.token -> /etc/overlord-mac-helper.token ro",
+        "~/.local/state/overlord-mac-node/upgrade -> /var/lib/overlord-node-upgrade ro",
+        "~/.local/state/overlord-mac-node/upgrade/queue -> /var/lib/overlord-node-upgrade/queue",
+        "~/.omp/browser-relay/endpoints -> /run/omp-browser-relay/endpoints ro",
+        "~/.overlord/home -> ~/.overlord/home",
+        "~/secretive.sock -> /run/secretive/socket.ssh",
+      ].sort(),
+    );
+    for (const b of seen) {
+      const [source = ""] = b.split(" -> ");
+      // No source is the home, an ancestor of a Mac-side control, or the node's config, share or state directory.
+      expect(source === real || source === home).toBe(false);
+      for (const control of [
+        ".config/overlord-mac-node",
+        ".local/share/overlord-mac-node",
+        "Library",
+        ".ssh",
+      ]) {
+        expect({ b, control, covers: `${real}/${control}/`.startsWith(`${source}/`) }).toEqual({
+          b,
+          control,
+          covers: false,
+        });
+      }
+    }
+  });
+
+  it("writes the node's own ssh and git files from node-home/, refusing a key name that is a path", () => {
+    joined("");
+    const src = join(home, ".config/overlord-mac-node/node-home");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "known_hosts"), "github.com ssh-ed25519 AAAA\n");
+    writeFileSync(join(src, "ssh-keys"), "github\nnetcup\n");
+    // The fake docker keeps the tar it is fed on stdin, and the key names it is handed.
+    script(
+      "docker",
+      `echo "$@" >>"$HOME/docker.log"; case "$*" in *"-i "*) cat >"$HOME/node-home.tar" ;; esac`,
+    );
+    cpSync(join(bin, "docker"), join(home, ".orbstack/bin/docker"));
+    expect(up().status).toBe(0);
+    const log = readFileSync(join(home, "docker.log"), "utf8");
+    expect(log).toContain("sh github netcup");
+    const listing = spawnSync("tar", ["-tf", join(home, "node-home.tar")]).stdout.toString();
+    expect(listing).toContain("known_hosts");
+    expect(listing).not.toContain("overlord-mac-node/helper.token");
+    writeFileSync(join(src, "ssh-keys"), "../../.ssh/id\n");
+    const bad = up();
+    expect(bad.status).toBe(1);
+    expect(bad.stderr.toString()).toContain("is not a key name");
   });
 
   it("keeps the vault node at 0 until its volume holds an identity", () => {
@@ -856,6 +963,34 @@ describe("overlord-mac-node pull under launchd's bare PATH", () => {
     const run = pull();
     expect(readFileSync(join(home, "sesame.log"), "utf8")).toStartWith("aws ecr-pull-overlord");
     expect(run.stderr.toString()).not.toContain("command not found");
+  });
+
+  it("pins no image the release key did not sign, so the follow job can apply nothing else", () => {
+    configured();
+    const reg = "123456789012.dkr.ecr.eu-west-3.amazonaws.com";
+    put(
+      join(home, ".local/bin"),
+      "sesame",
+      `case "$1" in aws) echo "AWS_ACCESS_KEY_ID=a AWS_SECRET_ACCESS_KEY=b AWS_SESSION_TOKEN=c" ;; *) echo pw ;; esac`,
+    );
+    put(
+      join(home, ".orbstack/bin"),
+      "curl",
+      `cat >/dev/null; echo '<Account>123456789012</Account>'`,
+    );
+    put(
+      join(home, ".orbstack/bin"),
+      "docker",
+      `case "$1 $2" in "image inspect") echo "${reg}/overlord-server@sha256:aa" ;; login*) cat >/dev/null ;; esac`,
+    );
+    put(join(home, ".orbstack/bin"), "cosign", `echo "$@" >>"$HOME/cosign.log"; exit 1`);
+    const run = pull();
+    expect(run.status).toBe(1);
+    expect(run.stderr.toString()).toContain("is not signed by");
+    expect(readFileSync(join(home, "cosign.log"), "utf8")).toContain(
+      `verify --key ${join(home, ".config/overlord-mac-node/cosign.pub")}`,
+    );
+    expect(existsSync(join(home, ".local/share/overlord-mac-node/images.env"))).toBe(false);
   });
 
   // The script also searches /usr/local/bin and /opt/homebrew/bin: a host with sesame there cannot run this case.

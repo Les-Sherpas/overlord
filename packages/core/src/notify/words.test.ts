@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BODY_CHARS, firstSentence, reasonParts, titleAndBody } from "./words";
+import { BODY_CHARS, reasonParts, titleAndBody } from "./words";
 
 describe("reasonParts", () => {
   it("keeps a short plain sentence as the body", () => {
@@ -42,20 +42,5 @@ describe("titleAndBody", () => {
       title: "A very long label without any separator close to its start: x",
     });
     expect(titleAndBody("overlord restarted")).toEqual({ title: "overlord restarted" });
-  });
-});
-
-describe("firstSentence", () => {
-  it("splits two short sentences into a title and a body", () => {
-    expect(firstSentence("Mimic is not ready. Its proxy needs attention in Settings.")).toEqual({
-      body: "Its proxy needs attention in Settings.",
-      title: "Mimic is not ready.",
-    });
-  });
-
-  it("leaves one sentence whole", () => {
-    expect(firstSentence("The clipboard is blocked for this page.")).toEqual({
-      title: "The clipboard is blocked for this page.",
-    });
   });
 });

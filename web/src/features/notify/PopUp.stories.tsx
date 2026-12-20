@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, within } from "storybook/test";
-import { postFailure, postNotice } from "@/lib/notify";
+import { postFailure } from "@/lib/notify";
 import { withNotices } from "../../../.storybook/notify";
 import { PopUp } from "./PopUp";
 
@@ -29,23 +29,6 @@ type Story = StoryObj<typeof meta>;
 export const Failure: Story = {
   play: async ({ canvasElement }) => {
     await expect(await within(canvasElement.ownerDocument.body).findByRole("alert")).toBeVisible();
-  },
-};
-
-/** A session's decision: a dialog with its two answers. */
-export const Decision: Story = {
-  parameters: {
-    notices: () =>
-      void postNotice({
-        action: { label: "Open", run: () => undefined },
-        area: "Ask",
-        body: "Ann asks whether to open the pull request now or wait for a second look.",
-        cause: "agent",
-        kind: "decision",
-        secondary: { label: "Later", run: () => undefined },
-        session: "Ann",
-        title: "Open the PR now?",
-      }),
   },
 };
 

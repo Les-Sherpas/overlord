@@ -30,11 +30,3 @@ export function titleAndBody(label: string): { readonly title: string; readonly 
     ? { body: label.slice(at + 2), title: label.slice(0, at) }
     : { title: label };
 }
-
-/** `text` as its first sentence and the rest: the title and the body of a message written as two short sentences. */
-export function firstSentence(text: string): { readonly title: string; readonly body?: string } {
-  const at = text.search(/[.!?] /u);
-  return at === -1
-    ? { title: text }
-    : { body: text.slice(at + 2).trim(), title: text.slice(0, at + 1) };
-}

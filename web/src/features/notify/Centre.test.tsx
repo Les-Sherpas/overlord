@@ -95,29 +95,6 @@ describe("the notification centre", () => {
     expect(screen.getByText("Opened PR #1204")).toBeTruthy();
   });
 
-  it("lists a decision under Needs you, above the groups, with its buttons", async () => {
-    const answers: string[] = [];
-    renderCentre();
-    act(() => {
-      fyi("FlimsyFranklin", undefined, "Opened PR #1204");
-      postNotice({
-        action: { label: "Delete", run: () => answers.push("delete") },
-        area: "Ask",
-        cause: "agent",
-        kind: "decision",
-        session: "PuzzledCarson",
-        title: "Delete 14 stale worktrees?",
-      });
-    });
-    const heading = await screen.findByRole("heading", { name: "Needs you" });
-    expect(heading.compareDocumentPosition(screen.getByText("Opened PR #1204"))).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(answers).toEqual(["delete"]);
-    expect(screen.queryByText("Delete 14 stale worktrees?")).toBeNull();
-  });
-
   it("lists the open asks from the snapshot as the home does, each only pointing at its Questions row", async () => {
     serve({
       "GET /api/snapshot": () => fixture,

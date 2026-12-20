@@ -18,7 +18,7 @@ socket). Runbook: `docs/plans/2026-12-15-mac-node-compose-runbook.md`.
 | 1Password/Bitwarden grants: `op`/`bw` signed in with the master password, keepalive (#173) | The vault node's container (`vault`, its own account and volume): workspace-wide windows opened by the helper's `unlock` (the master password sealed to a Touch ID key, `overlord-mac-node vault setup`); the node container holds no vault |
 | `node_exec` and its Touch ID confirm (`local_approval`) | Runs in the container (Linux), the confirm drawn by the helper's `confirm`; the Mac's files are there at their own paths (§3) |
 | Approved machine changes (`node_ask_approval`), `sudo` through an `osascript` askpass (`approval::PasswordPrompt`) | **Gone on a container node**: no `sudo`, and a change to the container is not a change to the Mac. The node answers `op_failed`, as any node without a password prompt does today |
-| Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; the user's home is bind-mounted at its own path, grants and confirms go through the helper |
+| Sessions `--on <mac>`: omp, the user's files, Touch ID | Sessions run in the container; only the replica home is bind-mounted, at its own path (§3), and confirms go through the helper |
 | Sesame step-up through Secretive's agent socket | The socket bind-mounted into the container (OrbStack forwards host Unix sockets: **disproved for launchd's helper socket**, §2; unproven for Secretive's); `SESAME_STEP_UP_AGENT=/run/secretive/socket.ssh` |
 | `ssh`/`git` with the Mac's agent | OrbStack's `/run/host-services/ssh-auth.sock` |
 | Mimic hub through the Mac's userspace tailscaled (SOCKS5 127.0.0.1:1057, socat forwarder on a lo0 alias) | A `hub-forward` service in the node's network namespace: socat 1.8 on 127.0.0.1:<hub port> → SOCKS5 `host.docker.internal:1057`. The Mac's tailscaled job stays; the lo0 alias and the Mac's socat go. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled): `OVERLORD_NODE_HUB_ROUTE=direct`, no forwarder (§3) |
@@ -86,11 +86,27 @@ The node reaches the helper when `OVERLORD_NODE_HELPER_SOCKET` names the socket 
   is the VM's, not the Mac's). `cap_drop: [ALL]` plus the entrypoint's `SETUID, SETGID`, `no-new-privileges`,
   no limit (OrbStack's VM size is the cap).
 - Mounts: the named volume `node-home` at `/var/lib/overlord` (state, identity, `op`'s and omp's config, cargo and bun
-  caches: on the VM's disk); the user's home (`OVERLORD_NODE_HOST_HOME`, default `$HOME`) at its own path, and the
-  replicas (`OVERLORD_NODE_HOME`) in it at the path the native node used (`~/.overlord/home`, or the host's
-  `overlord_node_replica_home`), so a session's files are the Mac's files; the helper socket at
-  `/run/overlord-mac-helper/helper.sock` (made by `helper-bridge`, §2) and its token file; Secretive's socket at `/run/secretive/socket.ssh`;
-  `/run/host-services/ssh-auth.sock` as `SSH_AUTH_SOCK`.
+  caches, and the sessions' `HOME`: on the VM's disk); of the Mac's home, **only the replica home**
+  (`OVERLORD_NODE_HOME`: `~/.overlord/home`, or the host's `overlord_node_replica_home`), read-write at its own path,
+  so a session's files are the Mac's files. `overlord-mac-node up` refuses a replica home that is the home, is outside
+  it, or holds or sits in `~/.config`, `~/.local/{bin,share/overlord-mac-node,state/overlord-mac-node}`, `~/Library`,
+  `~/.orbstack`, `~/.ssh` or `~/.omp` (symlinks resolved). Also mounted: the helper socket at
+  `/run/overlord-mac-helper/helper.sock` (made by `helper-bridge`, §2) and the one file `helper.token`; the upgrade
+  directory read-only with its `queue/` read-write; Secretive's socket at `/run/secretive/socket.ssh`. Nothing else of
+  the home is visible to the node: not the user's dotfiles, `~/.ssh`, `~/.gitconfig`, repositories outside the replica
+  home, hooks, other tools' config, the helper's vault token and directory, nor this node's own compose.yml, config,
+  LaunchAgents and scripts. There is no Mac SSH agent in the container. Sessions get their own `~/.ssh/config`,
+  `known_hosts`, ed25519 keys and `~/.gitconfig` in the volume, written by `overlord-mac-node node-home` (at each `up`)
+  from `~/.config/overlord-mac-node/node-home/` (`ssh_config`, `known_hosts`, `gitconfig`, `ssh-keys`), which the
+  overlord_node play fills; each key is made once in the volume and its public half printed for the destination to
+  authorize. `relay-forward` mounts only `~/.omp/browser-relay/endpoints`, read-only.
+
+  What a node command (`node_exec`, a session) cannot do, one test each (`scripts/mac-node.test.ts`): change what the
+  container mounts (compose.yml, config, plists and the upgrade directory outside `queue/` are not mounted); make the
+  follow job apply anything but a release newer than the pinned one that `pull` verified with the pinned cosign key;
+  reach the helper's privileged subcommands (the node token calls only `ask` and `confirm`;
+  the vault token is mounted into the vault node alone). Remaining trust: whoever can publish a release signed with the
+  pinned key can change the mounts.
 - `hub-forward`: `network_mode: service:node`, socat to the hub through the Mac's proxy; `extra_hosts` points the
   hub's name at 127.0.0.1. The hub's host and port come from the identity's `mimic_url`, written to `node.env` by
   `overlord-mac-node join`. A Mac on the tailnet itself (Tailscale.app, a TUN tailscaled) sets

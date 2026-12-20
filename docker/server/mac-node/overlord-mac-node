@@ -15,6 +15,9 @@
 #   overlord-mac-node follow                   the upgrade job: run the release the node asked for (LaunchAgent)
 #   overlord-mac-node install                  write and load the helper's and the upgrade job's LaunchAgents
 #   overlord-mac-node uninstall                unload and remove them, stop the node (its volume and settings stay)
+#   overlord-mac-node node-home                the node's own ssh keys, ssh config, known_hosts and gitconfig in its
+#                                              volume, from ~/.config/overlord-mac-node/node-home (also run by up);
+#                                              prints each key's public half
 #   overlord-mac-node vault setup [<code>]     the vault node: seal each provider's master password to a Touch ID key,
 #                                              join it (the code from `overlord node enroll <name>-vault`), add the
 #                                              vault accounts in its own volume (the Secret Key and master password
@@ -25,7 +28,14 @@
 # (the helper's sealed passwords and keys, and the vault node's blacklist.toml); ~/.local/share/overlord-mac-node/
 # (compose.yml and the helper's files from the image; node.env, written here from config and the enrollment's hub;
 # images.env, the image by digest, and images.env.previous); ~/.local/state/overlord-mac-node/upgrade (the node's
-# upgrade queue, contract of packaging/linux/overlord-upgrade.sh); the helper's launchd agent on 127.0.0.1:<OVERLORD_NODE_HELPER_PORT>.
+# upgrade queue, contract of packaging/linux/overlord-upgrade.sh); the helper's launchd agent on 127.0.0.1:<OVERLORD_NODE_HELPER_PORT>;
+# node-home/ (written by the overlord_node play, read by `node-home`): ssh_config, known_hosts, gitconfig, and ssh-keys,
+# one key name per line.
+#
+# What of the Mac the node container sees (compose.yml): the replica home (OVERLORD_NODE_REPLICA_HOME) read-write, the
+# helper token file, the upgrade directory read-only with its queue/ read-write, Secretive's socket. Nothing else of
+# the home: not the user's dotfiles, keys, agent or repositories, nor this script, its config, LaunchAgents or tokens.
+# Its sessions' HOME is the node's volume, whose ssh and git files `node-home` writes.
 #
 # config (KEY=VALUE): OVERLORD_NODE_NAME (the broker workload is overlord-node-<it>), OVERLORD_NODE_CENTRAL,
 # SESAME_URL, SESAME_PROXY (HTTPS_PROXY for sesame alone, if set), OVERLORD_NODE_SOCKS_PORT (default 1057),
@@ -215,10 +225,7 @@ write_env() {
   # socks: the hub's name is hub-forward, on 127.0.0.1 in the node's network namespace.
   [ -n "$hub_host" ] && [ "$route" = direct ] && hub_ip=$(hub_addr "$hub_host")
   home=$HOME
-  replicas=$(expand "$(setting OVERLORD_NODE_REPLICA_HOME)")
-  replicas=${replicas:-$HOME/.overlord/home}
-  case $replicas in "$home"/*) ;; *) die "OVERLORD_NODE_REPLICA_HOME=$replicas is outside $home, the only Mac path the node sees" ;; esac
-  mkdir -p "$replicas"
+  replicas=$(replica_home)
   secretive=$(expand "$(setting OVERLORD_NODE_SECRETIVE_SOCKET)")
   secretive=${secretive:-$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh}
   hostname=$(setting OVERLORD_NODE_HOSTNAME)
@@ -243,6 +250,69 @@ write_env() {
   mv -f "$share/node.env.new" "$share/node.env"
   # After the write: a join has used its code by now, and the hub it names must survive for the next `up`.
   [ -n "$hub_ip" ] || die "$hub_host does not resolve on this Mac: OVERLORD_NODE_HUB_ROUTE=direct needs the Mac on the tailnet with MagicDNS; \`overlord-mac-node up\` once it does"
+}
+
+# replica_home: OVERLORD_NODE_REPLICA_HOME (default ~/.overlord/home), made, with symlinks and `..` resolved, the one
+# directory of the home the node's sessions see read-write (compose.yml). Refused when it is the home, outside it, or
+# holds or sits in a place where a file the node writes would run as the user on the Mac: this script's config, files
+# and state, ~/Library (LaunchAgents), ~/.local/bin and ~/.orbstack (the launchd jobs' PATH), ~/.ssh, ~/.omp, ~/.config.
+replica_home() {
+  local r real_home p
+  r=$(expand "$(setting OVERLORD_NODE_REPLICA_HOME)")
+  r=${r:-$HOME/.overlord/home}
+  real_home=$(cd "$HOME" && pwd -P)
+  case $r in /*) ;; *) die "OVERLORD_NODE_REPLICA_HOME=$r is not an absolute path" ;; esac
+  mkdir -p "$r"
+  r=$(cd "$r" && pwd -P)
+  case $r in "$real_home"/?*) ;; *) die "OVERLORD_NODE_REPLICA_HOME=$r is not inside $real_home: the node sees it read-write, so it is a directory of the home, never the home itself" ;; esac
+  for p in .config .local/share/overlord-mac-node .local/state/overlord-mac-node .local/bin .orbstack Library .ssh .omp; do
+    case "$real_home/$p/" in "$r"/*) die "OVERLORD_NODE_REPLICA_HOME=$r holds ~/$p, which the node must never see: use a directory of its own (~/.overlord/home)" ;; esac
+    case "$r/" in "$real_home/$p"/*) die "OVERLORD_NODE_REPLICA_HOME=$r is inside ~/$p, which the node must never see: use a directory of its own (~/.overlord/home)" ;; esac
+  done
+  echo "$r"
+}
+
+# node_home <image>: the node's own ssh and git files in its volume (the sessions' HOME, /var/lib/overlord), from
+# $conf/node-home, which the node never sees: ssh_config, known_hosts and gitconfig replace ~/.ssh/config,
+# ~/.ssh/known_hosts and ~/.gitconfig when they differ; each name in ssh-keys ([a-z0-9_]+, one per line) is an ed25519
+# key ~/.ssh/id_ed25519_<name>, made once in the volume and never leaving it. Prints each key's public half: the
+# destination authorizes it. Run as overlord in a one-off container on the volume alone.
+node_home() {
+  local img=$1 src=$conf/node-home names=() n
+  [ -d "$src" ] || return 0
+  if [ -f "$src/ssh-keys" ]; then
+    while read -r n; do
+      [ -n "$n" ] || continue
+      [[ $n =~ ^[a-z0-9_]+$ ]] || die "$src/ssh-keys: '$n' is not a key name ([a-z0-9_]+)"
+      names+=("$n")
+    done <"$src/ssh-keys"
+  fi
+  tar -C "$src" -cf - . \
+    | docker run --rm -i --user overlord -e HOME=/var/lib/overlord -w /var/lib/overlord \
+      -e NODE_NAME="$(setting OVERLORD_NODE_NAME)" -v "$volume:/var/lib/overlord" --entrypoint /bin/sh "$img" -c '
+set -eu
+umask 077
+t=$(mktemp -d)
+tar -xf - -C "$t"
+mkdir -p .ssh
+chmod 0700 .ssh
+put() {
+  [ -f "$t/$1" ] || return 0
+  cmp -s "$t/$1" "$2" && return 0
+  cp "$t/$1" "$2.new"
+  chmod "$3" "$2.new"
+  mv -f "$2.new" "$2"
+  echo "overlord-mac-node: wrote the node'"'"'s $2"
+}
+put ssh_config .ssh/config 0600
+put known_hosts .ssh/known_hosts 0644
+put gitconfig .gitconfig 0644
+rm -rf "$t"
+for n in "$@"; do
+  k=.ssh/id_ed25519_$n
+  [ -f "$k" ] || ssh-keygen -q -t ed25519 -N "" -C "overlord-node ${NODE_NAME:-mac} $n" -f "$k"
+  echo "overlord-mac-node: ssh key $n: $(cat "$k.pub")"
+done' sh ${names[@]+"${names[@]}"} || die "could not write the node's ssh and git files into $volume"
 }
 
 # The named volume, owned by the image's overlord user (an empty volume takes root's /var/lib/overlord).
@@ -276,11 +346,10 @@ up() {
   secretive=$(sed -n 's/^OVERLORD_NODE_SECRETIVE_SOCKET=//p' "$share/node.env")
   [ -S "$secretive" ] || die "no Secretive socket at $secretive (OVERLORD_NODE_SECRETIVE_SOCKET in $conf/config)"
   mkdir -p "$upgrade/queue"
-  # compose.yml's tmpfs masks over the home: each target made here, never by Docker through the home's bind (which is
-  # read-only in relay-forward).
-  mkdir -p "$conf" "$share" "$state" "$HOME/Library/LaunchAgents" "$HOME/Library/Caches/overlord-mac-helper" \
-    "$HOME/Library/Logs/overlord-mac-helper" "$HOME/.local/bin" "$HOME/.orbstack"
+  # relay-forward's bind (compose refuses a missing source); omp's native host writes its endpoint files in it.
+  mkdir -p "$HOME/.omp/browser-relay/endpoints"
   prepare_volume "$img"
+  node_home "$img"
   local scale=()
   # A release before the vault node (a rollback to one) has neither the service nor the overlord-vault account.
   if grep -q '^  vault:' "$share/compose.yml"; then
@@ -713,10 +782,16 @@ case $cmd in
   follow) follow ;;
   install) install ;;
   uninstall) uninstall ;;
+  node-home)
+    [ -n "$(image)" ] || die "no $share/images.env: \`overlord-mac-node pull <tag>\` first"
+    need docker
+    prepare_volume "$(image)"
+    node_home "$(image)"
+    ;;
   vault)
     [ "${1:-}" = setup ] || { echo "usage: overlord-mac-node vault setup [<code>]" >&2; exit 2; }
     shift
     vault_setup "$@"
     ;;
-  *) sed -n '2,20p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,23p' "$0" >&2; exit 2 ;;
 esac

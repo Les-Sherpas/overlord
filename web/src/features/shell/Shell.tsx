@@ -130,7 +130,7 @@ export function Shell({
             banners={
               <>
                 <CloseRailOnNavigate />
-                <NotifyShell project={project} />
+                <NotifyShell />
                 <NotAnswering />
                 {view?.mainBound === false && view.main !== null ? (
                   <MainOffline

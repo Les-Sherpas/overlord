@@ -10,12 +10,16 @@ name: overlord-node
 services:
   # `overlord daemon --node <central>` (the image's entrypoint role `overlord`, under the image's tini as pid 1, which
   # the daemon's supervised() check needs as its parent: no `init: true`, which would put a second init above it).
-  # Sessions run as `overlord`. The Mac's home is mounted at its own path, so a session's replica is
-  # the Mac's files; confirms and asks reach Touch ID and the Mac's prompts through the helper's socket.
+  # Sessions run as `overlord`, HOME the volume's /var/lib/overlord (their gitconfig, ssh config, keys and known_hosts
+  # are the node's own, never the user's). Of the Mac's home, only the replica home (OVERLORD_NODE_HOME: folders/,
+  # repos/, worktrees/) is mounted, at its own path, so a session's replica is the Mac's files; nothing else of the
+  # home is visible here (the user's dotfiles, keys, LaunchAgents, this node's own scripts, config and tokens): a
+  # session that could change them would act as the user on the Mac. scripts/mac-node.test.ts holds the list of what
+  # the node sees. Confirms and asks reach Touch ID and the Mac's prompts through the helper's socket.
   node:
     image: ${OVERLORD_SERVER_IMAGE:?run through overlord-mac-node, which pins the image}
     command: [overlord, --node, "${OVERLORD_NODE_CENTRAL:?OVERLORD_NODE_CENTRAL is unset in node.env}"]
-    # The Mac's LocalHostName: vault grants name the machine by it.
+    # The Mac's LocalHostName.
     hostname: ${OVERLORD_NODE_HOSTNAME:?OVERLORD_NODE_HOSTNAME is unset in node.env}
     restart: unless-stopped
     cap_drop: [ALL]
@@ -29,55 +33,22 @@ services:
       OVERLORD_NODE_HELPER_TOKEN_FILE: /etc/overlord-mac-helper.token
       OVERLORD_NODE_UPGRADE_DIR: /var/lib/overlord-node-upgrade
       SESAME_STEP_UP_AGENT: /run/secretive/socket.ssh
-      SSH_AUTH_SOCK: /run/host-services/ssh-auth.sock
     # A host path that is missing fails `up` instead of becoming an empty directory on the Mac.
     volumes:
       - node-home:/var/lib/overlord
+      # The replica home, which `overlord-mac-node up` refuses when it is the home or holds any of the node's Mac-side
+      # files (its config, scripts, LaunchAgents, tokens).
       - type: bind
-        source: ${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}
-        target: ${OVERLORD_NODE_HOST_HOME}
+        source: ${OVERLORD_NODE_HOME}
+        target: ${OVERLORD_NODE_HOME}
         bind: { create_host_path: false }
-      # The home's Mac-side controls, hidden from every process here (empty tmpfs over each): a session that could
-      # read or change them would act as the user on the Mac, outside this container, with no action of the user's.
-      # scripts/mac-node.test.ts holds the list.
-      # the helper's tokens, the broker key, the sealed vault passwords
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the scripts launchd runs on the Mac (the helper, the follow job)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/share/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the upgrade queue the follow job acts on (the node gets its own bind of it)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/state/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # what launchd starts as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/LaunchAgents
-        tmpfs: { size: 65536 }
-      # the compiled helper the wrapper runs as the user on every request
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the helper's log, which it appends to as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
-      # as the user at the next helper request or follow run
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/bin
-        tmpfs: { size: 65536 }
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.orbstack
-        tmpfs: { size: 65536 }
       # helper-bridge's socket (a named volume of the VM: OrbStack does not forward a Mac Unix socket into a container).
       - helper-run:/run/overlord-mac-helper
-      # The token each helper request carries (the helper refuses any other): this container's alone, never
-      # helper-bridge's, which relays bytes and needs none.
+      # The token each helper request carries (the helper refuses any other, and lets it call only ask and confirm,
+      # never the vault token's subcommands): this container's alone,
+      # never helper-bridge's, which relays bytes and needs none. The file alone, never its directory.
       - type: bind
-        source: ${OVERLORD_MAC_HELPER_TOKEN_FILE:-${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node/helper.token}
+        source: ${OVERLORD_MAC_HELPER_TOKEN_FILE:-${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.config/overlord-mac-node/helper.token}
         target: /etc/overlord-mac-helper.token
         read_only: true
         bind: { create_host_path: false }
@@ -97,11 +68,8 @@ services:
         source: ${OVERLORD_NODE_SECRETIVE_SOCKET:?OVERLORD_NODE_SECRETIVE_SOCKET is unset in node.env}
         target: /run/secretive/socket.ssh
         bind: { create_host_path: false }
-      # OrbStack's forward of the Mac's SSH agent (a path in its VM, not on the Mac).
-      - type: bind
-        source: /run/host-services/ssh-auth.sock
-        target: /run/host-services/ssh-auth.sock
-        bind: { create_host_path: false }
+      # No Mac SSH agent (OrbStack's /run/host-services/ssh-auth.sock): it would sign with every key the user's agent
+      # holds. Sessions use the node's own keys (`overlord-mac-node node-home`).
     extra_hosts:
       # The hub's name: hub-forward, which shares this network namespace (127.0.0.1, also when an earlier
       # overlord-mac-node wrote no HUB_ADDR); on a direct Mac, the hub's tailnet address as the Mac resolved it.
@@ -140,7 +108,8 @@ services:
   # The Mac's relay (Chrome's omp native host) serves on 127.0.0.1 and a port the OS picks, published as the file
   # `<pid>-<port>` in ~/.omp/browser-relay/endpoints. socat listens on a fixed 127.0.0.1 port in the node's network
   # namespace and, per connection, dials the newest endpoint file whose port answers on host.docker.internal: Chrome
-  # restarting changes the port and nothing else. The Mac's home is read-only here; the relay stays on the Mac's and
+  # restarting changes the port and nothing else. Only that directory of the Mac's home is mounted here, read-only (omp
+  # unlinks an endpoint file, never the directory, which `overlord-mac-node up` makes); the relay stays on the Mac's and
   # the node's loopback (no LAN), without a token: the Mac's processes and OrbStack's containers can reach it.
   relay-forward:
     image: ${OVERLORD_SERVER_IMAGE}
@@ -151,48 +120,13 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       RELAY_PORT: ${OVERLORD_NODE_RELAY_PORT:-47824}
-      RELAY_ENDPOINTS: ${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.omp/browser-relay/endpoints
+      RELAY_ENDPOINTS: /run/omp-browser-relay/endpoints
     volumes:
       - type: bind
-        source: ${OVERLORD_NODE_HOST_HOME}
-        target: ${OVERLORD_NODE_HOST_HOME}
+        source: ${OVERLORD_NODE_HOST_HOME:?OVERLORD_NODE_HOST_HOME is unset in node.env}/.omp/browser-relay/endpoints
+        target: /run/omp-browser-relay/endpoints
         read_only: true
         bind: { create_host_path: false }
-      # The home's Mac-side controls, hidden from every process here (empty tmpfs over each): a session that could
-      # read or change them would act as the user on the Mac, outside this container, with no action of the user's.
-      # scripts/mac-node.test.ts holds the list.
-      # the helper's tokens, the broker key, the sealed vault passwords
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the scripts launchd runs on the Mac (the helper, the follow job)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/share/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # the upgrade queue the follow job acts on (the node gets its own bind of it)
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/state/overlord-mac-node
-        tmpfs: { size: 65536 }
-      # what launchd starts as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/LaunchAgents
-        tmpfs: { size: 65536 }
-      # the compiled helper the wrapper runs as the user on every request
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Caches/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the helper's log, which it appends to as the user
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/Library/Logs/overlord-mac-helper
-        tmpfs: { size: 65536 }
-      # the first directories of the launchd jobs' PATH (overlord-mac-node's agent_path): a command dropped there runs
-      # as the user at the next helper request or follow run
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.local/bin
-        tmpfs: { size: 65536 }
-      - type: tmpfs
-        target: ${OVERLORD_NODE_HOST_HOME}/.orbstack
-        tmpfs: { size: 65536 }
     # No extra_hosts: Docker refuses them on a container sharing node's network namespace; node maps
     # host.docker.internal, which this one inherits.
     entrypoint:

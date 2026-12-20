@@ -434,7 +434,7 @@ export function DockProvider({
     };
   }, [closeReader, openReader, placeOf, setPlace, toggle]);
 
-  // An ask or a blocker named elsewhere (a pop-up, the centre, a page) opens at its reader, here.
+  // An ask or a blocker named elsewhere (the centre, a page) opens at its reader, here.
   const takeRequest = useEffectEvent(() => {
     const request = takeReaderRequest();
     if (request !== null) {

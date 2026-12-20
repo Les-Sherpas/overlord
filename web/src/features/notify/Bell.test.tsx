@@ -7,7 +7,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
@@ -41,7 +41,7 @@ function renderShell() {
   const root = createRootRoute({
     component: () => (
       <DockProvider main="Lead" project={PROJECT}>
-        <NotifyShell project={PROJECT} />
+        <NotifyShell />
         <NotifyBell variant="header" />
         <DockProbe />
         <NotifyLayer />
@@ -118,21 +118,7 @@ describe("the bell", () => {
 });
 
 describe("a session's new question", () => {
-  it("pops up as a decision when it arrives, not for the asks open at load", async () => {
-    snapshot = fixture;
-    const { queryClient } = renderShell();
-    await screen.findByRole("button", { name: /something needs you/u });
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    snapshot = {
-      ...fixture,
-      asks: [...fixture.asks, { ...ASK, created: ASK?.created, id: 9001, session: "Bob" }],
-    };
-    await act(() => queryClient.invalidateQueries());
-    const popup = await screen.findByRole("alertdialog");
-    expect(popup.textContent).toContain("Needs you · Bob");
-  });
-
-  it("takes its pop-up away when the ask is answered elsewhere", async () => {
+  it("pops nothing up when it arrives: the bell counts it, as the Questions dock lists it", async () => {
     snapshot = fixture;
     const { queryClient } = renderShell();
     await screen.findByRole("button", { name: /something needs you/u });
@@ -141,9 +127,10 @@ describe("a session's new question", () => {
       asks: [...fixture.asks, { ...ASK, id: 9001, session: "Bob" }],
     };
     await act(() => queryClient.invalidateQueries());
-    await screen.findByRole("alertdialog");
-    snapshot = fixture;
-    await act(() => queryClient.invalidateQueries());
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await screen.findByRole("button", {
+      name: `Notifications, ${fixture.asks.length + 1} unread, something needs you`,
+    });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
