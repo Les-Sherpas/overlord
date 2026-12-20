@@ -56,7 +56,7 @@ function Badge({
 
 /**
  * The bell, in the rail at the desk (`rail`) and in a phone's page header (`header`): its exact count, purple when
- * a decision waits; it tilts once when something arrives quietly. It opens and closes the notification centre, the
+ * an ask waits; it tilts once when something arrives quietly. It opens and closes the notification centre, the
  * dock's tab. Outside the shell there is no dock and no bell.
  */
 export function NotifyBell({ variant }: { readonly variant: "rail" | "header" }) {
