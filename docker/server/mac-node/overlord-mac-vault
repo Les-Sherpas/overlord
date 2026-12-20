@@ -189,7 +189,7 @@ seal() {
   case $from in
     sheet)
       secret=$(
-        "$helper" ask --title "Seal your $name master password" --kind password --timeout "$timeout" \
+        "$helper" ask --title "Seal your $name master password" --field "password:Master password" --timeout "$timeout" \
           --message "This Mac's Secure Enclave seals it; reading it back takes Touch ID." 2>"$tmp/src.err"
         rc=$?
         printf x
@@ -220,7 +220,7 @@ unlock() {
   name=$(display_name "$p")
   notify "Overlord: unlock $name" "$reason"
   if [ "$sheet" = 1 ]; then
-    "$helper" ask --title "Unlock $name" --kind password --timeout "$timeout" --message "$reason"
+    "$helper" ask --title "Unlock $name" --field "password:Master password" --timeout "$timeout" --message "$reason"
     rc=$?
     case $rc in 0 | 1 | 2) exit "$rc" ;; *) exit 6 ;; esac
   fi

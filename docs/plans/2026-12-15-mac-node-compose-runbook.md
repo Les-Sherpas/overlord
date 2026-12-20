@@ -124,9 +124,11 @@ started (`logs node hub-forward` shows nothing); check the hub from the node ins
 (200), and `HUB_ADDR` in `~/.local/share/overlord-mac-node/node.env` is the hub's tailnet address.
 
 The vault is set up by one command, `overlord-mac-node vault setup <code>` (the code from `overlord node enroll
-<name>-vault`): it seals each master password, typed once in the helper's sheet, to a Touch ID key, joins the vault node and adds the 1Password and Bitwarden accounts itself. The only things typed are the
-Secret Key, the master password and a two-step code, each in the helper's sheet on the Mac; the tool pipes them to
-`op`/`bw` in the vault node's container (environment and stdin, never a command line). Nobody runs `op` by hand.
+<name>-vault`): it joins the vault node, adds the 1Password and Bitwarden accounts itself, and seals each master
+password to a Touch ID key once `op`/`bw` accepted it. Each provider asks in one helper window on the Mac: 1Password's
+Secret Key and master password together, Bitwarden's master password, then its two-step code in a second window only
+when the server asks for one. Paste works in every field. The tool pipes them to `op`/`bw` in the vault node's container
+(environment and stdin, never a command line). Nobody runs `op` by hand.
 
 **UNPROVEN**: the node's `hub-forward` reaching the hub (socat 1.8 `SOCKS5-CONNECT` through `host.docker.internal:1057`: OrbStack's
 `host.docker.internal` must reach the Mac's loopback listener of a userspace tailscaled; if tailscaled listens only on

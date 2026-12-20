@@ -219,7 +219,7 @@ describe("seal", () => {
     const r = vault(["seal", "1password"], { FAKE_ASK_OUT: "pass word\n\n" });
     expect(r.code).toBe(0);
     expect(lines("helper.log").at(-1)).toMatch(
-      /^ask --title Seal your 1Password master password --kind password --timeout 180/u,
+      /^ask --title Seal your 1Password master password --field password:Master password --timeout 180/u,
     );
     expect(vault(["unlock", "1password", "--reason", "r", "--timeout", "5"]).stdout).toBe(
       "pass word\n\n",
@@ -313,7 +313,7 @@ describe("unlock", () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toBe("typed");
     expect(lines("helper.log")).toEqual([
-      "ask --title Unlock Bitwarden --kind password --timeout 60 --message sync the repo",
+      "ask --title Unlock Bitwarden --field password:Master password --timeout 60 --message sync the repo",
     ]);
     expect(lines("age.log")).toEqual([]);
     expect(
