@@ -67,6 +67,14 @@ function writeToken(): void {
   writeFileSync(join(conf, "helper.token"), `${TOKEN}\n`);
 }
 
+/** The vault's token (vault.token, mounted into the vault node alone), distinct from the node's. */
+const VAULT_TOKEN = "cd".repeat(32);
+function writeVaultToken(): void {
+  const conf = join(home, ".config/overlord-mac-node");
+  mkdirSync(conf, { recursive: true });
+  writeFileSync(join(conf, "vault.token"), `${VAULT_TOKEN}\n`);
+}
+
 const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const unb64 = (s: string): string => Buffer.from(s, "base64").toString();
 

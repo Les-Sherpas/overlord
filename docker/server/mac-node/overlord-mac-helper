@@ -7,14 +7,24 @@
 #             subcommand's stdin to EOF
 #   response: `<exit code>`, `<stdout base64>`, `<stderr base64>` (one line each), then EOF
 #
-# The subcommand is one of check, approve, ask, store, confirm: those of overlord-mac-helper.swift beside this file,
-# with its arguments and exit codes. Anything else, a bad magic line or argc out of range: exit 64, stderr says why.
+# Two tokens, each a file on the Mac, and each with its own row of subcommands (docs/specs/2026-12-15-mac-node-compose.md
+# §2, the vault design §4):
 #
-# The token is the one in $OVERLORD_MAC_HELPER_TOKEN_FILE (default ~/.config/overlord-mac-node/helper.token, written
-# by `overlord-mac-node install`, mounted into the node's container alone). Any local process, of any user, and any
-# container can open a loopback port: a request without the token is refused (exit 64) before anything else is read
-# or run, so no prompt is drawn and no secret handed out for it. The two are compared by their SHA-256, so the time
-# the comparison takes says nothing about the token.
+#   node token   $OVERLORD_MAC_HELPER_TOKEN_FILE (default ~/.config/overlord-mac-node/helper.token, written by
+#                `overlord-mac-node install`, mounted into the node's container, whose sessions share its uid and can
+#                read it): ask, confirm; and check, approve, store until the vault cutover removes them.
+#   vault token  $OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE (default ~/.config/overlord-mac-node/vault.token, mounted into
+#                the vault node alone): ask, capabilities, keygen, seal, unlock, forget.
+#
+# ask, confirm, check, approve and store are overlord-mac-helper.swift's, with its arguments and exit codes;
+# capabilities, keygen, seal, unlock and forget are overlord-mac-vault's (beside this file), which this wrapper runs
+# with the compiled helper in $OVERLORD_MAC_HELPER_BIN. A subcommand off the token's row, an unknown one, a bad magic
+# line or argc out of range: exit 64, stderr says why, nothing runs.
+#
+# Any local process, of any user, and any container can open a loopback port: a request without a token is refused
+# (exit 64) before anything else is read or run, so no prompt is drawn and no secret handed out for it. Tokens are
+# compared by their SHA-256, so the time the comparison takes says nothing about them. A vault token equal to the node
+# token would hand the vault's row to the node's sessions: every request is then refused until one is rewritten.
 #
 # The Swift source is compiled on first use into ~/Library/Caches/overlord-mac-helper/<sha256 of the source>/ (a temp
 # file then mv, so two first requests do not race), signed ad hoc with a fixed identifier; a failed compile answers 4
@@ -27,7 +37,10 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 source=$here/overlord-mac-helper.swift
 identifier=io.spare-cycles.overlord.mac-helper
-subcommands=" check approve ask store confirm "
+# The token table: the subcommands each token may call.
+node_row=" ask confirm check approve store "
+vault_row=" ask capabilities keygen seal unlock forget "
+vault_subcommands=" capabilities keygen seal unlock forget "
 
 # launchd's inetd mode may hand the connection to fd 2 too: this script's own diagnostics go to a log instead.
 log=${OVERLORD_MAC_HELPER_LOG:-$HOME/Library/Logs/overlord-mac-helper.log}
@@ -60,10 +73,26 @@ IFS= read -r -t 10 -n 256 magic || refuse "no request"
 [ "$magic" = "overlord-mac-helper/2" ] || refuse "not an overlord-mac-helper/2 request"
 IFS= read -r -t 10 -n 256 given || refuse "no token"
 token_file=${OVERLORD_MAC_HELPER_TOKEN_FILE:-$HOME/.config/overlord-mac-node/helper.token}
-want=$(tr -d ' \r\n' <"$token_file" 2>/dev/null) || want=
-[ ${#want} -ge 32 ] || refuse "no token at $token_file: \`overlord-mac-node install\` writes it"
-[ "$(printf '%s' "$given" | sha256)" = "$(printf '%s' "$want" | sha256)" ] || refuse "the request's token is not this Mac's"
-unset given want
+vault_token_file=${OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE:-$HOME/.config/overlord-mac-node/vault.token}
+# token_hash <file>: the SHA-256 of the token in it, empty when it holds no token (absent, or under 32 characters).
+token_hash() {
+  local t
+  t=$(tr -d ' \r\n' <"$1" 2>/dev/null) || t=
+  [ ${#t} -ge 32 ] && printf '%s' "$t" | sha256
+}
+node_hash=$(token_hash "$token_file")
+vault_hash=$(token_hash "$vault_token_file")
+[ -n "$node_hash" ] || [ -n "$vault_hash" ] || refuse "no token at $token_file: \`overlord-mac-node install\` writes it"
+[ "$node_hash" != "$vault_hash" ] || refuse "$vault_token_file holds the same token as $token_file: rewrite one"
+given_hash=$(printf '%s' "$given" | sha256)
+if [ -n "$node_hash" ] && [ "$given_hash" = "$node_hash" ]; then
+  role=node row=$node_row
+elif [ -n "$vault_hash" ] && [ "$given_hash" = "$vault_hash" ]; then
+  role=vault row=$vault_row
+else
+  refuse "the request's token is not this Mac's"
+fi
+unset given given_hash node_hash vault_hash
 IFS= read -r argc || refuse "no argument count"
 case $argc in '' | *[!0-9]* | ???*) refuse "argument count '$argc' is not 1 to 16" ;; esac
 argc=$((10#$argc))
@@ -80,7 +109,11 @@ while [ "$i" -lt "$argc" ]; do
   i=$((i + 1))
 done
 
-case $subcommands in *" ${args[0]} "*) ;; *) refuse "unknown subcommand '${args[0]}' (check, approve, ask, store, confirm)" ;; esac
+case "$node_row$vault_row" in
+  *" ${args[0]} "*) ;;
+  *) refuse "unknown subcommand '${args[0]}' (ask, confirm, check, approve, store, capabilities, keygen, seal, unlock, forget)" ;;
+esac
+case $row in *" ${args[0]} "*) ;; *) refuse "the $role token may not call ${args[0]} (it may call:$row)" ;; esac
 
 hash=$(sha256 <"$source" | cut -d' ' -f1)
 cache=$HOME/Library/Caches/overlord-mac-helper/$hash
@@ -101,5 +134,7 @@ if [ ! -x "$bin" ]; then
   building=
 fi
 
-out=$({ "$bin" "${args[@]}" 2>"$tmp/err"; echo $? >"$tmp/rc"; } | b64)
+run=("$bin")
+case $vault_subcommands in *" ${args[0]} "*) run=(env "OVERLORD_MAC_HELPER_BIN=$bin" "$here/overlord-mac-vault") ;; esac
+out=$({ "${run[@]}" "${args[@]}" 2>"$tmp/err"; echo $? >"$tmp/rc"; } | b64)
 answer "$(cat "$tmp/rc")" "$out" "$tmp/err"
