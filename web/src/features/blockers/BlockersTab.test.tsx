@@ -140,11 +140,13 @@ describe("a Blocker's reader", () => {
   it("shows a wait that cannot fire in the warn box, saying why and that its holder was told", async () => {
     blockers = [TURN_WAIT_WILL_NOT_FIRE];
     await renderTab("B42");
-    const box = (
-      await screen.findByText(/Clears when probe session-turn-started passes/u)
-    ).closest('[data-slot="blocker-clears"]');
+    const box = (await screen.findByText(/Clears when probe session-turn-started passes/u)).closest(
+      '[data-slot="blocker-clears"]',
+    );
     expect(box?.getAttribute("data-tone")).toBe("warn");
-    expect(box?.textContent).toContain("Will not fire: Bob is idle, and nothing is due to wake it.");
+    expect(box?.textContent).toContain(
+      "Will not fire: Bob is idle, and nothing is due to wake it.",
+    );
   });
 
   it("draws the condition quietly when nothing is wrong with it", async () => {
