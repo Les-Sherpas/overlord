@@ -18,14 +18,14 @@ use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
 
 use super::attach::repo_auth;
-use super::ci_red::{CiRed, RedOn, failed_step};
+use super::ci_red::{CiRed, FailedStep, RedOn, failed_step};
 use super::link_notice::{PostMergeOn, tell_post_merge_red};
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
 use crate::ci_main::github::{Check, Commit, main_history};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::{TrunkCiKind, record_trunk};
+use crate::store::task_link_checks::{TrunkCiKind, record_trunk, record_trunk_step};
 use crate::store::task_links::{MergedLink, merged_since};
 use crate::swarm::Swarm;
 
@@ -218,6 +218,26 @@ async fn tell_red(
         url: red.check.url.clone(),
     };
     let step = failed_step(exec.as_ref(), env, &link.repo, &check).await;
+    if red.on == PostMergeOn::Push
+        && let FailedStep::Read { step: failed, .. } = &step
+        && let Err(e) = record_trunk_step(
+            &s.db(),
+            key,
+            link.link_id,
+            TrunkCiKind::Main,
+            red.sha,
+            &check.name,
+            failed,
+        )
+    {
+        tracing::warn!(
+            "overlordd: post-merge CI {key}: {}#{}: {}: step: {}",
+            link.repo,
+            link.pr,
+            check.name,
+            e.message()
+        );
+    }
     let holder_told = link.task_open
         && tell_post_merge_red(s, &slot, link.pr, red.sha, red.on, &check, &step).await?;
     if !holder_told && !watched_by_ci_main {

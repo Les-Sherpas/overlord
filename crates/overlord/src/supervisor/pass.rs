@@ -30,6 +30,7 @@ use super::incidents::{
 };
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};
+use super::stalls::{StallDeps, StallSeams, check_stalls};
 use super::tickets::observe;
 use crate::idleness::records::{clear_broken, covered, open_broken};
 use crate::locks::lock;
@@ -73,6 +74,8 @@ pub struct PassDeps<'a> {
     /// What the stagnation check reads a stalled run by: overlordd's processing queue directory, the process table and
     /// git.
     pub stagnation: StagnationSeams<'a>,
+    /// What the stall checks relaunch a dead holder with, and remember its first sighting in ([`super::stalls`]).
+    pub stalls: StallSeams<'a>,
 }
 
 /// The stagnation check's reads of the machine (see [`super::stagnation`]).
@@ -400,24 +403,36 @@ pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
         tracing::info!("supervisor pass {}: stagnation: {}", d.key, e.message());
         Vec::new()
     });
-    let pushed: Vec<String> = send_due(&PushDeps {
+    let push = PushDeps {
         db: d.db,
         key: d.key,
         now: d.now,
         notify: d.notify,
         observed: &observed,
+    };
+    // A failed read costs this minute's checks, as the stagnation's does.
+    let stalls = check_stalls(&StallDeps {
+        push,
+        rpc: d.rpc,
+        seams: d.stalls,
     })
-    .await?
-    .into_iter()
-    .map(|p| {
-        format!(
-            "{} {} {}",
-            p.kind,
-            p.id.as_deref().unwrap_or("null"),
-            p.slug
-        )
-    })
-    .collect();
+    .await
+    .unwrap_or_else(|e| {
+        tracing::info!("supervisor pass {}: stalls: {}", d.key, e.message());
+        Vec::new()
+    });
+    let pushed: Vec<String> = stalls
+        .into_iter()
+        .chain(send_due(&push).await?)
+        .map(|p| {
+            format!(
+                "{} {} {}",
+                p.kind,
+                p.id.as_deref().unwrap_or("null"),
+                p.slug
+            )
+        })
+        .collect();
     mark_end(&lock(d.db), d.key, JobName::Supervisor, d.now)?;
     let parts: Vec<String> = [
         (!stalled.is_empty()).then(|| format!("stalled: {}", stalled.join(", "))),

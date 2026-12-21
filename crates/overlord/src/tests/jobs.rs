@@ -746,9 +746,10 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
     // The runtime's table (the supervisor's) is the daemon's (`daemon::compose::parts`), so it is part of the registry
     // here.
     let mut parts = tables();
-    parts.push(crate::supervisor::handlers::supervisor_handlers(Arc::new(
-        FakeHost::down(),
-    )));
+    parts.push(crate::supervisor::handlers::supervisor_handlers(
+        Arc::new(FakeHost::down()),
+        Arc::new(crate::supervisor::stalls::FakeRelaunch::default()),
+    ));
     parts.push(crate::cron::dispatch::schedule_handlers(Arc::new(|| {
         Err(Error::internal("no swarm in this test"))
     })));

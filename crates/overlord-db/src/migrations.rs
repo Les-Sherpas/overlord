@@ -1576,6 +1576,20 @@ END;",
     &|c: &Connection| {
         c.execute_batch("ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';")
     },
+    // 140: the supervisor's stall answers (`overlord::supervisor::stalls`): `supervisor_pushes.kind` admits `relaunch` (a
+    // dead holder relaunched: what bounds the next relaunch), `wait-audit` (a timeout wait cleared on a red fact) and
+    // `undelivered` (a merged ticket's red push pipeline told); `task_link_trunk_checks.step` keeps a red trunk check's
+    // failed step once the post-merge watch read it.
+    &|c: &Connection| {
+        edit_table_sql(
+            c,
+            "supervisor_pushes",
+            "'ship','blocked','stalled','stalled-again','ci-red'))",
+            "'ship','blocked','stalled','stalled-again','ci-red','relaunch','wait-audit','undelivered'))",
+            140,
+        )?;
+        c.execute_batch("ALTER TABLE task_link_trunk_checks ADD COLUMN step TEXT;")
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.

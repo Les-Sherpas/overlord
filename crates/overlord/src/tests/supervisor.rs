@@ -30,6 +30,7 @@ use crate::supervisor::pass::{
 };
 use crate::supervisor::push::{PushDeps, send_due};
 use crate::supervisor::show::show;
+use crate::supervisor::stalls::{DEAD_CONFIRM_SECONDS, DeadSeen, FakeRelaunch, StallSeams};
 use crate::supervisor::tickets::{LiveState, Observed, Ticket, tickets};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::state::{iso, iso_millis, parse_ts};
@@ -117,6 +118,8 @@ struct Fixture {
     _dir: tempfile::TempDir,
     session: PathBuf,
     rpc: FakeHost,
+    relaunch: FakeRelaunch,
+    dead: DeadSeen,
 }
 
 impl Fixture {
@@ -150,6 +153,8 @@ impl Fixture {
             _dir: dir,
             session,
             rpc,
+            relaunch: FakeRelaunch::default(),
+            dead: DeadSeen::default(),
         }
     }
 
@@ -182,6 +187,10 @@ impl Fixture {
                 processes: None,
                 trees: &NoTrees,
                 exec: &FakeExec::new().otherwise(Ran::code(1)),
+            },
+            stalls: StallSeams {
+                relaunch: &self.relaunch,
+                dead: &self.dead,
             },
         })
         .await
@@ -1332,7 +1341,11 @@ async fn the_pass_job_answers_the_pass_with_its_settle_steps_and_a_settle_that_c
             clock: Arc::new(overlord_core::clock::FakeClock::new(t0())),
             rpc: Arc::new(FakeHost::down()),
         };
-        let (_, run) = supervisor_handlers(Arc::new(FakeHost::down())).remove(0);
+        let (_, run) = supervisor_handlers(
+            Arc::new(FakeHost::down()),
+            Arc::new(FakeRelaunch::default()),
+        )
+        .remove(0);
         let mut payload = crate::jobs::JobPayload::new();
         payload.insert("key".to_owned(), json!(KEY));
         let out = run(payload, deps).await.unwrap();
@@ -1409,5 +1422,336 @@ fn the_pass_watches_the_main_each_worker_and_each_standing_session_exactly_once(
     assert!(
         got.contains(&("Orc", "orchestrator", Some("m-orc"), Some("p-orc"))),
         "{got:?}"
+    );
+}
+
+// ── stalls: dead holders, timeout audits, merged but not delivered ─────────────────────────────────────────────────
+
+/// The commit ticket `a`'s pull request merged as.
+const MERGE_SHA: &str = "feedface00000000000000000000000000000000";
+
+impl Fixture {
+    /// [`Fixture::idle_host`] whose `AgentA` child no longer runs: the host knows its pane, its agent exited.
+    fn dead_host(self) -> Fixture {
+        let fx = self.idle_host();
+        fx.rpc.rpc().child("AgentA").running = false;
+        fx
+    }
+
+    /// `AgentA`'s child runs again.
+    fn revive(&self) {
+        let session = self.session.to_str().unwrap().to_owned();
+        self.rpc.rpc().child("AgentA").session = Some(session);
+    }
+
+    /// The `[tag] subject` lines told to `session`.
+    fn heads_to(&self, session: &str) -> Vec<String> {
+        self.told
+            .sent()
+            .iter()
+            .filter(|n| n.0 == session)
+            .map(|n| head(n).to_owned())
+            .collect()
+    }
+}
+
+/// A wait card `name` (target `target`) on ticket `a`, raised at `at`.
+fn wait_card(fx: &Fixture, name: &str, target: Option<&str>, at: f64) -> i64 {
+    use crate::store::blockers::{BlockerKind, NewBlocker, raise};
+    raise(
+        &fx.db.lock().unwrap(),
+        KEY,
+        &NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Wait,
+            name,
+            target,
+            prose: "waits",
+            detail: None,
+            owner: None,
+            raised_by: "AgentA",
+            next_ts: Some(at + 1800.0),
+            every_s: None,
+        },
+        at,
+    )
+    .unwrap()
+    .0
+}
+
+/// Ticket `a`'s pull request o/r#9 merged into main as [`MERGE_SHA`] at `at` through slot 1, and the push pipeline on
+/// that commit red: `ci/woodpecker/push/coverage`, its failed step `coverage/test` read.
+fn merged_with_red_push(fx: &Fixture, at: f64) {
+    exec(
+        fx,
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+         VALUES (?, 1, 'o/r', 'main', 9, 'a', 'AgentA', 'abc1234', 'merged', ?, ?)",
+        &[&KEY, &at, &at],
+    );
+    exec(
+        fx,
+        "INSERT INTO task_links (link_id, workspace, slug, repo, base, pr, state, how, slot_no, seen_ts, merge_sha)
+         VALUES (1, ?, 'a', 'o/r', 'main', 9, 'merged', 'merge-slot', 1, ?, ?)",
+        &[&KEY, &at, &MERGE_SHA],
+    );
+    exec(
+        fx,
+        "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES (?, 1, ?, 'merged', 'abc1234')",
+        &[&KEY, &at],
+    );
+    exec(
+        fx,
+        "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, url, since, step)
+         VALUES (?, 1, 'main', ?, 'ci/woodpecker/push/coverage', 'fail', 'https://ci.example/repos/1/pipeline/42', ?,
+                 'coverage/test')",
+        &[&KEY, &MERGE_SHA, &at],
+    );
+}
+
+#[tokio::test]
+async fn a_dead_holder_is_relaunched_once_its_death_is_confirmed_and_told_so_in_its_own_chat() {
+    let fx = Fixture::new().dead_host();
+    let t0 = t0();
+    // First sighting: a start under way or the host's own restart may still bring it back.
+    fx.pass(t0 + 60.0).await;
+    assert!(fx.relaunch.calls().is_empty());
+    let out = fx.pass(t0 + 60.0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls(), [format!("{KEY} AgentA")]);
+    assert!(
+        out.pushed.iter().any(|p| p.starts_with("relaunch ")),
+        "{:?}",
+        out.pushed
+    );
+    assert_eq!(
+        fx.heads_to("AgentA"),
+        ["[a] relaunched: your agent had died"]
+    );
+    let sent = fx.told.sent();
+    let told = sent.iter().find(|n| n.0 == "AgentA").unwrap();
+    assert!(
+        body(told).contains("its agent process exited"),
+        "{}",
+        body(told)
+    );
+}
+
+#[tokio::test]
+async fn a_holder_dead_again_within_the_window_gets_one_broken_agent_card_and_no_second_relaunch() {
+    let mut fx = Fixture::new().dead_host();
+    let t0 = t0();
+    fx.pass(t0).await;
+    let relaunched = t0 + DEAD_CONFIRM_SECONDS;
+    fx.pass(relaunched).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    // It dies again ten minutes later: confirmed, inside the 30-minute window.
+    fx.pass(relaunched + 600.0).await;
+    fx.pass(relaunched + 600.0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls().len(), 1, "no second relaunch");
+    let died_again = |fx: &Fixture| {
+        cards_of_a(fx)
+            .into_iter()
+            .filter(|(kind, name)| kind == "broken-agent" && name == "agent-died-again")
+            .count()
+    };
+    assert_eq!(died_again(&fx), 1);
+    // Past the window, the open card still holds the relaunches back, and stays one card.
+    fx.pass(relaunched + 3600.0).await;
+    fx.pass(relaunched + 3600.0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    assert_eq!(died_again(&fx), 1);
+    // A host that does not answer says nothing: the card stays.
+    let up = std::mem::replace(&mut fx.rpc, FakeHost::down());
+    fx.pass(relaunched + 5400.0).await;
+    assert_eq!(died_again(&fx), 1);
+    fx.rpc = up;
+    // Someone restarts it: the card ends.
+    fx.revive();
+    fx.pass(relaunched + 7200.0).await;
+    assert_eq!(died_again(&fx), 0);
+}
+
+#[tokio::test]
+async fn the_relaunch_window_counts_from_the_death_not_from_its_confirmation() {
+    let fx = Fixture::new().dead_host();
+    let t0 = t0();
+    fx.pass(t0).await;
+    let relaunched = t0 + DEAD_CONFIRM_SECONDS;
+    fx.pass(relaunched).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    // Seen dead again a minute inside the 30-minute window, confirmed only past it.
+    fx.pass(relaunched + 1740.0).await;
+    fx.pass(relaunched + 1740.0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    assert!(
+        cards_of_a(&fx).contains(&("broken-agent".to_owned(), "agent-died-again".to_owned())),
+        "{:?}",
+        cards_of_a(&fx)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_relaunch_counts_so_the_next_death_opens_the_card() {
+    let mut fx = Fixture::new().dead_host();
+    fx.relaunch.refuse = true;
+    let t0 = t0();
+    fx.pass(t0).await;
+    fx.pass(t0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    assert!(
+        fx.heads_to("AgentA").is_empty(),
+        "nothing relaunched, nothing told"
+    );
+    fx.pass(t0 + DEAD_CONFIRM_SECONDS + 60.0).await;
+    fx.pass(t0 + 2.0 * DEAD_CONFIRM_SECONDS + 60.0).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    assert!(
+        cards_of_a(&fx).contains(&("broken-agent".to_owned(), "agent-died-again".to_owned())),
+        "{:?}",
+        cards_of_a(&fx)
+    );
+}
+
+#[tokio::test]
+async fn a_parked_holder_a_live_one_and_one_the_host_cannot_read_are_never_relaunched() {
+    let t0 = t0();
+    let parked = Fixture::new().dead_host();
+    park(&parked);
+    let live = Fixture::new().idle_host();
+    let unread = Fixture::new();
+    unread.run("UPDATE sessions SET pane='AgentA' WHERE workspace=? AND name='AgentA'");
+    for fx in [&parked, &live, &unread] {
+        fx.pass(t0).await;
+        fx.pass(t0 + DEAD_CONFIRM_SECONDS).await;
+        fx.pass(t0 + 2.0 * DEAD_CONFIRM_SECONDS).await;
+        assert!(fx.relaunch.calls().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_only_wait_ends_on_a_red_push_pipeline_and_wakes_its_holder_once_per_red() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    merged_with_red_push(&fx, t0);
+    let id = wait_card(&fx, "timeout", Some("30m"), t0 + 30.0);
+    fx.pass(t0 + 60.0).await;
+    let card = blockers::get(&fx.db.lock().unwrap(), KEY, id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.cleared_by.as_deref(), Some("overlord"));
+    assert!(
+        card.outcome
+            .unwrap()
+            .starts_with("red: push pipeline on o/r@main")
+    );
+    assert!(card.woken_ts.is_some());
+    assert_eq!(
+        fx.heads_to("AgentA"),
+        [format!("[a] B{id} timeout ended: red")]
+    );
+    let sent = fx.told.sent();
+    let text = body(sent.iter().find(|n| n.0 == "AgentA").unwrap());
+    assert!(
+        text.contains("`ci/woodpecker/push/coverage` red, failed step `coverage/test`"),
+        "{text}"
+    );
+    // The holder sets another timeout on the same red: it stands, told once.
+    let again = wait_card(&fx, "timeout", Some("30m"), t0 + 120.0);
+    fx.pass(t0 + 180.0).await;
+    let card = blockers::get(&fx.db.lock().unwrap(), KEY, again)
+        .unwrap()
+        .unwrap();
+    assert!(card.cleared_ts.is_none());
+    assert_eq!(fx.heads_to("AgentA").len(), 1);
+}
+
+#[tokio::test]
+async fn a_timeout_beside_a_real_wait_or_with_nothing_red_is_left_to_run() {
+    let t0 = t0();
+    // Beside a real wait: the ticket watches a signal already.
+    let beside = Fixture::new();
+    merged_with_red_push(&beside, t0);
+    let timeout = wait_card(&beside, "timeout", Some("30m"), t0);
+    wait_card(&beside, "pr-merged", None, t0);
+    beside.pass(t0 + 60.0).await;
+    let card = blockers::get(&beside.db.lock().unwrap(), KEY, timeout)
+        .unwrap()
+        .unwrap();
+    assert!(card.cleared_ts.is_none());
+    // Nothing red: the push pipeline passed.
+    let green = Fixture::new();
+    merged_with_red_push(&green, t0);
+    exec(
+        &green,
+        "UPDATE task_link_trunk_checks SET state='pass' WHERE workspace=?",
+        &[&KEY],
+    );
+    let timeout = wait_card(&green, "timeout", Some("30m"), t0);
+    green.pass(t0 + 60.0).await;
+    let card = blockers::get(&green.db.lock().unwrap(), KEY, timeout)
+        .unwrap()
+        .unwrap();
+    assert!(card.cleared_ts.is_none());
+    assert!(green.heads_to("AgentA").is_empty());
+}
+
+#[tokio::test]
+async fn a_timeout_ends_on_a_red_check_of_its_open_pull_request() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    red_slot(&fx, t0, 0);
+    let id = wait_card(&fx, "timeout", Some("30m"), t0);
+    fx.pass(t0 + 60.0).await;
+    let card = blockers::get(&fx.db.lock().unwrap(), KEY, id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        card.outcome
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("red: pull request o/r#9 (abc1234): `linux-rust` red"),
+        "{card:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_merged_ticket_left_open_with_a_red_push_pipeline_wakes_its_session_and_the_main_once() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    merged_with_red_push(&fx, t0);
+    // Inside the 30 minutes: delivery may still be under way.
+    fx.pass(t0 + 600.0).await;
+    assert!(fx.heads_to("AgentA").is_empty());
+    let out = fx.pass(t0 + 1860.0).await;
+    assert_eq!(
+        fx.heads_to("AgentA"),
+        ["[a] merged, not delivered: push pipeline red"]
+    );
+    assert_eq!(fx.heads_to("Lead"), ["[supervisor] undelivered: B a"]);
+    let sent = fx.told.sent();
+    let text = body(sent.iter().find(|n| n.0 == "AgentA").unwrap());
+    assert!(
+        text.contains("`ci/woodpecker/push/coverage` red, failed step `coverage/test`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("https://ci.example/repos/1/pipeline/42"),
+        "{text}"
+    );
+    assert!(out.pushed.iter().any(|p| p.starts_with("undelivered ")));
+    fx.pass(t0 + 1920.0).await;
+    assert_eq!(fx.heads_to("AgentA").len(), 1);
+    assert_eq!(fx.heads_to("Lead").len(), 1);
+}
+
+#[tokio::test]
+async fn a_merged_ticket_the_main_session_holds_is_told_to_it_once() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    merged_with_red_push(&fx, t0);
+    fx.run("UPDATE subjects SET session='Lead' WHERE workspace=? AND slug='a'");
+    fx.pass(t0 + 1860.0).await;
+    assert_eq!(
+        fx.heads_to("Lead"),
+        ["[a] merged, not delivered: push pipeline red"]
     );
 }

@@ -8,4 +8,5 @@ pub mod pass;
 pub mod push;
 pub mod show;
 pub mod stagnation;
+pub mod stalls;
 pub mod tickets;
