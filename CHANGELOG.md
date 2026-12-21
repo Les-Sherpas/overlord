@@ -2,6 +2,18 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.7.0](https://github.com/Les-Sherpas/overlord/compare/v17.6.0...v17.7.0) (2026-12-21)
+
+
+### Features
+
+* **db:** migration 139 adds `lenses.actions` ([#432](https://github.com/Les-Sherpas/overlord/issues/432)) ([0870560](https://github.com/Les-Sherpas/overlord/commit/0870560e15548e8e9e23584f0e5eab6df1ed8bf1))
+* **lead:** never block the chat, long work goes to the background ([#431](https://github.com/Les-Sherpas/overlord/issues/431)) ([abca147](https://github.com/Les-Sherpas/overlord/commit/abca1475b6e3d3f510b7421bc5ccd81a8148014f))
+* **lenses:** `lens_set` takes `actions` (button, radio, select, checkbox, slider) on chat and dashboard lenses; a press reaches the session as `[lens <id>] …` ([#432](https://github.com/Les-Sherpas/overlord/issues/432)) ([0870560](https://github.com/Les-Sherpas/overlord/commit/0870560e15548e8e9e23584f0e5eab6df1ed8bf1))
+* **lenses:** actions back on lenses; questions live in the Questions panel only ([#432](https://github.com/Les-Sherpas/overlord/issues/432)) ([0870560](https://github.com/Les-Sherpas/overlord/commit/0870560e15548e8e9e23584f0e5eab6df1ed8bf1))
+* **questions:** a question shows in the Questions panel only, never as a chat lens ([#432](https://github.com/Les-Sherpas/overlord/issues/432)) ([0870560](https://github.com/Les-Sherpas/overlord/commit/0870560e15548e8e9e23584f0e5eab6df1ed8bf1))
+* **tasks:** one state-first task cell, no Status or Progress column ([#434](https://github.com/Les-Sherpas/overlord/issues/434)) ([1ec7aa4](https://github.com/Les-Sherpas/overlord/commit/1ec7aa42bc259ecd8f055e0955888b0337c1906e))
+
 ## [17.6.0](https://github.com/Les-Sherpas/overlord/compare/v17.5.0...v17.6.0) (2026-12-21)
 
 
