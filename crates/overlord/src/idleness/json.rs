@@ -130,6 +130,7 @@ fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
         "provider-incident" => "provider",
         super::local_jobs::CAUSE_OVERRAN => "local-jobs",
         super::local_jobs::CAUSE_DIED => "declared",
+        crate::supervisor::stalls::UNCHECKED_WAIT_CAUSE => "wait-checked",
         _ => return ClearsJson::new("hand", None),
     };
     ClearsJson::new(kind, session.map(str::to_owned))

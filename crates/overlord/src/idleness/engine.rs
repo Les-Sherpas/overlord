@@ -82,7 +82,7 @@ pub enum FirstRelease {
 /// How long a card's networked read stands before it is read again: GitHub has no push to overlordd, so a card whose
 /// condition only GitHub knows (a run, a pull request no slot of this workspace holds) looks again every minute, over
 /// REST's `ETags`. What the store already knows (a slot or link that settled) is read every round, with no wait.
-const NETWORK_TTL_SECONDS: f64 = 60.0;
+pub(crate) const NETWORK_TTL_SECONDS: f64 = 60.0;
 
 /// The state of pull request `url` when the store already knows it settled (a link `merged` or `closed`, the merge
 /// slot's settle): no GitHub read needed.
@@ -294,6 +294,13 @@ pub trait EngineOps: Send + Sync + std::fmt::Debug {
         key: &'a str,
         url: &'a str,
     ) -> BoxFuture<'a, (PrState, Option<String>)>;
+    /// The pull request at `url` when no `task_links` row holds its checks: its state and check verdict on its head.
+    fn pr_checks<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        url: &'a str,
+    ) -> BoxFuture<'a, (PrState, Option<ChecksVerdict>)>;
     /// Whether the overlord commit `sha` runs where it ships; none when GitHub cannot say.
     fn sha_live<'a>(&'a self, s: &'a Swarm, sha: &'a str) -> BoxFuture<'a, Option<bool>>;
     /// The first overlord release that contains `sha`.
@@ -370,6 +377,53 @@ impl EngineOps for RealOps {
                 }
             }
             Ok((state, sha))
+        })
+    }
+
+    fn pr_checks<'a>(
+        &'a self,
+        s: &'a Swarm,
+        key: &'a str,
+        url: &'a str,
+    ) -> BoxFuture<'a, (PrState, Option<ChecksVerdict>)> {
+        Box::pin(async move {
+            let pr = s.github.url_pr(&self.exec, url).await?;
+            let mut state = pr.state;
+            if state == PrState::Closed {
+                let trains = crate::merge::train::merged_in_train_commits(&s.db(), key)?;
+                if trains.contains_key(&url.to_lowercase()) {
+                    state = PrState::Merged;
+                }
+            }
+            let verdict = match pr.checks {
+                PrChecks::Pass => Some(ChecksVerdict::Passed),
+                PrChecks::Pending => Some(ChecksVerdict::Pending),
+                PrChecks::Fail => {
+                    let name = match (pr_ref(url), pr.head_sha.as_deref()) {
+                        (Some((repo, _)), Some(sha)) if !sha.is_empty() => {
+                            let auth = repo_auth(&s.db, &self.exec, &s.github, key, &repo).await;
+                            match auth {
+                                Ok(auth) => match readers::commit_checks(
+                                    self.exec.as_ref(),
+                                    auth.env(),
+                                    &repo,
+                                    sha,
+                                )
+                                .await
+                                {
+                                    Ok(ChecksVerdict::Failed(name)) => name,
+                                    _ => String::new(),
+                                },
+                                Err(_) => String::new(),
+                            }
+                        }
+                        _ => String::new(),
+                    };
+                    Some(ChecksVerdict::Failed(name))
+                }
+                PrChecks::None => None,
+            };
+            Ok((state, verdict))
         })
     }
 
@@ -695,58 +749,95 @@ fn run_repo(url: &str) -> Option<&str> {
 }
 
 /// Read what `case` needs for `card`. The store's facts are read at once; the outside ones through `ops`.
+/// Returns `(facts, polled_network)`: `polled_network` is true when an outside system was queried so the caller can
+/// throttle re-reads with [`NETWORK_TTL_SECONDS`].
 async fn read_facts(
     s: &Swarm,
     ops: &dyn EngineOps,
+    memory: &Memory,
     key: &str,
     card: &BlockerRow,
     case: &Case,
-) -> Result<CaseFacts, Error> {
+    now: f64,
+) -> Result<(CaseFacts, bool), Error> {
     let mut facts = CaseFacts {
         slug: card.slug.clone(),
         target: card.target.clone(),
         due: card.next_ts,
         ..CaseFacts::default()
     };
+    let mut polled_network = false;
     let target = card.target.as_deref();
     match case {
         Case::PrChecksDone => {
-            let db = s.db();
-            let pr = match target.and_then(pr_ref) {
-                Some(pr) => Some(pr),
-                None => primary_pr(&db, key, &card.slug)?,
-            };
-            let link = match pr {
-                Some((repo, n)) => links_of(&db, key, &card.slug)?
-                    .into_iter()
-                    .find(|l| l.pr == Some(n) && l.repo.eq_ignore_ascii_case(&repo)),
-                None => None,
-            };
-            if let Some(link) = link {
-                let link_id = link.link_id;
-                facts.link = Some(link.state);
-                facts.checks = match crate::merge::ci::link_verdict(&db, key, link_id)? {
-                    Some(PrChecks::Pass) => Some(ChecksVerdict::Passed),
-                    Some(PrChecks::Pending) => Some(ChecksVerdict::Pending),
-                    Some(PrChecks::Fail) => {
-                        let name = checks_of(&db, key, link_id)?
-                            .and_then(|(_, checks)| {
-                                checks
-                                    .into_iter()
-                                    .find(|c| c.state == overlord_core::github::CheckState::Fail)
-                            })
-                            .map_or_else(String::new, |c| c.check.name);
-                        Some(ChecksVerdict::Failed(name))
-                    }
-                    Some(PrChecks::None) | None => None,
+            let (stored_link, stored_verdict, fallback_url) = {
+                let db = s.db();
+                let pr = match target.and_then(pr_ref) {
+                    Some(pr) => Some(pr),
+                    None => primary_pr(&db, key, &card.slug)?,
                 };
+                let link = match &pr {
+                    Some((repo, n)) => links_of(&db, key, &card.slug)?
+                        .into_iter()
+                        .find(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo)),
+                    None => None,
+                };
+                let url = target
+                    .map(str::to_owned)
+                    .or_else(|| pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}")));
+                if let Some(link) = link {
+                    let link_id = link.link_id;
+                    let checks = match crate::merge::ci::link_verdict(&db, key, link_id)? {
+                        Some(PrChecks::Pass) => Some(ChecksVerdict::Passed),
+                        Some(PrChecks::Pending) => Some(ChecksVerdict::Pending),
+                        Some(PrChecks::Fail) => {
+                            let name = checks_of(&db, key, link_id)?
+                                .and_then(|(_, checks)| {
+                                    checks.into_iter().find(|c| {
+                                        c.state == overlord_core::github::CheckState::Fail
+                                    })
+                                })
+                                .map_or_else(String::new, |c| c.check.name);
+                            Some(ChecksVerdict::Failed(name))
+                        }
+                        Some(PrChecks::None) | None => None,
+                    };
+                    // If the link exists in `task_links` as open but no checks have been recorded on it yet, fall back
+                    // to polling GitHub so a link whose checks haven't been synced by the `prs` pass still wakes.
+                    let needs_fallback = link.state == LinkState::Open && checks.is_none();
+                    (
+                        Some(link.state),
+                        checks,
+                        needs_fallback.then_some(url).flatten(),
+                    )
+                } else {
+                    (None, None, url)
+                }
+            };
+            if let Some(url) = fallback_url {
+                // Either no `task_links` row holds this PR (e.g. a bot-opened release PR) or the link has no checks
+                // recorded yet: poll GitHub directly, throttled by `NETWORK_TTL_SECONDS`.
+                if memory
+                    .read
+                    .get(&card.id)
+                    .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
+                {
+                    return Ok((facts, false));
+                }
+                let (state, checks) = ops.pr_checks(s, key, &url).await?;
+                facts.link = Some(LinkState::from(state));
+                facts.checks = checks;
+                polled_network = true;
+            } else if stored_link.is_some() {
+                facts.link = stored_link;
+                facts.checks = stored_verdict;
             }
         }
         Case::TrunkChecksDone => {
             let merged = {
                 let db = s.db();
                 let Some((repo, n)) = target.and_then(pr_ref) else {
-                    return Ok(facts);
+                    return Ok((facts, false));
                 };
                 links_of(&db, key, &card.slug)?
                     .into_iter()
@@ -755,6 +846,16 @@ async fn read_facts(
             };
             if let Some((repo, sha)) = merged {
                 facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
+                polled_network = true;
+            } else if let Some(url) = target {
+                let (repo, sha) = match (pr_ref(url), ops.pr_state(s, key, url).await?) {
+                    (Some((repo, _)), (PrState::Merged, Some(sha))) => (Some(repo), Some(sha)),
+                    _ => (None, None),
+                };
+                if let (Some(repo), Some(sha)) = (repo, sha) {
+                    facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
+                }
+                polled_network = true;
             }
         }
         Case::RunDone => {
@@ -837,7 +938,7 @@ async fn read_facts(
         }
         Case::DatetimeReached | Case::WindowOpened | Case::Timeout | Case::Probe(_) => {}
     }
-    Ok(facts)
+    Ok((facts, polled_network))
 }
 
 /// A `local-jobs-done` card that holds: its sentence and detail follow what runs now, and past
@@ -965,15 +1066,31 @@ async fn settle_card(
         }
         memory.read.insert(card.id, now);
     }
-    let facts = match known {
-        Some(pr) => CaseFacts {
-            slug: card.slug.clone(),
-            target: card.target.clone(),
-            pr: Some(pr),
-            ..CaseFacts::default()
-        },
-        None => read_facts(s, ops, key, card, &case).await?,
+    let (facts, polled_network) = match known {
+        Some(pr) => (
+            CaseFacts {
+                slug: card.slug.clone(),
+                target: card.target.clone(),
+                pr: Some(pr),
+                ..CaseFacts::default()
+            },
+            false,
+        ),
+        None => read_facts(s, ops, memory, key, card, &case, now).await?,
     };
+    let skipped_network = case == Case::PrChecksDone
+        && facts.link.is_none()
+        && !polled_network
+        && memory
+            .read
+            .get(&card.id)
+            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS);
+    if skipped_network {
+        return Ok(());
+    }
+    if polled_network {
+        memory.read.insert(card.id, now);
+    }
     match decide(&case, &facts, now) {
         Settled::Ended(outcome, detail) => {
             let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
@@ -997,6 +1114,20 @@ async fn settle_card(
             }
         }
         Settled::Holds => {
+            let next_ts = if case.is_scheduled_future() {
+                card.next_ts
+            } else if networked(&case) || polled_network {
+                Some(now + NETWORK_TTL_SECONDS)
+            } else {
+                None
+            };
+            // Only count a real evaluation: if an unlinked card had no target and no facts, checks stays 0 so the
+            // supervisor flags it.
+            let evaluated =
+                !(case == Case::PrChecksDone && facts.link.is_none() && !polled_network);
+            if evaluated {
+                blockers::record_check(&s.db(), key, card.id, card.checks + 1, next_ts, now)?;
+            }
             if let Some(jobs) = &facts.local_jobs {
                 keep_local_jobs(s, key, card, jobs, now).await?;
             }
@@ -1708,6 +1839,8 @@ mod tests {
         probes: Mutex<VecDeque<ProbeRun>>,
         trunk: Mutex<Option<ChecksVerdict>>,
         trunk_reads: Mutex<usize>,
+        pr_checks: Mutex<Option<(PrState, Option<ChecksVerdict>)>>,
+        pr_checks_reads: Mutex<Vec<String>>,
         online: Mutex<bool>,
         /// What every session's agent runs of its own; none fails the read.
         jobs: Mutex<Option<LocalJobs>>,
@@ -1747,6 +1880,23 @@ mod tests {
             _: &'a str,
         ) -> BoxFuture<'a, (PrState, Option<String>)> {
             Box::pin(async { panic!("no pull request read here") })
+        }
+        fn pr_checks<'a>(
+            &'a self,
+            _: &'a Swarm,
+            _: &'a str,
+            url: &'a str,
+        ) -> BoxFuture<'a, (PrState, Option<ChecksVerdict>)> {
+            let url = url.to_owned();
+            Box::pin(async move {
+                self.pr_checks_reads.lock().unwrap().push(url);
+                Ok(self
+                    .pr_checks
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("no pr_checks read scripted here"))
+            })
         }
         fn sha_live<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, Option<bool>> {
             Box::pin(async move {
@@ -1931,6 +2081,118 @@ mod tests {
         let (ops, mut memory) = (FakeOps::default(), Memory::default());
         round(&fx, &ops, &mut memory, T0 + 10.0).await;
         assert_eq!(row(&fx, id).cleared_ts, None, "o/r#7 is still pending");
+    }
+
+    /// Regression for B1774 (`release-after-inflight` on PR #439): a `pr-checks-done` wait targeting a pull request
+    /// that is not in the ticket's `task_links` (e.g. a release PR opened by a bot, or mixed-case owner/repo URL)
+    /// must poll GitHub directly, record its `checks` and `next_ts`, and wake the holder as soon as checks finish.
+    #[tokio::test]
+    async fn pr_checks_done_polls_github_when_unlinked_and_wakes_for_mixed_case_urls() {
+        for url in [
+            "https://github.com/les-sherpas/overlord/pull/439",
+            "https://github.com/Les-Sherpas/overlord/pull/439",
+        ] {
+            let fx = Fixture::new();
+            let id = card(&fx, "a", "pr-checks-done", Some(url));
+            let ops = FakeOps::default();
+            *ops.pr_checks.lock().unwrap() = Some((PrState::Open, Some(ChecksVerdict::Pending)));
+            let mut memory = Memory::default();
+            // Round 1: polls GitHub, records checks=1 and next_ts = now + 60s, holds while pending.
+            round(&fx, &ops, &mut memory, T0 + 10.0).await;
+            let mid = row(&fx, id);
+            assert_eq!(mid.cleared_ts, None, "pending checks hold: {url}");
+            assert_eq!(mid.checks, 1, "check count recorded: {url}");
+            assert_eq!(
+                mid.next_ts,
+                Some(T0 + 10.0 + NETWORK_TTL_SECONDS),
+                "next_ts scheduled: {url}"
+            );
+            assert_eq!(ops.pr_checks_reads.lock().unwrap().as_slice(), [url]);
+            // Inside NETWORK_TTL_SECONDS: does not re-hit GitHub and does not falsely bump checks.
+            round(&fx, &ops, &mut memory, T0 + 30.0).await;
+            assert_eq!(ops.pr_checks_reads.lock().unwrap().len(), 1);
+            assert_eq!(
+                row(&fx, id).checks,
+                1,
+                "throttled skip does not bump checks"
+            );
+            // Checks finish green: next round after TTL reads Passed, clears the card, and wakes Ann once.
+            *ops.pr_checks.lock().unwrap() = Some((PrState::Open, Some(ChecksVerdict::Passed)));
+            round(&fx, &ops, &mut memory, T0 + 75.0).await;
+            let done = row(&fx, id);
+            assert_eq!(done.outcome.as_deref(), Some("passed"), "{url}: {done:?}");
+            assert_eq!(done.cleared_by.as_deref(), Some("overlord"));
+            assert!(done.woken_ts.is_some());
+            assert_eq!(ops.pr_checks_reads.lock().unwrap().len(), 2);
+            let sent = fx.sent();
+            assert_eq!(sent.len(), 1, "{url}: {sent:?}");
+            assert_eq!(sent[0].0, "Ann");
+            assert!(
+                sent[0]
+                    .1
+                    .starts_with(&format!("[a] B{id} wait-pr-checks-done ended: passed")),
+                "{}",
+                sent[0].1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pr_checks_done_with_mixed_case_target_matches_lowercased_task_link() {
+        let fx = Fixture::new();
+        let link = pending_checks_on_a(&fx);
+        let id = card(
+            &fx,
+            "a",
+            "pr-checks-done",
+            Some("https://github.com/O/R/pull/7"),
+        );
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        assert_eq!(row(&fx, id).cleared_ts, None);
+        assert_eq!(row(&fx, id).checks, 1);
+        assert!(
+            ops.pr_checks_reads.lock().unwrap().is_empty(),
+            "linked PR reads from task_links, not network"
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE task_link_checks SET state='pass' WHERE workspace=?1 AND link_id=?2",
+                params![KEY, link],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        let done = row(&fx, id);
+        assert_eq!(done.outcome.as_deref(), Some("passed"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pr_checks_done_on_unlinked_pr_ends_merged_or_failed() {
+        for (state, checks, expected) in [
+            (PrState::Merged, Some(ChecksVerdict::Pending), "merged"),
+            (PrState::Closed, None, "closed"),
+            (
+                PrState::Open,
+                Some(ChecksVerdict::Failed("pr / rust".to_owned())),
+                "failed",
+            ),
+        ] {
+            let fx = Fixture::new();
+            let id = card(
+                &fx,
+                "a",
+                "pr-checks-done",
+                Some("https://github.com/Les-Sherpas/overlord/pull/439"),
+            );
+            let ops = FakeOps::default();
+            *ops.pr_checks.lock().unwrap() = Some((state, checks));
+            round(&fx, &ops, &mut Memory::default(), T0 + 10.0).await;
+            let done = row(&fx, id);
+            assert_eq!(done.outcome.as_deref(), Some(expected), "{done:?}");
+            assert_eq!(fx.sent().len(), 1);
+        }
     }
 
     #[tokio::test]

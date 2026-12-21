@@ -255,6 +255,28 @@ pub fn record_probe_run(
     )
 }
 
+/// Record one engine evaluation of an open built-in wait card: bump its `checks` count, stamp `last_ts`, and record
+/// when the engine will look again (`next_ts`, `None` for cards checked on every round). Never publishes
+/// `BlockerMoved`: a check that kept the card open is not a state transition, and publishing it would re-trigger the
+/// `blockers` pass in a loop.
+pub fn record_check(
+    db: &Db,
+    key: &str,
+    id: i64,
+    checks: i64,
+    next_ts: Option<f64>,
+    now: f64,
+) -> Result<(), Error> {
+    db.tx(|conn| {
+        conn.execute(
+            "UPDATE blockers SET checks=?3, next_ts=?4, last_ts=?5
+             WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
+            params![key, id, checks, next_ts, now],
+        )
+    })?;
+    Ok(())
+}
+
 /// When to look at the card again; none stops the looking.
 pub fn set_next(db: &Db, key: &str, id: i64, next_ts: Option<f64>) -> Result<(), Error> {
     update(

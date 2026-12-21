@@ -1755,3 +1755,133 @@ async fn a_merged_ticket_the_main_session_holds_is_told_to_it_once() {
         ["[a] merged, not delivered: push pipeline red"]
     );
 }
+
+#[tokio::test]
+async fn an_unchecked_wait_past_threshold_opens_broken_infra_and_alerts_main_once() {
+    use crate::supervisor::stalls::{UNCHECKED_WAIT_CAUSE, UNCHECKED_WAIT_SECONDS};
+    let fx = Fixture::new();
+    let t0 = t0();
+    // Simulate a polled wait card stuck at checks=0 (never evaluated).
+    let id = {
+        use crate::store::blockers::{BlockerKind, NewBlocker, raise};
+        raise(
+            &fx.db.lock().unwrap(),
+            KEY,
+            &NewBlocker {
+                slug: "a",
+                kind: BlockerKind::Wait,
+                name: "pr-checks-done",
+                target: Some("https://github.com/les-sherpas/overlord/pull/439"),
+                prose: "waits on checks",
+                detail: None,
+                owner: None,
+                raised_by: "AgentA",
+                next_ts: None,
+                every_s: None,
+            },
+            t0,
+        )
+        .unwrap()
+        .0
+    };
+    // Before threshold: no alert yet.
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS - 1.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE),
+        "grace period before flagging"
+    );
+    // Past threshold: broken-infra card opens and Lead is notified once.
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS).await;
+    assert!(
+        cards_of_a(&fx).contains(&("broken-infra".to_owned(), UNCHECKED_WAIT_CAUSE.to_owned())),
+        "{:?}",
+        cards_of_a(&fx)
+    );
+    assert_eq!(
+        fx.heads_to("Lead"),
+        [format!("[supervisor] unchecked wait: B a B{id}")]
+    );
+    // Second pass still stuck: not told again.
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS + 60.0).await;
+    assert_eq!(fx.heads_to("Lead").len(), 1);
+    // Once the wait is evaluated (checks > 0), the broken-infra card clears automatically.
+    blockers::record_check(
+        &fx.db.lock().unwrap(),
+        KEY,
+        id,
+        1,
+        Some(t0 + UNCHECKED_WAIT_SECONDS + 120.0),
+        t0 + UNCHECKED_WAIT_SECONDS + 60.0,
+    )
+    .unwrap();
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS + 120.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE),
+        "cleared once wait runs: {:?}",
+        cards_of_a(&fx)
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_wait_with_null_next_ts_is_caught_immediately_while_a_valid_future_timeout_is_not()
+ {
+    use crate::supervisor::stalls::{UNCHECKED_WAIT_CAUSE, UNCHECKED_WAIT_SECONDS};
+    let fx = Fixture::new();
+    let t0 = t0();
+    // Valid future timeout: has next_ts set, checks=0 is normal until it elapses.
+    let ok_id = wait_card(&fx, "timeout", Some("30m"), t0);
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS + 60.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE),
+        "valid scheduled timeout is not flagged: {:?}",
+        cards_of_a(&fx)
+    );
+    assert!(fx.heads_to("Lead").is_empty());
+    // Clear the valid timeout and insert a broken timeout with next_ts = NULL.
+    blockers::clear(
+        &fx.db.lock().unwrap(),
+        KEY,
+        ok_id,
+        "overlord",
+        "cleared",
+        t0,
+    )
+    .unwrap();
+    let bad_id = {
+        use crate::store::blockers::{BlockerKind, NewBlocker, raise};
+        raise(
+            &fx.db.lock().unwrap(),
+            KEY,
+            &NewBlocker {
+                slug: "a",
+                kind: BlockerKind::Wait,
+                name: "timeout",
+                target: Some("30m"),
+                prose: "waits",
+                detail: None,
+                owner: None,
+                raised_by: "AgentA",
+                next_ts: None,
+                every_s: None,
+            },
+            t0 + 400.0,
+        )
+        .unwrap()
+        .0
+    };
+    fx.pass(t0 + 401.0).await;
+    assert!(
+        cards_of_a(&fx).contains(&("broken-infra".to_owned(), UNCHECKED_WAIT_CAUSE.to_owned())),
+        "null next_ts on timeout is caught immediately"
+    );
+    assert_eq!(
+        fx.heads_to("Lead"),
+        [format!("[supervisor] unchecked wait: B a B{bad_id}")]
+    );
+}

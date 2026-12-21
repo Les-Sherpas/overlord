@@ -251,6 +251,8 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
       return sentence("session", `Waits for ${session}'s agent to run again`);
     case "provider":
       return sentence("session", `Waits for ${session}'s model provider to recover`);
+    case "wait-checked":
+      return sentence("other", "Waits for the broken wait card to run or be cleared");
     default:
       break;
   }

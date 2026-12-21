@@ -141,6 +141,25 @@ impl Case {
         }
     }
 
+    /// Whether a card of this case requires a non-null `next_ts` to ever wake: time-based waits (`datetime-reached`,
+    /// `window-opened`, `timeout`) carry their wake moment in `next_ts`, and runnable probes carry their next poll
+    /// time in `next_ts`.
+    pub fn requires_next_ts(&self) -> bool {
+        matches!(
+            self,
+            Case::DatetimeReached | Case::WindowOpened | Case::Timeout | Case::Probe(_)
+        )
+    }
+
+    /// Whether this case's wake comes from an external event or clock rather than a fact the blockers engine polls on
+    /// every round.
+    pub fn is_scheduled_future(&self) -> bool {
+        matches!(
+            self,
+            Case::DatetimeReached | Case::WindowOpened | Case::Timeout
+        )
+    }
+
     pub fn target_rule(&self) -> TargetRule {
         match self {
             Case::PrChecksDone => TargetRule::Optional,
