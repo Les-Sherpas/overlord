@@ -112,29 +112,49 @@ const ACTOR_ICONS: Readonly<Record<WaitActor, LucideIcon>> = {
 export function TaskConditionLine({
   condition,
   ticketLink,
+  singleLine = false,
 }: {
   readonly condition: TaskCondition;
   readonly ticketLink: (slug: string) => InAppLink;
+  /**
+   * One line that truncates, for the table's Status cell, whose row must stay one height: the sentence clips (the whole
+   * of it, and why it cannot fire, are on hover and in the panel). Off (the default, the panel's own), it wraps in full.
+   */
+  readonly singleLine?: boolean;
 }) {
   const link = condition.ticket === null ? null : ticketLink(condition.ticket);
-  const className =
-    "flex max-w-full min-w-0 items-start gap-1.5 rounded-sm text-xs text-muted-foreground [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
+  const className = cn(
+    "flex max-w-full min-w-0 rounded-sm text-xs text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+    singleLine ? "items-center gap-1.5" : "items-start gap-1.5 [overflow-wrap:anywhere]",
+  );
   const Icon = ACTOR_ICONS[condition.actor];
   const words = (
     <>
       <Icon
         aria-hidden="true"
         className={cn(
-          "mt-0.5 size-3.5 shrink-0",
+          "size-3.5 shrink-0",
+          singleLine ? undefined : "mt-0.5",
           condition.actor === "you" ? "text-foreground" : "text-subtle-foreground",
         )}
       />
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className={cn(condition.actor === "you" && "font-medium text-foreground")}>
+      {singleLine ? (
+        <span
+          className={cn(
+            "min-w-0 truncate",
+            condition.actor === "you" && "font-medium text-foreground",
+          )}
+        >
           {condition.text}
         </span>
-        {condition.stuck === null ? null : <span className="text-warn">{condition.stuck}</span>}
-      </span>
+      ) : (
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className={cn(condition.actor === "you" && "font-medium text-foreground")}>
+            {condition.text}
+          </span>
+          {condition.stuck === null ? null : <span className="text-warn">{condition.stuck}</span>}
+        </span>
+      )}
     </>
   );
   const line =

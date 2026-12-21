@@ -1,5 +1,11 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
-import { type LinkChip, type LinkCi, linkChip, NO_LINKS } from "@overlord/core/sessions/links";
+import {
+  type LinkChip,
+  type LinkCi,
+  linkChip,
+  linkEndedUnmerged,
+  NO_LINKS,
+} from "@overlord/core/sessions/links";
 import { CircleDashedIcon } from "lucide-react";
 import { CopyText } from "@/components/atoms/CopyText";
 import { StatusDot } from "@/components/atoms/StatusDot";
@@ -18,6 +24,9 @@ const CI_DOT: Readonly<Record<LinkCi, "destructive" | "hollow" | "muted" | "none
   pending: "hollow",
 };
 
+/** The most chips a cell draws before it counts the rest (“+N more”): enough to triage, never a ragged column. */
+const MAX_CHIPS = 3;
+
 /**
  * A name cut out of its middle past `max` characters, its both ends kept: `les-sherpas/sherpas-front-static` reads
  * `les-sherpas/sh…tic`, never a stub of its first letters. Shorter names are whole.
@@ -31,10 +40,10 @@ function middleEllipsis(name: string, max: number): string {
 }
 
 /**
- * One link: its CI dot, its repository's short name, its number linked for the pointer (out of the tab order: the row's
- * one control is its panel, which lists the same links), and its merge slot as a `MergeSlotTag` copied on click, so
- * the pull request's number and the slot's never read alike. `pr`: the link has a pull request, so its label is that
- * number and a screen reader hears "pull request" before it.
+ * One link, as a chip that fits one line: its CI dot, its repository's short name and its number linked for the pointer
+ * (out of the tab order: the row's one control is its panel, which lists the same links), then its merge slot as a
+ * `MergeSlotTag` copied on click, inline, so the pull request's number and the slot's never read alike. `pr`: the link
+ * has a pull request, so a screen reader hears "pull request" before it.
  */
 function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
   // The space stays outside the hidden word: an accessible name trims each element's text.
@@ -47,7 +56,7 @@ function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1 font-mono text-xs text-muted-foreground">
+          <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">
             <StatusDot size="sm" tone={CI_DOT[chip.ci]} />
             <span className="whitespace-nowrap">{middleEllipsis(chip.repo, 20)}</span>
             {chip.url === null ? (
@@ -69,20 +78,16 @@ function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
               </a>
             )}
             {chip.ended === null ? null : (
-              <span aria-hidden="true" className="shrink-0 italic">
+              <span aria-hidden="true" className="shrink-0 whitespace-nowrap italic">
                 {chip.ended}
               </span>
             )}
             {chip.slot === null ? null : (
-              // On a line of its own under the repository's name: the column's width never holds the pull request
-              // and the tag on one line, so the tag always wraps here rather than wherever a name's length puts it.
-              <span className="flex basis-full pl-2.5" data-slot="link-chip-slot">
-                <CopyText
-                  label="merge slot"
-                  shown={<MergeSlotTag number={chip.slot} />}
-                  text={chip.slot}
-                />
-              </span>
+              <CopyText
+                label="merge slot"
+                shown={<MergeSlotTag number={chip.slot} />}
+                text={chip.slot}
+              />
             )}
             <span className="sr-only">{chip.words}</span>
           </span>
@@ -94,8 +99,10 @@ function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
 }
 
 /**
- * The Tasks table's PR column for one task: one chip per pull request it opened, in any repository, pending ones
- * included (`Subject.links`). A task with none draws a muted dashed circle, "no pull request planned".
+ * The Tasks table's PR cell for one task, as Direction B draws it: one tight *row* of chips that wrap, not a ragged
+ * column. The link that needs the eye (a failed check) leads; a link still open or ended without merging keeps its chip
+ * (its own “closed” mark and tooltip), and the merged ones collapse to a single “+N merged”, so a merged pile never
+ * grows the cell. A task with none draws a muted dashed circle, “no pull request planned”.
  */
 export function LinksCell({ links }: { readonly links: readonly TaskLink[] }) {
   if (links.length === 0) {
@@ -116,11 +123,31 @@ export function LinksCell({ links }: { readonly links: readonly TaskLink[] }) {
       </Tooltip>
     );
   }
+  // A failed check is what needs the eye: it leads the cluster, the rest follow in the order overlordd read them.
+  // Merged links collapse to a count, and past a cap so do the remaining open ones (“+N more”): the cell stays a short
+  // row whatever the ticket opens, never a ragged column.
+  const kept = links.filter((link) => link.state !== "merged");
+  const failed = kept.filter((link) => !linkEndedUnmerged(link) && link.checks.fail.length > 0);
+  const rest = kept.filter((link) => !failed.includes(link));
+  const ordered = [...failed, ...rest];
+  const shown = ordered.slice(0, MAX_CHIPS);
+  const hidden = ordered.length - shown.length;
+  const merged = links.length - kept.length;
   return (
-    <span className="flex min-w-0 flex-col items-start gap-0.5">
-      {links.map((link) => (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {shown.map((link) => (
         <Chip chip={linkChip(link)} key={link.link} pr={link.pr !== null} />
       ))}
+      {hidden === 0 ? null : (
+        <span className="whitespace-nowrap text-xs text-subtle-foreground tabular-nums">
+          +{hidden} more
+        </span>
+      )}
+      {merged === 0 ? null : (
+        <span className="whitespace-nowrap text-xs text-subtle-foreground tabular-nums">
+          +{merged} merged
+        </span>
+      )}
     </span>
   );
 }

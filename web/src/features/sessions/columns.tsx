@@ -161,25 +161,17 @@ function ProgressCell({
   if (state === null) {
     return <span className="text-subtle-foreground">—</span>;
   }
-  // A task still held at a full bar reads as finished: its pull requests land as a count instead.
-  const links = row.subject.links;
-  const landed = links.filter((l) => l.state === "merged").length;
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            {row.subject.closed === null && state.progress >= 1 ? (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {links.length === 0 ? "waits" : `${landed}/${links.length} PRs merged`}
-              </span>
-            ) : (
-              <ProgressBar
-                confidence={state.confidence.value}
-                progress={state.progress}
-                tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
-              />
-            )}
+            <ProgressBar
+              confidence={state.confidence.value}
+              progress={state.progress}
+              tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
+              trackClassName="w-14 border border-border"
+            />
             {watcher.stale ? (
               <TriangleAlertIcon
                 aria-label="Watcher behind or failing"
@@ -252,26 +244,28 @@ function StatusCell({
   const status = taskStatusOf(row, waits);
   const stale = staleMark && row.subject.watcher?.stale === true;
   return (
-    <span className="flex min-w-0 flex-col items-start gap-1">
-      {row.asks.length === 0 && !stale ? null : (
-        <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-          <AskChip row={row} />
-          {stale ? (
-            <TriangleAlertIcon
-              aria-label="Watcher behind or failing"
-              className="size-3.5 text-warn"
-            />
-          ) : null}
-        </span>
-      )}
+    // One line, never a stack: the chip leads, why the task does not progress follows it clipped (`singleLine`: the
+    // whole sentence, and why it cannot fire, on hover and in the panel), the watcher's mark and the CI of a run at the
+    // end. Nothing wraps under anything, so the row's height stops moving with how long the status text is. The chips
+    // and the CI keep their own controls (this cell is not the row's link) so a tap on one is one action.
+    <span className="flex min-w-0 items-center gap-1.5">
+      <AskChip row={row} />
       <TaskStatusChip status={status} vocab={vocab} />
       {status.condition === null ? null : (
-        <TaskConditionLine condition={status.condition} ticketLink={ticketLink} />
+        <span className="min-w-0 flex-1 overflow-hidden">
+          <TaskConditionLine condition={status.condition} singleLine ticketLink={ticketLink} />
+        </span>
       )}
-      <BlockedByChain chain={row.subject.blocked_by} />
+      {stale ? (
+        <TriangleAlertIcon
+          aria-label="Watcher behind or failing"
+          className="size-3.5 shrink-0 text-warn"
+        />
+      ) : null}
       {ciBars(row).map((bar) => (
         <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
       ))}
+      <BlockedByChain chain={row.subject.blocked_by} />
     </span>
   );
 }
@@ -467,7 +461,7 @@ export function panelColumns({
       accessorFn: (r) => linksSortValue(r.subject.links),
       cell: ({ row }) => <LinksCell links={row.original.subject.links} />,
       id: "pr",
-      meta: { from: "lg", label: "PR" },
+      meta: { aside: true, className: "align-top pt-2.5", label: "PR" },
       minSize: COL.WORD,
       size: COL.LINK,
       sortFn: "basic",
@@ -502,9 +496,8 @@ export function panelColumns({
       id: "for",
       meta: {
         aside: true,
-        className: "text-right",
+        className: "align-top pt-2.5 text-right",
         foldLabel: (r: PanelRow) => (r.subject.closed ? "closed" : "age"),
-        from: "sm",
         label: "Age",
         sortWords: ["newest first", "oldest first"],
       },
