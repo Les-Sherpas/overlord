@@ -1,7 +1,7 @@
 //! How a selector names a catalog model, and the thinking levels a model serves. Not fuzzy: Overlord validates every
 //! stored model with this rule.
 
-use super::{Catalog, CatalogEntry, CatalogError};
+use super::{Catalog, CatalogError};
 use crate::model::thinking::ThinkingLevel;
 
 /// The effort ladder, low to high: the levels a model may serve, in the order [`clamp_to`] ranks them.
@@ -19,7 +19,7 @@ const LADDER: [ThinkingLevel; 6] = [
 pub struct Resolved {
     pub provider: String,
     pub id: String,
-    pub level: Option<ThinkingLevel>,
+    pub level: Option<String>,
 }
 
 /// `selector` trimmed, a leading `omniroute/` stripped, its `:level` suffix split: the `provider/id` text before the
@@ -46,37 +46,94 @@ pub fn split(selector: &str) -> Option<(String, Option<ThinkingLevel>)> {
     Some((format!("{provider}/{id}"), level))
 }
 
-/// The one key of `keys` that `selector` names: its `provider/id` ([`split`]) exactly, else the one key ending in
-/// `/<provider/id>` (a provider path such as `openrouter/anthropic/…`, or a `~` id, is plain key text). A bare id, an
-/// unknown id and an ambiguous tail are refused.
-pub fn resolve_key<'a>(
-    keys: impl IntoIterator<Item = &'a str>,
-    selector: &str,
-) -> Result<(String, Option<ThinkingLevel>), CatalogError> {
-    let Some((base, level)) = split(selector) else {
+/// Try exact ids first, literal then with an effort suffix; only then look for a unique tail match.
+/// A suffix is an effort when it names a legacy effort or one OMP advertises for the matched model.
+pub fn resolve_key<'a, 's>(
+    entries: impl Iterator<Item = Entry<'a>> + Clone,
+    selector: &'s str,
+) -> Result<(&'a str, Option<&'s str>), CatalogError> {
+    let original = selector.trim();
+    let literal = original.strip_prefix("omniroute/").unwrap_or(original);
+    if !qualified(literal) {
         return Err(CatalogError::NotQualified {
             selector: selector.to_owned(),
         });
-    };
-    let tail = format!("/{base}");
-    let mut tails = Vec::new();
-    for key in keys {
+    }
+    if let Some((key, _)) = entries.clone().find(|(key, _)| *key == literal) {
+        return Ok((key, None));
+    }
+    let suffix = literal
+        .rsplit_once(':')
+        .filter(|(base, suffix)| qualified(base) && !suffix.is_empty() && !suffix.contains('/'));
+    if let Some((base, suffix)) = suffix
+        && let Some((key, levels)) = entries.clone().find(|(key, _)| *key == base)
+        && let Some(level) = effort(suffix, levels)
+    {
+        return Ok((key, Some(level)));
+    }
+    if let Some((key, _)) = find_key(entries.clone(), literal, selector)? {
+        return Ok((key, None));
+    }
+    if let Some((base, suffix)) = suffix
+        && let Some((key, levels)) = find_key(entries, base, selector)?
+        && let Some(level) = effort(suffix, levels)
+    {
+        return Ok((key, Some(level)));
+    }
+    if split(selector).is_none() {
+        return Err(CatalogError::NotQualified {
+            selector: selector.to_owned(),
+        });
+    }
+    Err(CatalogError::Unknown {
+        selector: selector.to_owned(),
+    })
+}
+
+fn effort<'s>(suffix: &'s str, levels: &[String]) -> Option<&'s str> {
+    match ThinkingLevel::parse(suffix) {
+        Some(level) => Some(level.name()),
+        None => levels.iter().any(|name| name == suffix).then_some(suffix),
+    }
+}
+
+fn qualified(selector: &str) -> bool {
+    selector
+        .split_once('/')
+        .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+}
+
+type Entry<'a> = (&'a str, &'a [String]);
+
+fn find_key<'a>(
+    entries: impl Iterator<Item = Entry<'a>>,
+    base: &str,
+    selector: &str,
+) -> Result<Option<Entry<'a>>, CatalogError> {
+    let mut tail = None;
+    let mut ambiguous = Vec::new();
+    for entry @ (key, _) in entries {
         if key == base {
-            return Ok((base, level));
+            return Ok(Some(entry));
         }
-        if key.ends_with(&tail) {
-            tails.push(key.to_owned());
+        if key.strip_suffix(base).is_some_and(|p| p.ends_with('/')) {
+            if let Some((first, _)) = tail {
+                if ambiguous.is_empty() {
+                    ambiguous.push(str::to_owned(first));
+                }
+                ambiguous.push(key.to_owned());
+            } else {
+                tail = Some(entry);
+            }
         }
     }
-    match <[String; 1]>::try_from(tails) {
-        Ok([only]) => Ok((only, level)),
-        Err(tails) if tails.is_empty() => Err(CatalogError::Unknown {
+    if ambiguous.is_empty() {
+        Ok(tail)
+    } else {
+        Err(CatalogError::Ambiguous {
             selector: selector.to_owned(),
-        }),
-        Err(keys) => Err(CatalogError::Ambiguous {
-            selector: selector.to_owned(),
-            keys,
-        }),
+            keys: ambiguous,
+        })
     }
 }
 
@@ -87,10 +144,14 @@ pub fn resolve(catalog: &Catalog, selector: &str) -> Result<Resolved, CatalogErr
         (catalog.entries.first().ok_or(CatalogError::NoModel)?, None)
     } else {
         let keys: Vec<String> = catalog.keys().collect();
-        let (key, level) = resolve_key(keys.iter().map(String::as_str), selector)?;
+        let entries = keys
+            .iter()
+            .zip(&catalog.entries)
+            .map(|(key, entry)| (key.as_str(), entry.thinking.as_slice()));
+        let (key, level) = resolve_key(entries, selector)?;
         let entry = keys
             .iter()
-            .position(|k| *k == key)
+            .position(|k| k == key)
             .and_then(|at| catalog.entries.get(at))
             .ok_or_else(|| CatalogError::Unknown {
                 selector: selector.to_owned(),
@@ -100,35 +161,22 @@ pub fn resolve(catalog: &Catalog, selector: &str) -> Result<Resolved, CatalogErr
     Ok(Resolved {
         provider: entry.provider.clone(),
         id: entry.id.clone(),
-        level,
+        level: level.map(str::to_owned),
     })
 }
 
-/// The levels `entry` serves, low to high. `off` and `auto` are never listed.
-pub fn served_levels(entry: &CatalogEntry) -> &[ThinkingLevel] {
-    &entry.thinking
-}
-
-/// The level `entry` runs when asked `level` ([`clamp_to`] over what it serves).
-pub fn clamp(entry: &CatalogEntry, level: ThinkingLevel) -> Option<ThinkingLevel> {
-    clamp_to(served_levels(entry), level)
-}
-
-/// The level a model serving `served` runs when asked `level`: `level` when served; else the nearest served at or below
-/// it, else the lowest served; none when it serves none. `off`, `auto` and `inherit` pass through.
-pub fn clamp_to(served: &[ThinkingLevel], level: ThinkingLevel) -> Option<ThinkingLevel> {
+/// Legacy CLI effort advisory: a requested ladder level runs at the nearest served tier at or below it, else
+/// the lowest served tier. Off, auto and inherit pass through; other OMP options aren't part of this ladder.
+pub fn clamp_to(served: &[String], level: ThinkingLevel) -> Option<ThinkingLevel> {
     let Some(asked) = LADDER.iter().position(|l| *l == level) else {
         return Some(level);
     };
-    let ranked: Vec<(usize, ThinkingLevel)> = LADDER
-        .into_iter()
-        .enumerate()
-        .filter(|(_, l)| served.contains(l))
-        .collect();
-    ranked
+    let supports = |l: &ThinkingLevel| served.iter().any(|name| name == l.name());
+    LADDER
+        .get(..=asked)?
         .iter()
         .rev()
-        .find(|(at, _)| *at <= asked)
-        .or_else(|| ranked.first())
-        .map(|(_, l)| *l)
+        .find(|l| supports(l))
+        .or_else(|| LADDER.iter().find(|l| supports(l)))
+        .copied()
 }

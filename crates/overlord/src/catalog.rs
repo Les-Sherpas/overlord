@@ -16,11 +16,10 @@ use serde_json::Value;
 
 use crate::locks::lock;
 use crate::model::failure_reason;
-use crate::model::thinking::ThinkingLevel;
 use crate::models_file::{ProviderConfig, load_providers, models_file};
 use crate::omp::{Contained, contained, omp_program};
 
-pub use resolve::{clamp, clamp_to, resolve, resolve_key, split};
+pub use resolve::{clamp_to, resolve, resolve_key, split};
 
 /// `$OVERLORD_MODEL_CATALOG` names a file holding `omp models --json`'s output: the catalog [`load`] reads instead of
 /// omp's. Tests and the web e2e stack set it.
@@ -36,8 +35,8 @@ const CACHE_TTL: Duration = Duration::from_secs(30);
 pub struct CatalogEntry {
     pub provider: String,
     pub id: String,
-    /// The levels it serves, low to high (`resolve::served_levels`); never `off`, `auto` or `inherit`.
-    pub thinking: Vec<ThinkingLevel>,
+    /// OMP's served effort names, in catalog order; excludes the control values `off`, `auto` and `inherit`.
+    pub thinking: Vec<String>,
     /// Whether the provider can force a tool call (`compat.supportsToolChoice`).
     pub supports_tool_choice: bool,
 }
@@ -271,9 +270,9 @@ fn read_override(path: &str) -> Result<Catalog, CatalogError> {
 
 /// `omp models --json`'s output, `{"models":[{provider, id, kind?, thinking: [levels] | null, compat:
 /// {supportsToolChoice?} | null, …}]}`, as entries. An entry of another `kind` than `chat`, or without a `provider` or
-/// an `id` string, is skipped, and so is a level that is not one's exact name; `off`, `auto` and `inherit` are never
-/// served levels. `compat` null, or without `supportsToolChoice`, can force a tool call. Text that is not JSON, or
-/// holds no `models` array, is refused, saying why.
+/// an `id` string, is skipped. `off`, `auto` and `inherit` are not served levels. Other nonempty level names are
+/// passed through as OMP listed them. `compat` null, or without `supportsToolChoice`, can force a tool call. Text
+/// that is not JSON, or holds no `models` array, is refused, saying why.
 pub fn parse(text: &str) -> Result<Vec<CatalogEntry>, String> {
     let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let Some(models) = raw.get("models").and_then(Value::as_array) else {
@@ -289,16 +288,9 @@ pub fn parse(text: &str) -> Result<Vec<CatalogEntry>, String> {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|level| {
-                    let name = level.as_str()?;
-                    ThinkingLevel::parse(name).filter(|l| {
-                        l.name() == name
-                            && !matches!(
-                                l,
-                                ThinkingLevel::Off | ThinkingLevel::Auto | ThinkingLevel::Inherit
-                            )
-                    })
-                })
+                .filter_map(Value::as_str)
+                .filter(|name| !matches!(*name, "" | "off" | "auto" | "inherit"))
+                .map(str::to_owned)
                 .collect();
             entry.supports_tool_choice = m
                 .pointer("/compat/supportsToolChoice")

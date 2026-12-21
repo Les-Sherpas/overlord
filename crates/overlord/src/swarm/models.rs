@@ -9,7 +9,7 @@ use overlord_core::json::repr;
 use overlord_core::{Env, Error};
 use serde_json::Value;
 
-use crate::catalog::{self, CatalogEntry, CatalogError, clamp_to, resolve_key, split};
+use crate::catalog::{self, CatalogEntry, CatalogError, clamp_to, resolve_key};
 use crate::future::BoxFuture;
 use crate::model::thinking::ThinkingLevel;
 use crate::session_files::session::{SessionModel, record_model};
@@ -30,20 +30,22 @@ pub async fn fetch_catalog(env: &Env) -> Result<Vec<CatalogEntry>, Error> {
 pub fn enabled_models(catalog: &[CatalogEntry]) -> Catalog {
     catalog
         .iter()
-        .map(|m| {
-            let levels = m.thinking.iter().map(|l| l.name().to_owned()).collect();
-            (m.key(), levels)
-        })
+        .map(|m| (m.key(), m.thinking.clone()))
         .collect()
 }
 
 /// The one catalog key `model` names ([`resolve_key`]): an enabled `provider/id` exactly, or the tail `…/id` of
 /// exactly one — which accepts the provider aliases stored models carry while a bare id and a misspelled one are
 /// refused.
-fn catalog_key(model: &str, enabled: &Catalog) -> Result<String, Error> {
-    resolve_key(enabled.keys().map(String::as_str), model)
-        .map(|(key, _)| key)
-        .map_err(|e| {
+fn catalog_key<'a, 's>(
+    model: &'s str,
+    enabled: &'a Catalog,
+) -> Result<(&'a str, Option<&'s str>), Error> {
+    resolve_key(
+        enabled.iter().map(|(key, levels)| (key.as_str(), levels.as_slice())),
+        model,
+    )
+    .map_err(|e| {
             let why = match e {
                 CatalogError::NotQualified { .. } => {
                     return Error::refused(format!(
@@ -70,8 +72,8 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
 /// low,high,max)`; `None` when it serves it, when no level is named, or for `off`, `inherit` and `auto`. The level is
 /// clamped rather than refused ([`clamp_to`]); a model that serves none runs without thinking.
 pub fn thinking_note(model: &str, enabled: &Catalog) -> Result<Option<String>, Error> {
-    let key = catalog_key(model, enabled)?;
-    let Some((_, Some(asked))) = split(model) else {
+    let (key, level) = catalog_key(model, enabled)?;
+    let Some(asked) = level.and_then(ThinkingLevel::parse) else {
         return Ok(None);
     };
     if matches!(
@@ -80,15 +82,11 @@ pub fn thinking_note(model: &str, enabled: &Catalog) -> Result<Option<String>, E
     ) {
         return Ok(None);
     }
-    let names = enabled.get(&key).map_or(&[][..], Vec::as_slice);
-    let served: Vec<ThinkingLevel> = names
-        .iter()
-        .filter_map(|n| ThinkingLevel::parse(n).filter(|l| l.name() == n))
-        .collect();
-    if served.contains(&asked) {
+    let names = enabled.get(key).map_or(&[][..], Vec::as_slice);
+    if names.iter().any(|name| name == asked.name()) {
         return Ok(None);
     }
-    let runs = clamp_to(&served, asked).map_or("off", ThinkingLevel::name);
+    let runs = clamp_to(names, asked).map_or("off", ThinkingLevel::name);
     let listing = if names.is_empty() {
         "no thinking level".to_owned()
     } else {
@@ -123,21 +121,22 @@ impl SessionModels for CatalogModels {
             let all = catalog::load(&self.env).await.map_err(|e| cannot(&e))?;
             let resolved = catalog::resolve(&all, selector).map_err(|e| cannot(&e))?;
             let entry = all.entry(&resolved.provider, &resolved.id);
+            let thinking = resolved
+                .level
+                .filter(|level| level != "inherit")
+                .map(|name| {
+                    let Some(level) = ThinkingLevel::parse(&name) else {
+                        return name;
+                    };
+                    entry
+                        .map_or(Some(level), |e| clamp_to(&e.thinking, level))
+                        .unwrap_or(ThinkingLevel::Off)
+                        .name()
+                        .to_owned()
+                });
             Ok(SessionModel {
                 model: format!("{}/{}", resolved.provider, resolved.id),
-                // `inherit` names no level of its own: the session's recorded one stays. Another level runs as the
-                // tier the model serves, as the picker shows it: `opus:max` on a model topping out at `xhigh` records
-                // `xhigh`, any level on a model serving none records `off`.
-                thinking: resolved
-                    .level
-                    .filter(|l| *l != ThinkingLevel::Inherit)
-                    .map(|l| {
-                        entry
-                            .map_or(Some(l), |e| catalog::clamp(e, l))
-                            .unwrap_or(ThinkingLevel::Off)
-                            .name()
-                            .to_owned()
-                    }),
+                thinking,
             })
         })
     }

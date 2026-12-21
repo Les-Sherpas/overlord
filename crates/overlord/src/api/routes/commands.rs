@@ -29,6 +29,7 @@ use crate::api::schema::{self, MaybeProject, wire_name};
 use crate::api::session_tree::rewind_tree;
 use crate::api::system_prompt::{OverlordTexts, SessionSystemPrompt, label_system_prompt};
 use crate::catalog::split;
+use crate::model::thinking::ThinkingLevel;
 use crate::profile::Role;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::store::overrides::drop_override;
@@ -267,16 +268,16 @@ fn agent_answer<T: DeserializeOwned>(
 /// The model a `POST /sessions/{id}/model` body picks, `provider/id`, and its thinking level: a picked row
 /// (`provider` and `modelId`), or a whole selector (`model`), as the panel's "back to its own model" sends the provider
 /// fallback's.
-fn selector_of(body: &schema::ModelBody) -> Result<(String, Option<String>), Error> {
+fn selector_of(body: &schema::ModelBody) -> Result<(String, Option<&str>), Error> {
     if let Some(model) = body.model.as_deref().filter(|m| !m.trim().is_empty()) {
         let (picked, level) = split(model)
             .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(model))))?;
-        return Ok((picked, level.map(|level| level.name().to_owned())));
+        return Ok((picked, level.map(ThinkingLevel::name)));
     }
     match (&body.provider, &body.model_id) {
         (Some(provider), Some(model_id)) => Ok((
             format!("{provider}/{model_id}"),
-            body.thinking_level.as_ref().map(wire_name),
+            body.thinking_level.as_deref(),
         )),
         _ => Err(Error::refused(
             "set a `model`, or a `provider` and a `modelId`".to_owned(),
@@ -360,14 +361,9 @@ async fn session_model(
     let (picked, thinking) = selector_of(&body)?;
     call.deps
         .rpc
-        .set_model(
-            &rec.name,
-            &picked,
-            thinking.as_deref(),
-            body.role.as_deref(),
-        )
+        .set_model(&rec.name, &picked, thinking, body.role.as_deref())
         .await?;
-    let stored = match &thinking {
+    let stored = match thinking {
         Some(level) => format!("{picked}:{level}"),
         None => picked,
     };
@@ -800,7 +796,9 @@ mod tests {
     }
 
     fn selector(body: serde_json::Value) -> Result<(String, Option<String>), String> {
-        selector_of(&serde_json::from_value(body).unwrap()).map_err(|e| e.message().to_owned())
+        selector_of(&serde_json::from_value(body).unwrap())
+            .map(|(model, level)| (model, level.map(str::to_owned)))
+            .map_err(|e| e.message().to_owned())
     }
 
     #[test]

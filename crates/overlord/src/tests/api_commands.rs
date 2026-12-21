@@ -381,30 +381,32 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
     let res = post(
         &api,
         &format!("/api/sessions/{WORKER}/model"),
-        &json!({ "modelId": "one", "provider": "fake", "role": "smol", "thinkingLevel": "low" }),
+        &json!({ "modelId": "one", "provider": "fake", "role": "smol", "thinkingLevel": "persistent" }),
     )
     .await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(
         res.json(),
-        json!({ "session": WORKER, "model": "fake/one:low" })
+        json!({ "session": WORKER, "model": "fake/one:persistent" })
     );
-    assert!(
-        f.rpc
-            .calls()
-            .contains(&json!(["set_model", WORKER, "fake/one", "low", "smol"]))
-    );
+    assert!(f.rpc.calls().contains(&json!([
+        "set_model",
+        WORKER,
+        "fake/one",
+        "persistent",
+        "smol"
+    ])));
     let db = f.open_db();
     assert_eq!(
         session_load(&db, KEY, WORKER, T0 + 1.0)
             .unwrap()
             .model
             .as_deref(),
-        Some("fake/one:low")
+        Some("fake/one:persistent")
     );
     let rows = api_support::audit_rows(&db);
     assert_eq!(rows[0].1, "session.model");
-    assert_eq!(rows[0].4.as_deref(), Some("fake/one:low"));
+    assert_eq!(rows[0].4.as_deref(), Some("fake/one:persistent"));
 }
 
 #[tokio::test]

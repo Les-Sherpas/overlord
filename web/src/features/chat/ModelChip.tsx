@@ -2,11 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { messageOf } from "@overlord/api/errors";
 import type { ChipServed } from "@overlord/core/chat/served";
 import { levelWord } from "@overlord/core/chat/thinking";
-import {
-  type ModelRow,
-  type PickerThinkingLevel,
-  useModelPicker,
-} from "@overlord/core/chat/useModelPicker";
+import { type ModelRow, useModelPicker } from "@overlord/core/chat/useModelPicker";
 import { cn } from "cn";
 import { CpuIcon, SearchIcon } from "lucide-react";
 import {
@@ -204,11 +200,11 @@ function PickerFooter({
   pickHighlighted,
   pickedLevel,
 }: {
-  readonly chooseLevel: (level: PickerThinkingLevel) => void;
-  readonly levels: readonly PickerThinkingLevel[] | undefined;
+  readonly chooseLevel: (level: string) => void;
+  readonly levels: readonly string[] | undefined;
   readonly pending: boolean;
   readonly pickHighlighted: () => void;
-  readonly pickedLevel: PickerThinkingLevel | undefined;
+  readonly pickedLevel: string | undefined;
 }) {
   return (
     <div className="flex shrink-0 flex-col gap-1.25 border-t border-border-faint px-2 py-1.5 text-xs">

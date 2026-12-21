@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use crate::catalog::CatalogEntry;
 use crate::daemon::boot::Pass;
-use crate::model::thinking::ThinkingLevel::{High, Low, Max};
 use crate::rpc::backend::BoxFuture;
 use crate::rpc::fake::FakeHost;
 use crate::store::sessions::{NewSession, add_worker};
@@ -52,7 +51,7 @@ impl WatchHost for Host<'_> {
     fn catalog(&self) -> BoxFuture<'_, Catalog> {
         Box::pin(async {
             Ok(enabled_models(&[CatalogEntry {
-                thinking: vec![Low, High, Max],
+                thinking: ["low", "high", "max"].map(str::to_owned).to_vec(),
                 ..CatalogEntry::new("mimic", "auto")
             }]))
         })
