@@ -472,8 +472,9 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
     let none = s.ready_unreviewed(slot);
     assert_eq!(none.code, 1, "{}", none.out);
     assert!(
-        none.error()
-            .starts_with("slot #1: no self-review on 1111111: run omp's reviewer"),
+        none.error().starts_with(
+            "slot #1: no review on 1111111: overlord reviews each head of an attached slot"
+        ),
         "{}",
         none.error()
     );
@@ -484,7 +485,10 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
     let left = s.ready_unreviewed(slot);
     assert!(
         left.error()
-            .contains("its self-review on 1111111 left 2 findings open"),
+            .starts_with("slot #1: the review on 1111111 (by ")
+            && left
+                .error()
+                .contains(") left 2 findings open: fix them and push"),
         "{}",
         left.error()
     );

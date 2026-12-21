@@ -35464,7 +35464,7 @@
       },
       "SlotRow": {
         "type": "object",
-        "description": "One merge slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train\nit carries or rides.",
+        "description": "One merge slot as the panel reads it: its state, the review recorded on its head, its place in the plan and the\ntrain it carries or rides.",
         "required": [
           "slot",
           "repo",
@@ -35567,7 +35567,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SelfReview",
-                "description": "The self-review its holder recorded on its current head; null while none is."
+                "description": "The newest review recorded on its current head (overlord's own, session `overlord`, or its holder's\n`merge_review`); null while none is."
               },
               {
                 "type": "null"
@@ -39750,6 +39750,7 @@
           "merge_expired",
           "base_busy",
           "merge_preparing",
+          "merge_needs_review",
           "merge_call",
           "ci_running",
           "unknown"

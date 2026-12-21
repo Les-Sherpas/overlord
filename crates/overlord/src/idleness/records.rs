@@ -395,6 +395,57 @@ mod tests {
     }
 
     #[test]
+    fn a_green_preparing_slot_is_covered_while_overlord_reviews_it_and_not_once_its_review_failed()
+    {
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let db = world();
+        let slot = ready_slot(
+            &db,
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
+                 VALUES (?1, 'o/r', 10, ?2, ?3, 'running', ?4, ?4)",
+                params![KEY, SHA, slot.slot_no, T0],
+            )
+            .unwrap();
+        let reviewing = covered(&db, KEY, "a", Some("Ann"), T0 + 1.0).unwrap();
+        assert!(
+            reviewing.derived && reviewing.declared(),
+            "overlord's review runs on the head: the slot waits on overlord, {reviewing:?}"
+        );
+
+        db.conn()
+            .execute(
+                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE sha=?2",
+                params![T0 + 1.0, SHA],
+            )
+            .unwrap();
+        let failed = covered(&db, KEY, "a", Some("Ann"), T0 + 2.0).unwrap();
+        assert!(
+            !failed.derived && !failed.declared(),
+            "green with overlord's review failed: only its holder can move it, {failed:?}"
+        );
+    }
+
+    #[test]
     fn broken_cards_open_once_per_cause_and_clear_by_cause() {
         let db = world();
         let id = open_broken(

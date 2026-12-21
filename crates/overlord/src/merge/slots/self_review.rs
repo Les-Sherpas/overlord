@@ -222,9 +222,19 @@ pub fn self_review_label(db: &Db, key: &str, slot: &Slot) -> Result<String, Erro
     })
 }
 
-/// Why `merge update --ready` refuses `slot` on its self-review, `None` when it may be ready: no self-review on the
-/// current head (naming the head an older one was recorded on), or one that left findings open.
-pub(crate) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Option<Error>, Error> {
+/// What a refusal tells the holder to do when overlord's review of its head failed or was skipped.
+const OWN_REVIEW: &str = "run omp's reviewer yourself (the `task` tool with `agent: \"reviewer\"`) and record it with `merge_review`";
+
+/// Why `merge update --ready` refuses `slot` on its review at `now`, `None` when it may be ready: the newest review on
+/// the current head left findings open; overlord's review of it is still waiting, queued or running; overlord's review
+/// failed or was skipped (record one with `merge_review`); or none is recorded and none is under way (naming the head an
+/// older one was recorded on).
+pub(crate) fn self_review_refusal(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    now: f64,
+) -> Result<Option<Error>, Error> {
     let head = short(&slot.head_sha);
     if let Some(r) = self_review_on(db, key, slot)? {
         if r.findings == 0 {

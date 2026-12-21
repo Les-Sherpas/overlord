@@ -1598,7 +1598,8 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_ends_merged_or_expired_and_an_outside_pull_request_merged_or_closed() {
+    fn a_merge_ends_merged_expired_or_on_a_missing_review_and_an_outside_pull_request_merged_or_closed()
+     {
         let merge = case("pr-merged");
         let with = |m| CaseFacts {
             merge: Some(m),
@@ -1973,6 +1974,88 @@ mod tests {
         round(&fx, &ops, &mut memory, T0 + 20.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("expired"));
         assert_eq!(fx.sent().len(), 1);
+    }
+
+    /// Slot #1122's regression: a green `preparing` slot whose holder is down kept overlord's derived `pr-merged` card
+    /// open forever, so the holder's stop read as a declared wait. While overlord reviews the head the card holds; once
+    /// that review failed, only the holder can move the slot: the card ends `cant-hold`, is not raised again, and the
+    /// stop is no longer covered.
+    #[tokio::test]
+    async fn a_green_slot_whose_review_failed_ends_its_merge_card_and_no_longer_covers_the_stop() {
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
+                 VALUES (?1, 'o/r', 10, ?2, ?3, 'running', ?4, ?4)",
+                params![KEY, SHA, slot.slot_no, T0],
+            )
+            .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        let card = &open[0];
+        assert_eq!(
+            (card.name.as_str(), card.raised_by.as_str()),
+            ("pr-merged", "overlord")
+        );
+        assert!(
+            crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 10.0)
+                .unwrap()
+                .declared(),
+            "overlord reviews the head: the stop waits on overlord"
+        );
+
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE workspace=?2",
+                params![T0 + 15.0, KEY],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        let ended = row(&fx, card.id);
+        assert_eq!(ended.outcome.as_deref(), Some("cant-hold"), "{ended:?}");
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "its holder is told once: {sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .contains("overlord's review of 1111111 failed (omp died)"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            blockers::open_of(&fx.db(), KEY, "a").unwrap().is_empty(),
+            "the card is not raised again"
+        );
+        let stop =
+            crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 30.0).unwrap();
+        assert!(!stop.declared(), "{stop:?}");
     }
 
     /// Ticket `a`'s link to `o/r#<pr>` in `state`.

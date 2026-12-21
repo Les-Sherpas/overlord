@@ -330,9 +330,19 @@ function factSentence(waiting: WaitingOn, ctx: Scope): WaitSentence {
         hint,
       });
     case "merge_preparing":
-      return sentence("pr", `Waits for ${session} to mark ${prPhrase(pr)} ready to merge`, {
-        hint,
-      });
+      return sentence(
+        "pr",
+        `Waits for overlord to review ${prPhrase(pr)} and mark it ready to merge`,
+        {
+          hint,
+        },
+      );
+    case "merge_needs_review":
+      return sentence(
+        "pr",
+        `Waits for ${session} to settle the review of ${prPhrase(pr)}: its checks are green`,
+        { hint },
+      );
     case "merge_call":
       return sentence("pr", `Waits for its merge call: ${prPhrase(pr)} is ready`, { hint });
     case "merge_called":
