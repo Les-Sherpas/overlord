@@ -1,0 +1,3 @@
+Synthetic: the whole directions.html artifact (theme from ?theme=), full page.
+Data: every ticket, repository, pull-request and slot number in the image is invented (the same seven fake tasks the artifact renders); no real ticket, repo or number appears.
+Tool: playwright-core driving chrome-headless-shell 1255, deviceScaleFactor 2, against a local file:// page; no product data and no live app was read.

@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tasks page — three directions</title>
+<style>
+/* ------------------------------------------------------------------ tokens
+   Mirrored from packages/core/src/tokens/colors.ts (the semantic layer of
+   web/src/index.css). A mockup artifact: values are literal here, the app
+   reads the tokens. Geist Mono is not loaded; the artifact falls back to the
+   system mono stack. */
+:root{
+  --background:rgb(233 235 239); --foreground:rgb(22 26 33); --card:rgb(249 250 251);
+  --sidebar:rgb(240 242 245); --primary:rgb(10 110 125); --primary-foreground:#fff;
+  --muted:rgb(226 229 234); --muted-foreground:rgb(70 78 90); --subtle-foreground:rgb(94 103 115);
+  --surface-3:rgb(216 220 227); --accent:rgb(214 232 236); --accent-foreground:rgb(8 88 102);
+  --accent-border:rgb(160 200 208); --border:rgb(200 205 213); --border-faint:rgb(222 226 231);
+  --border-strong:rgb(165 172 183); --ring:rgb(10 110 125);
+  --destructive:rgb(168 40 52); --danger-soft:rgb(250 228 230); --danger-border:rgb(232 176 182); --danger-core:rgb(205 70 82);
+  --ok:rgb(30 110 50); --ok-soft:rgb(222 241 226); --ok-border:rgb(160 208 170); --ok-core:rgb(52 160 80);
+  --warn:rgb(133 85 0); --warn-soft:rgb(250 238 210); --warn-border:rgb(228 202 140); --warn-core:rgb(206 140 20);
+  --info:rgb(30 90 170); --info-soft:rgb(222 235 252); --info-border:rgb(170 198 238); --info-core:rgb(64 130 220);
+  --purple:rgb(110 64 170); --purple-soft:rgb(238 230 250); --purple-border:rgb(210 192 238);
+  --r:4px; --mono:ui-monospace,"SF Mono",Menlo,"Geist Mono",monospace;
+  --shadow-1:0 1px 2px rgb(12 16 22 / .06);
+}
+body.dark{
+  --background:rgb(14 16 20); --foreground:rgb(212 217 225); --card:rgb(26 29 36);
+  --sidebar:rgb(18 20 25); --primary:rgb(94 202 216); --primary-foreground:rgb(8 20 24);
+  --muted:rgb(34 38 46); --muted-foreground:rgb(152 160 173); --subtle-foreground:rgb(125 134 148);
+  --surface-3:rgb(44 49 58); --accent:rgb(22 50 58); --accent-foreground:rgb(120 214 226);
+  --accent-border:rgb(40 90 102); --border:rgb(44 49 58); --border-faint:rgb(32 36 43);
+  --border-strong:rgb(66 73 86); --ring:rgb(94 202 216);
+  --destructive:rgb(244 135 140); --danger-soft:rgb(56 28 32); --danger-border:rgb(100 48 54); --danger-core:rgb(232 96 104);
+  --ok:rgb(138 214 144); --ok-soft:rgb(24 46 30); --ok-border:rgb(48 90 58); --ok-core:rgb(110 200 120);
+  --warn:rgb(236 196 110); --warn-soft:rgb(52 42 20); --warn-border:rgb(100 80 36); --warn-core:rgb(232 184 80);
+  --info:rgb(130 178 250); --info-soft:rgb(24 38 64); --info-border:rgb(50 76 120); --info-core:rgb(100 156 240);
+  --purple:rgb(204 168 244); --purple-soft:rgb(42 30 62); --purple-border:rgb(80 60 116);
+  --shadow-1:0 1px 2px rgb(0 0 0 / .4);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--background);color:var(--foreground);font:400 14px/1.43 var(--mono);
+  -webkit-font-smoothing:antialiased;padding:0 0 64px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+.tnum{font-variant-numeric:tabular-nums}
+a{color:var(--primary);text-underline-offset:2px;text-decoration:none}
+a:hover{text-decoration:underline}
+h1{font:600 20px/1.4 var(--mono);letter-spacing:-.01em;margin:0}
+h2{font:600 15px/1.4 var(--mono);margin:0}
+h3{font:600 12px/1.33 var(--mono);letter-spacing:.025em;text-transform:uppercase;color:var(--muted-foreground);margin:0}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:16px;
+  padding:12px 24px;background:var(--card);border-bottom:1px solid var(--border)}
+.top .blk{width:6px;height:14px;background:var(--primary);flex:none}
+.top .grow{flex:1;min-width:0}
+.top .sub{color:var(--muted-foreground);font-size:11px}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
+.seg button{font:500 12px var(--mono);color:var(--muted-foreground);background:var(--card);
+  border:0;padding:6px 10px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--border)}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-foreground)}
+
+.lead{padding:24px 0 8px}
+.lead p{color:var(--muted-foreground);max-width:74ch;margin:8px 0 0}
+.pill{display:inline-block;padding:1px 8px;border-radius:9999px;background:var(--muted);
+  color:var(--muted-foreground);font-size:11px;font-weight:500}
+.pill.bad{background:var(--danger-soft);color:var(--destructive)}
+
+/* defect strip: today's page reproduced, annotated */
+.today{margin:16px 0 0;border:1px solid var(--border);border-radius:6px;background:var(--card);overflow:hidden}
+.today .cap{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-faint);
+  font-size:12px;color:var(--muted-foreground)}
+.today .cap b{color:var(--foreground)}
+.mark{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;
+  border-radius:3px;background:var(--danger-soft);color:var(--destructive);font:600 11px var(--mono)}
+.legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px;padding:10px 12px;font-size:12px;color:var(--muted-foreground)}
+.legend div{display:flex;gap:8px;align-items:baseline}
+.today-row{display:grid;grid-template-columns:70px 1fr 1.1fr 0.85fr 1.05fr;gap:8px 12px;align-items:start;
+  padding:8px 12px;border-top:1px solid var(--border-faint);font-size:12px}
+.today-row>*{min-width:0}
+.today-row .chip{white-space:normal}
+.today-row .muted{color:var(--muted-foreground)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 8px;border-radius:9999px;
+  background:var(--muted);color:var(--muted-foreground);font:500 11px var(--mono);white-space:nowrap}
+.chip[data-t=info]{background:var(--info-soft);color:var(--info)}
+.chip[data-t=danger]{background:var(--danger-soft);color:var(--destructive)}
+.chip[data-t=warn]{background:var(--warn-soft);color:var(--warn)}
+.chip[data-t=ok]{background:var(--ok-soft);color:var(--ok)}
+.chip[data-t=purple]{background:var(--purple-soft);color:var(--purple)}
+.chip[data-t=outline]{background:transparent;border:1px solid var(--border);color:var(--muted-foreground)}
+.badwrap{outline:1px dashed var(--danger-core);outline-offset:3px;border-radius:4px}
+
+/* direction section */
+.dir{margin-top:40px;border-top:2px solid var(--foreground);padding-top:16px}
+.dir-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.dir-head .tag{font:600 12px var(--mono);color:var(--primary);border:1px solid var(--accent-border);
+  background:var(--accent);border-radius:var(--r);padding:2px 8px}
+.dir-head .risk{margin-left:auto;font-size:11px;color:var(--muted-foreground)}
+.rationale{color:var(--muted-foreground);max-width:78ch;margin:10px 0 0}
+.rationale b{color:var(--foreground);font-weight:600}
+
+.score{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px;margin:14px 0 0}
+.score table{border-collapse:collapse;font-size:12px;width:100%}
+.score td{padding:3px 0;border-bottom:1px solid var(--border-faint);vertical-align:top}
+.score td.n{text-align:right;width:34px;font-variant-numeric:tabular-nums}
+.score .tot td{border-bottom:0;padding-top:8px;font-weight:600}
+.band{font-weight:600}
+.band.excellent{color:var(--ok)} .band.good{color:var(--primary)}
+.band.acceptable{color:var(--warn)} .band.poor{color:var(--destructive)}
+.findings{font-size:12px;color:var(--muted-foreground);margin:14px 0 0;padding:0;list-style:none;
+  display:flex;flex-direction:column;gap:6px}
+.findings li{display:flex;gap:8px}
+/* independent critique panel: two blind lenses, one score table, deduped findings */
+.crit{margin-top:14px;display:grid;grid-template-columns:300px 1fr;gap:24px;align-items:start}
+.score2 table{width:100%;border-collapse:collapse;font-size:12px}
+.score2 td{padding:3px 0;border-bottom:1px solid var(--border-faint);vertical-align:top}
+.score2 td.n{text-align:right;width:30px;font-variant-numeric:tabular-nums}
+.score2 td.n2{text-align:right;width:74px}
+.score2 .tot td{border-bottom:0;padding-top:7px;font-weight:600}
+.fnd{font-size:12px;color:var(--muted-foreground);display:flex;flex-direction:column;gap:6px;
+  margin:0;padding:0;list-style:none}
+.fnd li{display:flex;gap:7px;align-items:baseline}
+.fnd .lens{flex:none;font:600 10px var(--mono);padding:1px 5px;border-radius:3px;height:16px;line-height:14px;
+  background:var(--muted);color:var(--muted-foreground);white-space:nowrap}
+.fnd .lens.both{background:var(--accent);color:var(--accent-foreground)}
+.fnd b{color:var(--foreground);font-weight:500}
+.findings .sev{flex:none;font:600 10px var(--mono);padding:1px 5px;border-radius:3px;height:16px;line-height:14px}
+.sev.p0{background:var(--danger-soft);color:var(--destructive)}
+.sev.p1{background:var(--warn-soft);color:var(--warn)}
+.sev.p2{background:var(--info-soft);color:var(--info)}
+.sev.p3{background:var(--muted);color:var(--muted-foreground)}
+.sev.ok{background:var(--ok-soft);color:var(--ok)}
+
+/* frames */
+.frames{display:flex;gap:20px;align-items:flex-start;margin-top:16px;flex-wrap:wrap}
+.frame{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--background);
+  box-shadow:var(--shadow-1)}
+.frame .bar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--sidebar);
+  border-bottom:1px solid var(--border);font-size:11px;color:var(--muted-foreground)}
+.frame .bar .dot{width:8px;height:8px;border-radius:9999px;background:var(--border-strong)}
+.frame.desktop{width:660px}
+.frame.phone{width:300px}
+.screen{background:var(--background);padding:12px;min-height:120px}
+.frame.phone .screen{padding:8px}
+
+/* ============ the mock: shared list chrome ============ */
+.app{background:var(--card);border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.appbar{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border-faint)}
+.appbar .blk{width:6px;height:14px;background:var(--primary);flex:none}
+.appbar b{font-weight:600;font-size:14px}
+.appbar .sp{flex:1}
+.toolbar{display:flex;gap:6px;align-items:center;color:var(--muted-foreground);font-size:11px}
+.tb{border:1px solid var(--border);border-radius:var(--r);padding:3px 8px;background:var(--card)}
+.tb.hot{background:var(--accent);border-color:var(--accent-border);color:var(--accent-foreground)}
+.strip{display:flex;gap:14px;align-items:center;padding:6px 12px;background:var(--muted);
+  color:var(--muted-foreground);font-size:11px;border-bottom:1px solid var(--border-faint)}
+.strip b{color:var(--foreground);font-weight:600}
+.strip .k{display:inline-flex;gap:5px;align-items:center}
+.dot8{width:8px;height:8px;border-radius:9999px;flex:none;display:inline-block}
+.t-danger{color:var(--destructive)} .t-warn{color:var(--warn)} .t-info{color:var(--info)}
+.t-ok{color:var(--ok)} .t-purple{color:var(--purple)} .t-mut{color:var(--muted-foreground)}
+
+.grpline{padding:5px 12px;background:var(--surface-3);color:var(--muted-foreground);font-size:11px;
+  letter-spacing:.02em;border-top:1px solid var(--border-faint);border-bottom:1px solid var(--border-faint)}
+.grpline b{color:var(--foreground)}
+
+/* ------------- A — Ledger ------------- */
+.dir[data-d="A"] .row{display:grid;grid-template-columns:118px 1fr 122px 1fr;gap:12px;align-items:center;
+  padding:9px 12px;border-top:1px solid var(--border-faint);height:52px}
+.dir[data-d="A"] .row:first-child{border-top:0}
+.A .state{display:flex;align-items:center;gap:7px;font-size:12px;min-width:0}
+.A .state .w{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.A .tcell{min-width:0}
+.A .title{display:block;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.A .sub{display:block;font-size:11px;color:var(--muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
+.A .prog{font-size:12px;color:var(--muted-foreground);display:flex;align-items:center;gap:7px}
+.A .prs{font-size:11px;color:var(--muted-foreground);display:flex;flex-direction:column;gap:2px;min-width:0}
+.A .pr{display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}
+.A .pr .nm{color:var(--foreground);font-variant-numeric:tabular-nums}
+.A .more{color:var(--subtle-foreground)}
+
+/* meter (shared) */
+.meter{position:relative;width:56px;height:6px;border-radius:9999px;background:var(--surface-3);overflow:hidden;flex:none}
+.meter i{position:absolute;inset:0 auto 0 0;background:var(--ok-core);border-radius:9999px}
+.meter.warn i{background:var(--warn-core)} .meter.danger i{background:var(--danger-core)}
+.meter.purple i{background:var(--purple)}
+
+/* slot and pr tokens */
+.slot{display:inline-flex;align-items:center;gap:4px;font-size:11px;border:1px solid var(--border);
+  border-radius:3px;padding:0 5px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.chev{color:var(--subtle-foreground)}
+
+/* ------------- B — Signals ------------- */
+.dir[data-d="B"] .row{position:relative;display:grid;grid-template-columns:1fr 208px;gap:12px;align-items:center;
+  padding:10px 12px 10px 14px;border-top:1px solid var(--border-faint)}
+.dir[data-d="B"] .row:first-child{border-top:0}
+.dir[data-d="B"] .row.att::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--rail,var(--border))}
+.dir[data-d="B"] .row.att{background:var(--tint,transparent)}
+.B .left{min-width:0}
+.B .st{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600}
+.B .st .why{font-weight:400;color:var(--muted-foreground);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.B .title{font-weight:600;font-size:14px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.B .under{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11px;color:var(--muted-foreground)}
+.B .under .wide{position:relative;flex:0 0 160px;height:4px;border-radius:9999px;background:var(--surface-3);overflow:hidden}
+.B .under .wide i{position:absolute;inset:0 auto 0 0;border-radius:9999px;background:var(--ok-core)}
+.B .right{display:flex;flex-direction:column;align-items:flex-end;gap:4px;min-width:0}
+.B .prchips{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.B .prchip{display:inline-flex;align-items:center;gap:5px;font-size:11px;border:1px solid var(--border);
+  border-radius:9999px;padding:1px 7px;color:var(--foreground);font-variant-numeric:tabular-nums;background:var(--card)}
+.B .prchip.fail{border-color:var(--danger-border);background:var(--danger-soft);color:var(--destructive)}
+.B .age{color:var(--subtle-foreground);font-size:11px}
+
+/* ------------- C — master / detail ------------- */
+.dir[data-d="C"] .split{display:grid;grid-template-columns:238px 1fr;min-height:200px}
+.C .list{border-right:1px solid var(--border);background:var(--card)}
+.C .lrow{display:flex;align-items:center;gap:8px;padding:0 10px;height:44px;
+  border-bottom:1px solid var(--border-faint);font-size:12px}
+.C .lrow .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.C .lrow.sel{background:var(--accent);color:var(--accent-foreground);font-weight:600}
+.C .lrow .sig{display:flex;gap:3px;flex:none}
+.C .sig i{width:5px;height:5px;border-radius:9999px;background:var(--border-strong);display:block}
+.C .detail{padding:14px 16px}
+.C .back{display:none}
+.dir.C.cdetail .list{display:none}
+.dir.C.cdetail .detail{display:block}
+.dir.C.cdetail .back{display:block;color:var(--primary);font-size:12px;margin-bottom:10px}
+.C .detail h4{margin:0;font:600 15px/1.3 var(--mono)}
+.C .facts{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.C .fact{display:grid;grid-template-columns:88px 1fr;gap:10px;font-size:12px}
+.C .fact .k{color:var(--subtle-foreground);font-size:11px;letter-spacing:.02em;padding-top:1px}
+.C .detail .prline{display:flex;align-items:center;gap:8px;font-size:12px;padding:2px 0}
+
+/* phone variant: same DOM, narrower grammar (the class sits on the ancestor section) */
+.dir.A .frame.phone .row{grid-template-columns:1fr;height:auto;gap:4px;padding:10px 12px}
+.dir.A .frame.phone .state,
+.dir.A .frame.phone .prog{font-size:11px}
+.dir.A .frame.phone .prs{border-top:1px dotted var(--border);padding-top:4px;margin-top:2px}
+.dir.B .frame.phone .row{grid-template-columns:1fr;gap:6px}
+.dir.B .frame.phone .right{align-items:flex-start}
+.dir.B .frame.phone .prchips{justify-content:flex-start}
+.dir.B .frame.phone .idonly{display:none}
+.dir.C .frame.phone .split{grid-template-columns:1fr}
+.dir.C .frame.phone .list{border-right:0;border-bottom:1px solid var(--border)}
+.dir.C .frame.phone .detail{display:none}
+.dir.C.cdetail .frame.phone .list{display:none}
+.dir.C.cdetail .frame.phone .detail{display:block}
+.dir.C .frame.phone .hideph{display:none}
+.reco{margin-top:32px;border:1px solid var(--accent-border);background:var(--accent);color:var(--accent-foreground);
+  border-radius:6px;padding:14px 16px}
+.reco h2{color:var(--accent-foreground)}
+.reco p{margin:8px 0 0;max-width:80ch;color:var(--foreground)}
+body.only .lead,body.only .today,body.only .reco,body.only footer{display:none}
+/* solo: one frame, full-bleed, for screenshots */
+body.solo{padding:0}
+body.solo .top{display:none}
+body.solo .wrap{padding:0;max-width:none;margin:0}
+body.solo .dir-head,body.solo .rationale,body.solo .score{display:none!important}
+body.solo .dir{border:0;margin:0;padding:0}
+body.solo .frames{gap:0;margin:0;flex-wrap:nowrap}
+body.solo .frame{border:0;border-radius:0;box-shadow:none;background:var(--background)}
+body.solo .frame.desktop{width:1200px}
+body.solo .frame.phone{width:390px}
+body.solo .frame .bar{display:none}
+body.solo .screen{padding:0}
+body.solo .app{border:0;border-radius:0;min-height:100vh}
+body.only .dir{display:none;border-top:0;margin-top:24px}
+body.only-A .dir[data-d=A]{display:block}
+body.only-B .dir[data-d=B]{display:block}
+body.only-C .dir[data-d=C]{display:block}
+body.only .top .sub{display:none}
+</style>
+</head>
+<body>
+<div class="top">
+  <span class="blk"></span>
+  <div class="grow">
+    <h1>Tasks page — three directions</h1>
+    <div class="sub">overlord /tasks · mockups · synthetic data · real design-system tokens</div>
+  </div>
+  <div class="seg" id="theme">
+    <button data-th="light" aria-pressed="true">Light</button>
+    <button data-th="dark" aria-pressed="false">Dark</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <section class="lead">
+    <p><span class="pill bad">the brief</span> &nbsp;Loup calls the Open tasks list an absolute nightmare.
+    Three directions below, each shown <b>desktop&nbsp;+&nbsp;phone</b> in one theme (toggle Light/Dark top-right).
+    Every row is the same seven synthetic tasks through a different model, so the shapes compare like for like.
+    Nothing here is screen code; the pick comes first.</p>
+  </section>
+
+  <section class="today">
+    <div class="cap"><span class="mark">!</span> <b>Today</b> — the defects, each verified in source (<code>columns.tsx</code>, <code>LinksCell.tsx</code>, <code>TicketsPage.tsx</code>)</div>
+    <div class="legend">
+      <div><span class="mark">D1</span> Status cell wraps to 6+ lines and drives uneven row height.</div>
+      <div><span class="mark">D2</span> Progress bar floats mid-row, its % far from the bar.</div>
+      <div><span class="mark">D3</span> PR column is a ragged pile; nested slot chips at odd indents.</div>
+      <div><span class="mark">D4</span> Duplicate numbers: subtitle repeats the column's PRs.</div>
+      <div><span class="mark">D5</span> #913 / #912 read identical.</div>
+      <div><span class="mark">D6</span> No hierarchy: title, date, status, links at one weight.</div>
+      <div><span class="mark">D7</span> Progress % shown for waiting tasks (97% waiting = noise).</div>
+      <div><span class="mark">D8</span> Progress % + spinner for a task with no PR at all.</div>
+      <div><span class="mark">D9</span> "closed" strikethrough rows sit inside the open band.</div>
+    </div>
+    <div class="today-row">
+      <span class="muted">T-42</span>
+      <span class="tnum">Release the API to production</span>
+      <span class="badwrap"><span class="chip" data-t="info">◷ waits until release tag v17.4.0 exists</span></span>
+      <span class="badwrap"><span class="chip">97% waiting</span></span>
+      <span class="badwrap"><span class="muted">#78 #523 merged — <span style="text-decoration:line-through">closed</span></span></span>
+    </div>
+    <div class="today-row">
+      <span class="muted">T-57</span>
+      <span class="tnum">One Button for the whole app</span>
+      <span class="badwrap"><span class="chip" data-t="danger">◇ checks · 17/17 · 2 failed · queue build</span></span>
+      <span class="badwrap"><span class="chip">88% ▰▰▰▰▱</span></span>
+      <span class="badwrap"><span class="muted">#913 · <span class="slot">slot #86</span> fail</span></span>
+    </div>
+    <div class="today-row">
+      <span class="muted">T-61</span>
+      <span class="tnum">Node approval request tool</span>
+      <span><span class="chip" data-t="ok">◐ working</span></span>
+      <span class="badwrap"><span class="chip">42% ⟳</span></span>
+      <span class="badwrap"><span class="muted">#912 · <span class="slot">slot #87</span></span></span>
+    </div>
+    <div class="today-row">
+      <span class="muted">T-33</span>
+      <span class="tnum">Database retention policy</span>
+      <span class="badwrap"><span class="chip" data-t="warn">◼ stuck · waits behind Index defects · no reason recorded</span></span>
+      <span class="badwrap"><span class="chip">60% ⟳</span></span>
+      <span class="badwrap"><span class="muted"><span style="text-decoration:line-through">#80 closed</span></span></span>
+    </div>
+  </section>
+
+  <section class="reco">
+    <h2>Recommendation — A, borrowing B's state-first line</h2>
+    <p>The two blind lenses land A at <b>30 design / 25 system</b> (Good / Acceptable) — the highest and the most
+    consistent — because it changes the least and keeps the shared list page. B reaches <b>30 design / 25 system</b>
+    too, the best scan line, but both lenses ding it: the tone-coloured state on every row is loud at rest, and the PR
+    chips re-ragg the row at 3+ PRs. C is <b>24 / 22</b> (Acceptable / Poor): a P0 — its fixed side pane is exactly the
+    right-anchored column the repo's <code>sidePanelGuard</code> forbids (the desk panel is a dock tab), and its
+    one-dot list is unreadable to a screen reader — so it is the boldest and the best on a phone, and the least
+    implementable as drawn.</p>
+    <p><b>Take A, adopt B's one idea:</b> the state as the row's first line in the state's tone, and the pool of fixes
+    both lenses agreed on — reuse <code>ProgressBar</code> and <code>TaskStatusChip</code> rather than the local meter
+    and dot, tint only the attention rows (danger/warn/info) with the system's 2px rail, keep the id where it cannot be
+    clipped, draw CI by shape not hue, and cap the PR stack at two lines + “+N”. When you pick, I build that and
+    iterate under both lenses.</p>
+  </section>
+</div>
+
+<script>
+/* ------------------------------------------------------------------ data
+   Seven synthetic tasks. Shapes only: waiting, checks-failed, working, stuck,
+   merging, no-PR, closed. No real ticket, repo or number is used. */
+const T = [
+  { id:"T-42", title:"Release the API to production", state:"waiting", word:"waiting",
+    why:"until release tag v17.4.0 exists", tone:"info", toneVar:"info", rail:"info",
+    progress:null, note:"waiting", age:"2d",
+    prs:[{repo:"les-sherpas/overlord", n:78, st:"merged", ci:"pass"},
+         {repo:"les-sherpas/sherpas-api", n:523, st:"merged", ci:"pass"}], slot:null },
+  { id:"T-57", title:"One Button for the whole app", state:"checks-red", word:"checks",
+    why:"2 of 17 failed", tone:"danger", toneVar:"danger", rail:"danger",
+    progress:0.88, age:"6h",
+    prs:[{repo:"les-sherpas/overlord", n:913, st:"open", ci:"fail"}], slot:86 },
+  { id:"T-61", title:"Node approval request tool", state:"working", word:"working",
+    why:null, tone:"ok", toneVar:"ok", rail:"ok", progress:0.42, age:"18m",
+    prs:[{repo:"les-sherpas/overlord", n:912, st:"open", ci:"pending"}], slot:87 },
+  { id:"T-33", title:"Database retention policy", state:"stuck", word:"stuck",
+    why:"behind “Index defects”", tone:"warn", toneVar:"warn", rail:"warn", progress:0.6, age:"4d",
+    prs:[{repo:"les-sherpas/overlord", n:80, st:"closed", ci:"none"}], slot:null },
+  { id:"T-29", title:"Virtualise the chat transcript", state:"merge", word:"merging",
+    why:"slot #88 called", tone:"purple", toneVar:"purple", rail:"purple", progress:1, age:"50m",
+    prs:[{repo:"les-sherpas/overlord", n:906, st:"open", ci:"pass"}], slot:88 },
+  { id:"T-64", title:"Promo codes in the back office", state:"idle", word:"not started",
+    why:"no state yet", tone:"outline", toneVar:"muted", rail:null, progress:null, age:"3d",
+    prs:[], slot:null },
+  { id:"T-12", title:"A ghost session keeps no row", state:"done", word:"done",
+    why:null, tone:"outline", toneVar:"muted", rail:null, progress:1, age:"closed 5d",
+    prs:[{repo:"les-sherpas/overlord", n:701, st:"merged", ci:"pass"}], slot:null, closed:true },
+];
+const OPEN = T.filter(t=>!t.closed), CLOSED = T.filter(t=>t.closed);
+const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const dotColor = tone => tone==="muted" ? "var(--border-strong)" : `var(--${tone}-core)`;
+const CI = { pass:["var(--muted-foreground)","filled"], fail:["var(--danger-core)","filled"],
+             pending:["var(--warn-core)","hollow"], none:["var(--border-strong)","none"] };
+const prLabel = p => p.st==="closed" ? `<span style="text-decoration:line-through">#${p.n} closed</span>`
+  : `<span style="color:${p.st==="merged"?"var(--muted-foreground)":"var(--primary)"};font-weight:${p.st==="open"?600:400}">#${p.n}</span>`
+  + (p.st==="merged"?` <span class="chev">merged</span>`:"");
+
+function meter(p, tone){ if(p==null) return "";
+  return `<span class="meter ${tone==="ok"?"":tone}"><i style="width:${Math.round(p*100)}%"></i></span>`; }
+
+/* ---------- A — Ledger ---------- */
+function stateA(t){
+  const full = t.why ? `${t.word} · ${t.why}` : t.word;
+  const glyph = `<span class="dot8" style="background:${dotColor(t.toneVar)}"></span>`;
+  return `<span class="state t-${t.toneVar==="muted"?"mut":t.toneVar}" title="${esc(full)}">${glyph}<span class="w">${esc(t.word)}</span></span>`;
+}
+function prsA(t){
+  if(t.prs.length===0) return `<span class="more">no PR planned</span>`;
+  const merged = t.prs.filter(p=>p.st==="merged").length;
+  const lines=[];
+  t.prs.filter(p=>p.st!=="merged").forEach(p=>{
+    lines.push(`<span class="pr"><span class="dot8" style="background:${CI[p.ci][0]}"></span>${prLabel(p)}${t.slot?` <span class="slot">slot #${t.slot}</span>`:""}</span>`);
+  });
+  if(lines.length===0) lines.push(`<span class="pr"><span class="dot8" style="background:${CI.pass[0]}"></span><span class="more">${merged} merged</span></span>`);
+  else if(merged) lines.push(`<span class="pr"><span class="more">+${merged} merged</span></span>`);
+  return lines.join("");
+}
+function progA(t){
+  // No honest percentage (waiting, no PR, closed) shows nothing at all rather than a zero or a dash.
+  if(t.progress==null || t.state==="waiting" || t.state==="idle" || t.state==="done") return "";
+  return `${meter(t.progress,t.tone==="danger"?"danger":t.tone==="warn"?"warn":t.tone==="purple"?"purple":"ok")}<span class="tnum">${Math.round(t.progress*100)}%</span>`;
+}
+function rowA(t){
+  const parts = [];
+  if(t.why) parts.push(esc(t.why));
+  if(t.prs.length) parts.push(`${t.prs.length} pull request${t.prs.length>1?"s":""}`);
+  parts.push(esc(t.id));
+  const sub = parts.join(" · ");
+  return `<div class="row">
+    ${stateA(t)}
+    <span class="tcell"><span class="title">${esc(t.title)}</span><span class="sub">${sub}</span></span>
+    <span class="prog">${progA(t)}</span>
+    <span class="prs">${prsA(t)}</span>
+  </div>`;
+}
+
+/* ---------- B — Signals ---------- */
+function rowB(t){
+  // Only the attention classes (failed checks, stuck) tint and carry the cursor line: working
+  // and merging are the screen at rest (DESIGN.md, "Stay quiet until called").
+  const attention = t.rail==="danger" || t.rail==="warn";
+  const att = attention ? `att rail-${t.rail}` : "";
+  const tint = !attention ? "transparent"
+    : t.rail==="danger" ? "var(--danger-soft)" : "var(--warn-soft)";
+  const why = t.why ? `<span class="why">· ${esc(t.why)}</span>` : "";
+  const bar = (t.progress!=null && t.state!=="waiting")
+    ? `<span class="wide"><i style="width:${Math.round(t.progress*100)}%;background:${t.tone==="danger"?"var(--danger-core)":t.tone==="warn"?"var(--warn-core)":t.tone==="purple"?"var(--purple)":"var(--ok-core)"}"></i></span><span class="tnum">${Math.round(t.progress*100)}%</span>`
+    : "";
+  const chips = t.prs.length===0
+    ? `<span class="prchip" style="border-style:dashed;color:var(--subtle-foreground)">no PR</span>`
+    : t.prs.map(p=>`<span class="prchip ${p.ci==="fail"?"fail":""}">${prLabel(p)}${t.slot&&p.st==="open"?` · slot #${t.slot}`:""}</span>`).join("");
+  return `<div class="row ${att}" style="--rail:var(--${t.toneVar}-core);--tint:${tint}">
+    <div class="left">
+      <span class="st t-${t.toneVar==="muted"?"mut":t.toneVar}"><span class="dot8" style="background:${dotColor(t.toneVar)}"></span>${esc(t.word)} ${why}</span>
+      <div class="title">${esc(t.title)}</div>
+      <div class="under"><span class="idonly">${esc(t.id)}</span>${bar}</div>
+    </div>
+    <div class="right"><div class="prchips">${chips}</div><span class="age">${esc(t.age)}</span></div>
+  </div>`;
+}
+
+/* ---------- C — master / detail ---------- */
+function rowC(t, sel){
+  const sig = t.prs.length===0 ? `<i style="background:var(--border-strong)"></i>`
+    : t.prs.map(p=>`<i style="background:${CI[p.ci][0]}"></i>`).join("");
+  return `<div class="lrow ${sel?"sel":""}"><span class="dot8" style="background:${dotColor(t.toneVar)}"></span>
+    <span class="tt">${esc(t.title)}</span><span class="sig">${sig}</span></div>`;
+}
+function detailC(t){
+  const facts=[];
+  facts.push(`<div class="fact"><span class="k">Status</span><span class="t-${t.toneVar==="muted"?"mut":t.toneVar}">${esc(t.word)}${t.why?` — ${esc(t.why)}`:""}</span></div>`);
+  facts.push(`<div class="fact"><span class="k">Progress</span><span>${t.progress==null||t.state==="waiting"?"<span class='chev'>not applicable</span>":meter(t.progress,t.tone)+` <span class="tnum">${Math.round(t.progress*100)}%</span>`}</span></div>`);
+  const prs = t.prs.length===0 ? `<div class="prline"><span class="chev">no pull request planned</span></div>`
+    : t.prs.map(p=>`<div class="prline"><span class="dot8" style="background:${CI[p.ci][0]}"></span>${esc(p.repo)} ${prLabel(p)}${(t.slot&&p.st==="open")?` <span class="slot">slot #${t.slot}</span>`:""}</div>`).join("");
+  facts.push(`<div class="fact"><span class="k">Pull requests</span><span style="display:flex;flex-direction:column;gap:4px">${prs}</span></div>`);
+  facts.push(`<div class="fact"><span class="k">Age</span><span>${esc(t.age)}</span></div>`);
+  return `<div class="detail"><div class="back">‹ Tasks</div><h4>${esc(t.title)}</h4><div class="facts">${facts.join("")}</div></div>`;
+}
+
+function appbar(){ return `<div class="appbar"><span class="blk"></span><b>Tasks</b>
+  <span class="sp"></span><div class="toolbar"><span class="tb">/ search tasks</span><span class="tb hot">+ Filter</span><span class="tb">≡ View</span></div></div>`; }
+function strip(){ return `<div class="strip"><span><b>6 open tasks</b></span>
+  <span class="k"><span class="dot8" style="background:var(--danger-core)"></span>1 <span class="t-danger">checks failed</span></span>
+  <span class="k"><span class="dot8" style="background:var(--warn-core)"></span>1 <span class="t-warn">stuck</span></span>
+  <span class="k"><span class="dot8" style="background:var(--info-core)"></span>1 <span class="t-info">waiting</span></span>
+  <span class="k"><span class="dot8" style="background:var(--ok-core)"></span>1 <span class="t-ok">working</span></span>
+  </div>`; }
+
+/* ---------- render ---------- */
+function renderA(){ return `${appbar()}${strip()}
+  <div class="grpline"><b>Open tasks</b> — 6, what needs the eye first</div>
+  ${OPEN.map(rowA).join("")}
+  <div class="grpline"><b>Closed tasks</b> — 1 (folded)</div>`; }
+function renderB(){ return `${appbar()}${strip()}
+  <div class="grpline"><b>Open tasks</b> — 6</div>
+  ${OPEN.map(rowB).join("")}
+  <div class="grpline"><b>Closed tasks</b> — 1 (folded)</div>`; }
+function renderC(){ const sel = OPEN[1];
+  return `${appbar()}${strip()}
+  <div class="split">
+    <div class="list">
+      <div class="grpline">Open — 6</div>
+      ${OPEN.map(t=>rowC(t, t===sel)).join("")}
+      <div class="grpline">Closed — 1</div>
+      ${CLOSED.map(t=>rowC(t,false)).join("")}
+    </div>
+    ${detailC(sel)}
+  </div>`; }
+
+function screen(html){ return `<div class="screen"><div class="app">${html}</div></div>`; }
+
+document.addEventListener("DOMContentLoaded", () => {
+document.querySelectorAll("[data-render]").forEach(el=>{
+  const d = el.dataset.render;
+  el.outerHTML = screen(d==="A"?renderA():d==="B"?renderB():renderC());
+});
+
+/* theme toggle */
+const body = document.body;
+document.querySelectorAll("#theme button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll("#theme button").forEach(x=>x.setAttribute("aria-pressed", x===b));
+  body.classList.toggle("dark", b.dataset.th==="dark");
+});
+
+/* screenshot route: ?dir=A&device=phone&theme=dark  (hides the rest, isolates a frame) */
+const q = new URLSearchParams(location.search);
+if(q.get("solo")){ body.classList.add("only","only-"+q.get("solo")); }
+else if(q.get("dir")){ body.classList.add("only","only-"+q.get("dir")); }
+if(q.get("theme")==="dark"){ body.classList.add("dark"); }
+if(q.get("device")==="phone"){
+  document.querySelectorAll(".dir").forEach(d=>{
+    const kept=[]; d.querySelectorAll(".frame").forEach(f=>{ if(f.classList.contains("phone")) kept.push(f); else f.remove(); });
+  });
+  document.querySelectorAll(".frames").forEach(f=>f.style.gap="0");
+  // `v=detail`: C on a phone with a task selected (its detail pane replaces the list).
+  if(q.get("v")==="detail"){ document.querySelector(".dir.C")?.classList.add("cdetail"); }
+} else if(q.get("device")==="desktop"){
+  document.querySelectorAll(".dir .frame.phone").forEach(f=>f.remove());
+}
+});
+</script>
+
+<!-- ---------------- the three directions ---------------- -->
+
+<section class="wrap"><section class="dir A" data-d="A">
+  <div class="dir-head"><span class="tag">A · Ledger</span><h2>Discipline the table, keep the table</h2>
+    <span class="risk">risk: lowest — no page shape change</span></div>
+  <p class="rationale">Same list page, same columns, but the cell rules are fixed: the status is <b>one line</b>
+  (icon + short word, the reason clipped with an ellipsis and kept in the tooltip and the side panel) so
+  <b>row height stops moving</b>; the title is the only 14px/600 line and everything else drops to 11–12px muted, so
+  there is a hierarchy; the progress bar sits <b>inline in one line with its number</b> and is <b>blank when a
+  percentage would lie</b> (waiting, no PR, closed); the PR column is a tight stack where merged PRs collapse to
+  “+2 merged” and only the open one keeps its slot tag.</p>
+
+  <div class="crit">
+    <div class="score2"><h3>Independent critique — score</h3>
+      <table>
+        <tr><td>Nielsen heuristic</td><td class="n2">design</td><td class="n2">system</td></tr>
+        <tr><td>Visibility</td><td class="n">4</td><td class="n">3</td></tr><tr><td>Match to the real world</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Control & freedom</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Consistency & standards</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Error prevention</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Recognition over recall</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Flexibility & efficiency</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Aesthetic & minimalist</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Recovery</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Help & documentation</td><td class="n">2</td><td class="n">2</td></tr>
+        <tr class="tot"><td>Total /40</td><td class="n2 band good">30 Good</td><td class="n2 band acceptable">25 Acceptable</td></tr>
+      </table>
+      <p style="margin:10px 0 0;font-size:12px"><b>Two lenses, blind to each other:</b> a design/UX critic and a
+      design-system + accessibility + edge-case critic, each scoring the same direction. The two totals disagreeing is
+      the point. Both columns are delivered independent agents.</p>
+      <p style="margin:8px 0 0;font-size:12px"><b>Cognitive load.</b> Failures: grouping (state word and its reason split across two columns), visual hierarchy (the reason sits at 11px, the same tier as the id), working memory (up to four “·”-joined clauses; “2 merged” forces recall), progressive disclosure (the full state lives only in a hover title — invisible on touch).</p>
+    </div>
+    <div><h3>Findings <span class="muted" style="font-weight:400">(severity · the lens that raised it)</span></h3>
+      <ul class="fnd"><li><span class="lens both">both</span><span class="sev p0">P0</span><span>The meter is close to unreadable in light mode, measured: the ok fill on its track is 2.43:1, warn 2.07:1, and the track itself 1.32:1 on the card — so the empty part of the bar does not exist and 42% reads like 100%. The id/none dots (border-strong) are 2.19:1 light, 1.86:1 dark — below the 3:1 non-text floor. WCAG 1.4.11. <b>Fix:</b> Fill with the tone's text token (ok/warn/danger/purple), outline the track with border-strong, and take the muted dot up to muted-foreground.</span></li><li><span class="lens">system</span><span class="sev p0">P0</span><span>The PR stack is unbounded: a column flex inside a fixed-height, vertically-centred 52px cell with no overflow. Three or more open PRs bleed into the rows above and below — the mock only ever draws 1–2, so this ships broken. <b>Fix:</b> Cap the stack at two lines plus a “+N more” line, hide the overflow, and let the row be min-height instead of height.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>The failure is carried by colour alone — the word is literally “checks” and the reason is clipped, so a reader who cannot see red reads “checks” with no failure in it (WCAG 1.4.1). <b>Fix:</b> Word it “checks failed”, or land the count in the state cell's own line.</span></li><li><span class="lens">design</span><span class="sev p1">P1</span><span>State and its reason are split: the 118px cell shows only the bare word, the reason buried in the next column's 11px sub line joined by “·” to the id and PR count. The page's headline fact is its faintest, one column from the word it explains. <b>Fix:</b> Keep the reason in the state cell, in the state's tone, after the word; clip the reason, never the word.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>Nothing leads the eye to what needs it. The failed and stuck rows differ from a working row only by an 8px dot and a 12px word, while the group header promises “what needs the eye first”; the system sanctions an attention tint + 2px left line for danger/warn and A uses neither. <b>Fix:</b> Tint the danger and warn rows and give them the 2px rail; leave working/merging/waiting/idle neutral.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>Identity is what yields. The title is nowrap+ellipsis (today's spec says a title wraps, never cuts) and the clipped sub line is the ticket id — on the phone T-42 loses its id entirely. Nothing is keyboard-focusable and no focus ring is defined. <b>Fix:</b> Pin the id in a non-shrinking span, let the reason absorb the ellipsis, give the title the row's remaining width, and render the open PR as a real link with the ring token on focus.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>Neither mandated atom is reused: the meter is a hand-rolled 56×6 pill (no confidence band) and the status is a bare dot + coloured text — two local forks of ProgressBar and TaskStatusChip. <b>Fix:</b> Render ProgressBar and TaskStatusChip (an inline variant of the chip).</span></li><li><span class="lens">design</span><span class="sev p1">P1</span><span>CI state is hue-only: prsA drops the shape the map defines, so pass, fail, pending and none are four identical 8px circles, two of them near-indistinguishable greys that invert between themes. <b>Fix:</b> Draw the shape (filled / hollow / ringed), not just the hue, and name the mark.</span></li><li><span class="lens">design</span><span class="sev p2">P2</span><span>Merged PRs lose their numbers: “2 merged” is the whole cell, so #78/#523 are unreachable from the row and a verification affordance becomes a claim to trust. <b>Fix:</b> Keep the numbers on a dimmed line (“#78 #523 merged”), or show the panel that carries them.</span></li><li><span class="lens">design</span><span class="sev p2">P2</span><span>The right half of the row is stranded whitespace — a ~460px dead span between the meter and the PR block, no header row labelling Progress or PR, so “88%” and “2 merged” read as orphans. <b>Fix:</b> Size/align the progress and PR cells to the row's right rule and keep the table's header row.</span></li><li><span class="lens both">both</span><span class="sev p2">P2</span><span>Neither mandated atom's visual language is kept and the toolbar controls are ~20px, off the 32px control spec (shared chrome across all three directions). <b>Fix:</b> Bring the toolbar to 32px and use the atoms.</span></li><li><span class="lens">system</span><span class="sev p3">P3</span><span>Dead CSS and un-tabular numerics: a `.nm` class is never emitted, so the counts the system requires in tabular numerals are not; the PR count also repeats when every PR is merged (“2 pull requests” + “2 merged”). <b>Fix:</b> Delete the dead rule, set tabular-nums on the sub line and PR stack, and drop the duplicate count.</span></li><li><span class="lens">design</span><span class="sev p3">P3</span><span>A struck-through “#80 closed” still sits inside the open band — the closed signal the brief complained about, said three times (strike, word, grey dot). <b>Fix:</b> Drop the word (the strike carries it) and fold closed PRs into the row's summary.</span></li><li><span class="lens">design</span><span class="sev p3">P3</span><span>52px fixed rows read sparse on a desk where controls are 32px; and the not-started row says the same non-fact twice (“not started” + “no state yet”). <b>Fix:</b> Add a compact density for the desk; state the condition once.</span></li><li><span class="lens both">both</span><span class="sev ok">✓</span><span>Row height stops moving — one clipped status line in a fixed 52px row — and the meter is blank when a percentage would lie (waiting, no PR), no dash or zero. D7/D8 gone without residue, and the phone reflow (state → title → meter → a dotted-top PR block) is the direction's best surface.</span></li></ul>
+      <p style="margin:10px 0 0;font-size:12px"><b>Defects D1–D9.</b> D1 D2 D3 D4 D5 D6 D7 D8 (D9 partial: the folded closed band, but a closed PR still strikes through inside the open row).</p>
+    </div>
+  </div>
+
+  <div class="frames">
+    <div class="frame desktop"><div class="bar"><span class="dot"></span>desktop · 1280</div><span data-render="A"></span></div>
+    <div class="frame phone"><div class="bar"><span class="dot"></span>phone · 390</div><span data-render="A"></span></div>
+  </div>
+</section>
+
+<section class="dir B" data-d="B">
+  <div class="dir-head"><span class="tag">B · Signals</span><h2>Lead with the state, put the progress under the title</h2>
+    <span class="risk">risk: medium — one row may take 2 lines</span></div>
+  <p class="rationale">The table's vertical rules go; each row reads left-to-right as <b>state → task → signals</b>.
+  The status is a <b>verb phrase in the tone colour, first and leftmost</b>, so the eye is drawn to what needs it before
+  it reads a single title; the attention tone tints the whole row and takes the system's 2px left line. The
+  <b>progress meter becomes a thin rule under the title</b> — still only when a percentage is honest — and the pull
+  requests become one tight cluster of outlined chips on the right, so their ragged left edges disappear.</p>
+
+  <div class="crit">
+    <div class="score2"><h3>Independent critique — score</h3>
+      <table>
+        <tr><td>Nielsen heuristic</td><td class="n2">design</td><td class="n2">system</td></tr>
+        <tr><td>Visibility</td><td class="n">4</td><td class="n">4</td></tr><tr><td>Match to the real world</td><td class="n">4</td><td class="n">3</td></tr><tr><td>Control & freedom</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Consistency & standards</td><td class="n">2</td><td class="n">1</td></tr><tr><td>Error prevention</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Recognition over recall</td><td class="n">4</td><td class="n">4</td></tr><tr><td>Flexibility & efficiency</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Aesthetic & minimalist</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Recovery</td><td class="n">2</td><td class="n">2</td></tr><tr><td>Help & documentation</td><td class="n">2</td><td class="n">1</td></tr>
+        <tr class="tot"><td>Total /40</td><td class="n2 band good">30 Good</td><td class="n2 band acceptable">25 Acceptable</td></tr>
+      </table>
+      <p style="margin:10px 0 0;font-size:12px"><b>Two lenses, blind to each other:</b> a design/UX critic and a
+      design-system + accessibility + edge-case critic, each scoring the same direction. The two totals disagreeing is
+      the point. B's design-lens agent stalled after 18 minutes; its design column is the driver's own read of the screenshots, the system column is the delivered agent.</p>
+      <p style="margin:8px 0 0;font-size:12px"><b>Cognitive load.</b> Failures: visual hierarchy and single focus (the state word is tone-coloured at 600 on every row, so the resting screen is loud and the one row that needs the owner is only mildly louder), grouping, progressive disclosure (the reason ellipsizes with no title, no panel).</p>
+    </div>
+    <div><h3>Findings <span class="muted" style="font-weight:400">(severity · the lens that raised it)</span></h3>
+      <ul class="fnd"><li><span class="lens">system</span><span class="sev p0">P0</span><span>Both mandated atoms are re-derived: a bespoke `.under .wide` `&lt;i&gt;`-width rule replaces ProgressBar and its confidence band, and the status is a bare tone word + dot, not TaskStatusChip — every future edit to those atoms will miss this screen. <b>Fix:</b> Render ProgressBar and TaskStatusChip.</span></li><li><span class="lens">design</span><span class="sev p1">P1</span><span>The meter under the title reads as a horizontal rule — and worse on the two tinted rows, where surface-3 over danger-soft is ~1.1:1, so the unfilled remainder is invisible and only a coloured segment remains: the 88%/60% extent cannot be read. <b>Fix:</b> Give the track a tone-aware hairline fill ≥3:1 against its row and label the meter (percent to its left).</span></li><li><span class="lens">design</span><span class="sev p1">P1</span><span>The PR chip cluster re-breaks the uniform row at 3+ PRs: a fixed 208px column with wrapping chips and no overflow collapse grows to 2–3 lines — the uneven-height defect returning through the PR column. At 375px every chip is its own line. <b>Fix:</b> Cap the cluster: keep the open (and any failed) PR, collapse the rest to “+N merged”, one non-wrapping line.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>The chips are full pills, where the system mandates square tags; they are the only pills on a row whose meter and slot tag are square — a visible one-off. The fail chip's fill also equals the row tint it sits on (1.0:1), so on T-57 it degenerates to red text. <b>Fix:</b> Use the token radius for the chips and give the fail chip a card fill with a ≥3:1 border.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>Under-tinting drops an attention class: the code tints danger and warn only, but the system names asking/info among them, so T-42 (waiting on the owner) renders as a plain card row — indistinguishable from a resting one. <b>Fix:</b> Include info in the attention set with info-soft and the info rail.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>A closed PR still strikes through inside the open band (#80 closed), which is the exact defect reported; and the dark age text on tinted rows (subtle-foreground) is 3.8–4.2:1 — under AA for 11px. <b>Fix:</b> Do not render closed PRs in the open row (fold to the Closed band); use muted-foreground on tinted rows.</span></li><li><span class="lens both">both</span><span class="sev p2">P2</span><span>Contrast of the meters is below the 3:1 floor (amber fill vs its row 2.47:1, green vs its track 2.43:1) and, at 4px tall, filled vs unfilled is not reliably readable. <b>Fix:</b> Draw at the ProgressBar height and keep fill-vs-track ≥3:1.</span></li><li><span class="lens both">both</span><span class="sev p2">P2</span><span>The phone strip does not reflow — “6 open tasks” wraps mid-phrase and the counters clip off the right edge — and the copy reads “1 checks failed”. <b>Fix:</b> Wrap or collapse the strip below ~420px; fix the pluralisation.</span></li><li><span class="lens">system</span><span class="sev p2">P2</span><span>Chroma is spent on the resting screen: the state word is 600-weight and tone-coloured on every row (green working, blue waiting, purple merging — purple is not even an attention tone), diluting “calm at rest” so the row that needs the owner is only mildly louder. <b>Fix:</b> Keep neutral/primary for rest and the 8px dot as the small cue; reserve the saturated tone word for attention rows.</span></li><li><span class="lens">design</span><span class="sev p2">P2</span><span>No legend and no touch-reachable detail: the state vocabulary and colour coding have no key, and the reason ellipsizes with no tooltip and no panel, so on touch the full reason is unreachable. <b>Fix:</b> Add a state legend in the strip and a detail route (tip on hover, disclosure on touch).</span></li><li><span class="lens">system</span><span class="sev p3">P3</span><span>Row hairlines vanish on tinted rows (border-faint over the tints is ~1.1:1), leaving the tint edge alone to separate rows; the “no PR” dashed chip is ~1.3:1; the toolbar is ~22px. <b>Fix:</b> Keep a border hairline on tinted rows, use the chip's normal outline, align the toolbar to 32px.</span></li><li><span class="lens both">both</span><span class="sev ok">✓</span><span>Leading with an 8px dot + tone word is the best scan line of the three and answers D1/D7 (one line, no false percentage); the fail chip's danger tint means #913 no longer reads identical to #912 (D5); the tint rule is correct where it counts — working and merging stay on a neutral card.</span></li></ul>
+      <p style="margin:10px 0 0;font-size:12px"><b>Defects D1–D9.</b> D1 D2 D3 D4 D5 D6 D7 D8 (D9 partial).</p>
+    </div>
+  </div>
+
+  <div class="frames">
+    <div class="frame desktop"><div class="bar"><span class="dot"></span>desktop · 1280</div><span data-render="B"></span></div>
+    <div class="frame phone"><div class="bar"><span class="dot"></span>phone · 390</div><span data-render="B"></span></div>
+  </div>
+</section>
+
+<section class="dir C" data-d="C">
+  <div class="dir-head"><span class="tag">C · Master / detail</span><h2>Shrink the list, let the panel carry the rest</h2>
+    <span class="risk">risk: highest — a page-shape change, and C leans on the existing side panel</span></div>
+  <p class="rationale">The list becomes a <b>uniform 44px selector</b>: a state dot, the title, and a few signal dots —
+  grouped by attention. Everything else (the wait sentence, the progress, every PR line, the age) moves into the
+  <b>side panel the page already opens when a row is clicked</b>, so the duplicates and the ragged PR pile leave the
+  list entirely. It is the strongest phone story (list → detail) and makes rows impossible to misalign. The cost is
+  honest: you can no longer read a task's PRs without selecting it.</p>
+
+  <div class="crit">
+    <div class="score2"><h3>Independent critique — score</h3>
+      <table>
+        <tr><td>Nielsen heuristic</td><td class="n2">design</td><td class="n2">system</td></tr>
+        <tr><td>Visibility</td><td class="n">2</td><td class="n">2</td></tr><tr><td>Match to the real world</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Control & freedom</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Consistency & standards</td><td class="n">2</td><td class="n">2</td></tr><tr><td>Error prevention</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Recognition over recall</td><td class="n">1</td><td class="n">2</td></tr><tr><td>Flexibility & efficiency</td><td class="n">2</td><td class="n">2</td></tr><tr><td>Aesthetic & minimalist</td><td class="n">3</td><td class="n">3</td></tr><tr><td>Recovery</td><td class="n">3</td><td class="n">2</td></tr><tr><td>Help & documentation</td><td class="n">2</td><td class="n">2</td></tr>
+        <tr class="tot"><td>Total /40</td><td class="n2 band acceptable">24 Acceptable</td><td class="n2 band poor">22 Poor</td></tr>
+      </table>
+      <p style="margin:10px 0 0;font-size:12px"><b>Two lenses, blind to each other:</b> a design/UX critic and a
+      design-system + accessibility + edge-case critic, each scoring the same direction. The two totals disagreeing is
+      the point. Both columns are delivered independent agents.</p>
+      <p style="margin:8px 0 0;font-size:12px"><b>Cognitive load.</b> Failures: chunking/grouping (one 5px dot carries the whole state), visual hierarchy (168px of a 238px list goes to whitespace while the title -- the one thing you scan by -- is the lightest text), working memory (comparison needs two clicks and recall).</p>
+    </div>
+    <div><h3>Findings <span class="muted" style="font-weight:400">(severity · the lens that raised it)</span></h3>
+      <ul class="fnd"><li><span class="lens both">both</span><span class="sev p0">P0</span><span>The list's whole state is one unlabelled colour dot: no state word, no legend, no accessible name, no title. A screen reader reads only titles; the failing task is a red speck among six. The mock's own CI map carries a shape and rowC drops it. <b>Fix:</b> Keep a state word per row (visible or sr-only), render the shape variants, name the dot, and put a legend in the strip.</span></li><li><span class="lens">system</span><span class="sev p0">P0</span><span>At the desk the detail is a fixed side column inside the page card — exactly what the app forbids: a guard test fails any right-anchored full-height container outside the dock, and the Ticket tab is a 384px sidebar-surface tab behind a rule, a sheet below 960px. C as drawn is not implementable. <b>Fix:</b> Draw C as the page's list plus the existing dock's Ticket tab, not a pane inside the card.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>The detail pane's meter does not render at all — the `&lt;span&gt;` stays display:inline so its box collapses (0×14 in the DOM, no track or fill in any C shot): the panel reads “88%” with no bar, D2 reborn worse. <b>Fix:</b> Give it display and draw it with ProgressBar.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>At the desk the 238px list truncates 5 of 7 titles while the 390px phone shows them whole — the page reads worst where there is the most room, and finding a task by name is the list's one job. <b>Fix:</b> Minimum 360–420px for the list, or a second title line, or let the dock take the right edge.</span></li><li><span class="lens both">both</span><span class="sev p1">P1</span><span>Hiding data behind a click displaces D5 rather than solving it: at the list level #913 and #912 are still identical (one dot + title), and their only distinction lives one-at-a-time in the pane, never side by side. D9 also survives — the closed task renders identically to an open one. <b>Fix:</b> Surface the PR number with the row's state, or stop counting D5 resolved; de-emphasise closed rows and fold the band.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>The required activity dot is gone: C puts the watcher's status tone in the dot's slot, so session activity is silently dropped and two different facts share one mark. The idle/no-PR dot is also invisible in dark (border-strong 1.86:1 on card, 1.49:1 on the selected row). <b>Fix:</b> Keep both marks; use subtle-foreground with a hollow ring for idle, checked against the selected fill.</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>No focus state and no keyboard traversal drawn, in an app whose keys are ↑↓/J/K, ↵ and Esc — and one class serves as both the keyboard cursor and the open row, so the two cannot be shown apart. <b>Fix:</b> Draw the focus ring and split the cursor (2px tone line) from the open row (accent fill).</span></li><li><span class="lens">system</span><span class="sev p1">P1</span><span>The mock auto-selects a row, a state the page does not have (the tab is empty until a row is clicked) — and so hides the empty-panel state a master/detail screen most needs designed. <b>Fix:</b> Draw both the empty tab and the selected one.</span></li><li><span class="lens both">both</span><span class="sev p2">P2</span><span>Three facts collapse into one grey dot — a merged PR, a closed PR and no PR — so D5 recurs at dot scale; signal dots are one per PR and uncapped, so many PRs squeeze the title to zero width; the phone detail grid wraps the repo mid-token and the slot tag onto two lines. <b>Fix:</b> Shapes plus a count (“2 merged”, “no PR”), cap the dots at 3 + N, and stack label over value under 480px.</span></li><li><span class="lens both">both</span><span class="sev p2">P2</span><span>Below 960px the real dock is a sheet that covers the page, so “the detail replaces the list” is a sheet over the list and the “‹ Tasks” back is the sheet's Close; the 390px header keeps the whole toolbar where the spec folds it to icons; the selection's accent fill is 1.2:1, so only the text colour says “this one”. <b>Fix:</b> Draw the dock's sheet, fold the toolbar to icons on a phone, and add the 2px cursor line.</span></li><li><span class="lens both">both</span><span class="sev ok">✓</span><span>Uniform 44px rows make misalignment and the ragged PR pile structurally impossible (D1/D3/D4/D6 die without a clip) and the panel reuses the system exactly where it must (#913 a primary link, slot #86 an outline mono tag, the repo as a fact, PRs one per line) — so the duplicates and the indented pile are genuinely gone, not restyled. “not applicable” / “no pull request planned” are D7/D8 answered honestly. Shortest path to the goal on a phone.</span></li></ul>
+      <p style="margin:10px 0 0;font-size:12px"><b>Defects D1–D9.</b> D1 D2 D3 D4 D6 D7 D8 9/9 claimed by one lens, but two P0s leave D5 open and the fixed pane is not implementable as drawn.</p>
+    </div>
+  </div>
+
+  <div class="frames">
+    <div class="frame desktop"><div class="bar"><span class="dot"></span>desktop · 1280</div><span data-render="C"></span></div>
+    <div class="frame phone"><div class="bar"><span class="dot"></span>phone · 390</div><span data-render="C"></span></div>
+  </div>
+</section>
+</section>
+
+<footer class="wrap" style="margin-top:32px;color:var(--subtle-foreground);font-size:11px">
+  Synthetic data only — no real ticket, repository or pull-request number appears here. Tokens mirrored from
+  <code>packages/core/src/tokens/colors.ts</code>. Mockup, not screen code.
+</footer>
+</body>
+</html>

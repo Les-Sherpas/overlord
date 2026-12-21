@@ -24,6 +24,7 @@ export function ProgressBar({
   tone = "ok",
   className,
   rootClassName,
+  trackClassName,
 }: {
   readonly progress: number;
   readonly confidence: number;
@@ -33,6 +34,11 @@ export function ProgressBar({
   readonly className?: string;
   /** The root's own classes, for a bar that spans its container. */
   readonly rootClassName?: string;
+  /**
+   * Classes on the track itself, after the default fill: a row's meter frames it with `border-border`, so the
+   * unfilled part of the bar is visible against the card (contrast, not decoration).
+   */
+  readonly trackClassName?: string;
 }) {
   const percent = Math.round(clamp01(progress) * 100);
   const margin = marginOf(confidence);
@@ -50,7 +56,7 @@ export function ProgressBar({
       getAriaValueText={() => text}
       value={percent}
     >
-      <ProgressTrack className={cn("h-1.5 w-12 shrink-0", className)}>
+      <ProgressTrack className={cn("h-1.5 w-12 shrink-0", className, trackClassName)}>
         <span
           className={cn("absolute inset-y-0", BAND[tone])}
           data-slot="progress-band"
