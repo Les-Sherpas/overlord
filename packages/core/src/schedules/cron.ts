@@ -101,13 +101,25 @@ function weekdays(days: readonly number[]): string {
   return listed(days.map((d) => DAY_NAMES[d] ?? ""));
 }
 
+/** A step starts at :00 again each hour, so a non-divisor has a shorter final gap. */
+function minuteStepWords(step: number): string {
+  if (60 % step === 0) {
+    return `Every ${step} minutes`;
+  }
+  const minutes = Array.from(
+    { length: Math.ceil(60 / step) },
+    (_, i) => `:${String(i * step).padStart(2, "0")}`,
+  );
+  return `Every hour at ${listed(minutes)}`;
+}
+
 /** The sentence for fields a preset says completely. */
 function presetWords(f: Fields): string | null {
   const minute = single(f.minute) ?? 0;
   const hour = single(f.hour) ?? 0;
   switch (presetOf(f)) {
     case "minutes":
-      return f.minute.kind === "step" ? `Every ${f.minute.step} minutes` : "Every minute";
+      return f.minute.kind === "step" ? minuteStepWords(f.minute.step) : "Every minute";
     case "hourly":
       return minute === 0 ? "Every hour" : `Every hour at :${String(minute).padStart(2, "0")}`;
     case "daily":

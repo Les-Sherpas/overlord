@@ -318,13 +318,13 @@ function PresetControls({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm">Every</span>
           <NumberField
-            label="Minutes between runs"
+            label="Minute step"
             max={FIELD_RANGE.minute.max}
             min={1}
             onCommit={(step) => editor.setField("minute", { kind: "step", step })}
             value={fields.minute.kind === "step" ? fields.minute.step : 1}
           />
-          <span className="text-sm">minutes</span>
+          <span className="text-sm">minutes from :00 each hour</span>
         </div>
       );
     case "hourly":

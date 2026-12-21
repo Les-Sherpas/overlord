@@ -203,12 +203,12 @@ describe("the schedule editor", () => {
     await userEvent.click(within(dialog).getByRole("tab", { name: "Advanced" }));
     const text = within(dialog).getByLabelText("Cron expression");
     await userEvent.clear(text);
-    await userEvent.type(text, "*/10 * * * *");
-    expect(within(dialog).getByRole("status").textContent).toBe("Every 10 minutes");
+    await userEvent.type(text, "*/45 * * * *");
+    expect(within(dialog).getByRole("status").textContent).toBe("Every hour at :00 and :45");
     await userEvent.click(within(dialog).getByRole("tab", { name: "Guided" }));
-    expect((within(dialog).getByLabelText("Minutes between runs") as HTMLInputElement).value).toBe(
-      "10",
-    );
+    const step = within(dialog).getByRole<HTMLInputElement>("spinbutton", { name: "Minute step" });
+    expect(step.value).toBe("45");
+    expect(within(dialog).getByText("minutes from :00 each hour")).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Repeat" }));
     await userEvent.click(await screen.findByRole("option", { name: "Custom" }));
     expect(within(dialog).getByLabelText("Minute: how often")).toBeTruthy();

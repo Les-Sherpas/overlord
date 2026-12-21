@@ -8,6 +8,9 @@ describe("describeSchedule", () => {
   it.each([
     ["* * * * *", "Every minute"],
     ["*/5 * * * *", "Every 5 minutes"],
+    ["*/45 * * * *", "Every hour at :00 and :45"],
+    ["*/22 * * * *", "Every hour at :00, :22 and :44"],
+    ["*/59 * * * *", "Every hour at :00 and :59"],
     ["0 * * * *", "Every hour"],
     ["7 * * * *", "Every hour at :07"],
     ["17 4 * * *", "Every day at 04:17"],
@@ -39,6 +42,7 @@ describe("describeSchedule", () => {
     expect(describeSchedule("")).toBeNull();
     expect(describeSchedule("0 9 * *")).toBeNull();
     expect(describeSchedule("61 * * * *")).toBeNull();
+    expect(describeSchedule("*/0 * * * *")).toBeNull();
   });
 });
 
