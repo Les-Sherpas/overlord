@@ -1022,6 +1022,34 @@ mod tests {
         );
     }
 
+    /// The Lead System's first rule is `never-block`: nothing the main session does keeps the user from the chat, and
+    /// long work runs in the background while the turn ends.
+    #[test]
+    fn the_lead_s_first_rule_keeps_the_chat_free_and_sends_long_work_to_the_background() {
+        let lead = PromptDoc::parse(super::LEAD_SYSTEM_TEMPLATE).unwrap();
+        let first = lead.rules.first().unwrap();
+        assert_eq!(
+            first.id, "never-block",
+            "the Lead System's first rule is `{}`, expected `never-block`",
+            first.id
+        );
+        assert!(
+            first.when.is_none(),
+            "`never-block` binds every main session"
+        );
+        let body = first.body.replace('\n', " ");
+        for phrase in [
+            "nothing you do may keep {{ USER }} from talking to you",
+            "runs in the background",
+            "your turn ends at once",
+        ] {
+            assert!(
+                body.contains(phrase),
+                "rule `never-block` no longer says \"{phrase}\": {body}"
+            );
+        }
+    }
+
     /// The Lead System's `user-approvals` rule names every settings prefix a `config_set` of waits on the user's click
     /// for (`config::USER_DECIDES_PREFIXES`).
     #[test]
