@@ -589,12 +589,17 @@ final class ApprovalWindow: NSObject {
         return result
     }
 
-    /// Ends the modal loop with this verdict, once. stopModal takes effect on the next event, so one is posted: an
-    /// evaluation's reply and the deadline arrive outside event handling.
+    /// Ends the modal loop with this verdict, once.
     func end(_ code: Int32, _ note: String) {
         guard !ended else { return }
         ended = true
         result = (code, note)
+        close()
+    }
+
+    /// Stops the modal loop. stopModal takes effect on the next event, so one is posted: an evaluation's reply and the
+    /// deadline arrive outside event handling.
+    func close() {
         NSApplication.shared.stopModal()
         if let wake = NSEvent.otherEvent(
             with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
@@ -622,9 +627,12 @@ final class ApprovalWindow: NSObject {
                     self.end(code, note)
                     return
                 }
-                // The icon's checkmark stays a moment before the window goes.
+                // The icon's checkmark stays a moment before the window goes; the verdict is final already, so a
+                // deadline falling in that moment still exits approved.
+                self.result = (code, note)
+                self.ended = true
                 self.status.stringValue = "Approved."
-                let shown = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in self?.end(code, note) }
+                let shown = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in self?.close() }
                 RunLoop.main.add(shown, forMode: .modalPanel)
                 RunLoop.main.add(shown, forMode: .default)
             }
