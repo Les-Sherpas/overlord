@@ -137,10 +137,12 @@ The host keeps what a container cannot do for itself or what must outlive the st
   enrollment password until a passkey exists, Caddy's Route53 credentials, the release key and the sesame workload key.
 
 Everything else is in the image: overlordd and what its sessions run with (git, build-essential, cmake, pkg-config,
-libssl-dev, gh, just, bun, node, uv, sops, yq, age, op, bw, omp, aws with session-manager-plugin, the MariaDB client
+libssl-dev, gh, just, bun, node, uv, sops, yq, age, op, bw, omp, aws with session-manager-plugin, sesame (the broker client), the MariaDB client
 `mariadb`/`mysql`, zsh with Oh My Zsh), the accounts, Mimic's hub with rtk-proxy, Vigie, Caddy; Chrome in its own image.
-A Mac node's container runs the same image, so its sessions have the same tools. Neither has `sesame` (the workload key
-stays on the host, for `overlord-stack` and `overlord-mac-node`) nor `no-mistakes` (a developer Mac's pre-push tool).
+A Mac node's container runs the same image, so its sessions have the same tools. Their `sesame` proves the sessions' own
+workload, `overlord-sessions-<owner or node name>` (a key overlord-ansible's `overlord_sessions_sesame` or
+`overlord-mac-node up` makes, read-only grants only); the host's workload key stays on the host, for `overlord-stack`
+and `overlord-mac-node`. Neither has `no-mistakes` (a developer Mac's pre-push tool).
 
 ## 8. Proof and measure
 

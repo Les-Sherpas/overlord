@@ -33,8 +33,13 @@
 # node-home/ (written by the overlord_node play, read by `node-home`): ssh_config, known_hosts, gitconfig, and ssh-keys,
 # one key name per line.
 #
+# sessions-sesame.key (made by `up` once with `sesame keygen`, its public half in sessions-sesame.pub): the node's
+# sessions prove the broker workload overlord-sessions-<OVERLORD_NODE_NAME> with it (`sesame get npm-read` in a gate),
+# whose registry entry holds only what sessions may read; never the Mac's own sesame.key.
+#
 # What of the Mac the node container sees (compose.yml): the replica home (OVERLORD_NODE_REPLICA_HOME) read-write, the
-# helper token file, the upgrade directory read-only with its queue/ read-write, Secretive's socket. Nothing else of
+# helper token file, the sessions' broker key file read-only, the upgrade directory read-only with its queue/
+# read-write, Secretive's socket. Nothing else of
 # the home: not the user's dotfiles, keys, agent or repositories, nor this script, its config, LaunchAgents or tokens.
 # Its sessions' HOME is the node's volume, whose ssh and git files `node-home` writes.
 #
@@ -75,6 +80,7 @@ upgrade=$state/upgrade
 key=$conf/cosign.pub
 token_file=$conf/helper.token
 vault_token_file=$conf/vault.token
+sessions_key=$conf/sessions-sesame.key
 vault_dir=$conf/vault
 vault_volume=overlord-vault-home
 vault_identity=/var/lib/overlord-vault/.local/state/overlord/node-identity.json
@@ -242,6 +248,9 @@ write_env() {
     echo "OVERLORD_MAC_HELPER_PORT=$(helper_port)"
     echo "OVERLORD_MAC_HELPER_TOKEN_FILE=$token_file"
     echo "OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE=$vault_token_file"
+    echo "OVERLORD_NODE_NAME=$(setting OVERLORD_NODE_NAME)"
+    echo "OVERLORD_NODE_SESSIONS_SESAME_KEY=$sessions_key"
+    echo "SESAME_URL=$(setting SESAME_URL)"
     echo "OVERLORD_MAC_UPGRADE_DIR=$upgrade"
     echo "OVERLORD_NODE_SECRETIVE_SOCKET=$secretive"
     echo "OVERLORD_NODE_SOCKS_PORT=$(setting OVERLORD_NODE_SOCKS_PORT | sed 's/^$/1057/')"
@@ -342,6 +351,7 @@ up() {
   grep -q '^HUB_HOST=.' "$share/node.env" || die "no hub in $share/node.env: \`overlord-mac-node join <central> <code>\` first"
   ensure_token "$token_file" "the helper's token"
   ensure_token "$vault_token_file" "the vault's helper token"
+  ensure_sessions_key
   ensure_vault_dir
   ensure_helper_agent
   nc -z 127.0.0.1 "$(helper_port)" 2>/dev/null || die "nothing listens on 127.0.0.1:$(helper_port), the helper's port: \`overlord-mac-node install\` first"
@@ -548,6 +558,20 @@ ensure_token() {
   [ "$(wc -c <"$file.new" | tr -d ' ')" = 64 ] || die "could not write a token to $file.new"
   mv -f "$file.new" "$file"
   say "wrote $what: $file"
+}
+
+# ensure_sessions_key: the sessions' broker key, made once (the node's container mounts that file), and the registry
+# entry its public half needs, said when it is made.
+ensure_sessions_key() {
+  [ -s "$sessions_key" ] && return 0
+  need sesame
+  mkdir -p "$conf"
+  chmod 0700 "$conf"
+  # keygen refuses an existing file: an interrupted run's leftover goes first.
+  rm -f "$sessions_key.new"
+  (umask 077 && sesame keygen "$sessions_key.new" >"$conf/sessions-sesame.pub") || die "sesame keygen $sessions_key.new failed"
+  mv -f "$sessions_key.new" "$sessions_key"
+  say "wrote the sessions' broker key $sessions_key: register workload overlord-sessions-$(setting OVERLORD_NODE_NAME) with key: { public_key: \"$(sed -n 's/^public_key: //p' "$conf/sessions-sesame.pub")\" } (sherpas-infrastructure machine-credentials.yaml)"
 }
 
 # ensure_vault_dir: the helper's vault directory, which the vault node also mounts read-only for its blacklist.toml.
