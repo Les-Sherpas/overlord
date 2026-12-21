@@ -211,8 +211,9 @@ impl Backend for FakeBackend {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
-        ready(self.record(json!(["set_model", session, model, thinking])))
+        ready(self.record(json!(["set_model", session, model, thinking, role])))
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
         let fresh = self.0.lock().unwrap().fresh.clone();

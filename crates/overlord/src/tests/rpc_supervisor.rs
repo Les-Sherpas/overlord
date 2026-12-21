@@ -1010,21 +1010,21 @@ async fn switches_the_model_in_place_same_child_and_a_crash_restart_keeps_the_ne
         .unwrap();
     sup.start(&spec(&fake)).await.unwrap();
     let pid = status_of(sup.status(SESSION).await.unwrap()).pid;
-    sup.set_model(SESSION, "prov/m2", Some("high"))
+    sup.set_model(SESSION, "prov/m2", Some("high"), Some("smol"))
         .await
         .unwrap();
     assert_eq!(status_of(sup.status(SESSION).await.unwrap()).pid, pid);
     let commands = recorded(&fake);
-    assert!(
-        commands
-            .iter()
-            .any(|e| e["type"] == "set_model" && e["modelId"] == "m2" && e["provider"] == "prov")
-    );
-    assert!(
-        commands
-            .iter()
-            .any(|e| e["type"] == "set_thinking_level" && e["level"] == "high")
-    );
+    let sent: Vec<_> = commands
+        .iter()
+        .filter(|e| matches!(e["type"].as_str(), Some("set_model" | "set_thinking_level")))
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["type"], "set_model");
+    assert_eq!(sent[0]["provider"], "prov");
+    assert_eq!(sent[0]["modelId"], "m2");
+    assert_eq!(sent[0]["thinkingLevel"], "high");
+    assert_eq!(sent[0]["role"], "smol");
     fake.kill(pid.unwrap(), Signal::KILL);
     exits.next().await;
     clock.advance(ms(1000));
@@ -1043,13 +1043,16 @@ async fn switches_without_a_thinking_level_and_refuses_a_bare_id_or_a_session_wi
         .await
         .unwrap();
     sup.start(&spec(&fake)).await.unwrap();
-    sup.set_model(SESSION, "prov/m3", None).await.unwrap();
-    let err = sup.set_model(SESSION, "m3", None).await.unwrap_err();
+    sup.set_model(SESSION, "prov/m3", None, None).await.unwrap();
+    let err = sup.set_model(SESSION, "m3", None, None).await.unwrap_err();
     assert_eq!(
         err.message(),
         format!("rpc {SESSION}: \"m3\" is not a provider/id")
     );
-    let err = sup.set_model("Nobody", "prov/m3", None).await.unwrap_err();
+    let err = sup
+        .set_model("Nobody", "prov/m3", None, None)
+        .await
+        .unwrap_err();
     assert!(err.message().contains("is not running"), "{err}");
     sup.stop(SESSION).await.unwrap();
     let commands = recorded(&fake);
@@ -1057,6 +1060,9 @@ async fn switches_without_a_thinking_level_and_refuses_a_bare_id_or_a_session_wi
         commands.iter().filter(|e| e["type"] == "set_model").count(),
         1
     );
+    let switch = commands.iter().find(|e| e["type"] == "set_model").unwrap();
+    assert!(switch.get("thinkingLevel").is_none());
+    assert!(switch.get("role").is_none());
     assert!(!commands.iter().any(|e| e["type"] == "set_thinking_level"));
 }
 

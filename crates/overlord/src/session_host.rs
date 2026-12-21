@@ -428,7 +428,7 @@ impl SessionHost for RpcHost {
     /// The agent's `set_model` on the running child: same process, same turn, the session records the new model.
     fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
         self.backend
-            .set_model(pane, &want.model, want.thinking.as_deref())
+            .set_model(pane, &want.model, want.thinking.as_deref(), None)
     }
 
     /// The agent's `compact` on the running child.

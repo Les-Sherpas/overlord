@@ -1,37 +1,55 @@
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import type { ChipServed } from "@overlord/core/chat/served";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, type RefObject, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelChip } from "./ModelChip";
 
-/** The agent's picker rows: one plain, one quick-role row, one with roles, a thinking level and too small a window. */
 const ROWS = [
-  { id: "m1", name: "M1", provider: "a" },
-  { id: "m2", provider: "a", role: "smol", roles: [{ label: "" }], thinkingLevel: "" },
+  {
+    current: true,
+    id: "m1",
+    name: "M1",
+    provider: "a",
+    thinking: ["off", "low"],
+    thinkingLevel: "low",
+  },
+  { id: "m2", name: "M2", provider: "a" },
   {
     id: "m3",
+    name: "M3",
     overContext: true,
     provider: "b",
-    roles: [{ label: "plan" }, { label: "task" }],
+    roles: [
+      { role: "plan", label: "plan" },
+      { role: "task", label: "task", auto: true },
+    ],
+    thinking: ["medium", "high", "xhigh"],
     thinkingLevel: "high",
   },
 ];
+const QUICK_ROLES = {
+  recent: 0,
+  rows: [
+    { ...ROWS[1], role: "smol", thinkingLevel: "minimal" },
+    { ...ROWS[1], role: "task", current: true },
+  ],
+  total: 2,
+};
+const listing: Handler = ({ query }) =>
+  query.query?.startsWith("@") ? QUICK_ROLES : { recent: 2, rows: ROWS, total: 4 };
 
 let calls: Call[] = [];
+let listModels = listing;
 /** Lands the switch overlordd is holding (the executor form: `web/`'s lib predates `Promise.withResolvers`). */
 let land: () => void = () => undefined;
 
 beforeEach(() => {
+  listModels = listing;
   calls = serve({
-    "GET /api/sessions/:id/models": () => ({ recent: 0, rows: ROWS, total: ROWS.length }),
-    "GET /api/sessions/:id/thinking": () => ({
-      current: "low",
-      levels: ["off", "low", "high"],
-      model: { name: "M1", ref: "a/m1" },
-    }),
+    "GET /api/sessions/:id/models": (call) => listModels(call),
     "POST /api/sessions/:id/model": () =>
       new Promise((resolve) => {
         land = () => resolve({ session: "q", model: "a/m1" });
@@ -54,6 +72,7 @@ function Held({
   readonly served: ChipServed;
 }) {
   const [open, setOpen] = useState(initial);
+  const [query, setQuery] = useState("");
   const change = (next: boolean) => {
     onOpenChange?.(next);
     setOpen(next);
@@ -68,16 +87,10 @@ function Held({
       onOpen={() => change(true)}
       open={open}
       project="/test/workspace"
-      query=""
+      query={query}
       served={served}
-      setQuery={() => undefined}
-      thinking={{
-        choose: () => undefined,
-        current: "low",
-        error: null,
-        levels: ["off", "low", "high"],
-        pending: false,
-      }}
+      setQuery={setQuery}
+      thinking="low"
     />
   );
 }
@@ -108,25 +121,134 @@ function draw(
 const switches = () => calls.filter((call) => call.method === "POST");
 
 describe("the model picker", () => {
-  it("says of each model its role, the roles it serves, its thinking level and a window too small", async () => {
+  it("preserves OMP's row order, Recent boundary, total and annotations", async () => {
     draw();
-    const options = await screen.findAllByRole("option");
-    expect(options.map((option) => option.textContent)).toEqual([
-      "M1a/m1",
-      "m2@smol",
-      "m3used for plan, task · thinking high · too small for this conversation",
+    await screen.findAllByRole("option");
+    const recent = within(screen.getByRole("group", { name: "Recent" }));
+    expect(recent.getAllByRole("option").map((row) => row.textContent)).toEqual([
+      "M1a/m1currentthinking low",
+      "M2a/m2",
     ]);
+    const all = within(screen.getByRole("group", { name: "All models" }));
+    expect(all.getByRole("option").textContent).toBe(
+      "M3b/m3plantask (auto)thinking hightoo small for this conversation",
+    );
+    expect(screen.getByText(/^Showing 3 of 4/u)).toBeTruthy();
+    expect(calls.find((call) => call.path.endsWith("/models"))?.query.limit).toBeUndefined();
   });
 
-  it("switches once on a double click: a click while a switch is in flight sends nothing", async () => {
+  it("stages an effort from the highlighted model and sends it only with the model switch", async () => {
     draw();
-    const [first, second] = await screen.findAllByRole("option");
-    fireEvent.mouseDown(first as HTMLElement);
-    await waitFor(() => expect(calls.filter((call) => call.method === "POST")).toHaveLength(1));
-    fireEvent.mouseDown(first as HTMLElement);
-    fireEvent.mouseDown(second as HTMLElement);
+    const user = userEvent.setup();
+    const options = await screen.findAllByRole("option");
+    const levels = () => within(screen.getByRole("group", { name: "Thinking level" }));
+    expect(
+      levels()
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["off", "low"]);
+    await user.click(screen.getByRole("option", { name: /^M3/u }));
+    expect(
+      levels()
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["medium", "high", "extra high"]);
+    expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
+    await user.click(levels().getByRole("button", { name: "extra high" }));
+    expect(switches()).toEqual([]);
+    await user.click(options[1] as HTMLElement);
+    expect(screen.queryByRole("group", { name: "Thinking level" })).toBeNull();
+    await user.click(options[2] as HTMLElement);
+    expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
+    await user.click(levels().getByRole("button", { name: "extra high" }));
+    await user.dblClick(screen.getByRole("button", { name: "Switch model" }));
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "m3", provider: "b", thinkingLevel: "xhigh" },
+      ]),
+    );
     await act(async () => land());
-    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    expect(switches()).toHaveLength(1);
+  });
+
+  it.each([
+    ["smol", { role: "smol", thinkingLevel: "minimal" }],
+    ["task", { role: "task" }],
+  ])(
+    "passes through the selected @%s role even when two roles share a model",
+    async (role, payload) => {
+      draw();
+      const user = userEvent.setup();
+      const box = await screen.findByRole("combobox");
+      await user.type(box, "@");
+      await user.click(await screen.findByRole("option", { name: new RegExp(`^@${role}`, "u") }));
+      expect(screen.queryByRole("group", { name: "Thinking level" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Switch model" }));
+      await waitFor(() =>
+        expect(switches().map(({ body }) => body)).toEqual([
+          { modelId: "m2", provider: "a", ...payload },
+        ]),
+      );
+      await act(async () => land());
+    },
+  );
+
+  it("cannot select rows from the previous query while OMP is answering the current one", async () => {
+    let finish: () => void = () => undefined;
+    listModels = (call) =>
+      call.query.query === "new"
+        ? new Promise((resolve) => {
+            finish = () => resolve({ recent: 0, rows: [], total: 0 });
+          })
+        : listing(call);
+    draw();
+    await screen.findAllByRole("option");
+    const box = screen.getByRole("combobox");
+    fireEvent.change(box, { target: { value: "new" } });
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(calls.some(({ query }) => query.query === "new")).toBe(true));
+    await act(async () => finish());
+    expect(await screen.findByText("No model matches “new”.")).toBeTruthy();
+    expect(switches()).toEqual([]);
+  });
+
+  it("does not apply a cached quick role before OMP answers a reopened picker", async () => {
+    const user = userEvent.setup();
+    draw();
+    const before = await screen.findByRole("combobox");
+    await user.type(before, "@");
+    await screen.findByRole("option", { name: /^@smol/u });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    let resolveRefresh: () => void = () => undefined;
+    listModels = () =>
+      new Promise((resolve) => {
+        resolveRefresh = () =>
+          resolve({
+            recent: 0,
+            rows: [{ id: "m3", name: "M3", provider: "b", role: "smol" }],
+            total: 1,
+          });
+      });
+
+    await user.click(screen.getByRole("button", { name: /^Model: M1\./u }));
+    const reopened = await screen.findByRole("combobox");
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    await waitFor(() => expect(calls.filter(({ query }) => query.query === "@")).toHaveLength(2));
+    expect(switches()).toEqual([]);
+
+    await act(async () => resolveRefresh());
+    await screen.findByRole("option", { name: /^@smolb\/m3/u });
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "m3", provider: "b", role: "smol" },
+      ]),
+    );
+    await act(async () => land());
   });
 
   describe("by keyboard", () => {
@@ -147,7 +269,8 @@ describe("the model picker", () => {
       ]);
       fireEvent.keyDown(box, { key: "Enter" });
       await waitFor(() => expect(switches()).toHaveLength(1));
-      expect(switches()[0]?.body).toEqual({ modelId: "m3", provider: "b", thinkingLevel: "high" });
+      expect(switches()[0]?.body).toEqual({ modelId: "m3", provider: "b" });
+      await act(async () => land());
     });
 
     it("moves down a row at a time and wraps from the last to the first", async () => {
@@ -262,8 +385,7 @@ describe("the model picker", () => {
     it("closes once the switch landed, focus back on the composer", async () => {
       const composer = composerBox();
       draw({ composer });
-      const [first] = await screen.findAllByRole("option");
-      fireEvent.mouseDown(first as HTMLElement);
+      fireEvent.click(await screen.findByRole("button", { name: "Switch model" }));
       await waitFor(() => expect(switches()).toHaveLength(1));
       expect(screen.getByRole("dialog")).toBeTruthy();
       await act(async () => land());

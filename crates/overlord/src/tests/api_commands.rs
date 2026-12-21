@@ -381,7 +381,7 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
     let res = post(
         &api,
         &format!("/api/sessions/{WORKER}/model"),
-        &json!({ "modelId": "one", "provider": "fake", "thinkingLevel": "low" }),
+        &json!({ "modelId": "one", "provider": "fake", "role": "smol", "thinkingLevel": "low" }),
     )
     .await;
     assert_eq!(res.status, StatusCode::OK);
@@ -392,7 +392,7 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
     assert!(
         f.rpc
             .calls()
-            .contains(&json!(["set_model", WORKER, "fake/one", "low"]))
+            .contains(&json!(["set_model", WORKER, "fake/one", "low", "smol"]))
     );
     let db = f.open_db();
     assert_eq!(

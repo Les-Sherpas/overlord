@@ -152,7 +152,7 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     backend.steer("A", "steer", &[]).await.unwrap();
     backend.abort("A").await.unwrap();
     for refused in [
-        backend.set_model("A", "x", None).await.unwrap_err(),
+        backend.set_model("A", "x", None, None).await.unwrap_err(),
         backend.fresh_session("A").await.map(|_| ()).unwrap_err(),
         backend
             .command("A", &AgentCommand::GetState)

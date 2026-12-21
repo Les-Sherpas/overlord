@@ -47,7 +47,9 @@ async fn on_runtime_returns_each_ops_answer_and_each_refusal_of_the_inner_backen
                 .to_vec()
         })
     );
-    rpc.set_model("A", "p/m2", Some("high")).await.unwrap();
+    rpc.set_model("A", "p/m2", Some("high"), None)
+        .await
+        .unwrap();
     assert_eq!(rpc.fresh_session("A").await.unwrap(), "/s/A.jsonl.fresh");
     assert_eq!(rpc.move_session("A", &dir_text).await.unwrap(), dir_text);
     assert_eq!(
@@ -155,7 +157,13 @@ impl Backend for Bare {
     fn foreground<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Foreground>> {
         nothing()
     }
-    fn set_model<'a>(&'a self, _: &'a str, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, ()> {
+    fn set_model<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Option<&'a str>,
+        _: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
         nothing()
     }
     fn fresh_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, String> {

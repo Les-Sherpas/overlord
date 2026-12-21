@@ -109,14 +109,20 @@ impl Backend for OnRuntime {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
-        let (inner, session, model, thinking) = (
+        let (inner, session, model, thinking, role) = (
             self.inner(),
             session.to_owned(),
             model.to_owned(),
             thinking.map(str::to_owned),
+            role.map(str::to_owned),
         );
-        self.on(async move { inner.set_model(&session, &model, thinking.as_deref()).await })
+        self.on(async move {
+            inner
+                .set_model(&session, &model, thinking.as_deref(), role.as_deref())
+                .await
+        })
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
         let (inner, session) = (self.inner(), session.to_owned());

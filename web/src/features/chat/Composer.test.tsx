@@ -58,8 +58,8 @@ vi.mock("@overlord/core/dashboard/useDashboardItems", () => ({
 
 /** The model the session's agent runs on, as `GET /thinking` reports it. */
 let liveModel = { name: "Default", ref: "mimic/default" };
-/** Set to refuse the next thinking level the agent is asked to take. */
-let thinkingRefusal: string | null = null;
+/** Set to refuse the next model switch. */
+let switchRefusal: string | null = null;
 /** What `GET /last-request` answers: the request Mimic logged last for the session; null before any. */
 let lastRequest: unknown = null;
 /** How many times the chip asked for it. */
@@ -79,18 +79,20 @@ beforeEach(() => {
   lastRequest = null;
   lastRequestReads = 0;
   rewound = "first question";
-  thinkingRefusal = null;
+  switchRefusal = null;
   files = () => ({ files: ["package.json"] });
   serve({
     "GET /api/sessions/:id/models": () => ({
       recent: 0,
-      rows: [{ id: "m1", provider: "a" }],
+      rows: [
+        { id: "m1", name: "M1", provider: "a", thinking: ["off", "high"], thinkingLevel: "off" },
+      ],
       total: 1,
     }),
-    "POST /api/sessions/:id/thinking": () =>
-      thinkingRefusal === null
-        ? { current: "high", levels: ["off", "low", "high"] }
-        : Response.json({ error: thinkingRefusal }, { status: 409 }),
+    "POST /api/sessions/:id/model": () =>
+      switchRefusal === null
+        ? { model: "a/m1", session: "q" }
+        : Response.json({ error: switchRefusal }, { status: 409 }),
     "GET /api/sessions/:id/commands": () => ({
       commands: [
         { input: { hint: "[instructions]" }, name: "compact", source: "builtin" },
@@ -1386,13 +1388,14 @@ describe("Composer", () => {
     expect(prompt).not.toHaveBeenCalled();
   });
 
-  it("says why overlordd refused a thinking level", async () => {
+  it("says why OMP refused a model switch", async () => {
     liveModel = { name: "Other", ref: "mimic/other" };
-    thinkingRefusal = "no such level";
+    switchRefusal = "model not found";
     const { user } = setup({ busy: false });
     await user.click(await screen.findByRole("button", { name: /^Model: Other\./u }));
-    await user.click(await screen.findByRole("radio", { name: "high" }));
-    expect(await screen.findByText("no such level")).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "high" }));
+    await user.click(screen.getByRole("button", { name: "Switch model" }));
+    expect(await screen.findByText("model not found")).toBeTruthy();
   });
 
   it("opens the model picker from its chip; Escape closes it back to the chip, a click outside closes it", async () => {
@@ -1401,7 +1404,7 @@ describe("Composer", () => {
     await user.click(chip);
     const search = await screen.findByRole("combobox", { name: "Search models" });
     expect(screen.getByRole("dialog", { name: "Model and thinking" })).toBeTruthy();
-    expect(screen.getByRole("radiogroup", { name: "Thinking level" })).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Thinking level" })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
