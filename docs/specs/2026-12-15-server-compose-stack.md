@@ -137,11 +137,35 @@ The host keeps what a container cannot do for itself or what must outlive the st
   enrollment password until a passkey exists, Caddy's Route53 credentials, the release key and the sesame workload key.
 
 Everything else is in the image: overlordd and what its sessions run with (git, build-essential, cmake, pkg-config,
-libssl-dev, gh, just, bun, node, uv, sops, yq, age, op, bw, omp, zsh with Oh My Zsh), the accounts, Mimic's hub with
-rtk-proxy, Vigie, Caddy; Chrome in its own image.
+libssl-dev, gh, just, bun, node, uv, sops, yq, age, op, bw, omp, aws with session-manager-plugin, the MariaDB client
+`mariadb`/`mysql`, zsh with Oh My Zsh), the accounts, Mimic's hub with rtk-proxy, Vigie, Caddy; Chrome in its own image.
+A Mac node's container runs the same image, so its sessions have the same tools. Neither has `sesame` (the workload key
+stays on the host, for `overlord-stack` and `overlord-mac-node`) nor `no-mistakes` (a developer Mac's pre-push tool).
 
 ## 8. Proof and measure
 
 - `docker/server/bench <image>` times a cold `cargo build`, `just test` and a web p50 natively and in the image.
 
 Migration: docs/plans/2026-12-15-server-compose-migration.md.
+
+## 9. The Sherpas production database from a session
+
+Read-only, verified 2026-12-21 (`SELECT` on `teacher_nova_request` as `ai@%`). One `with_credentials` call does it all:
+it runs on the central (privileged-access spec D6), for a session placed on a node too, in the directory the central
+keeps for that session. A node session's own files are not there: give the script in the command or as a `--file`.
+
+1. `unlock_vault 1password`.
+2. AWS: assume `arn:aws:iam::226016658082:role/AdminAccessRole` with the caller's own IAM user key and its MFA code
+   (`--serial-number arn:aws:iam::226016658082:mfa/1password --token-code`), all three from their 1Password item.
+   `ReadOnlyAccessRole` is refused `ssm:StartSession`.
+3. Tunnel: `TMPDIR=/tmp aws ssm start-session --target <relay> --document-name sherpas-runmate-db-relay-tunnel
+   --parameters localPortNumber=<port> &`, the relay being the running instance tagged `Name=sherpas-runmate-db-relay`
+   (sherpas-infrastructure `environments/aws/runmate`); its document fixes the target to sherpas-prod:3306. `TMPDIR=/tmp`:
+   under a session's own `TMPDIR` the plugin's socket path is too long (`bind: invalid argument`). Wait for its
+   `Waiting for connections...` line.
+4. Query: `mysql --defaults-extra-file="$MYCNF" -h 127.0.0.1 -P <port> sherpas -e '<SELECT …>'`, `MYCNF` a `--file`
+   `[client]` / `user={{op://Tech/DB - Sherpas - Prod (RO)/username}}` / `password={{…/password}}` (account `ai`,
+   `SELECT` only); then kill the tunnel.
+
+The Tech Admin item `sherpas-prod — foreman (read-only, via SSM)` is refused through today's relay
+(`ERROR 1045 … 'foreman'@'172.31.10.101'`): its account is pinned to an older relay's address.

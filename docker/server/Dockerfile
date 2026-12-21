@@ -211,10 +211,13 @@ ARG OMP_SHA256_arm64
 ARG REQUIRE_VENDOR=0
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # The runtime set roles/base installed on the host: what overlordd, its backups and the agents' builds run.
+# mariadb-client-core: the `mariadb`/`mysql` client alone (no dump tools, no Perl), for the production database
+# through an SSM tunnel (docs/specs/2026-12-15-server-compose-stack.md §9).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl wget git openssh-client rsync perl unzip zip xz-utils bzip2 file less jq ripgrep fd-find \
       age python3 procps psmisc iproute2 iputils-ping bind9-dnsutils util-linux sqlite3 tzdata tini socat \
+      mariadb-client-core \
       build-essential cmake pkg-config libatomic1 libssl-dev \
       zsh fzf zsh-autosuggestions zsh-syntax-highlighting htop tmux \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
@@ -280,7 +283,7 @@ COPY bin/aws-admin-run bin/k3s-shell /usr/local/bin/
 COPY mac-node/ /usr/local/share/overlord-mac-node/
 RUN chmod 0755 /usr/local/lib/overlord-server/* /usr/local/bin/aws-admin-run /usr/local/bin/k3s-shell \
  && bash -n /usr/local/bin/aws-admin-run && bash -n /usr/local/bin/k3s-shell \
- && aws --version >/dev/null && session-manager-plugin --version >/dev/null \
+ && aws --version >/dev/null && session-manager-plugin --version >/dev/null && mysql --version >/dev/null \
  && test -x /opt/overlord/bin/overlord \
  && ln -s /opt/overlord/bin/overlord /usr/local/bin/overlord \
  && install -d -o overlord -g overlord -m 0750 /var/lib/overlord \
