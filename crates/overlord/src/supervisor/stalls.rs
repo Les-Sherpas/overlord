@@ -817,17 +817,24 @@ async fn tell_undelivered(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Pus
 
 // ── 4. unchecked waits ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/// Why an open `wait` card `c` is flagged as never running, or `None` when it is healthy (scheduled in the future,
-/// awaiting review, or checked at least once).
+/// Why an open `wait` card (or a `parked` card watching a probe) `c` is flagged as never running, or `None` when it is
+/// healthy (scheduled in the future, awaiting review, or checked at least once).
 fn unchecked_reason(db: &Db, key: &str, c: &BlockerRow, now: f64) -> Result<Option<String>, Error> {
-    if c.kind != BlockerKind::Wait {
-        return Ok(None);
-    }
-    let Ok(case) = Case::parse(&c.name) else {
-        return Ok(Some(format!(
-            "B{} has unknown wait case `{}` and cannot be evaluated",
-            c.id, c.name
-        )));
+    let case = match c.kind {
+        BlockerKind::Wait => match Case::parse(&c.name) {
+            Ok(case) => case,
+            Err(_) => {
+                return Ok(Some(format!(
+                    "B{} has unknown wait case `{}` and cannot be evaluated",
+                    c.id, c.name
+                )));
+            }
+        },
+        BlockerKind::Parked => match Case::parse(&c.name) {
+            Ok(case @ Case::Probe(_)) => case,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
     };
     if let Case::Probe(probe_name) = &case {
         let Some(condition) = crate::conditions::watch::lookup(db, key, probe_name)? else {
@@ -901,7 +908,7 @@ async fn audit_unchecked_waits(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Ve
                 .map(|(_, why)| why.as_str())
                 .collect::<Vec<_>>()
                 .join("; ");
-            open_broken(
+            let broken_id = open_broken(
                 &db,
                 key,
                 &t.slug,
@@ -911,6 +918,7 @@ async fn audit_unchecked_waits(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Ve
                 None,
                 now,
             )?;
+            blockers::set_text(&db, key, broken_id, &summary, None)?;
         }
         for (card_id, why) in bad {
             let mark = format!("unchecked:B{card_id}");

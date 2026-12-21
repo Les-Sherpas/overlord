@@ -387,40 +387,33 @@ impl EngineOps for RealOps {
         url: &'a str,
     ) -> BoxFuture<'a, (PrState, Option<ChecksVerdict>)> {
         Box::pin(async move {
-            let pr = s.github.url_pr(&self.exec, url).await?;
-            let mut state = pr.state;
+            let Some((repo, number)) = pr_ref(url) else {
+                return Err(Error::refused(format!(
+                    "not a GitHub pull request URL: {url}"
+                )));
+            };
+            let number = u64::try_from(number)
+                .map_err(|_| Error::refused(format!("invalid pull request number in {url}")))?;
+            let ignored = crate::merge::gh::ignored_checks(&s.db(), key)?;
+            let auth = repo_auth(&s.db, &self.exec, &s.github, key, &repo).await?;
+            let (exec, repo_owned) = (Arc::clone(&self.exec), repo.clone());
+            let view = tokio::task::spawn_blocking(move || {
+                crate::merge::gh::read_pr(exec.as_ref(), &repo_owned, number, &auth)
+            })
+            .await
+            .map_err(Error::internal)??;
+            let mut state = view.state;
             if state == PrState::Closed {
                 let trains = crate::merge::train::merged_in_train_commits(&s.db(), key)?;
                 if trains.contains_key(&url.to_lowercase()) {
                     state = PrState::Merged;
                 }
             }
-            let verdict = match pr.checks {
+            let (checks, failed_name) = crate::merge::ci::rollup_verdict(&view.rollup, &ignored);
+            let verdict = match checks {
                 PrChecks::Pass => Some(ChecksVerdict::Passed),
                 PrChecks::Pending => Some(ChecksVerdict::Pending),
-                PrChecks::Fail => {
-                    let name = match (pr_ref(url), pr.head_sha.as_deref()) {
-                        (Some((repo, _)), Some(sha)) if !sha.is_empty() => {
-                            let auth = repo_auth(&s.db, &self.exec, &s.github, key, &repo).await;
-                            match auth {
-                                Ok(auth) => match readers::commit_checks(
-                                    self.exec.as_ref(),
-                                    auth.env(),
-                                    &repo,
-                                    sha,
-                                )
-                                .await
-                                {
-                                    Ok(ChecksVerdict::Failed(name)) => name,
-                                    _ => String::new(),
-                                },
-                                Err(_) => String::new(),
-                            }
-                        }
-                        _ => String::new(),
-                    };
-                    Some(ChecksVerdict::Failed(name))
-                }
+                PrChecks::Fail => Some(ChecksVerdict::Failed(failed_name.unwrap_or_default())),
                 PrChecks::None => None,
             };
             Ok((state, verdict))
@@ -787,7 +780,8 @@ async fn read_facts(
                     .or_else(|| pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}")));
                 if let Some(link) = link {
                     let link_id = link.link_id;
-                    let checks = match crate::merge::ci::link_verdict(&db, key, link_id)? {
+                    let link_verdict = crate::merge::ci::link_verdict(&db, key, link_id)?;
+                    let checks = match link_verdict {
                         Some(PrChecks::Pass) => Some(ChecksVerdict::Passed),
                         Some(PrChecks::Pending) => Some(ChecksVerdict::Pending),
                         Some(PrChecks::Fail) => {
@@ -802,9 +796,10 @@ async fn read_facts(
                         }
                         Some(PrChecks::None) | None => None,
                     };
-                    // If the link exists in `task_links` as open but no checks have been recorded on it yet, fall back
-                    // to polling GitHub so a link whose checks haven't been synced by the `prs` pass still wakes.
-                    let needs_fallback = link.state == LinkState::Open && checks.is_none();
+                    // Only fall back to polling GitHub when no checks have been recorded on the link yet
+                    // (`link_verdict.is_none()`), not when checks were synced and every one was filtered out
+                    // (`Some(PrChecks::None)`).
+                    let needs_fallback = link.state == LinkState::Open && link_verdict.is_none();
                     (
                         Some(link.state),
                         checks,

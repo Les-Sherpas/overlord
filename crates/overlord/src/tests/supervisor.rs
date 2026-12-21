@@ -1885,3 +1885,67 @@ async fn a_scheduled_wait_with_null_next_ts_is_caught_immediately_while_a_valid_
         [format!("[supervisor] unchecked wait: B a B{bad_id}")]
     );
 }
+
+#[tokio::test]
+async fn accepting_a_pending_probe_schedules_its_cards_immediately_without_false_positive() {
+    use crate::supervisor::stalls::UNCHECKED_WAIT_CAUSE;
+    let fx = Fixture::new();
+    let t0 = t0();
+    {
+        let db = fx.db.lock().unwrap();
+        blockers::put_probe(
+            &db,
+            KEY,
+            &blockers::NewProbe {
+                name: "release-ready",
+                title: "Release ready",
+                description: "release tag exists",
+                script: "#!/bin/sh\nexit 1",
+                params: &[],
+            },
+            "AgentA",
+            t0,
+        )
+        .unwrap();
+        // Parked card watching the pending probe (starts with next_ts = NULL).
+        blockers::raise(
+            &db,
+            KEY,
+            &blockers::NewBlocker {
+                slug: "a",
+                kind: blockers::BlockerKind::Parked,
+                name: "probe:release-ready",
+                target: None,
+                prose: "waits on release",
+                detail: None,
+                owner: Some("Lead"),
+                raised_by: "Lead",
+                next_ts: None,
+                every_s: Some(300.0),
+            },
+            t0,
+        )
+        .unwrap();
+        // Accepting schedules next_ts atomically before the supervisor pass runs.
+        assert!(
+            blockers::review_probe(&db, KEY, "release-ready", true, None, "Lead", t0 + 10.0)
+                .unwrap()
+        );
+    }
+    fx.pass(t0 + 15.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE),
+        "no false positive right after review_probe: {:?}",
+        cards_of_a(&fx)
+    );
+    // If the parked probe card still has checks == 0 past UNCHECKED_WAIT_SECONDS after next_ts, it IS caught.
+    fx.pass(t0 + 10.0 + crate::supervisor::stalls::UNCHECKED_WAIT_SECONDS)
+        .await;
+    assert!(
+        cards_of_a(&fx).contains(&("broken-infra".to_owned(), UNCHECKED_WAIT_CAUSE.to_owned())),
+        "parked probe card stuck at checks=0 is caught: {:?}",
+        cards_of_a(&fx)
+    );
+}
