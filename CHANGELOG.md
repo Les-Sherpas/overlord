@@ -2,6 +2,19 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.5.0](https://github.com/Les-Sherpas/overlord/compare/v17.4.0...v17.5.0) (2026-12-21)
+
+
+### Features
+
+* **node:** node sessions can query the prod database read-only ([#424](https://github.com/Les-Sherpas/overlord/issues/424)) ([191dce5](https://github.com/Les-Sherpas/overlord/commit/191dce511ede0e66a2c079c09c42654b36ae304e))
+* **node:** node sessions can query the prod database read-only ([#424](https://github.com/Les-Sherpas/overlord/issues/424)) ([191dce5](https://github.com/Les-Sherpas/overlord/commit/191dce511ede0e66a2c079c09c42654b36ae304e))
+
+
+### Bug Fixes
+
+* **mac-node:** host-exec no longer answers empty output under load ([#426](https://github.com/Les-Sherpas/overlord/issues/426)) ([b831a8e](https://github.com/Les-Sherpas/overlord/commit/b831a8e5a8daddd936fb140d1a328fbf440e9a63))
+
 ## [17.4.0](https://github.com/Les-Sherpas/overlord/compare/v17.3.0...v17.4.0) (2026-12-21)
 
 
