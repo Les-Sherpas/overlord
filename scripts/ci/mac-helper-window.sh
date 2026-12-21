@@ -8,6 +8,12 @@
 #   from the code field; Return submits every value, one a line; an empty field keeps the window open; Esc cancels
 #   (exit 1, nothing on stdout); the timeout ends it (exit 2); the legacy `--kind password` takes a paste too.
 #
+# Then `approve-create`, built with -D OVERLORD_HELPER_PREVIEW (the runner has no Touch ID, which the wrapper's build
+# checks before drawing anything): the timeout ends it (exit 2); ONE window, titled Overlord (the fallback NSAlert's
+# has no title), captured in light and dark; Return denies (exit 1, "denied"). Approve is not pressed: the helper's
+# windows have no accessibility tree on the runner (System Events lists none, even for `ask`, and its clicks fail
+# -25204), so only keystrokes reach them, and the runner has no Touch ID to evaluate.
+#
 # Every value here is made up. Screenshots go to <out dir> (the job uploads them). With <before source>, the same paste
 # is tried on that older helper first and its outcome recorded in <out dir>/before.txt, never failing the run.
 set -euo pipefail
@@ -19,17 +25,28 @@ out=$(cd "$out" && pwd)
 src=docker/server/mac-node/overlord-mac-helper.swift
 work=$(mktemp -d)
 
+# build <source> <binary> [swiftc flags...]
 build() {
-  swiftc -O -o "$2" "$1"
+  swiftc -O "${@:3}" -o "$2" "$1"
   codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
 }
 
-# The on-screen windows a process owns (CGWindowList's owner pid needs no screen-recording permission).
+# windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number;
+# windows <pid> name: its title (an NSAlert's is empty; the approval window's is "Overlord"; needs the screen-recording
+# permission screencapture already has here).
 cat >"$work/windows.swift" <<'EOF'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
 let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }.count)
+let owned = all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }
+switch CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "" {
+case "id":
+    print(owned.first?[kCGWindowNumber as String] as? Int ?? 0)
+case "name":
+    print(owned.first?[kCGWindowName as String] as? String ?? "")
+default:
+    print(owned.count)
+}
 EOF
 swiftc -O -o "$work/windows" "$work/windows.swift"
 
@@ -37,6 +54,8 @@ keys() { osascript -e "tell application \"System Events\" to $1"; sleep 0.4; }
 fail() {
   echo "FAIL: $*" >&2
   screencapture -x "$out/failure.png" || true
+  # The helper's threads at the failure, when it still runs.
+  if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then sample "$pid" 1 -file "$out/failure-sample.txt" >/dev/null 2>&1 || true; fi
   exit 1
 }
 
@@ -65,6 +84,10 @@ finish() {
     fi
     sleep 0.25
   done
+  # Before the kill: the screen (is its window still up?), its threads and its stderr.
+  screencapture -x "$out/stuck.png" || true
+  sample "$pid" 1 -file "$out/stuck-sample.txt" >/dev/null 2>&1 || true
+  echo "stderr so far: $(cat "$work/stderr" 2>/dev/null)" >&2
   kill "$pid" 2>/dev/null || true
   fail "the helper did not exit within 10 s"
 }
@@ -140,5 +163,61 @@ keys 'keystroke "v" using command down'
 keys 'key code 36'
 finish
 [ "$rc" = 0 ] && [ "$(cat "$work/stdout")" = PASTED-PW ] || fail "--kind password gave exit $rc"
+
+build "$src" "$work/preview" -D OVERLORD_HELPER_PREVIEW
+create=(approve-create --title "Overlord asks to create a vault item" --timeout 60)
+# What the central sends (node_vault::create::approval_text), every name made up.
+create_text=$(printf '%s\n' "Create a 1Password item" "" "Vault: Private" "Title: “Example API client”" \
+  "Category: API credential" "" "Fields (values are never shown):" \
+  "  • client_id (text, captured by the session)" "  • client_secret (concealed, you paste it next)" "" \
+  "Tags: created-by-overlord, example-ticket" "" "Requested by ExampleSession for example-ticket")
+
+# start_create: the preview helper's approve-create, its text on stdin.
+start_create() {
+  : >"$work/stdout"
+  printf '%s' "$create_text" | "$work/preview" "$@" >"$work/stdout" 2>"$work/stderr" &
+  pid=$!
+  local i
+  for i in $(seq 40); do
+    [ "$("$work/windows" "$pid")" -ge 1 ] && { sleep 1; return 0; }
+    sleep 0.25
+  done
+  fail "no approve-create window within 10 s"
+}
+
+# appearance <light|dark>: the system appearance, which a running window follows.
+appearance() {
+  local dark=false
+  [ "$1" = dark ] && dark=true
+  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"
+  sleep 1
+}
+
+echo "== approve-create: the timeout"
+start_create approve-create --title "Overlord asks to create a vault item" --timeout 5
+finish
+[ "$rc" = 2 ] && grep -qx "timed out" "$work/stderr" || fail "the timeout gave exit $rc, not 2"
+
+echo "== approve-create: one window with Touch ID inside, captured light and dark"
+start_create "${create[@]}"
+[ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
+# An NSAlert's window has no title; the window with Touch ID inside is titled Overlord.
+title=$("$work/windows" "$pid" name)
+[ "$title" = Overlord ] || fail "approve-create drew a window titled '$title' (the fallback alert has none), not the one with Touch ID inside"
+window=$("$work/windows" "$pid" id)
+for mode in light dark; do
+  appearance "$mode"
+  screencapture -x -o -l "$window" "$out/approve-create-$mode.png" || true
+done
+appearance light
+# Switching the appearance through System Events can take the keyboard focus, so this window is only captured.
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+
+echo "== approve-create: Return denies"
+start_create "${create[@]}"
+keys 'key code 36' # Return: Deny, the default button
+finish
+[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Return gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
 
 echo "every window check passed"

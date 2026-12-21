@@ -11,16 +11,22 @@
 //   biometry-state                                     exit 0 the enrolled fingers' domain state (base64) on stdout,
 //                                                      which changes when a finger is added or removed; 4 Touch ID
 //                                                      unavailable (none enrolled, lid closed, no sensor)
-//   confirm --title <text> --timeout <s>               the full text from stdin in a dialog (scrollable, selectable,
-//                                                      never cut), Approve or Deny; Approve, then Touch ID (or the Mac
-//                                                      password): exit 0 approved; 1 denied or cancelled (stderr says
+//   confirm --title <text> --timeout <s>               the full text from stdin in ONE window (scrollable,
+//                                                      selectable, never cut) with the Touch ID icon beside Deny and
+//                                                      Approve; Approve starts Touch ID (or the Mac password) in that
+//                                                      window: exit 0 approved; 1 denied or cancelled (stderr says
 //                                                      which); 2 timed out; 4 unavailable
-//   approve-create --title <text> --timeout <s>        confirm's dialog for a vault item's creation (the text from
-//                                                      stdin), Approve, then a fresh Touch ID evaluation (biometrics
-//                                                      only, no Mac password): exit 0 approved; 1 denied or cancelled
-//                                                      (stderr says which); 2 timed out (dialog and Touch ID together
-//                                                      past --timeout); 4 unavailable (no sensor, lid closed, no
-//                                                      enrolled finger: checked before the dialog is drawn)
+//   approve-create --title <text> --timeout <s>        confirm's window for a vault item's creation (the text from
+//                                                      stdin); Approve starts a fresh Touch ID evaluation in it
+//                                                      (biometrics only, no Mac password), its icon turning into a
+//                                                      checkmark: exit 0 approved; 1 denied or cancelled (stderr says
+//                                                      which); 2 timed out (reading and Touch ID together past
+//                                                      --timeout); 4 unavailable (no sensor, lid closed, no enrolled
+//                                                      finger: checked before the window is drawn)
+//
+// Touch ID inside the window is LocalAuthenticationEmbeddedUI's LAAuthenticationView (macOS 12+): an evaluation on a
+// context attached to it draws no system sheet. Where it is missing (an older SDK or macOS), and for a confirm without
+// Touch ID, the dialog is an alert followed by the system's own sheet, with the same exit codes.
 //
 // What is typed in an ask and a confirm's or approve-create's text travel only on stdin and stdout; argv holds titles
 // and messages only.
@@ -32,6 +38,11 @@
 import AppKit
 import Foundation
 import LocalAuthentication
+// The Touch ID icon drawn inside the approval window (macOS 12+): an evaluation on a context attached to an
+// LAAuthenticationView draws no system sheet. An SDK without the framework compiles the two-window fallback only.
+#if canImport(LocalAuthenticationEmbeddedUI)
+import LocalAuthenticationEmbeddedUI
+#endif
 
 enum Exit {
     static let ok: Int32 = 0
@@ -372,26 +383,28 @@ func ask(_ options: [String: String], fields specs: [String]) -> Never {
     }
 }
 
-/// `policy` (Touch ID or the Mac password, or Touch ID alone) for `reason`, within `timeout`: the exit code and what
-/// stderr says, as `confirm` and `approve-create` have it.
+/// An evaluation's reply as the exit code and what stderr says, as `confirm` and `approve-create` have it.
+func verdict(_ approved: Bool, _ failure: Error?) -> (Int32, String) {
+    if approved { return (Exit.ok, "approved") }
+    guard let failure = failure as? LAError else { return (Exit.refused, "denied") }
+    switch failure.code {
+    case .userCancel, .appCancel, .systemCancel, .userFallback:
+        return (Exit.refused, "cancelled")
+    case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
+        return (Exit.unavailable, "unavailable")
+    default:
+        return (Exit.refused, "denied")
+    }
+}
+
+/// `policy` (Touch ID or the Mac password, or Touch ID alone) for `reason`, within `timeout`, on a context attached to
+/// no view, so the system draws its own sheet: the fallback where the approval window cannot embed Touch ID.
 func authenticate(_ context: LAContext, _ policy: LAPolicy, _ reason: String, _ timeout: Double) -> (Int32, String) {
     let outcome = Outcome()
     let done = DispatchSemaphore(value: 0)
     context.evaluatePolicy(policy, localizedReason: reason) { approved, failure in
-        if approved {
-            outcome.set(Exit.ok, "approved")
-        } else if let failure = failure as? LAError {
-            switch failure.code {
-            case .userCancel, .appCancel, .systemCancel, .userFallback:
-                outcome.set(Exit.refused, "cancelled")
-            case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
-                outcome.set(Exit.unavailable, "unavailable")
-            default:
-                outcome.set(Exit.refused, "denied")
-            }
-        } else {
-            outcome.set(Exit.refused, "denied")
-        }
+        let (code, note) = verdict(approved, failure)
+        outcome.set(code, note)
         done.signal()
     }
     if done.wait(timeout: .now() + timeout) == .timedOut {
@@ -409,17 +422,31 @@ func shownText(_ subcommand: String) -> String {
     return text
 }
 
-/// The approval dialog of `confirm` and `approve-create`: `title`, `informative` under it, the full `text` (scrollable,
-/// selectable, never cut), Deny or Approve, within `timeout`. Returns on Approve; exits 1 (denied or cancelled) or 2
-/// (timed out) otherwise.
-func approvalDialog(title: String, informative: String, text: String, timeout: Double) {
-    let app = accessoryApp()
-    let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = informative
-    alert.alertStyle = .warning
-    alert.addButton(withTitle: "Deny")
-    alert.addButton(withTitle: "Approve")
+/// What `confirm` and `approve-create` ask the person to approve, and how.
+struct ApprovalRequest {
+    let title: String
+    /// The line under the title.
+    let informative: String
+    /// The full text from stdin, shown whole.
+    let text: String
+    let policy: LAPolicy
+    /// The reason LocalAuthentication shows (Touch Bar, the fallback's sheet).
+    let reason: String
+    /// The line beside the Touch ID icon once Approve is pressed.
+    let prompt: String
+    /// false: no "Enter Password" fallback (`approve-create`'s biometrics only).
+    let passwordFallback: Bool
+
+    /// A context never evaluated before, so no earlier unlock is reused.
+    func freshContext() -> LAContext {
+        let context = LAContext()
+        if !passwordFallback { context.localizedFallbackTitle = "" }
+        return context
+    }
+}
+
+/// `text` whole: scrollable both ways, selectable, monospaced, never cut.
+func shownTextView(_ text: String) -> NSScrollView {
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 320))
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = true
@@ -436,7 +463,21 @@ func approvalDialog(title: String, informative: String, text: String, timeout: D
     view.autoresizingMask = [.width]
     view.string = text
     scroll.documentView = view
-    alert.accessoryView = scroll
+    return scroll
+}
+
+/// The fallback approval dialog (an SDK or a macOS without LocalAuthenticationEmbeddedUI, or `confirm` without Touch
+/// ID): `title`, `informative` under it, the full `text`, Deny or Approve, within `timeout`. Returns on Approve; exits 1
+/// (denied or cancelled) or 2 (timed out) otherwise. The system's own sheet follows (`authenticate`).
+func approvalDialog(title: String, informative: String, text: String, timeout: Double) {
+    let app = accessoryApp()
+    let alert = NSAlert()
+    alert.messageText = title
+    alert.informativeText = informative
+    alert.alertStyle = .warning
+    alert.addButton(withTitle: "Deny")
+    alert.addButton(withTitle: "Approve")
+    alert.accessoryView = shownTextView(text)
 
     let deadline = Deadline()
     let timer = Timer(
@@ -457,6 +498,185 @@ func approvalDialog(title: String, informative: String, text: String, timeout: D
     }
 }
 
+#if canImport(LocalAuthenticationEmbeddedUI)
+/// The one approval window: the title, the informative line, the full text, then the Touch ID icon (an
+/// LAAuthenticationView on the context it evaluates) beside Deny and Approve. Approve starts the evaluation in place,
+/// the icon turning into a checkmark on success; the system draws no sheet of its own. Deny (also Return, the safe
+/// default) ends it at any time, an evaluation under way included; the deadline covers the reading and Touch ID together.
+@available(macOS 12.0, *)
+final class ApprovalWindow: NSObject {
+    let request: ApprovalRequest
+    let context: LAContext
+    let window: NSWindow
+    let approveButton: NSButton
+    let status = NSTextField(wrappingLabelWithString: "")
+    var result: (Int32, String) = (Exit.refused, "cancelled")
+    var ended = false
+
+    init(_ request: ApprovalRequest) {
+        self.request = request
+        context = request.freshContext()
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 480), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        approveButton = NSButton(title: "Approve", target: nil, action: nil)
+        super.init()
+        window.title = "Overlord"
+        window.isReleasedWhenClosed = false
+
+        let heading = NSTextField(wrappingLabelWithString: request.title)
+        heading.font = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize + 1)
+        let informative = NSTextField(wrappingLabelWithString: request.informative)
+        informative.textColor = .secondaryLabelColor
+        let text = shownTextView(request.text)
+        text.translatesAutoresizingMaskIntoConstraints = false
+        text.heightAnchor.constraint(equalToConstant: 320).isActive = true
+
+        let touchID = LAAuthenticationView(context: context, controlSize: .regular)
+        touchID.translatesAutoresizingMaskIntoConstraints = false
+        touchID.setContentHuggingPriority(.required, for: .horizontal)
+        status.textColor = .secondaryLabelColor
+        status.stringValue = "Touch ID is asked here once you approve."
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let deny = NSButton(title: "Deny", target: self, action: #selector(deny(_:)))
+        deny.keyEquivalent = "\r"
+        approveButton.target = self
+        approveButton.action = #selector(approve(_:))
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [touchID, status, spacer, deny, approveButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+
+        let stack = NSStackView(views: [heading, informative, text, row])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        for view in [heading, informative, text, row] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        }
+        let content = NSView()
+        content.addSubview(stack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            stack.widthAnchor.constraint(equalToConstant: 600),
+        ])
+        window.contentView = content
+        window.setContentSize(content.fittingSize)
+    }
+
+    /// Shows the window until Deny, Touch ID's verdict or the deadline: the exit code and what stderr says.
+    func run(_ app: NSApplication, timeout: Double) -> (Int32, String) {
+        let timer = Timer(timeInterval: timeout, repeats: false) { [weak self] _ in
+            guard let self, !self.ended else { return }
+            self.context.invalidate()
+            self.end(Exit.timedOut, "timed out")
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        RunLoop.main.add(timer, forMode: .default)
+        // Return or Enter denies whichever view holds the focus: a plain Return goes to the first responder before the
+        // default button, and the selectable text view would take it (AskWindow's focused field does not).
+        let returnDenies = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window, !self.ended, event.keyCode == 36 || event.keyCode == 76,
+                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            else { return event }
+            self.deny(nil)
+            return nil
+        }
+        bringToFront(app, window)
+        window.makeFirstResponder(nil)
+        app.runModal(for: window)
+        if let returnDenies { NSEvent.removeMonitor(returnDenies) }
+        timer.invalidate()
+        window.orderOut(nil)
+        return result
+    }
+
+    /// Ends the modal loop with this verdict, once.
+    func end(_ code: Int32, _ note: String) {
+        guard !ended else { return }
+        ended = true
+        result = (code, note)
+        close()
+    }
+
+    /// Stops the modal loop. stopModal takes effect on the next event, so one is posted: an evaluation's reply and the
+    /// deadline arrive outside event handling.
+    func close() {
+        NSApplication.shared.stopModal()
+        if let wake = NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, subtype: 0, data1: 0, data2: 0)
+        {
+            NSApplication.shared.postEvent(wake, atStart: true)
+        }
+    }
+
+    @objc func deny(_ sender: Any?) {
+        context.invalidate()
+        end(Exit.refused, "denied")
+    }
+
+    @objc func approve(_ sender: Any?) {
+        guard !ended else { return }
+        approveButton.isEnabled = false
+        status.stringValue = request.prompt
+        context.evaluatePolicy(request.policy, localizedReason: request.reason) { approved, failure in
+            let (code, note) = verdict(approved, failure)
+            // The main queue is drained in the modal loop's mode too.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.ended else { return }
+                guard code == Exit.ok else {
+                    self.end(code, note)
+                    return
+                }
+                // The icon's checkmark stays a moment before the window goes; the verdict is final already, so a
+                // deadline falling in that moment still exits approved.
+                self.result = (code, note)
+                self.ended = true
+                self.status.stringValue = "Approved."
+                let shown = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in self?.close() }
+                RunLoop.main.add(shown, forMode: .modalPanel)
+                RunLoop.main.add(shown, forMode: .default)
+            }
+        }
+    }
+}
+#endif
+
+/// Whether this build and this macOS draw Touch ID inside the approval window.
+func embedsTouchID() -> Bool {
+    #if canImport(LocalAuthenticationEmbeddedUI)
+    if #available(macOS 12.0, *) { return true }
+    #endif
+    return false
+}
+
+/// Asks for `request` within what is left of `timeout` since `started`, then exits with the verdict: one window with
+/// Touch ID inside when `embedded` (`embedsTouchID()`), else the fallback dialog followed by the system's sheet.
+func requestApproval(_ request: ApprovalRequest, embedded: Bool, timeout: Double, since started: Date) -> Never {
+    #if canImport(LocalAuthenticationEmbeddedUI)
+    if embedded, #available(macOS 12.0, *) {
+        let app = accessoryApp()  // before any window: NSApplication.shared must exist first
+        let window = ApprovalWindow(request)
+        let (code, note) = window.run(app, timeout: remaining(timeout, since: started))
+        finish(code, note)
+    }
+    #endif
+    approvalDialog(title: request.title, informative: request.informative, text: request.text, timeout: timeout)
+    let (code, note) = authenticate(
+        request.freshContext(), request.policy, request.reason, remaining(timeout, since: started))
+    finish(code, note)
+}
+
 /// What is left of `timeout` since `started`, or exit 2 when under a second is.
 func remaining(_ timeout: Double, since started: Date) -> Double {
     let left = timeout - Date().timeIntervalSince(started)
@@ -475,46 +695,52 @@ func finish(_ code: Int32, _ note: String) -> Never {
     exit(code)
 }
 
+/// Whether Touch ID can be evaluated now (a sensor, an enrolled finger, the lid open).
+func touchIDReachable() -> Bool {
+    var error: NSError?
+    return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+}
+
+/// A command's confirm: Touch ID or the Mac password. With Touch ID reachable, one window with Touch ID inside (a
+/// password asked by the system after failed touches still comes as its sheet); without it, the dialog then the
+/// system's password sheet.
 func confirm(_ options: [String: String]) -> Never {
     let title = required(options, "title")
     let timeout = seconds(options)
     let started = Date()
     let text = shownText("confirm")
-    let context = LAContext()
     var error: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+    guard LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
         say("unavailable")
         exit(Exit.unavailable)
     }
-    approvalDialog(
+    let request = ApprovalRequest(
         title: title, informative: "Read it all, then approve with Touch ID or your Mac password.", text: text,
-        timeout: timeout)
-    let left = remaining(timeout, since: started)
-    let (code, note) = authenticate(
-        context, .deviceOwnerAuthentication, "approve the command Overlord asks this Mac to run", left)
-    finish(code, note)
+        policy: .deviceOwnerAuthentication, reason: "approve the command Overlord asks this Mac to run",
+        prompt: "Touch ID or your Mac password to approve.", passwordFallback: true)
+    requestApproval(request, embedded: embedsTouchID() && touchIDReachable(), timeout: timeout, since: started)
 }
 
-/// A vault item's creation: Touch ID must be reachable before the dialog is drawn, and an Approve is followed by a
-/// fresh evaluation (a new LAContext, so no earlier unlock is reused) of Touch ID alone, without the Mac password.
+/// A vault item's creation: Touch ID must be reachable before anything is drawn, and Approve starts a fresh evaluation
+/// (a new LAContext, so no earlier unlock is reused) of Touch ID alone, without the Mac password, inside the same
+/// window. Built with `-D OVERLORD_HELPER_PREVIEW` (scripts/ci/mac-helper-window.sh on a runner without Touch ID, never
+/// the wrapper), the reachability check is skipped so the window can be drawn and driven.
 func approveCreate(_ options: [String: String]) -> Never {
     let title = required(options, "title")
     let timeout = seconds(options)
     let started = Date()
     let text = shownText("approve-create")
-    var error: NSError?
-    guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+    #if !OVERLORD_HELPER_PREVIEW
+    guard touchIDReachable() else {
         say("unavailable: Touch ID has no enrolled finger or is not reachable (lid closed, no sensor)")
         exit(Exit.unavailable)
     }
-    approvalDialog(title: title, informative: "Read it all, then approve with Touch ID.", text: text, timeout: timeout)
-    let left = remaining(timeout, since: started)
-    let context = LAContext()
-    // No "Enter Password" button on the Touch ID sheet: biometrics only.
-    context.localizedFallbackTitle = ""
-    let (code, note) = authenticate(
-        context, .deviceOwnerAuthenticationWithBiometrics, "create this item in your password manager", left)
-    finish(code, note)
+    #endif
+    let request = ApprovalRequest(
+        title: title, informative: "Read it all, then approve with Touch ID.", text: text,
+        policy: .deviceOwnerAuthenticationWithBiometrics, reason: "create this item in your password manager",
+        prompt: "Touch the Touch ID sensor to approve.", passwordFallback: false)
+    requestApproval(request, embedded: embedsTouchID(), timeout: timeout, since: started)
 }
 
 let arguments = CommandLine.arguments.dropFirst()

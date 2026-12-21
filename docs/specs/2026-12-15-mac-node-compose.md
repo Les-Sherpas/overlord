@@ -56,9 +56,13 @@ response: <exit code>\n <stdout base64>\n <stderr base64>\n
 Two tokens, each with its row of subcommands (the vault's biometric unlock design §4): the node token
 (`helper.token`, which the node container's sessions can read) may call `ask` and `confirm`; the vault token (`vault.token`, mounted into the vault node alone, named by
 `OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `approve-create`, `capabilities`, `keygen`, `seal`, `unlock`,
-`forget`, `host-exec`, `host-exec-lock`. `ask`, `confirm` and `approve-create` are the Swift helper's (`approve-create`:
-a vault item's creation, its text on stdin, shown in `confirm`'s dialog, then approved with a fresh Touch ID evaluation,
-biometrics only; on the vault token's row alone, since the node's sessions can read the node token; `capabilities`
+`forget`, `host-exec`, `host-exec-lock`. `ask`, `confirm` and `approve-create` are the Swift helper's (`confirm` and
+`approve-create` draw ONE window: the text from stdin, scrollable and never cut, then the Touch ID icon beside Deny and
+Approve, an `LAAuthenticationView` of LocalAuthenticationEmbeddedUI, macOS 12+, on the context Approve evaluates, so
+macOS draws no sheet of its own and the icon turns into a checkmark in place; without that framework, and for a
+`confirm` on a Mac without Touch ID, the dialog is an alert followed by the system's sheet, with the same exit codes.
+`approve-create`: a vault item's creation, approved with a fresh Touch ID evaluation, biometrics only (no Mac password
+fallback); on the vault token's row alone, since the node's sessions can read the node token; `capabilities`
 answers `"create":true` so the vault node advertises it); the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
 current-biometry access control, one identity and one sealed file per provider; the header of that script is their
 contract, exit codes included); `host-exec` and `host-exec-lock` are `overlord-mac-host-exec`'s (§2a). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
