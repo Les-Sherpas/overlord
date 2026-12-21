@@ -3,6 +3,7 @@
 import { describe, expect, test as it } from "bun:test";
 import { join } from "node:path";
 import { judge, lint } from "./lint.ts";
+import { RULES } from "./types.ts";
 
 const HERE = new URL(".", import.meta.url).pathname;
 
@@ -49,6 +50,6 @@ describe("the committed pages", () => {
       repo: join(HERE, "../.."),
       staticOnly: true,
     });
-    expect(done.lines.length).toBe(8);
+    expect(done.lines.length).toBe(RULES.length);
   });
 });

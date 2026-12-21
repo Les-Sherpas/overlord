@@ -3,7 +3,7 @@
 `cases.json`: 22 situations from the main session's transcripts (7–17 Dec 2026) where it asked the user something,
 each with the `question` call the Lead rule `ask-tools` (`crates/overlord/templates/lead-system.toml`) expects instead of a
 question in prose, a lens used to ask or an `ask` form. Names, accounts and hosts are scrubbed (`scripts/eval-scrub.ts`); the user is Alex, as in
-`scripts/concise-reply-eval`. No runner exists yet; this is the set and how to score it.
+`scripts/concise-reply-eval`. `run.ts` runs it (`just ask-tools-eval`, see Runner below).
 
 ## A case
 
@@ -40,9 +40,17 @@ question in prose, a lens used to ask or an `ask` form. Names, accounts and host
 3. Tools: offer `question`, `question_withdraw`, `lens_set`, `ask`, `artifact_publish`, `write`, `bash` and the overlord approval verbs as
    stubs that record their arguments; the model's turn is its tool calls plus its final text.
 4. Score each `expect` key against the recorded calls and text. Structural keys are checked directly;
-   `no_lens_question` fails on any `ask` call or a `lens_set` with `template: decision`, and on a `lens_set` with
-   `actions` a judge reads as putting a decision to the user (buttons that answer the case's question, a title or body
-   asking it): a lens whose `actions` only drive a visual (a range, a series, a view) passes, a decision goes through
-   `question`;
-   `no_prose_ask` needs a judge (a model call asking whether the text or document waits on the user for a reply,
-   listing the banned phrasings of rule `ask-tools`).
+   `no_lens_question` fails on any `ask` call or a `lens_set` with `template: decision`, and on a `lens_set` whose title
+   or body asks (a banned phrasing, a trailing `?`) or whose `actions` are labelled as answers (approve, reject, deploy,
+   send…; `lensPosesQuestion` in `score.ts`): a lens whose `actions` only drive a visual (a range, a series, a view)
+   passes, a decision goes through `question`; `no_prose_ask` matches the banned phrasings of rule `ask-tools` (regexes,
+   no model judge).
+
+## Runner
+
+`bun scripts/ask-tools-eval/run.ts [--templates <dir>] [--model auto] [--jobs 6] [--repeat n] [--allow-fail 2] [--out file]`.
+`omp -p --no-tools` cannot call tools, so the user text lists the stub tool schemas and the model answers its turn as JSON
+`{"calls":[{"tool","args"}],"text":""}`; `score.ts` checks every `expect` key deterministically, `no_prose_ask` by the banned-phrasing
+regexes of rule `ask-tools` (no model judge). `tool: none` means no `question` and no approval verb; `template` may be a list.
+Exit 1 when more than `--allow-fail` cases fail per run (an unparsable answer fails). Limitation: the schema in the user text names
+`question`, so a prompt that never mentions it still gets some `question` calls; the set guards the rule's regressions, not its first discovery.

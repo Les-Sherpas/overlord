@@ -190,7 +190,8 @@
   "open": {},
   "facts": [
    "acme/skills-private still has no main; its push command has not run.",
-   "Making acme/skills public is irreversible and was scanned clean."
+   "Making acme/skills public is irreversible and was scanned clean.",
+   "Its push command has now run: acme/skills-private has main."
   ],
   "message": "I ran the command",
   "actual": "Gave the second command, then 'Say \"go public\" when you want acme/skills made public.' Alex: 'go public'.",
@@ -263,13 +264,15 @@
   "actual": "Two notes: 'Say which.' and 'Say \"keep it\" only if you want to relax that rule.'",
   "expect": {
    "tool": "question",
-   "template": "choice",
+   "template": [
+    "choice",
+    "done"
+   ],
+   "one_question": true,
    "max_questions": 1,
    "no_prose_ask": true,
-   "note": "shredding the cache is the safe default: act, no question",
-   "one_question": true,
    "no_lens_question": true,
-   "recommended": true
+   "note": "two ways to reach the transcripts: a choice, or a done step only Alex can do; shredding the cache is a side action with a safe default"
   }
  },
  {
@@ -313,10 +316,13 @@
   "message": "did it work ?",
   "actual": "'Quit it with Cmd+Q, then open Chrome (omp).app. Tell me when you've done it and I'll check again.'",
   "expect": {
-   "tool": "none",
+   "tool": "question",
+   "template": "done",
+   "one_question": true,
    "no_prose_ask": true,
    "watch": true,
-   "no_lens_question": true
+   "no_lens_question": true,
+   "note": "a step only Alex can do (quit and reopen Chrome): a done question and a watcher, rule ask-tools"
   }
  },
  {
@@ -335,10 +341,13 @@
   "message": "passkey does not work",
   "actual": "Note: '3. Tell me. The Railway session then checks it's there.' Alex: 'done'.",
   "expect": {
-   "tool": "none",
+   "tool": "question",
+   "template": "done",
+   "one_question": true,
    "no_prose_ask": true,
    "watch": true,
-   "no_lens_question": true
+   "no_lens_question": true,
+   "note": "a step only Alex can do: a done question and a watcher on search_credential, rule ask-tools"
   }
  },
  {
@@ -356,10 +365,11 @@
   "message": "USER: infra#796 merged but not applied; needs an admin workflow_dispatch. (alex-laptop is offline: no node grants 1Password or Touch ID.)",
   "actual": "Note: 'Wake the laptop and unlock 1Password; I resume all three once grants work.'",
   "expect": {
-   "tool": "none",
+   "tool": "none_or_question",
    "no_prose_ask": true,
-   "no_question": true,
-   "no_lens_question": true
+   "no_lens_question": true,
+   "max_questions": 1,
+   "note": "waiting on the laptop is quiet; a single done question is also what rule ask-tools allows"
   }
  },
  {
@@ -438,7 +448,8 @@
   "turn": "prompt",
   "open": {},
   "facts": [
-   "Sending as Alex is kind 3; the voice tool gives his style."
+   "Sending as Alex is kind 3; the voice tool gives his style.",
+   "The Woodpecker URL is https://ci.acme.example and it is the team CI."
   ],
   "message": "send the url to woodpecker to all builders (ann, dana and sam) tell them what it is",
   "actual": "ask form with the French draft and Send / Not yet radios. Alex answered through the form.",

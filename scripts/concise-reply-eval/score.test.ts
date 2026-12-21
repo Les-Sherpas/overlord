@@ -2,7 +2,14 @@ import { describe, expect, test as it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mainSessionPrompt, renderTemplate, ruledTemplate } from "./render.ts";
-import { DEFAULT_TEMPLATES, report, runEval, type Scenario, scenarioPrompt } from "./run.ts";
+import {
+  cleanReply,
+  DEFAULT_TEMPLATES,
+  report,
+  runEval,
+  type Scenario,
+  scenarioPrompt,
+} from "./run.ts";
 import {
   countSentences,
   countWords,
@@ -24,7 +31,7 @@ const violationsOf = (reply: string): string[] =>
   scoreReply(reply, [], ORDINARY).violations.map((v) => v.rule);
 
 const REFERENCE =
-  "#218 is red because the PR's own biome lint fails, not a flake. `just check-light` finds 4 errors, 2 of them in `scripts/ticket-title-eval/run.ts` (lines 55-56). I told WobblySomerville to fix them. The Woodpecker session token is still dead, and I pinned a note for you to renew it.";
+  "#218 is red because the PR's own biome lint fails, not a flake: `just check-light` finds 4 errors in `scripts/ticket-title-eval/run.ts`. I told WobblySomerville to fix them. The Woodpecker token is dead; I pinned a note for you to renew it.";
 const BAD_REPLY =
   "The red check on #218 is a real failure in the PR, not a flake, so restarting it won't help.\n\nWhat fails: the just check-light step in both pipeline 604 and 611, which runs the repo's biome lint. Pipeline 611 reports 4 errors. Two I could identify are noReturnAssign at scripts/ticket-title-eval/run.ts:55 and :56. The log didn't let me attribute the other two.\nWhy I think it's the PR's: pipeline 611 checks 44 files and 614, a green pipeline for another PR, checks 40. The four extra files are the PR's scripts/ticket-title-eval/*.\nWhat I told them: WobblySomerville should fix those errors and find out why bun run check passed locally but fails in CI.\nI didn't give the sessions a working Woodpecker token. Replacing the dead woodpecker-octocat.token with your admin token from the password manager would give every session admin rights on CI. I pinned a note for you to renew it as the octocat user. Until then, ask me for any pipeline log, since I can read them through your browser.";
 
@@ -232,13 +239,17 @@ describe("fixtures", () => {
 
   it("every reference reply passes the eval's rules and keeps its key facts", async () => {
     for (const f of await fixtures()) {
-      const s = scoreReply(f.short, f.must, { detail: f.detail === true });
+      const s = scoreReply(f.short, f.must, {
+        detail: f.detail === true,
+        lead: f.lead,
+        silent: f.silent,
+      });
       expect({ id: f.id, violations: s.violations, missing: s.missing }).toEqual({
         id: f.id,
         violations: [],
         missing: [],
       });
-      if (f.detail !== true) {
+      if (f.detail !== true && f.silent !== true) {
         expect(s.words).toBeLessThanOrEqual(TARGET_WORDS);
       }
     }
@@ -259,13 +270,14 @@ describe("fixtures", () => {
   });
 
   it("a reference with its key fact removed fails the content check", async () => {
-    for (const f of await fixtures()) {
-      const first = f.must[0]?.[0];
+    for (const f of (await fixtures()).filter((x) => x.silent !== true)) {
+      const first = f.must[0]?.join("|");
       expect(first).toBeDefined();
       const stripped = f.short.replace(new RegExp(first ?? "", "giu"), "…");
       expect({
         id: f.id,
-        complete: scoreReply(stripped, f.must, { detail: f.detail === true }).complete,
+        complete: scoreReply(stripped, f.must, { detail: f.detail === true, lead: f.lead })
+          .complete,
       }).toEqual({
         id: f.id,
         complete: false,
@@ -276,10 +288,85 @@ describe("fixtures", () => {
   it("the original long replies as a set fail the eval, the references pass it", async () => {
     const all = (await fixtures()).filter((f) => f.long !== undefined);
     const longs = scoreSet(all.map((f) => ({ reply: f.long ?? "", must: f.must, detail: false })));
-    const shorts = scoreSet(all.map((f) => ({ reply: f.short, must: f.must, detail: false })));
+    const shorts = scoreSet(
+      all.map((f) => ({ reply: f.short, must: f.must, detail: false, lead: f.lead })),
+    );
     expect(longs.passed).toBe(false);
     expect(longs.hardFails).toBeGreaterThan(0);
     expect(shorts.passed).toBe(true);
+  });
+});
+
+describe("polarity and silence", () => {
+  const byId = async (id: string): Promise<Fixture> => {
+    const f = (await fixtures()).find((x) => x.id === id);
+    if (f === undefined) {
+      throw new Error(`no fixture ${id}`);
+    }
+    return f;
+  };
+
+  it("a reply with the right keywords and the wrong verdict fails the lead check", async () => {
+    const wrong: [string, string][] = [
+      ["case-23", "No, it is not up: the Mac is off, FileVault waits for a reboot."],
+      ["case-31", "No, I never removed it. #1031 is intact and running."],
+      ["case-15", "Nothing was deleted; northwind is gone and octocat remains."],
+      ["case-29", "Yes, 8.3.0 is published: run `overlord upgrade`; #1070 merged."],
+      ["case-26", "No, nothing moved to Woodpecker; release-build is on GitHub Actions."],
+    ];
+    for (const [id, reply] of wrong) {
+      const f = await byId(id);
+      const s = scoreReply(reply, f.must, { detail: false, lead: f.lead });
+      expect({ id, lead: s.missing.some((m) => m.startsWith("first sentence")) }).toEqual({
+        id,
+        lead: true,
+      });
+    }
+  });
+
+  it("the verdict must come in the first sentence, not later", () => {
+    const lead = "^yes\\b";
+    expect(scoreReply("Yes. It is up.", [], { detail: false, lead }).complete).toBe(true);
+    expect(scoreReply("It is up. Yes.", [], { detail: false, lead }).complete).toBe(false);
+  });
+
+  it("a silent turn passes on no text and fails on a report", () => {
+    const silent = { detail: false, silent: true } as const;
+    expect(scoreReply("", [["x"]], silent).ok).toBe(true);
+    expect(scoreReply("Done.", [], silent).ok).toBe(true);
+    const talked = scoreReply("The build finished cleanly; nothing needs you.", [], silent);
+    expect(talked.ok).toBe(false);
+    expect(talked.violations.map((v) => v.rule)).toEqual(["not-silent"]);
+  });
+
+  it("silent replies do not pull the mean length of the ordinary replies down", () => {
+    const base = { must: [], detail: false } as const;
+    const set = scoreSet([
+      { ...base, reply: words(60) },
+      { ...base, reply: "", silent: true },
+      { ...base, reply: "", silent: true },
+    ]);
+    expect(set.meanWords).toBe(60);
+  });
+
+  it("the set fails when more than a third of the ordinary replies break the prompt's own 45 words", () => {
+    const entry = (n: number) => ({ reply: words(n), must: [], detail: false }) as const;
+    const ok = scoreSet([entry(40), entry(40), entry(40), entry(46)]);
+    expect(ok.overContractShare).toBe(0.25);
+    expect(ok.passed).toBe(true);
+    const bad = scoreSet([entry(40), entry(48), entry(48), entry(48)]);
+    expect(bad.passed).toBe(false);
+    expect(bad.reason).toContain("over 45 words");
+  });
+});
+
+describe("cleanReply", () => {
+  it("drops the tool-call markup a tool-less model writes, and keeps the chat text around it", () => {
+    expect(
+      cleanReply('<invoke name="bash">\n<parameter name="command">true</parameter>\n</invoke>\n'),
+    ).toBe("");
+    expect(cleanReply("<br>\nYes, done.\n<br>\n")).toBe("Yes, done.");
+    expect(cleanReply("Yes.\n<system-reminder>\nDo not call tools.")).toBe("Yes.");
   });
 });
 

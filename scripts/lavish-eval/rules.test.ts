@@ -23,16 +23,19 @@ describe("colourLiterals", () => {
     expect(colourLiterals("url(#a)")).toEqual([]);
   });
 });
+const CDN =
+  '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css"><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>';
+
 function wrap(body: string, head = ""): string {
-  return `<!doctype html><html data-theme="overlord"><head>${head}</head><body>${body}</body></html>`;
+  return `<!doctype html><html data-theme="overlord"><head>${CDN}${head}</head><body>${body}</body></html>`;
 }
 
 describe("what the rules leave alone", () => {
   it("allows semantic classes, theme variables, anchors, icons, Tailwind's own @import and text that names a colour", async () => {
     const page = wrap(
       `<a href="#plans" class="link link-primary text-base-content/70 bg-base-100">red tape &#39;n&#39; blue</a>
-       <div class="font-mono rounded-box" style="border: 1px solid var(--color-base-300); background: color-mix(in oklab, var(--color-primary) 20%, transparent)">© → ✓</div>
-       <svg viewBox="0 0 10 10"><path d="M0 0h10" fill="none" stroke="currentColor"/></svg>`,
+       <div class="font-mono font-sans text-2xl text-[color:var(--color-primary)] rounded-box" style="border: 1px solid var(--color-base-300); background: color-mix(in oklab, var(--color-primary) 20%, transparent)">© → ✓</div>
+       <svg viewBox="0 0 10 10"><path d="M0 0h10" fill="none" stroke="currentColor"/><text font-size="4">a</text></svg>`,
       '<style type="text/tailwindcss">@import "tailwindcss"; .x { color: var(--color-primary); }</style>',
     );
     expect(await lintStatic(page)).toEqual([]);
@@ -50,7 +53,15 @@ describe("what the rules catch beyond the obvious", () => {
       "a literal in a var() fallback",
       '<p style="color: var(--color-x, rgb(1 2 3))">x</p>',
     ],
+    ["colour", "a named colour as an arbitrary value", '<p class="text-[color:tomato]">x</p>'],
+    ["colour", "a palette gradient stop", '<p class="from-pink-500">x</p>'],
     ["gradient", "a gradient class", '<p class="bg-linear-to-r">x</p>'],
+    ["font", "the serif utility", '<p class="font-serif">x</p>'],
+    ["font", "an SVG font-family", '<svg><text font-family="Arial">x</text></svg>'],
+    ["size", "a size past text-2xl", '<p class="md:text-4xl">x</p>'],
+    ["size", "an arbitrary size", '<p class="text-[18px]">x</p>'],
+    ["size", "a font-size declaration", '<p style="font-size: 2rem">x</p>'],
+    ["emoji", "an emoji as a character reference", "<p>&#x1F680;</p>"],
     ["gradient", "an SVG gradient", "<svg><linearGradient id=g></linearGradient></svg>"],
     [
       "font",
@@ -106,9 +117,7 @@ describe("bad", () => {
     );
     expect(snippets.length).toBe(5);
     for (const s of snippets) {
-      expect(
-        await lintStatic(`<!doctype html><html data-theme="overlord"><body>${s}</body></html>`),
-      ).toEqual([]);
+      expect(await lintStatic(wrap(s))).toEqual([]);
     }
   });
 });
