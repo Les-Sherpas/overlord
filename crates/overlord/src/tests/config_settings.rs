@@ -977,16 +977,8 @@ fn roles_hold_each_role_s_access_and_the_names_models_the_one_shot_models_and_se
 }
 
 #[test]
-fn the_watchers_model_takes_only_mimic_models() {
+fn the_watchers_model_takes_native_omp_and_mimic_models() {
     let ws = Ws::new();
-    for other in ["openai/gpt-5", "anthropic/claude-haiku-5-5:high"] {
-        let refused = ws.set("watchers.model", other).unwrap_err();
-        assert!(
-            refused.message().contains("only mimic/ models"),
-            "{}",
-            refused.message()
-        );
-    }
     let refused = ws
         .set("watchers.model", "mimic/claude-haiku-5-5:minimal")
         .unwrap_err();
@@ -995,7 +987,12 @@ fn the_watchers_model_takes_only_mimic_models() {
         "{}",
         refused.message()
     );
-    for model in ["mimic/claude-haiku-5-5:high", "mimic/auto-eco"] {
+    for model in [
+        "openai-codex/gpt-6.1-terra",
+        "anthropic/claude-haiku-5-5:high",
+        "mimic/claude-haiku-5-5:high",
+        "mimic/auto-eco",
+    ] {
         assert_eq!(
             ws.set("watchers.model", model).unwrap().value.as_deref(),
             Some(model)

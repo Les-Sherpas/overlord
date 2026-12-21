@@ -1,7 +1,4 @@
-//! The watchers' tick against a fake HTTP transport and a real (temp) session file: a new state and its cursor, a
-//! skip with no model call, a rejected answer keeping the previous state, the prompt's previous state, the model row
-//! read each run, the route each model takes (Mimic, with its key), the newest-first window, and a rewritten session
-//! restarting the cursor.
+//! Watcher ticks against fake Mimic HTTP and OMP stdio peers, with a temporary DB and session file.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -10,6 +7,7 @@ use std::time::Duration;
 
 use super::log_support::capture;
 use super::slot_support::{ReadySlot, ready_slot};
+use crate::config::settings::{Writer, set_setting};
 use crate::config::stored::{WATCHERS_ENABLED, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT};
 use crate::daemon::Loop as _;
 use crate::rpc::BoxFuture;
@@ -189,6 +187,33 @@ impl World {
             db,
             session,
         }
+    }
+
+    fn native() -> World {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut world = Self::unconfigured();
+        let executable = world.dir.path().join("omp");
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+set -eu
+[ "$#" = 3 ] && [ "$1" = auth-gateway ] && [ "$2" = stdio ] && [ "$3" = --exact-model ] || exit 3
+IFS= read -r frame
+printf '%s\n' "$frame" > "$HOME/request.json"
+printf '%s\n' '{"ready":true}'
+exec /bin/cat "$HOME/reply.json"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        world.env = world.env.with("OVERLORD_OMP", executable.to_string_lossy());
+        world
+    }
+
+    fn native_reply(&self, status: u16, body: &Value) {
+        let reply = json!({"id": 1, "status": status, "body": body});
+        std::fs::write(self.dir.path().join("reply.json"), reply.to_string()).unwrap();
     }
 
     fn append(&self, id: &str, role: &str, text: &str, at: &str) {
@@ -371,22 +396,179 @@ async fn a_confidence_written_as_a_string_is_still_rejected() {
     assert_eq!(row.failures, 1);
 }
 
+const CODEX: &str = "openai-codex/gpt-6.1-terra";
+const CODEX_HIGH: &str = "openai-codex/gpt-6.1-terra:high";
+
+fn native_answer(model: &str, output: &Value) -> Value {
+    json!({"model": model, "status": "completed", "output": output})
+}
+
+fn native_tool(name: &str, state: &Value) -> Value {
+    json!({"type": "function_call", "name": name, "arguments": state.to_string()})
+}
+
 #[tokio::test]
-async fn another_provider_is_a_recorded_failure_naming_the_setting() {
-    // Stored behind `config set`'s check (an older row, a stray `anthropic/` the migration did not see): the tick
-    // refuses it all the same, and calls nobody.
-    for other in ["openai/gpt-5", "anthropic/claude-sonnet-5-5:low"] {
-        let world = World::new();
-        world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+async fn saves_and_runs_the_selected_native_provider() {
+    let world = World::native();
+    let gateway = Arc::new(Gateway::default());
+    set_setting(
+        &world.db,
+        &world.env,
+        KEY,
+        WATCHERS_MODEL,
+        CODEX_HIGH,
+        T0,
+        &Writer::default(),
+    )
+    .unwrap();
+    world.append(
+        "m1",
+        "user",
+        "Start the synthetic ticket.",
+        "2026-12-01T12:00:00Z",
+    );
+    world.native_reply(
+        200,
+        &native_answer(
+            CODEX,
+            &json!([native_tool(
+                "ticket_state",
+                &input("Native model updated the ticket.", 0.3)
+            )]),
+        ),
+    );
+    world.tick(&world.deps(&gateway), T0 + 10.0).await;
+
+    let request: Value =
+        serde_json::from_slice(&std::fs::read(world.dir.path().join("request.json")).unwrap())
+            .unwrap();
+    assert_eq!(request["path"], "/v1/responses");
+    let body = &request["body"];
+    assert_eq!(body["model"], CODEX_HIGH);
+    assert_eq!(body["max_output_tokens"], 4096);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["name"], "ticket_state");
+    assert_eq!(body["tools"][0]["strict"], true);
+    assert_eq!(
+        body["tools"][0]["parameters"]["additionalProperties"],
+        false
+    );
+    assert!(
+        body["input"]
+            .as_str()
+            .unwrap()
+            .contains("Start the synthetic ticket.")
+    );
+    let row = world.row();
+    assert_eq!(row.error, None);
+    assert_eq!(row.model.as_deref(), Some(CODEX_HIGH));
+    assert!(row.cursor.is_some());
+    assert_eq!(
+        world.state().unwrap()["summary"],
+        "Native model updated the ticket."
+    );
+    assert!(gateway.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_native_calls_never_apply_state_or_advance_the_cursor() {
+    let valid = input("Valid existing state.", 0.3);
+    let status_reply = json!({"error": {"message": "No available model matches this selection"}});
+    let valid_tool = native_tool("ticket_state", &valid);
+    let mut invalid = valid;
+    invalid["confidence"] = json!({"value": 2, "reason": "Not a fraction"});
+    let cases = [
+        (404, status_reply, "No available model"),
+        (
+            200,
+            native_answer("wrong/model", &json!([valid_tool])),
+            "different model",
+        ),
+        (
+            200,
+            native_answer(
+                CODEX,
+                &json!([valid_tool, native_tool("shell", &json!({}))]),
+            ),
+            "only one ticket_state",
+        ),
+        (
+            200,
+            native_answer(CODEX, &json!([valid_tool, valid_tool])),
+            "only one ticket_state",
+        ),
+        (
+            200,
+            native_answer(CODEX, &json!([native_tool("ticket_state", &invalid)])),
+            "confidence outside 0..=1",
+        ),
+        (
+            200,
+            native_answer(
+                CODEX,
+                &json!([native_tool(
+                    "ticket_state",
+                    &input(&"x".repeat(33_000), 0.3)
+                )]),
+            ),
+            "watcher output limit",
+        ),
+        (
+            200,
+            json!({"model": CODEX, "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [valid_tool]}),
+            "max_output_tokens",
+        ),
+    ];
+    for (status, reply, diagnostic) in cases {
+        let world = World::native();
         let gateway = Arc::new(Gateway::default());
         let deps = world.deps(&gateway);
-        store_value(&world.db, KEY, WATCHERS_MODEL, other, T0).unwrap();
+        store_value(&world.db, KEY, WATCHERS_MODEL, CODEX_HIGH, T0).unwrap();
+        world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+        world.native_reply(200, &native_answer(CODEX, &json!([valid_tool])));
         world.tick(&deps, T0 + 10.0).await;
+        let before = world.row();
+        assert!(before.state.is_some());
+        assert!(before.cursor.is_some());
+
+        world.append("m2", "assistant", "Still working.", "2026-12-01T12:00:01Z");
+        world.native_reply(status, &reply);
+        world.tick(&deps, T0 + 40.0).await;
+        let after = world.row();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.cursor, before.cursor);
+        assert_eq!(after.failures, 1);
+        let error = after.error.unwrap();
+        assert!(error.contains(diagnostic), "{error}");
         assert!(gateway.requests.lock().unwrap().is_empty());
-        let error = world.row().error.unwrap();
-        assert!(error.contains("watchers.model"), "{error}");
-        assert!(error.contains("only mimic/ models"), "{error}");
     }
+}
+
+#[tokio::test]
+async fn a_malformed_model_is_refused_at_save_and_tick() {
+    let world = World::unconfigured();
+    let gateway = Arc::new(Gateway::default());
+    let model = "@fast";
+    let save = set_setting(
+        &world.db,
+        &world.env,
+        KEY,
+        WATCHERS_MODEL,
+        model,
+        T0,
+        &Writer::default(),
+    );
+    assert!(
+        save.unwrap_err()
+            .message()
+            .contains("choose an OMP model as provider/model")
+    );
+    store_value(&world.db, KEY, WATCHERS_MODEL, model, T0).unwrap();
+    world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+    world.tick(&world.deps(&gateway), T0 + 10.0).await;
+    assert!(world.row().error.unwrap().contains("watchers.model"));
+    assert!(gateway.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

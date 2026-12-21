@@ -1,6 +1,6 @@
 //! One watcher tick: read the ticket agent's session since the stored cursor, render the `watcher-state` prompt
-//! with the stored state and the new turns, make one strict-tool model call straight over HTTP (`call`: Anthropic or
-//! Mimic, never the agent), validate the answer and record it. No new turns and no session are a skip (no model call);
+//! with the stored state and the new turns, make one strict-tool model call (Mimic or native OMP, never an agent
+//! session), validate the answer and record it. No new turns and no session are a skip (no model call);
 //! every failure keeps the previous state and backs off.
 
 use std::fmt::Write as _;
@@ -282,14 +282,13 @@ fn infer<'a>(
     let asked = (|| -> Result<_, Error> {
         let prompt = prompt(db, run.row, &window(lines), run.now)?;
         let model = store::model(db, run.key)?;
-        let target = call::target(&model)?;
         let schema = state::wire_schema()?;
-        Ok((prompt, model, target, schema))
+        Ok((prompt, model, schema))
     })();
     async move {
-        let (prompt, model, target, schema) = asked?;
-        let value = call::call(
-            &target,
+        let (prompt, model, schema) = asked?;
+        let value = call::complete(
+            &model,
             &prompt,
             &schema,
             &run.deps.http,
