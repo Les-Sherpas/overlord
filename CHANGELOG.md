@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.6.0](https://github.com/Les-Sherpas/overlord/compare/v17.5.0...v17.6.0) (2026-12-21)
+
+
+### Features
+
+* **chat:** show every omp compaction, all modes, with live progress ([#428](https://github.com/Les-Sherpas/overlord/issues/428)) ([cab00e3](https://github.com/Les-Sherpas/overlord/commit/cab00e3627aff0cc67d50c1b19eb9888779eb0c4))
+* **tasks:** the Tasks row reads state-first, one line per fact ([#429](https://github.com/Les-Sherpas/overlord/issues/429)) ([957f34f](https://github.com/Les-Sherpas/overlord/commit/957f34f7d49e288749a5ab29b9ab155905f67f67))
+
 ## [17.5.0](https://github.com/Les-Sherpas/overlord/compare/v17.4.0...v17.5.0) (2026-12-21)
 
 
