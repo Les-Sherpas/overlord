@@ -1576,7 +1576,21 @@ END;",
     &|c: &Connection| {
         c.execute_batch("ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';")
     },
-    // 140: overlordd reviews every head of an attached slot itself (`overlord::merge::head_review`): one row per head
+    // 140: the supervisor's stall answers (`overlord::supervisor::stalls`): `supervisor_pushes.kind` admits `relaunch` (a
+    // dead holder relaunched: what bounds the next relaunch), `wait-audit` (a timeout wait cleared on a red fact) and
+    // `undelivered` (a merged ticket's red push pipeline told); `task_link_trunk_checks.step` keeps a red trunk check's
+    // failed step once the post-merge watch read it.
+    &|c: &Connection| {
+        edit_table_sql(
+            c,
+            "supervisor_pushes",
+            "'ship','blocked','stalled','stalled-again','ci-red'))",
+            "'ship','blocked','stalled','stalled-again','ci-red','relaunch','wait-audit','undelivered'))",
+            140,
+        )?;
+        c.execute_batch("ALTER TABLE task_link_trunk_checks ADD COLUMN step TEXT;")
+    },
+    // 141: overlordd reviews every head of an attached slot itself (`overlord::merge::head_review`): one row per head
     // seen, keyed by its sha. `waiting` until its debounce ends, `queued` once its `merge.review` job is in `jobs`
     // (`job_id`), `running` while omp's reviewer runs on it; it ends `done` (its verdict recorded in
     // `merge_self_reviews` as session `overlord`), `superseded` (a newer head came), `covered` (a self-review was
@@ -1586,7 +1600,7 @@ END;",
     &|c: &Connection| c.execute_batch(MERGE_HEAD_REVIEWS_TABLE),
 ];
 
-/// Step 140's table ([`MIGRATIONS`]' comment).
+/// Step 141's table ([`MIGRATIONS`]' comment).
 pub const MERGE_HEAD_REVIEWS_TABLE: &str = "CREATE TABLE merge_head_reviews (
       id INTEGER PRIMARY KEY,
       workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),

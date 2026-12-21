@@ -11,6 +11,7 @@ use overlord_db::Db;
 use serde_json::{Map, Value};
 
 use super::pass::{PassDeps, StagnationSeams, pass_workspace};
+use super::stalls::{DeadSeen, Relaunch, StallSeams};
 use crate::cron::seed::{CronSeed, ensure_live_cron};
 use crate::jobs::{JobDeps, JobHandler, JobPayload, handler, payload_key};
 use crate::locks::lock;
@@ -27,6 +28,8 @@ pub async fn supervisor_pass(
     p: JobPayload,
     deps: JobDeps,
     rpc: Arc<dyn Backend>,
+    relaunch: Arc<dyn Relaunch>,
+    dead: Arc<DeadSeen>,
 ) -> Result<Value, Error> {
     let key = payload_key(&p);
     let state = StateDir::resolve(&deps.env);
@@ -58,6 +61,10 @@ pub async fn supervisor_pass(
             trees: &SystemTrees,
             exec: &exec,
         },
+        stalls: StallSeams {
+            relaunch: relaunch.as_ref(),
+            dead: dead.as_ref(),
+        },
     })
     .await?;
     let host = RpcHost::new(Arc::clone(&rpc), Arc::clone(&deps.db));
@@ -81,11 +88,24 @@ pub async fn supervisor_pass(
     Ok(out)
 }
 
-/// The job table this layer adds (`SUPERVISOR_HANDLERS`): the pass reads the session host through `rpc`.
-pub fn supervisor_handlers(rpc: Arc<dyn Backend>) -> Vec<(&'static str, JobHandler)> {
+/// The job table this layer adds (`SUPERVISOR_HANDLERS`): the pass reads the session host through `rpc`, relaunches a
+/// dead holder through `relaunch`, and keeps when it first read each one dead across its runs.
+pub fn supervisor_handlers(
+    rpc: Arc<dyn Backend>,
+    relaunch: Arc<dyn Relaunch>,
+) -> Vec<(&'static str, JobHandler)> {
+    let dead = Arc::new(DeadSeen::default());
     vec![(
         job_spec(JobName::Supervisor).action,
-        handler(move |p, deps| supervisor_pass(p, deps, Arc::clone(&rpc))),
+        handler(move |p, deps| {
+            supervisor_pass(
+                p,
+                deps,
+                Arc::clone(&rpc),
+                Arc::clone(&relaunch),
+                Arc::clone(&dead),
+            )
+        }),
     )]
 }
 

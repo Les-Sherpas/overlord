@@ -364,6 +364,8 @@ pub fn record_trunk(
                    url=excluded.url,
                    since=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.since
                               ELSE excluded.since END,
+                   step=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.step
+                             ELSE NULL END,
                    state=excluded.state,
                    queued=excluded.queued,
                    started=excluded.started,
@@ -393,6 +395,29 @@ pub fn record_trunk(
     })
 }
 
+/// Record `step`, the failed step read for trunk check `name` of `kind` on link `link_id`'s commit `sha`, while that check
+/// is still recorded red there; a later state change drops it ([`record_trunk`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one trunk check's whole key, and the step"
+)]
+pub fn record_trunk_step(
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    kind: TrunkCiKind,
+    sha: &str,
+    name: &str,
+    step: &str,
+) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE task_link_trunk_checks SET step=?6
+          WHERE workspace=?1 AND link_id=?2 AND kind=?3 AND sha=?4 AND name=?5 AND state='fail'",
+        params![key, link_id, kind.as_str(), sha, name, step],
+    )?;
+    Ok(())
+}
+
 /// Whether a check of `kind` of some link of workspace `key`, recorded since `since`, still runs.
 pub fn trunk_running(db: &Db, key: &str, kind: TrunkCiKind, since: f64) -> Result<bool, Error> {
     Ok(db.conn().query_row(
@@ -419,7 +444,7 @@ pub fn trunk_of_tasks(
 ) -> Result<HashMap<i64, Vec<TrunkChecks>>, Error> {
     let slugs_json = serde_json::to_string(slugs).map_err(Error::internal)?;
     let mut stmt = db.conn().prepare(
-        "SELECT link_id, kind, sha, name, url, state, since, queued, started, finished
+        "SELECT link_id, kind, sha, name, url, state, since, queued, started, finished, step
            FROM task_link_trunk_checks
           WHERE workspace=?1 AND link_id IN (SELECT p.link_id FROM task_links p WHERE p.workspace=?1
             AND p.slug IN (SELECT value FROM json_each(?2)))
@@ -437,7 +462,7 @@ pub fn trunk_of_tasks(
                 url: r.get(4)?,
                 state: r.get(5)?,
                 since: r.get(6)?,
-                step: None,
+                step: r.get(10)?,
                 log: None,
                 queued: r.get(7)?,
                 started: r.get(8)?,
