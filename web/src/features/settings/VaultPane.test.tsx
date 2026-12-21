@@ -28,8 +28,45 @@ const LAPTOP: VaultView["nodes"][number] = {
   version: "10.2.0",
 };
 
-const OPEN: VaultView = { nodes: [LAPTOP], windows: [WINDOW] };
-const NONE: VaultView = { nodes: [{ ...LAPTOP, capabilities: [], online: false }], windows: [] };
+const CREATED: VaultView["writes"][number] = {
+  error: null,
+  fields: ["client_id", "client_secret"],
+  node: "loup-laptop-vault",
+  outcome: "ok",
+  provider: "1password",
+  session: "SoggyHawking",
+  tickets: ["vault-write-tool"],
+  title: "Qonto API",
+  ts: NOW_S - 5 * 60,
+  vault: "Loup",
+};
+
+const REFUSED: VaultView["writes"][number] = {
+  ...CREATED,
+  error: "denied: Touch ID was cancelled",
+  node: null,
+  outcome: "refused",
+  provider: "bitwarden",
+  session: null,
+  tickets: [],
+  title: "Stripe live key",
+  ts: NOW_S - 20 * 60,
+};
+
+const FAILED: VaultView["writes"][number] = {
+  ...CREATED,
+  error: "op: item create failed",
+  outcome: "error",
+  title: "Brevo SMTP",
+  ts: NOW_S - 40 * 60,
+};
+
+const OPEN: VaultView = { nodes: [LAPTOP], windows: [WINDOW], writes: [] };
+const NONE: VaultView = {
+  nodes: [{ ...LAPTOP, capabilities: [], online: false }],
+  windows: [],
+  writes: [],
+};
 
 function draw() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -84,6 +121,7 @@ describe("Settings → Vault", () => {
   it("shows each node's release, and a move to the central's that runs or failed", async () => {
     serve({
       "GET /api/vault": () => ({
+        writes: [],
         windows: [],
         nodes: [
           { ...LAPTOP, capabilities: [] },

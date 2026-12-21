@@ -152,6 +152,8 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "credential search"
         | "credential run"
         | "credential get"
+        | "credential capture"
+        | "credential create"
         | "vault unlock" => Access::Any,
 
         // A plugin's author checks, lints and renders a folder; each reads that folder and writes nothing of the user's.
@@ -317,6 +319,11 @@ pub fn client_inputs(path: &str) -> ClientInputs {
         },
         "memory retain" => ClientInputs {
             files: &["file"],
+            ..none
+        },
+        // The captured value: the client's stdin (`--value-file -`), never an argument.
+        "credential capture" => ClientInputs {
+            files: &["valueFile"],
             ..none
         },
         "schedule add" | "schedule edit" => ClientInputs {

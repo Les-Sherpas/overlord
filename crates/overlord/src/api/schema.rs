@@ -3698,11 +3698,51 @@ pub struct VaultWindow {
     pub until_ts: f64,
 }
 
-/// The nodes and the windows they hold open.
+/// The nodes, the windows they hold open, and the items sessions asked them to create.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VaultView {
     pub nodes: Vec<VaultNode>,
     pub windows: Vec<VaultWindow>,
+    /// The newest 50 item creations (`vault.create` audit rows), newest first.
+    pub writes: Vec<VaultWrite>,
+}
+
+/// How an item creation ended: created, refused (denied, timed out, already there…), or failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultWriteOutcome {
+    Ok,
+    Refused,
+    Error,
+}
+
+/// One item a session asked a vault node to create, as its audit row tells it: never a value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultWrite {
+    /// When it was asked (epoch seconds).
+    pub ts: f64,
+    /// The session that asked; null when the user did.
+    #[schema(required = true)]
+    pub session: Option<String>,
+    pub outcome: VaultWriteOutcome,
+    /// The password manager it went to; null when the row does not say.
+    #[schema(required = true)]
+    pub provider: Option<VaultProvider>,
+    /// The vault the item went to; null when the row does not say.
+    #[schema(required = true)]
+    pub vault: Option<String>,
+    /// The item's title; empty when the row does not say.
+    pub title: String,
+    /// The item's field labels, in order.
+    pub fields: Vec<String>,
+    /// The tickets the item was filed for.
+    pub tickets: Vec<String>,
+    /// The name of the node that created it; null when none was reached.
+    #[schema(required = true)]
+    pub node: Option<String>,
+    /// Why it was refused or failed, starting with the refusal code (`denied: …`); null when it was created.
+    #[schema(required = true)]
+    pub error: Option<String>,
 }
 
 /// Whether output cleaning is on: from the first credential value handed out until overlordd restarts.

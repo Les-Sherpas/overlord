@@ -102,7 +102,7 @@ impl NodeVault {
     }
 
     /// The blacklist, or the refusal every read gets while it does not parse.
-    fn blacklist(&self) -> Result<&Blacklist, Refusal> {
+    pub(super) fn blacklist(&self) -> Result<&Blacklist, Refusal> {
         match &self.blacklist {
             Loaded::Listed(listed) => Ok(listed),
             Loaded::Broken(why) => Err(refusal(
@@ -564,7 +564,7 @@ impl NodeVault {
     }
 
     /// The open window's session of `provider`, once past-deadline windows closed.
-    async fn window_session(
+    pub(super) async fn window_session(
         &self,
         provider: Provider,
     ) -> Result<(u64, Arc<VaultSession>), Refusal> {
@@ -577,7 +577,7 @@ impl NodeVault {
     }
 
     /// 1Password said the window's session is gone: the window closes `failed` and the call is refused `no_window`.
-    async fn window_gone(&self, provider: Provider, epoch: u64) -> VaultAnswer {
+    pub(super) async fn window_gone(&self, provider: Provider, epoch: u64) -> VaultAnswer {
         self.close_window_by_itself(provider, epoch, ClosedWhy::Failed)
             .await;
         refused(

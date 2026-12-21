@@ -8,8 +8,14 @@
 //!
 //! A window is workspace-wide: every allowed caller finds and reads through it until it closes.
 //!
-//! Every call leaves a `web_audit` row (`vault.search`, `vault.use`, `vault.unlock`, `vault.lock`, `vault.get`): the
-//! refs, the command, its directory and how it ended, through the cleaner; never a value.
+//! Writing (ticket `vault-write-tool`): `credential capture` (`capture_secret`) keeps a value a session's script read
+//! (a page in its browser) under a handle ([`crate::vault::capture`]); `credential create` (`create_credential`) asks
+//! the window's node to create one item from handles and values the user pastes on the Mac, after a Touch ID approval
+//! there. Create only: never an update, never a delete.
+//!
+//! Every call leaves a `web_audit` row (`vault.search`, `vault.use`, `vault.unlock`, `vault.lock`, `vault.get`,
+//! `vault.capture`, `vault.create`): the refs, the command, its directory, the labels and how it ended, through the
+//! cleaner; never a value.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,7 +27,8 @@ use overlord_core::clean::{Cleaner, output_transform};
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 use overlord_node_proto::vault::{
-    Provider, UNLOCK_WITHIN_S, VaultAnswer, VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S,
+    APPROVE_WITHIN_S, FieldKind, ItemCategory, NewField, Provider, UNLOCK_WITHIN_S, VaultAnswer,
+    VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +64,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("credential search", Handler::async_fn(search_verb))?;
     registry.set("credential run", Handler::async_fn(run_verb))?;
     registry.set("credential get", Handler::async_fn(get_verb))?;
+    registry.set("credential capture", Handler::async_fn(capture_verb))?;
+    registry.set("credential create", Handler::async_fn(create_verb))?;
     registry.set("vault unlock", Handler::async_fn(unlock_verb))?;
     registry.set("vault lock", Handler::async_fn(lock_verb))
 }
@@ -215,6 +224,7 @@ pub fn refusal_text(node: &str, provider: Provider, code: VaultRefusal, detail: 
         VaultRefusal::Rekey => format!(
             "{node} needs its vault set up again (the enrolled fingers changed): the user runs the Mac's vault setup, then unlock_vault again"
         ),
+        VaultRefusal::Exists => format!("{node} refused: {detail}"),
     }
 }
 
@@ -237,6 +247,7 @@ fn window_refusal(
 fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
     let kind = match answer {
         VaultAnswer::Found { .. } => "found",
+        VaultAnswer::Created { .. } => "created",
         VaultAnswer::Resolved { .. } => "resolved",
         VaultAnswer::Refused { .. } => "refused",
         VaultAnswer::Unlocked { .. } => "unlocked",

@@ -65,11 +65,38 @@ const POPULATED: VaultView = {
       version: "10.18.0",
     },
   ],
+  writes: [
+    {
+      error: null,
+      fields: ["client_id", "client_secret"],
+      node: "mac-vault",
+      outcome: "ok",
+      provider: "1password",
+      session: "SoggyHawking",
+      tickets: ["vault-write-tool"],
+      title: "Qonto API",
+      ts: NOW_S - 300,
+      vault: "Loup",
+    },
+    {
+      error: "denied: Touch ID was cancelled on the Mac",
+      fields: ["api_key"],
+      node: null,
+      outcome: "refused",
+      provider: "1password",
+      session: "QuietTesla",
+      tickets: [],
+      title: "Stripe live key",
+      ts: NOW_S - 3600,
+      vault: "Loup",
+    },
+  ],
 };
 
-/** One Linux node, no vault anywhere, nothing open. */
+/** One Linux node, no vault anywhere, nothing open, nothing created. */
 const EMPTY: VaultView = {
   windows: [],
+  writes: [],
   nodes: [
     {
       capabilities: ["exec"],

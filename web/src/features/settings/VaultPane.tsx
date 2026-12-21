@@ -1,6 +1,7 @@
 /**
- * Settings → Vault: the windows open now on the vault nodes' password managers, then each node with the vaults it can
- * open, whether it is online, the release it runs and its move to the central's release. An agent opens a window with
+ * Settings → Vault: the windows open now on the vault nodes' password managers, the items agents asked the nodes to
+ * create (`create_credential`, each approved with Touch ID on the Mac), then each node with the vaults it can open,
+ * whether it is online, the release it runs and its move to the central's release. An agent opens a window with
  * `unlock_vault`; the user unlocks it with Touch ID on the Mac's vault node (or over SSH with no Mac online, where the
  * server's SSH fallback is set up), and the node signs in and holds the session.
  * Nothing here takes a password.
@@ -10,6 +11,7 @@ import { messageOf } from "@overlord/api/errors";
 import {
   type VaultNodeView,
   type VaultWindowView,
+  type VaultWriteView,
   vaultCapabilities,
   vaultQuery,
 } from "@overlord/api/vault";
@@ -227,6 +229,7 @@ export function VaultPane() {
               </ul>
             )}
           </section>
+          <WritesSection now={now} writes={data.writes} />
           <NodesSection nodes={data.nodes} />
         </>
       )}

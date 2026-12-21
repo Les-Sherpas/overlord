@@ -299,6 +299,10 @@ const TABLE: &[Entry] = &[
     named("vault unlock", "unlock_vault", BUILDER_MAIN),
     named("vault lock", "lock_vault", MAIN),
     named("credential get", "get_credential", BUILDER_MAIN),
+    // Writing: a value a session's script read is kept under a handle, then one new item is made from handles and
+    // values pasted on the Mac, after Touch ID there. Never an update, never a delete.
+    named("credential capture", "capture_secret", BUILDER_MAIN),
+    named("credential create", "create_credential", BUILDER_MAIN),
     // A node session's own ask: every role holds it, and only a session placed on a node does.
     node_tool("node ask-approval", ALL),
     // Settings, schedules, the user's notifications. `stdin` is the CLI's way to keep a secret out of argv.
@@ -1279,7 +1283,8 @@ mod tests {
         // 82 KB: the lens tools (about 2.5 KB) on top of the 72 KB the list held before them, then `subject_park`
         // (about 1.2 KB), which parking moved out of `subject_block`, then the project tools and dispatch options (about
         // 1.3 KB). 85 KB: `question` (about 3 KB), which replaced the `ask` extension tool listed outside this table.
-        assert!(size < 85_000, "the main session's tools are {size} bytes");
+        // 87.5 KB: `capture_secret` and `create_credential` (about 2.3 KB), the vault's writes.
+        assert!(size < 87_500, "the main session's tools are {size} bytes");
     }
 
     #[test]

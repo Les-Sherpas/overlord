@@ -55,9 +55,24 @@ item)
   need_session
   case $2 in
   list)
-    cat <<'J'
-[{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"}},{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"}},{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"}},{"id":"awsl1","title":"AWS - Sherpas - Loup","vault":{"id":"v3","name":"Loup Shared"}}]
-J
+    printf '%s' '[{"id":"gh1","title":"GitHub","vault":{"id":"v1","name":"Private"}},{"id":"gh2","title":"GitHub Enterprise","vault":{"id":"v1","name":"Private"}},{"id":"aws1","title":"AWS prod","vault":{"id":"v2","name":"Work"}},{"id":"awsl1","title":"AWS - Sherpas - Loup","vault":{"id":"v3","name":"Loup Shared"}}'
+    [ -f "$state/listed" ] && while IFS= read -r line; do printf ',%s' "$line"; done <"$state/listed"
+    echo ']'
+    ;;
+  create)
+    # `op item create --vault <id> --tags <tags> --format json -`: the item JSON on stdin, kept whole in
+    # $HOME/.fake-op/created-<id>.json for the test to read; the item printed back with its id and vault.
+    [ "$3" = --vault ] && [ "$5" = --tags ] && [ "$7 $8 $9" = "--format json -" ] || { echo "[ERROR] unexpected create $*" >&2; exit 2; }
+    case $4 in v1) vname=Private ;; v2) vname=Work ;; v3) vname="Loup Shared" ;; *) echo "[ERROR] no vault $4" >&2; exit 1 ;; esac
+    body=$(cat)
+    n=$(($(cat "$state/count" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$state/count"
+    id="new$n"
+    printf '%s' "$body" >"$state/created-$id.json"
+    printf '%s' "$6" >"$state/tags-$id"
+    title=$(printf '%s' "$body" | sed -n 's/^{"title":"\([^"]*\)".*/\1/p')
+    echo "{\"id\":\"$id\",\"title\":\"$title\",\"vault\":{\"id\":\"$4\",\"name\":\"$vname\"}}" >>"$state/listed"
+    printf '{"id":"%s","vault":{"id":"%s","name":"%s"},%s\n' "$id" "$4" "$vname" "${body#\{}"
     ;;
   get)
     case $3 in
@@ -89,7 +104,19 @@ read)
   'op://Loup Shared/awsl1/cert.p12')
     i=0
     while [ $i -le 255 ]; do printf "\\$(printf %03o $i)"; i=$((i + 1)); done ;;
-  *) echo "[ERROR] could not read secret '$2': no such item or field" >&2; exit 1 ;;
+  *)
+    # A field of an item `item create` made: op://<vault>/<title>/<label>, its value from the kept item JSON.
+    rest=${2#op://}
+    item=${rest#*/}
+    title=${item%%/*}
+    label=${item#*/}
+    for made in "$state"/created-*.json; do
+      [ -f "$made" ] || continue
+      grep -q "^{\"title\":\"$title\"" "$made" || continue
+      value=$(sed -n "s/.*\"label\":\"$label\",\"value\":\"\([^\"]*\)\".*/\1/p" "$made")
+      [ -n "$value" ] && { printf %s "$value"; exit 0; }
+    done
+    echo "[ERROR] could not read secret '$2': no such item or field" >&2; exit 1 ;;
   esac
   ;;
 *)

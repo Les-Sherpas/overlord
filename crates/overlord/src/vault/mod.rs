@@ -8,6 +8,7 @@
 //! which window ([`Registered`]). A value lives in overlordd's memory only while one `with_credentials` or
 //! `get_credential` runs; a value `get_credential` gave an agent is taken back from it when its window closes.
 
+pub mod capture;
 pub mod route;
 pub mod run;
 pub mod scan;
@@ -101,6 +102,8 @@ pub struct CentralVault {
     host: OnceLock<(Weak<dyn Backend>, tokio::runtime::Handle)>,
     /// The last `n` of a secret id `vault-<provider>-<n>`.
     secrets: AtomicU64,
+    /// The values sessions captured for `create_credential`, by handle.
+    pub captures: capture::Captures,
 }
 
 impl CentralVault {

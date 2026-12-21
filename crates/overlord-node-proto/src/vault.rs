@@ -4,8 +4,13 @@
 //! refs into values (`read`). The node answers each `vault` with one `vault_result` naming its `request`, and tells
 //! the central unprompted when a window opens from an SSH login or closes by itself.
 //!
+//! A `create` makes one item through the open window, after its own approval on the node (design decisions in
+//! `vault-write-tool`): the node checks the title is new, the user approves on the Mac with Touch ID, and the node pipes
+//! the item to the CLI's stdin.
+//!
 //! What never travels: the master password and the vault session token stay on the node. A credential value travels
-//! in one frame only, [`VaultAnswer::Resolved`], from node to central, held in memory on both sides.
+//! in two frames only, held in memory on both sides: [`VaultAnswer::Resolved`] from node to central, and a captured
+//! value in [`VaultCall::Create`]'s fields from central to node.
 //!
 //! Obsolete shapes: per-session grants (the `grant`, `search`, `resolve` and `revoke` calls, the `granted`, `revoked`
 //! and `closed` answers, `load.grants` and their refusal codes) are gone since the vault cutover. Their shapes stay in
@@ -37,6 +42,17 @@ pub const UNLOCK_WITHIN_S: u32 = 180;
 /// The capability a node advertises when it answers the window calls ([`VaultCall::Unlock`], [`VaultCall::Lock`],
 /// [`VaultCall::Find`], [`VaultCall::Read`]). The central refuses those calls to a node without it, `node_too_old`.
 pub const CAPABILITY_UNLOCK: &str = "vault-unlock";
+/// The capability a node advertises when it answers [`VaultCall::Create`]: a biometric vault node whose Mac's helper
+/// draws the write approval. The central refuses a create to a node without it, `node_too_old`.
+pub const CAPABILITY_CREATE: &str = "vault-create";
+/// The most fields one created item holds.
+pub const CREATE_FIELDS_MAX: usize = 8;
+/// The most tags a create names besides the ones the node always adds.
+pub const CREATE_TAGS_MAX: usize = 8;
+/// How long the node waits for the user's write approval (the dialog, then Touch ID) before it refuses `timed_out`.
+pub const APPROVE_WITHIN_S: u32 = 180;
+/// The tag every item a vault node creates carries.
+pub const CREATED_TAG: &str = "created-by-overlord";
 
 /// How a vault node opens a window: by itself on the central's `unlock` (Touch ID or the Mac's password sheet), or
 /// only from an SSH login on its own machine (the central's fallback, which never receives `unlock`). Advertised as
@@ -231,6 +247,31 @@ pub enum VaultCall {
         /// Who locks: a session, or `user` from the panel. Kept in the node's log only.
         session: String,
     },
+    /// Create one item in `vault` through `provider`'s open window, after its own approval on the node: the dialog
+    /// shows the provider, vault, title, category, field labels (never a value), session and ticket, then Touch ID.
+    /// Refused `exists` when the vault holds an item of that title (never an overwrite, never a duplicate), `denied`
+    /// when the user denies it, `blacklisted` when the blacklist names the vault. A field without a value is pasted by
+    /// the user on the node, after the approval. Every created item is tagged [`CREATED_TAG`] and each of `tickets`.
+    /// Sent only to a node advertising [`CAPABILITY_CREATE`].
+    Create {
+        provider: Provider,
+        /// The vault (1Password) the item goes in, by name or id.
+        vault: String,
+        #[schemars(length(min = 1, max = 200))]
+        title: String,
+        category: ItemCategory,
+        #[schemars(length(min = 1, max = CREATE_FIELDS_MAX))]
+        fields: Vec<NewField>,
+        /// Tags besides [`CREATED_TAG`] and the ticket, which the node adds itself.
+        #[serde(default)]
+        #[schemars(length(max = CREATE_TAGS_MAX))]
+        tags: Vec<String>,
+        /// The session that asks, as the central authenticated it: shown to the user.
+        session: String,
+        /// The open tickets the session holds: shown to the user, each tagged.
+        #[serde(default)]
+        tickets: Vec<String>,
+    },
     /// Find items of `provider`'s open window whose title matches `query`, blacklisted ones left out: refs only.
     Find {
         provider: Provider,
@@ -244,6 +285,102 @@ pub enum VaultCall {
         refs: Vec<String>,
         session: String,
     },
+}
+
+/// The kind of item a create makes: 1Password's categories that hold labelled fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemCategory {
+    ApiCredential,
+    Password,
+    Login,
+    SecureNote,
+    Server,
+    Database,
+}
+
+impl ItemCategory {
+    pub const ALL: [ItemCategory; 6] = [
+        ItemCategory::ApiCredential,
+        ItemCategory::Password,
+        ItemCategory::Login,
+        ItemCategory::SecureNote,
+        ItemCategory::Server,
+        ItemCategory::Database,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ItemCategory::ApiCredential => "api_credential",
+            ItemCategory::Password => "password",
+            ItemCategory::Login => "login",
+            ItemCategory::SecureNote => "secure_note",
+            ItemCategory::Server => "server",
+            ItemCategory::Database => "database",
+        }
+    }
+
+    /// `api_credential`, `password`…
+    pub fn parse(text: &str) -> Option<ItemCategory> {
+        ItemCategory::ALL.into_iter().find(|c| c.as_str() == text)
+    }
+}
+
+/// The type of a created field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    /// Hidden in the vault's apps: a secret.
+    Concealed,
+    /// Plain text.
+    Text,
+    Url,
+    Email,
+}
+
+impl FieldKind {
+    pub const ALL: [FieldKind; 4] = [
+        FieldKind::Concealed,
+        FieldKind::Text,
+        FieldKind::Url,
+        FieldKind::Email,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FieldKind::Concealed => "concealed",
+            FieldKind::Text => "text",
+            FieldKind::Url => "url",
+            FieldKind::Email => "email",
+        }
+    }
+
+    /// `concealed`, `text`, `url` or `email`.
+    pub fn parse(text: &str) -> Option<FieldKind> {
+        FieldKind::ALL.into_iter().find(|k| k.as_str() == text)
+    }
+}
+
+/// One field of an item to create: its label, its type, and its value, or none for the user to paste on the node.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewField {
+    #[schemars(length(min = 1, max = 100))]
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: FieldKind,
+    /// The value, held by the central from a capture; none: the node asks the user to paste it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+impl std::fmt::Debug for NewField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewField")
+            .field("label", &self.label)
+            .field("type", &self.kind)
+            .field("value", &self.value.as_ref().map(|_| "[secret]"))
+            .finish()
+    }
 }
 
 /// `vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).
@@ -265,6 +402,10 @@ pub enum VaultAnswer {
     /// The answer to `find`.
     Found {
         items: Vec<FoundItem>,
+    },
+    /// The answer to `create`: the item made, with its fields' refs; never a value.
+    Created {
+        item: FoundItem,
     },
     /// The only answer that carries a value: each ref of the `read`, in its order.
     Resolved {
@@ -379,7 +520,7 @@ impl ClosedWhy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VaultRefusal {
-    /// Obsolete (module doc): the user refused an old grant's approval.
+    /// The user denied a create's approval.
     Denied,
     /// The user cancelled Touch ID, the password sheet or a two-step prompt.
     Cancelled,
@@ -409,6 +550,8 @@ pub enum VaultRefusal {
     /// The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not
     /// re-seal: the user runs the Mac's vault setup.
     Rekey,
+    /// A create names a title its vault holds already: the node never overwrites nor duplicates an item.
+    Exists,
 }
 
 impl VaultRefusal {
@@ -428,6 +571,7 @@ impl VaultRefusal {
             VaultRefusal::Blacklisted => "blacklisted",
             VaultRefusal::NoWindow => "no_window",
             VaultRefusal::Rekey => "rekey",
+            VaultRefusal::Exists => "exists",
         }
     }
 }

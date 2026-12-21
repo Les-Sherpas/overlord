@@ -40,7 +40,7 @@ use overlord_node_proto::host_exec::{
     HostExecResultBody, host_exec_problem,
 };
 use overlord_node_proto::vault::{
-    CAPABILITY_UNLOCK, Provider, VaultAnswer, VaultBody, VaultCall, Via,
+    CAPABILITY_CREATE, CAPABILITY_UNLOCK, Provider, VaultAnswer, VaultBody, VaultCall, Via,
 };
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
@@ -933,6 +933,14 @@ impl Links {
                  upgrade overlord on {name} and restart its vault service, then ask again"
             )));
         }
+        if matches!(call, VaultCall::Create { .. })
+            && !capabilities.iter().any(|c| c == CAPABILITY_CREATE)
+        {
+            return Err(Error::refused(format!(
+                "node_too_old: node {name} does not advertise {CAPABILITY_CREATE}, so it creates no item: upgrade \
+                 overlord on the central and on the Mac ({name}'s helper draws the approval), then ask again"
+            )));
+        }
         let provider = vault_provider(&name, &call)?;
         if !crate::vault::route::capable_of(&live).contains(&provider) {
             return Err(Error::refused(format!(
@@ -1663,7 +1671,8 @@ fn vault_provider(name: &str, call: &VaultCall) -> Result<Provider, Error> {
     match call {
         VaultCall::Unlock { provider, .. }
         | VaultCall::Lock { provider, .. }
-        | VaultCall::Find { provider, .. } => Ok(*provider),
+        | VaultCall::Find { provider, .. }
+        | VaultCall::Create { provider, .. } => Ok(*provider),
         VaultCall::Grant { .. }
         | VaultCall::Search { .. }
         | VaultCall::Resolve { .. }

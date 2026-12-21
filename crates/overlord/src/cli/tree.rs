@@ -888,6 +888,18 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ("get", keyed_verb("Give your session a credential through the open window of its vault (unlock_vault opens one): your bash tool reads it as the placeholder printed, filled only inside bash commands until the window closes, never shown. Prints {ref, placeholder, until_ts}.", vec![
                 Opt::positional("ref").help("op://Vault/Item/field or bw://<id>/<field>, as search_credential prints it"),
             ])),
+            ("capture", keyed_verb("Hold a value your script read (a page field in your browser) for create_credential, without it reaching you. Prints {handle, source, expires_ts}.\n\nCall it from an eval cell, the value in a variable: `const v = await tab.evaluate(() => document.querySelector(\"#id\").value); print((await overlord.capture_secret({source: \"…\", value: v})).handle)`. Never print the value. Held 15 minutes, for you alone, masked in every output.", vec![
+                Opt::string("source").required().help("where the value came from, e.g. \"Google Cloud console, OAuth client secret\""),
+                Opt::string("valueFile").required().help(format!("the value, from a script's variable, never typed{}", crate::cli::tools::FILE_HELP_SUFFIX)),
+            ])),
+            ("create", keyed_verb("Create ONE new item in the user's password manager through its open window (unlock_vault): the user approves it on the Mac with Touch ID. Never an update or a delete. Prints {provider, vault, title, id, node, fields: [{label, type, ref}]}.\n\nThe approval shows the vault, title, field labels and who asks, never a value. Refused `exists` when the vault holds that title, `denied` when the user says no. Tagged created-by-overlord and your tickets. 1Password only.", vec![
+                Opt::string("vault").required().help("the vault, by name or id, e.g. Private"),
+                Opt::string("title").required().help("the item's title, new in that vault"),
+                Opt::string("category").default_str("api_credential").choices(["api_credential", "password", "login", "secure_note", "server", "database"]).help("the kind of item"),
+                Opt::strings("field").required().help("<label>=<type>:<source> (1 to 8): type concealed|text|url|email; source a capture_secret handle (cap_…) or paste (the user pastes it on the Mac), never a value"),
+                Opt::strings("tag").help("an extra tag (at most 8, no comma)"),
+                Opt::string("provider").default_str("1password").choices(["1password", "bitwarden"]).help("the password manager"),
+            ])),
         ])),
         ("vault", group("the unlock window of the user's password manager: one per provider, opened on a node with Touch ID (or from the user's phone over SSH), read through by get_credential, search_credential and with_credentials until it closes", vec![
             ("unlock", keyed_verb("Open the window of a vault: Touch ID on a node, its password sheet when Touch ID cannot run. A window open already is returned at once. Prints {provider, node, via, until_ts}; a refusal starts with its code (no_node, cancelled, timed_out, unavailable, role_denied, node_too_old, rekey, sign_in_failed).", vec![

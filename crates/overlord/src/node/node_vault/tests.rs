@@ -110,7 +110,12 @@ async fn advertises_a_provider_only_with_its_cli_and_account() {
     let no_bw_account = rig(world).await;
     assert_eq!(
         no_bw_account.vault.facts().capabilities,
-        ["vault:1password", "vault-unlock", "authenticate:biometric"]
+        [
+            "vault:1password",
+            "vault-unlock",
+            "authenticate:biometric",
+            "vault-create"
+        ]
     );
 }
 
@@ -347,7 +352,8 @@ async fn a_linked_vault_node_advertises_its_vault_and_answers_the_central() {
             "vault:1password",
             "vault:bitwarden",
             "vault-unlock",
-            "authenticate:biometric"
+            "authenticate:biometric",
+            "vault-create"
         ]
     );
     let within = Duration::from_secs(420);

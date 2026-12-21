@@ -9,6 +9,8 @@ export type VaultView = GetApiVaultResponse;
 export type VaultNodeView = VaultView["nodes"][number];
 export type VaultWindowView = VaultView["windows"][number];
 export type VaultProvider = VaultWindowView["provider"];
+/** An item a session asked a vault node to create, as its audit row tells it: never a value. */
+export type VaultWriteView = VaultView["writes"][number];
 
 /** How often Settings → Vault reads again: a node's capabilities and online state move with its 15 s `load`. */
 export const VAULT_REFRESH_MS = 15_000;

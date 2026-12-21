@@ -240,6 +240,27 @@ async fn a_builder_unlocks_searches_and_runs_with_values_that_never_come_back() 
     s.node.task.abort();
 }
 
+/// Every file under `dir`, recursively, as bytes: the state the central kept (its database, its logs, the sessions'
+/// files).
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            found.push((path, bytes));
+        }
+    }
+    found
+}
+
+/// The canary test of `vault-write-tool`: a value a session captures and one the user pastes on the Mac reach the
+/// vault (read back equal through `with_credentials`), and neither appears in anything the session's agent sees (every
+/// verb's answer), any audit row, the fake `op`'s argv log, or any file the central keeps (its database and logs).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_directory() {
     let s = Suite::new().await;

@@ -89,6 +89,7 @@ mod api_ticket_from_message;
 mod api_titles;
 mod api_tools;
 mod api_upgrade;
+mod api_vault;
 mod api_verb;
 mod backup;
 mod backup_cli;

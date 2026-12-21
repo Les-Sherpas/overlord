@@ -131,6 +131,11 @@ impl Blacklist {
         }
     }
 
+    /// Whether the list holds the 1Password vault of id `vault`: no item is read from it, and none is created in it.
+    pub fn blocks_op_vault(&self, vault: &str) -> bool {
+        self.op_vaults.contains(&folded(vault))
+    }
+
     /// Whether `ids` names an item the list holds: by its own id, or by its vault, folder, organization or collection.
     pub fn blocks(&self, ids: &ItemIds) -> bool {
         match ids {

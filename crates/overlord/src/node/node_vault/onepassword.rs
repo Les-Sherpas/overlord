@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
+use overlord_node_proto::vault::{
+    FieldKind, FoundField, FoundItem, ItemCategory, Provider, ResolvedRef,
+};
 use serde::Deserialize;
 
 use super::blacklist::{Blacklist, ItemIds};
@@ -144,9 +146,20 @@ async fn in_session(
     token: &Secret,
     args: &[&str],
 ) -> Result<Vec<u8>, OpFailed> {
+    in_session_fed(clis, account, token, args, None).await
+}
+
+/// [`in_session`], `stdin` written to `op`'s stdin when given.
+async fn in_session_fed(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    args: &[&str],
+    stdin: Option<&Secret>,
+) -> Result<Vec<u8>, OpFailed> {
     let var = session_var(account);
     let ran = clis
-        .run(Tool::Op, args, &[(var.as_str(), token)], None)
+        .run(Tool::Op, args, &[(var.as_str(), token)], stdin)
         .await?;
     if ran.ok() {
         Ok(ran.stdout)
