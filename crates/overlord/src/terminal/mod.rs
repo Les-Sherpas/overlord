@@ -12,8 +12,8 @@
 pub mod orphans;
 pub mod pty;
 
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +27,7 @@ use tokio::sync::{Notify, broadcast, watch};
 
 use crate::audit::{AuditEntry, audit};
 use crate::locks::lock;
+use crate::omp;
 
 /// The output a socket that attaches gets first: what the shell printed last, so a reload or a reconnect shows the screen.
 pub const SCROLLBACK_MAX: usize = 256 * 1024;
@@ -52,7 +53,7 @@ pub fn check_window(cols: u16, rows: u16) -> Result<(), Error> {
 const LAG_CHUNKS: usize = 1024;
 
 /// What a shell is started as: the program, its arguments, its directory, its whole environment and its window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ShellSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -60,6 +61,18 @@ pub struct ShellSpec {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+}
+
+impl std::fmt::Debug for ShellSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a terminal opens and what it says about it: the tab's title and the context variables its shell gets.
@@ -121,23 +134,20 @@ impl ProviderId {
 }
 
 impl OmpCommand {
-    /// Its argv, `omp` first.
-    pub fn argv(&self) -> Vec<String> {
-        let mut argv = vec!["omp".to_owned()];
+    fn append_args(self, argv: &mut Vec<String>) {
         match self {
             OmpCommand::Login { provider } => {
                 argv.push("login".to_owned());
                 if let Some(ProviderId(id)) = provider {
-                    argv.push(id.clone());
+                    argv.push(id);
                 }
             }
             OmpCommand::Interactive => {}
             OmpCommand::Resume { session_file } => {
                 argv.push("-r".to_owned());
-                argv.push(session_file.clone());
+                argv.push(session_file);
             }
         }
-        argv
     }
 
     /// The tab's title for it at `place`.
@@ -150,36 +160,88 @@ impl OmpCommand {
     }
 }
 
-/// The login shell's arguments running `argv` first and then itself again: `argv` reaches the script as its positional
-/// parameters, never as text inside it. fish names them `$argv`, every POSIX shell `"$@"`.
-fn run_then_stay(program: &str, argv: &[String]) -> Vec<String> {
-    let fish = std::path::Path::new(program)
-        .file_name()
-        .is_some_and(|name| name == "fish");
-    let script = if fish {
-        "$argv; exec $SHELL -l"
-    } else {
-        "\"$@\"; exec \"$SHELL\" -l"
-    };
-    let mut words = vec!["-l".to_owned(), "-c".to_owned(), script.to_owned()];
-    // POSIX shells take the first word after the script as `$0`; fish takes every word as `$argv`.
-    if !fish {
-        words.push("overlord-terminal".to_owned());
+impl ShellSpec {
+    /// Run OMP in the daemon's contained provider environment, without Overlord's control credentials.
+    /// Then open the ordinary login shell without the OMP-only environment.
+    pub(crate) fn with_omp(mut self, env: &Env, command: OmpCommand) -> Result<Self, Error> {
+        let launch = omp::ensure(env, &omp::overlord_exe(env), false)
+            .map_err(|e| Error::refused(format!("the terminal's omp setup failed: {e}")))?;
+        let [program, config, overlay]: [String; 3] = launch
+            .argv
+            .try_into()
+            .map_err(|_| Error::internal("expected omp and its config overlay"))?;
+        let program = terminal_omp_program(env, &self.cwd, &program)
+            .ok_or_else(|| Error::refused(omp::omp_not_found(&program)))?;
+
+        // `self.env` comes from shell_spec: its fixed, non-secret names are all the eventual shell gets before
+        // reading its own login profile. The OMP command and provider credentials travel separately, as argv and env.
+        let mut script = String::from("\"$@\"\nexec /usr/bin/env -i");
+        for (name, _) in &self.env {
+            script.push_str(" \"");
+            script.push_str(name);
+            script.push_str("=$");
+            script.push_str(name);
+            script.push('"');
+        }
+        script.push_str(" \"$SHELL\" -l");
+        "/bin/sh".clone_into(&mut self.program);
+        self.args = vec!["-c".to_owned(), script, "overlord-terminal".to_owned()];
+        let mut child_env: BTreeMap<String, String> = env
+            .vars()
+            .filter(|(name, _)| !name.starts_with("OVERLORD_") && !name.starts_with("NTFY_"))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        child_env.extend(std::mem::take(&mut self.env));
+        child_env.extend(launch.env);
+        for name in launch.unset {
+            child_env.remove(&name);
+        }
+
+        let inherited_overlays = env.get("PI_CONFIG_FILES");
+        let login = matches!(command, OmpCommand::Login { .. });
+        if login {
+            // `omp login` is a subcommand and does not accept the interactive launcher's `--config` option.
+            // PI_CONFIG_FILES loads the same overlays in order, followed by Overlord's.
+            let files = std::env::join_paths(
+                std::env::split_paths(inherited_overlays.unwrap_or_default())
+                    .filter(|file| !file.as_os_str().is_empty())
+                    .chain(std::iter::once(PathBuf::from(&overlay))),
+            )
+            .map_err(|e| {
+                Error::refused(format!("the terminal's omp config overlay {overlay}: {e}"))
+            })?;
+            child_env.insert(
+                "PI_CONFIG_FILES".to_owned(),
+                files.to_string_lossy().into_owned(),
+            );
+        }
+        self.env = child_env.into_iter().collect();
+        self.args.push(program);
+        if !login {
+            self.args.extend([config, overlay]);
+        }
+        command.append_args(&mut self.args);
+        Ok(self)
     }
-    words.extend(argv.iter().cloned());
-    words
+}
+
+/// Resolve against overlordd's PATH, not the login shell's potentially different `omp`.
+fn terminal_omp_program(env: &Env, cwd: &Path, program: &str) -> Option<String> {
+    let cwd = std::path::absolute(cwd).ok()?;
+    let executable = |path: PathBuf| crate::doctor::host::find_program(env, path.to_str()?);
+    let path = if program.contains('/') {
+        executable(cwd.join(program))
+    } else {
+        std::env::split_paths(env.get("PATH").unwrap_or("/usr/bin:/bin"))
+            .find_map(|dir| executable(cwd.join(dir).join(program)))
+    }?;
+    Some(path.into_os_string().to_string_lossy().into_owned())
 }
 
 /// The shell a terminal at `place` runs: the user's login shell (`-l`) in `place.cwd`, with the [`PASSED`] variables,
 /// an xterm's `TERM`, and `OVERLORD_WORKSPACE`, `OVERLORD_SESSION`, `OVERLORD_TICKET` and `OVERLORD_BRANCH` for what
-/// it was opened from. With a `command`, the shell runs it first and stays open after it.
-pub fn shell_spec(
-    env: &Env,
-    place: &Place,
-    command: Option<&OmpCommand>,
-    cols: u16,
-    rows: u16,
-) -> ShellSpec {
+/// it was opened from.
+pub fn shell_spec(env: &Env, place: &Place, cols: u16, rows: u16) -> ShellSpec {
     let program = login_shell(env);
     let mut vars: Vec<(String, String)> = PASSED
         .iter()
@@ -200,13 +262,9 @@ pub fn shell_spec(
             vars.push((name.to_owned(), value.clone()));
         }
     }
-    let args = match command {
-        Some(command) => run_then_stay(&program, &command.argv()),
-        None => vec!["-l".to_owned()],
-    };
     ShellSpec {
         program,
-        args,
+        args: vec!["-l".to_owned()],
         cwd: PathBuf::from(&place.cwd),
         env: vars,
         cols,

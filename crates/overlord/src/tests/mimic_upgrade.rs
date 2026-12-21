@@ -58,6 +58,31 @@ async fn boot_takes_the_older_provider_then_writes_the_file_from_what_mimic_list
 }
 
 #[tokio::test]
+async fn boot_does_not_restore_a_cleared_mimic_url_after_merging_into_the_users_models() {
+    let dir = TempDir::new().unwrap();
+    let env = bare_env(dir.path());
+    let path = models_yml::file(&env).with_extension("yaml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "providers: {other: {baseUrl: 'https://other.invalid'}}\n",
+    )
+    .unwrap();
+    let fake = FakeAnthropic::start(&env);
+    fake.set_models(&["auto"], 10);
+    let daemon = crate::config::daemon::DaemonFile::of(&env);
+    daemon.write(config::URL_SETTING, &fake.url()).unwrap();
+    config::write_key(&env, API_KEY).unwrap();
+    sync::boot(&env).await;
+    assert!(models_yml::legacy_mimic(&path, &std::fs::read_to_string(&path).unwrap()).is_some());
+
+    daemon.write(config::URL_SETTING, "").unwrap();
+    sync::boot(&env).await;
+    assert_eq!(config::url(&env).unwrap(), None);
+    assert_eq!(config::key(&env).unwrap().as_deref(), Some(API_KEY));
+}
+
+#[tokio::test]
 async fn a_key_named_by_a_variable_is_read_from_the_environment() {
     let dir = TempDir::new().unwrap();
     let env = bare_env(dir.path()).with("MIMIC_KEY_VAR", "from-the-env-1");

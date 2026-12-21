@@ -283,15 +283,30 @@ describe("the setup form", () => {
     expect(screen.queryByText("Connected")).toBeNull();
   });
 
-  it("starts on the preferred listed model when Mimic lists no auto", async () => {
-    mimic = "connected";
-    mimicUrl = "http://localhost:8787";
-    models = ["mimic/claude-opus-5-5", "mimic/claude-sonnet-5-5"];
+  it("starts on the first OMP listing without preferring Mimic or appending an effort", async () => {
+    models = ["openai-codex/gpt-6.2-sol", "mimic/auto", "mimic/claude-opus-5-5"];
     renderSetup(GARDEN);
     const name = await nameValue();
     await userEvent.setup().click(screen.getByRole("button", { name: "Create and start" }));
     await chatOpened(GARDEN);
-    expect(created).toEqual([{ model: "mimic/claude-opus-5-5:medium", name, project: GARDEN }]);
+    expect(created).toEqual([{ model: "openai-codex/gpt-6.2-sol", name, project: GARDEN }]);
+  });
+
+  it("excludes stale Mimic options and creates on native OMP when Mimic refuses its key", async () => {
+    const user = userEvent.setup();
+    mimic = "refused";
+    models = ["mimic/auto", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.2"];
+    renderSetup(GARDEN);
+    await screen.findByRole("heading", { name: "Choose a model" });
+    expect(screen.queryByLabelText("Mimic key")).toBeNull();
+    const model = await screen.findByRole("combobox", { name: "Model" });
+    await user.tripleClick(model);
+    await user.keyboard("mimic");
+    expect(screen.queryByRole("option", { name: /mimic/iu })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Create and start" }));
+    await chatOpened(GARDEN);
+    expect(created).toMatchObject([{ model: "openai-codex/gpt-6.2-sol", project: GARDEN }]);
   });
 
   it("points at the administrator for Mimic's address and key when the host names one", async () => {
@@ -304,7 +319,7 @@ describe("the setup form", () => {
     ).toBe("slack://user?team=T1&id=U1");
   });
 
-  it("creates on the model picked from the agent's list, at the level a workspace starts on", async () => {
+  it("creates on the exact model picked from the agent's list", async () => {
     const user = userEvent.setup();
     renderSetup(GARDEN);
     // Mimic answers: its models are one picker away.
@@ -314,7 +329,7 @@ describe("the setup form", () => {
     await user.click(await screen.findByRole("option", { name: /mimic\/claude-opus-5-5/u }));
     await user.click(screen.getByRole("button", { name: "Create and start" }));
     await chatOpened(GARDEN);
-    expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5:medium", project: GARDEN }]);
+    expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5", project: GARDEN }]);
   });
 
   it("names the workspace for the owner, who can pick another or type one", async () => {

@@ -11,7 +11,7 @@ use crate::node::registry::revoke;
 use crate::rpc::remote::Routed;
 use crate::store::stored::store_value;
 use crate::swarm::placement::{node_states, place_ticket_session, placement_policy};
-use crate::swarm::set_model::{SetModelOptions, restart_session};
+use crate::swarm::set_model::{CatalogSource, SetModelOptions, restart_session, set_model};
 use crate::swarm::stop::stop;
 use overlord_core::placement::{
     PlacementInputs, PlacementPolicy, Refusal, ReplicaState, SpawnRequest, Target, place,
@@ -357,6 +357,76 @@ async fn lifecycle(fx: &Fx, asks: &[PlacementInputs]) -> HostRun {
         restored: rooted(serde_json::to_string(&restored).unwrap()),
         stopped: rooted(stopped.to_string()),
     }
+}
+
+#[tokio::test]
+async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_model() {
+    use crate::swarm::models::Catalog;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct Listing(AtomicUsize);
+
+    impl CatalogSource for Listing {
+        fn catalog(&self) -> BoxFuture<'_, Catalog> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async {
+                Ok(Catalog::from([(
+                    "openai-codex/gpt-6.2-sol".to_owned(),
+                    vec!["high".to_owned()],
+                )]))
+            })
+        }
+    }
+
+    let fx = Fx::new();
+    let exec = overlord_core::exec::FakeExec::new();
+    let launched = dispatch(
+        &fx.swarm,
+        &exec,
+        KEY,
+        &documentalist_dispatch("omp-listing", None),
+    )
+    .await
+    .unwrap();
+    let name = launched["session"].as_str().unwrap();
+    let pane = crate::store::sessions::read_session(&fx.db(), KEY, name)
+        .unwrap()
+        .unwrap()
+        .pane
+        .unwrap();
+    let listing = Arc::new(Listing::default());
+    let options = SetModelOptions {
+        catalog: Some(listing.clone()),
+        ..SetModelOptions::default()
+    };
+    let selector = "openai-codex/gpt-6.2-sol:high";
+
+    set_model(&fx.swarm, KEY, name, selector, &options)
+        .await
+        .unwrap();
+    assert_eq!(listing.0.load(Ordering::Relaxed), 1);
+    assert!(
+        fx.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .contains(&format!("setModel {pane} openai-codex/gpt-6.2-sol high"))
+    );
+
+    fx.swarm.host.stop(&pane).await.unwrap();
+    restart_session(&fx.swarm, KEY, name, Some(selector), &options)
+        .await
+        .unwrap();
+    assert_eq!(listing.0.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        crate::store::sessions::read_session(&fx.db(), KEY, name)
+            .unwrap()
+            .unwrap()
+            .model
+            .as_deref(),
+        Some(selector),
+    );
 }
 
 #[tokio::test]

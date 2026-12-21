@@ -100,38 +100,31 @@ fn probe(id: CheckId, ran: Result<String, Error>) -> Check {
     }
 }
 
-/// The host's readiness for `create`: the session host answers, and the catalog lists a model; and how Mimic stands.
-/// Mimic is probed beside the host (a Mimic that hangs delays only the models check, which needs its answer): the
-/// models check says Mimic's own words when it is not set up, not answering or refusing its key, since a catalog an
-/// older `models.yml` still lists is no model Mimic serves.
+/// The host's readiness for `create`: the session host answers and OMP lists a usable model.
+/// Probe Mimic independently; a stale Mimic catalog alone does not make the host ready.
 pub async fn preflight(deps: &ApiDeps, catalog: Option<&CatalogFn>) -> Preflight {
     let host = async {
         let homes = deps.rpc.homes().await?;
         Ok(format!("{} session homes", homes.len()))
     };
     let models = async {
-        let mimic = crate::mimic::state::probe(&deps.env).await;
-        let counted = async {
-            if let (
-                Standing::Unconfigured
-                | Standing::Unreachable
-                | Standing::Refused
-                | Standing::NoAccount,
-                Some(detail),
-            ) = (mimic.standing, &mimic.detail)
-            {
-                return Err(Error::refused(detail.clone()));
+        let (mimic, listed) = tokio::join!(
+            crate::mimic::state::probe(&deps.env),
+            read_catalog(&deps.env, catalog),
+        );
+        let counted = listed.and_then(|mut entries| {
+            if mimic.standing != Standing::Connected {
+                entries.retain(|entry| entry.provider != crate::mimic::config::PROVIDER);
             }
-            let count = model_keys(&read_catalog(&deps.env, catalog).await?).len();
+            let count = model_keys(&entries).len();
             if count == 0 {
-                return Err(Error::refused(format!(
-                    "no model: Mimic at {} lists none; add a provider in Mimic",
-                    mimic.url.as_deref().unwrap_or("its address")
-                )));
+                return Err(Error::refused(mimic.detail.clone().unwrap_or_else(|| {
+                    "OMP lists no available models; configure a provider or sign in with OMP"
+                        .to_owned()
+                })));
             }
             Ok(format!("{count} models"))
-        }
-        .await;
+        });
         (counted, mimic)
     };
     let (host, (models, mimic)) = tokio::join!(host, models);

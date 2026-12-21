@@ -376,6 +376,39 @@ async fn post_new_refused_by_the_agent_keeps_the_recorded_session_file() {
 }
 
 #[tokio::test]
+async fn setup_accepts_native_omp_models_without_mimic_but_not_a_stale_mimic_listing() {
+    use crate::api::setup::{CatalogFn, CheckId, preflight};
+    use crate::catalog::CatalogEntry;
+    use crate::mimic::state::Standing;
+    use std::sync::Arc;
+
+    let fixture = Fixture::new();
+    let deps = fixture.deps();
+    for native in [true, false] {
+        let catalog: CatalogFn = Arc::new(move || {
+            Box::pin(async move {
+                let mut entries = vec![CatalogEntry::new("mimic", "stale")];
+                if native {
+                    entries.push(CatalogEntry::new("openai-codex", "gpt-6.2-sol"));
+                }
+                Ok(entries)
+            })
+        });
+        let result = preflight(&deps, Some(&catalog)).await;
+        let models = result
+            .checks
+            .iter()
+            .find(|check| check.id == CheckId::Models)
+            .unwrap();
+        assert_eq!(result.mimic, Standing::Unconfigured);
+        assert_eq!(models.ok, native);
+        if native {
+            assert_eq!(models.detail, "1 models");
+        }
+    }
+}
+
+#[tokio::test]
 async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_sessions_row() {
     let (f, api, _) = world(None);
     let res = post(

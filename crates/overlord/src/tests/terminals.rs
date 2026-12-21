@@ -516,7 +516,7 @@ fn the_shell_is_the_users_login_shell_with_its_context_and_without_overlords_sec
         ticket: Some("fix-login".into()),
         branch: Some("feat/fix-login".into()),
     };
-    let spec = shell_spec(&env, &place, None, 100, 30);
+    let spec = shell_spec(&env, &place, 100, 30);
     assert_eq!(
         (spec.program.as_str(), spec.args.as_slice()),
         ("/opt/homebrew/bin/fish", &["-l".to_owned()][..])
@@ -542,7 +542,7 @@ fn the_shell_is_the_users_login_shell_with_its_context_and_without_overlords_sec
         branch: None,
         ..place
     };
-    let spec = shell_spec(&Env::empty(), &main, None, 80, 24);
+    let spec = shell_spec(&Env::empty(), &main, 80, 24);
     assert!(spec.program.starts_with("/bin/"), "{}", spec.program);
     assert!(
         !spec
@@ -664,53 +664,129 @@ async fn a_resize_is_bounded_as_an_open_is() {
 }
 
 #[test]
-fn a_command_runs_first_in_the_login_shell_its_words_as_arguments_fish_included() {
+fn fish_is_the_login_shell_after_native_omp_with_its_overlays() {
     use crate::terminal::{OmpCommand, ProviderId};
-    let place = Place {
-        cwd: "/w".into(),
+
+    let dir = tempfile::tempdir().unwrap();
+    let env = contained_test_env(dir.path())
+        .with("SHELL", "/usr/bin/fish")
+        .with("OVERLORD_OMP", "/bin/sh")
+        .with("PI_CONFIG_FILES", "/prior overlay.yml")
+        .with("XDG_CONFIG_HOME", "/omp xdg config");
+    let login = OmpCommand::Login {
+        provider: Some(ProviderId::parse("openai-codex-device").unwrap()),
+    };
+    let fish = shell_spec(&env, &command_place(dir.path()), 80, 24)
+        .with_omp(&env, login)
+        .unwrap();
+    assert_eq!(fish.program, "/bin/sh");
+    assert_eq!(fish.args[3..], ["/bin/sh", "login", "openai-codex-device"]);
+    let overlay = crate::omp::omp_dir(&env).join("config.yml");
+    let vars: std::collections::BTreeMap<_, _> = fish.env.into_iter().collect();
+    assert_eq!(vars["SHELL"], "/usr/bin/fish");
+    assert_eq!(vars["XDG_CONFIG_HOME"], "/omp xdg config");
+    assert_eq!(
+        vars["PI_CONFIG_FILES"],
+        format!("/prior overlay.yml:{}", overlay.display())
+    );
+    assert!(ProviderId::parse("$(id)").is_err());
+}
+
+fn contained_test_env(dir: &std::path::Path) -> Env {
+    Env::empty()
+        .with("HOME", dir.to_string_lossy())
+        .with("OVERLORD_ROOT", dir.join("over lord").to_string_lossy())
+        .with(
+            "OVERLORD_AGENT_DIR",
+            dir.join("agent files").to_string_lossy(),
+        )
+}
+
+fn command_place(dir: &std::path::Path) -> Place {
+    Place {
+        cwd: dir.to_str().unwrap().into(),
         title: "Lead".into(),
         workspace: "/k".into(),
         session: Some("Lead".into()),
         ticket: None,
         branch: None,
-    };
-    let login = OmpCommand::Login {
-        provider: Some(ProviderId::parse("openai-codex").unwrap()),
-    };
-    let fish = shell_spec(
-        &Env::empty().with("SHELL", "/usr/bin/fish"),
-        &place,
-        Some(&login),
-        80,
-        24,
-    );
+    }
+}
+
+#[test]
+fn the_omp_child_reads_the_contained_credentials_but_the_shell_never_inherits_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::terminal::OmpCommand;
+
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("test shell");
+    let omp = dir.path().join("test omp");
+    let scripts = [
+        (
+            &shell,
+            r#"#!/bin/sh
+printf 'shell <%s> <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OVERLORD_TOKEN" "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_TOKEN"
+"#,
+        ),
+        (
+            &omp,
+            r#"#!/bin/sh
+printf 'omp <%s> <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OMP_AUTH_ENCRYPT" "$OMP_PROFILE" "$OVERLORD_TOKEN"
+printf 'auth <%s> <%s> <%s> <%s>\n' "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_URL" "$OMP_AUTH_BROKER_TOKEN" "$OP_SERVICE_ACCOUNT_TOKEN"
+printf 'arg <%s>\n' "$@"
+"#,
+        ),
+    ];
+    for (path, script) in scripts {
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let env = contained_test_env(dir.path())
+        .with("SHELL", shell.to_string_lossy())
+        .with("PATH", dir.path().to_string_lossy())
+        .with("OVERLORD_OMP", "test omp")
+        .with("OVERLORD_TOKEN", "daemon-secret")
+        .with("EXAMPLE_PROVIDER_API_KEY", "fixture-provider")
+        .with("OMP_AUTH_BROKER_URL", "https://broker.example.test")
+        .with("OMP_AUTH_BROKER_TOKEN", "fixture-broker")
+        .with("OP_SERVICE_ACCOUNT_TOKEN", "vault-secret")
+        .with("OMP_PROFILE", "inherited-profile")
+        .with("OMP_CREDENTIAL_KEY_FILE", "/not-the-managed-key");
+    let session_file = "/a session/$(not a command); 'quoted'.jsonl";
+    let spec = shell_spec(&env, &command_place(dir.path()), 80, 24)
+        .with_omp(
+            &env,
+            OmpCommand::Resume {
+                session_file: session_file.into(),
+            },
+        )
+        .unwrap();
+    for secret in [
+        "daemon-secret",
+        "fixture-provider",
+        "fixture-broker",
+        "vault-secret",
+    ] {
+        assert!(!format!("{spec:?}").contains(secret));
+    }
+
+    let output = std::process::Command::new(&spec.program)
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(spec.env)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let omp_dir = crate::omp::omp_dir(&env);
     assert_eq!(
-        fish.args,
-        [
-            "-l",
-            "-c",
-            "$argv; exec $SHELL -l",
-            "omp",
-            "login",
-            "openai-codex"
-        ]
+        std::str::from_utf8(&output.stdout).unwrap(),
+        format!(
+            "omp <{}> <{}> <1> <> <>\nauth <fixture-provider> <https://broker.example.test> <fixture-broker> <>\narg <--config>\narg <{}>\narg <-r>\narg <{session_file}>\nshell <> <> <> <> <>\n",
+            overlord_core::version::agent_dir(&env).display(),
+            crate::omp::credential_key_file(&env).display(),
+            omp_dir.join("config.yml").display(),
+        )
     );
-    let zsh = shell_spec(
-        &Env::empty().with("SHELL", "/bin/zsh"),
-        &place,
-        Some(&OmpCommand::Interactive),
-        80,
-        24,
-    );
-    assert_eq!(
-        zsh.args,
-        [
-            "-l",
-            "-c",
-            "\"$@\"; exec \"$SHELL\" -l",
-            "overlord-terminal",
-            "omp"
-        ]
-    );
-    assert!(ProviderId::parse("$(id)").is_err());
 }

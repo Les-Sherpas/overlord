@@ -49,14 +49,16 @@ pub async fn run(env: &Env) -> Outcome {
 /// The address and the key an older `models.yml`'s `mimic` provider gives; the outcome [`run`] answers when it gives
 /// none.
 async fn older_provider(env: &Env) -> Result<(String, String), Outcome> {
-    let Ok(text) = std::fs::read_to_string(models_yml::file(env)) else {
-        return Err(Outcome::Skipped("no models.yml"));
+    let (path, text) = match models_yml::read_active(env) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Err(Outcome::Skipped("no models.yml")),
+        Err(e) => return Err(Outcome::Failed(e.report())),
     };
-    if text.starts_with(models_yml::HEADER) {
+    if models_yml::generated(&text) {
         // overlordd's own file (mimic.url cleared by hand since): no older install to take from.
         return Err(Outcome::Skipped("models.yml is overlordd's own"));
     }
-    let Some(legacy) = models_yml::legacy_mimic(&text) else {
+    let Some(legacy) = models_yml::legacy_mimic(&path, &text) else {
         return Err(Outcome::Skipped("models.yml has no mimic provider"));
     };
     let url = config::normalize_url(&legacy.base_url)

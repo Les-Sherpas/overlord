@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::{Catalog, enabled_models, fetch_catalog, thinking_note, validate_model};
+use super::models::{Catalog, enabled_models, fetch_catalog, resolve_enabled};
 use super::panes::session_dir;
 use super::restore::restore_one;
 use crate::future::BoxFuture;
@@ -23,7 +23,7 @@ use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
 use crate::role_models::launch_model;
 use crate::session_files::session::SessionModel;
-use crate::session_host::{AgentProcess, Launch, PROGRAM, SessionPane, agent_pid, argv_model};
+use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model};
 use crate::store::overrides::drop_override;
 use crate::store::sessions;
 use crate::store::sessions::{
@@ -66,17 +66,6 @@ impl CatalogSource for LiveCatalog {
             let all = fetch_catalog(&self.env).await?;
             Ok(enabled_models(&all))
         })
-    }
-}
-
-/// A catalog given whole: a test's, or one already read.
-#[derive(Debug, Clone)]
-pub struct FixedCatalog(pub Catalog);
-
-impl CatalogSource for FixedCatalog {
-    fn catalog(&self) -> BoxFuture<'_, Catalog> {
-        let catalog = self.0.clone();
-        Box::pin(async move { Ok(catalog) })
     }
 }
 
@@ -259,7 +248,9 @@ enum Live {
     Running {
         target: Target,
         pane_id: String,
-        pane: SessionPane,
+        program: Option<String>,
+        session: Option<String>,
+        named: Option<SessionModel>,
     },
     Back(Value),
 }
@@ -284,11 +275,12 @@ async fn live_target(
         )));
     }
     let target = relaunch_target(&s.db(), key, name, s.now())?;
-    if !model.is_empty()
-        && let Some(catalog) = &options.catalog
-    {
-        validate_model(model, &catalog.catalog().await?)?;
-    }
+    let named = match &options.catalog {
+        Some(catalog) if !model.is_empty() => {
+            Some(resolve_enabled(model, &catalog.catalog().await?)?)
+        }
+        _ => None,
+    };
     let pane_id = target.pane.clone().filter(|p| !p.is_empty());
     if pane_id.is_some() && pane_id == main.pane {
         return Err(Error::refused(format!(
@@ -317,7 +309,9 @@ async fn live_target(
     Ok(Live::Running {
         target,
         pane_id,
-        pane,
+        program: pane.session,
+        session: pane.env_session.and_then(|s| s.value),
+        named,
     })
 }
 
@@ -428,29 +422,31 @@ async fn relaunch_model(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p) = match live_target(s, key, name, model, recording, options).await? {
-        Live::Back(result) => return Ok(result),
-        Live::Running {
-            target,
-            pane_id,
-            pane,
-        } => (target, pane_id, pane),
-    };
-    let session = p.env_session.as_ref().and_then(|s| s.value.clone());
+    let (target, pane_id, program, session, named) =
+        match live_target(s, key, name, model, recording, options).await? {
+            Live::Back(result) => return Ok(result),
+            Live::Running {
+                target,
+                pane_id,
+                program,
+                session,
+                named,
+            } => (target, pane_id, program, session, named),
+        };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
-    if p.session.is_none() && pid.is_none() {
+    if program.is_none() && pid.is_none() {
         let why = format!("no agent runs in {pane_id}");
         return bring_back(s, key, name, model, recording, &why).await;
     }
     let (Some(session), Some(pid), true) = (
         session.clone().filter(|s| !s.is_empty()),
         pid,
-        p.session.as_deref() == Some(PROGRAM),
+        program.as_deref() == Some(PROGRAM),
     ) else {
         return Err(Error::refused(format!(
             "no session to keep in {pane_id} (agent {}, session {}, pid {})",
-            quoted_or_none(p.session.as_deref()),
+            quoted_or_none(program.as_deref()),
             quoted_or_none(session.as_deref()),
             pid_or_none(pid)
         )));
@@ -474,7 +470,7 @@ async fn relaunch_model(
     } else {
         model.to_owned()
     };
-    let want = resolve_named(s, &launched).await?;
+    let want = resolve_named(s, &launched, named.filter(|_| launched == model)).await?;
     if !keep && let Some(want) = &want {
         return switch_in_place(s, &run, model, &launched, want, temporary).await;
     }
@@ -491,8 +487,7 @@ async fn relaunch_model(
     .await
 }
 
-/// `relaunch_model`, with the catalog read once for its check and for `thinking`: what the agent really runs when
-/// `model` names a thinking level the model does not serve, since the agent clamps it down rather than refusing it.
+/// Switch through OMP and clear a previously recorded temporary fallback on a manual switch.
 pub async fn set_model(
     s: &Swarm,
     key: &str,
@@ -500,26 +495,10 @@ pub async fn set_model(
     model: &str,
     options: &SetModelOptions,
 ) -> Result<Value, Error> {
-    let catalog = match (&options.catalog, model.is_empty()) {
-        (Some(source), false) => Some(source.catalog().await?),
-        _ => None,
-    };
-    let once = SetModelOptions {
-        catalog: catalog
-            .clone()
-            .map(|c| -> Arc<dyn CatalogSource> { Arc::new(FixedCatalog(c)) }),
-        ..options.clone()
-    };
-    let mut out = relaunch_model(s, key, name, model, &once).await?;
+    let out = relaunch_model(s, key, name, model, options).await?;
     // A model set by hand is permanent: the provider fallback's override is over, whatever it covered.
     if !options.temporary {
         drop_override(&s.db(), key, name)?;
-    }
-    if let Some(catalog) = &catalog
-        && let Some(thinking) = thinking_note(model, catalog)?
-        && let Value::Object(map) = &mut out
-    {
-        map.insert("thinking".to_owned(), Value::from(thinking));
     }
     Ok(out)
 }
@@ -567,36 +546,32 @@ pub async fn restart_session(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p) =
+    let (target, pane_id, program, session, named) =
         match live_target(s, key, name, model.unwrap_or(""), recording, options).await? {
             Live::Back(result) => return Ok(result),
             Live::Running {
                 target,
                 pane_id,
-                pane,
-            } => (target, pane_id, pane),
+                program,
+                session,
+                named,
+            } => (target, pane_id, program, session, named),
         };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
-    if pid.is_some() || p.session.is_some() {
+    if pid.is_some() || program.is_some() {
         if !options.force {
             return Err(Error::refused(format!(
                 "{name}'s pane {pane_id} still runs an agent ({}, pid {}); use set-model, or pass --force to stop \
                  and relaunch it",
-                quoted_or_none(p.session.as_deref()),
+                quoted_or_none(program.as_deref()),
                 pid_or_none(pid)
             )));
         }
-        let (Some(session), Some(running)) = (
-            p.env_session
-                .as_ref()
-                .and_then(|s| s.value.clone())
-                .filter(|s| !s.is_empty()),
-            running,
-        ) else {
+        let (Some(session), Some(running)) = (session.filter(|s| !s.is_empty()), running) else {
             return Err(Error::refused(format!(
                 "no session to keep in {pane_id} (agent {}, pid {})",
-                quoted_or_none(p.session.as_deref()),
+                quoted_or_none(program.as_deref()),
                 pid_or_none(pid)
             )));
         };
@@ -617,7 +592,7 @@ pub async fn restart_session(
                 Ok,
             )?,
         };
-        let want = resolve_named(s, &launched).await?;
+        let want = resolve_named(s, &launched, named).await?;
         let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
         return stop_and_relaunch(
             s,
@@ -630,7 +605,7 @@ pub async fn restart_session(
         )
         .await;
     }
-    let session = match p.env_session.as_ref().and_then(|s| s.value.clone()) {
+    let session = match session {
         Some(session) => Some(session),
         None => sessions::session_file_of(&s.db(), key, name)?,
     };
@@ -644,7 +619,7 @@ pub async fn restart_session(
         Some(m) => m.to_owned(),
         None => recorded_model(&s.db(), key, name, &target, s.now())?,
     };
-    let want = resolve_named(s, &launched).await?;
+    let want = resolve_named(s, &launched, named).await?;
     record_model(s, key, name, model)?;
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
     let seat = Seat {
@@ -674,10 +649,14 @@ pub async fn restart_session(
     }))
 }
 
-/// What `model` resolves to, before anything stops; none for no model.
-async fn resolve_named(s: &Swarm, model: &str) -> Result<Option<SessionModel>, Error> {
-    if model.is_empty() {
-        return Ok(None);
+/// Reuse the validated name, otherwise resolve an inherited or recorded selector before anything stops.
+async fn resolve_named(
+    s: &Swarm,
+    model: &str,
+    named: Option<SessionModel>,
+) -> Result<Option<SessionModel>, Error> {
+    if named.is_some() || model.is_empty() {
+        return Ok(named);
     }
     Ok(Some(s.models.resolve(model).await?))
 }
