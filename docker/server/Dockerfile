@@ -66,6 +66,12 @@ ARG SSM_PLUGIN_SHA256_arm64=487b4480f4f15855f2fe92c83688e727adabd8eba13b89b7e919
 ARG OP_VERSION=2.43.0-1
 ARG OP_SHA256_amd64=97ae1eb3cae259f3c4b8306c9e1a5916ab2f06b0da106185531c4bdda2dceb89
 ARG OP_SHA256_arm64=6d0d28452572e780ee9c552ba11f4c0892d04f660987b9fcd56a054b0b5194d8
+# The team's credential broker client (Les-Sherpas/sesame release assets; SHA256SUMS of the release): a session gets a
+# static secret its gate needs (`sesame get npm-read`) as its machine's workload, SESAME_URL and SESAME_AUTH set by the
+# stack (overlord-ansible) or by overlord-mac-node.
+ARG SESAME_VERSION=0.1.13
+ARG SESAME_SHA256_amd64=a068af0d34fdd41617628d51edec20174231cea62e3ee086bd5f88646eec785e
+ARG SESAME_SHA256_arm64=56dbdeb6a7f893a2e03cf9baf85bb9fdfc8dd98bf5418917d6db0a24c00cd038
 # @bitwarden/cli from npm: npm checks the registry's integrity hash of this exact version.
 ARG BW_VERSION=2026.11.2
 ARG OHMYZSH_COMMIT=8e3f188f0163b652e8c899bc47aae5ba66cfce45
@@ -157,6 +163,9 @@ ARG SSM_PLUGIN_SHA256_arm64
 ARG OP_VERSION
 ARG OP_SHA256_amd64
 ARG OP_SHA256_arm64
+ARG SESAME_VERSION
+ARG SESAME_SHA256_amd64
+ARG SESAME_SHA256_arm64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
  && rm -rf /var/lib/apt/lists/*
@@ -177,6 +186,7 @@ RUN case ${TARGETARCH:-} in amd64 | arm64) ;; *) echo "no pins for TARGETARCH '$
     tar -xJf node.txz --strip-components=1 -C /out/usr/local/node; \
     dl /out/usr/local/bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.${TARGETARCH}" SOPS_SHA256; \
     dl /out/usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" YQ_SHA256; \
+    dl /out/usr/local/bin/sesame "https://github.com/Les-Sherpas/sesame/releases/download/v${SESAME_VERSION}/sesame-linux-${TARGETARCH}" SESAME_SHA256; \
     dl uv.tgz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz" UV_SHA256; \
     tar -xzf uv.tgz --strip-components=1 -C /out/usr/local/bin "uv-${GNU_ARCH}-unknown-linux-gnu/uv" "uv-${GNU_ARCH}-unknown-linux-gnu/uvx"; \
     dl ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${BUN_ARCH}-${ONNXRUNTIME_VERSION}.tgz" ONNXRUNTIME_SHA256; \

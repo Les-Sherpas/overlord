@@ -864,12 +864,21 @@ esac
 `,
     );
     chmodSync(join(orb, "docker"), 0o755);
+    // `sesame keygen <file>`: a key file, and the public half on stdout as the real client prints it; each call logged.
+    writeFileSync(
+      join(orb, "sesame"),
+      `#!/bin/bash
+echo "$@" >>"$HOME/sesame.log"
+[ "$1" = keygen ] && { echo seed >"$2"; echo "public_key: ed25519:PUB"; }
+`,
+    );
+    chmodSync(join(orb, "sesame"), 0o755);
     const conf = join(home, ".config/overlord-mac-node");
     mkdirSync(conf, { recursive: true });
     const secretive = join(home, "secretive.sock");
     writeFileSync(
       join(conf, "config"),
-      `OVERLORD_NODE_CENTRAL=https://c.example\nOVERLORD_NODE_SECRETIVE_SOCKET=${secretive}\n${config}`,
+      `OVERLORD_NODE_NAME=laptop\nOVERLORD_NODE_CENTRAL=https://c.example\nOVERLORD_NODE_SECRETIVE_SOCKET=${secretive}\n${config}`,
     );
     mkdirSync(share(), { recursive: true });
     writeFileSync(
@@ -927,6 +936,36 @@ esac
     // A second `up` keeps the token: the node's container mounts that file.
     expect(up().status).toBe(0);
     expect(readFileSync(tokenPath, "utf8")).toBe(token);
+  });
+
+  it("makes the sessions' broker key once, says its registry entry, and hands compose its file and workload", () => {
+    joined("SESAME_URL=https://sesame.example\n");
+    const run = up();
+    expect(run.status).toBe(0);
+    const conf = join(home, ".config/overlord-mac-node");
+    const keyPath = join(conf, "sessions-sesame.key");
+    expect(readFileSync(keyPath, "utf8")).toBe("seed\n");
+    expect(statSync(keyPath).mode & 0o077).toBe(0);
+    expect(run.stdout.toString()).toContain(
+      'register workload overlord-sessions-laptop with key: { public_key: "ed25519:PUB" }',
+    );
+    expect(nodeEnv()).toContain(
+      `OVERLORD_NODE_NAME=laptop\nOVERLORD_NODE_SESSIONS_SESAME_KEY=${keyPath}\nSESAME_URL=https://sesame.example\n`,
+    );
+    const vars = Object.fromEntries(
+      nodeEnv()
+        .split("\n")
+        .filter((l) => l.includes("="))
+        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+    );
+    const environment = composeFile().services.node?.environment ?? {};
+    expect(interpolate(environment.SESAME_AUTH ?? "", vars)).toBe(
+      "key:overlord-sessions-laptop:/etc/overlord-sessions-sesame.key",
+    );
+    expect(interpolate(environment.SESAME_URL ?? "", vars)).toBe("https://sesame.example");
+    // A second `up` keeps the key: its public half is the registry's.
+    expect(up().status).toBe(0);
+    expect(readFileSync(join(home, "sesame.log"), "utf8").match(/^keygen /gmu)).toHaveLength(1);
   });
 
   it("stops before compose when nothing listens on the helper's port", () => {
@@ -1040,6 +1079,7 @@ printf 'name: hub.tail.example\\nipv6_address: fd7a::7\\nip_address: 100.64.0.7\
     expect(underHome.map((b) => b.replaceAll(real, "~").replaceAll(home, "~")).sort()).toEqual(
       [
         "~/.config/overlord-mac-node/helper.token -> /etc/overlord-mac-helper.token ro",
+        "~/.config/overlord-mac-node/sessions-sesame.key -> /etc/overlord-sessions-sesame.key ro",
         "~/.local/state/overlord-mac-node/upgrade -> /var/lib/overlord-node-upgrade ro",
         "~/.local/state/overlord-mac-node/upgrade/queue -> /var/lib/overlord-node-upgrade/queue",
         "~/.omp/browser-relay/endpoints -> /run/omp-browser-relay/endpoints ro",
