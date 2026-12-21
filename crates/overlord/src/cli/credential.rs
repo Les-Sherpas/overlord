@@ -977,19 +977,20 @@ struct FieldSpec {
 /// The source word that has the user paste a field's value on the node.
 const PASTE: &str = "paste";
 
-/// One `--field` as `<label>=<type>:<source>`. A refusal quotes the label at most, never the rest of the text: a spec
-/// that holds a value where a handle belongs must not have it copied into the answer or the audit row.
-fn parse_field(spec: &str) -> Result<FieldSpec, String> {
-    let shape = "a field is <label>=<type>:<source>, e.g. client_secret=concealed:cap_… or client_id=text:paste";
+/// The `nth` `--field` (from 1) as `<label>=<type>:<source>`. A refusal names the field by its position and quotes none
+/// of its text: a spec holding a value where a handle belongs (in its source, or split anywhere by an `=` of its own)
+/// must not have it copied into the answer or the audit row.
+fn parse_field(nth: usize, spec: &str) -> Result<FieldSpec, String> {
+    let shape =
+        "it is <label>=<type>:<source>, e.g. client_secret=concealed:cap_… or client_id=text:paste";
     let (label, rest) = spec
         .split_once('=')
-        .ok_or_else(|| format!("a field has no `=`: {shape}"))?;
-    let named = label.trim();
+        .ok_or_else(|| format!("field {nth}: {shape}"))?;
     let (kind, source) = rest
         .split_once(':')
-        .ok_or_else(|| format!("field {named:?}: {shape}"))?;
+        .ok_or_else(|| format!("field {nth}: {shape}"))?;
     let kind = FieldKind::parse(kind.trim())
-        .ok_or_else(|| format!("field {named:?}: the type is concealed, text, url or email"))?;
+        .ok_or_else(|| format!("field {nth}: the type is concealed, text, url or email"))?;
     let source = source.trim();
     let handle = if source == PASTE {
         None
@@ -997,7 +998,7 @@ fn parse_field(spec: &str) -> Result<FieldSpec, String> {
         Some(source.to_owned())
     } else {
         return Err(format!(
-            "field {named:?}: the source is a handle capture_secret printed (cap_…) or paste, never a value"
+            "field {nth}: the source is a handle capture_secret printed (cap_…) or paste, never a value"
         ));
     };
     Ok(FieldSpec {
@@ -1033,7 +1034,10 @@ async fn create_verb(mut ctx: Ctx) -> Result<Output, Error> {
     drop(ctx);
     let fields: Result<Vec<FieldSpec>, Error> = specs
         .iter()
-        .map(|s| parse_field(s).map_err(|why| Error::refused(format!("invalid: {why}"))))
+        .enumerate()
+        .map(|(at, s)| {
+            parse_field(at + 1, s).map_err(|why| Error::refused(format!("invalid: {why}")))
+        })
         .collect();
     let mut detail = json!({
         "provider": provider.as_ref().ok().map(|p| p.as_str()),
@@ -1218,13 +1222,19 @@ mod tests {
             "client_secret=concealed:sk-live-VALUE-123",
             "client_secret=sk-live-VALUE-123",
             "sk-live-VALUE-123",
+            "c2stbGl2ZS1WQUxVRS0xMjM=",
+            "https://x.test/?sk-live-VALUE-123=1",
         ] {
-            let why = parse_field(spec).unwrap_err();
-            assert!(!why.contains("sk-live-VALUE-123"), "{spec}: {why}");
+            let why = parse_field(2, spec).unwrap_err();
+            assert!(why.starts_with("field 2: "), "{why}");
+            assert!(
+                !why.contains("sk-live-VALUE-123") && !why.contains("c2stbGl2ZS1WQUxVRS0xMjM"),
+                "{spec}: {why}"
+            );
         }
-        let ok = parse_field("client_id = text : paste").unwrap();
+        let ok = parse_field(1, "client_id = text : paste").unwrap();
         assert_eq!((ok.label.as_str(), ok.handle), ("client_id", None));
-        let held = parse_field("s=concealed:cap_0a1b").unwrap();
+        let held = parse_field(1, "s=concealed:cap_0a1b").unwrap();
         assert_eq!(held.handle.as_deref(), Some("cap_0a1b"));
     }
 
