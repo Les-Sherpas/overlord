@@ -52,6 +52,10 @@ const SHAPELESS: Record<ButtonVariant, boolean> = {
   bare: true,
 };
 
+/** A text button: no border, no padding, no press shift; the line's own size and weight. */
+const FLUSH =
+  "h-auto gap-1 border-0 p-0 font-normal text-[length:inherit] active:not-aria-[haspopup]:translate-y-0";
+
 /**
  * Four heights, by role, each 44px under a coarse pointer, and `flush` for a button inside a line of text. DESIGN.md,
  * Buttons.
@@ -69,7 +73,7 @@ const SIZE = {
   /** 36px: a gate's or sign-in page's one call to action. */
   hero: "h-9 gap-1.5 px-2.5 pointer-coarse:h-11 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
   /** No box: the text's own size, weight and line, for a button inside a sentence or a caption. */
-  flush: "h-auto gap-1 p-0 font-normal text-[length:inherit]",
+  flush: FLUSH,
 } as const;
 
 export type ButtonSize = keyof typeof SIZE;
@@ -82,7 +86,7 @@ const SQUARE: Record<ButtonSize, string> = {
     "size-7 rounded-md pointer-coarse:size-11 in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3.5",
   control: "size-header-control",
   hero: "size-9 pointer-coarse:size-11",
-  flush: "p-0",
+  flush: FLUSH,
 };
 
 export type ButtonLook = {
