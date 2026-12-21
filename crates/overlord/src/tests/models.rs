@@ -177,6 +177,8 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
     std::fs::write(
         &path,
         r#"{"models":[{"provider":"mimic","id":"opus","thinking":["low","medium","high","xhigh","persistent"]},
+            {"provider":"mimic","id":"alias/mimic/opus:persistent","thinking":[]},
+            {"provider":"mimic","id":"alias/mimic/opus:max","thinking":[]},
             {"provider":"mimic","id":"variant","thinking":["persistent"]},
             {"provider":"mimic","id":"variant:persistent","thinking":[]},
             {"provider":"mimic","id":"plain","thinking":[]}]}"#,

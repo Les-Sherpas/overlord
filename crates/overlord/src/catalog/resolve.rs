@@ -46,34 +46,39 @@ pub fn split(selector: &str) -> Option<(String, Option<ThinkingLevel>)> {
     Some((format!("{provider}/{id}"), level))
 }
 
-/// An exact catalog id wins over a colon suffix, as in OMP. Otherwise a final suffix can name a legacy
-/// effort or one OMP advertises for the resolved model. A qualified id can also be the unique tail of a key.
+/// Try exact ids first, literal then with an effort suffix; only then look for a unique tail match.
+/// A suffix is an effort when it names a legacy effort or one OMP advertises for the matched model.
 pub fn resolve_key<'a, 's>(
     entries: impl Iterator<Item = Entry<'a>> + Clone,
     selector: &'s str,
 ) -> Result<(&'a str, Option<&'s str>), CatalogError> {
     let original = selector.trim();
     let literal = original.strip_prefix("omniroute/").unwrap_or(original);
-    if qualified(literal)
-        && let Some((key, _)) = find_key(entries.clone(), literal, selector)?
-    {
+    if !qualified(literal) {
+        return Err(CatalogError::NotQualified {
+            selector: selector.to_owned(),
+        });
+    }
+    if let Some((key, _)) = entries.clone().find(|(key, _)| *key == literal) {
         return Ok((key, None));
     }
-    if let Some((base, suffix)) = literal.rsplit_once(':')
-        && !suffix.is_empty()
-        && !suffix.contains('/')
-        && qualified(base)
+    let suffix = literal
+        .rsplit_once(':')
+        .filter(|(base, suffix)| qualified(base) && !suffix.is_empty() && !suffix.contains('/'));
+    if let Some((base, suffix)) = suffix
+        && let Some((key, levels)) = entries.clone().find(|(key, _)| *key == base)
+        && let Some(level) = effort(suffix, levels)
     {
-        let known = ThinkingLevel::parse(suffix);
-        if let Some((key, levels)) = find_key(entries, base, selector)?
-            && (known.is_some() || levels.iter().any(|name| name == suffix))
-        {
-            let level = match known {
-                Some(level) => level.name(),
-                None => suffix,
-            };
-            return Ok((key, Some(level)));
-        }
+        return Ok((key, Some(level)));
+    }
+    if let Some((key, _)) = find_key(entries.clone(), literal, selector)? {
+        return Ok((key, None));
+    }
+    if let Some((base, suffix)) = suffix
+        && let Some((key, levels)) = find_key(entries, base, selector)?
+        && let Some(level) = effort(suffix, levels)
+    {
+        return Ok((key, Some(level)));
     }
     if split(selector).is_none() {
         return Err(CatalogError::NotQualified {
@@ -83,6 +88,13 @@ pub fn resolve_key<'a, 's>(
     Err(CatalogError::Unknown {
         selector: selector.to_owned(),
     })
+}
+
+fn effort<'s>(suffix: &'s str, levels: &[String]) -> Option<&'s str> {
+    match ThinkingLevel::parse(suffix) {
+        Some(level) => Some(level.name()),
+        None => levels.iter().any(|name| name == suffix).then_some(suffix),
+    }
 }
 
 fn qualified(selector: &str) -> bool {
