@@ -1537,7 +1537,7 @@ async fn a_dead_holder_is_relaunched_once_its_death_is_confirmed_and_told_so_in_
 
 #[tokio::test]
 async fn a_holder_dead_again_within_the_window_gets_one_broken_agent_card_and_no_second_relaunch() {
-    let fx = Fixture::new().dead_host();
+    let mut fx = Fixture::new().dead_host();
     let t0 = t0();
     fx.pass(t0).await;
     let relaunched = t0 + DEAD_CONFIRM_SECONDS;
@@ -1559,10 +1559,34 @@ async fn a_holder_dead_again_within_the_window_gets_one_broken_agent_card_and_no
     fx.pass(relaunched + 3600.0 + DEAD_CONFIRM_SECONDS).await;
     assert_eq!(fx.relaunch.calls().len(), 1);
     assert_eq!(died_again(&fx), 1);
+    // A host that does not answer says nothing: the card stays.
+    let up = std::mem::replace(&mut fx.rpc, FakeHost::down());
+    fx.pass(relaunched + 5400.0).await;
+    assert_eq!(died_again(&fx), 1);
+    fx.rpc = up;
     // Someone restarts it: the card ends.
     fx.revive();
     fx.pass(relaunched + 7200.0).await;
     assert_eq!(died_again(&fx), 0);
+}
+
+#[tokio::test]
+async fn the_relaunch_window_counts_from_the_death_not_from_its_confirmation() {
+    let fx = Fixture::new().dead_host();
+    let t0 = t0();
+    fx.pass(t0).await;
+    let relaunched = t0 + DEAD_CONFIRM_SECONDS;
+    fx.pass(relaunched).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    // Seen dead again a minute inside the 30-minute window, confirmed only past it.
+    fx.pass(relaunched + 1740.0).await;
+    fx.pass(relaunched + 1740.0 + DEAD_CONFIRM_SECONDS).await;
+    assert_eq!(fx.relaunch.calls().len(), 1);
+    assert!(
+        cards_of_a(&fx).contains(&("broken-agent".to_owned(), "agent-died-again".to_owned())),
+        "{:?}",
+        cards_of_a(&fx)
+    );
 }
 
 #[tokio::test]

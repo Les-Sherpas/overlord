@@ -280,29 +280,42 @@ pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
 
 // ── 1. dead holders ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// Why the session host says `pane`'s agent is gone; none while it runs (a hibernated session reads running) or when the
-/// host does not answer.
-async fn death_of(rpc: &dyn Backend, pane: &str) -> Option<String> {
+/// What the session host says of a pane's agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AgentRead {
+    /// Its child runs (a hibernated session reads running).
+    Running,
+    /// Gone, and why.
+    Dead(String),
+    /// The host did not answer, or knows the pane with no status: nothing is concluded.
+    Unknown,
+}
+
+async fn read_agent(rpc: &dyn Backend, pane: &str) -> AgentRead {
     let reply = match rpc.status(pane).await {
         Ok(reply) => reply,
         Err(e) => {
             tracing::info!("supervisor: status {pane}: {}", e.message());
-            return None;
+            return AgentRead::Unknown;
         }
     };
     if !reply.known {
-        return Some(format!(
+        return AgentRead::Dead(format!(
             "the session host no longer knows its pane `{pane}`"
         ));
     }
-    let status = reply.status?;
-    if status.running {
-        return None;
+    match reply.status {
+        None => AgentRead::Unknown,
+        Some(status) if status.running => AgentRead::Running,
+        Some(status) => AgentRead::Dead(status.failed.map_or_else(
+            || "its agent process exited".to_owned(),
+            |why| {
+                format!(
+                    "its agent process exited and the session host stopped restarting it: {why}"
+                )
+            },
+        )),
     }
-    Some(status.failed.map_or_else(
-        || "its agent process exited".to_owned(),
-        |why| format!("its agent process exited and the session host stopped restarting it: {why}"),
-    ))
 }
 
 /// When overlord last relaunched `session`, if ever.
@@ -352,15 +365,21 @@ async fn relaunch_dead(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>,
             d.seams.dead.forget(key, session);
             continue;
         }
-        let Some(why) = death_of(d.rpc, pane).await else {
-            d.seams.dead.forget(key, session);
-            let db = lock(d.push.db);
-            for t in &held {
-                clear_broken(&db, key, &t.slug, DIED_AGAIN_CAUSE, now)?;
+        let why = match read_agent(d.rpc, pane).await {
+            AgentRead::Dead(why) => why,
+            AgentRead::Unknown => continue,
+            AgentRead::Running => {
+                d.seams.dead.forget(key, session);
+                let db = lock(d.push.db);
+                for t in &held {
+                    clear_broken(&db, key, &t.slug, DIED_AGAIN_CAUSE, now)?;
+                }
+                continue;
             }
-            continue;
         };
-        if now - d.seams.dead.first(key, session, now) < DEAD_CONFIRM_SECONDS {
+        // The death counts from its first sighting: the confirmation delay never shortens the relaunch window.
+        let died = d.seams.dead.first(key, session, now);
+        if now - died < DEAD_CONFIRM_SECONDS {
             continue;
         }
         if held.iter().any(|t| {
@@ -378,12 +397,12 @@ async fn relaunch_dead(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>,
         )?;
         let last = last_relaunch(&lock(d.push.db), key, session)?;
         if let Some(last) = last
-            && now - last < window
+            && died - last < window
         {
             let prose = format!(
                 "{session}'s agent is gone again ({why}), {} min after overlord relaunched it at {}: overlord stops \
                  relaunching it. Find why it dies (its session file's tail), then restart it by hand (`session_restart`).",
-                minutes(now - last),
+                minutes(died - last),
                 iso(Some(last)).unwrap_or_default()
             );
             open_broken(
