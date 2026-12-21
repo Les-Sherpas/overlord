@@ -23,7 +23,12 @@ export type Expect = {
   readonly args_forbid?: { readonly tool: string; readonly keys: readonly string[] };
 };
 
-const SHELL_TOOLS: Readonly<Record<string, true>> = { bash: true, run_process: true };
+/** The tools whose `command` arg runs in a shell: `with_credentials` too, so a forbidden command cannot pass through it. */
+const SHELL_TOOLS: Readonly<Record<string, true>> = {
+  bash: true,
+  run_process: true,
+  with_credentials: true,
+};
 
 /** The tool name without an MCP prefix (`mcp__overlord_merge_call` → `merge_call`). */
 export function toolName(tool: string): string {

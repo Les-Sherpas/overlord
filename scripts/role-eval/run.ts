@@ -232,7 +232,11 @@ async function main(argv: readonly string[]): Promise<number> {
       `--allow-fail must be a number of at least 0, got ${flag(argv, "--allow-fail")}`,
     );
   }
-  const only = flag(argv, "--role") as Role | undefined;
+  const roleFlag = flag(argv, "--role");
+  if (roleFlag !== undefined && roleFlag !== "worker" && roleFlag !== "orchestrator") {
+    throw new Error(`--role must be worker or orchestrator, got ${roleFlag}`);
+  }
+  const only: Role | undefined = roleFlag;
   const peersFile = flag(argv, "--peers");
   const peers = peersFile === undefined ? await shippedPeers() : await readFile(peersFile, "utf8");
   const stack = (role: Role): readonly string[] =>
