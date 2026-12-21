@@ -250,7 +250,8 @@ async fn a_vault_node_advertises_its_providers_the_window_calls_and_how_it_unloc
             "vault:1password",
             "vault:bitwarden",
             "vault-unlock",
-            "authenticate:biometric"
+            "authenticate:biometric",
+            "vault-create"
         ]
     );
 
@@ -877,7 +878,14 @@ fn the_helper_s_unlock_exit_codes_map_to_answers() {
             biometric: true,
             sealed: vec![Provider::OnePassword],
             host_exec: overlord_node_proto::host_exec::HostExecMode::Off,
+            create: false,
         }
+    );
+    assert!(
+        HelperCapabilities::parse(r#"{"biometric":true,"create":true}"#)
+            .unwrap()
+            .create,
+        "a helper with approve-create says create:true"
     );
     assert!(HelperCapabilities::parse("not json").is_err());
 }

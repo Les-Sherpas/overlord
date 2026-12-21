@@ -63,13 +63,16 @@ pub enum Asked {
 }
 
 /// What the Mac's helper reports it can unlock (`capabilities`, the vault token's): whether Touch ID can decrypt
-/// now, which providers have a sealed password, and the Mac's own floor for `host-exec`.
+/// now, which providers have a sealed password, the Mac's own floor for `host-exec`, and whether it draws a create's
+/// approval (`approve-create`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperCapabilities {
     pub biometric: bool,
     pub sealed: Vec<Provider>,
     /// The Mac's `OVERLORD_MAC_HOST_EXEC` floor; `off` from a helper without `host-exec`, which reports none.
     pub host_exec: HostExecMode,
+    /// The helper has `approve-create`; false from a helper predating it, which reports none.
+    pub create: bool,
 }
 
 impl Default for HelperCapabilities {
@@ -78,13 +81,14 @@ impl Default for HelperCapabilities {
             biometric: false,
             sealed: Vec::new(),
             host_exec: HostExecMode::Off,
+            create: false,
         }
     }
 }
 
 impl HelperCapabilities {
-    /// `capabilities`' stdout: `{"biometric":bool,"providers":{"1password":{"sealed":bool},…},"host_exec":"<mode>"}`,
-    /// other fields ignored; a `host_exec` absent or no mode is `off`.
+    /// `capabilities`' stdout: `{"biometric":bool,"providers":{"1password":{"sealed":bool},…},"host_exec":"<mode>",
+    /// "create":bool}`, other fields ignored; a `host_exec` absent or no mode is `off`, a `create` absent false.
     pub fn parse(stdout: &str) -> Result<HelperCapabilities, String> {
         #[derive(serde::Deserialize)]
         struct Sealed {
@@ -99,6 +103,8 @@ impl HelperCapabilities {
             providers: std::collections::BTreeMap<String, Sealed>,
             #[serde(default)]
             host_exec: Option<String>,
+            #[serde(default)]
+            create: bool,
         }
         let reported: Reported = serde_json::from_str(stdout.trim())
             .map_err(|e| format!("the helper's capabilities are not JSON: {e}"))?;
@@ -113,6 +119,7 @@ impl HelperCapabilities {
                 .as_deref()
                 .and_then(HostExecMode::parse)
                 .unwrap_or(HostExecMode::Off),
+            create: reported.create,
         })
     }
 }
@@ -130,6 +137,39 @@ pub enum UnlockAnswer {
     Rekey,
     /// age or its plugin failed otherwise: their words.
     Failed(String),
+}
+
+/// The user's answer to a create's approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// Approved in the dialog, then Touch ID.
+    Approved,
+    /// Denied in the dialog.
+    Denied,
+    /// Touch ID cancelled.
+    Cancelled,
+    TimedOut,
+    /// Touch ID cannot run now (no sensor, the lid closed, no finger enrolled), or no helper.
+    Unavailable,
+}
+
+/// One field a paste prompt asks for: hidden (`concealed`, taken as typed) or shown (spaces around it dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteField {
+    pub label: String,
+    pub hidden: bool,
+}
+
+/// The most fields one paste prompt (the helper's `ask`) shows.
+pub const PASTE_FIELDS_MAX: usize = 4;
+
+/// The user's answer to a paste prompt.
+#[derive(Debug)]
+pub enum Pasted {
+    /// One value per field, in their order.
+    Given(Vec<Secret>),
+    Cancelled,
+    TimedOut,
 }
 
 /// The machine's unlock, reseal and prompt.
@@ -157,6 +197,18 @@ pub trait VaultPlatform: Send + Sync + fmt::Debug {
 
     /// A native prompt titled `title` for a `kind`, at most `timeout`.
     fn ask<'a>(&'a self, title: &'a str, kind: AskKind, timeout: Duration) -> Pending<'a, Asked>;
+
+    /// A create's approval: `text` in a dialog the user approves or denies, then a fresh Touch ID; at most `timeout`.
+    fn approve_create<'a>(&'a self, text: &'a str, timeout: Duration) -> Pending<'a, Approval>;
+
+    /// One window titled `title` under `message`, asking for `fields` (1 to [`PASTE_FIELDS_MAX`]); at most `timeout`.
+    fn paste<'a>(
+        &'a self,
+        title: &'a str,
+        message: &'a str,
+        fields: &'a [PasteField],
+        timeout: Duration,
+    ) -> Pending<'a, Pasted>;
 
     /// Run `request` on the Mac itself, as its user ([`super::host_exec`]): the Mac confirms it as its mode says.
     fn host_exec<'a>(&'a self, request: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer>;
@@ -206,6 +258,20 @@ impl VaultPlatform for NoHelper {
 
     fn ask<'a>(&'a self, _: &'a str, _: AskKind, _: Duration) -> Pending<'a, Asked> {
         Box::pin(std::future::ready(Asked::Cancelled))
+    }
+
+    fn approve_create<'a>(&'a self, _: &'a str, _: Duration) -> Pending<'a, Approval> {
+        Box::pin(std::future::ready(Approval::Unavailable))
+    }
+
+    fn paste<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a [PasteField],
+        _: Duration,
+    ) -> Pending<'a, Pasted> {
+        Box::pin(std::future::ready(Pasted::Cancelled))
     }
 
     fn host_exec<'a>(&'a self, _: HostExecRequest<'a>) -> Pending<'a, HostExecAnswer> {
@@ -363,6 +429,41 @@ fn parse_answer(answer: &[u8]) -> Result<HelperRun, String> {
     })
 }
 
+/// `approve-create`'s exit code as an answer: 0 approved; 1 denied, or cancelled when stderr says so; 2 timed out; 4
+/// unavailable; anything else (a usage error, a helper without it) unavailable.
+pub(crate) fn approval_of(run: &HelperRun) -> Approval {
+    match run.code {
+        Some(0) => Approval::Approved,
+        Some(1) if run.stderr.contains("cancelled") => Approval::Cancelled,
+        Some(1) => Approval::Denied,
+        Some(2) => Approval::TimedOut,
+        code => {
+            tracing::warn!(
+                "node vault: the helper's approve-create exited {code:?}: {}",
+                super::cli::cut(&run.stderr)
+            );
+            Approval::Unavailable
+        }
+    }
+}
+
+/// `ask`'s answer for `count` fields: 0 one value a line in their order, 2 timed out, anything else cancelled; a
+/// count of lines other than `count` is cancelled too (a value holding a line break, which the helper refuses).
+pub(crate) fn pasted_of(run: &HelperRun, count: usize) -> Pasted {
+    match run.code {
+        Some(0) => {
+            let values: Vec<Secret> = run.stdout.split('\n').map(Secret::new).collect();
+            if values.len() == count && values.iter().all(|v| !v.is_empty()) {
+                Pasted::Given(values)
+            } else {
+                Pasted::Cancelled
+            }
+        }
+        Some(2) => Pasted::TimedOut,
+        _ => Pasted::Cancelled,
+    }
+}
+
 /// `unlock`'s exit code and output as an answer: 0 the password on stdout, 1 cancelled, 2 timed out, 4 unavailable,
 /// 5 rekey, 6 failed (age's words on stderr); anything else failed.
 pub(crate) fn unlock_answer(run: HelperRun) -> UnlockAnswer {
@@ -474,6 +575,48 @@ impl VaultPlatform for MacHelper {
                 Some(0) if !run.stdout.is_empty() => Asked::Given(Secret::new(run.stdout)),
                 Some(2) => Asked::TimedOut,
                 _ => Asked::Cancelled,
+            }
+        })
+    }
+
+    fn approve_create<'a>(&'a self, text: &'a str, timeout: Duration) -> Pending<'a, Approval> {
+        Box::pin(async move {
+            let seconds = timeout.as_secs().to_string();
+            let args = [
+                "approve-create",
+                "--title",
+                "Overlord asks to create a vault item",
+                "--timeout",
+                &seconds,
+            ];
+            match self.run(&args, Some(text.as_bytes()), timeout).await {
+                Some(run) => approval_of(&run),
+                None => Approval::TimedOut,
+            }
+        })
+    }
+
+    fn paste<'a>(
+        &'a self,
+        title: &'a str,
+        message: &'a str,
+        fields: &'a [PasteField],
+        timeout: Duration,
+    ) -> Pending<'a, Pasted> {
+        Box::pin(async move {
+            let seconds = timeout.as_secs().to_string();
+            let specs: Vec<String> = fields
+                .iter()
+                .map(|f| format!("{}:{}", if f.hidden { "password" } else { "code" }, f.label))
+                .collect();
+            let mut args = vec!["ask", "--title", title, "--message", message];
+            for spec in &specs {
+                args.extend(["--field", spec.as_str()]);
+            }
+            args.extend(["--timeout", &seconds]);
+            match self.run(&args, None, timeout).await {
+                Some(run) => pasted_of(&run, fields.len()),
+                None => Pasted::TimedOut,
             }
         })
     }

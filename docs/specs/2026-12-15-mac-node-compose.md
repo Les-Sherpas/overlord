@@ -55,8 +55,11 @@ response: <exit code>\n <stdout base64>\n <stderr base64>\n
 
 Two tokens, each with its row of subcommands (the vault's biometric unlock design §4): the node token
 (`helper.token`, which the node container's sessions can read) may call `ask` and `confirm`; the vault token (`vault.token`, mounted into the vault node alone, named by
-`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `capabilities`, `keygen`, `seal`, `unlock`, `forget`,
-`host-exec`, `host-exec-lock`. `ask` and `confirm` are the Swift helper's; the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
+`OVERLORD_MAC_HELPER_VAULT_TOKEN_FILE`) may call `ask`, `approve-create`, `capabilities`, `keygen`, `seal`, `unlock`,
+`forget`, `host-exec`, `host-exec-lock`. `ask`, `confirm` and `approve-create` are the Swift helper's (`approve-create`:
+a vault item's creation, its text on stdin, shown in `confirm`'s dialog, then approved with a fresh Touch ID evaluation,
+biometrics only; on the vault token's row alone, since the node's sessions can read the node token; `capabilities`
+answers `"create":true` so the vault node advertises it); the vault's are `overlord-mac-vault`'s (age and age-plugin-se, a Secure Enclave key with
 current-biometry access control, one identity and one sealed file per provider; the header of that script is their
 contract, exit codes included); `host-exec` and `host-exec-lock` are `overlord-mac-host-exec`'s (§2a). The wrapper refuses a subcommand off the token's row, any unknown one, more than 16
 arguments, a bad magic line, a wrong token, and every request while both token files hold the same token. Secrets

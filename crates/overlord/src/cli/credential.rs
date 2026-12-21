@@ -8,8 +8,14 @@
 //!
 //! A window is workspace-wide: every allowed caller finds and reads through it until it closes.
 //!
-//! Every call leaves a `web_audit` row (`vault.search`, `vault.use`, `vault.unlock`, `vault.lock`, `vault.get`): the
-//! refs, the command, its directory and how it ended, through the cleaner; never a value.
+//! Writing (ticket `vault-write-tool`): `credential capture` (`capture_secret`) keeps a value a session's script read
+//! (a page in its browser) under a handle ([`crate::vault::capture`]); `credential create` (`create_credential`) asks
+//! the window's node to create one item from handles and values the user pastes on the Mac, after a Touch ID approval
+//! there. Create only: never an update, never a delete.
+//!
+//! Every call leaves a `web_audit` row (`vault.search`, `vault.use`, `vault.unlock`, `vault.lock`, `vault.get`,
+//! `vault.capture`, `vault.create`): the refs, the command, its directory, the labels and how it ended, through the
+//! cleaner; never a value.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,7 +27,8 @@ use overlord_core::clean::{Cleaner, output_transform};
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_db::Db;
 use overlord_node_proto::vault::{
-    Provider, UNLOCK_WITHIN_S, VaultAnswer, VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S,
+    APPROVE_WITHIN_S, FieldKind, ItemCategory, NewField, Provider, UNLOCK_WITHIN_S, VaultAnswer,
+    VaultCall, VaultRefusal, WINDOW_MAX_S, WINDOW_MIN_S,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +64,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("credential search", Handler::async_fn(search_verb))?;
     registry.set("credential run", Handler::async_fn(run_verb))?;
     registry.set("credential get", Handler::async_fn(get_verb))?;
+    registry.set("credential capture", Handler::async_fn(capture_verb))?;
+    registry.set("credential create", Handler::async_fn(create_verb))?;
     registry.set("vault unlock", Handler::async_fn(unlock_verb))?;
     registry.set("vault lock", Handler::async_fn(lock_verb))
 }
@@ -215,6 +224,7 @@ pub fn refusal_text(node: &str, provider: Provider, code: VaultRefusal, detail: 
         VaultRefusal::Rekey => format!(
             "{node} needs its vault set up again (the enrolled fingers changed): the user runs the Mac's vault setup, then unlock_vault again"
         ),
+        VaultRefusal::Exists => format!("{node} refused: {detail}"),
     }
 }
 
@@ -237,6 +247,7 @@ fn window_refusal(
 fn unexpected(node: &str, answer: &VaultAnswer) -> Error {
     let kind = match answer {
         VaultAnswer::Found { .. } => "found",
+        VaultAnswer::Created { .. } => "created",
         VaultAnswer::Resolved { .. } => "resolved",
         VaultAnswer::Refused { .. } => "refused",
         VaultAnswer::Unlocked { .. } => "unlocked",
@@ -882,6 +893,298 @@ pub(crate) async fn get_credential(
     ))
 }
 
+/// `credential capture`: keep the value on stdin (`--value-file -`) under a handle for `credential create`; the
+/// answer, the audit row and every output name the handle, never the value.
+async fn capture_verb(mut ctx: Ctx) -> Result<Output, Error> {
+    let links = links(&ctx)?;
+    let now = ctx.now;
+    let k = Keyed::of(&mut ctx)?;
+    let source = ctx.required("source")?.trim().to_owned();
+    let bytes = ctx.inputs.file(ctx.required("valueFile")?)?;
+    drop(ctx);
+    let captured = capture(&links, &k, &source, bytes, now);
+    let detail = json!({
+        "source": source,
+        "handle": captured.as_ref().ok().map(|h| h.handle.clone()),
+    });
+    audit_vault(
+        &k,
+        &links.vault.cleaner,
+        now,
+        "vault.capture",
+        captured.as_ref().ok().map(|h| h.handle.clone()),
+        captured.as_ref().map(|_| ()),
+        &detail,
+    );
+    let handle = captured?;
+    Ok(Output::Json(json!({
+        "handle": handle.handle,
+        "source": handle.source,
+        "expires_ts": handle.expires_ts,
+    })))
+}
+
+/// The longest `source` a capture takes, in characters.
+const SOURCE_MAX_CHARS: usize = 200;
+
+/// [`capture_verb`]'s work.
+fn capture(
+    links: &Links,
+    k: &Keyed,
+    source: &str,
+    bytes: Vec<u8>,
+    now: f64,
+) -> Result<crate::vault::capture::Handle, Error> {
+    let allowed = allowance(k)?;
+    let chars = source.chars().count();
+    if chars == 0 || chars > SOURCE_MAX_CHARS || source.contains(char::is_control) {
+        return Err(Error::refused(format!(
+            "invalid: source says where the value came from in 1 to {SOURCE_MAX_CHARS} plain characters"
+        )));
+    }
+    let mut value = String::from_utf8(bytes).map_err(|_| {
+        Error::refused("invalid: the value is not UTF-8 text: nothing was captured")
+    })?;
+    // A value piped by `echo` ends with one newline that is not the value's.
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') {
+            value.pop();
+        }
+    }
+    links
+        .vault
+        .captures
+        .capture(&links.vault.cleaner, &allowed.caller(), source, value, now)
+        .map_err(|why| Error::refused(format!("invalid: {why}")))
+}
+
+/// How long `credential create` waits for the node: the approval, then up to two paste windows, each up to
+/// [`APPROVE_WITHIN_S`], then two minutes for `op`.
+fn create_within() -> Duration {
+    Duration::from_secs(u64::from(APPROVE_WITHIN_S) * 3 + 120)
+}
+
+/// One `--field` of a create: `<label>=<type>:<source>`, the source a handle from `credential capture` or `paste`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FieldSpec {
+    label: String,
+    kind: FieldKind,
+    /// The handle; none: the user pastes it on the node.
+    handle: Option<String>,
+}
+
+/// The source word that has the user paste a field's value on the node.
+const PASTE: &str = "paste";
+
+/// The `nth` `--field` (from 1) as `<label>=<type>:<source>`. A refusal names the field by its position and quotes none
+/// of its text: a spec holding a value where a handle belongs (in its source, or split anywhere by an `=` of its own)
+/// must not have it copied into the answer or the audit row.
+fn parse_field(nth: usize, spec: &str) -> Result<FieldSpec, String> {
+    let shape =
+        "it is <label>=<type>:<source>, e.g. client_secret=concealed:cap_… or client_id=text:paste";
+    let (label, rest) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("field {nth}: {shape}"))?;
+    let (kind, source) = rest
+        .split_once(':')
+        .ok_or_else(|| format!("field {nth}: {shape}"))?;
+    let kind = FieldKind::parse(kind.trim())
+        .ok_or_else(|| format!("field {nth}: the type is concealed, text, url or email"))?;
+    let source = source.trim();
+    let handle = if source == PASTE {
+        None
+    } else if crate::vault::capture::is_handle(source) {
+        Some(source.to_owned())
+    } else {
+        return Err(format!(
+            "field {nth}: the source is a handle capture_secret printed (cap_…) or paste, never a value"
+        ));
+    };
+    Ok(FieldSpec {
+        label: label.trim().to_owned(),
+        kind,
+        handle,
+    })
+}
+
+/// `credential create`: one new item through the open window of its provider, approved with Touch ID on the node.
+async fn create_verb(mut ctx: Ctx) -> Result<Output, Error> {
+    let links = links(&ctx)?;
+    let now = ctx.now;
+    let k = Keyed::of(&mut ctx)?;
+    let provider = parse_provider(ctx.args.str("provider").or(Some("1password")))
+        .map_err(Error::refused)
+        .and_then(|p| p.ok_or_else(|| Error::refused("provider: 1password or bitwarden")));
+    let category = ctx.args.str("category").unwrap_or("api_credential");
+    let category = ItemCategory::parse(category).ok_or_else(|| {
+        Error::refused(format!(
+            "invalid: category is one of {}, not {category:?}",
+            ItemCategory::ALL
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    });
+    let vault = ctx.required("vault")?.trim().to_owned();
+    let title = ctx.required("title")?.trim().to_owned();
+    let specs: Vec<String> = ctx.args.strs("field").unwrap_or_default().to_vec();
+    let tags: Vec<String> = ctx.args.strs("tag").unwrap_or_default().to_vec();
+    drop(ctx);
+    let fields: Result<Vec<FieldSpec>, Error> = specs
+        .iter()
+        .enumerate()
+        .map(|(at, s)| {
+            parse_field(at + 1, s).map_err(|why| Error::refused(format!("invalid: {why}")))
+        })
+        .collect();
+    let mut detail = json!({
+        "provider": provider.as_ref().ok().map(|p| p.as_str()),
+        "vault": vault,
+        "title": title,
+        "category": category.as_ref().ok().map(|c| c.as_str()),
+        "fields": fields.as_ref().ok().map(|fields| fields.iter().map(|f| json!({
+            "label": f.label,
+            "type": f.kind.as_str(),
+            "source": if f.handle.is_some() { "capture" } else { PASTE },
+        })).collect::<Vec<_>>()),
+        "tags": tags,
+        "tickets": Value::Null,
+        "node": Value::Null,
+        "item_id": Value::Null,
+    });
+    let created = match (provider, category, fields) {
+        (Ok(provider), Ok(category), Ok(fields)) => {
+            let request = CreateAsk {
+                provider,
+                vault: &vault,
+                title: &title,
+                category,
+                fields: &fields,
+                tags: &tags,
+            };
+            create(&links, &k, &request, now, &mut detail).await
+        }
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+    };
+    if let (Ok(answer), Value::Object(fields)) = (&created, &mut detail) {
+        fields.insert("item_id".to_owned(), answer["id"].clone());
+    }
+    audit_vault(
+        &k,
+        &links.vault.cleaner,
+        now,
+        "vault.create",
+        Some(title),
+        created.as_ref().map(|_| ()),
+        &detail,
+    );
+    Ok(Output::Json(created?))
+}
+
+/// What a create asks, as the verb read it.
+struct CreateAsk<'a> {
+    provider: Provider,
+    vault: &'a str,
+    title: &'a str,
+    category: ItemCategory,
+    fields: &'a [FieldSpec],
+    tags: &'a [String],
+}
+
+/// [`create_verb`]'s work: the caller may use the provider, its handles give their values, a window is open, then the
+/// node's `create`. `detail` gains the tickets and the node. Used handles are dropped once the item exists.
+async fn create(
+    links: &Links,
+    k: &Keyed,
+    ask: &CreateAsk<'_>,
+    now: f64,
+    detail: &mut Value,
+) -> Result<Value, Error> {
+    let allowed = allowance(k)?;
+    allowed.require(ask.provider)?;
+    let caller = allowed.caller();
+    let tickets: Vec<String> = match &allowed.session {
+        Some(session) => crate::store::tickets::ticket_load_of(&k.db(), &k.key, session)?
+            .open_slugs
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        None => Vec::new(),
+    };
+    if let Value::Object(fields) = detail {
+        fields.insert("tickets".to_owned(), json!(tickets));
+    }
+    let fields: Vec<NewField> = ask
+        .fields
+        .iter()
+        .map(|f| {
+            let value = match &f.handle {
+                Some(handle) => Some(
+                    links
+                        .vault
+                        .captures
+                        .value(handle, &caller, now)
+                        .map_err(|why| Error::refused(format!("invalid: {why}")))?,
+                ),
+                None => None,
+            };
+            Ok(NewField {
+                label: f.label.clone(),
+                kind: f.kind,
+                value,
+            })
+        })
+        .collect::<Result<_, Error>>()?;
+    let window = links.window_node(ask.provider).ok_or_else(|| {
+        Error::refused(format!(
+            "no_window: no {} window is open on an online node: call unlock_vault first",
+            ask.provider.as_str()
+        ))
+    })?;
+    if let Value::Object(fields) = detail {
+        fields.insert("node".to_owned(), json!(window.node_name));
+    }
+    let call = VaultCall::Create {
+        provider: ask.provider,
+        vault: ask.vault.to_owned(),
+        title: ask.title.to_owned(),
+        category: ask.category,
+        fields,
+        tags: ask.tags.to_vec(),
+        session: caller,
+        tickets,
+    };
+    let cleaner = &links.vault.cleaner;
+    match links
+        .vault_call(&window.node, call, create_within())
+        .await?
+    {
+        VaultAnswer::Created { item } => {
+            let used: Vec<String> = ask.fields.iter().filter_map(|f| f.handle.clone()).collect();
+            links.vault.captures.used(&used);
+            Ok(json!({
+                "provider": item.provider.as_str(),
+                "vault": item.vault,
+                "title": item.item,
+                "id": item.id,
+                "node": window.node_name,
+                "fields": item.fields.iter().map(|f| json!({
+                    "label": f.label,
+                    "type": f.kind,
+                    "ref": f.reference,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        VaultAnswer::Refused { code, detail } => Err(Error::refused(
+            cleaner.clean(&format!("{}: {detail}", code.as_str())),
+        )),
+        other => Err(unexpected(&window.node_name, &other)),
+    }
+}
+
 /// The agent's refusal of a `register_secret`, in words saying what to do: an omp that turned secrets off, one too old
 /// to know the command, a value it refused; cleaned, in case its text quotes the value.
 fn register_refusal(cleaner: &Cleaner, session: &str, e: &Error) -> Error {
@@ -911,7 +1214,31 @@ mod tests {
     use overlord_core::clean::Cleaner;
     use overlord_node_proto::vault::{Provider, VaultRefusal};
 
-    use super::{check_command, refusal_text};
+    use super::{check_command, parse_field, refusal_text};
+
+    #[test]
+    fn a_field_naming_a_value_instead_of_a_handle_is_refused_without_quoting_it() {
+        for spec in [
+            "client_secret=concealed:sk-live-VALUE-123",
+            "client_secret=sk-live-VALUE-123",
+            "sk-live-VALUE-123",
+            "c2stbGl2ZS1WQUxVRS0xMjM=",
+            "https://x.test/?sk-live-VALUE-123=1",
+            "s=concealed:cap_sk-live-VALUE-123",
+        ] {
+            let why = parse_field(2, spec).unwrap_err();
+            assert!(why.starts_with("field 2: "), "{why}");
+            assert!(
+                !why.contains("sk-live-VALUE-123") && !why.contains("c2stbGl2ZS1WQUxVRS0xMjM"),
+                "{spec}: {why}"
+            );
+        }
+        let ok = parse_field(1, "client_id = text : paste").unwrap();
+        assert_eq!((ok.label.as_str(), ok.handle), ("client_id", None));
+        let handle = format!("cap_{}", "0a1b".repeat(6));
+        let held = parse_field(1, &format!("s=concealed:{handle}")).unwrap();
+        assert_eq!(held.handle, Some(handle));
+    }
 
     #[test]
     fn a_command_holding_a_ref_or_a_value_handed_out_is_refused() {

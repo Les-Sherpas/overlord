@@ -19,6 +19,7 @@ const VIEW: VaultView = {
     },
   ],
   windows: [],
+  writes: [],
 };
 
 describe("the vault reads", () => {

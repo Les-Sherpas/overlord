@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use overlord_node_proto::vault::{FoundField, FoundItem, Provider, ResolvedRef};
+use overlord_node_proto::vault::{
+    FieldKind, FoundField, FoundItem, ItemCategory, Provider, ResolvedRef,
+};
 use serde::Deserialize;
 
 use super::blacklist::{Blacklist, ItemIds};
@@ -144,9 +146,20 @@ async fn in_session(
     token: &Secret,
     args: &[&str],
 ) -> Result<Vec<u8>, OpFailed> {
+    in_session_fed(clis, account, token, args, None).await
+}
+
+/// [`in_session`], `stdin` written to `op`'s stdin when given.
+async fn in_session_fed(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    args: &[&str],
+    stdin: Option<&Secret>,
+) -> Result<Vec<u8>, OpFailed> {
     let var = session_var(account);
     let ran = clis
-        .run(Tool::Op, args, &[(var.as_str(), token)], None)
+        .run(Tool::Op, args, &[(var.as_str(), token)], stdin)
         .await?;
     if ran.ok() {
         Ok(ran.stdout)
@@ -357,6 +370,206 @@ pub async fn item_ids(
             item: listed.id,
         })
         .collect())
+}
+
+/// A vault of `op vault list`: its id and name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultName {
+    pub id: String,
+    pub name: String,
+}
+
+/// `op vault list --format json`: every vault the account sees, no item in it.
+pub async fn vaults(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+) -> Result<Vec<VaultName>, OpFailed> {
+    let listed = in_session(
+        clis,
+        account,
+        token,
+        &["vault", "list", "--account", account, "--format", "json"],
+    )
+    .await?;
+    let listed: Vec<OpVault> =
+        serde_json::from_slice(&listed).map_err(|e| format!("`op vault list` is not JSON: {e}"))?;
+    Ok(listed
+        .into_iter()
+        .map(|v| VaultName {
+            id: v.id,
+            name: v.name,
+        })
+        .collect())
+}
+
+/// The titles of the items in the vault of id `vault`: `op item list --vault <id>` (no value in it), kept to those
+/// whose vault is `vault`.
+pub async fn titles_in(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    vault: &str,
+) -> Result<Vec<String>, OpFailed> {
+    let listed = in_session(
+        clis,
+        account,
+        token,
+        &["item", "list", "--vault", vault, "--format", "json"],
+    )
+    .await?;
+    let listed: Vec<OpListed> =
+        serde_json::from_slice(&listed).map_err(|e| format!("`op item list` is not JSON: {e}"))?;
+    Ok(listed
+        .into_iter()
+        .filter(|item| item.vault.id == vault)
+        .map(|item| item.title)
+        .collect())
+}
+
+/// 1Password's name of a category, as its item JSON writes it.
+const fn op_category(category: ItemCategory) -> &'static str {
+    match category {
+        ItemCategory::ApiCredential => "API_CREDENTIAL",
+        ItemCategory::Password => "PASSWORD",
+        ItemCategory::Login => "LOGIN",
+        ItemCategory::SecureNote => "SECURE_NOTE",
+        ItemCategory::Server => "SERVER",
+        ItemCategory::Database => "DATABASE",
+    }
+}
+
+/// 1Password's name of a field type, as its item JSON writes it.
+const fn op_field_type(kind: FieldKind) -> &'static str {
+    match kind {
+        FieldKind::Concealed => "CONCEALED",
+        FieldKind::Text => "STRING",
+        FieldKind::Url => "URL",
+        FieldKind::Email => "EMAIL",
+    }
+}
+
+/// One field of an item to create, with its value.
+#[derive(Debug)]
+pub struct FilledField {
+    pub label: String,
+    pub kind: FieldKind,
+    pub value: Secret,
+}
+
+/// The item JSON `op item create -` reads on stdin: the title first, the category, then each field (no id: 1Password
+/// makes one). A [`Secret`], since it holds the values.
+pub fn item_template(title: &str, category: ItemCategory, fields: &[FilledField]) -> Secret {
+    #[derive(serde::Serialize)]
+    struct Field<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        label: &'a str,
+        value: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct Template<'a> {
+        title: &'a str,
+        category: &'static str,
+        fields: Vec<Field<'a>>,
+    }
+    let template = Template {
+        title,
+        category: op_category(category),
+        fields: fields
+            .iter()
+            .map(|f| Field {
+                kind: op_field_type(f.kind),
+                label: &f.label,
+                value: f.value.expose(),
+            })
+            .collect(),
+    };
+    // A struct of strings always serializes.
+    Secret::new(serde_json::to_string(&template).unwrap_or_default())
+}
+
+/// One field of the item `op item create` prints: its value is never read into memory beyond the raw output.
+#[derive(Debug, Deserialize)]
+struct OpCreatedField {
+    #[serde(default)]
+    id: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpCreated {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    fields: Vec<OpCreatedField>,
+}
+
+/// An item to create: where, its tags, its item JSON ([`item_template`]) and its fields' labels.
+#[derive(Debug)]
+pub struct NewItem<'a> {
+    pub vault: &'a VaultName,
+    /// Another vault has the same name, so the refs name the vault by id.
+    pub vault_shared: bool,
+    pub tags: &'a [String],
+    pub template: &'a Secret,
+    pub labels: &'a [String],
+}
+
+/// `op item create --vault <vault id> --tags <tags> --format json -`, the template on stdin, never in argv: the item
+/// made, its fields named by the labels (a category's empty built-in fields left out) with their refs.
+pub async fn create(
+    clis: &Clis,
+    account: &str,
+    token: &Secret,
+    new: &NewItem<'_>,
+) -> Result<FoundItem, OpFailed> {
+    let NewItem {
+        vault,
+        vault_shared,
+        tags,
+        template,
+        labels,
+    } = *new;
+    let tags = tags.join(",");
+    let created = in_session_fed(
+        clis,
+        account,
+        token,
+        &[
+            "item", "create", "--vault", &vault.id, "--tags", &tags, "--format", "json", "-",
+        ],
+        Some(template),
+    )
+    .await?;
+    let created: OpCreated = serde_json::from_slice(&created)
+        .map_err(|e| format!("`op item create` printed no item JSON: {e}"))?;
+    let vault_segment = segment(&vault.name, &vault.id, vault_shared);
+    let title_segment = segment(&created.title, &created.id, false);
+    let fields = created
+        .fields
+        .iter()
+        .filter(|f| labels.iter().any(|l| l.eq_ignore_ascii_case(&f.label)))
+        .map(|f| FoundField {
+            label: f.label.clone(),
+            kind: f.kind.to_lowercase(),
+            reference: format!(
+                "op://{vault_segment}/{title_segment}/{}",
+                segment(&f.label, &f.id, false)
+            ),
+        })
+        .collect();
+    Ok(FoundItem {
+        provider: Provider::OnePassword,
+        vault: Some(vault.name.clone()),
+        item: created.title,
+        id: created.id,
+        fields,
+    })
 }
 
 /// Whether `reference` has the shape of a 1Password secret reference: `op://<vault>/<item>/[<section>/]<field>`.

@@ -311,7 +311,7 @@ describe("overlord-mac-helper tokens", () => {
     writeVaultToken();
   });
 
-  it.each(["capabilities", "keygen", "seal", "unlock", "forget"])(
+  it.each(["approve-create", "capabilities", "keygen", "seal", "unlock", "forget"])(
     "refuses %s to the node token, running nothing",
     (subcommand) => {
       const r = call(request([subcommand, "1password"]));
@@ -351,10 +351,20 @@ describe("overlord-mac-helper tokens", () => {
     expect(JSON.parse(r.stdout).args).toEqual(args);
   });
 
+  it("lets the vault token call approve-create, its stdin and arguments passed to the compiled helper unchanged", () => {
+    const args = ["approve-create", "--title", "Create an item in 1Password", "--timeout", "120"];
+    const stdin = "Title: Qonto API\nFields: client_id (text), client_secret (concealed)\n";
+    const r = call(request(args, stdin, VAULT_TOKEN), { FAKE_EXIT: "1" });
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.stdout)).toEqual({ args, stdin });
+    expect(compiles()).toBe(1);
+  });
+
   it("runs the vault's subcommands through overlord-mac-vault for the vault token", () => {
     const caps = call(request(["capabilities"], "", VAULT_TOKEN));
     expect(caps.code).toBe(0);
     expect(Object.keys(JSON.parse(caps.stdout).providers)).toEqual(["1password", "bitwarden"]);
+    expect(JSON.parse(caps.stdout).create).toBe(true);
     const bad = call(request(["unlock", "lastpass"], "", VAULT_TOKEN));
     expect(bad.code).toBe(64);
     expect(bad.stderr).toContain("the provider is 1password or bitwarden");

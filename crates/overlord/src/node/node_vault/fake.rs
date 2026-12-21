@@ -18,7 +18,10 @@ use tokio::sync::{Notify, mpsc};
 
 use super::cli::Tool;
 use super::host_exec::HostExecRequest;
-use super::platform::{AskKind, Asked, HelperCapabilities, Pending, UnlockAnswer, VaultPlatform};
+use super::platform::{
+    Approval, AskKind, Asked, HelperCapabilities, PasteField, Pasted, Pending, UnlockAnswer,
+    VaultPlatform,
+};
 use super::secret::Secret;
 use super::{NodeVault, VaultConfig};
 use crate::node::session::Outgoing;
@@ -86,6 +89,10 @@ struct FakeState {
     capabilities: Option<HelperCapabilities>,
     unlocks: VecDeque<FakeUnlock>,
     asks: VecDeque<FakeAsk>,
+    /// What the next create approvals answer, in order; none scripted: denied.
+    approvals: VecDeque<Approval>,
+    /// What the next paste prompts answer, in order (one value a field); none scripted: cancelled.
+    pastes: VecDeque<Option<Vec<String>>>,
     stored: BTreeMap<&'static str, String>,
     /// What the next `host-exec`s answer, in order; none scripted: `unavailable`.
     host_execs: VecDeque<HostExecAnswer>,
@@ -110,6 +117,18 @@ impl FakePlatform {
 
     pub fn then_ask(&self, answer: FakeAsk) {
         self.state().asks.push_back(answer);
+    }
+
+    /// The next create approval answers `answer`.
+    pub fn then_approve(&self, answer: Approval) {
+        self.state().approvals.push_back(answer);
+    }
+
+    /// The next paste prompt gives `values` (one a field, in order); none: the user cancels it.
+    pub fn then_paste(&self, values: Option<&[&str]>) {
+        self.state()
+            .pastes
+            .push_back(values.map(|v| v.iter().map(|s| (*s).to_owned()).collect()));
     }
 
     /// The next `unlock` (Touch ID or sheet) answers `answer`. With none scripted, Touch ID gives the held password
@@ -140,8 +159,8 @@ impl FakePlatform {
     }
 
     /// Each call: `ask <kind>: <title>`, `capabilities`, `unlock <item>: <text>`, `sheet <item>: <text>`,
-    /// `reseal <item>` (`reseal <item> keygen`), `host-exec <args…>` (the helper's arguments, then `--`, then the
-    /// command's argv), `host-exec-lock`.
+    /// `reseal <item>` (`reseal <item> keygen`), `approve-create: <text>`, `paste <title>: <label>[ hidden], …`,
+    /// `host-exec <args…>` (the helper's arguments, then `--`, then the command's argv), `host-exec-lock`.
     pub fn calls(&self) -> Vec<String> {
         self.state().calls.clone()
     }
@@ -217,6 +236,41 @@ impl VaultPlatform for FakePlatform {
         let answer = match state.asks.pop_front().unwrap_or(FakeAsk::Cancel) {
             FakeAsk::Give(text) => Asked::Given(Secret::new(text)),
             FakeAsk::Cancel => Asked::Cancelled,
+        };
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn approve_create<'a>(&'a self, text: &'a str, _: Duration) -> Pending<'a, Approval> {
+        let mut state = self.state();
+        state.calls.push(format!("approve-create: {text}"));
+        let answer = state.approvals.pop_front().unwrap_or(Approval::Denied);
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn paste<'a>(
+        &'a self,
+        title: &'a str,
+        _: &'a str,
+        fields: &'a [PasteField],
+        _: Duration,
+    ) -> Pending<'a, Pasted> {
+        let mut state = self.state();
+        let labels: Vec<String> = fields
+            .iter()
+            .map(|f| {
+                if f.hidden {
+                    format!("{} hidden", f.label)
+                } else {
+                    f.label.clone()
+                }
+            })
+            .collect();
+        state
+            .calls
+            .push(format!("paste {title}: {}", labels.join(", ")));
+        let answer = match state.pastes.pop_front().flatten() {
+            Some(values) => Pasted::Given(values.into_iter().map(Secret::new).collect()),
+            None => Pasted::Cancelled,
         };
         Box::pin(std::future::ready(answer))
     }
@@ -346,6 +400,7 @@ impl FakeVaultWorld {
             self.platform.set_capabilities(Some(HelperCapabilities {
                 biometric: true,
                 sealed: Provider::ALL.to_vec(),
+                create: true,
                 ..HelperCapabilities::default()
             }));
         }

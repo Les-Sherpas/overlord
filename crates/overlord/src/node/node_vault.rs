@@ -10,6 +10,7 @@
 pub mod bitwarden;
 pub mod blacklist;
 pub mod cli;
+mod create;
 pub mod host_exec;
 mod matching;
 pub mod onepassword;
@@ -36,8 +37,8 @@ use overlord_node_proto::host_exec::{
     HostExecRefusal, HostExecResultBody, host_exec_problem,
 };
 use overlord_node_proto::vault::{
-    Authenticate, CAPABILITY_UNLOCK, PROMPT_WITHIN_S, Provider, VaultAnswer, VaultBody, VaultCall,
-    VaultRefusal, VaultResultBody, WindowInfo,
+    Authenticate, CAPABILITY_CREATE, CAPABILITY_UNLOCK, PROMPT_WITHIN_S, Provider, VaultAnswer,
+    VaultBody, VaultCall, VaultRefusal, VaultResultBody, WindowInfo,
 };
 
 use self::bitwarden::BwAccount;
@@ -84,14 +85,16 @@ pub struct VaultConfig {
     pub blacklist: Option<PathBuf>,
 }
 
-/// The account of each provider the last probe found usable, whether an unlock can be drawn, and the Mac's
-/// `host-exec` floor (none: no helper, or a helper without `host-exec`).
+/// The account of each provider the last probe found usable, whether an unlock can be drawn, the Mac's
+/// `host-exec` floor (none: no helper, or a helper without `host-exec`), and whether the Mac's helper draws a create's
+/// approval.
 #[derive(Debug, Clone, Default)]
 struct Probed {
     op: Option<String>,
     bw: Option<BwAccount>,
     unlockable: bool,
     host_exec: Option<HostExecMode>,
+    create: bool,
 }
 
 impl Probed {
@@ -106,12 +109,17 @@ impl Probed {
     fn window_account(&self, provider: Provider) -> Option<Account> {
         self.unlockable.then(|| self.account_of(provider)).flatten()
     }
+
+    /// Whether the node creates items: a 1Password window it can open, and a Mac's helper that draws the approval.
+    fn creatable(&self) -> bool {
+        self.create && self.window_account(Provider::OnePassword).is_some()
+    }
 }
 
 /// What the node's `load` carries of its vault: no secret in any of it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeVaultFacts {
-    /// `vault:<provider>`, `vault-unlock`, `authenticate:<how>`, and `host-exec`.
+    /// `vault:<provider>`, `vault-unlock`, `authenticate:<how>`, `vault-create` and `host-exec`.
     pub capabilities: Vec<String>,
     pub windows: Vec<WindowInfo>,
 }
@@ -280,8 +288,9 @@ impl NodeVault {
     }
 
     /// What the node's `load` carries: the capabilities of the last probe (`vault:1password`, `vault:bitwarden`; with
-    /// at least one, `vault-unlock` and `authenticate:<how>`; [`CAPABILITY_HOST_EXEC`] when its Mac's helper runs
-    /// `host-exec` and the Mac's floor is not `off`) and the open windows. No secret in any.
+    /// at least one, `vault-unlock` and `authenticate:<how>`; [`CAPABILITY_CREATE`] when it can open a 1Password window
+    /// and its Mac's helper draws a create's approval; [`CAPABILITY_HOST_EXEC`] when its Mac's helper runs `host-exec`
+    /// and the Mac's floor is not `off`) and the open windows. No secret in any.
     pub fn facts(&self) -> NodeVaultFacts {
         let state = self.state();
         let mut capabilities: Vec<String> = Provider::ALL
@@ -292,6 +301,9 @@ impl NodeVault {
         if !capabilities.is_empty() {
             capabilities.push(CAPABILITY_UNLOCK.to_owned());
             capabilities.push(self.authenticate.capability());
+        }
+        if state.probed.creatable() {
+            capabilities.push(CAPABILITY_CREATE.to_owned());
         }
         if state
             .probed
@@ -310,12 +322,12 @@ impl NodeVault {
     /// `capabilities` answer on a biometric vault node; always on an SSH one), and the Mac's `host-exec` floor (none on
     /// an SSH one, which has no Mac helper).
     pub async fn probe(&self) {
-        let (unlockable, host_exec) = match self.authenticate {
+        let (unlockable, host_exec, create) = match self.authenticate {
             Authenticate::Biometric => match self.platform.capabilities().await {
-                Some(caps) => (true, Some(caps.host_exec)),
-                None => (false, None),
+                Some(caps) => (true, Some(caps.host_exec), caps.create),
+                None => (false, None, false),
             },
-            Authenticate::Ssh => (true, None),
+            Authenticate::Ssh => (true, None, false),
         };
         let op = if self.clis.find(Tool::Op).is_some() {
             onepassword::account(&self.clis)
@@ -338,6 +350,7 @@ impl NodeVault {
             bw,
             unlockable,
             host_exec,
+            create,
         };
     }
 
@@ -481,6 +494,28 @@ impl NodeVault {
                 session: _,
             } => self.find(provider, &query).await,
             VaultCall::Read { refs, session: _ } => self.read(&refs).await,
+            VaultCall::Create {
+                provider,
+                vault,
+                title,
+                category,
+                fields,
+                tags,
+                session,
+                tickets,
+            } => {
+                self.create(create::Request {
+                    provider,
+                    vault,
+                    title,
+                    category,
+                    fields,
+                    tags,
+                    session,
+                    tickets,
+                })
+                .await
+            }
             VaultCall::Grant { .. }
             | VaultCall::Search { .. }
             | VaultCall::Resolve { .. }

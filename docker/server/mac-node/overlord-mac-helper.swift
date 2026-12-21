@@ -15,8 +15,15 @@
 //                                                      never cut), Approve or Deny; Approve, then Touch ID (or the Mac
 //                                                      password): exit 0 approved; 1 denied or cancelled (stderr says
 //                                                      which); 2 timed out; 4 unavailable
+//   approve-create --title <text> --timeout <s>        confirm's dialog for a vault item's creation (the text from
+//                                                      stdin), Approve, then a fresh Touch ID evaluation (biometrics
+//                                                      only, no Mac password): exit 0 approved; 1 denied or cancelled
+//                                                      (stderr says which); 2 timed out (dialog and Touch ID together
+//                                                      past --timeout); 4 unavailable (no sensor, lid closed, no
+//                                                      enrolled finger: checked before the dialog is drawn)
 //
-// What is typed in an ask and a confirm's text travel only on stdin and stdout; argv holds titles and messages only.
+// What is typed in an ask and a confirm's or approve-create's text travel only on stdin and stdout; argv holds titles
+// and messages only.
 // Nothing here writes a secret to stderr.
 //
 // The wire subcommands a token may call are the wrapper's table (overlord-mac-helper); biometry-state is on no token's
@@ -42,7 +49,8 @@ func usage(_ why: String) -> Never {
     say("overlord-vault-helper: \(why)")
     say("usage: overlord-vault-helper ask --title <text> (--kind <password|code> | --field <password|key|code>:<label>...)")
     say("       --timeout <s> [--message <text>]")
-    say("       | confirm --title <text> --timeout <s> (the text on stdin) | biometry-state")
+    say("       | confirm --title <text> --timeout <s> (the text on stdin)")
+    say("       | approve-create --title <text> --timeout <s> (the text on stdin) | biometry-state")
     exit(Exit.usage)
 }
 
@@ -364,16 +372,17 @@ func ask(_ options: [String: String], fields specs: [String]) -> Never {
     }
 }
 
-/// Touch ID or the Mac password for `reason`, within `timeout`: the exit code and what stderr says, as `confirm` has it.
-func authenticate(_ context: LAContext, _ reason: String, _ timeout: Double) -> (Int32, String) {
+/// `policy` (Touch ID or the Mac password, or Touch ID alone) for `reason`, within `timeout`: the exit code and what
+/// stderr says, as `confirm` and `approve-create` have it.
+func authenticate(_ context: LAContext, _ policy: LAPolicy, _ reason: String, _ timeout: Double) -> (Int32, String) {
     let outcome = Outcome()
     let done = DispatchSemaphore(value: 0)
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { approved, failure in
+    context.evaluatePolicy(policy, localizedReason: reason) { approved, failure in
         if approved {
             outcome.set(Exit.ok, "approved")
         } else if let failure = failure as? LAError {
             switch failure.code {
-            case .userCancel, .appCancel, .systemCancel:
+            case .userCancel, .appCancel, .systemCancel, .userFallback:
                 outcome.set(Exit.refused, "cancelled")
             case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
                 outcome.set(Exit.unavailable, "unavailable")
@@ -392,24 +401,22 @@ func authenticate(_ context: LAContext, _ reason: String, _ timeout: Double) -> 
     return outcome.get()
 }
 
-func confirm(_ options: [String: String]) -> Never {
-    let title = required(options, "title")
-    let timeout = seconds(options)
-    let started = Date()
+/// The text to show, from stdin: UTF-8 and not empty, or a usage error naming `subcommand`.
+func shownText(_ subcommand: String) -> String {
     guard let text = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8), !text.isEmpty else {
-        usage("confirm reads the text to show, UTF-8 and not empty, on stdin")
+        usage("\(subcommand) reads the text to show, UTF-8 and not empty, on stdin")
     }
-    let context = LAContext()
-    var error: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-        say("unavailable")
-        exit(Exit.unavailable)
-    }
+    return text
+}
 
+/// The approval dialog of `confirm` and `approve-create`: `title`, `informative` under it, the full `text` (scrollable,
+/// selectable, never cut), Deny or Approve, within `timeout`. Returns on Approve; exits 1 (denied or cancelled) or 2
+/// (timed out) otherwise.
+func approvalDialog(title: String, informative: String, text: String, timeout: Double) {
     let app = accessoryApp()
     let alert = NSAlert()
     alert.messageText = title
-    alert.informativeText = "Read it all, then approve with Touch ID or your Mac password."
+    alert.informativeText = informative
     alert.alertStyle = .warning
     alert.addButton(withTitle: "Deny")
     alert.addButton(withTitle: "Approve")
@@ -448,16 +455,66 @@ func confirm(_ options: [String: String]) -> Never {
         say(response == .alertFirstButtonReturn ? "denied" : "cancelled")
         exit(Exit.refused)
     }
+}
+
+/// What is left of `timeout` since `started`, or exit 2 when under a second is.
+func remaining(_ timeout: Double, since started: Date) -> Double {
     let left = timeout - Date().timeIntervalSince(started)
     guard left >= 1 else {
         say("timed out")
         exit(Exit.timedOut)
     }
-    let (code, note) = authenticate(context, "approve the command Overlord asks this Mac to run", left)
+    return left
+}
+
+/// Exits with `code`, `note` on stderr unless approved.
+func finish(_ code: Int32, _ note: String) -> Never {
     if code != Exit.ok {
         say(note)
     }
     exit(code)
+}
+
+func confirm(_ options: [String: String]) -> Never {
+    let title = required(options, "title")
+    let timeout = seconds(options)
+    let started = Date()
+    let text = shownText("confirm")
+    let context = LAContext()
+    var error: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+        say("unavailable")
+        exit(Exit.unavailable)
+    }
+    approvalDialog(
+        title: title, informative: "Read it all, then approve with Touch ID or your Mac password.", text: text,
+        timeout: timeout)
+    let left = remaining(timeout, since: started)
+    let (code, note) = authenticate(
+        context, .deviceOwnerAuthentication, "approve the command Overlord asks this Mac to run", left)
+    finish(code, note)
+}
+
+/// A vault item's creation: Touch ID must be reachable before the dialog is drawn, and an Approve is followed by a
+/// fresh evaluation (a new LAContext, so no earlier unlock is reused) of Touch ID alone, without the Mac password.
+func approveCreate(_ options: [String: String]) -> Never {
+    let title = required(options, "title")
+    let timeout = seconds(options)
+    let started = Date()
+    let text = shownText("approve-create")
+    var error: NSError?
+    guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+        say("unavailable: Touch ID has no enrolled finger or is not reachable (lid closed, no sensor)")
+        exit(Exit.unavailable)
+    }
+    approvalDialog(title: title, informative: "Read it all, then approve with Touch ID.", text: text, timeout: timeout)
+    let left = remaining(timeout, since: started)
+    let context = LAContext()
+    // No "Enter Password" button on the Touch ID sheet: biometrics only.
+    context.localizedFallbackTitle = ""
+    let (code, note) = authenticate(
+        context, .deviceOwnerAuthenticationWithBiometrics, "create this item in your password manager", left)
+    finish(code, note)
 }
 
 let arguments = CommandLine.arguments.dropFirst()
@@ -468,6 +525,8 @@ case "ask":
     ask(rest, fields: repeated("field", arguments.dropFirst()))
 case "confirm":
     confirm(rest)
+case "approve-create":
+    approveCreate(rest)
 case "biometry-state":
     biometryState()
 default:

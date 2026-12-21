@@ -5,7 +5,10 @@
 use std::path::Path as FsPath;
 
 use axum::http::Method;
+use overlord_core::Error;
+use overlord_db::Db;
 use overlord_node_proto::vault::{Provider, Via};
+use serde_json::Value;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -86,7 +89,83 @@ fn view(call: &Call) -> Result<schema::VaultView, ApiError> {
             until_ts: w.info.until_ts,
         })
         .collect();
-    Ok(schema::VaultView { nodes, windows })
+    let writes = writes(&call.deps.db())?;
+    Ok(schema::VaultView {
+        nodes,
+        windows,
+        writes,
+    })
+}
+
+/// How many item creations the pane lists.
+const WRITES_SHOWN: i64 = 50;
+
+/// The newest [`WRITES_SHOWN`] `vault.create` audit rows, newest first. Every detail key is optional: an older or
+/// malformed row still shows, with what it holds.
+fn writes(db: &Db) -> Result<Vec<schema::VaultWrite>, Error> {
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT ts, subject, target, outcome, detail FROM web_audit WHERE verb = 'vault.create' ORDER BY id DESC \
+         LIMIT ?",
+    )?;
+    let rows = stmt.query_map([WRITES_SHOWN], |r| {
+        Ok((
+            r.get::<_, f64>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (ts, subject, target, outcome, detail) = row?;
+        Ok(write(ts, subject, target, &outcome, detail.as_deref()))
+    })
+    .collect()
+}
+
+/// One `vault.create` row as the pane shows it.
+fn write(
+    ts: f64,
+    subject: Option<String>,
+    target: Option<String>,
+    outcome: &str,
+    detail: Option<&str>,
+) -> schema::VaultWrite {
+    let detail: Value = detail
+        .and_then(|d| serde_json::from_str(d).ok())
+        .unwrap_or(Value::Null);
+    let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
+    let texts = |key: &str, of: fn(&Value) -> Option<&str>| -> Vec<String> {
+        detail
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| {
+                items.iter().filter_map(of).map(str::to_owned).collect()
+            })
+    };
+    schema::VaultWrite {
+        ts,
+        session: subject.and_then(|s| s.strip_prefix("session:").map(str::to_owned)),
+        outcome: match outcome {
+            "ok" => schema::VaultWriteOutcome::Ok,
+            "refused" => schema::VaultWriteOutcome::Refused,
+            _ => schema::VaultWriteOutcome::Error,
+        },
+        provider: match detail.get("provider").and_then(Value::as_str) {
+            Some("1password") => Some(schema::VaultProvider::OnePassword),
+            Some("bitwarden") => Some(schema::VaultProvider::Bitwarden),
+            _ => None,
+        },
+        vault: text("vault"),
+        title: target
+            .filter(|t| !t.is_empty())
+            .or_else(|| text("title"))
+            .unwrap_or_default(),
+        fields: texts("fields", |f| f.get("label").and_then(Value::as_str)),
+        tickets: texts("tickets", Value::as_str),
+        node: text("node"),
+        error: text("error"),
+    }
 }
 
 #[utoipa::path(

@@ -28,8 +28,45 @@ const LAPTOP: VaultView["nodes"][number] = {
   version: "10.2.0",
 };
 
-const OPEN: VaultView = { nodes: [LAPTOP], windows: [WINDOW] };
-const NONE: VaultView = { nodes: [{ ...LAPTOP, capabilities: [], online: false }], windows: [] };
+const CREATED: VaultView["writes"][number] = {
+  error: null,
+  fields: ["client_id", "client_secret"],
+  node: "loup-laptop-vault",
+  outcome: "ok",
+  provider: "1password",
+  session: "SoggyHawking",
+  tickets: ["vault-write-tool"],
+  title: "Qonto API",
+  ts: NOW_S - 5 * 60,
+  vault: "Loup",
+};
+
+const REFUSED: VaultView["writes"][number] = {
+  ...CREATED,
+  error: "denied: Touch ID was cancelled",
+  node: null,
+  outcome: "refused",
+  provider: "bitwarden",
+  session: null,
+  tickets: [],
+  title: "Stripe live key",
+  ts: NOW_S - 20 * 60,
+};
+
+const FAILED: VaultView["writes"][number] = {
+  ...CREATED,
+  error: "op: item create failed",
+  outcome: "error",
+  title: "Brevo SMTP",
+  ts: NOW_S - 40 * 60,
+};
+
+const OPEN: VaultView = { nodes: [LAPTOP], windows: [WINDOW], writes: [] };
+const NONE: VaultView = {
+  nodes: [{ ...LAPTOP, capabilities: [], online: false }],
+  windows: [],
+  writes: [],
+};
 
 function draw() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -81,9 +118,51 @@ describe("Settings → Vault", () => {
     expect(screen.queryByText(/has run on the Mac/u)).toBeNull();
   });
 
+  it("with no item created, says agents file them with create_credential behind Touch ID", async () => {
+    serve({ "GET /api/vault": () => NONE });
+    draw();
+    expect(await screen.findByText("create_credential")).toBeTruthy();
+    expect(screen.getByText(/^No item yet/u).textContent).toMatch(
+      /needs your Touch ID on the Mac/u,
+    );
+    expect(screen.queryByRole("list", { name: "Items created" })).toBeNull();
+  });
+
+  it("lists each item created with its vault, fields, asker, tickets, time and how it ended", async () => {
+    serve({ "GET /api/vault": () => ({ ...OPEN, writes: [CREATED, REFUSED, FAILED] }) });
+    draw();
+    const list = await screen.findByRole("list", { name: "Items created" });
+    const [created, refused, failed] = Array.from(list.children, (li) => within(li as HTMLElement));
+    expect(created?.getByText("Qonto API")).toBeTruthy();
+    expect(refused?.getByText("Stripe live key")).toBeTruthy();
+    expect(failed?.getByText("Brevo SMTP")).toBeTruthy();
+    expect(created?.getByText("1Password vault Loup")).toBeTruthy();
+    expect(
+      within(created?.getByRole("list", { name: "Qonto API's fields" }) as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["client_id", "client_secret"]);
+    expect(created?.getByText("SoggyHawking")).toBeTruthy();
+    expect(created?.getByText("vault-write-tool")).toBeTruthy();
+    expect(created?.getByText(/on loup-laptop-vault/u)).toBeTruthy();
+    expect(created?.getByText("Created")).toBeTruthy();
+    expect(created?.getByText(/^5m ago/u).querySelector("time")).toBeTruthy();
+    expect(created?.queryByText(/denied|failed/u)).toBeNull();
+
+    expect(refused?.getByText("Bitwarden vault Loup")).toBeTruthy();
+    expect(refused?.getByText(/^Asked by you/u)).toBeTruthy();
+    expect(refused?.getByText("Refused")).toBeTruthy();
+    expect(refused?.getByText("denied: Touch ID was cancelled")).toBeTruthy();
+
+    expect(failed?.getByText("Failed")).toBeTruthy();
+    expect(failed?.getByText("op: item create failed")).toBeTruthy();
+    expect(screen.queryByText(/^No item yet/u)).toBeNull();
+  });
+
   it("shows each node's release, and a move to the central's that runs or failed", async () => {
     serve({
       "GET /api/vault": () => ({
+        writes: [],
         windows: [],
         nodes: [
           { ...LAPTOP, capabilities: [] },
