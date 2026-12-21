@@ -14,8 +14,8 @@
 # queue/ is written by an unprivileged user: the request is judged only once it sits in root's directory (a regular
 # file, no symlink), at most 64 bytes of it are read, and only a version string is ever used.
 #
-# apt-get sees the Sherpas sources alone, for the refresh and for the install: the lines of /etc/apt/sources.list.d/*.list
-# and the stanzas of *.sources naming apt.sherpas.com. So `overlord=<request>` resolves only to a version that origin
+# apt-get sees the Sherpas sources alone, for the refresh and for the install: select by URI from
+# /etc/apt/sources.list.d/*.list and *.sources. So `overlord=<request>` resolves only to a version that origin
 # publishes: another configured origin offering a package named overlord is never asked (an apt pin cannot stop it, an
 # explicit `pkg=version` overrides a -1 priority). apt refuses a downgrade under -y, and an older or unpublished version
 # fails here with apt's own words in the log. The package's postinst restarts overlord.service on the new version.
@@ -64,13 +64,47 @@
 
   parts=$(mktemp -d)
   trap 'rm -rf "$parts"' EXIT
+  origin='^https?://apt[.]sherpas[.]com(:[0-9]+)?(/|$)'
   for f in "$sources"/*.list; do
     [ -f "$f" ] || continue
-    grep -E '^[[:space:]]*deb[[:space:]].*apt\.sherpas\.com' "$f" >>"$parts/sherpas.list" || true
+    awk -v origin="$origin" '
+      {
+        entry = $0
+        sub(/#.*/, "", entry)
+        if (!sub(/^[[:space:]]*deb[[:space:]]+/, "", entry)) next
+        if (entry ~ /^\[/ && !sub(/^\[[^]]*\][[:space:]]+/, "", entry)) next
+        split(entry, fields)
+        if (tolower(fields[1]) ~ origin) print
+      }
+    ' "$f" >>"$parts/sherpas.list"
   done
   for f in "$sources"/*.sources; do
     [ -f "$f" ] || continue
-    awk -v RS= -v ORS='\n\n' '/apt\.sherpas\.com/' "$f" >>"$parts/sherpas.sources"
+    # URIs can share a field and continue onto later lines. Retain the stanza's
+    # other fields (notably Signed-By), but emit only matching URI tokens.
+    awk -v origin="$origin" '
+      function retain(line,    items, count, i) {
+        count = split(line, items)
+        for (i = 1; i <= count; i++)
+          if (tolower(items[i]) ~ origin) uris = uris " " items[i]
+      }
+      function flush() {
+        if (uris != "") printf "%sURIs:%s\n\n", body, uris
+        body = uris = ""
+        in_uris = 0
+      }
+      { sub(/\r$/, "") }
+      /^[[:space:]]*$/ { flush(); next }
+      /^#/ { next }
+      tolower($0) ~ /^uris:/ {
+        retain(substr($0, index($0, ":") + 1))
+        in_uris = 1
+        next
+      }
+      /^[ \t]/ && in_uris { retain($0); next }
+      { in_uris = 0; body = body $0 "\n" }
+      END { flush() }
+    ' "$f" >>"$parts/sherpas.sources"
   done
   find "$parts" -type f -empty -delete
   if [ -z "$(ls -A "$parts")" ]; then
