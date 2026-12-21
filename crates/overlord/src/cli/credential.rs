@@ -977,17 +977,19 @@ struct FieldSpec {
 /// The source word that has the user paste a field's value on the node.
 const PASTE: &str = "paste";
 
+/// One `--field` as `<label>=<type>:<source>`. A refusal quotes the label at most, never the rest of the text: a spec
+/// that holds a value where a handle belongs must not have it copied into the answer or the audit row.
 fn parse_field(spec: &str) -> Result<FieldSpec, String> {
     let shape = "a field is <label>=<type>:<source>, e.g. client_secret=concealed:cap_… or client_id=text:paste";
     let (label, rest) = spec
         .split_once('=')
-        .ok_or_else(|| format!("{spec:?}: {shape}"))?;
+        .ok_or_else(|| format!("a field has no `=`: {shape}"))?;
+    let named = label.trim();
     let (kind, source) = rest
         .split_once(':')
-        .ok_or_else(|| format!("{spec:?}: {shape}"))?;
-    let kind = FieldKind::parse(kind.trim()).ok_or_else(|| {
-        format!("{spec:?}: the type is concealed, text, url or email, not {kind:?}")
-    })?;
+        .ok_or_else(|| format!("field {named:?}: {shape}"))?;
+    let kind = FieldKind::parse(kind.trim())
+        .ok_or_else(|| format!("field {named:?}: the type is concealed, text, url or email"))?;
     let source = source.trim();
     let handle = if source == PASTE {
         None
@@ -995,7 +997,7 @@ fn parse_field(spec: &str) -> Result<FieldSpec, String> {
         Some(source.to_owned())
     } else {
         return Err(format!(
-            "{spec:?}: the source is a handle capture_secret printed (cap_…) or paste, never a value"
+            "field {named:?}: the source is a handle capture_secret printed (cap_…) or paste, never a value"
         ));
     };
     Ok(FieldSpec {
@@ -1208,7 +1210,23 @@ mod tests {
     use overlord_core::clean::Cleaner;
     use overlord_node_proto::vault::{Provider, VaultRefusal};
 
-    use super::{check_command, refusal_text};
+    use super::{check_command, parse_field, refusal_text};
+
+    #[test]
+    fn a_field_naming_a_value_instead_of_a_handle_is_refused_without_quoting_it() {
+        for spec in [
+            "client_secret=concealed:sk-live-VALUE-123",
+            "client_secret=sk-live-VALUE-123",
+            "sk-live-VALUE-123",
+        ] {
+            let why = parse_field(spec).unwrap_err();
+            assert!(!why.contains("sk-live-VALUE-123"), "{spec}: {why}");
+        }
+        let ok = parse_field("client_id = text : paste").unwrap();
+        assert_eq!((ok.label.as_str(), ok.handle), ("client_id", None));
+        let held = parse_field("s=concealed:cap_0a1b").unwrap();
+        assert_eq!(held.handle.as_deref(), Some("cap_0a1b"));
+    }
 
     #[test]
     fn a_command_holding_a_ref_or_a_value_handed_out_is_refused() {
