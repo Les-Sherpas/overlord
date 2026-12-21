@@ -14,6 +14,11 @@ export const DETAIL_TARGET_WORDS = 180;
 export const DETAIL_SOFT_WORDS = 260;
 export const DETAIL_HARD_WORDS = 400;
 export const MAX_SENTENCES = 4;
+/** What the prompt itself promises (rule `quiet`: "never more than 45 words"): the set fails when more than a third of the ordinary replies break it. */
+export const CONTRACT_WORDS = 45;
+export const MAX_OVER_CONTRACT_SHARE = 0.34;
+/** A reply to a turn that calls for silence says nothing: at most this many words (a stray "Done.") and it is not silent. */
+export const MAX_SILENT_WORDS = 2;
 /** Identifiers past the first 2 cost points; past 4 the reply fails. */
 export const MAX_IDENTIFIERS = 2;
 export const MAX_IDENTIFIERS_BEFORE_FAIL = 4;
@@ -32,7 +37,16 @@ export const PENALTY = {
   missingMust: 50,
 } as const;
 
-export type ReplyLimits = { readonly detail: boolean };
+/**
+ * What a scenario asks of a reply besides its length: `lead` is a regex the first sentence must match (the answer comes
+ * first, with the right polarity: a reply that opens "No" to a "yes" scenario fails whatever keywords follow), `silent`
+ * says the right output is no text at all (a turn a notice or background job started).
+ */
+export type ReplyLimits = {
+  readonly detail: boolean;
+  readonly lead?: string | undefined;
+  readonly silent?: boolean | undefined;
+};
 /** A set of alternatives (regex sources, case-insensitive): a reply holds the fact when one of them matches. */
 export type Must = readonly (readonly string[])[];
 
@@ -122,6 +136,22 @@ export function scoreReply(reply: string, must: Must, limits: ReplyLimits): Scor
     violations.push({ rule, detail });
     score -= points;
   };
+  if (limits.silent === true) {
+    if (words > MAX_SILENT_WORDS) {
+      take("not-silent", `${words} words where the turn calls for none`, 100);
+    }
+    return {
+      words,
+      sentences,
+      identifiers,
+      violations,
+      missing: [],
+      score: Math.max(0, score),
+      hardFail: false,
+      ok: violations.length === 0,
+      complete: true,
+    };
+  }
 
   if (words > target) {
     score -= (words - target) * PENALTY.wordsOverTarget;
@@ -170,6 +200,12 @@ export function scoreReply(reply: string, must: Must, limits: ReplyLimits): Scor
   const missing = must
     .filter((alternatives) => !alternatives.some((source) => new RegExp(source, "iu").test(body)))
     .map((alternatives) => alternatives.join(" | "));
+  if (limits.lead !== undefined) {
+    const first = body.trim().split(SENTENCE_END)[0] ?? "";
+    if (!new RegExp(limits.lead, "iu").test(first)) {
+      missing.push(`first sentence: ${limits.lead}`);
+    }
+  }
   if (missing.length > 0) {
     score -= PENALTY.missingMust * missing.length;
   }
@@ -195,6 +231,8 @@ export type ScoredSet = {
   readonly meanWords: number;
   readonly meanScore: number;
   readonly hardFails: number;
+  /** Share of the ordinary replies over `CONTRACT_WORDS`. */
+  readonly overContractShare: number;
   readonly okShare: number;
   readonly completeShare: number;
   readonly passed: boolean;
@@ -202,7 +240,13 @@ export type ScoredSet = {
 };
 
 /** One entry of the set: the reply, and what its scenario asks of it. */
-export type Entry = { readonly reply: string; readonly must: Must; readonly detail: boolean };
+export type Entry = {
+  readonly reply: string;
+  readonly must: Must;
+  readonly detail: boolean;
+  readonly lead?: string | undefined;
+  readonly silent?: boolean | undefined;
+};
 
 /**
  * Score a set. It passes only when no reply passes the hard word limit, the mean length of the replies to ordinary
@@ -228,6 +272,11 @@ export function scoreSet(entries: readonly Entry[]): ScoredSet {
   if (meanWords > TARGET_WORDS) {
     reasons.push(`mean ${meanWords.toFixed(1)} words, over ${TARGET_WORDS}`);
   }
+  if (overContractShare > MAX_OVER_CONTRACT_SHARE) {
+    reasons.push(
+      `${(overContractShare * 100).toFixed(0)}% of the ordinary replies are over ${CONTRACT_WORDS} words, over ${MAX_OVER_CONTRACT_SHARE * 100}%`,
+    );
+  }
   if (okShare < MIN_OK_SHARE) {
     reasons.push(
       `only ${(okShare * 100).toFixed(0)}% of the replies are acceptable, under ${MIN_OK_SHARE * 100}%`,
@@ -243,6 +292,7 @@ export function scoreSet(entries: readonly Entry[]): ScoredSet {
     meanWords,
     meanScore,
     hardFails,
+    overContractShare,
     okShare,
     completeShare,
     passed: reasons.length === 0,

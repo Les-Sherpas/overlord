@@ -67,9 +67,11 @@ const HEX = /#[0-9a-f]{3,8}\b/iu;
 const COLOUR_FUNCTION = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/iu;
 const WORD = /[a-z]+/giu;
 const ARBITRARY_COLOUR = /\[(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\()/iu;
+/** An arbitrary value that is a bare word (`bg-[red]`, `text-[color:tomato]`): a colour when the word is a named one. */
+const ARBITRARY_WORD = /-\[(?:color:)?(?<word>[a-z]+)\]$/iu;
 /** Tailwind's palette and `black`/`white`, as a colour utility with any variants and opacity. */
 const PALETTE_UTILITY =
-  /^(?:[^:\s]+:)*(?:bg|text|border|border-[xytblrse]|ring|outline|divide|fill|stroke|accent|caret|decoration|shadow|placeholder)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?:\/(?:\d+|\[[^\]]+\]))?$/u;
+  /^(?:[^:\s]+:)*(?:bg|text|border|border-[xytblrse]|ring|outline|divide|fill|stroke|accent|caret|decoration|shadow|placeholder|from|via|to)-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|white|black)(?:\/(?:\d+|\[[^\]]+\]))?$/u;
 
 /** The colour literals a CSS value holds: a hex, a colour function, a named colour. `var(--x)` and `url()` hold none. */
 export function colourLiterals(value: string): string[] {
@@ -107,7 +109,12 @@ export function colourFindings(page: Scan): Finding[] {
     }
   }
   for (const token of classTokens(page)) {
-    if (ARBITRARY_COLOUR.test(token) || PALETTE_UTILITY.test(token)) {
+    const word = ARBITRARY_WORD.exec(token)?.groups?.["word"]?.toLowerCase();
+    if (
+      ARBITRARY_COLOUR.test(token) ||
+      PALETTE_UTILITY.test(token) ||
+      (word !== undefined && NAMED_COLOURS.has(word))
+    ) {
       found.push({ detail: `class ${token}`, rule: "colour" });
     }
   }

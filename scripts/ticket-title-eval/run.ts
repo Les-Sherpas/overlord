@@ -3,14 +3,14 @@
  * title eval (`just ticket-title-eval`). For each request of cases.json one model call through `omp -p` (bare: no tool,
  * skill, rule or session) whose system text is the `title` parameter's help, `crates/overlord/templates/ticket-title.md`
  * by default (`baseline-prompt.txt` is the help before this eval existed). The titles are wrapped at the Task column's
- * width (`wrap.ts`) and scored (`score.ts`); exit 1 when the average passes 2 lines or a title passes 3.
+ * width (`wrap.ts`) and scored (`score.ts`); exit 1 when a title breaks a rule of the help (over 60 characters, 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term of its case missing) or more than 3 titles pass 40 characters.
  */
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import { type Scored, scoreTitles } from "./score.ts";
+import { type Case, type Scored, scoreTitles } from "./score.ts";
 
 export type Ask = (system: string, request: string) => Promise<string>;
 
@@ -75,7 +75,7 @@ export function ompAsk(model: string | undefined): Ask {
 }
 
 export type Run = {
-  readonly requests: readonly string[];
+  readonly cases: readonly Case[];
   readonly titles: readonly string[];
   readonly scored: Scored;
 };
@@ -83,22 +83,22 @@ export type Run = {
 /** Ask for every request's title, `jobs` at a time, and score them. */
 export async function runEval(
   help: string,
-  requests: readonly string[],
+  cases: readonly Case[],
   ask: Ask,
   jobs = 4,
 ): Promise<Run> {
   const system = systemText(help);
-  const titles: string[] = new Array<string>(requests.length).fill("");
+  const titles: string[] = new Array<string>(cases.length).fill("");
   let next = 0;
   async function worker(): Promise<void> {
-    while (next < requests.length) {
+    while (next < cases.length) {
       const i = next;
       next += 1;
-      titles[i] = cleanTitle(await ask(system, requests[i] ?? ""));
+      titles[i] = cleanTitle(await ask(system, cases[i]?.request ?? ""));
     }
   }
-  await Promise.all(Array.from({ length: Math.min(jobs, requests.length) }, worker));
-  return { requests, titles, scored: scoreTitles(titles) };
+  await Promise.all(Array.from({ length: Math.min(jobs, cases.length) }, worker));
+  return { cases, titles, scored: scoreTitles(titles, cases) };
 }
 
 export function report(run: Run): string {
@@ -120,7 +120,7 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   const run = await runEval(
     help,
-    requests as string[],
+    cases as Case[],
     ompAsk(flag(argv, "--model") ?? DEFAULT_MODEL),
     Number(flag(argv, "--jobs") ?? 4),
   );

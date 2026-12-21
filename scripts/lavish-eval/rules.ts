@@ -14,6 +14,18 @@ const IMPORT = /@import\s+(?:url\(\s*)?["']?(?<target>[^"')\s;]+)/giu;
 const FONT_RESOURCE =
   /fonts\.(?:googleapis|gstatic|bunny)\.|fontshare|typekit|fontawesome|\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)|[?&]family=/iu;
 const ARBITRARY_FONT = /^(?:[^:\s]+:)*font-\[/u;
+/** `font-sans` and `font-mono` are the theme's Geist and Geist Mono; `font-serif` is neither. */
+const SERIF_FONT = /^(?:[^:\s]+:)*font-serif$/u;
+/** A text size past `text-2xl`, or an arbitrary one (`text-[18px]`, `text-[length:2rem]`, `text-[clamp(…)]`). */
+const SIZE_UTILITY =
+  /^(?:[^:\s]+:)*text-(?:[3-9]xl|\[(?:length:)?(?:[\d.]|(?:calc|clamp|min|max)\())/u;
+/** lavish's CDN snippet: the Tailwind browser runtime, daisyUI and daisyUI's themes. */
+const CDN_PARTS: readonly (readonly [string, string, RegExp])[] = [
+  ["script", "src", /\/@tailwindcss\/browser@[^/]+\//u],
+  ["link", "href", /\/daisyui@[^/]+\/daisyui\.css$/u],
+  ["link", "href", /\/daisyui@[^/]+\/themes\.css$/u],
+];
+const NUMERIC_ENTITY = /&#(?:x(?<hex>[0-9a-f]+)|(?<dec>\d+));/giu;
 const GRADIENT = /(?:repeating-)?(?:linear|radial|conic)-gradient\(/iu;
 const GRADIENT_UTILITY =
   /^(?:[^:\s]+:)*bg-(?:gradient-to-[a-z]+|linear-\S+|radial(?:-\S+)?|conic(?:-\S+)?)$/u;
@@ -53,12 +65,39 @@ function fontFindings(page: Scan): Finding[] {
       found.push(finding("font", '<link as="font">'));
     }
   }
+  for (const { tag, name } of page.attributes) {
+    if (name === "font-family") {
+      found.push(finding("font", `font-family on <${tag}>`));
+    }
+  }
   for (const token of classTokens(page)) {
-    if (ARBITRARY_FONT.test(token)) {
+    if (ARBITRARY_FONT.test(token) || SERIF_FONT.test(token)) {
       found.push(finding("font", `class ${token}`));
     }
   }
   return found;
+}
+
+function sizeFindings(page: Scan): Finding[] {
+  const found = cssTexts(page)
+    .flatMap(declarations)
+    .filter(({ property }) => property === "font-size")
+    .map(({ value }) => finding("size", `font-size: ${value.trim()}`));
+  for (const token of classTokens(page)) {
+    if (SIZE_UTILITY.test(token)) {
+      found.push(finding("size", `class ${token}`));
+    }
+  }
+  return found;
+}
+
+function cdnFindings(page: Scan): Finding[] {
+  return CDN_PARTS.filter(
+    ([tag, name, url]) =>
+      !page.attributes.some((a) => a.tag === tag && a.name === name && url.test(a.value)),
+  ).map(([tag, , url]) =>
+    finding("cdn", `no <${tag}> of lavish's CDN snippet matching ${url.source}`),
+  );
 }
 
 function gradientFindings(page: Scan): Finding[] {
@@ -119,7 +158,11 @@ function whiteboardFindings(page: Scan): Finding[] {
 }
 
 function emojiFindings(html: string): Finding[] {
-  const hit = EMOJI.exec(html)?.[0];
+  const decoded = html.replace(NUMERIC_ENTITY, (whole, hex?: string, dec?: string) => {
+    const code = hex === undefined ? Number(dec) : Number.parseInt(hex, 16);
+    return code <= 0x10_ff_ff ? String.fromCodePoint(code) : whole;
+  });
+  const hit = EMOJI.exec(decoded)?.[0];
   return hit === undefined
     ? []
     : [finding("emoji", `emoji U+${(hit.codePointAt(0) ?? 0).toString(16).toUpperCase()}`)];
@@ -129,11 +172,13 @@ function emojiFindings(html: string): Finding[] {
 export async function lintStatic(html: string): Promise<Finding[]> {
   const page = await scan(html);
   return [
+    ...cdnFindings(page),
     ...colourFindings(page),
     ...emojiFindings(html),
     ...fontFindings(page),
     ...formFindings(page, html),
     ...gradientFindings(page),
+    ...sizeFindings(page),
     ...themeFindings(page),
     ...whiteboardFindings(page),
   ];

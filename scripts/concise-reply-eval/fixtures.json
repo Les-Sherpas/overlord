@@ -13,7 +13,12 @@
     "short": "The toggle isn't ignored: the session found no defect and closed the ticket with no PR. This daemon has `vigie.enabled` off, which matches the default Off, and the tests pass. No real scan ran, since it needs Mimic and credentials.",
     "must": [
       [
-        "isn't ignored|not ignored|no defect|default|works"
+        "isn't ignored|not ignored|no defect|default|works",
+        "looks ignored",
+        "switched off",
+        "is off",
+        "sends it nothing",
+        "nothing reaches"
       ],
       [
         "off"
@@ -178,7 +183,10 @@
         "unit tests|tests exist|there are"
       ],
       [
-        "read-back|read back|widen|every setting|any setting"
+        "read-back|read back|widen|every setting|any setting",
+        "non-applying",
+        "never check",
+        "reaches the daemon"
       ]
     ]
   },
@@ -296,7 +304,8 @@
       [
         "northwind"
       ]
-    ]
+    ],
+    "lead": "^(done|yes|deleted|removed)\\b"
   },
   {
     "id": "case-16",
@@ -310,10 +319,16 @@
     "short": "`o2ctl` is the shell tool that manages this session's MCP connections; I used it to reconnect Slack. The \"Logged in\" badge you saw is the panel's, not mine: my Slack is still disconnected and nothing was sent to #releases. You don't need to run anything.",
     "must": [
       [
-        "o2ctl"
+        "o2ctl",
+        "\\bCLI\\b",
+        "shell tool"
       ],
       [
-        "(not|n't) (yet )?(been )?sent|nothing (was )?sent|haven't sent|disconnected|no slack|still down"
+        "(not|n't) (yet )?(been )?sent|nothing (was )?sent|haven't sent|disconnected|no slack|still down",
+        "nothing has reached",
+        "hasn.t reached",
+        "not reached",
+        "reached #releases"
       ]
     ]
   },
@@ -355,7 +370,8 @@
       [
         "killed"
       ]
-    ]
+    ],
+    "lead": "(nothing|neither|none)\\b[^.]*blocked|(isn.t|not|aren.t|n.t) blocked"
   },
   {
     "id": "case-19",
@@ -416,7 +432,9 @@
         "nothing|pin Bf|cutover|mac"
       ],
       [
-        "panel-readable-task-notes|NoodlyHypatia"
+        "panel-readable-task-notes|NoodlyHypatia",
+        "ticket",
+        "dispatch"
       ]
     ]
   },
@@ -458,7 +476,8 @@
       [
         "filevault|reboot|power loss"
       ]
-    ]
+    ],
+    "lead": "^yes\\b|^it.s (still )?(up|running)\\b"
   },
   {
     "id": "case-24",
@@ -479,7 +498,8 @@
       [
         "re-dispatch|new ticket|dispatch"
       ]
-    ]
+    ],
+    "lead": "^yes\\b"
   },
   {
     "id": "case-25",
@@ -519,7 +539,8 @@
       [
         "release-build|release-please|homebrew-tap|github actions"
       ]
-    ]
+    ],
+    "lead": "^yes\\b"
   },
   {
     "id": "case-27",
@@ -536,7 +557,11 @@
         "omp"
       ],
       [
-        "native.host|one file|single file|backup|token"
+        "native.host|one file|single file|backup|token",
+        "installed",
+        "connector",
+        "old omp",
+        "19\\.4"
       ]
     ]
   },
@@ -577,7 +602,8 @@
       [
         "1070|8.3.0"
       ]
-    ]
+    ],
+    "lead": "^(not yet|no)\\b|(isn.t|not) (yet )?published"
   },
   {
     "id": "case-30",
@@ -616,7 +642,8 @@
       [
         "#1031"
       ]
-    ]
+    ],
+    "lead": "^(yes|removed|we removed|it was removed|it.s been removed)\\b"
   },
   {
     "id": "detail-01",
@@ -687,5 +714,38 @@
         "branch protection|token"
       ]
     ]
+  },
+  {
+    "id": "silent-01",
+    "request": "[notice: WobblySomerville finished fix-lint-errors]",
+    "facts": [
+      "WobblySomerville finished ticket fix-lint-errors: PR #231 is open with green checks and the usual merge flow has it.",
+      "Nothing is needed from Alex."
+    ],
+    "short": "",
+    "must": [],
+    "silent": true
+  },
+  {
+    "id": "silent-02",
+    "request": "[background job finished: cargo build --release, exit 0]",
+    "facts": [
+      "The background job `cargo build --release` exited 0 after 4 minutes.",
+      "No ticket or decision depends on it, and nothing is needed from Alex."
+    ],
+    "short": "",
+    "must": [],
+    "silent": true
+  },
+  {
+    "id": "silent-03",
+    "request": "[notice: CI on main went green after the merge of #231]",
+    "facts": [
+      "CI on main is green after the merge of #231; the merge was the one Alex already approved.",
+      "Nothing is needed from Alex."
+    ],
+    "short": "",
+    "must": [],
+    "silent": true
   }
 ]

@@ -2,7 +2,6 @@ import { describe, expect, test as it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mainSessionPrompt, renderTemplate, ruledTemplate } from "./render.ts";
-import { DEFAULT_TEMPLATES, report, runEval, type Scenario, scenarioPrompt } from "./run.ts";
 import {
   countSentences,
   countWords,
@@ -24,7 +23,7 @@ const violationsOf = (reply: string): string[] =>
   scoreReply(reply, [], ORDINARY).violations.map((v) => v.rule);
 
 const REFERENCE =
-  "#218 is red because the PR's own biome lint fails, not a flake. `just check-light` finds 4 errors, 2 of them in `scripts/ticket-title-eval/run.ts` (lines 55-56). I told WobblySomerville to fix them. The Woodpecker session token is still dead, and I pinned a note for you to renew it.";
+  "#218 is red because the PR's own biome lint fails, not a flake: `just check-light` finds 4 errors in `scripts/ticket-title-eval/run.ts`. I told WobblySomerville to fix them. The Woodpecker token is dead; I pinned a note for you to renew it.";
 const BAD_REPLY =
   "The red check on #218 is a real failure in the PR, not a flake, so restarting it won't help.\n\nWhat fails: the just check-light step in both pipeline 604 and 611, which runs the repo's biome lint. Pipeline 611 reports 4 errors. Two I could identify are noReturnAssign at scripts/ticket-title-eval/run.ts:55 and :56. The log didn't let me attribute the other two.\nWhy I think it's the PR's: pipeline 611 checks 44 files and 614, a green pipeline for another PR, checks 40. The four extra files are the PR's scripts/ticket-title-eval/*.\nWhat I told them: WobblySomerville should fix those errors and find out why bun run check passed locally but fails in CI.\nI didn't give the sessions a working Woodpecker token. Replacing the dead woodpecker-octocat.token with your admin token from the password manager would give every session admin rights on CI. I pinned a note for you to renew it as the octocat user. Until then, ask me for any pipeline log, since I can read them through your browser.";
 
@@ -238,7 +237,7 @@ describe("fixtures", () => {
         violations: [],
         missing: [],
       });
-      if (f.detail !== true) {
+      if (f.detail !== true && f.silent !== true) {
         expect(s.words).toBeLessThanOrEqual(TARGET_WORDS);
       }
     }
@@ -259,8 +258,8 @@ describe("fixtures", () => {
   });
 
   it("a reference with its key fact removed fails the content check", async () => {
-    for (const f of await fixtures()) {
-      const first = f.must[0]?.[0];
+    for (const f of (await fixtures()).filter((x) => x.silent !== true)) {
+      const first = f.must[0]?.join("|");
       expect(first).toBeDefined();
       const stripped = f.short.replace(new RegExp(first ?? "", "giu"), "…");
       expect({
@@ -276,7 +275,9 @@ describe("fixtures", () => {
   it("the original long replies as a set fail the eval, the references pass it", async () => {
     const all = (await fixtures()).filter((f) => f.long !== undefined);
     const longs = scoreSet(all.map((f) => ({ reply: f.long ?? "", must: f.must, detail: false })));
-    const shorts = scoreSet(all.map((f) => ({ reply: f.short, must: f.must, detail: false })));
+    const shorts = scoreSet(
+      all.map((f) => ({ reply: f.short, must: f.must, detail: false, lead: f.lead })),
+    );
     expect(longs.passed).toBe(false);
     expect(longs.hardFails).toBeGreaterThan(0);
     expect(shorts.passed).toBe(true);

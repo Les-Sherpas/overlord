@@ -232,13 +232,21 @@ lavish-design-eval model="deepseek/deepseek-v4.1-flash-1017":
     bun scripts/lavish-eval/generate.ts --model {{ quote(model) }} --overlord "${CARGO_TARGET_DIR:-{{justfile_directory()}}/target}/debug/overlord"
     "$just" --justfile "$file" lavish-lint
 
-[doc("The ticket title eval: a model writes the title of each request of scripts/ticket-title-eval/cases.json (`omp -p`, the `title` help as its only guidance), wrapped at the Task column's width; fails above an average of 2 lines or with a title over 3. `prompt` defaults to the shipped help; pass scripts/ticket-title-eval/baseline-prompt.txt for the old one")]
+[doc("The ticket title eval: a model writes the title of each request of scripts/ticket-title-eval/cases.json (`omp -p`, the `title` help as its only guidance), wrapped at the Task column's width; fails on a title that breaks a rule of the help (over 60 characters or 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term missing) or more than 3 titles over 40 characters. Model-judged: gate on 2 passing runs of 3. `--prompt` defaults to the shipped help; pass scripts/ticket-title-eval/baseline-prompt.txt for the old one")]
 ticket-title-eval *args:
     bun scripts/ticket-title-eval/run.ts {{ args }}
 
-[doc("The concise-reply eval: a model writes the main session's chat reply to each scenario of scripts/concise-reply-eval/fixtures.json (`omp -p`, the rendered Lead prompt as its only guidance), scored on length, shape and kept facts; fails on one reply over 110 words, a mean over 50 or under 90% acceptable. Pass `--templates scripts/concise-reply-eval/baseline` for the prompt before the eval, `--model <name>`, `--repeat <n>`")]
+[doc("The concise-reply eval: a model writes the main session's chat reply to each scenario of scripts/concise-reply-eval/fixtures.json (`omp -p`, the rendered Lead prompt as its only guidance; silent scenarios are notices that want no text), scored on length, shape, first-sentence verdict and kept facts; fails on one reply over the hard limit, a mean over the target, too many ordinary replies over rule `quiet`'s 45 words, or too few acceptable or complete replies. Model-judged: gate on 2 passing runs of 3. Pass `--templates scripts/concise-reply-eval/baseline` for the prompt before the eval, `--model <name>`, `--repeat <n>`")]
 concise-reply-eval *args:
     bun scripts/concise-reply-eval/run.ts {{ args }}
+
+[doc("The ask-tools eval: for each case of scripts/ask-tools-eval/cases.json a model plays one main-session turn (`omp -p`, the rendered Lead prompt, stub tool schemas) and answers its tool calls as JSON, scored deterministically on rule `ask-tools` (question templates, approval verbs, watchers, no question in prose or in a lens); fails when more than `--allow-fail` (default 2) cases fail. Pass `--templates <dir>`, `--model <name>`, `--repeat <n>`")]
+ask-tools-eval *args:
+    bun scripts/ask-tools-eval/run.ts {{ args }}
+
+[doc("The role eval: for each case of scripts/role-eval/cases.json a model plays one worker or orchestrator turn (`omp -p`, the role's rendered stack, stub tool schemas) and answers its tool calls as JSON, scored deterministically on that role's rules; fails when more than `--allow-fail` (default 1) cases of a role fail. Pass `--role worker|orchestrator`, `--templates <dir>`, `--model <name>`, `--repeat <n>`")]
+role-eval *args:
+    bun scripts/role-eval/run.ts {{ args }}
 
 # ── the progress calibration (docs/reports/progress-calibration/) ───────────────────────────────────────────────
 
