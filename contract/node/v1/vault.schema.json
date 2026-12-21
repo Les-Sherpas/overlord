@@ -207,6 +207,69 @@
           ]
         },
         {
+          "description": "Create one item in `vault` through `provider`'s open window, after its own approval on the node: the dialog\nshows the provider, vault, title, category, field labels (never a value), session and ticket, then Touch ID.\nRefused `exists` when the vault holds an item of that title (never an overwrite, never a duplicate), `denied`\nwhen the user denies it, `blacklisted` when the blacklist names the vault. A field without a value is pasted by\nthe user on the node, after the approval. Every created item is tagged [`CREATED_TAG`] and each of `tickets`.\nSent only to a node advertising [`CAPABILITY_CREATE`].",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "create"
+            },
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            },
+            "vault": {
+              "description": "The vault (1Password) the item goes in, by name or id.",
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "category": {
+              "$ref": "#/$defs/ItemCategory"
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NewField"
+              },
+              "minItems": 1,
+              "maxItems": 8
+            },
+            "tags": {
+              "description": "Tags besides [`CREATED_TAG`] and the ticket, which the node adds itself.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "default": []
+            },
+            "session": {
+              "description": "The session that asks, as the central authenticated it: shown to the user.",
+              "type": "string"
+            },
+            "tickets": {
+              "description": "The open tickets the session holds: shown to the user, each tagged.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            }
+          },
+          "required": [
+            "kind",
+            "provider",
+            "vault",
+            "title",
+            "category",
+            "fields",
+            "session"
+          ]
+        },
+        {
           "description": "Find items of `provider`'s open window whose title matches `query`, blacklisted ones left out: refs only.",
           "type": "object",
           "properties": {
@@ -265,6 +328,65 @@
       "enum": [
         "1password",
         "bitwarden"
+      ]
+    },
+    "ItemCategory": {
+      "description": "The kind of item a create makes: 1Password's categories that hold labelled fields.",
+      "type": "string",
+      "enum": [
+        "api_credential",
+        "password",
+        "login",
+        "secure_note",
+        "server",
+        "database"
+      ]
+    },
+    "NewField": {
+      "description": "One field of an item to create: its label, its type, and its value, or none for the user to paste on the node.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "type": {
+          "$ref": "#/$defs/FieldKind"
+        },
+        "value": {
+          "description": "The value, held by the central from a capture; none: the node asks the user to paste it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "type"
+      ]
+    },
+    "FieldKind": {
+      "description": "The type of a created field.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "url",
+            "email"
+          ]
+        },
+        {
+          "description": "Hidden in the vault's apps: a secret.",
+          "type": "string",
+          "const": "concealed"
+        },
+        {
+          "description": "Plain text.",
+          "type": "string",
+          "const": "text"
+        }
       ]
     }
   }

@@ -162,6 +162,112 @@ function NodeRow({ node }: { readonly node: VaultNodeView }) {
 
 const NOTE = "max-w-measure px-1 text-pretty text-muted-foreground text-sm";
 
+/** How an item creation ended, as a dot and a word. */
+const OUTCOMES: Readonly<
+  Record<
+    VaultWriteView["outcome"],
+    { readonly tone: "destructive" | "ok" | "warn"; readonly word: string }
+  >
+> = {
+  error: { tone: "destructive", word: "Failed" },
+  ok: { tone: "ok", word: "Created" },
+  refused: { tone: "warn", word: "Refused" },
+};
+
+function WriteRow({ write, now }: { readonly write: VaultWriteView; readonly now: number }) {
+  const at = msOf(write.ts);
+  const outcome = OUTCOMES[write.outcome];
+  const title = write.title || "Untitled item";
+  const where = [
+    write.provider === null ? null : providerName(write.provider),
+    write.vault === null ? null : `vault ${write.vault}`,
+  ].filter((part) => part !== null);
+  return (
+    <li className={LIST_ITEM}>
+      <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          {/* The agent's own title: it may hold a URL with no break in it. */}
+          <span className="min-w-0 font-medium wrap-anywhere">{title}</span>
+          {where.length === 0 ? null : (
+            <span className="text-muted-foreground text-xs">{where.join(" ")}</span>
+          )}
+        </span>
+        {write.fields.length === 0 ? null : (
+          <ul aria-label={`${title}'s fields`} className="flex flex-wrap gap-1.5">
+            {write.fields.map((label, i) => (
+              // Two fields may share a label.
+              // biome-ignore lint/suspicious/noArrayIndexKey: the labels are the row's, in order, never reordered.
+              <li key={`${i}/${label}`}>
+                <Badge font="mono" variant="outline">
+                  {label}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+        <span className="text-muted-foreground text-xs">
+          Asked by{" "}
+          {write.session === null ? "you" : <span className="font-mono">{write.session}</span>}
+          {write.tickets.length === 0 ? null : (
+            <>
+              {" for "}
+              <span className="font-mono">{write.tickets.join(", ")}</span>
+            </>
+          )}
+          {write.node === null ? null : ` · on ${write.node}`}
+        </span>
+        {write.outcome === "ok" || write.error === null ? null : (
+          // The node's own words: a path or a URL may have no break in it.
+          <span
+            className={`max-w-measure text-pretty text-xs wrap-anywhere ${write.outcome === "refused" ? "text-warn" : "text-destructive"}`}
+          >
+            {write.error}
+          </span>
+        )}
+      </div>
+      <span className="ms-auto flex flex-col items-end text-xs tabular-nums">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <StatusDot tone={outcome.tone} />
+          {outcome.word}
+        </span>
+        <span className="text-muted-foreground">
+          {agoPast(at, now)} · <time dateTime={new Date(at).toISOString()}>{clockTime(at)}</time>
+        </span>
+      </span>
+    </li>
+  );
+}
+
+/** The items agents asked the vault nodes to create, newest first, each with how it ended. */
+function WritesSection({
+  writes,
+  now,
+}: {
+  readonly writes: readonly VaultWriteView[];
+  readonly now: number;
+}) {
+  return (
+    <section aria-labelledby="vault-writes" className="flex flex-col gap-2">
+      <SectionHeading as="h3" className="px-1" size="2xs" tracking="wide" id="vault-writes">
+        Items created
+      </SectionHeading>
+      {writes.length === 0 ? (
+        <p className={NOTE}>
+          No item yet. Agents file items with <code className="font-mono">create_credential</code>,
+          and each one needs your Touch ID on the Mac.
+        </p>
+      ) : (
+        <ul aria-label="Items created" className={ROW_LIST}>
+          {writes.map((write, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id; the list is newest first and only grows at its head between reads.
+            <WriteRow key={`${write.ts}/${i}`} now={now} write={write} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 /** Each node with its vaults, and how a node comes to offer one while none does. */
 function NodesSection({ nodes }: { readonly nodes: readonly VaultNodeView[] }) {
   return (

@@ -262,6 +262,199 @@ fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// vault (read back equal through `with_credentials`), and neither appears in anything the session's agent sees (every
 /// verb's answer), any audit row, the fake `op`'s argv log, or any file the central keeps (its database and logs).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_captured_and_a_pasted_value_reach_the_vault_and_nowhere_else() {
+    use crate::node::node_vault::platform::Approval;
+    const CAPTURED: &str = "canary-captured-Zq81Wm4Kd7";
+    const PASTED: &str = "canary-pasted-Hy35Lp0Xc2";
+    let s = Suite::new().await;
+    let mut seen = String::new();
+    let mut agent_sees = |what: &str, text: &str| {
+        for canary in [CAPTURED, PASTED] {
+            assert!(!text.contains(canary), "{what} holds {canary}: {text}");
+        }
+        seen.push_str(text);
+    };
+    unlock(&s, "Ann", "file the write test");
+
+    let mut cli = verb_support::Cli::new(&s.world);
+    cli.args([
+        "credential",
+        "capture",
+        "--source",
+        "a synthetic test page",
+        "--value-file",
+        "-",
+    ])
+    .env("OVERLORD_SESSION", "Ann")
+    .env("OVERLORD_KEY", KEY)
+    .stdin(format!("{CAPTURED}\n"));
+    let out = cli.run();
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    agent_sees(
+        "the capture's answer",
+        &format!("{}{}", out.stdout, out.stderr),
+    );
+    let captured: Value = serde_json::from_str(&out.stdout).unwrap();
+    let handle = captured["handle"].as_str().unwrap().to_owned();
+
+    let stolen = s.run(
+        "Lead",
+        &[
+            "credential",
+            "create",
+            "--vault",
+            "Private",
+            "--title",
+            "stolen",
+            "--field",
+            &format!("value=concealed:{handle}"),
+        ],
+    );
+    assert_ne!(
+        stolen.0, 0,
+        "another session's handle gives nothing: {}",
+        stolen.1
+    );
+    assert!(
+        stolen.1.contains("names no value Lead captured"),
+        "{}",
+        stolen.1
+    );
+
+    s.vault.platform.then_approve(Approval::Denied);
+    let denied = s.run(
+        "Ann",
+        &[
+            "credential",
+            "create",
+            "--vault",
+            "Private",
+            "--title",
+            "overlord-write-test",
+            "--field",
+            &format!("value=concealed:{handle}"),
+        ],
+    );
+    assert_ne!(denied.0, 0);
+    assert!(
+        denied.1.contains("denied: the user denied the item"),
+        "{}",
+        denied.1
+    );
+    agent_sees("the denied create", &denied.1);
+
+    s.vault.platform.then_approve(Approval::Approved);
+    s.vault.platform.then_paste(Some(&[PASTED]));
+    let created = s.json(
+        "Ann",
+        &[
+            "credential",
+            "create",
+            "--vault",
+            "Private",
+            "--title",
+            "overlord-write-test",
+            "--field",
+            &format!("value=concealed:{handle}"),
+            "--field",
+            "pasted=concealed:paste",
+            "--tag",
+            "synthetic",
+        ],
+    );
+    agent_sees("the create's answer", &created.to_string());
+    assert_eq!(created["title"], "overlord-write-test", "{created}");
+    assert_eq!(
+        created["fields"][0]["ref"],
+        "op://Private/overlord-write-test/value"
+    );
+    let approval = s
+        .vault
+        .platform
+        .calls()
+        .into_iter()
+        .rfind(|c| c.starts_with("approve-create: "))
+        .unwrap();
+    assert!(
+        approval.contains("Requested by Ann")
+            && approval.contains("value (concealed, captured by the session)"),
+        "{approval}"
+    );
+    agent_sees("the approval", &approval);
+
+    let again = s.run(
+        "Ann",
+        &[
+            "credential",
+            "create",
+            "--vault",
+            "Private",
+            "--title",
+            "overlord-write-test",
+            "--field",
+            "x=text:paste",
+        ],
+    );
+    assert!(again.1.contains("exists:"), "{}", again.1);
+
+    // The command may not hold a value handed out: it compares with files the test wrote.
+    let cwd = tempfile::tempdir().unwrap();
+    std::fs::write(cwd.path().join("v"), CAPTURED).unwrap();
+    std::fs::write(cwd.path().join("p"), PASTED).unwrap();
+    let ran = s.json(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            r#"test "$V" = "$(cat v)" && test "$P" = "$(cat p)" && echo "both match""#,
+            "--env",
+            "V=op://Private/overlord-write-test/value",
+            "--env",
+            "P=op://Private/overlord-write-test/pasted",
+            "--cwd",
+            &cwd.path().to_string_lossy(),
+        ],
+    );
+    assert_eq!(ran["stdout"], "both match\n", "{ran}");
+
+    let audits: Vec<(String, String)> = ["vault.capture", "vault.create"]
+        .into_iter()
+        .flat_map(|verb| s.audit(verb))
+        .collect();
+    let created_rows = s.audit("vault.create");
+    assert_eq!(
+        created_rows
+            .iter()
+            .map(|(o, _)| o.as_str())
+            .collect::<Vec<_>>(),
+        ["refused", "refused", "ok", "refused"],
+        "every attempt is audited"
+    );
+    assert!(
+        created_rows[2].1.contains(r#""label":"pasted""#)
+            && created_rows[2].1.contains(r#""tickets":[]"#),
+        "{:?}",
+        created_rows[2]
+    );
+    for (_, detail) in &audits {
+        agent_sees("an audit row", detail);
+    }
+    agent_sees("the fake op's argv log", &s.vault.log());
+    for (path, bytes) in files_under(&s.world.state_dir()) {
+        for canary in [CAPTURED, PASTED] {
+            assert!(
+                !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                "{} holds {canary}",
+                path.display()
+            );
+        }
+    }
+    assert_ne!(seen, "");
+    s.node.task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_directory() {
     let s = Suite::new().await;
     unlock(&s, "Ann", "aws");

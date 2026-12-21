@@ -39145,10 +39145,11 @@
       },
       "VaultView": {
         "type": "object",
-        "description": "The nodes and the windows they hold open.",
+        "description": "The nodes, the windows they hold open, and the items sessions asked them to create.",
         "required": [
           "nodes",
-          "windows"
+          "windows",
+          "writes"
         ],
         "properties": {
           "nodes": {
@@ -39162,6 +39163,13 @@
             "items": {
               "$ref": "#/components/schemas/VaultWindow"
             }
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultWrite"
+            },
+            "description": "The newest 50 item creations (`vault.create` audit rows), newest first."
           }
         }
       },
@@ -39215,6 +39223,97 @@
             "description": "When it closes (epoch seconds)."
           }
         }
+      },
+      "VaultWrite": {
+        "type": "object",
+        "description": "One item a session asked a vault node to create, as its audit row tells it: never a value.",
+        "required": [
+          "ts",
+          "session",
+          "outcome",
+          "provider",
+          "vault",
+          "title",
+          "fields",
+          "tickets",
+          "node",
+          "error"
+        ],
+        "properties": {
+          "ts": {
+            "type": "number",
+            "description": "When it was asked (epoch seconds)."
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The session that asked; null when the user did."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/VaultWriteOutcome"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VaultProvider",
+                "description": "The password manager it went to; null when the row does not say."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vault": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The vault the item went to; null when the row does not say."
+          },
+          "title": {
+            "type": "string",
+            "description": "The item's title; empty when the row does not say."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The item's field labels, in order."
+          },
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tickets the item was filed for."
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the node that created it; null when none was reached."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused or failed, starting with the refusal code (`denied: …`); null when it was created."
+          }
+        }
+      },
+      "VaultWriteOutcome": {
+        "type": "string",
+        "description": "How an item creation ended: created, refused (denied, timed out, already there…), or failed.",
+        "enum": [
+          "ok",
+          "refused",
+          "error"
+        ]
       },
       "VerbBody": {
         "type": "object",

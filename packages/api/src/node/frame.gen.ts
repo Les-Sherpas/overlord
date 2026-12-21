@@ -424,6 +424,52 @@ export type VaultCall =
       session: string;
     }
   | {
+      kind: "create";
+      provider: Provider;
+      /**
+       * The vault (1Password) the item goes in, by name or id.
+       */
+      vault: string;
+      title: string;
+      category: ItemCategory;
+      /**
+       * @minItems 1
+       * @maxItems 8
+       */
+      fields:
+        | [NewField]
+        | [NewField, NewField]
+        | [NewField, NewField, NewField]
+        | [NewField, NewField, NewField, NewField]
+        | [NewField, NewField, NewField, NewField, NewField]
+        | [NewField, NewField, NewField, NewField, NewField, NewField]
+        | [NewField, NewField, NewField, NewField, NewField, NewField, NewField]
+        | [NewField, NewField, NewField, NewField, NewField, NewField, NewField, NewField];
+      /**
+       * Tags besides [`CREATED_TAG`] and the ticket, which the node adds itself.
+       *
+       * @maxItems 8
+       */
+      tags?:
+        | []
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string]
+        | [string, string, string, string, string]
+        | [string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string];
+      /**
+       * The session that asks, as the central authenticated it: shown to the user.
+       */
+      session: string;
+      /**
+       * The open tickets the session holds: shown to the user, each tagged.
+       */
+      tickets?: string[];
+    }
+  | {
       kind: "find";
       provider: Provider;
       query: string;
@@ -439,6 +485,21 @@ export type VaultCall =
       session: string;
     };
 /**
+ * The kind of item a create makes: 1Password's categories that hold labelled fields.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "ItemCategory".
+ */
+export type ItemCategory =
+  "api_credential" | "password" | "login" | "secure_note" | "server" | "database";
+/**
+ * The type of a created field.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "FieldKind".
+ */
+export type FieldKind = ("url" | "email") | "concealed" | "text";
+/**
  * What a `vault_result` says.
  *
  * This interface was referenced by `Frame`'s JSON-Schema
@@ -453,6 +514,10 @@ export type VaultAnswer =
   | {
       kind: "found";
       items: FoundItem[];
+    }
+  | {
+      kind: "created";
+      item: FoundItem;
     }
   | {
       kind: "resolved";
@@ -513,7 +578,8 @@ export type VaultRefusal =
   | "invalid"
   | "blacklisted"
   | "no_window"
-  | "rekey";
+  | "rekey"
+  | "exists";
 /**
  * What a `host_exec` asks.
  *
@@ -1244,6 +1310,20 @@ export interface VaultBody {
    */
   request: string;
   call: VaultCall;
+}
+/**
+ * One field of an item to create: its label, its type, and its value, or none for the user to paste on the node.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "NewField".
+ */
+export interface NewField {
+  label: string;
+  type: FieldKind;
+  /**
+   * The value, held by the central from a capture; none: the node asks the user to paste it.
+   */
+  value?: string | null;
 }
 /**
  * `vault_result`: the node's answer to a `vault`, or a window opening or closing by itself (`request` none).

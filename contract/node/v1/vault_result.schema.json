@@ -63,6 +63,23 @@
           ]
         },
         {
+          "description": "The answer to `create`: the item made, with its fields' refs; never a value.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "created"
+            },
+            "item": {
+              "$ref": "#/$defs/FoundItem"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ]
+        },
+        {
           "description": "The only answer that carries a value: each ref of the `read`, in its order.",
           "type": "object",
           "properties": {
@@ -358,7 +375,7 @@
       "description": "Why the node refused a `vault`. Closed: a central refuses a code it does not know.",
       "oneOf": [
         {
-          "description": "Obsolete (module doc): the user refused an old grant's approval.",
+          "description": "The user denied a create's approval.",
           "type": "string",
           "const": "denied"
         },
@@ -426,6 +443,11 @@
           "description": "The unlock needs a new Secure Enclave identity (the enrolled fingers changed) and the password sheet could not\nre-seal: the user runs the Mac's vault setup.",
           "type": "string",
           "const": "rekey"
+        },
+        {
+          "description": "A create names a title its vault holds already: the node never overwrites nor duplicates an item.",
+          "type": "string",
+          "const": "exists"
         }
       ]
     },
