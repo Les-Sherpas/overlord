@@ -319,18 +319,24 @@ describe("the Tasks page", () => {
       }),
     );
     const row = within(rowOf("Fix the login redirect"));
-    const link = row.getByRole("link", { name: "#1077(opens in a new tab)" });
+    const link = row.getByRole("link", { name: "pull request #1077(opens in a new tab)" });
     expect(link.getAttribute("href")).toBe("https://github.com/les-sherpas/overlord/pull/1077");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(row.getByText("overlord")).toBeTruthy();
-    expect(row.getByRole("button", { name: "Copy merge slot #88" })).toBeTruthy();
+    // The slot is an outline tag that says "slot", never a second link-like `#NNN` beside the pull request's.
+    const slot = row.getByRole("button", { name: "Copy merge slot #88" });
+    const tag = slot.querySelector('[data-slot="merge-slot"]');
+    expect(tag?.getAttribute("data-tone")).toBe("outline");
+    expect(tag?.textContent).toBe("slotmerge slot #88");
+    expect(link.closest('[data-slot="merge-slot"]')).toBeNull();
+    expect(link.querySelector('[data-slot="merge-slot"]')).toBeNull();
     expect(
       row.getByText(
         "overlord #1077 open · merge slot #88 called to merge · self-review: 2 open · CI 11 passed, 1 pending, 1 failed",
       ),
     ).toBeTruthy();
     expect(row.getByText("front")).toBeTruthy();
-    expect(row.getByText("#7")).toBeTruthy();
+    expect(row.getByText("#7").textContent).toBe("pull request #7");
     expect(row.queryByRole("link", { name: /#7/u })).toBeNull();
     expect(within(rowOf("Bust the asset cache")).getByText("fix/cache-bust")).toBeTruthy();
     expect(within(rowOf("Sweep the README")).getByText("No pull request planned")).toBeTruthy();
@@ -507,8 +513,15 @@ describe("the Tasks page", () => {
     renderPanel();
     await userEvent.click(within(table()).getByText("Fix the login redirect"));
     const links = within(screen.getByRole("region", { name: "Pull requests" }));
-    expect(links.getByRole("link", { name: "overlord #1077(opens in a new tab)" })).toBeTruthy();
-    expect(links.getByText("Merge slot #88 called to merge")).toBeTruthy();
+    expect(
+      links.getByRole("link", { name: "Pull request overlord #1077(opens in a new tab)" }),
+    ).toBeTruthy();
+    // The slot's line: its tag and state drawn, the sentence for a screen reader.
+    const slotLine = links.getByText("Merge slot #88 called to merge").parentElement;
+    const slotTag = slotLine?.querySelector('[data-slot="merge-slot"]');
+    expect(slotTag?.getAttribute("data-tone")).toBe("outline");
+    expect(slotTag?.closest('[aria-hidden="true"]')).toBeTruthy();
+    expect(slotLine?.querySelector("a")).toBeNull();
     expect(links.getByText("self-review: 2 open")).toBeTruthy();
     expect(
       links.getByRole("button", {

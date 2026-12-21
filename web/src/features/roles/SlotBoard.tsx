@@ -49,6 +49,7 @@ function SlotLine({ slot, now }: { readonly slot: SlotRow; readonly now: number 
       <span
         className={`w-16 shrink-0 font-mono text-xl leading-none font-semibold max-sm:w-auto ${called ? "text-ok" : "text-foreground"}`}
       >
+        <span className="sr-only">Merge slot </span>
         {entry.number}
       </span>
       <span className="min-w-0 flex-1 max-sm:col-span-2 max-sm:row-start-2">

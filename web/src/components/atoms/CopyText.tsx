@@ -1,11 +1,13 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Tip } from "@/components/atoms/Tooltip";
 import { useCopy } from "@/lib/copy";
 
 /**
  * A short value (a ticket's id, a merge slot's number) drawn in monospace as a button that copies it: a copy mark
  * shows on hover or focus, a check once copied, and a polite live region says so. The click stops here, so a clickable
- * row around it does not also open. `shown` is the text drawn when it must be shorter than what the button copies.
+ * row around it does not also open. `shown` is what is drawn instead of the text: a shorter text, or a tag (a merge
+ * slot's `MergeSlotTag`).
  */
 export function CopyText({
   text,
@@ -14,7 +16,7 @@ export function CopyText({
 }: {
   readonly text: string;
   readonly label: string;
-  readonly shown?: string | undefined;
+  readonly shown?: ReactNode;
 }) {
   const { copied, copy } = useCopy(`The ${label} couldn't be copied`);
   return (
