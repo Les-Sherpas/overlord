@@ -1,6 +1,6 @@
 //! `question ask` (tool `question`) and `question withdraw` (tool `question_withdraw`): the one way a session asks the
 //! user anything ([`crate::lenses::questions`]). The caller gives a template and its fields, never HTML; the question is
-//! kept as a chat lens and an ask together ([`store::set_question`]). The workspace's main session, or a session holding
+//! kept as an ask the Questions panel shows ([`store::set_question`]). The workspace's main session, or a session holding
 //! an open ticket, proven, asks; the user's answer reaches it as `[ask <id>]`.
 
 use overlord_core::Error;
@@ -146,7 +146,7 @@ async fn question_ask(mut ctx: Ctx) -> Result<Output, Error> {
         "id": question.id,
         "ask": row,
         "note": format!(
-            "Shown to the user in your chat and their Questions. Their answer arrives as a message opening [ask {}]; do not wait for it in this turn. Asking `{}` again revises this card.",
+            "Shown to the user in their Questions panel. Their answer arrives as a message opening [ask {}]; do not wait for it in this turn. Asking `{}` again revises this card.",
             question.id, question.id
         ),
     })))

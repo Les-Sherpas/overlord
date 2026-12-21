@@ -12,7 +12,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use super::questions::{self, LENS_TEMPLATE, Question};
+use super::actions::{self, LensControl};
+use super::questions::{LENS_TEMPLATE, Question};
 use super::rules::{MAX_BODY, MAX_TITLE, is_lens_id, js_len};
 use super::templates;
 use crate::caller::profile_in;
@@ -168,10 +169,9 @@ pub struct NewLens<'a> {
     pub template: Option<&'a str>,
     pub fields: Option<&'a Map<String, Value>>,
     pub script: Option<NewScript<'a>>,
+    /// The controls the host draws under it, on either placement: none, or inputs and 1 to 4 buttons ([`actions`]).
+    pub actions: &'a [LensControl],
 }
-
-/// What `lens set` says to a lens that asks: a lens only shows; `question` asks.
-pub const LENS_NEVER_ASKS: &str = "a lens never asks the user: ask with `question` (templates go, choice, multi, value, draft, done), and keep lenses for what you show";
 
 /// Advisory style notes for `html`: each says what breaks the design system and what would fit. Never a refusal;
 /// the lens is stored and shown regardless ([`lint_lens_html`]).
@@ -212,11 +212,8 @@ pub fn with_interpreter_line(script: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Why `lens` is not stored, naming the fix; `None` when it is. The id, title and body follow the lens rule; style is never
-/// refused ([`lint_notes`]), and a lens never asks ([`LENS_NEVER_ASKS`]).
+/// refused ([`lint_notes`]), and its controls follow [`actions::controls_problem`].
 pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
-    if matches!(lens.template, Some("decision" | LENS_TEMPLATE)) {
-        return Some(LENS_NEVER_ASKS.to_owned());
-    }
     if !is_lens_id(lens.id) {
         return Some(format!(
             "the id `{}` is not kebab-case: use lowercase words joined by dashes, at most 64 characters",
@@ -259,6 +256,9 @@ pub fn lens_problem(lens: &NewLens<'_>) -> Option<String> {
             "the body is over {MAX_BODY} characters: cut it, and inline no large image"
         ));
     }
+    if let Some(problem) = actions::controls_problem(lens.actions) {
+        return Some(problem);
+    }
     match lens.script {
         None if lens.template.is_none() && lens.body.is_none_or(|b| js_trim(b).is_empty()) => Some(
             "a lens shows a `body`, a `template` with its `fields`, or a `script`'s output: give one".to_owned(),
@@ -299,6 +299,8 @@ pub struct LensRow {
     pub body: Option<String>,
     /// Its script's interval; none for a lens without a script.
     pub every_s: Option<i64>,
+    /// Its controls; none for a lens that only shows.
+    pub actions: Vec<LensControl>,
     /// Its script's last good output, rendered.
     pub shown: Option<String>,
     pub shown_ts: Option<f64>,
@@ -313,13 +315,13 @@ pub struct LensRow {
 }
 
 impl LensRow {
-    /// Whether it is a question's lens ([`set_question`]), which only `question` revises.
+    /// Whether it is a question's lens kept before questions left the chat, which only `question` revises.
     pub fn is_question(&self) -> bool {
         self.template.as_deref() == Some(LENS_TEMPLATE)
     }
 }
 
-const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts, created_ts";
+const COLUMNS: &str = "id, placement, session, title, template, body, every_s, shown, shown_ts, error, run_ts, set_by, set_ts, created_ts, actions";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
     let placement: String = r.get(1)?;
@@ -342,6 +344,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<LensRow> {
         set_by: r.get(11)?,
         set_ts: r.get(12)?,
         created_ts: r.get(13)?,
+        actions: serde_json::from_str(&r.get::<_, String>(14)?).unwrap_or_default(),
     })
 }
 
@@ -463,15 +466,16 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
             blockers::remove_probe(db, key, &probe)?;
             false
         };
+        let actions_json = serde_json::to_string(lens.actions).map_err(Error::internal)?;
         let kept = lens
             .script
             .is_some_and(|s| old_script.as_deref() == Some(s.script))
             && old.as_ref().is_some_and(|o| o.template.as_deref() == lens.template);
         db.conn().execute(
-            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts, actions)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?12)
              ON CONFLICT (workspace, id) DO UPDATE SET title=excluded.title, template=excluded.template,
-               body=excluded.body, every_s=excluded.every_s, set_by=excluded.set_by, set_ts=excluded.set_ts,
+               body=excluded.body, actions=excluded.actions, every_s=excluded.every_s, set_by=excluded.set_by, set_ts=excluded.set_ts,
                shown=CASE WHEN ?11 THEN shown END, shown_ts=CASE WHEN ?11 THEN shown_ts END,
                error=CASE WHEN ?11 THEN error END, run_ts=CASE WHEN ?11 THEN run_ts END",
             params![
@@ -485,16 +489,17 @@ pub fn set(db: &Db, key: &str, lens: &NewLens<'_>, by: &str, now: f64) -> Result
                 lens.script.map(|s| s.every_s),
                 by,
                 now,
-                kept
+                kept,
+                actions_json
             ],
         )?;
         Ok(pending)
     })
 }
 
-/// Ask the user `q` as `session`: its chat lens (template [`LENS_TEMPLATE`], its body the question's read-only render)
-/// and its ask ([`asks::raise_question`]), together. The same id revises the open card in place. Answers the ask's row.
-/// Refused for an id an informational lens or another session's question holds, and as `raise_question` refuses.
+/// Ask the user `q` as `session`: its ask ([`asks::raise_question`]), shown in the Questions dock only. A question is
+/// no chat lens: it leaves no `lenses` row, so its id never collides with a lens's. The same id revises the open card in
+/// place. Answers the ask's row. Refused as `raise_question` refuses.
 pub fn set_question(
     db: &Db,
     key: &str,
@@ -503,35 +508,7 @@ pub fn set_question(
     urgent: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
-    let body = questions::render_html(q);
-    db.atomically(|| -> Result<i64, Error> {
-        if let Some(old) = get(db, key, &q.id)?
-            && (!old.is_question() || old.session.as_deref() != Some(session))
-        {
-            return Err(Error::refused(format!(
-                "the id `{}` is {}: pick another id",
-                q.id,
-                if old.is_question() {
-                    "another session's question".to_owned()
-                } else {
-                    format!(
-                        "a lens of {}",
-                        old.session
-                            .as_deref()
-                            .map_or_else(|| "the dashboard".to_owned(), |s| format!("{s}'s chat"))
-                    )
-                }
-            )));
-        }
-        let row = asks::raise_question(db, key, session, q, urgent, now)?;
-        db.conn().execute(
-            "INSERT INTO lenses (workspace, id, placement, session, title, template, body, every_s, set_by, set_ts, created_ts)
-             VALUES (?1, ?2, 'chat', ?3, ?4, ?5, ?6, NULL, ?3, ?7, ?7)
-             ON CONFLICT (workspace, id) DO UPDATE SET title=excluded.title, body=excluded.body, set_ts=excluded.set_ts",
-            params![key, q.id, session, q.title, LENS_TEMPLATE, body, now],
-        )?;
-        Ok(row)
-    })
+    asks::raise_question(db, key, session, q, urgent, now)
 }
 
 /// Remove lens `id` and its script; false when workspace `key` has no such lens. Its open review closes by itself, and
@@ -640,7 +617,9 @@ pub struct Lens {
     pub html: Option<String>,
     #[schema(required = true)]
     pub script: Option<LensScript>,
-    /// The question it asks, for a question's lens (`question`); none for every other lens, which only shows.
+    /// The controls the host draws under it; `[]` for a lens that only shows.
+    pub actions: Vec<LensControl>,
+    /// The question of a question's lens kept before questions left the chat (template `question`); none for every other lens.
     #[schema(required = true)]
     pub question: Option<LensQuestion>,
     /// Who set it: a session's name, or the user.
@@ -740,6 +719,7 @@ pub fn lens(db: &Db, key: &str, row: LensRow) -> Result<Lens, Error> {
         title: row.title,
         template: row.template,
         script,
+        actions: row.actions,
         set_by: row.set_by,
         set_ts: row.set_ts,
         created_ts: row.created_ts,
@@ -783,6 +763,7 @@ mod tests {
             template: None,
             fields: None,
             script: None,
+            actions: &[],
         }
     }
 
@@ -1125,7 +1106,7 @@ mod tests {
             title: title.to_owned(),
             context: vec!["PR #257 is green".to_owned()],
             recommendation: None,
-            kind: questions::QuestionKind::Go {
+            kind: crate::lenses::questions::QuestionKind::Go {
                 sets_going: "the release".to_owned(),
                 reversal: "a revert".to_owned(),
             },
@@ -1140,56 +1121,27 @@ mod tests {
             .find(|l| l.id == id)
     }
 
-    #[test]
-    fn a_question_lens_is_read_with_its_question_open_then_answered_then_asked_again() {
-        let db = world();
-        let row = set_question(
-            &db,
-            KEY,
-            "Lead",
-            &go("ship", "Ship 13.2?"),
-            Some(" now "),
-            T0,
-        )
-        .unwrap();
-        let lens = lens_of(&db, "ship").unwrap();
-        assert_eq!(
-            (
-                lens.placement,
-                lens.session.as_deref(),
-                lens.template.as_deref()
-            ),
-            (LensPlacement::Chat, Some("Lead"), Some(LENS_TEMPLATE))
-        );
-        assert!(lens.html.unwrap().contains("Ship 13.2?"));
-        let q = lens.question.unwrap();
-        assert_eq!(
-            (q.row, q.state, q.question, q.answer, q.urgent.as_deref()),
-            (
-                row,
-                QuestionState::Open,
-                go("ship", "Ship 13.2?"),
-                None,
-                Some("now")
+    /// A chat lens of template `question`, as questions kept before they left the chat.
+    fn legacy_question_lens(db: &Db, q: &Question) -> i64 {
+        let row = set_question(db, KEY, "Lead", q, None, T0).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO lenses (workspace, id, placement, session, title, template, body, set_by, set_ts, created_ts)
+                 VALUES (?1, ?2, 'chat', 'Lead', ?3, ?4, '<p/>', 'Lead', ?5, ?5)",
+                params![KEY, q.id, q.title, LENS_TEMPLATE, T0],
             )
-        );
-        // The same id while open revises the card in place.
-        assert_eq!(
-            set_question(
-                &db,
-                KEY,
-                "Lead",
-                &go("ship", "Ship 13.2.1?"),
-                None,
-                T0 + 1.0
-            )
-            .unwrap(),
-            row
-        );
-        let lens = lens_of(&db, "ship").unwrap();
-        assert_eq!(lens.title, "Ship 13.2.1?");
-        assert_eq!(lens.question.unwrap().question.title, "Ship 13.2.1?");
+            .unwrap();
+        row
+    }
 
+    #[test]
+    fn a_legacy_question_lens_is_still_read_with_its_question_and_its_answer() {
+        let db = world();
+        let row = legacy_question_lens(&db, &go("ship", "Ship 13.2?"));
+        let lens = lens_of(&db, "ship").unwrap();
+        assert_eq!(lens.template.as_deref(), Some(LENS_TEMPLATE));
+        let q = lens.question.unwrap();
+        assert_eq!((q.row, q.state), (row, QuestionState::Open));
         asks::settle_ask(
             &db,
             row,
@@ -1201,54 +1153,31 @@ mod tests {
         .unwrap();
         let q = lens_of(&db, "ship").unwrap().question.unwrap();
         assert_eq!(
-            (q.row, q.state, q.answer),
+            (q.state, q.answer),
             (
-                row,
                 QuestionState::Answered,
                 json!({"action": "go"}).as_object().cloned()
             )
         );
-        // Asked again once answered: a new card state, open.
-        let again =
-            set_question(&db, KEY, "Lead", &go("ship", "Ship 13.3?"), None, T0 + 3.0).unwrap();
-        assert_ne!(again, row);
-        let q = lens_of(&db, "ship").unwrap().question.unwrap();
-        assert_eq!(
-            (q.row, q.state, q.answer),
-            (again, QuestionState::Open, None)
-        );
-    }
-
-    #[test]
-    fn a_question_s_id_is_no_lens_s_and_a_lens_s_id_no_question_s() {
-        let db = world();
-        set_question(&db, KEY, "Lead", &go("ship", "Ship?"), None, T0).unwrap();
-        let chat = NewLens {
-            placement: LensPlacement::Chat,
-            session: Some("Lead"),
-            ..plain("ship", "<p>shown</p>")
-        };
-        let e = set(&db, KEY, &chat, "Lead", T0 + 1.0).unwrap_err();
+        let e = set(
+            &db,
+            KEY,
+            &NewLens {
+                placement: LensPlacement::Chat,
+                session: Some("Lead"),
+                ..plain("ship", "<p>shown</p>")
+            },
+            "Lead",
+            T0 + 3.0,
+        )
+        .unwrap_err();
         assert!(e.message().contains("is a question"), "{}", e.message());
-        assert_eq!(
-            lens_of(&db, "ship").unwrap().template.as_deref(),
-            Some(LENS_TEMPLATE),
-            "a refused set leaves the question"
-        );
-        set(&db, KEY, &plain("board", "<p/>"), "Lead", T0).unwrap();
-        let e = set_question(&db, KEY, "Lead", &go("board", "Board?"), None, T0).unwrap_err();
-        assert!(
-            e.message().contains("a lens of the dashboard"),
-            "{}",
-            e.message()
-        );
-        assert_eq!(asks::latest_question(&db, "Lead", "board").unwrap(), None);
     }
 
     #[test]
-    fn removing_a_question_lens_withdraws_its_open_question() {
+    fn removing_a_legacy_question_lens_withdraws_its_open_question() {
         let db = world();
-        let row = set_question(&db, KEY, "Lead", &go("ship", "Ship?"), None, T0).unwrap();
+        let row = legacy_question_lens(&db, &go("ship", "Ship?"));
         assert!(remove(&db, KEY, "ship", T0 + 1.0).unwrap());
         assert_eq!(get(&db, KEY, "ship").unwrap(), None);
         let ask = asks::ask_of(&db, row).unwrap().unwrap();
@@ -1258,25 +1187,76 @@ mod tests {
         );
     }
 
+    const ALL_CONTROLS: &str = r#"[
+      {"kind":"radio","id":"view","label":"View","options":[{"id":"bar","label":"Bars"},{"id":"line","label":"Line"}]},
+      {"kind":"select","id":"range","label":"Range","options":[{"id":"7d","label":"7 days"},{"id":"30d","label":"30 days"}]},
+      {"kind":"checkbox","id":"log","label":"Log scale"},
+      {"kind":"slider","id":"bins","label":"Bins","min":5,"max":50,"step":5},
+      {"kind":"button","id":"apply","label":"Apply","default":true}
+    ]"#;
+
     #[test]
-    fn a_lens_set_with_the_decision_or_question_template_is_refused_toward_question() {
+    fn a_lens_keeps_one_control_of_each_kind_on_the_chat_and_on_the_dashboard() {
         let db = world();
-        let fields = json!({});
-        for template in ["decision", LENS_TEMPLATE] {
-            let lens = NewLens {
-                body: None,
-                template: Some(template),
-                fields: fields.as_object(),
-                ..plain("ask", "")
-            };
-            assert_eq!(
-                lens_problem(&lens).as_deref(),
-                Some(LENS_NEVER_ASKS),
-                "{template}"
-            );
-            let e = set(&db, KEY, &lens, "Lead", T0).unwrap_err();
-            assert_eq!(e.message(), LENS_NEVER_ASKS, "{template}");
+        let controls = actions::parse_controls(ALL_CONTROLS).unwrap();
+        let chat = NewLens {
+            placement: LensPlacement::Chat,
+            session: Some("Lead"),
+            actions: &controls,
+            ..plain("sales", "<p>sales</p>")
+        };
+        set(&db, KEY, &chat, "Lead", T0).unwrap();
+        let board = NewLens {
+            actions: &controls,
+            ..plain("board", "<p>board</p>")
+        };
+        set(&db, KEY, &board, "Lead", T0).unwrap();
+        for id in ["sales", "board"] {
+            assert_eq!(lens_of(&db, id).unwrap().actions, controls, "{id}");
         }
-        assert_eq!(get(&db, KEY, "ask").unwrap(), None);
+        // Set again without controls: they go with the old lens, which the new one replaces whole.
+        set(&db, KEY, &plain("board", "<p>board</p>"), "Lead", T0 + 1.0).unwrap();
+        assert_eq!(lens_of(&db, "board").unwrap().actions, []);
+    }
+
+    #[test]
+    fn a_lens_with_the_decision_template_or_with_controls_is_no_longer_refused() {
+        let db = world();
+        let fields = json!({"question": "Show the 30 day view?"});
+        let lens = NewLens {
+            body: None,
+            template: Some("decision"),
+            fields: fields.as_object(),
+            ..plain("view", "")
+        };
+        assert_eq!(lens_problem(&lens), None);
+        set(&db, KEY, &lens, "Lead", T0).unwrap();
+        assert!(get(&db, KEY, "view").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_question_leaves_no_chat_lens_and_its_id_stays_free_for_a_lens() {
+        let db = world();
+        let row = set_question(&db, KEY, "Lead", &go("ship", "Ship?"), None, T0).unwrap();
+        assert_eq!(get(&db, KEY, "ship").unwrap(), None, "no lens row");
+        assert_eq!(
+            asks::latest_question(&db, "Lead", "ship")
+                .unwrap()
+                .unwrap()
+                .id,
+            row,
+            "the question keeps its ask"
+        );
+        let chat = NewLens {
+            placement: LensPlacement::Chat,
+            session: Some("Lead"),
+            ..plain("ship", "<p>shown</p>")
+        };
+        set(&db, KEY, &chat, "Lead", T0 + 1.0).unwrap();
+        assert_eq!(
+            asks::ask_of(&db, row).unwrap().unwrap().state,
+            AskState::Pending,
+            "a lens of the same id leaves the question open"
+        );
     }
 }

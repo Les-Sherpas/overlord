@@ -4909,6 +4909,115 @@
         ]
       }
     },
+    "/api/lenses/{id}/act": {
+      "post": {
+        "tags": [
+          "panel"
+        ],
+        "responses": {
+          "200": {
+            "description": "The press, checked against the lens's controls, sent to its session as `[lens <id>] …`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LensActed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The press does not fit the lens: no such button or control, a value of the wrong kind or out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token, and no session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A bearer token pressing a button that speaks to the main session; a session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such lens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its address's or its session's action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "The workspace's key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LensActBody"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/lenses/{id}/read": {
       "get": {
         "tags": [
@@ -25858,6 +25967,7 @@
           "template",
           "html",
           "script",
+          "actions",
           "question",
           "set_by",
           "set_ts",
@@ -25904,11 +26014,18 @@
               }
             ]
           },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LensControl"
+            },
+            "description": "The controls the host draws under it; `[]` for a lens that only shows."
+          },
           "question": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/LensQuestion",
-                "description": "The question it asks, for a question's lens (`question`); none for every other lens, which only shows."
+                "description": "The question of a question's lens kept before questions left the chat (template `question`); none for every other lens."
               },
               {
                 "type": "null"
@@ -25925,6 +26042,43 @@
           "created_ts": {
             "type": "number",
             "description": "When it was first set (epoch s); setting it again keeps it. A chat draws a chat lens no `lens_set` call of its\ntranscript anchors (one set from a shell or a script) at this point of the conversation."
+          }
+        }
+      },
+      "LensActBody": {
+        "type": "object",
+        "description": "What the user pressed on a lens's controls.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "The id of the button pressed."
+          },
+          "values": {
+            "type": "object",
+            "description": "The inputs' values by control id: an option id, a boolean or a number; an input left out sends its starting value."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the user adds, at most 4000 characters."
+          }
+        }
+      },
+      "LensActed": {
+        "type": "object",
+        "description": "Where a press went.",
+        "required": [
+          "sent_to"
+        ],
+        "properties": {
+          "sent_to": {
+            "type": "string",
+            "description": "The session that heard it: the chat's own for a chat lens, else the session that set the lens, else the main\nsession."
           }
         }
       },
@@ -25946,6 +26100,201 @@
             "description": "Its body as text."
           }
         }
+      },
+      "LensControl": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Sends the inputs with its own id. `default` is drawn as the primary button, `danger` as a destructive one.",
+            "required": [
+              "id",
+              "label",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "danger": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "button"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One of 2 to 8 options, all visible.",
+            "required": [
+              "id",
+              "label",
+              "options",
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LensOption"
+                }
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The option checked first; the first when none."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "radio"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One of 2 to 8 options in a dropdown, for a longer list.",
+            "required": [
+              "id",
+              "label",
+              "options",
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LensOption"
+                }
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "select"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An on/off input.",
+            "required": [
+              "id",
+              "label",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "checked": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "checkbox"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A number from `min` to `max` by `step`.",
+            "required": [
+              "id",
+              "label",
+              "min",
+              "max",
+              "step",
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "step": {
+                "type": "number"
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Where the handle starts; `min` when none."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "slider"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One control the host draws, by `kind`."
+      },
+      "LensOption": {
+        "type": "object",
+        "description": "One choice of a radio group or a select.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "LensPlacement": {
         "type": "string",

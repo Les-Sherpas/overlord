@@ -958,7 +958,7 @@ describe("a question call", () => {
     type: "toolCall" as const,
   });
 
-  it("draws as a lens entry of its id and title, with no placement to check, and its result is not drawn", () => {
+  it("stays a tool line, never a lens (a question lives in the Questions panel), and its result is not drawn", () => {
     const message = {
       content: [
         call(
@@ -966,9 +966,11 @@ describe("a question call", () => {
           { id: "release-13-2", template: "go", title: " Release? " },
           "mcp__overlord_question",
         ),
-        call("q2", { id: "pick", template: "choice", title: "Which?" }, "question"),
-        call("q3", { id: "Bad Id", template: "go", title: "Bad" }, "mcp__overlord_question"),
-        call("q4", '{"id":"rel', "mcp__overlord_question"),
+        call(
+          "q2",
+          { id: "pick", placement: "chat", template: "choice", title: "Which?" },
+          "question",
+        ),
       ],
       role: "assistant",
       timestamp: AT,
@@ -976,21 +978,19 @@ describe("a question call", () => {
     expect(
       messageEntries(message).map((e) => [e.role, e.call?.id ?? null, e.lens ?? null]),
     ).toEqual([
-      ["lens", "q1", { id: "release-13-2", title: "Release?" }],
-      ["lens", "q2", { id: "pick", title: "Which?" }],
-      ["tool", "q3", null],
-      ["tool", "q4", null],
+      ["tool", "q1", null],
+      ["tool", "q2", null],
     ]);
-    const result = (isError: boolean) => ({
+    const result = {
       content: [{ text: "r", type: "text" as const }],
-      isError,
+      isError: false,
       role: "toolResult",
       timestamp: AT + 1,
       toolCallId: "q1",
       toolName: "mcp__overlord_question",
-    });
-    expect(messageEntries(result(false))).toEqual([]);
-    expect(messageEntries(result(true)).map((e) => e.role)).toEqual(["result"]);
+    };
+    expect(messageEntries(result)).toEqual([]);
+    expect(messageEntries({ ...result, isError: true }).map((e) => e.role)).toEqual(["result"]);
   });
 });
 

@@ -213,12 +213,12 @@ supervisor's pass, the backup) are not yours: Settings → Schedules holds them.
 id = "dashboard"
 text = '''
 A lens is a title and HTML drawn in the app's theme, on {{ USER }}'s Dashboard or in a chat: `lens_set` (`id`,
-`title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Use the design system first (`var(--foreground)`-style tokens, `ov-*` components); deviate only where nothing in it fits. `lens_set` never refuses a lens for its style: it returns advisory notes you may act on. A lens only informs, never asks (rule `ask-tools`). To keep it current, add `script` (Python or
+`title`, `body`, or `template` and `fields`); the same `id` replaces it whole. Rich output (a table, a status, a comparison, a plan) goes in a chat lens, never in chat prose: `lens_set` with `placement` `chat` and a `template` (`card` for Markdown text and lists, `status`, `list`, `stat`) or a `body`. Use the design system first (`var(--foreground)`-style tokens, `ov-*` components); deviate only where nothing in it fits. `lens_set` never refuses a lens for its style: it returns advisory notes you may act on. A lens is the one visual surface: what words cannot say (a table, a chart, a schema) and, with `actions` (buttons, radios, selects, checkboxes, sliders), visual interaction with it; in a chat it sits in the conversation and the user can pin it. A lens never carries a question {{ USER }} must decide: that is `question`, in the Questions panel only (rule `ask-tools`). To keep it current, add `script` (Python or
 Bun, printing the lens's HTML or the template's fields as JSON, reading only the public API on its read-only token),
 `every` (at least `30s`, default `5m`) and `description`: you accept the script (`review_condition`) before it ever runs.
 `lens_list` shows each lens's review and last error and the templates; `lens_remove` (`id`) drops one. A worker or
 documentalist sets a dashboard lens only while Settings → Roles allows it (`sessions.lenses.worker`,
-`sessions.lenses.documentalist`). A plugin only for more: several screens, storage, settings, actions or files.
+`sessions.lenses.documentalist`). A plugin only for more: several screens, storage, settings or files.
 '''
 
 [[rule]]

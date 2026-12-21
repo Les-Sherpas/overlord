@@ -1,14 +1,15 @@
 //! `lens set|remove|list`: lenses ([`crate::lenses::store`]), HTML drawn by the dashboard or by one session's chat. The
 //! main session and the user set any; a worker or documentalist session sets a dashboard lens while its role's switch is
 //! on, and any session a lens in its own chat; any session reads them. A new or changed refresh script awaits the main
-//! session's review, exactly as a custom condition does (`conditions::review`). A lens only shows: one that asks (an
-//! `actions` list, the retired `decision` template) is refused toward `question` ([`store::LENS_NEVER_ASKS`]).
+//! session's review, exactly as a custom condition does (`conditions::review`). A lens may carry `actions`: controls
+//! the host draws for visual interaction ([`crate::lenses::actions`]); a question to decide is `question`.
 
 use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::caller::{Gate, require_session};
+use crate::lenses::actions::parse_controls;
 use crate::lenses::store::{
     self, EVERY_DEFAULT_S, Filter, LensPlacement, NewLens, NewScript, check_writer, parse_every,
 };
@@ -67,9 +68,10 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
             ));
         }
     };
-    if ctx.args.str("actions").is_some() {
-        return Err(Error::refused(store::LENS_NEVER_ASKS));
-    }
+    let actions = match ctx.args.str("actions") {
+        None => Vec::new(),
+        Some(text) => parse_controls(text)?,
+    };
     let script = ctx
         .args
         .str("script")
@@ -98,6 +100,7 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let by = writer(&k, placement, session.as_deref())?;
     let lens = NewLens {
+        actions: &actions,
         id: &id,
         title: &title,
         placement,
@@ -135,6 +138,13 @@ async fn lens_set(mut ctx: Ctx) -> Result<Output, Error> {
         )
     } else {
         format!("the lens is shown {place}")
+    };
+    let note = if shown.actions.is_empty() {
+        note
+    } else {
+        format!(
+            "{note}; the user's press of a button reaches you as `[lens {id}] the user pressed …` with the inputs"
+        )
     };
     Ok(Output::Json(
         json!({ "lens": shown, "note": note, "style_notes": notes }),

@@ -55,6 +55,19 @@ pub const TEMPLATES: &[Template] = &[
         render: render_card,
     },
     Template {
+        name: "decision",
+        about: "the facts behind a choice the user weighs on a visual of yours, with your recommendation; pass the controls as the lens's `actions`. To put a question to the user use `question`, not this",
+        fields: &[
+            ("question", "the choice shown, one line"),
+            (
+                "context?",
+                "a list of strings: the facts the choice rests on",
+            ),
+            ("recommendation?", "what you advise and why, one line"),
+        ],
+        render: render_decision,
+    },
+    Template {
         name: "status",
         about: "a toned status with its lines and an optional link",
         fields: &[
@@ -317,6 +330,27 @@ fn render_card(fields: &Fields) -> Result<String, String> {
     Ok(html)
 }
 
+fn render_decision(fields: &Fields) -> Result<String, String> {
+    let question = required(fields, "question")?;
+    let mut html = format!(
+        "<section class=\"ov-section\"><h2 class=\"ov-heading\">{}</h2>",
+        escape(&question)
+    );
+    let context = strings(fields, "context")?;
+    if !context.is_empty() {
+        html.push_str(&rows(&context)?);
+    }
+    if let Some(advice) = text(fields, "recommendation")? {
+        let _ = write!(
+            html,
+            "<p><span class=\"ov-badge\" data-tone=\"accent\">Recommended</span> {}</p>",
+            escape(&advice)
+        );
+    }
+    html.push_str("</section>");
+    Ok(html)
+}
+
 fn render_status(fields: &Fields) -> Result<String, String> {
     let tone = match required(fields, "tone")?.as_str() {
         "info" => "info",
@@ -499,7 +533,7 @@ mod tests {
             refused("card", json!({"text": "[x](javascript:alert(1))"})).contains("no https link")
         );
         assert!(refused("card", json!({"text": "[x](http://x.test)"})).contains("no https link"));
-        assert!(refused("decision", json!({})).contains("no lens template `decision`"));
+        assert!(refused("decision", json!({})).contains("`question` is missing"));
         assert!(refused("status", json!({"lines": ["a"]})).contains("`tone` is missing"));
         assert!(
             refused("status", json!({"tone": "loud", "lines": ["a"]}))
@@ -527,6 +561,10 @@ mod tests {
             (
                 "card",
                 json!({"text": "Hi **you**\n\n- a\n- b", "items": ["x"], "note": "n"}),
+            ),
+            (
+                "decision",
+                json!({"question": "Show 30 days?", "context": ["CI is green"], "recommendation": "Yes"}),
             ),
             (
                 "status",

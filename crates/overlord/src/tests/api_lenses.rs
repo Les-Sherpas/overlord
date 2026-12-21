@@ -24,6 +24,7 @@ fn plain<'a>(id: &'a str, body: &'a str) -> NewLens<'a> {
         template: None,
         fields: None,
         script: None,
+        actions: &[],
     }
 }
 
@@ -252,10 +253,10 @@ fn release_question() -> Question {
     .unwrap()
 }
 
-/// A question is a chat lens in the back: `GET /api/lenses/<id>` reads it with its question and state, the user's
-/// answer reaches the asker as `[ask <id>]` with what they chose, and the lens then reads it answered.
+/// A question is no lens: it leaves no lens row, the ask is read in the Questions list, and the user's answer reaches
+/// the asker as `[ask <id>]` with what they chose.
 #[tokio::test]
-async fn a_question_is_read_as_a_chat_lens_and_its_answer_reaches_the_agent() {
+async fn a_question_is_no_lens_and_its_answer_reaches_the_agent() {
     let f = Fixture::new();
     let now = T0 + 5.0;
     let row =
@@ -263,30 +264,15 @@ async fn a_question_is_read_as_a_chat_lens_and_its_answer_reaches_the_agent() {
     let mut deps = f.deps_at(now);
     deps.web = Some(Fixture::web());
     let api = app(deps);
-    let read = || async {
-        send(
-            &api,
-            Method::GET,
-            &format!("/api/lenses/ship?{}", q()),
-            &As::Bearer,
-            None,
-        )
-        .await
-        .json()
-    };
-    let shown = read().await;
-    assert_eq!(
-        (
-            shown["placement"].clone(),
-            shown["session"].clone(),
-            shown["template"].clone()
-        ),
-        (json!("chat"), json!("Lead"), json!("question"))
-    );
-    assert_eq!(shown["question"]["row"], json!(row));
-    assert_eq!(shown["question"]["state"], json!("open"));
-    assert_eq!(shown["question"]["question"]["recommended"], json!("go"));
-    assert_eq!(shown.get("actions"), None, "a lens carries no buttons");
+    let missing = send(
+        &api,
+        Method::GET,
+        &format!("/api/lenses/ship?{}", q()),
+        &As::Bearer,
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text);
     let browser = As::Session(sign_in(&f.open_db(), now));
     let answer = json!({ "data": { "choice": "wait", "note": "after the demo" }, "lines": "Wait" });
     let res = send(
@@ -306,40 +292,65 @@ async fn a_question_is_read_as_a_chat_lens_and_its_answer_reaches_the_agent() {
         ),
         "{text}"
     );
-    let after = read().await;
-    assert_eq!(after["question"]["state"], json!("answered"));
+    let settled = crate::store::asks::ask_of(&f.open_db(), row)
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        after["question"]["answer"],
+        serde_json::from_str::<serde_json::Value>(settled.answer.as_deref().unwrap()).unwrap(),
         json!({"choice": "wait", "note": "after the demo"})
     );
 }
 
-/// A lens never asks: one with the retired `decision` template or the question template is refused toward `question`,
-/// and so is setting a lens on a question's id.
-#[test]
-fn a_lens_that_asks_is_refused_toward_question() {
+const CONTROLS: &str = r#"[
+  {"kind":"radio","id":"view","label":"View","options":[{"id":"bar","label":"Bars"},{"id":"line","label":"Line"}]},
+  {"kind":"slider","id":"bins","label":"Bins","min":5,"max":50,"step":5,"value":20},
+  {"kind":"button","id":"apply","label":"Apply","default":true}
+]"#;
+
+/// A press on a chat lens's controls is checked against them and reaches the lens's session as `[lens <id>] …`; one
+/// that does not fit (an unknown button, a value out of range) is refused and reaches nobody.
+#[tokio::test]
+async fn a_press_on_a_lens_reaches_its_session_and_a_press_that_does_not_fit_reaches_nobody() {
     let f = Fixture::new();
-    let db = f.open_db();
-    for template in ["decision", "question"] {
-        let asking = NewLens {
-            placement: LensPlacement::Chat,
-            session: Some("Lead"),
-            body: None,
-            template: Some(template),
-            fields: Some(&serde_json::Map::new()),
-            ..plain("ask-me", "")
-        };
-        let e = store::set(&db, KEY, &asking, "Lead", T0).unwrap_err();
-        assert_eq!(e.message(), store::LENS_NEVER_ASKS, "{template}");
-    }
-    store::set_question(&db, KEY, "Lead", &release_question(), None, T0).unwrap();
-    let over = NewLens {
+    let now = T0 + 5.0;
+    let controls = crate::lenses::actions::parse_controls(CONTROLS).unwrap();
+    let chat = NewLens {
         placement: LensPlacement::Chat,
         session: Some("Lead"),
-        ..plain("ship", "<p>x</p>")
+        actions: &controls,
+        ..plain("sales", "<p>sales</p>")
     };
-    let e = store::set(&db, KEY, &over, "Lead", T0).unwrap_err();
-    assert!(e.message().contains("is a question"), "{}", e.message());
+    store::set(&f.open_db(), KEY, &chat, "Lead", T0).unwrap();
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let browser = As::Session(sign_in(&f.open_db(), now));
+    let press = |body: serde_json::Value| {
+        let (api, browser) = (&api, &browser);
+        async move {
+            send(
+                api,
+                Method::POST,
+                &format!("/api/lenses/sales/act?{}", q()),
+                browser,
+                Some(&body.to_string()),
+            )
+            .await
+        }
+    };
+    let bad = press(json!({"action": "apply", "values": {"bins": 51}})).await;
+    assert_ne!(bad.status, StatusCode::OK, "{}", bad.text);
+    let unknown = press(json!({"action": "nope"})).await;
+    assert_ne!(unknown.status, StatusCode::OK, "{}", unknown.text);
+    assert!(f.rpc.calls().is_empty(), "a refused press reaches nobody");
+    let ok = press(json!({"action": "apply", "values": {"view": "line"}})).await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.text);
+    assert_eq!(ok.json()["sent_to"], json!("Lead"));
+    let steered = f.rpc.calls().last().cloned().unwrap();
+    assert_eq!(
+        steered[2].as_str().unwrap(),
+        "[lens sales] the user pressed \"Apply\" on \"Deploys\"\n- View: Line (`line`)\n- Bins: 20"
+    );
 }
 
 /// The value the sealed store holds for the weather lens: it must never come back out of overlordd.

@@ -1284,7 +1284,8 @@ mod tests {
         // (about 1.2 KB), which parking moved out of `subject_block`, then the project tools and dispatch options (about
         // 1.3 KB). 85 KB: `question` (about 3 KB), which replaced the `ask` extension tool listed outside this table.
         // 87.5 KB: `capture_secret` and `create_credential` (about 2.3 KB), the vault's writes.
-        assert!(size < 87_500, "the main session's tools are {size} bytes");
+        // 90.5 KB: `lens_set`'s controls and the lens guide (about 3 KB), which reach every session that sets a lens.
+        assert!(size < 90_500, "the main session's tools are {size} bytes");
     }
 
     #[test]

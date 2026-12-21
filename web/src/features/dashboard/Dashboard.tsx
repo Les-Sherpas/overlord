@@ -39,6 +39,7 @@ import {
 import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { useDock } from "@/features/dock/DockProvider";
 import { EgressAccess } from "@/features/egress/EgressAccess";
+import { LensActions } from "@/features/lenses/LensActions";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SCREEN_ICONS } from "@/features/plugins/screenIcons";
@@ -281,6 +282,11 @@ function LensCard({
       ) : null}
       <div className="px-3 py-2">
         <LensFrame annotate={annotate} host="dashboard" lens={live} project={project} />
+        {live.actions.length === 0 ? null : (
+          <div className="pt-2">
+            <LensActions key={JSON.stringify(live.actions)} lens={live} project={project} />
+          </div>
+        )}
         <EgressAccess owner={`lens:${live.id}`} project={project} />
       </div>
       <AlertDialog onOpenChange={setConfirming} open={confirming}>

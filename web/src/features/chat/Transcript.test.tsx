@@ -451,6 +451,7 @@ describe("a session's chat lenses", () => {
       "GET /api/snapshot": () => snapshotFixture,
       "GET /api/egress": () => ({ hosts: [], secrets: [] }),
       "GET /api/lenses/:id": () => ({
+        actions: [],
         question: null,
         html: "<p>Ready to ship</p>",
         id: "release",
@@ -489,6 +490,7 @@ describe("a chat lens set outside a tool call", () => {
       "GET /api/lenses": () => ({
         lenses: [
           {
+            actions: [],
             question: null,
             created_ts: (AT + 45_000) / 1000,
             html: "<p>From a shell</p>",
@@ -504,6 +506,7 @@ describe("a chat lens set outside a tool call", () => {
         ],
       }),
       "GET /api/lenses/:id": () => ({
+        actions: [],
         question: null,
         created_ts: (AT + 45_000) / 1000,
         html: "<p>From a shell</p>",

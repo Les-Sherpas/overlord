@@ -102,6 +102,7 @@ describe("the Pins button", () => {
 
   it("keeps a pinned lens live in the dropdown: its frame is read by id", async () => {
     const lens = {
+      actions: [],
       question: null,
       html: "<p>Costs</p>",
       id: "lens-cost-table",

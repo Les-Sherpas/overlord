@@ -1569,6 +1569,13 @@ END;",
         )?;
         c.execute_batch("ALTER TABLE blockers DROP COLUMN will_not_fire;")
     },
+    // 139: a lens carries controls again (`overlord::lenses::actions`): `lenses.actions` is a JSON array of buttons,
+    // radio groups, selects, checkboxes and sliders the host draws under it, `[]` for a lens that only shows. Step 132's
+    // question rows stay as they are: a question keeps its `asks` row and answers through it, and an old question lens
+    // keeps its `question` template.
+    &|c: &Connection| {
+        c.execute_batch("ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';")
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.
@@ -5877,7 +5884,7 @@ mod tests {
     fn step_138_clears_open_session_turn_started_cards_and_drops_will_not_fire() {
         let conn = Connection::open_in_memory().unwrap();
         // Migrate to the step before 138: the schema still has the `will_not_fire` column (added by 137).
-        crate::migrate(&conn, &super::MIGRATIONS[..super::MIGRATIONS.len() - 1]).unwrap();
+        crate::migrate(&conn, &super::MIGRATIONS[..137]).unwrap();
         // Insert cards directly, without seeding the parent ticket.
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         for name in ["probe:session-turn-started", "probe:ticket-closed"] {

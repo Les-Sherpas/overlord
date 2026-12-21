@@ -40,6 +40,7 @@ export const MESSAGE_PINS: readonly MessagePin[] = [
 
 /** The lens the third pin carried, as `GET /api/lenses/{id}` answers it: a small comparison on the kit's classes. */
 export const COST_LENS = {
+  actions: [],
   question: null,
   html: '<ul class="ov-list"><li class="ov-row"><span class="ov-row-title">North</span><span class="ov-row-meta">€410 / month</span></li><li class="ov-row"><span class="ov-row-title">Harbor</span><span class="ov-row-meta">€385 / month</span></li></ul>',
   id: "lens-cost-table",

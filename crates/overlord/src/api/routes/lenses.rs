@@ -11,6 +11,7 @@ use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::api::actions::refuse_bearer_to_main;
 use crate::api::extract::{Json, Path, Query};
 use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
@@ -18,7 +19,9 @@ use crate::api::schema;
 use crate::api::session_reads::condition_read_allowed;
 use crate::bind::overlord_url;
 use crate::egress::{EgressFetchAnswer, EgressFetchBody, Owner};
+use crate::lenses::actions::answer_text;
 use crate::lenses::store::{self, Filter, Lens, LensPlacement, Lenses};
+use crate::store::sessions::{find_session, main_name};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::store::workspaces::assert_workspace;
 
@@ -27,6 +30,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(lenses_read)))
         .routes(read().on(routes!(lens_read)))
         .routes(audited("lens.remove", Target::Param("id")).on(routes!(lens_remove)))
+        .routes(audited("lens.act", Target::Param("id")).on(routes!(lens_act)))
         .routes(read().on(routes!(lens_api_read)))
         .routes(read().on(routes!(lens_fetch)))
 }
@@ -146,6 +150,74 @@ async fn lens_remove(
     lens_of(&call, &q.project, &id)?;
     store::remove(&call.deps.db(), &q.project, &id, call.now())?;
     ok(LensRemoved { removed: id })
+}
+
+/// What the user pressed on a lens's controls.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct LensActBody {
+    /// The id of the button pressed.
+    pub action: String,
+    /// The inputs' values by control id: an option id, a boolean or a number; an input left out sends its starting value.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub values: serde_json::Map<String, serde_json::Value>,
+    /// What the user adds, at most 4000 characters.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Where a press went.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct LensActed {
+    /// The session that heard it: the chat's own for a chat lens, else the session that set the lens, else the main
+    /// session.
+    pub sent_to: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/lenses/{id}/act",
+    tag = "panel",
+    params(("id" = String, Path, min_length = 1), LensQuery),
+    request_body = LensActBody,
+    responses(
+        (status = 200, description = "The press, checked against the lens's controls, sent to its session as `[lens <id>] …`", body = LensActed),
+        (status = 400, description = "The press does not fit the lens: no such button or control, a value of the wrong kind or out of range", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A bearer token pressing a button that speaks to the main session; a session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such lens", body = schema::Error),
+        (status = 409, description = "No such workspace", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+async fn lens_act(
+    call: Call,
+    Query(q): Query<LensQuery>,
+    Path(IdPath { id }): Path<IdPath>,
+    Json(body): Json<LensActBody>,
+) -> Result<Reply, ApiError> {
+    let row = lens_of(&call, &q.project, &id)?;
+    let text = answer_text(
+        &row.id,
+        &row.title,
+        &row.actions,
+        &body.action,
+        &body.values,
+        body.note.as_deref(),
+    )?;
+    let target = {
+        let db = call.deps.db();
+        match &row.session {
+            Some(chat) => chat.clone(),
+            None if find_session(&db, &row.set_by, Some(&q.project))?.is_some() => {
+                row.set_by.clone()
+            }
+            None => main_name(&db, &q.project)?,
+        }
+    };
+    refuse_bearer_to_main(&call.deps, &target, &call.caller())?;
+    call.deps.rpc.steer(&target, &text, &[]).await?;
+    ok(LensActed { sent_to: target })
 }
 
 #[utoipa::path(
