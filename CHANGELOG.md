@@ -2,6 +2,21 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.3.0](https://github.com/Les-Sherpas/overlord/compare/v17.2.0...v17.3.0) (2026-12-21)
+
+
+### Features
+
+* **mac-node:** one approval window with Touch ID inside for vault creates ([#417](https://github.com/Les-Sherpas/overlord/issues/417)) ([c0adab2](https://github.com/Les-Sherpas/overlord/commit/c0adab20ea607de4ea79bdf3923c114b1f903d35))
+* **tasks:** tell a merge slot from its pull request at a glance ([#418](https://github.com/Les-Sherpas/overlord/issues/418)) ([fd90f15](https://github.com/Les-Sherpas/overlord/commit/fd90f1532a2aaeb67988a116ebdd6214c9945b25))
+* **web:** every button of the panel is the one Button component, in five sizes by role ([#420](https://github.com/Les-Sherpas/overlord/issues/420)) ([3a09df8](https://github.com/Les-Sherpas/overlord/commit/3a09df801fa591013e3afa676ce4f7246a513320))
+* **web:** one Button component for the whole app, five sizes by role ([#420](https://github.com/Les-Sherpas/overlord/issues/420)) ([3a09df8](https://github.com/Les-Sherpas/overlord/commit/3a09df801fa591013e3afa676ce4f7246a513320))
+
+
+### Bug Fixes
+
+* **blockers:** remove the session-turn-started wait ([#422](https://github.com/Les-Sherpas/overlord/issues/422)) ([a9f3b7d](https://github.com/Les-Sherpas/overlord/commit/a9f3b7db595c4d82a2da4fc6e347de0918d24ad0))
+
 ## [17.2.0](https://github.com/Les-Sherpas/overlord/compare/v17.1.0...v17.2.0) (2026-12-21)
 
 
