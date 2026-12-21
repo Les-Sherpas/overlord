@@ -4,7 +4,7 @@
 // side of the upgrade queue (packaging/linux/overlord-upgrade.sh's contract), `upgrade` stubbed by
 // OVERLORD_MAC_NODE_UPGRADE; and `overlord-mac-node up`'s route to the hub, with fake `docker` and `dscacheutil`.
 import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -84,8 +84,8 @@ function writeVaultToken(): void {
 const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const unb64 = (s: string): string => Buffer.from(s, "base64").toString();
 
-/** One connection: the raw request bytes in, the three response lines out. */
-function call(request: string, extra: Record<string, string> = {}) {
+/** One connection: the raw request bytes in, the three response lines out; `launcher` runs the wrapper (`taskset`). */
+function call(request: string, extra: Record<string, string> = {}, launcher: readonly string[] = []) {
   if (
     !(
       existsSync(join(home, ".config/overlord-mac-node/helper.token")) ||
@@ -93,7 +93,8 @@ function call(request: string, extra: Record<string, string> = {}) {
     )
   )
     writeToken();
-  const run = spawnSync("bash", [WRAPPER], { env: env(extra), input: request, timeout: 20_000 });
+  const [command, ...args] = [...launcher, "bash", WRAPPER];
+  const run = spawnSync(command ?? "bash", args, { env: env(extra), input: request, timeout: 20_000 });
   expect(run.status).toBe(0);
   const lines = run.stdout.toString().split("\n");
   expect(lines.length).toBe(4);
@@ -441,11 +442,13 @@ describe("overlord-mac-helper host-exec", () => {
     stdin: string,
     extra: Record<string, string> = {},
     token = VAULT_TOKEN,
+    launcher: readonly string[] = [],
   ) {
-    const r = call(request(["host-exec", ...options], stdin, token), {
-      SHELL: "/bin/bash",
-      ...extra,
-    });
+    const r = call(
+      request(["host-exec", ...options], stdin, token),
+      { SHELL: "/bin/bash", ...extra },
+      launcher,
+    );
     const lines = r.stdout.split("\n");
     const fields: Record<string, string> = {};
     for (const line of lines.slice(1, -1)) {
@@ -568,6 +571,38 @@ describe("overlord-mac-helper host-exec", () => {
     expect(exact.fields).toMatchObject({ "stdout-truncated": "0", "stderr-truncated": "0" });
     expect(exact.stdout).toHaveLength(131072);
   });
+
+  // The drain timer and the watchdog are subshells TERMed right after they fork. On a busy CPU the signal lands before
+  // bash has reset the traps the subshell inherited, and bash's handler ran the script's EXIT trap there, deleting the
+  // run's directory under the main process: `ran`, exit 0, empty stdout and stderr. One CPU shared with a busy loop
+  // makes that the common case (30 of 30 runs before the fix).
+  it("answers the command's whole output when its subshells are TERMed before they ran (one busy CPU)", () => {
+    const cpu =
+      /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1] ?? "0";
+    const busy = spawn("taskset", ["-c", cpu, "sh", "-c", "while :; do :; done"], {
+      stdio: "ignore",
+    });
+    try {
+      const argv = nulArgv([
+        "/usr/bin/python3",
+        "-c",
+        "import sys; sys.stdout.write('a' * 131072); sys.stderr.write('err')",
+      ]);
+      for (let run = 0; run < 15; run++) {
+        const r = hostExec(NEVER_ASK, argv, {}, VAULT_TOKEN, ["taskset", "-c", cpu]);
+        expect({ run, ...r.fields, stdout: r.stdout.length, stderr: r.commandStderr }).toMatchObject({
+          run,
+          outcome: "ran",
+          exit: "0",
+          "stdout-truncated": "0",
+          stdout: 131072,
+          stderr: "err",
+        });
+      }
+    } finally {
+      busy.kill("SIGKILL");
+    }
+  }, 60_000);
 
   it("reads an endless stream away while it runs, keeping only the cap, and stops at --timeout", () => {
     const r = hostExec(
