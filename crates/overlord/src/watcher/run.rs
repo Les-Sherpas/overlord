@@ -121,7 +121,7 @@ pub async fn tick(
         Err(err) => return run.fail(&db, &err),
     };
     // Overlord's own milestones set the band the number may live in, whatever the model claimed: a ticket with no pull
-    // request cannot read 90%, and only a merged or closed one reads 100%.
+    // request cannot read 90%, and only a closed one reads 100% (a merged open ticket is not done).
     if let Ok(stage) = progress::stage(&db, key, slug) {
         value.progress = stage.band().clamp(value.progress);
     }

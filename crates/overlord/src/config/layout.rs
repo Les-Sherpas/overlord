@@ -90,6 +90,7 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
         &[
             id("watchers.enabled"),
             id("capacity.scale-in"),
+            id("subjects.auto-close"),
             id("tickets.documentalist_close_after_idle"),
             adv("watchers.interval"),
             adv("orchestrator.spawn-backoff-seconds"),

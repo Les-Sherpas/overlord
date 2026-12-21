@@ -88,7 +88,8 @@ Every stop leaves exactly one record, then you end your turn:
   its reply wakes you. You never park a {{ t_ticket }}:
   only {{ MAIN }} and the user do.
   Never poll, `sleep` or loop to wait.
-- `subject_close`: every pull request merged and nothing remains (rule `reply-lines`).
+- `subject_close`: every done-criterion of your {{ t_ticket }} is met (every pull request merged and every step after
+  them done); a merge alone is not done, and overlord never closes your {{ t_ticket }} for you (rule `reply-lines`).
 A stop with none of these is a broken-agent stop and overlord treats it as one. A failure of the platform or the model
 provider (a refused request, a quota, a dead tool, a hung call, a capability or grant a node lost: "no node can grant")
 is overlord's to record, never a wait and never your `question`: do not retry it, kill anything or work around it; declare
@@ -104,12 +105,13 @@ text = '''
 READY and DONE are facts overlord reads, never words you message: your pull request is READY once its slot is ready or
 called on its head. The {{ t_ticket }} stays open while any pull request is open (a draft too) or a slot is ordered for
 one. Overlord finds them by head branch, a `Ticket: <slug>` body line, or a base that is another of their branches: put
-that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }}, and
-neither does a merge alone: once its work is done (every pull request merged and every step after them, a release, a check,
-a follow-up run, finished), `subject_close` (`slug`, `note`) as your last act (it ends the session; overlord also closes it
-once every pull request is merged and nothing is open on it; when the main session or {{ USER }} clears your last hold, it
-waits for your next turn: declare what you still wait on then, or overlord closes it). Waiting on
-something after a merge (a CI run, a release): `subject_block` it (rule `ticket`).
+that line in one you open from elsewhere, and give each its own slot. A merge never closes the {{ t_ticket }} and is not
+done: overlord does not close it for you, and your {{ t_session }} is not retired while it is open. Once every
+done-criterion is met (every pull request merged and every step after them, a release, a live check, a follow-up run,
+finished), close it yourself with `subject_close` (`slug`, `note`) as your last act (it ends the session). The merge
+wakes you with `task link: every pull request merged`: take the next step then, or close. Waiting on something after a
+merge (a CI run, a release): `subject_block` it (rule `ticket`); ending a turn after the merge with neither a close nor
+a wait is a broken-agent stop.
 A report, research or plan written for {{ USER }} is a markdown file directly under `docs/reports/`, `docs/research/` or
 `docs/plans/`, first line an H1, images under `docs/<dir>/<name>/` linked relatively; overlord files it in their
 Artifacts once its pull request merges. Any other document for them (a page, a diagram, images, a Markdown file outside

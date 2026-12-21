@@ -21,6 +21,7 @@ import {
   CircleDashedIcon,
   CircleDotIcon,
   CircleHelpIcon,
+  GitMergeIcon,
   GitPullRequestArrowIcon,
   GitPullRequestIcon,
   LoaderCircleIcon,
@@ -35,6 +36,7 @@ import { TaskChip } from "./TaskChip";
 const TICKET_BADGE: Readonly<Record<TicketStatus, StateLook>> = {
   closed: { icon: CircleCheckIcon, tone: "ok", word: "Closed" },
   draft: { icon: CircleDashedIcon, tone: "outline", word: "No pull request yet" },
+  merged: { icon: GitMergeIcon, tone: "info", word: "Pull request merged" },
   pr: { icon: GitPullRequestArrowIcon, tone: "purple", word: "Pull request open" },
 };
 

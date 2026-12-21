@@ -1,4 +1,5 @@
-//! A ticket that closes itself (`swarm::self_close`), through the close hooks (which retire its session):
+//! A ticket that closes itself (`swarm::self_close`), through the close hooks (which retire its session), only while
+//! `subjects.auto-close` is on ([`Fx::new`] turns it on; [`Fx::off`] keeps the default, off, where nothing closes):
 //! - a ticket whose every pull request merged, whose session is settled and that has no open ask, task link or card
 //!   (`idleness::autoclose`);
 //! - a documentalist's ticket, which has no pull request, once its session was idle
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::config::stored::AUTO_CLOSE_SETTING;
 use crate::cron::index::SetEnabled;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
@@ -140,6 +142,7 @@ impl Fx {
             T0,
         )
         .unwrap();
+        store_value(&db, KEY, AUTO_CLOSE_SETTING, "on", T0).unwrap();
         let told = Arc::new(Told::default());
         let host = NoHost::default();
         let working = Arc::clone(&host.working);
@@ -166,6 +169,13 @@ impl Fx {
             told,
             swarm,
         }
+    }
+
+    /// The fixture with `subjects.auto-close` at its default, off.
+    fn off() -> Fx {
+        let fx = Fx::new();
+        forget_value(&fx.swarm.db(), KEY, AUTO_CLOSE_SETTING).unwrap();
+        fx
     }
 
     fn sql(&self, sql: &str, params: impl rusqlite::Params) {
@@ -597,6 +607,8 @@ async fn the_close_retires_the_workers_session_and_only_a_worker_s() {
     assert!(!fx.retired("Orch") && !fx.retired("Lead"));
 }
 
+/// Off (the default): a merged ticket whose session settled stays open and its session alive; so does a documentalist's
+/// idle ticket. The merge reaches the session as its task-link notice (`merge::link_notice`), which wakes it to close.
 #[tokio::test]
 async fn a_worker_holding_another_open_ticket_outlives_the_one_that_closed() {
     let fx = Fx::new();

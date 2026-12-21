@@ -21,7 +21,7 @@ use super::prompt_rows::prompt_rows;
 use super::row::{Applies, Control, PanelFlag, PromptInfo, Section, Setting, Toggle, VALUE};
 use super::secret_rows::secret_rows;
 use super::stored::{
-    CALLABLE_NUDGE_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
+    AUTO_CLOSE_SETTING, CALLABLE_NUDGE_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
     CI_STALE_AFTER_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING, FALLBACK_SETTING,
     FOOTPRINT_MODEL, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MEMORY_API_MODEL,
     MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, NO_TURN_RED_SETTING,
@@ -348,6 +348,7 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(crate::merge::policy::DEPLOYS),
     Stored(crate::ci_main::pass::REPO_SETTING),
     Stored(crate::merge::ecluse::URL),
+    Stored(AUTO_CLOSE_SETTING),
     Stored(DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING),
     Daemon(super::daemon::BACKUP_TARGET),
     Daemon(super::daemon::BACKUP_WORKSPACE),

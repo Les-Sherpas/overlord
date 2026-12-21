@@ -1,5 +1,7 @@
 //! A ticket that closes itself, on its own loop with no network call before the close, so one stalled pass elsewhere (a
-//! GitHub read, the session host asleep) never holds it back. Two kinds close here:
+//! GitHub read, the session host asleep) never holds it back. Only while the workspace's `subjects.auto-close` is on
+//! ([`crate::config::stored::auto_close`]); off (the default), nothing closes here: a merge wakes the session through its
+//! task-link notice and the session closes its own ticket (`subject close`). Two kinds close here:
 //! - a ticket whose every pull request link merged, whose session settled and that has no open ask, task link or card
 //!   (`idleness::autoclose`): its work is done. A ticket may open several pull requests, so one merge closes nothing
 //!   while another link is open; a card or link still open on it (a release to wait for, a follow-up) keeps it open.
@@ -21,7 +23,7 @@ use overlord_db::Db;
 
 use super::Swarm;
 use crate::config::stored::{
-    DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
+    DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING, auto_close,
 };
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
@@ -64,9 +66,13 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
 
 /// Close every ticket of `key` whose pull requests all merged and whose session settled or is gone (`idleness::autoclose`), and
 /// every documentalist ticket whose session went idle, then run the close hooks (the main session is told nothing). A
-/// hook that fails is logged: the close stands, and the main session reads it on the ticket. Returns the slugs closed.
+/// hook that fails is logged: the close stands, and the main session reads it on the ticket. Returns the slugs closed:
+/// none while `subjects.auto-close` is off.
 pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String>, Error> {
     let mut closed = Vec::new();
+    if !auto_close(&swarm.db(), key)? {
+        return Ok(closed);
+    }
     let done = autoclose::candidates(&swarm.db(), key, now)?;
     for (slug, session) in done {
         // Settled: its agent is idle, or gone (the host knows no such home). A host that cannot answer, and an agent whose
