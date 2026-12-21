@@ -31,16 +31,25 @@ build() {
   codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
 }
 
-# windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number
-# (CGWindowList's owner pid and number need no screen-recording permission).
+# windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number;
+# windows <pid> name: its title (an NSAlert's is empty; the approval window's is "Overlord"; needs the screen-recording
+# permission screencapture already has here); windows <pid> approve: the global point of its Approve button, the
+# bottom-right one (20 pt margins, as the window lays it out).
 cat >"$work/windows.swift" <<'EOF'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
 let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 let owned = all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }
-if CommandLine.arguments.count > 2 {
+switch CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "" {
+case "id":
     print(owned.first?[kCGWindowNumber as String] as? Int ?? 0)
-} else {
+case "name":
+    print(owned.first?[kCGWindowName as String] as? String ?? "")
+case "approve":
+    let b = owned.first?[kCGWindowBounds as String] as? [String: Double] ?? [:]
+    let right = (b["X"] ?? 0) + (b["Width"] ?? 0), bottom = (b["Y"] ?? 0) + (b["Height"] ?? 0)
+    print("\(Int(right - 56)), \(Int(bottom - 51))")
+default:
     print(owned.count)
 }
 EOF
@@ -175,11 +184,6 @@ start_create() {
   fail "no approve-create window within 10 s"
 }
 
-# texts: the static texts of the helper's front window, through System Events.
-texts() {
-  osascript -e "tell application \"System Events\" to get value of static texts of window 1 of (first process whose unix id is $pid)"
-}
-
 # appearance <light|dark>: the system appearance, which a running window follows.
 appearance() {
   local dark=false
@@ -191,8 +195,9 @@ appearance() {
 echo "== approve-create: one window with Touch ID inside, light and dark; Return denies"
 start_create "${create[@]}"
 [ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
-texts | grep -q "Touch ID is asked here once you approve." \
-  || fail "approve-create drew the fallback alert, not the window with Touch ID inside: $(texts)"
+# An NSAlert's window has no title; the window with Touch ID inside is titled Overlord.
+title=$("$work/windows" "$pid" name)
+[ "$title" = Overlord ] || fail "approve-create drew a window titled '$title' (the fallback alert has none), not the one with Touch ID inside"
 window=$("$work/windows" "$pid" id)
 for mode in light dark; do
   appearance "$mode"
@@ -205,7 +210,9 @@ finish
 
 echo "== approve-create: Approve evaluates Touch ID in the same window (unavailable on this runner, exit 4)"
 start_create "${create[@]}"
-osascript -e "tell application \"System Events\" to click button \"Approve\" of window 1 of (first process whose unix id is $pid)" >/dev/null
+# The helper's windows are not in its accessibility tree here (System Events finds no window 1), so a click at the
+# button's point.
+osascript -e "tell application \"System Events\" to click at {$("$work/windows" "$pid" approve)}" >/dev/null
 finish
 [ "$rc" = 4 ] && grep -qx unavailable "$work/stderr" || fail "Approve without Touch ID gave exit $rc, stderr '$(cat "$work/stderr")', not 4 and unavailable"
 
