@@ -256,13 +256,21 @@ export function scoreSet(entries: readonly Entry[]): ScoredSet {
   if (entries.length === 0) {
     throw new Error("scoreSet: no replies to score");
   }
-  const replies = entries.map((e) => scoreReply(e.reply, e.must, { detail: e.detail }));
-  const ordinary = replies.filter((_, i) => entries[i]?.detail !== true);
+  const replies = entries.map((e) =>
+    scoreReply(e.reply, e.must, { detail: e.detail, lead: e.lead, silent: e.silent }),
+  );
+  const ordinary = replies.filter(
+    (_, i) => entries[i]?.detail !== true && entries[i]?.silent !== true,
+  );
   const mean = (values: readonly number[]): number =>
     values.length === 0 ? 0 : values.reduce((a, n) => a + n, 0) / values.length;
   const meanWords = mean(ordinary.map((r) => r.words));
   const meanScore = mean(replies.map((r) => r.score));
   const hardFails = replies.filter((r) => r.hardFail).length;
+  const overContractShare =
+    ordinary.length === 0
+      ? 0
+      : ordinary.filter((r) => r.words > CONTRACT_WORDS).length / ordinary.length;
   const okShare = replies.filter((r) => r.ok).length / replies.length;
   const completeShare = replies.filter((r) => r.complete).length / replies.length;
   const reasons: string[] = [];

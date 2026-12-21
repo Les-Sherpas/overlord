@@ -102,9 +102,12 @@ export async function runEval(
 }
 
 export function report(run: Run): string {
-  const rows = run.titles.map((t, i) => `${String(run.scored.lines[i])} line(s)  ${t}`);
-  const { average, longest, score, passed, reason } = run.scored;
-  return `${rows.join("\n")}\n\naverage ${average.toFixed(2)} lines, longest ${longest}, score ${score.toFixed(1)}/100: ${passed ? "PASS" : `FAIL (${reason})`}\n`;
+  const rows = run.scored.verdicts.map(
+    (v) =>
+      `${String(v.lines)} line(s) ${String(v.chars).padStart(3)}c  ${v.title}${v.hard.length > 0 ? `   <-- ${v.hard.join("; ")}` : ""}`,
+  );
+  const { average, longest, softOvershoots, score, passed, reason } = run.scored;
+  return `${rows.join("\n")}\n\naverage ${average.toFixed(2)} lines, longest ${longest}, ${softOvershoots} over 40 chars, clean ${score.toFixed(1)}/100: ${passed ? "PASS" : `FAIL (${reason})`}\n`;
 }
 
 function flag(argv: readonly string[], name: string): string | undefined {
@@ -114,9 +117,17 @@ function flag(argv: readonly string[], name: string): string | undefined {
 
 async function main(argv: readonly string[]): Promise<number> {
   const help = await readFile(flag(argv, "--prompt") ?? DEFAULT_PROMPT, "utf8");
-  const requests: unknown = JSON.parse(await readFile(join(HERE, "cases.json"), "utf8"));
-  if (!(Array.isArray(requests) && requests.every((r) => typeof r === "string"))) {
-    throw new Error("cases.json must be an array of request strings");
+  const cases: unknown = JSON.parse(await readFile(join(HERE, "cases.json"), "utf8"));
+  if (
+    !(
+      Array.isArray(cases) &&
+      cases.every(
+        (c) =>
+          typeof c?.request === "string" && Array.isArray(c.must) && c.must.every(Array.isArray),
+      )
+    )
+  ) {
+    throw new Error("cases.json must be an array of { request, must: string[][] }");
   }
   const run = await runEval(
     help,

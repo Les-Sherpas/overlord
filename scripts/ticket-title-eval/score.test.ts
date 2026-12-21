@@ -40,8 +40,9 @@ describe("scoreTitles", () => {
   it("the screenshot titles fail on length, parentheses, rationale and menu path", () => {
     const s = scoreTitles(BAD, CASES);
     expect(s.passed).toBe(false);
-    expect(s.reason).toBe("average 3.33 lines, over 2; a title takes 4 lines, over 3");
-    expect(s.score).toBeLessThan(50);
+    expect(s.verdicts.flatMap((v) => v.hard).join("|")).toMatch(
+      /refused.*parentheses|menu path|rationale/u,
+    );
   });
 
   it("a short but wrong or empty-of-meaning title fails", () => {
@@ -50,8 +51,37 @@ describe("scoreTitles", () => {
     expect(s.verdicts[0]?.hard).toContain("missing secret");
   });
 
-  it("no titles is an error, never a pass", () => {
-    expect(() => scoreTitles([])).toThrow("no titles");
+  it("filler, slug, PR number and a trailing full stop are banned", () => {
+    const c: Case = { request: "r", must: [] };
+    for (const t of [
+      "fix-panel-scroll-ios",
+      "Tidy things",
+      "Fix tests, PR #12",
+      "Tight spacing.",
+    ]) {
+      expect(judgeTitle(t, c).hard.length).toBeGreaterThan(0);
+    }
+    expect(judgeTitle("Tight reading spacing", c).hard).toEqual([]);
+  });
+
+  it("41 to 60 characters is a soft overshoot, allowed four times, a fifth fails", () => {
+    const c: Case = { request: "r", must: [] };
+    const soft = "Compare the memory backends of the omp agent now";
+    expect(judgeTitle(soft, c)).toMatchObject({ soft: true, hard: [] });
+    const four = Array(4).fill(soft) as string[];
+    expect(scoreTitles(four, Array(4).fill(c) as Case[]).passed).toBe(true);
+    expect(scoreTitles([...four, soft], Array(5).fill(c) as Case[]).passed).toBe(false);
+  });
+
+  it("over 60 characters is refused", () => {
+    expect(judgeTitle("x ".repeat(31), { request: "r", must: [] }).hard.join()).toContain(
+      "refused",
+    );
+  });
+
+  it("no titles, or a title count that differs from the cases, is an error", () => {
+    expect(() => scoreTitles([], [])).toThrow("one title per case");
+    expect(() => scoreTitles(["a"], CASES)).toThrow("one title per case");
   });
 });
 
