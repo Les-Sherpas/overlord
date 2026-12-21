@@ -134,8 +134,9 @@ export function panelColumns({
         className: "[td&]:align-top",
         label: word(vocab, "ticket", { sentence: true }),
         primary: true,
-        primaryAbove: (r: PanelRow) => (
+        primaryAbove: (r: PanelRow, grouped: readonly string[]) => (
           <TaskStateLine
+            groupedByStatus={grouped.includes("status")}
             now={now}
             progress={progress}
             row={r}
@@ -179,6 +180,8 @@ export function panelColumns({
         filter: true,
         groupOnly: true,
         label: "Status",
+        sortInView: true,
+        sortWords: ["what needs the eye first", "what needs it last"],
         valueLabel: (v) => {
           const key = taskStatusKey(v);
           return key === null ? String(v) : taskStatusWord(key, vocab);
@@ -195,6 +198,7 @@ export function panelColumns({
             meta: {
               groupOnly: true,
               label: "Progress",
+              sortInView: true,
               sortWords: ["least done first", "most done first"],
             },
             sortFn: "basic",

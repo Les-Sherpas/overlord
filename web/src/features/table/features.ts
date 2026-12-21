@@ -76,6 +76,11 @@ type ListColumnMeta = {
   readonly search?: true;
   /** A column that exists to group or sort by (a band, a lane, an order): never drawn, never offered in the columns menu. */
   readonly groupOnly?: true;
+  /**
+   * A `groupOnly` column whose value another column's cell draws (the Tasks page's status and progress, drawn in the task
+   * cell): the View menu's Sort still offers it, as it would a shown column, though it has no header to click.
+   */
+  readonly sortInView?: true;
   /** Its header says its label to a screen reader only (a column of row menus). */
   readonly quiet?: true;
   /** Its cell carries the row's action (a link, or the button opening the row's detail); the first shown when none is. */
@@ -85,10 +90,12 @@ type ListColumnMeta = {
    * the `<a>` would be invalid HTML, a second tab stop and a doubled click): `primaryAbove` on a line over the link's
    * text, `primaryBelow` on a line under it. In the DOM both follow the link, so a screen reader names the row before its state; a
    * click on their words still reaches the row's link (the row forwards it), their controls take their own. Nothing
-   * (null) draws no line. `Col` types the row; the table calls it with the row it draws.
+   * (null) draws no line. `grouped` is the ids of the columns the table is grouped by, so a part that draws a grouped
+   * column's value (a status chip under its status group) leaves it to the group row. `Col` types the row; the table
+   * calls it with the row it draws.
    */
-  readonly primaryAbove?: (row: never) => ReactNode;
-  readonly primaryBelow?: (row: never) => ReactNode;
+  readonly primaryAbove?: (row: never, grouped: readonly string[]) => ReactNode;
+  readonly primaryBelow?: (row: never, grouped: readonly string[]) => ReactNode;
   /**
    * Its cell names where the row's link goes (a ticket's session, whose chat the row opens): a click on it follows that
    * link, a modified click opens it in a new tab. Out of the tab order, so the row keeps one control.
@@ -138,8 +145,8 @@ export type Col<T extends RowData> = ColumnDef<Features, T, unknown> & {
   readonly id: string;
   readonly meta: Omit<ListColumnMeta, "foldLabel" | "primaryAbove" | "primaryBelow"> & {
     readonly foldLabel?: string | ((row: T) => string);
-    readonly primaryAbove?: (row: T) => ReactNode;
-    readonly primaryBelow?: (row: T) => ReactNode;
+    readonly primaryAbove?: (row: T, grouped: readonly string[]) => ReactNode;
+    readonly primaryBelow?: (row: T, grouped: readonly string[]) => ReactNode;
   };
 };
 

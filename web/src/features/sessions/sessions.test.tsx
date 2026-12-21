@@ -627,6 +627,17 @@ describe("the Tasks page", () => {
     expect(link?.textContent).toContain("Bust the asset cache");
   });
 
+  it("still sorts by status and progress from View's Sort, though neither is a column", async () => {
+    renderPanel();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const sort = (await screen.findByText("Sort")).closest("[role=group]");
+    const orders = within(sort as HTMLElement)
+      .getAllByRole("menuitemradio")
+      .map((r) => r.textContent ?? "");
+    expect(orders.some((o) => /^Status/u.test(o))).toBe(true);
+    expect(orders.some((o) => /^Progress/u.test(o))).toBe(true);
+  });
+
   it("leaves the meter off the state line while the experimental progress flag is off", () => {
     renderPanel(snapshotOf({ ...fixture, sections: { ...fixture.sections, progress: false } }));
     const rows = within(table());

@@ -28,11 +28,17 @@ function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): string |
 
 /** A primary-cell part's line (`primaryAbove`, `primaryBelow`) for `row`; nothing when the column draws none. */
 function primaryPart<T extends RowData>(
-  part: ((row: never) => ReactNode) | undefined,
-  row: T,
+  part: ((row: never, grouped: readonly string[]) => ReactNode) | undefined,
+  row: ListRow<T>,
 ): ReactNode {
-  // `Col<T>` types a part's row as the table's own, which `row` is.
-  const drawn = part === undefined ? null : (part as (row: T) => ReactNode)(row);
+  // `Col<T>` types a part's row as the table's own, which `row.original` is.
+  const drawn =
+    part === undefined
+      ? null
+      : (part as (row: T, grouped: readonly string[]) => ReactNode)(
+          row.original,
+          row.getAllCells().flatMap((c) => (c.column.getIsGrouped() ? [c.column.id] : [])),
+        );
   return drawn === null || drawn === undefined || drawn === false ? null : drawn;
 }
 
@@ -301,8 +307,8 @@ export function BodyRow<T extends RowData>({
           {/* A grouped column's cell draws nothing (its group row says it); one that says more than the group's value keeps it. */}
           {quiet(cell) ? null : cell.column.id === primary ? (
             <PrimaryCell
-              above={primaryPart(cell.column.columnDef.meta?.primaryAbove, row.original)}
-              below={primaryPart(cell.column.columnDef.meta?.primaryBelow, row.original)}
+              above={primaryPart(cell.column.columnDef.meta?.primaryAbove, row)}
+              below={primaryPart(cell.column.columnDef.meta?.primaryBelow, row)}
             >
               {link === null ? (
                 <CellContent cell={cell} />

@@ -165,9 +165,11 @@ function TaskMeter({ row, now }: { readonly row: SubjectRow; readonly now: numbe
  * (`taskStatusOf`, overlordd's facts only), why the task does not progress clipped to what fits (the whole sentence,
  * and why it cannot fire, on hover and in the panel), then at the line's end the watcher's behind-or-failing mark and,
  * with `progress` on (`panel.section.progress`), its meter. The meter sits at the end so meters align down the table.
+ * `groupedByStatus`: the table is grouped by status, whose group row already names it, so the chip leaves the line.
  */
 export function TaskStateLine({
   row,
+  groupedByStatus,
   now,
   progress,
   ticketLink,
@@ -175,6 +177,7 @@ export function TaskStateLine({
   waits,
 }: {
   readonly row: PanelRow;
+  readonly groupedByStatus: boolean;
   readonly now: number;
   readonly progress: boolean;
   readonly ticketLink: (slug: string) => InAppLink;
@@ -185,9 +188,11 @@ export function TaskStateLine({
   return (
     <span className="flex h-6 w-full min-w-0 items-center gap-1.5 pl-4" data-slot="task-state-line">
       <AskChip row={row} />
-      <span className="flex min-w-0 shrink items-center">
-        <TaskStatusChip status={status} vocab={vocab} />
-      </span>
+      {groupedByStatus ? null : (
+        <span className="flex min-w-0 shrink items-center">
+          <TaskStatusChip status={status} vocab={vocab} />
+        </span>
+      )}
       <span className="min-w-0 flex-1 overflow-hidden">
         {status.condition === null ? null : (
           <TaskConditionLine condition={status.condition} singleLine ticketLink={ticketLink} />
