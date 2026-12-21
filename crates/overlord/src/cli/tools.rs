@@ -1285,7 +1285,9 @@ mod tests {
         // 1.3 KB). 85 KB: `question` (about 3 KB), which replaced the `ask` extension tool listed outside this table.
         // 87.5 KB: `capture_secret` and `create_credential` (about 2.3 KB), the vault's writes.
         // 90.5 KB: `lens_set`'s controls and the lens guide (about 3 KB), which reach every session that sets a lens.
-        assert!(size < 90_500, "the main session's tools are {size} bytes");
+        // 97 KB: the prompt trim (about 5.6 KB), which moved rules out of every role's prompt into the tool, notice
+        // and refusal that carries each one: the lead's prompt alone lost about 200 lines.
+        assert!(size < 97_000, "the main session's tools are {size} bytes");
     }
 
     #[test]

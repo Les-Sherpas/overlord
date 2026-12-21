@@ -114,7 +114,7 @@ pub const COMMON: &str = "common";
 pub const MERGE: &str = "merge";
 /// The peers rule: how a session reaches its verbs and the other sessions. Every stack but the main session's.
 pub const PEERS: &str = "peers";
-/// What every pull request is held to: the worker's and orchestrator's stacks.
+/// What every pull request is held to: the worker's stack.
 pub const DELIVERY_BASICS: &str = "delivery-basics";
 /// What Overlord leaves to omp: the main session's and the worker's stacks.
 pub const DELEGATE_TO_OMP: &str = "delegate-to-omp";
@@ -866,7 +866,7 @@ mod tests {
         let db = world();
         let worker = repo_part("worker").unwrap();
         let mut target = worker.shipped_doc().unwrap();
-        target.rules.retain(|r| r.id != "memory");
+        target.rules.retain(|r| r.id != "design");
         target.rules[0].body = "Edited ask.".into();
         target.header = "A header of mine.".into();
         let layer = layer_for(
@@ -915,7 +915,7 @@ mod tests {
         target.rules[0].body = "Edited ask.".into();
         let first = layer_for(&worker, &Layer::default(), &target, T0).unwrap();
         save_layer(&db, KEY, "worker", &first, "user", None, T0).unwrap();
-        target.rules[1].body = "Edited ticket.".into();
+        target.rules[2].body = "Edited ticket.".into();
         let second = layer_for(
             &worker,
             &load_layer(&db, KEY, "worker").unwrap(),

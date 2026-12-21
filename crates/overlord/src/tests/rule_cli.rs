@@ -256,7 +256,7 @@ fn stale(path: &Path) {
         let text = std::fs::read_to_string(file).unwrap();
         std::fs::write(
             file,
-            replace_rule(&text, "merge", "Old merge rule.").unwrap(),
+            replace_rule(&text, "ticket", "Old ticket rule.").unwrap(),
         )
         .unwrap();
     }
@@ -287,9 +287,9 @@ async fn a_drifted_workspace_is_re_rendered_once_one_bump_one_notice_to_the_hold
     assert_eq!(sent[0].0, "Ann");
     assert_eq!(head(&sent[0]), "[brief] Re-read your brief");
     assert_eq!(sent[0].1.lines().nth(1), Some("from overlord"));
-    assert!(body(&sent[0]).contains("`merge`"));
+    assert!(body(&sent[0]).contains("`ticket`"));
     // Bob is idle: he owes the re-read his next dispatch or nudge carries.
-    assert!(f.notice("Bob").unwrap().contains("`merge`"));
+    assert!(f.notice("Bob").unwrap().contains("`ticket`"));
     assert!(f.notice("Ann").is_none());
 
     assert_eq!(rules_pass(&f.swarm).await.unwrap(), Vec::<String>::new());
@@ -322,7 +322,7 @@ async fn a_refused_notice_leaves_that_session_owed_and_never_stops_the_next_one(
     assert_eq!(sent.len(), 1);
     assert_ne!(sent[0].0, owed);
     assert_eq!(out.rebriefed, [sent[0].0.clone()]);
-    assert!(f.notice(&owed).unwrap().contains("`merge`"));
+    assert!(f.notice(&owed).unwrap().contains("`ticket`"));
     assert!(f.notice(&sent[0].0).is_none());
     assert_eq!(f.version(), 2);
 }
@@ -384,8 +384,8 @@ async fn an_edit_of_the_common_prompt_reaches_every_live_session_with_one_versio
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
 }
 
-/// The Merge procedure reaches the sessions whose prompt file holds it (workers, the orchestrator) and leaves
-/// the main session and a documentalist, who never read it, untold.
+/// The Merge procedure reaches the sessions whose prompt file holds it (workers) and leaves the main session, a
+/// documentalist and the orchestrator, who never read it, untold.
 #[tokio::test]
 async fn an_edit_of_the_merge_procedure_tells_its_readers_and_no_one_else() {
     let f = Fixture::new();
@@ -399,13 +399,13 @@ async fn an_edit_of_the_merge_procedure_tells_its_readers_and_no_one_else() {
     let out = rebrief_held(&f.swarm, KEY, false).await.unwrap();
 
     assert_eq!(f.version(), 2);
-    assert_eq!(out.rebriefed, ["Ann", "Sid"], "{out:?}");
+    assert_eq!(out.rebriefed, ["Ann"], "{out:?}");
     assert!(out.pending.is_empty(), "{out:?}");
-    for name in ["Dee", MAIN] {
+    for name in ["Dee", "Sid", MAIN] {
         assert!(f.notice(name).is_none(), "{name}");
         assert!(!prompt_file(&f, name).contains("slot-roles"), "{name}");
     }
-    assert!(prompt_file(&f, "Sid").contains("Edited merge procedure."));
+    assert!(prompt_file(&f, "Ann").contains("Edited merge procedure."));
 }
 
 /// A rule id names one rule of a session's prompt: a Common prompt saved with an id a role's own part carries is
@@ -531,7 +531,7 @@ async fn an_amendment_re_renders_the_workspace_once_naming_the_rule() {
         &f.swarm.db(),
         KEY,
         &SetRule {
-            id: "merge",
+            id: "ticket",
             text: "Only the lead merges.",
             added: false,
             now: T0,
@@ -542,7 +542,7 @@ async fn an_amendment_re_renders_the_workspace_once_naming_the_rule() {
     assert_eq!(rules_pass(&f.swarm).await.unwrap(), [KEY]);
     assert_eq!(f.version(), 2);
     assert_eq!(f.told.heads("["), ["[brief] Re-read your brief"]);
-    assert!(body(&f.told.sent()[0]).contains("`merge`"));
+    assert!(body(&f.told.sent()[0]).contains("`ticket`"));
     assert_eq!(rules_pass(&f.swarm).await.unwrap(), Vec::<String>::new());
 }
 
@@ -554,7 +554,7 @@ async fn the_main_s_notice_when_the_repo_moves_under_her_amendment_is_quiet_and_
         &f.swarm.db(),
         KEY,
         &SetRule {
-            id: "merge",
+            id: "ticket",
             text: "Only the lead merges.",
             added: false,
             now: T0,
@@ -567,7 +567,7 @@ async fn the_main_s_notice_when_the_repo_moves_under_her_amendment_is_quiet_and_
         .db()
         .conn()
         .execute(
-            "UPDATE part_rules SET base_hash='stale' WHERE workspace=? AND part='worker' AND id='merge'",
+            "UPDATE part_rules SET base_hash='stale' WHERE workspace=? AND part='worker' AND id='ticket'",
             [KEY],
         )
         .unwrap();
@@ -577,7 +577,7 @@ async fn the_main_s_notice_when_the_repo_moves_under_her_amendment_is_quiet_and_
             .db()
             .conn()
             .query_row(
-                "SELECT told_hash FROM part_rules WHERE workspace=? AND part='worker' AND id='merge'",
+                "SELECT told_hash FROM part_rules WHERE workspace=? AND part='worker' AND id='ticket'",
                 [KEY],
                 |r| r.get(0),
             )
@@ -706,16 +706,16 @@ fn list_and_show_read_the_briefs_rules() {
     assert_eq!(list.code, 0, "{}", list.err);
     let out = list.json();
     assert_eq!(out["version"], json!(1));
-    let merge = out["rules"]
+    let ticket = out["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["id"] == "merge")
+        .find(|r| r["id"] == "ticket")
         .unwrap()
         .clone();
     assert_eq!(
-        merge,
-        json!({ "added": false, "amended": false, "base_moved": false, "file": "worker.toml", "id": "merge" })
+        ticket,
+        json!({ "added": false, "amended": false, "base_moved": false, "file": "worker.toml", "id": "ticket" })
     );
     let raw = c.run(MAIN, "show", &["--id", "ask", "--raw"]).json();
     assert!(
@@ -742,7 +742,7 @@ fn list_and_show_read_the_briefs_rules() {
 #[test]
 fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     let c = Cli::new();
-    let refused = c.run("Ann", "set", &["--id", "merge", "--text", "x"]);
+    let refused = c.run("Ann", "set", &["--id", "ticket", "--text", "x"]);
     assert_ne!(refused.code, 0);
     let said = format!("{}{}", refused.out, refused.err);
     assert!(said.contains("runs `overlord rule set`"), "{said}");
@@ -751,7 +751,7 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     let waiting = c.run_with(
         MAIN,
         "set",
-        &["--id", "merge", "--text", "Only the lead merges."],
+        &["--id", "ticket", "--text", "Only the lead merges."],
         false,
     );
     assert_eq!(waiting.code, 2, "{} {}", waiting.out, waiting.err);
@@ -761,11 +761,11 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
     let set = c.run(
         MAIN,
         "set",
-        &["--id", "merge", "--text", "Only the lead merges."],
+        &["--id", "ticket", "--text", "Only the lead merges."],
     );
     assert_eq!(set.code, 0, "{} {}", set.out, set.err);
     let out = set.json();
-    assert_eq!(out["written"]["id"], json!("merge"));
+    assert_eq!(out["written"]["id"], json!("ticket"));
     assert!(out["written"]["set_ts"].is_number());
     assert_eq!(out["changed"], json!(true));
     assert_eq!(out["version"], json!(2));
@@ -775,13 +775,13 @@ fn set_is_the_mains_rebriefs_once_and_clear_goes_back() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["id"] == "merge")
+        .find(|r| r["id"] == "ticket")
         .unwrap()
         .clone();
     assert_eq!(row["amended"], json!(true));
     assert_eq!(row["text"], json!("Only the lead merges."));
 
-    let cleared = c.run(MAIN, "clear", &["--id", "merge"]).json();
+    let cleared = c.run(MAIN, "clear", &["--id", "ticket"]).json();
     assert_eq!(cleared["written"], json!({ "cleared": true }));
     assert_eq!(cleared["version"], json!(3));
 }
@@ -911,7 +911,7 @@ fn set_still_amends_a_rule_of_a_stack_saved_with_peers_off() {
     let set = c.run(
         MAIN,
         "set",
-        &["--id", "merge", "--text", "Only the lead merges."],
+        &["--id", "ticket", "--text", "Only the lead merges."],
     );
     assert_eq!(set.code, 0, "{} {}", set.out, set.err);
 }
@@ -924,7 +924,7 @@ async fn an_overridden_brief_prompt_is_what_a_rebrief_writes_until_it_is_reverte
     let ann = session(&f, "Ann", false, true);
     assert!(!brief_drift(&f.swarm, KEY).unwrap());
 
-    let edited = with_rule_text(BRIEF_TEMPLATE, "merge", "Override merge rule.");
+    let edited = with_rule_text(BRIEF_TEMPLATE, "ticket", "Override merge rule.");
     crate::prompts::set(&f.swarm.db(), KEY, "worker", &edited, T0).unwrap();
     assert!(brief_drift(&f.swarm, KEY).unwrap());
     assert_eq!(rules_pass(&f.swarm).await.unwrap(), [KEY]);
@@ -933,7 +933,7 @@ async fn an_overridden_brief_prompt_is_what_a_rebrief_writes_until_it_is_reverte
             .unwrap()
             .contains("Override merge rule.")
     );
-    assert!(body(&f.told.sent()[0]).contains("`merge`"));
+    assert!(body(&f.told.sent()[0]).contains("`ticket`"));
     assert!(!BRIEF_TEMPLATE.contains("Override merge rule."));
 
     crate::prompts::unset(&f.swarm.db(), KEY, "worker", T0).unwrap();

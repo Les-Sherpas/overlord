@@ -374,7 +374,8 @@ pub async fn retire(s: &Swarm, key: &str, name: &str) -> Result<Value, Error> {
     }
     if !session.idle {
         return Err(Error::refused(format!(
-            "{name} still holds {}: close or reassign each one first",
+            "{name} still holds {}: close or reassign each one first. On the user's word to retire it, ask them per \
+             open ticket: close it or `subject_reassign` it",
             session.open_subjects
         )));
     }

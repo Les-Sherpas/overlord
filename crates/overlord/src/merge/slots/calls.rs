@@ -308,7 +308,8 @@ fn auto_merge_allows(db: &Db, key: &str, slot: &Slot) -> Result<(), Error> {
     match call_held_by_policy(db, key, slot)? {
         None => Ok(()),
         Some(CallHeld::AutoMergeOff) => Err(Error::refused(format!(
-            "merge.auto-merge is no: slot {} waits for the user, who sets it to yes or ask",
+            "merge.auto-merge is no: slot {} waits for the user, who sets it to yes or ask; tell the main session \
+             once, naming the slots that wait",
             slot.label()
         ))),
         Some(CallHeld::AwaitingApproval) => Err(Error::refused(format!(

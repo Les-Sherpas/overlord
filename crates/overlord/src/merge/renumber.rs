@@ -158,10 +158,11 @@ fn adopt_ready_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Re
 pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
     let base = &slot.base;
     let head = &slot.head_sha;
-    let (is, then, cannot) = if slot.state == SlotState::Called {
+    let (is, then, extend, cannot) = if slot.state == SlotState::Called {
         (
             "is called",
             "lands it",
+            " `merge_extend` the call while you work.",
             format!(
                 "`merge_revoke` (`slot` {}, `reason` what blocks it); its session then fixes it",
                 slot.slot_no
@@ -171,6 +172,7 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
         (
             "is ready for écluse",
             "labels it for écluse",
+            "",
             "tell its session what blocks it; it stays unlabelled until its head no longer collides".to_owned(),
         )
     };
@@ -183,7 +185,8 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
          (through `run_process`), commit the renumber as one commit, and push it with `git push \
          --force-with-lease={branch}:{head} origin HEAD:{branch}`: while this renumber is asked, the guard lets you push \
          to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head and {then} \
-         once its checks are green. A renumber you cannot make: {cannot}.",
+         once its checks are green. Read the file, its tests and its history for the numbering: overlord parses \
+         none.{extend} A renumber you cannot make: {cannot}.",
         label = slot.label(),
         name = slot.name(),
         short = short(head),

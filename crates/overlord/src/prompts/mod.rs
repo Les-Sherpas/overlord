@@ -144,7 +144,7 @@ const STACK_PLACEHOLDERS: &[Placeholder] = &[
     ph("MAIN", "the main session's name"),
     ph(
         "PEERS_START",
-        "how the session reaches its overlord verbs and the other sessions: its `mcp__overlord_` tools, `write agent://<pid>`, the notices it gets, its name and, for a ticket session, how its tickets reach it",
+        "how the session reaches the other sessions: `write agent://<pid>`, whom it may message, what is data, the notices it gets, and its name",
     ),
 ];
 
@@ -169,7 +169,7 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "merge",
         title: "Merge procedure",
-        summary: "Who orders a merge slot, who calls it, and the steps from the order to the merge.",
+        summary: "How the worker's pull request merges: only through its merge slot, landed by overlord, following its notices.",
         kind: Kind::Template,
         default: MERGE_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
@@ -183,7 +183,7 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "peers",
         title: "Peers",
-        summary: "How a session reaches its overlord verbs and the other sessions, whom it may message, how notices reach it, its name and, for a ticket session, how its tickets reach it. Overlord writes it; every session but the main one reads it.",
+        summary: "How a session reaches the other sessions, whom it may message, what is data, where notices come from, and its name. Overlord writes it; every session but the main one reads it.",
         kind: Kind::Template,
         default: PEERS_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
@@ -197,7 +197,7 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "delivery-basics",
         title: "Delivery basics",
-        summary: "What every pull request is held to: the local gate, the Conventional Commit title, and code over history. The worker follows it; the orchestrator holds pull requests to it.",
+        summary: "What every pull request is held to: the local gate, and code over history. The worker follows it.",
         kind: Kind::Template,
         default: DELIVERY_BASICS_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
@@ -225,11 +225,11 @@ pub const DEFS: &[PromptDef] = &[
     PromptDef {
         id: "lead-system",
         title: "Lead System",
-        summary: "The main session's mechanics: its role, what it delegates and never does, who types into whom, its quiet rule, its turn, scaling and what goes to questions and artifacts. Rules and tools only; its voice is the Lead Personality.",
+        summary: "The main session's mechanics: its role, quiet and question rules, what it delegates and never does, its turn. Rules and tools only; its voice is the Lead Personality.",
         kind: Kind::Template,
         default: LEAD_SYSTEM_TEMPLATE,
         placeholders: STACK_PLACEHOLDERS,
-        required: &["MAIN"],
+        required: &[],
         words: true,
         reach: Reach::Briefs,
         used_by: "",
@@ -754,8 +754,9 @@ mod tests {
 
     /// The tools `text` names: a backticked `mcp__overlord_<name>`, a backticked `<group>_<rest>` whose first word
     /// is a tool group (`merge_order`: `merge`), or a backticked one-word tool (`retire`) that a parenthesis follows. A
-    /// parenthesis right after it names arguments: a backticked word that opens it or follows `, ` or `; `, alone or as
-    /// `name: value` (`` `merge_update` (`slot`, `ready: true`) ``).
+    /// parenthesis right after it names arguments: a backticked word that opens it, or follows the argument before it
+    /// after `, ` or `; `, alone or as `name: value` (`` `merge_update` (`slot`, `ready: true`) ``). A backticked word
+    /// in prose (`` (never poll, `sleep` or loop) ``) or after a value (`` (`template` `go` for…, `choice`) ``) is none.
     fn named(text: &str, groups: &BTreeSet<String>, words: &BTreeSet<String>) -> Vec<Named> {
         let spans = backticks(text);
         let mut out = Vec::new();
@@ -789,14 +790,24 @@ mod tests {
                         (depth == 0).then_some(start + i)
                     })
                     .unwrap_or(text.len());
+                // Where the list of arguments reached: the parenthesis, then the close of each argument in turn.
+                let mut last = None;
                 for &(a_open, a_close) in spans.iter().filter(|(o, c)| *o >= start && *c < end) {
-                    let before = &text[start..a_open];
-                    if !(before.is_empty() || before.ends_with(", ") || before.ends_with("; ")) {
-                        continue;
-                    }
-                    if let Some(c) = ARGUMENT.captures(&text[a_open + 1..a_close]) {
-                        arguments.push(c[1].to_owned());
-                    }
+                    let listed = match last {
+                        None => a_open == start,
+                        Some(prev) => {
+                            let gap = &text[prev + 1..a_open];
+                            gap.ends_with(", ") || gap.ends_with("; ")
+                        }
+                    };
+                    let Some(c) = listed
+                        .then(|| ARGUMENT.captures(&text[a_open + 1..a_close]))
+                        .flatten()
+                    else {
+                        break;
+                    };
+                    arguments.push(c[1].to_owned());
+                    last = Some(a_close);
                 }
             }
             out.push(Named {
@@ -913,7 +924,6 @@ mod tests {
                 peers_start(&PeersStart {
                     name: "Ann",
                     main: "Ada",
-                    first: Some("ticket"),
                 }),
                 Role::ALL.into_iter().filter(|r| *r != Role::Main).collect(),
             ),
@@ -990,6 +1000,11 @@ mod tests {
             )[0]
             .contains("`subject_wait`, which is no overlord tool")
         );
+        let prose = "`subject_block` (never poll, `sleep` or loop), `question` (`template` `go` for a yes, `choice`)";
+        assert!(
+            faults("the text", prose, &[Role::Builder], &tools).is_empty(),
+            "a word in prose or after a value is no argument"
+        );
     }
 
     /// A setting a shipped prompt names by id (`merge.admin`) is one the settings page has a row for.
@@ -1017,7 +1032,7 @@ mod tests {
             }
         }
         assert!(
-            named > 3,
+            named > 1,
             "the prompts name {named} settings: the scan reads nothing"
         );
     }
@@ -1050,29 +1065,11 @@ mod tests {
         }
     }
 
-    /// The Lead System's `user-approvals` rule names every settings prefix a `config_set` of waits on the user's click
-    /// for (`config::USER_DECIDES_PREFIXES`).
-    #[test]
-    fn the_lead_names_every_setting_prefix_the_user_decides() {
-        let lead = PromptDoc::parse(super::LEAD_SYSTEM_TEMPLATE).unwrap();
-        let rule = lead
-            .rules
-            .iter()
-            .find(|r| r.id == "user-approvals")
-            .unwrap();
-        for prefix in crate::config::USER_DECIDES_PREFIXES {
-            assert!(
-                rule.body.contains(&format!("`{prefix}`")),
-                "the Lead System's rule `user-approvals` does not name `{prefix}`, which waits on the user's click"
-            );
-        }
-    }
-
     /// A shared part is read by the roles whose stacks hold it, and only by them: the merge procedure is the
     /// worker's and the orchestrator's, never the main session's or the documentalist's.
     #[test]
     fn a_shared_part_s_readers_are_the_roles_whose_stack_holds_it() {
-        assert_eq!(readers("merge"), [Role::Builder, Role::Orchestrator]);
+        assert_eq!(readers("merge"), [Role::Builder]);
         assert_eq!(readers("delegate-to-omp"), [Role::Main, Role::Builder]);
         assert_eq!(readers("lead-personality"), [Role::Main]);
         assert_eq!(readers("voice"), Role::ALL);
@@ -1151,12 +1148,12 @@ mod tests {
         assert_eq!(
             count("worker"),
             Some(RuleCount {
-                total: 14,
-                with_example_pair: 1
+                total: 6,
+                with_example_pair: 0
             })
         );
         assert_eq!(count("common").map(|c| c.total), Some(3));
-        assert_eq!(count("delivery-basics").map(|c| c.total), Some(3));
+        assert_eq!(count("delivery-basics").map(|c| c.total), Some(1));
         assert_eq!(count("lead-personality"), None);
         assert_eq!(count("voice"), None);
         assert_eq!(super::def("worker").unwrap().rule_count("not toml ["), None);

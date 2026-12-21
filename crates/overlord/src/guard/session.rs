@@ -268,6 +268,10 @@ impl<'a> Guard<'a> {
 /// Why no session merges a pull request (`gh pr merge`, `--admin` included, and the merge API), for every session.
 pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord lands it. A worker pushes until its head is green and ends its turn once it is self-reviewed and recorded (merge_review): overlord marks its merge slot ready once the head is self-reviewed and green, and once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.";
 
+/// What a session other than the main one reads after a refusal whose text does not already route it to the main
+/// session.
+pub(crate) const ROUTE_TO_MAIN: &str = "Never work around a refusal: when the step must happen, `write` the main session the rule, the refused call and the step it must take, then end your turn; its reply wakes you.";
+
 /// What the session reads in place of the command's output.
 pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let verb_told = if hit.rule == Rule::OverlordMainVerb {
@@ -278,15 +282,22 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let guard = rule_guard(hit.rule, verb_told.is_some());
     let own = rule_text(hit, standing, verb_told);
     let quoted = hit.in_text.then(|| "It sits in backticks or `$( )` inside double quotes, and bash runs those before the command: this was text, not a command. Put the text in single quotes, or pass it through a file.".to_owned());
-    [
-        format!(
-            "{guard}: refused before it ran (rule `{}`): {}",
-            hit.rule.as_str(),
-            redact(&hit.matched)
-        ),
-        quoted.unwrap_or(own),
-    ]
-    .join("\n")
+    // A merge is overlord's own step, and a text naming the main session already says where the step goes.
+    let route = !hit.in_text
+        && !standing.is_some_and(|s| s.main)
+        && own != MERGE_TOLD
+        && !own.contains("main session");
+    let heading = format!(
+        "{guard}: refused before it ran (rule `{}`): {}",
+        hit.rule.as_str(),
+        redact(&hit.matched)
+    );
+    let body = quoted.unwrap_or(own);
+    if route {
+        [heading, body, ROUTE_TO_MAIN.to_owned()].join("\n")
+    } else {
+        [heading, body].join("\n")
+    }
 }
 
 /// The guard a refusal of `rule` is signed with. `told`: a main-only verb refused with its own text
@@ -336,7 +347,7 @@ fn static_text(rule: Rule) -> Option<&'static str> {
             "The orchestrator pushes one thing: the renumber overlord's land asked of it, to the head branch of that called slot's pull request, while that renumber is asked, as `git push --force-with-lease=<branch>:<head> origin HEAD:<branch>`. No other branch or repository, no plain `--force`, deletion or prune, no tags (`--tags`, `--follow-tags`, `push.followTags`) or submodules, and nothing a configured `remote.<name>.push`, `push.default` or mirror adds; no `git config` of `remote.*.push`, `push.*` or `branch.*.merge` outside a scratch repository. A push to a scratch repository under $TMPDIR stays allowed."
         }
         Rule::GitConfigInjected => {
-            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`."
+            "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`. The repository's credentials are already set up: push plainly, `git push -u origin <branch>`."
         }
         Rule::McpAction => {
             "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Message the main session the tool and its input and end your turn; its reply wakes you."

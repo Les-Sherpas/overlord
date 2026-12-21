@@ -14,7 +14,7 @@ use overlord_core::template::{TemplateValue, Values, known_placeholders};
 use crate::profile::Profile;
 use crate::swarm::panes::kebab;
 use crate::swarm::peers::{PeersStart, peers_start};
-use crate::vocab::{Say, TermId, Vocabulary, word, word_values};
+use crate::vocab::{Vocabulary, word_values};
 
 /// The worker profile's template (`templates/worker.toml`).
 pub const BRIEF_TEMPLATE: &str = include_str!("../../templates/worker.toml");
@@ -32,16 +32,15 @@ pub const LEAD_SYSTEM_TEMPLATE: &str = include_str!("../../templates/lead-system
 /// prompt of a stack that is a plain template rather than a ruled one.
 pub const LEAD_PERSONALITY_TEMPLATE: &str = include_str!("../../templates/lead-personality.md");
 
-/// The merge procedure (`templates/merge.toml`): who orders, calls and merges a pull request, and a ticket session's
-/// steps. Every session but the main one and a documentalist reads it after the common prompt.
+/// The merge procedure (`templates/merge.toml`): a pull request merges only through its slot, landed by overlord. The
+/// worker reads it after the common prompt.
 pub const MERGE_TEMPLATE: &str = include_str!("../../templates/merge.toml");
 
 /// The peers rule (`templates/peers.toml`): its one rule places `{{ PEERS_START }}`. Every session but the main one
 /// reads it.
 pub const PEERS_TEMPLATE: &str = include_str!("../../templates/peers.toml");
 
-/// What every pull request is held to (`templates/delivery-basics.toml`): `gate`, `pr-titles`,
-/// `speed-over-history`. Read by the worker, who delivers, and the orchestrator, who holds it to them.
+/// What every pull request is held to (`templates/delivery-basics.toml`): `gate`. Read by the worker, who delivers.
 pub const DELIVERY_BASICS_TEMPLATE: &str = include_str!("../../templates/delivery-basics.toml");
 
 /// What Overlord leaves to omp (`templates/delegate-to-omp.toml`): read by the main session and the worker.
@@ -68,7 +67,7 @@ pub struct PromptFields<'a> {
     pub main: &'a str,
     pub workspace_label: Option<&'a str>,
     pub vocab: &'a Vocabulary,
-    /// Its profile: a ticket session's peers rule also says how its tickets reach it.
+    /// Its profile: whose brief these values render.
     pub profile: Profile,
 }
 
@@ -77,11 +76,9 @@ pub struct PromptFields<'a> {
 /// and `PEERS_START` (the peers rule).
 pub fn prompt_values(f: &PromptFields<'_>) -> Values {
     let workspace = f.workspace_label.filter(|l| !l.is_empty()).unwrap_or(f.key);
-    let ticket = word(f.vocab, TermId::Ticket, Say::ONE);
     let peers = peers_start(&PeersStart {
         name: f.name,
         main: f.main,
-        first: f.profile.is_ticket_session().then_some(ticket.as_str()),
     });
     let mut values = word_values(f.vocab);
     for (name, value) in [
@@ -282,9 +279,9 @@ mod tests {
         assert_eq!(text(&worker, "W"), "QuietWolf");
         assert_eq!(text(&worker, "S"), "QuietWolf");
         assert_eq!(text(&worker, "w"), "quiet-wolf");
-        assert!(text(&worker, "PEERS_START").ends_with(
-            "Each task reaches you as a prompt from Overlord opening `[<slug>] <title>`; messages from RubyGorge are about\n   it."
-        ));
+        assert!(
+            text(&worker, "PEERS_START").ends_with("You are QuietWolf. Never take another name.")
+        );
         let orchestrator = prompt_values(&PromptFields {
             workspace_label: Some("Perso"),
             ..fields("TidyOtter", "RubyGorge", &vocab, Profile::Orchestrator)

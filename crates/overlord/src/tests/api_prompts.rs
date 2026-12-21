@@ -169,9 +169,9 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
     );
     assert_eq!(worker["stack"][0]["position"], json!(1));
     assert_eq!(worker["stack"][0]["usedBy"], json!(4));
-    assert_eq!(worker["stack"][1]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][1]["usedBy"], json!(1));
     assert_eq!(worker["stack"][2]["usedBy"], json!(3));
-    assert_eq!(worker["stack"][3]["usedBy"], json!(2));
+    assert_eq!(worker["stack"][3]["usedBy"], json!(1));
     assert_eq!(worker["stack"][4]["usedBy"], json!(2));
     assert_eq!(worker["stack"][4]["scope"], json!("shared"));
     assert_eq!(worker["stack"][5]["scope"], json!("local"));
@@ -195,7 +195,7 @@ async fn the_roles_list_each_shipped_stack_its_readers_and_its_sessions() {
         .unwrap();
     assert_eq!(merge["owner"], json!("repo"));
     assert_eq!(merge["scope"], json!("shared"));
-    assert_eq!(ids(&merge["usedBy"], "role"), ["worker", "orchestrator"]);
+    assert_eq!(ids(&merge["usedBy"], "role"), ["worker"]);
     assert_eq!(merge["edited"], json!(false));
 }
 
@@ -237,14 +237,14 @@ async fn a_parts_rules_read_in_order_each_as_a_template_and_rendered_for_a_stand
 #[tokio::test]
 async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_shipped_text_back() {
     let a = api();
-    let repo = a.rule("worker", "memory").await["template"].clone();
-    let change = json!({ "op": "editRule", "rule": "memory", "text": "Only {{ MAIN }} merges." });
+    let repo = a.rule("worker", "ticket").await["template"].clone();
+    let change = json!({ "op": "editRule", "rule": "ticket", "text": "Only {{ MAIN }} merges." });
     let confirm = a.confirm("worker", change).await;
     assert_eq!(confirm, json!({ "revision": 0, "roles": ["worker"] }));
     let set = a
         .ok(
             Method::PUT,
-            "/parts/worker/rules/memory",
+            "/parts/worker/rules/ticket",
             Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": confirm })),
         )
         .await;
@@ -255,7 +255,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     );
     assert_eq!(a.told(), ["Ann"]);
     assert!(a.ann_brief().contains("Only Lead merges."));
-    let rule = a.rule("worker", "memory").await;
+    let rule = a.rule("worker", "ticket").await;
     assert_eq!(rule["edited"], json!(true));
     assert_eq!(rule["text"], json!("Only Lead merges."));
     assert_eq!(rule["repoTemplate"], repo);
@@ -271,7 +271,7 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
         (
             Some("web:user"),
             "part.rule.edit",
-            Some("worker/memory"),
+            Some("worker/ticket"),
             "ok",
             Some("23 bytes")
         )
@@ -280,13 +280,13 @@ async fn a_rule_edit_rebriefs_tells_the_ticket_holder_and_its_delete_gives_the_s
     let dropped = a
         .ok(
             Method::DELETE,
-            "/parts/worker/rules/memory",
+            "/parts/worker/rules/ticket",
             Some(json!({ "confirm": { "revision": 1, "roles": ["worker"] } })),
         )
         .await;
     assert_eq!(dropped["revision"], json!(2));
     assert_eq!(dropped["briefs"]["version"], json!(3));
-    let back = a.rule("worker", "memory").await;
+    let back = a.rule("worker", "ticket").await;
     assert_eq!(back["edited"], json!(false));
     assert_eq!(back["template"], repo);
     assert!(!a.ann_brief().contains("Only Lead merges."));
@@ -327,9 +327,9 @@ async fn a_preview_names_the_roles_and_sessions_a_shared_part_edit_reaches_and_s
         .await;
     assert_eq!(
         blast["confirm"],
-        json!({ "revision": 0, "roles": ["worker", "orchestrator"] })
+        json!({ "revision": 0, "roles": ["worker"] })
     );
-    assert_eq!(ids(&blast["roles"], "role"), ["worker", "orchestrator"]);
+    assert_eq!(ids(&blast["roles"], "role"), ["worker"]);
     let worker = &blast["roles"][0];
     assert_eq!(worker["ruleDiff"]["added"], json!(["house-style"]));
     assert!(
@@ -400,16 +400,16 @@ async fn a_change_bringing_an_id_collision_previews_as_a_problem_and_its_write_i
 async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_the_shared_part() {
     let a = api();
     let confirm = a
-        .confirm("merge", json!({ "op": "fork", "role": "worker" }))
+        .confirm("delegate-to-omp", json!({ "op": "fork", "role": "worker" }))
         .await;
     let fork = a
         .ok(
             Method::POST,
-            "/parts/merge/fork",
+            "/parts/delegate-to-omp/fork",
             Some(json!({ "role": "worker", "confirm": confirm })),
         )
         .await;
-    assert_eq!(fork["part"], json!("merge-worker"));
+    assert_eq!(fork["part"], json!("delegate-to-omp-worker"));
     let roles = a.get("/roles").await;
     let worker = role_named(&roles, "worker");
     assert_eq!(worker["role"], json!("worker"));
@@ -417,39 +417,42 @@ async fn a_fork_gives_one_role_its_own_copy_in_place_and_leaves_the_others_on_th
         ids(&worker["stack"], "part"),
         [
             "common",
+            "merge",
             "peers",
             "delivery-basics",
-            "delegate-to-omp",
-            "merge-worker",
+            "delegate-to-omp-worker",
             "worker"
         ]
     );
     assert_eq!(worker["stackEdited"], json!(true));
-    let copy = a.get("/parts/merge-worker").await;
+    let copy = a.get("/parts/delegate-to-omp-worker").await;
     assert_eq!(copy["part"]["owner"], json!("workspace"));
     assert_eq!(copy["part"]["role"], json!("worker"));
     assert_eq!(
         copy["part"]["forkedFrom"],
-        json!({ "part": "merge", "revision": 0, "sourceMoved": false })
+        json!({ "part": "delegate-to-omp", "revision": 0, "sourceMoved": false })
     );
     assert_eq!(
         ids(&copy["rules"], "id"),
-        ids(&a.get("/parts/merge/rules").await["rules"], "id")
+        ids(&a.get("/parts/delegate-to-omp/rules").await["rules"], "id")
     );
     assert_eq!(
-        ids(&a.get("/parts/merge").await["part"]["usedBy"], "role"),
-        ["orchestrator"]
+        ids(
+            &a.get("/parts/delegate-to-omp").await["part"]["usedBy"],
+            "role"
+        ),
+        ["lead"]
     );
 
     let confirm = json!({ "revision": 1, "roles": ["worker"] });
     a.ok(
         Method::POST,
-        "/parts/merge-worker/rules",
-        Some(json!({ "id": "own-merge", "text": "Merge alone.", "confirm": confirm })),
+        "/parts/delegate-to-omp-worker/rules",
+        Some(json!({ "id": "own-delegate", "text": "Delegate alone.", "confirm": confirm })),
     )
     .await;
-    assert!(a.assembly("worker").await.contains("Merge alone."));
-    assert!(!a.assembly("orchestrator").await.contains("Merge alone."));
+    assert!(a.assembly("worker").await.contains("Delegate alone."));
+    assert!(!a.assembly("lead").await.contains("Delegate alone."));
     let res = a
         .call(
             Method::POST,
@@ -532,14 +535,7 @@ async fn a_promoted_rule_moves_into_a_new_shared_part_the_chosen_roles_read() {
             &role_named(&a.get("/roles").await, "orchestrator")["stack"],
             "part"
         ),
-        [
-            "common",
-            "merge",
-            "house-rules",
-            "peers",
-            "delivery-basics",
-            "orchestrator"
-        ]
+        ["common", "peers", "house-rules", "orchestrator"]
     );
     let again = a.call(Method::GET, "/parts/house", None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.text);
@@ -557,7 +553,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
                 "/parts/merge/blocks/header",
                 Some(json!({
                     "text": text,
-                    "confirm": { "revision": revision, "roles": ["worker", "orchestrator"] },
+                    "confirm": { "revision": revision, "roles": ["worker"] },
                     "note": "why",
                 })),
             )
@@ -576,7 +572,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
             .unwrap()
             .contains("First header.")
     );
-    let readers = json!(["worker", "orchestrator"]);
+    let readers = json!(["worker"]);
     let restored = a
         .ok(
             Method::POST,
@@ -589,7 +585,7 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
         a.get("/parts/merge").await["header"]["template"],
         json!("First header.")
     );
-    assert!(a.assembly("orchestrator").await.contains("First header."));
+    assert!(a.assembly("worker").await.contains("First header."));
     let missing = a
         .call(
             Method::POST,
@@ -619,10 +615,10 @@ async fn every_save_is_a_revision_and_restore_and_reset_are_revisions_too() {
 #[tokio::test]
 async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text() {
     let a = api();
-    let readers = json!(["worker", "orchestrator"]);
+    let readers = json!(["worker"]);
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(
             json!({ "text": "Ready once green.", "confirm": { "revision": 0, "roles": readers } }),
         ),
@@ -630,7 +626,7 @@ async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text()
     .await;
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(json!({ "active": false, "confirm": { "revision": 1, "roles": readers } })),
     )
     .await;
@@ -641,7 +637,7 @@ async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text()
             .as_array()
             .unwrap()
             .iter()
-            .find(|r| r["id"] == json!("slot-ready"))
+            .find(|r| r["id"] == json!("slot-roles"))
             .cloned()
             .unwrap()
     };
@@ -674,17 +670,17 @@ async fn a_revision_carries_its_header_footer_and_every_rule_or_its_prose_text()
 #[tokio::test]
 async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
     let a = api();
-    let readers = json!(["worker", "orchestrator"]);
+    let readers = json!(["worker"]);
     let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(json!({ "text": "Ready once green.", "confirm": confirm(0) })),
     )
     .await;
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(json!({ "text": "Ready later.", "active": false, "confirm": confirm(1) })),
     )
     .await;
@@ -703,7 +699,7 @@ async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
     let restored = a
         .ok(
             Method::POST,
-            "/parts/merge/rules/slot-ready/restore",
+            "/parts/merge/rules/slot-roles/restore",
             Some(json!({ "rev": 1, "confirm": confirm(4) })),
         )
         .await;
@@ -717,14 +713,14 @@ async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
             .find(|r| r["id"] == json!(id))
             .cloned()
     };
-    let ready = rule("slot-ready").unwrap();
+    let ready = rule("slot-roles").unwrap();
     assert_eq!(ready["template"], json!("Ready once green."));
     assert_eq!(ready["active"], json!(true));
     assert_eq!(part["header"]["template"], json!("Kept header."));
     assert!(rule("late-rule").is_some());
     assert_eq!(
         a.get("/parts/merge/revisions").await["revisions"][4]["note"],
-        json!("restore of rule slot-ready from revision 1")
+        json!("restore of rule slot-roles from revision 1")
     );
 
     a.ok(
@@ -754,43 +750,49 @@ async fn a_rule_restored_from_a_revision_changes_that_rule_alone() {
 #[tokio::test]
 async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place() {
     let a = api();
-    let readers = json!(["worker", "orchestrator"]);
+    let readers = json!(["worker"]);
     let confirm = |revision: i64| json!({ "revision": revision, "roles": readers });
     a.ok(
+        Method::POST,
+        "/parts/merge/rules",
+        Some(json!({ "id": "house-step", "text": "Order early.", "confirm": confirm(0) })),
+    )
+    .await;
+    a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(json!({
             "examples": [{ "kind": "pass", "text": "Green, then ready." }],
             "when": "userUnnamed",
             "place": { "at": "first" },
-            "confirm": confirm(0),
+            "confirm": confirm(1),
         })),
     )
     .await;
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(json!({
             "examples": [{ "kind": "fail", "text": "Ready while red." }],
             "when": "always",
-            "place": { "at": "after", "rule": "slot-attach" },
-            "confirm": confirm(1),
+            "place": { "at": "after", "rule": "house-step" },
+            "confirm": confirm(2),
         })),
     )
     .await;
-    let later = a.rule("merge", "slot-ready").await;
+    let later = a.rule("merge", "slot-roles").await;
     assert_eq!(later["when"], json!("always"));
     assert_eq!(
         later["place"],
-        json!({ "at": "after", "rule": "slot-attach" })
+        json!({ "at": "after", "rule": "house-step" })
     );
     a.ok(
         Method::POST,
-        "/parts/merge/rules/slot-ready/restore",
-        Some(json!({ "rev": 1, "confirm": confirm(2) })),
+        "/parts/merge/rules/slot-roles/restore",
+        Some(json!({ "rev": 2, "confirm": confirm(3) })),
     )
     .await;
-    let ready = a.rule("merge", "slot-ready").await;
+    let ready = a.rule("merge", "slot-roles").await;
     assert_eq!(
         ready["examples"],
         json!([{ "kind": "pass", "text": "Green, then ready." }])
@@ -798,7 +800,7 @@ async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place(
     assert_eq!(ready["when"], json!("userUnnamed"));
     assert_eq!(ready["place"], json!({ "at": "first" }));
     let order = ids(&a.get("/parts/merge").await["rules"], "id");
-    assert_eq!(order[0], "slot-ready", "{order:?}");
+    assert_eq!(order[0], "slot-roles", "{order:?}");
 }
 
 /// A rule restore is refused as any write is: a revision the part never had is 404, a prose part (no rules) is 422,
@@ -806,10 +808,10 @@ async fn a_rule_restored_from_a_revision_takes_back_its_examples_flag_and_place(
 #[tokio::test]
 async fn a_rule_restore_from_a_missing_revision_is_404_and_on_a_prose_part_422() {
     let a = api();
-    let readers = json!(["worker", "orchestrator"]);
+    let readers = json!(["worker"]);
     a.ok(
         Method::PUT,
-        "/parts/merge/rules/slot-ready",
+        "/parts/merge/rules/slot-roles",
         Some(
             json!({ "text": "Ready once green.", "confirm": { "revision": 0, "roles": readers } }),
         ),
@@ -818,7 +820,7 @@ async fn a_rule_restore_from_a_missing_revision_is_404_and_on_a_prose_part_422()
     let missing = a
         .call(
             Method::POST,
-            "/parts/merge/rules/slot-ready/restore",
+            "/parts/merge/rules/slot-roles/restore",
             Some(json!({ "rev": 9, "confirm": { "revision": 1, "roles": readers } })),
         )
         .await;
@@ -863,9 +865,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
     let a = api();
     let stack = json!([
         { "part": "common", "disabledRules": ["voice"] },
-        { "part": "merge" },
         { "part": "peers" },
-        { "part": "delivery-basics" },
         { "part": "orchestrator" },
     ]);
     let blast = a
@@ -900,7 +900,7 @@ async fn a_stack_switches_a_common_rule_off_for_one_role_and_resets_to_the_shipp
             Method::PUT,
             "/roles/orchestrator/stack",
             Some(json!({
-                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "merge" }, { "part": "peers" }, { "part": "delivery-basics" }, { "part": "orchestrator" }],
+                "includes": [{ "part": "common", "disabledRules": ["session"] }, { "part": "peers" }, { "part": "orchestrator" }],
                 "confirm": { "revision": 1, "roles": ["orchestrator"] },
             })),
         )
@@ -943,9 +943,7 @@ async fn only_the_users_signed_in_panel_sets_a_stack_or_creates_a_part() {
     let a = api();
     let stack = json!([
         { "part": "common", "disabledRules": ["voice"] },
-        { "part": "merge" },
         { "part": "peers" },
-        { "part": "delivery-basics" },
         { "part": "orchestrator" },
     ]);
     let user = crate::store::tokens::mint_user_token(&a.f.open_db(), "laptop", T0).unwrap();
@@ -1283,7 +1281,7 @@ async fn a_stack_saved_with_peers_off_keeps_working_and_only_a_new_switch_off_is
     let rule = a
         .ok(
             Method::PUT,
-            "/parts/worker/rules/memory",
+            "/parts/worker/rules/ticket",
             Some(json!({ "text": "Only {{ MAIN }} merges.", "confirm": { "revision": 0, "roles": ["worker"] } })),
         )
         .await;
@@ -1522,10 +1520,10 @@ async fn a_role_whose_prompt_does_not_render_leaves_the_roles_list_whole() {
 #[tokio::test]
 async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
     let a = api();
-    let left = json!([{ "part": "common" }, { "part": "merge" }, { "part": "peers" }, { "part": "delivery-basics" }, { "part": "orchestrator" }]);
+    let left = json!([{ "part": "common" }, { "part": "peers" }, { "part": "orchestrator" }]);
     let mut stale = left.as_array().unwrap().clone();
     stale.insert(
-        2,
+        1,
         json!({ "part": "retired-part", "disabledRules": ["gate"] }),
     );
     a.f.open_db()
@@ -1541,12 +1539,12 @@ async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
     assert_eq!(roles.len(), 4);
     let orchestrator = roles.iter().find(|r| r["role"] == "orchestrator").unwrap();
     assert_eq!(
-        orchestrator["stack"][2],
-        json!({ "state": "missing", "part": "retired-part", "position": 3, "disabledRules": ["gate"] })
+        orchestrator["stack"][1],
+        json!({ "state": "missing", "part": "retired-part", "position": 2, "disabledRules": ["gate"] })
     );
-    assert_eq!(orchestrator["stack"][3]["state"], json!("present"));
-    assert_eq!(orchestrator["stack"][3]["title"], json!("Peers"));
-    assert_eq!(orchestrator["stack"][3]["position"], json!(4));
+    assert_eq!(orchestrator["stack"][2]["state"], json!("present"));
+    assert_eq!(orchestrator["stack"][2]["title"], json!("Peers"));
+    assert_eq!(orchestrator["stack"][2]["position"], json!(3));
     assert!(
         orchestrator["promptError"]
             .as_str()
@@ -1592,13 +1590,7 @@ async fn a_stack_naming_a_missing_part_lists_it_missing_and_saves_without_it() {
     assert!(orchestrator["promptError"].is_null(), "{orchestrator}");
     assert_eq!(
         ids(&orchestrator["stack"], "part"),
-        [
-            "common",
-            "merge",
-            "peers",
-            "delivery-basics",
-            "orchestrator"
-        ]
+        ["common", "peers", "orchestrator"]
     );
 }
 

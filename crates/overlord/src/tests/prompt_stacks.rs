@@ -115,13 +115,7 @@ fn old_parts(role: Profile) -> Vec<&'static str> {
             "worker",
         ],
         Profile::Documentalist => vec!["common", "peers", "documentalist"],
-        Profile::Orchestrator => vec![
-            "common",
-            "merge",
-            "peers",
-            "delivery-basics",
-            "orchestrator",
-        ],
+        Profile::Orchestrator => vec!["common", "peers", "orchestrator"],
     }
 }
 
@@ -317,12 +311,12 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
             doc.header = "Merging, as this workspace runs it.".into();
             doc.rules[0].body =
                 "Only the session that opens a pull request orders its slot.".into();
-            doc.rules.remove(2);
-            doc.rules.swap(3, 5);
             doc.rules.insert(
-                1,
+                0,
                 rule("local-freeze", "Nothing merges on Fridays, {{ W }}."),
             );
+            doc.rules
+                .push(rule("local-thaw", "Merges resume on Mondays, {{ W }}."));
             doc.footer = String::new();
         }),
     );
@@ -363,7 +357,7 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
             added: true,
         },
         OldAmendment {
-            id: "memory",
+            id: "credentials",
             text: "Recall before you start, {{ MAIN }}.",
             added: false,
         },
