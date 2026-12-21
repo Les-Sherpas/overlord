@@ -14,6 +14,7 @@ import { ImageStrip, ImageThumb, numbered } from "@/components/organisms/ImageTh
 import { Markdown } from "@/components/organisms/Markdown";
 import { ChipText } from "./Chip";
 import { Cited } from "./Cited";
+import { CompactionRow } from "./Compaction";
 import { EventLine } from "./EventLine";
 import { FLASH } from "./flash";
 import { IrcLine } from "./IrcLine";
@@ -76,6 +77,19 @@ export function Said({
   );
 }
 
+/** A compaction divider, with the workspace it reads its context pressure from (a hook of its own, so `Message`'s own
+ * branches stay hook-free). */
+function CompactionSaid({
+  entry,
+  session,
+}: {
+  readonly entry: TranscriptEntry;
+  readonly session: string;
+}) {
+  const { project } = useSearch({ strict: false });
+  return <CompactionRow entry={entry} project={project ?? ""} session={session} />;
+}
+
 /**
  * One said thing: what was sent to the session (the user's words, Overlord's notices, another session's message) as a bubble
  * on the right, the session's as unboxed markdown inside its turn, a harness notice as one muted line. A bubble's time
@@ -93,6 +107,9 @@ export const Message = memo(function Message({
   readonly opens?: boolean;
   readonly streaming?: boolean;
 }) {
+  if (entry.role === "compaction" && entry.compaction !== undefined) {
+    return <CompactionSaid entry={entry} session={session} />;
+  }
   if (entry.role === "notice") {
     // A short notice is a plain line; one the line would cut opens to its words in full.
     const long = entry.text.length > NOTICE_SHORT || entry.text.includes("\n");

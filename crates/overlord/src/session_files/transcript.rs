@@ -65,6 +65,9 @@ pub enum Role {
     Lens,
     /// A message another agent sent the session over omp's IRC: overlordd's notices, another session's message.
     Irc,
+    /// A compaction the agent recorded: a history collapse (`soft`, `remote`, `snapcompact`, `handoff`, `shake`), the
+    /// divider the agent's own UI draws. Its fields ride in `compaction`.
+    Compaction,
 }
 
 impl Role {
@@ -80,8 +83,77 @@ impl Role {
             Role::Card => "card",
             Role::Lens => "lens",
             Role::Irc => "irc",
+            Role::Compaction => "compaction",
         }
     }
+}
+
+/// How a compaction ended, as its live events report it. A persisted line records only a committed pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CompactionOutcome {
+    /// It committed.
+    Done,
+    /// It was cancelled: an abort, or a `session_before_compact` hook.
+    Aborted,
+    /// There was nothing to compact.
+    Skipped,
+    /// It failed; `error` says why.
+    Failed,
+}
+
+/// A compaction a [`Role::Compaction`] entry draws: the method and why it ran, the tokens it moved, the summary it
+/// left and its warning. The persisted `compaction` line fills method → tokensAfter; the live event pair fills
+/// reason/outcome/error and leaves method and tokensAfter to the line that lands after. `None` on every other entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Compaction {
+    /// The method that ran: `soft`, `remote`, `snapcompact`, `handoff` or `shake` (the live `action`, `soft` where the
+    /// legacy `context-full` names it). Absent while an automatic pass owns no method yet, and on a legacy line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub method: Option<String>,
+    /// Why it ran: `threshold`, `overflow`, `idle` or `incomplete` for an automatic pass, `manual` for a `/compact`.
+    /// Only the live events carry it; a re-read of the session file shows the pass without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+    /// The `/compact <mode>` subcommand, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub mode: Option<String>,
+    /// Context tokens before the pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_before: Option<u64>,
+    /// Context tokens after the pass. Only the persisted line carries it: while a pass runs it is unknown, and the
+    /// live `result` has no `tokensAfter` — the meter's own reading is the honest signal then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_after: Option<u64>,
+    /// How it ended; `None` while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub outcome: Option<CompactionOutcome>,
+    /// Why it was skipped or failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub error: Option<String>,
+    /// The agent will retry the turn the pass interrupted (`willRetry`).
+    #[serde(skip_serializing_if = "Not::not")]
+    #[schema(nullable = false)]
+    pub will_retry: bool,
+    /// The summary the pass left, whole: the line's `summary`, or the live result's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub summary: Option<String>,
+    /// A dead-end warning: the pass completed but freed too little for maintenance to continue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub warning: Option<String>,
+    /// An extension wrote the record.
+    #[serde(skip_serializing_if = "Not::not")]
+    #[schema(nullable = false)]
+    pub from_extension: bool,
 }
 
 /// A picture sent with a user's message, base64.
@@ -156,6 +228,10 @@ pub struct TranscriptEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub lens: Option<TranscriptLens>,
+    /// The compaction a [`Role::Compaction`] entry draws: its method, tokens and summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub compaction: Option<Compaction>,
     /// A result that reports its tool failed (`Some` on every result).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -550,6 +626,7 @@ impl Base {
             images: Vec::new(),
             card: None,
             lens: None,
+            compaction: None,
             skill: None,
             steering: false,
             from: None,
@@ -746,6 +823,7 @@ pub fn entries_of(read: &ReadEntry, blobs: &Path, internal: bool) -> Vec<Transcr
     let ts = e.get("timestamp").and_then(Value::as_str);
     match e.get("type").and_then(Value::as_str) {
         Some("custom_message") => custom_message_entries(read, ts, internal),
+        Some("compaction") => vec![compaction_entry(read)],
         Some("message") => e
             .get("message")
             .and_then(object_of)
@@ -754,6 +832,82 @@ pub fn entries_of(read: &ReadEntry, blobs: &Path, internal: bool) -> Vec<Transcr
             }),
         _ => Vec::new(),
     }
+}
+
+/// The entry a `compaction` session line draws: the method that ran, the tokens before and after, the summary it left
+/// and its dead-end warning. The web draws the row from these fields; `text` is the plain one-line fallback another
+/// reader (the plugin contract's) shows.
+fn compaction_entry(read: &ReadEntry) -> TranscriptEntry {
+    let e = &read.entry;
+    let method = e
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
+    let tokens_before = e.get("tokensBefore").and_then(Value::as_u64);
+    let tokens_after = e.get("tokensAfter").and_then(Value::as_u64);
+    let warning = e
+        .get("warning")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned);
+    let ts = e.get("timestamp").and_then(Value::as_str);
+    TranscriptEntry {
+        at: ts.and_then(date_ms),
+        id: read.id.clone(),
+        key: None,
+        ts: ts.map(str::to_owned),
+        call: None,
+        card: None,
+        lens: None,
+        compaction: Some(Compaction {
+            method: method.clone(),
+            reason: None,
+            mode: None,
+            tokens_before,
+            tokens_after,
+            outcome: Some(CompactionOutcome::Done),
+            error: None,
+            will_retry: false,
+            summary: e.get("summary").and_then(Value::as_str).map(str::to_owned),
+            warning: warning.clone(),
+            from_extension: e.get("fromExtension") == Some(&Value::Bool(true)),
+        }),
+        error: None,
+        role: Role::Compaction,
+        from: None,
+        sent: None,
+        sent_named: None,
+        text: compaction_line(
+            method.as_deref(),
+            tokens_before,
+            tokens_after,
+            warning.is_some(),
+        ),
+        skill: None,
+        images: Vec::new(),
+        steering: false,
+    }
+}
+
+/// The plain one-line fallback a compaction entry's `text` carries: the method that ran and the tokens it moved.
+fn compaction_line(
+    method: Option<&str>,
+    before: Option<u64>,
+    after: Option<u64>,
+    warned: bool,
+) -> String {
+    let what = match method {
+        Some(method) => format!("Compacted the conversation ({method})"),
+        None => "Compacted the conversation".to_owned(),
+    };
+    let amounts = match (before, after) {
+        (Some(before), Some(after)) => format!(": {before} → {after} tokens"),
+        (Some(before), None) => format!(": {before} tokens before"),
+        _ => String::new(),
+    };
+    let warn = if warned { " (with a warning)" } else { "" };
+    format!("{what}{amounts}{warn}")
 }
 
 /// What the agent shows of an injected message (a `custom_message` line, `ts` its timestamp); `display: false` ones stay
@@ -822,6 +976,7 @@ fn custom_message_entries(
                 images: Vec::new(),
                 card: None,
                 lens: None,
+                compaction: None,
                 skill: None,
                 steering: false,
                 from: None,
@@ -855,7 +1010,9 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{ReadEntry, entries_of, form_problem, message_entries, object_of};
+    use super::{
+        CompactionOutcome, ReadEntry, Role, entries_of, form_problem, message_entries, object_of,
+    };
     use crate::session_files::cursor::Cursor;
 
     /// the user's answer to an ask, steered into a running turn, as the session file writes it: its entry says it was
@@ -1072,5 +1229,77 @@ mod tests {
         let read = custom(&json!({"id": "x", "from": "87701", "message": "hi"}));
         let entries = entries_of(&read, Path::new("/blobs"), false);
         assert_eq!(entries[0].from.as_deref(), Some("agent 87701"));
+    }
+
+    /// A session line of `type`: a `ReadEntry` with that entry object.
+    fn line(entry: &Value) -> ReadEntry {
+        ReadEntry {
+            after: Cursor::default(),
+            entry: object_of(entry).unwrap().clone(),
+            id: entry.get("id").and_then(Value::as_str).map(str::to_owned),
+            line: 1,
+        }
+    }
+
+    /// A `compaction` session line draws one entry: the method, the tokens before → after, the summary and the
+    /// warning, as the session file records them.
+    #[test]
+    fn a_compaction_line_draws_its_method_tokens_summary_and_warning() {
+        let read = line(&json!({
+            "type": "compaction",
+            "id": "e1",
+            "parentId": "e0",
+            "timestamp": "2026-12-05T14:46:29.964Z",
+            "summary": "The earlier conversation, summarised.",
+            "shortSummary": "earlier",
+            "firstKeptEntryId": "e9",
+            "tokensBefore": 48_210,
+            "tokensAfter": 12_300,
+            "method": "snapcompact",
+            "warning": "freed too little to continue",
+        }));
+        let entries = entries_of(&read, Path::new("/blobs"), false);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].role, Role::Compaction);
+        let compaction = entries[0].compaction.as_ref().unwrap();
+        assert_eq!(compaction.method.as_deref(), Some("snapcompact"));
+        assert_eq!(compaction.tokens_before, Some(48_210));
+        assert_eq!(compaction.tokens_after, Some(12_300));
+        assert_eq!(compaction.outcome, Some(CompactionOutcome::Done));
+        assert_eq!(
+            compaction.summary.as_deref(),
+            Some("The earlier conversation, summarised.")
+        );
+        assert_eq!(
+            compaction.warning.as_deref(),
+            Some("freed too little to continue")
+        );
+        // The one-line fallback another reader shows.
+        assert_eq!(
+            entries[0].text,
+            "Compacted the conversation (snapcompact): 48210 → 12300 tokens (with a warning)"
+        );
+    }
+
+    /// A legacy compaction line (no method, no `tokensAfter`) still draws, with the fields it has.
+    #[test]
+    fn a_legacy_compaction_line_draws_what_it_carries() {
+        let read = line(&json!({
+            "type": "compaction",
+            "id": "e2",
+            "timestamp": "2026-11-01T00:00:00.000Z",
+            "summary": "s",
+            "firstKeptEntryId": "e1",
+            "tokensBefore": 1_000,
+        }));
+        let entries = entries_of(&read, Path::new("/blobs"), false);
+        let compaction = entries[0].compaction.as_ref().unwrap();
+        assert_eq!(compaction.method, None);
+        assert_eq!(compaction.tokens_before, Some(1_000));
+        assert_eq!(compaction.tokens_after, None);
+        assert_eq!(
+            entries[0].text,
+            "Compacted the conversation: 1000 tokens before"
+        );
     }
 }

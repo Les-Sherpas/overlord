@@ -15,6 +15,7 @@ import type {
 } from "@overlord/api/events";
 import { z } from "zod";
 import { ASK, formProblem } from "./ask";
+import { foldCompaction, isCompactionEvent, type LiveCompaction, liveEntry } from "./compaction";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
 import { chatLensOf, LENS_SET_TOOLS, QUESTION_TOOLS, questionLensOf } from "./lens-call";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
@@ -65,6 +66,13 @@ export type ChatState = {
    * this stream has said nothing of it.
    */
   readonly prediction: readonly string[] | null | undefined;
+  /**
+   * The compaction passes this stream saw, oldest first: a running one, and the ones that ended without a persisted
+   * line (an aborted, skipped or failed pass writes none). A committed pass goes once its `compaction` entry arrives.
+   */
+  readonly compactions: readonly LiveCompaction[];
+  /** The counter a compaction's key is built from, so a repeated start gets a fresh row. */
+  readonly compactionSeq: number;
 };
 
 const HISTORY = "history";
@@ -188,6 +196,13 @@ export function drawnRows(state: ChatState): readonly DrawnRow[] {
       entry,
       live: true,
       scope: entry.key ?? `live:${messageId}`,
+    })),
+    // The compaction passes this stream saw: a running one, and the ended passes that wrote no line. Each is its own
+    // row at the end of the conversation, the newest last, drawn like any other `compaction` entry.
+    ...state.compactions.map((pass) => ({
+      entry: liveEntry(pass),
+      live: true,
+      scope: pass.key,
     })),
   ];
   const results = new Map<string, TranscriptEntry>();
@@ -479,6 +494,8 @@ export function initial(entries: readonly TranscriptEntry[]): ChatState {
     entries,
     live: [],
     origins,
+    compactionSeq: 0,
+    compactions: [],
     prediction: undefined,
     queue: { followUp: [], steering: [] },
     reset: null,
@@ -539,8 +556,12 @@ export function fold(state: ChatState, frame: SessionEventFrame, at: number): Ch
  * was drawn from somewhere else: the transcript read, or another frame. An injected notice has no key and no repeat.
  */
 function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatState {
+  // A committed compaction's line replaces the live pass that drew it: its own line draws the pass. Its line carries
+  // no key, so it never joins through the key path below.
+  const compactions =
+    entry.role === "compaction" ? dropCommittedCompaction(state.compactions) : state.compactions;
   if (entry.key === null) {
-    return { ...state, entries: [...state.entries, entry] };
+    return { ...state, compactions, entries: [...state.entries, entry] };
   }
   const origin = state.origins.get(entry.key);
   if (origin !== undefined && origin !== id) {
@@ -550,6 +571,7 @@ function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatSt
   const arrived = entries.filter((e) => e.key === entry.key).length;
   return {
     ...state,
+    compactions,
     entries,
     // The live message goes once all its entries are in: its rows never blink out between two `entry` frames.
     live: state.live.filter(
@@ -557,6 +579,28 @@ function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatSt
     ),
     origins: new Map(state.origins).set(entry.key, id),
   };
+}
+
+/**
+ * Whether a page shows the stand-in running row for a compaction it joined after. The status's `isCompacting` lags the
+ * stream by a poll, so the stand-in stands only for a page that folded no compaction event: every event that opens a
+ * pass bumps `compactionSeq`, so 0 means no live pass (none needs the stand-in), and any pass this page drew — running,
+ * or done and awaiting its line — keeps the stale flag from adding a second. A committed line in the transcript read is
+ * an older, unrelated pass (a running one writes none), so it never suppresses the stand-in.
+ */
+export function needsCompactionStandIn(state: ChatState, compacting: boolean): boolean {
+  return compacting && state.compactionSeq === 0;
+}
+
+/**
+ * The live passes a committed `compaction` line leaves: that line draws the pass it records, so the oldest done live
+ * pass drops with it. One line, one pass — the count is the line just read, never the lines already drawn — else a
+ * later pass's end would drop a done row whose own line has not arrived. An aborted, skipped or failed pass writes no
+ * line and always stays.
+ */
+function dropCommittedCompaction(live: readonly LiveCompaction[]): readonly LiveCompaction[] {
+  const at = live.findIndex((pass) => pass.outcome === "done");
+  return at === -1 ? live : live.toSpliced(at, 1);
 }
 
 function foldAgent(state: ChatState, event: AgentEvent, arrived: number): ChatState {
@@ -608,6 +652,21 @@ function foldAgent(state: ChatState, event: AgentEvent, arrived: number): ChatSt
           toolRun(event, state.tools.get(event.toolCallId)),
         ),
       };
+    default: {
+      // A compaction pass: its start opens a row that the end closes. Everything else this stream does not fold.
+      if (!isCompactionEvent(event)) {
+        return state;
+      }
+      let seq = state.compactionSeq;
+      const compactions = foldCompaction(state.compactions, event, arrived, () => {
+        seq += 1;
+        return seq;
+      });
+      if (compactions === null) {
+        return state;
+      }
+      return { ...state, compactionSeq: seq, compactions };
+    }
   }
 }
 

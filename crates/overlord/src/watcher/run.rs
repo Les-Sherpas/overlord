@@ -302,15 +302,20 @@ fn infer<'a>(
     }
 }
 
-/// The lines one session entry contributes: user and assistant text, a tool's line, a result (thinking, asks, cards
-/// and notices are dropped), each cut to its kind's limit.
+/// The lines one session entry contributes: user and assistant text, a tool's line, a result (thinking, asks, cards,
+/// notices and compactions are dropped), each cut to its kind's limit.
 pub(crate) fn push_lines(lines: &mut Vec<String>, entry: &ReadEntry, blobs: &Path) {
     for item in entries_of(entry, blobs, false) {
         let max = match item.role {
             Role::User | Role::Assistant | Role::Irc => USER_MAX,
             Role::Tool => TOOL_MAX,
             Role::Result => RESULT_MAX,
-            Role::Thinking | Role::Ask | Role::Card | Role::Lens | Role::Notice => continue,
+            Role::Thinking
+            | Role::Ask
+            | Role::Card
+            | Role::Lens
+            | Role::Notice
+            | Role::Compaction => continue,
         };
         let text = item.text.trim();
         if text.is_empty() {

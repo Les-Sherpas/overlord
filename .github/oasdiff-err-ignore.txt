@@ -255,6 +255,9 @@ POST /api/schedules/{name}/run removed the enum constraint from the `schedule/pr
 GET /api/sessions/{id}/events added the new `lens` enum value to the `anyOf[subschema #2]/data/role` response property for the response status `200`
 GET /api/sessions/{id}/transcript added the new `lens` enum value to the `entries/items/role` response property for the response status `200`
 GET /api/spinoffs/{spinoff}/events added the new `lens` enum value to the `anyOf[subschema #2]/data/role` response property for the response status `200`
+GET /api/sessions/{id}/events added the new `compaction` enum value to the `anyOf[subschema #2]/data/role` response property for the response status `200`
+GET /api/sessions/{id}/transcript added the new `compaction` enum value to the `entries/items/role` response property for the response status `200`
+GET /api/spinoffs/{spinoff}/events added the new `compaction` enum value to the `anyOf[subschema #2]/data/role` response property for the response status `200`
 GET /api/lenses removed the required property `lenses/items/actions` from the response with the `200` status
 GET /api/lenses removed the required property `lenses/items/ask` from the response with the `200` status
 GET /api/lenses/{id} removed the required property `actions` from the response with the `200` status

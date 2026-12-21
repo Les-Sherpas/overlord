@@ -44,7 +44,9 @@ impl From<Role> for TranscriptRoleV1 {
             // A chat lens is the call that set it: a plugin reads it as the tool line it replaces.
             Role::Tool | Role::Lens => TranscriptRoleV1::Tool,
             Role::Result => TranscriptRoleV1::Result,
-            Role::Notice => TranscriptRoleV1::Notice,
+            // A compaction is a harness record of the conversation: a plugin reads it as the notice it draws as, the
+            // one-line `text` naming the method and the tokens. A richer role is contract major 2.
+            Role::Notice | Role::Compaction => TranscriptRoleV1::Notice,
             Role::Ask => TranscriptRoleV1::Ask,
             Role::Card => TranscriptRoleV1::Card,
             Role::Irc => TranscriptRoleV1::Irc,

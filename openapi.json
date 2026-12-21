@@ -22696,6 +22696,68 @@
         },
         "additionalProperties": {}
       },
+      "Compaction": {
+        "type": "object",
+        "description": "A compaction a [`Role::Compaction`] entry draws: the method and why it ran, the tokens it moved, the summary it\nleft and its warning. The persisted `compaction` line fills method → tokensAfter; the live event pair fills\nreason/outcome/error and leaves method and tokensAfter to the line that lands after. `None` on every other entry.",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "The method that ran: `soft`, `remote`, `snapcompact`, `handoff` or `shake` (the live `action`, `soft` where the\nlegacy `context-full` names it). Absent while an automatic pass owns no method yet, and on a legacy line."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it ran: `threshold`, `overflow`, `idle` or `incomplete` for an automatic pass, `manual` for a `/compact`.\nOnly the live events carry it; a re-read of the session file shows the pass without it."
+          },
+          "mode": {
+            "type": "string",
+            "description": "The `/compact <mode>` subcommand, when one was given."
+          },
+          "tokens_before": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Context tokens before the pass."
+          },
+          "tokens_after": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Context tokens after the pass. Only the persisted line carries it: while a pass runs it is unknown, and the\nlive `result` has no `tokensAfter` — the meter's own reading is the honest signal then."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CompactionOutcome",
+            "description": "How it ended; `None` while it runs."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it was skipped or failed."
+          },
+          "will_retry": {
+            "type": "boolean",
+            "description": "The agent will retry the turn the pass interrupted (`willRetry`)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The summary the pass left, whole: the line's `summary`, or the live result's."
+          },
+          "warning": {
+            "type": "string",
+            "description": "A dead-end warning: the pass completed but freed too little for maintenance to continue."
+          },
+          "from_extension": {
+            "type": "boolean",
+            "description": "An extension wrote the record."
+          }
+        }
+      },
+      "CompactionOutcome": {
+        "type": "string",
+        "description": "How a compaction ended, as its live events report it. A persisted line records only a committed pass.",
+        "enum": [
+          "done",
+          "aborted",
+          "skipped",
+          "failed"
+        ]
+      },
       "Components": {
         "type": "object",
         "description": "What a package gives omp's sessions, by name.",
@@ -32138,7 +32200,8 @@
           "ask",
           "card",
           "lens",
-          "irc"
+          "irc",
+          "compaction"
         ]
       },
       "RoleAccess": {
@@ -33405,6 +33468,10 @@
                   "lens": {
                     "$ref": "#/components/schemas/TranscriptLens",
                     "description": "The chat lens a [`Role::Lens`] entry draws: its id and title; the lens itself is read from `GET /api/lenses`."
+                  },
+                  "compaction": {
+                    "$ref": "#/components/schemas/Compaction",
+                    "description": "The compaction a [`Role::Compaction`] entry draws: its method, tokens and summary."
                   },
                   "error": {
                     "type": "boolean",
@@ -38057,6 +38124,10 @@
           "lens": {
             "$ref": "#/components/schemas/TranscriptLens",
             "description": "The chat lens a [`Role::Lens`] entry draws: its id and title; the lens itself is read from `GET /api/lenses`."
+          },
+          "compaction": {
+            "$ref": "#/components/schemas/Compaction",
+            "description": "The compaction a [`Role::Compaction`] entry draws: its method, tokens and summary."
           },
           "error": {
             "type": "boolean",

@@ -65,6 +65,15 @@ const zToolResult = z.looseObject({ content: zContent.optional(), details: zDeta
 
 const tool = { toolCallId: z.string(), toolName: z.string() };
 
+/** A compaction's result, as its live end event carries it: the summary and tokens before, no `tokensAfter` (that is
+ * only on the persisted line). Loose: omp keeps adding keys (`details`, `preserveData`) beside these. */
+const zCompactionResult = z.looseObject({
+  firstKeptEntryId: z.string().optional(),
+  shortSummary: z.string().optional(),
+  summary: z.string().optional(),
+  tokensBefore: z.number().optional(),
+});
+
 const zAgentEvent = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("agent_start") }),
   z.looseObject({ type: z.literal("agent_end") }),
@@ -97,6 +106,35 @@ const zAgentEvent = z.discriminatedUnion("type", [
     ...tool,
     result: zToolResult.optional(),
     isError: z.boolean().optional(),
+  }),
+  /** An automatic compaction began: `reason` why, `action` the method it picked. */
+  z.looseObject({
+    type: z.literal("auto_compaction_start"),
+    reason: z.string(),
+    action: z.string(),
+  }),
+  /** It ended: the result when it committed, else `aborted` / `skipped` / an `errorMessage`. */
+  z.looseObject({
+    type: z.literal("auto_compaction_end"),
+    action: z.string(),
+    result: zCompactionResult.optional(),
+    aborted: z.boolean(),
+    willRetry: z.boolean(),
+    errorMessage: z.string().optional(),
+    skipped: z.boolean().optional(),
+  }),
+  /** A manual compaction (`/compact [mode]`) began; `mode` is the subcommand when one was given. */
+  z.looseObject({
+    type: z.literal("manual_compaction_start"),
+    mode: z.string().optional(),
+  }),
+  /** It ended: `result` when it committed, else `aborted` / `skipped` / an `errorMessage`. */
+  z.looseObject({
+    type: z.literal("manual_compaction_end"),
+    result: zCompactionResult.optional(),
+    aborted: z.boolean(),
+    skipped: z.boolean().optional(),
+    errorMessage: z.string().optional(),
   }),
 ]);
 export type AgentEvent = z.infer<typeof zAgentEvent>;
