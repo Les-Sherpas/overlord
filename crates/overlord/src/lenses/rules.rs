@@ -37,9 +37,8 @@ pub const LENS_SET: [&str; 2] = ["mcp__overlord_lens_set", "lens_set"];
 /// The id and title of a call the chat draws in place of its tool line: a chat `lens_set` (tool `name`) whose id and
 /// title pass the lens rule; `None` for any other call, a `question` included.
 pub fn chat_lens_call(name: &str, args: &Map<String, Value>) -> Option<(String, String)> {
-    let chat_lens =
-        LENS_SET.contains(&name) && args.get("placement").and_then(Value::as_str) == Some("chat");
-    if !(QUESTION.contains(&name) || chat_lens) {
+    if !(LENS_SET.contains(&name) && args.get("placement").and_then(Value::as_str) == Some("chat"))
+    {
         return None;
     }
     let id = args

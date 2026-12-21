@@ -334,6 +334,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
 async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
     let a = api();
     let main = a.session("Lead");
+    let lens = |actions: &str| json!({"id": "view", "title": "Sales", "placement": "chat", "body": "<p>Sales</p>", "actions": actions});
     let (texts, is_error) = a
         .call(
             &main,

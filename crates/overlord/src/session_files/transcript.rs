@@ -607,10 +607,7 @@ fn result_entries(m: &Entry, base: &Base, blobs: &Path) -> Vec<TranscriptEntry> 
     let failed = m.get("isError") == Some(&Value::Bool(true));
     // A shown ask's, lens's or card's result says nothing the user needs: what it drew replaces it. A refused one stays,
     // as a failed call.
-    if tool.is_some_and(|t| {
-        t == ASK || t == TICKET_CARD || LENS_SET.contains(&t) || QUESTION.contains(&t)
-    }) && !failed
-    {
+    if tool.is_some_and(|t| t == ASK || t == TICKET_CARD || LENS_SET.contains(&t)) && !failed {
         return Vec::new();
     }
     let Some(call_id) = m.get("toolCallId").and_then(Value::as_str) else {

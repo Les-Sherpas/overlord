@@ -1569,6 +1569,13 @@ END;",
         )?;
         c.execute_batch("ALTER TABLE blockers DROP COLUMN will_not_fire;")
     },
+    // 139: a lens carries controls again (`overlord::lenses::actions`): `lenses.actions` is a JSON array of buttons,
+    // radio groups, selects, checkboxes and sliders the host draws under it, `[]` for a lens that only shows. Step 132's
+    // question rows stay as they are: a question keeps its `asks` row and answers through it, and an old question lens
+    // keeps its `question` template.
+    &|c: &Connection| {
+        c.execute_batch("ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';")
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.

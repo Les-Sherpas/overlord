@@ -1218,4 +1218,45 @@ mod tests {
         set(&db, KEY, &plain("board", "<p>board</p>"), "Lead", T0 + 1.0).unwrap();
         assert_eq!(lens_of(&db, "board").unwrap().actions, []);
     }
+
+    #[test]
+    fn a_lens_with_the_decision_template_or_with_controls_is_no_longer_refused() {
+        let db = world();
+        let fields = json!({"question": "Show the 30 day view?"});
+        let lens = NewLens {
+            body: None,
+            template: Some("decision"),
+            fields: fields.as_object(),
+            ..plain("view", "")
+        };
+        assert_eq!(lens_problem(&lens), None);
+        set(&db, KEY, &lens, "Lead", T0).unwrap();
+        assert!(get(&db, KEY, "view").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_question_leaves_no_chat_lens_and_its_id_stays_free_for_a_lens() {
+        let db = world();
+        let row = set_question(&db, KEY, "Lead", &go("ship", "Ship?"), None, T0).unwrap();
+        assert_eq!(get(&db, KEY, "ship").unwrap(), None, "no lens row");
+        assert_eq!(
+            asks::latest_question(&db, "Lead", "ship")
+                .unwrap()
+                .unwrap()
+                .id,
+            row,
+            "the question keeps its ask"
+        );
+        let chat = NewLens {
+            placement: LensPlacement::Chat,
+            session: Some("Lead"),
+            ..plain("ship", "<p>shown</p>")
+        };
+        set(&db, KEY, &chat, "Lead", T0 + 1.0).unwrap();
+        assert_eq!(
+            asks::ask_of(&db, row).unwrap().unwrap().state,
+            AskState::Pending,
+            "a lens of the same id leaves the question open"
+        );
+    }
 }

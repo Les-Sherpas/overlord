@@ -292,8 +292,9 @@ async fn a_question_is_no_lens_and_its_answer_reaches_the_agent() {
         ),
         "{text}"
     );
-    let after = read().await;
-    assert_eq!(after["question"]["state"], json!("answered"));
+    let settled = crate::store::asks::ask_of(&f.open_db(), row)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(settled.answer.as_deref().unwrap()).unwrap(),
         json!({"choice": "wait", "note": "after the demo"})
