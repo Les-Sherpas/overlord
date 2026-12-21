@@ -2288,6 +2288,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_card_a_migration_cleared_tells_its_holder_once() {
+        let fx = Fixture::new();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts, cleared_ts, cleared_by, outcome)
+                 VALUES (?1, 'a', 'wait', 'probe:session-turn-started', 'p', 'Ann', ?2, ?2, 'migration', 'the session-turn-started wait was removed: a message wakes you, so end your turn')",
+                params![KEY, T0],
+            )
+            .unwrap();
+        let ops = FakeOps::default();
+        round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+        let to_ann: Vec<_> = fx
+            .sent()
+            .into_iter()
+            .filter(|(to, _)| to == "Ann")
+            .collect();
+        assert_eq!(to_ann.len(), 1, "{to_ann:?}");
+        assert!(to_ann[0].1.contains("ended: removed"), "{to_ann:?}");
+        assert!(
+            to_ann[0]
+                .1
+                .contains("session-turn-started wait was removed"),
+            "{to_ann:?}"
+        );
+        // Woken now: the next pass tells it no second time.
+        round(&fx, &ops, &mut Memory::default(), T0 + 2.0).await;
+        assert_eq!(
+            fx.sent().iter().filter(|(to, _)| to == "Ann").count(),
+            1,
+            "told once"
+        );
+    }
+
+    #[tokio::test]
     async fn a_parked_card_watching_a_condition_ends_when_it_holds() {
         let fx = Fixture::new();
         store_probe(&fx, "skill-published");

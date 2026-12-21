@@ -4675,84 +4675,6 @@
         ]
       }
     },
-    "/api/sessions/{id}/turn": {
-      "get": {
-        "tags": [
-          "conditions"
-        ],
-        "responses": {
-          "200": {
-            "description": "When the session's latest turn started",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConditionSessionTurn"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The query does not fit",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or wrong bearer token, and no session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "A condition token of another workspace",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such session in the workspace",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "project",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ]
-      }
-    },
     "/api/lenses": {
       "get": {
         "tags": [
@@ -21978,8 +21900,7 @@
           "rung",
           "rule",
           "clears",
-          "done_button",
-          "will_not_fire"
+          "done_button"
         ],
         "properties": {
           "id": {
@@ -22070,13 +21991,6 @@
           "done_button": {
             "type": "boolean",
             "description": "A parked card nothing can watch: the user presses Done when they did their step. False for every card a\ncondition watches, which clears itself."
-          },
-          "will_not_fire": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why the card's condition cannot fire now (`<session> is idle`: a `session-turn-started` wait on a session\nnothing will wake); null while it can. The card shows \"will not fire: <why>\"."
           }
         }
       },
@@ -22955,41 +22869,6 @@
           "merged",
           "closed"
         ]
-      },
-      "ConditionSessionTurn": {
-        "type": "object",
-        "description": "When a session's latest turn started.",
-        "required": [
-          "name",
-          "status",
-          "turn_started",
-          "turn_started_ts"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "status": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`working`, `asking`, `idle`, `running` (its host does not say whether it works) or `stopped`; null when\noverlordd runs no child for it."
-          },
-          "turn_started": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "RFC 3339: the newest user message in the tail of its session file; null when the tail holds none."
-          },
-          "turn_started_ts": {
-            "type": [
-              "number",
-              "null"
-            ]
-          }
-        }
       },
       "ConditionSlot": {
         "type": "object",
