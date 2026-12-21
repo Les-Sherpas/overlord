@@ -31,7 +31,7 @@ export const Default: Story = {
   play: hoverAndShow,
   render: () => (
     <Tip text="Add a row">
-      <Button aria-label="Add a row" size="icon" variant="outline">
+      <Button aria-label="Add a row" size="control" iconOnly variant="outline">
         <PlusIcon />
       </Button>
     </Tip>

@@ -140,7 +140,7 @@ export function UpgradeCardView({
     <Button
       className={wide ? "w-full sm:hidden" : "ml-auto max-sm:hidden"}
       onClick={upgrade}
-      size={wide ? "lg" : "sm"}
+      size={wide ? "hero" : "dense"}
     >
       <CircleArrowUpIcon aria-hidden="true" />
       Upgrade…

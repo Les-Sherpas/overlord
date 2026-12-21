@@ -253,7 +253,7 @@ export function ReadingSection() {
         too.
       </p>
       <div>
-        <Button disabled={!changed} onClick={resetReading} size="sm" variant="outline">
+        <Button disabled={!changed} onClick={resetReading} size="dense" variant="outline">
           <RotateCcwIcon data-icon="inline-start" />
           Reset to the defaults
         </Button>

@@ -48,7 +48,7 @@ function NewRule({
   if (typed === null) {
     return (
       <li className="px-4 py-2">
-        <Button onClick={() => setTyped(EMPTY)} size="sm" variant="ghost">
+        <Button onClick={() => setTyped(EMPTY)} size="dense" variant="ghost">
           Add a rule
         </Button>
       </li>

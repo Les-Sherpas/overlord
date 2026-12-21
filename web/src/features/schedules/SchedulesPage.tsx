@@ -211,7 +211,7 @@ export function SchedulesPage({
         {mine.error === null ? null : (
           <Callout title="Your schedules could not be read" tone="fault">
             {mine.error}{" "}
-            <Button onClick={mine.retry} size="xs" variant="outline">
+            <Button onClick={mine.retry} size="inline" variant="outline">
               Retry
             </Button>
           </Callout>

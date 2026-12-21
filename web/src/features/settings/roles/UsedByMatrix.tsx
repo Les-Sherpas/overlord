@@ -35,7 +35,7 @@ function Rows({
       {rows.map(({ part, places }) => (
         <tr className="border-b last:border-b-0" data-part={part.id} key={part.id}>
           <th className="px-3 py-1 text-left font-normal" scope="row">
-            <Button className="-ml-2" onClick={() => onOpen(part)} size="xs" variant="link">
+            <Button className="-ml-2" onClick={() => onOpen(part)} size="inline" variant="link">
               {part.title}
             </Button>
           </th>

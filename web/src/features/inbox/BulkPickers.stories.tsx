@@ -44,7 +44,7 @@ export const PhoneSubmenus: Story = {
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button aria-label="More" size="icon" variant="outline">
+          <Button aria-label="More" size="control" iconOnly variant="outline">
             <MoreHorizontalIcon aria-hidden="true" />
           </Button>
         }

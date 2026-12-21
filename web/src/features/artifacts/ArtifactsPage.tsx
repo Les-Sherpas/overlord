@@ -95,7 +95,7 @@ export function ArtifactsPage({
         {error === null ? null : (
           <Callout title="The artifacts could not be read" tone="fault">
             {error}{" "}
-            <Button onClick={retry} size="xs" variant="outline">
+            <Button onClick={retry} size="inline" variant="outline">
               Retry
             </Button>
           </Callout>

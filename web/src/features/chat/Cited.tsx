@@ -40,8 +40,7 @@ function showCited(key: string | null): void {
   flashRow(row);
 }
 
-const CAPTION_BUTTON =
-  "truncate rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:py-2";
+const CAPTION_BUTTON = "inline-block truncate rounded-sm pointer-coarse:py-2";
 
 /** An artifact citation's source line in a sent message: opens the artifact in the dock at the cited part. */
 function ArtifactCaption({
@@ -57,14 +56,15 @@ function ArtifactCaption({
   }
   return (
     <Tip text="Open the artifact at this part">
-      <button
+      <Button
         className={cn(CAPTION_BUTTON, "inline-flex min-w-0 items-center gap-0.5")}
+        size="flush"
+        variant="subtle"
         onClick={() => openArtifact(from.id, from.selector)}
-        type="button"
       >
         <span className="truncate">{source}</span>
         <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
-      </button>
+      </Button>
     </Tip>
   );
 }
@@ -86,9 +86,14 @@ function Caption({
   if (jump && isMessageSource(from) && from.key !== null) {
     return (
       <Tip text="Show the cited message">
-        <button className={CAPTION_BUTTON} onClick={() => showCited(from.key)} type="button">
+        <Button
+          className={CAPTION_BUTTON}
+          onClick={() => showCited(from.key)}
+          size="flush"
+          variant="subtle"
+        >
           {source}
-        </button>
+        </Button>
       </Tip>
     );
   }
@@ -164,7 +169,8 @@ export function Cited({
             aria-label={`Remove the citation of ${source}`}
             className="ml-auto pointer-coarse:size-8"
             onClick={remove}
-            size="icon-xs"
+            size="inline"
+            iconOnly
             variant="ghost"
           >
             <XIcon />
@@ -183,13 +189,14 @@ export function Cited({
       )}
       {remark}
       {long ? (
-        <button
-          className="w-fit text-muted-foreground underline-offset-2 hover:text-foreground hover:underline pointer-coarse:py-2"
+        <Button
+          className="w-fit pointer-coarse:py-2"
+          size="flush"
+          variant="subtle"
           onClick={() => setOpen(!open)}
-          type="button"
         >
           {open ? "Less" : "More"}
-        </button>
+        </Button>
       ) : null}
     </figure>
   );

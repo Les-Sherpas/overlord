@@ -15,10 +15,10 @@ export const ACTION =
   "h-auto min-h-8 whitespace-normal py-2 text-balance pointer-coarse:h-auto pointer-coarse:min-h-11";
 
 /** A primary action drawn as a link (it navigates): the large primary button's look, wrapping like `ACTION`. */
-export const ACTION_LINK = cn(buttonVariants({ size: "lg" }), ACTION);
+export const ACTION_LINK = cn(buttonVariants({ size: "hero" }), ACTION);
 
 /** A secondary action drawn as a link. */
-export const SECONDARY_LINK = cn(buttonVariants({ size: "lg", variant: "outline" }), ACTION);
+export const SECONDARY_LINK = cn(buttonVariants({ size: "hero", variant: "outline" }), ACTION);
 
 /**
  * A failed sign-in: what happened and what to do, with overlordd's own words folded away. The way forward (sign in
@@ -66,7 +66,7 @@ export function WaitingButton({
       className={cn(ACTION, "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50")}
       disabled={waiting}
       focusableWhenDisabled
-      size="lg"
+      size="hero"
       type="submit"
     >
       {waiting ? <Spinner aria-hidden="true" /> : null}

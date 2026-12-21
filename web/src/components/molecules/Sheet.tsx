@@ -65,7 +65,7 @@ function SheetContent({
           <SheetPrimitive.Close
             data-slot="sheet-close"
             render={
-              <Button variant="ghost" className="absolute top-3 right-3" size="icon-header" />
+              <Button variant="ghost" className="absolute top-3 right-3" size="control" iconOnly />
             }
           >
             <XIcon />

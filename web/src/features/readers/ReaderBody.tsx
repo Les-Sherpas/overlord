@@ -50,7 +50,8 @@ export function ReaderHead({
             aria-label={`Previous ${noun.toLowerCase()}`}
             disabled={!hasPrevious}
             onClick={() => onStep(-1)}
-            size="icon"
+            size="control"
+            iconOnly
             variant="ghost"
           >
             <ChevronUpIcon aria-hidden="true" />
@@ -59,7 +60,8 @@ export function ReaderHead({
             aria-label={`Next ${noun.toLowerCase()}`}
             disabled={!hasNext}
             onClick={() => onStep(1)}
-            size="icon"
+            size="control"
+            iconOnly
             variant="ghost"
           >
             <ChevronDownIcon aria-hidden="true" />
@@ -68,7 +70,7 @@ export function ReaderHead({
       }
       facts={
         <>
-          <Button aria-label={`Back to ${title}`} onClick={onBack} size="sm" variant="ghost">
+          <Button aria-label={`Back to ${title}`} onClick={onBack} size="dense" variant="ghost">
             <ChevronLeftIcon aria-hidden="true" />
             {title}
           </Button>

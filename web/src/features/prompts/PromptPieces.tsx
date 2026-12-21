@@ -32,7 +32,7 @@ function PieceText({ text }: { readonly text: string }) {
         {folded ? lines.slice(0, FOLDED_LINES).join("\n") : shown}
       </pre>
       {folds ? (
-        <Button className="mt-1" onClick={() => setOpen(!open)} size="xs" variant="ghost">
+        <Button className="mt-1" onClick={() => setOpen(!open)} size="inline" variant="ghost">
           {open ? "Show less" : `Show all ${lines.length} lines`}
         </Button>
       ) : null}

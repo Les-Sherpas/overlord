@@ -37,7 +37,8 @@ function CiteWhole({
         className,
       )}
       onClick={() => cite({ excerpt, source })}
-      size="icon-xs"
+      size="inline"
+      iconOnly
       title="Cite this message in your reply"
       variant="outline"
     >

@@ -3,6 +3,7 @@ import { useNow } from "@overlord/core/now";
 import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
 import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useReducedMotion } from "@/lib/motion";
@@ -119,17 +120,17 @@ export function CiProgress({
     <Tooltip>
       <TooltipTrigger
         render={
-          <button
+          <Button
             aria-label={label}
             className={cn(
-              "inline-flex max-w-full min-w-0 cursor-default items-center gap-x-1.5 rounded-sm text-xs tabular-nums focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+              "inline-flex max-w-full min-w-0 cursor-default items-center gap-x-1.5 rounded-sm text-xs tabular-nums",
               // The Status column is narrow: the label chip takes its own line above the meter.
               compact && "flex-wrap gap-y-1",
             )}
             data-kind={kind}
             data-slot="ci-progress"
             data-verdict={view.verdict}
-            type="button"
+            variant="bare"
           >
             <Badge aria-hidden="true" data-slot="ci-kind" variant={tone.badge}>
               {tone.label}
@@ -189,7 +190,7 @@ export function CiProgress({
             {compact || view.left === null ? null : (
               <span className="min-w-0 truncate text-muted-foreground">{view.left}</span>
             )}
-          </button>
+          </Button>
         }
       />
       <TooltipContent className="flex-col items-stretch gap-1">

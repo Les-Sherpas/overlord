@@ -177,7 +177,9 @@ export function ArtifactDocument({ entry }: { readonly entry: ArtifactEntry }) {
                 <a
                   aria-label="Download"
                   // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
-                  className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
+                  className={cn(
+                    buttonVariants({ size: "dense", iconOnly: true, variant: "outline" }),
+                  )}
                   download={single.split("/").pop() ?? single}
                   href={fileUrl(single, true)}
                 >

@@ -109,7 +109,7 @@ export function MarketplaceTokenControls({
           />
         </div>
       ) : null}
-      <Button disabled={busy} onClick={onRefresh} size="sm" variant="outline">
+      <Button disabled={busy} onClick={onRefresh} size="dense" variant="outline">
         Refresh
       </Button>
     </div>

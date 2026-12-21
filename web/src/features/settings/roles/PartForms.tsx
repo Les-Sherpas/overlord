@@ -226,7 +226,7 @@ export function PromoteControl({
   };
   return (
     <>
-      <Button onClick={() => setOpen(true)} size="sm" variant="outline">
+      <Button onClick={() => setOpen(true)} size="dense" variant="outline">
         Make shared…
       </Button>
       <Dialog onOpenChange={(o) => (o ? null : reset())} open={open && flow.pending === null}>
@@ -332,7 +332,7 @@ export function NewSharedPart({
   const kindField = useId();
   return (
     <>
-      <Button className="justify-start" onClick={() => setOpen(true)} size="sm" variant="ghost">
+      <Button className="justify-start" onClick={() => setOpen(true)} size="dense" variant="ghost">
         New shared part
       </Button>
       <Dialog onOpenChange={(o) => (o ? null : close())} open={open}>

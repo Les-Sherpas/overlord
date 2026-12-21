@@ -60,7 +60,8 @@ function FoldControl({ folded, name }: { readonly folded: boolean; readonly name
       aria-label={folded ? `${label}, ${name}` : label}
       className={folded ? BARE : `-mr-2 shrink-0 pointer-coarse:-mr-3.5 ${BARE}`}
       onClick={toggleSidebar}
-      size="icon-header"
+      size="control"
+      iconOnly
       variant="ghost"
     >
       {folded ? <BrandMark size="sm" /> : <PanelLeftCloseIcon />}

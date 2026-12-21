@@ -91,7 +91,7 @@ export function GraphLegend({ vocab }: { readonly vocab: Vocab }) {
     <Popover>
       <PopoverTrigger
         render={
-          <Button aria-label="Legend" size="icon-sm" title="Legend" variant="outline">
+          <Button aria-label="Legend" size="dense" iconOnly title="Legend" variant="outline">
             <CircleHelpIcon />
           </Button>
         }
@@ -188,10 +188,10 @@ export function NeedsLook({
     <ul className="grid gap-x-4 gap-y-1 md:grid-cols-2" id="graph-needs-look">
       {tasks.map((t) => (
         <li key={t.id}>
-          <button
-            className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md px-2 py-1 text-left text-xs hover:bg-muted pointer-coarse:min-h-11"
+          <Button
+            className="flex-wrap gap-x-2 gap-y-0.5 rounded-md px-2 py-1 text-xs pointer-coarse:min-h-11"
             onClick={() => onPick(t.id)}
-            type="button"
+            variant="row"
           >
             <span className="font-medium text-foreground">{t.title}</span>
             <TaskStatusChip
@@ -201,7 +201,7 @@ export function NeedsLook({
             <span className="min-w-0 basis-full truncate text-muted-foreground">
               {reasonOf(t, graph, waits) ?? ""}
             </span>
-          </button>
+          </Button>
         </li>
       ))}
     </ul>
@@ -213,7 +213,7 @@ export function NeedsLook({
         aria-expanded={open}
         className="w-fit"
         onClick={() => setOpen(!open)}
-        size="xs"
+        size="inline"
         variant="ghost"
       >
         Needs a look · {tasks.length}

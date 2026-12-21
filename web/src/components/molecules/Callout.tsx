@@ -58,7 +58,8 @@ export function Callout({
           aria-label={onDismiss.label}
           className="absolute top-1 right-1"
           onClick={onDismiss.dismiss}
-          size="icon-sm"
+          size="dense"
+          iconOnly
           variant="ghost"
         >
           <X />

@@ -91,7 +91,8 @@ export function ScheduleMenu({
           <Button
             aria-label={`Actions for ${schedule.title}`}
             className="pointer-coarse:size-11"
-            size="icon"
+            size="control"
+            iconOnly
             variant="ghost"
           >
             <EllipsisIcon />

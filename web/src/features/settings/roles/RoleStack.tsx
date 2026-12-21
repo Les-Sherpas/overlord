@@ -83,12 +83,12 @@ function StackRowToggle({
   const shared = include.scope === "shared";
   const generated = part !== undefined && isGeneratedPart(part);
   return (
-    <button
+    <Button
       aria-controls={open ? panel : undefined}
       aria-expanded={open}
-      className="group flex min-w-0 flex-1 cursor-pointer items-start gap-3 px-4 py-3 text-left hover:bg-muted pointer-coarse:min-h-11"
+      className="group flex-1 items-start gap-3 px-4 py-3 pointer-coarse:min-h-11"
       onClick={onToggle}
-      type="button"
+      variant="row"
     >
       <span className="w-4 shrink-0 text-right font-mono text-muted-foreground text-xs tabular-nums leading-5">
         {include.position}
@@ -116,7 +116,7 @@ function StackRowToggle({
           className={cn("size-4 transition-transform duration-150", open && "rotate-90")}
         />
       </span>
-    </button>
+    </Button>
   );
 }
 
@@ -145,7 +145,7 @@ function StackRowActions({
     <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
       {optional ? (
         <>
-          <Button disabled={flow.busy} onClick={fork} size="sm" variant="outline">
+          <Button disabled={flow.busy} onClick={fork} size="dense" variant="outline">
             Fork for {roleTitle}
           </Button>
           <Button
@@ -161,7 +161,7 @@ function StackRowActions({
                 () => includeWords(include.title, roleTitle, false),
               )
             }
-            size="sm"
+            size="dense"
             variant="ghost"
           >
             Exclude from {roleTitle}
@@ -239,7 +239,7 @@ function StackRow({
             aria-label={`The page of ${include.title}`}
             className="mt-2.5 mr-2"
             onClick={() => onSharedPage(include.part)}
-            size="sm"
+            size="dense"
             variant="ghost"
           >
             Shared page
@@ -317,7 +317,8 @@ function MissingRow({
         className="text-destructive hover:text-destructive"
         disabled={busy}
         onClick={onRemove}
-        size="icon-sm"
+        size="dense"
+        iconOnly
         variant="ghost"
       >
         <Trash2Icon aria-hidden="true" />
@@ -457,7 +458,7 @@ export function RoleStack({
               <Button
                 aria-label={`Read “${g.title}” in the final prompt`}
                 onClick={() => onFinal(g.what)}
-                size="sm"
+                size="dense"
                 variant="ghost"
               >
                 Read it

@@ -9,6 +9,7 @@ import { cn } from "cn";
 import { ChevronRightIcon } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { AnimatedItem } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
 import { Checkbox } from "@/components/atoms/Checkbox";
 import { followInApp, type InAppLink } from "@/lib/links";
 import type { Features } from "./features";
@@ -71,11 +72,11 @@ export function GroupRow<T extends RowData>({
         )}
         colSpan={span}
       >
-        <button
+        <Button
           aria-expanded={!folded}
-          className="flex items-center gap-2 rounded-sm px-1 text-2xs font-semibold tracking-caps uppercase focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+          className="flex items-center gap-2 rounded-sm px-1 text-2xs font-semibold tracking-caps uppercase pointer-coarse:min-h-11"
           onClick={() => fold(row.id)}
-          type="button"
+          variant="bare"
         >
           <ChevronRightIcon
             aria-hidden="true"
@@ -88,7 +89,7 @@ export function GroupRow<T extends RowData>({
           <span className="font-normal text-muted-foreground tabular-nums">
             {row.subRows.length}
           </span>
-        </button>
+        </Button>
       </td>
     </AnimatedItem>
   );

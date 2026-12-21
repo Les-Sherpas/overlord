@@ -45,7 +45,7 @@ export function NoRows({
           <Button
             className="pointer-coarse:h-11"
             onClick={() => onView({ ...view, filters: own, q: "" })}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <XIcon /> {defaults === undefined ? "Clear filters" : "Reset filters"}

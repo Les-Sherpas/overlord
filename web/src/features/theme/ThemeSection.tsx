@@ -171,13 +171,13 @@ export function ThemeSection() {
         </Select>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => input.current?.click()} size="sm" variant="outline">
+        <Button onClick={() => input.current?.click()} size="dense" variant="outline">
           <UploadIcon data-icon="inline-start" />
           Import YAML
         </Button>
         <Button
           onClick={() => download(`${active.id}.yaml`, exportThemeYaml(active))}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           <DownloadIcon data-icon="inline-start" />
@@ -189,7 +189,7 @@ export function ThemeSection() {
             removeColourTheme(active.id);
             announce(`Removed ${active.name}.`);
           }}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           <Trash2Icon data-icon="inline-start" />
@@ -233,10 +233,10 @@ export function ThemeSection() {
             name in the file.
           </p>
           <div className="mt-2 flex gap-2">
-            <Button onClick={() => keep(replacing, replacing.name)} size="sm" variant="outline">
+            <Button onClick={() => keep(replacing, replacing.name)} size="dense" variant="outline">
               Replace
             </Button>
-            <Button onClick={() => setReplacing(null)} size="sm" variant="ghost">
+            <Button onClick={() => setReplacing(null)} size="dense" variant="ghost">
               Cancel
             </Button>
           </div>

@@ -89,7 +89,7 @@ export function QuestionRow({
                     ...(entry.ask.call == null ? {} : { lines: choice.lines }),
                   })
                 }
-                size="xs"
+                size="inline"
                 type="button"
                 variant="outline"
               >

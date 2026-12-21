@@ -41,3 +41,5 @@ and a secret sits in the `env` of the one step that spends it, never a job's. `r
 job-level `permissions` where a job writes (`release / publish` and `release / images` attach the release's files).
 No workflow opens pull requests with that token, so none needs the repository setting "Allow GitHub Actions to create
 and approve pull requests".
+
+Web buttons: every button of `web/` is `web/src/components/atoms/Button.tsx` (DESIGN.md, Buttons): a `variant` by what it does (`default`, `outline`, `secondary`, `ghost`, `destructive`, `quiet`, `subtle`, `link`, `row`, `bare`) and a `size` by where it sits (`inline`, `dense`, `control`, `hero`, `flush`; `iconOnly` for the square). A native `<button>` or Base UI's button anywhere else fails `components/atoms/buttonGuard.test.ts`; a look no variant has is a new variant on `Button` and its story, not a local class list.

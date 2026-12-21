@@ -48,7 +48,7 @@ function OfferedRow({
         project={project}
         value={token}
       />
-      <Button disabled={busy} onClick={() => onAdd(token)} size="sm">
+      <Button disabled={busy} onClick={() => onAdd(token)} size="dense">
         Add
       </Button>
     </li>
@@ -97,7 +97,7 @@ function AddMarketplace({
         project={project}
         value={token}
       />
-      <Button disabled={busy || source.trim() === ""} size="sm" type="submit" variant="outline">
+      <Button disabled={busy || source.trim() === ""} size="dense" type="submit" variant="outline">
         Add marketplace
       </Button>
     </form>

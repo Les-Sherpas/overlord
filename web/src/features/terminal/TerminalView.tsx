@@ -182,7 +182,7 @@ function TerminalScreen({
         >
           <span className="min-w-0 flex-1">{WORDS[link]}</span>
           {link === "taken" ? (
-            <Button onClick={onTakeBack} size="sm" variant="outline">
+            <Button onClick={onTakeBack} size="dense" variant="outline">
               Use it here
             </Button>
           ) : null}

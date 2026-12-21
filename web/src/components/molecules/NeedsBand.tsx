@@ -70,7 +70,7 @@ export function NeedsBand({
               <CollapsibleTrigger
                 aria-label={`${open ? "Hide" : "Show"} ${noun}`}
                 className="ml-auto md:hidden"
-                render={<Button size="icon-sm" variant="ghost" />}
+                render={<Button size="dense" iconOnly variant="ghost" />}
               >
                 <ChevronDownIcon className={cn("transition-transform", open && "rotate-180")} />
               </CollapsibleTrigger>

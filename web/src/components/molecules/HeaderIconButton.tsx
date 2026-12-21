@@ -32,7 +32,10 @@ export function HeaderIconButton({
   active = false,
   className,
   ...props
-}: Omit<ComponentProps<typeof Button>, "children" | "size" | "variant" | "aria-label"> & {
+}: Omit<
+  ComponentProps<typeof Button>,
+  "children" | "size" | "iconOnly" | "variant" | "aria-label"
+> & {
   readonly icon: ReactNode;
   readonly label: string;
   readonly tooltip?: string;
@@ -54,7 +57,7 @@ export function HeaderIconButton({
               className,
             )}
             data-tone={counted ? tone : undefined}
-            size={counted ? "header" : "icon-header"}
+            iconOnly={!counted}
             variant="outline"
             {...props}
           >

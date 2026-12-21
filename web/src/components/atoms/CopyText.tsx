@@ -1,5 +1,6 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Tip } from "@/components/atoms/Tooltip";
 import { useCopy } from "@/lib/copy";
 
@@ -22,14 +23,15 @@ export function CopyText({
   return (
     <>
       <Tip text={copied ? "Copied" : `Copy ${label}`}>
-        <button
+        <Button
           aria-label={`Copy ${label} ${text}`}
-          className="group/copy -mx-1 inline-flex cursor-copy items-center gap-1 rounded-sm px-1 py-0.5 font-mono text-xs text-subtle-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+          className="group/copy -mx-1 inline-flex cursor-copy items-center gap-1 rounded-sm px-1 py-0.5 font-mono text-xs text-subtle-foreground pointer-coarse:min-h-11"
+          size="flush"
+          variant="quiet"
           onClick={(event) => {
             event.stopPropagation();
             copy(text);
           }}
-          type="button"
         >
           {shown ?? text}
           {copied ? (
@@ -40,7 +42,7 @@ export function CopyText({
               className="size-3 shrink-0 opacity-0 group-hover/copy:opacity-100 group-focus-visible/copy:opacity-100"
             />
           )}
-        </button>
+        </Button>
       </Tip>
       <span aria-live="polite" className="sr-only">
         {copied ? `${label} ${text} copied` : ""}

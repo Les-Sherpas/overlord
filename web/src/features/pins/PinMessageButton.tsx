@@ -84,7 +84,8 @@ function PinToggle({
             })
           : unpin(pinned.id)
       }
-      size="icon-xs"
+      size="inline"
+      iconOnly
       title={label}
       variant="outline"
     >

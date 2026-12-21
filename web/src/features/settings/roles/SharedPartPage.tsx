@@ -65,7 +65,7 @@ function ReaderRow({
         aria-label={`Open ${title}`}
         className="-ml-2"
         onClick={() => onRole(role.role)}
-        size="sm"
+        size="dense"
         variant="link"
       >
         {title}
@@ -96,7 +96,7 @@ function ReaderRow({
                 () => includeWords(part.title, title, true),
               )
             }
-            size="sm"
+            size="dense"
             variant="outline"
           >
             Include
@@ -113,7 +113,7 @@ function ReaderRow({
                   () => forkWords(part.title, title),
                 )
               }
-              size="sm"
+              size="dense"
               variant="outline"
             >
               Fork
@@ -132,7 +132,7 @@ function ReaderRow({
                   () => includeWords(part.title, title, false),
                 )
               }
-              size="sm"
+              size="dense"
               variant="ghost"
             >
               Exclude

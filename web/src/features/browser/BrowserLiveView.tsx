@@ -120,7 +120,7 @@ function LiveHeader({
       <Button
         disabled={tab === null || ended}
         onClick={onStop}
-        size="sm"
+        size="dense"
         title="Ends the script the page is running, for a page that stopped answering"
         variant="outline"
       >
@@ -129,7 +129,7 @@ function LiveHeader({
       <Button
         disabled={tab === null || ended}
         onClick={onToggle}
-        size="sm"
+        size="dense"
         variant={held ? "default" : "outline"}
       >
         {held ? "Hand back" : "Take over"}
@@ -354,11 +354,11 @@ function BrowserScreen({
             {tab.dialog.kind === "beforeunload" ? "a leave-page prompt" : `a ${tab.dialog.kind}`}
             {tab.dialog.message === "" ? "" : `: ${tab.dialog.message}`}
           </span>
-          <Button onClick={() => actOnPage(dialogFrame(true))} size="sm">
+          <Button onClick={() => actOnPage(dialogFrame(true))} size="dense">
             {tab.dialog.kind === "confirm" || tab.dialog.kind === "beforeunload" ? "OK" : "Dismiss"}
           </Button>
           {tab.dialog.kind === "alert" ? null : (
-            <Button onClick={() => actOnPage(dialogFrame(false))} size="sm" variant="outline">
+            <Button onClick={() => actOnPage(dialogFrame(false))} size="dense" variant="outline">
               Cancel
             </Button>
           )}
@@ -405,7 +405,7 @@ function BrowserScreen({
           <span className="min-w-0 flex-1">
             {link.kind === "gone" ? `This tab is gone: ${link.reason}` : "The stream was closed."}
           </span>
-          <Button onClick={onReconnect} size="sm" variant="outline">
+          <Button onClick={onReconnect} size="dense" variant="outline">
             Reconnect
           </Button>
         </div>

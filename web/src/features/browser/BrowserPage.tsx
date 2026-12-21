@@ -18,10 +18,10 @@ function TabRow({
 }) {
   return (
     <li className="flex items-center gap-2">
-      <button
-        className="flex w-full min-w-0 flex-1 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11"
+      <Button
+        className="flex-1 gap-3 rounded-lg border border-border bg-card px-3 py-2 transition-colors hover:border-border-strong pointer-coarse:min-h-11"
+        variant="row"
         onClick={() => onOpen(tab)}
-        type="button"
       >
         <GlobeIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -31,11 +31,12 @@ function TabRow({
           <span className="truncate font-mono text-xs text-muted-foreground">{tab.url}</span>
         </span>
         {tab.held ? <Badge variant="warn">Held by you</Badge> : null}
-      </button>
+      </Button>
       <Button
         aria-label={`Close ${tab.title === "" ? "untitled tab" : tab.title}`}
         onClick={() => onClose(tab)}
-        size="icon"
+        size="control"
+        iconOnly
         title="Close this tab, whoever drives it"
         variant="outline"
       >
@@ -83,7 +84,7 @@ function emptyOf(state: BrowserState, session: string | null, onShowAll: () => v
     return (
       <EmptyState
         action={
-          <Button onClick={onShowAll} size="sm" variant="outline">
+          <Button onClick={onShowAll} size="dense" variant="outline">
             Show every tab
           </Button>
         }
@@ -125,7 +126,7 @@ export function BrowserPage({
       {empty ?? (
         <div className="flex flex-col gap-5">
           {session === null ? null : (
-            <Button className="w-fit" onClick={onShowAll} size="sm" variant="ghost">
+            <Button className="w-fit" onClick={onShowAll} size="dense" variant="ghost">
               Show every tab
             </Button>
           )}

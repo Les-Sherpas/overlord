@@ -116,14 +116,14 @@ function EntryList({
         const current = revision.rev === picked;
         return (
           <li className="border-b last:border-b-0" key={revision.rev}>
-            <button
+            <Button
               aria-pressed={current}
               className={cn(
-                "flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
+                "flex-col items-start gap-0.5 px-3 py-2 pointer-coarse:min-h-11",
                 current && "bg-sidebar-accent shadow-active-bar hover:bg-sidebar-accent",
               )}
               onClick={() => onPick(revision.rev)}
-              type="button"
+              variant="row"
             >
               <span className="flex flex-wrap items-baseline gap-x-2 text-xs">
                 <span className="font-medium tabular-nums">Revision {revision.rev}</span>
@@ -136,7 +136,7 @@ function EntryList({
                 <span className="text-pretty text-sm">{revision.note}</span>
               )}
               <span className="text-2xs text-muted-foreground">{change}</span>
-            </button>
+            </Button>
           </li>
         );
       })}
@@ -184,7 +184,7 @@ export function PartHistoryBar({
           aria-label={`${part.part.title} history`}
           className="ml-auto"
           onClick={() => setOpen(!open)}
-          size="sm"
+          size="dense"
           variant="ghost"
         >
           History
@@ -221,7 +221,7 @@ function PartHistory({
             resetWords(summary.title, p.blast.confirm.roles.length),
           )
         }
-        size="sm"
+        size="dense"
         variant="outline"
       >
         Reset to shipped
@@ -302,7 +302,7 @@ function PickedSave({
           )}
         </p>
         {newest || !differs(diff) ? null : (
-          <Button className="ml-auto" disabled={restoring} onClick={onRestore} size="sm">
+          <Button className="ml-auto" disabled={restoring} onClick={onRestore} size="dense">
             Restore revision {revision.rev}
           </Button>
         )}
@@ -350,7 +350,7 @@ export function RuleHistory({
                 (p) => resetRuleWords(rule.id, part.title, p.blast.confirm.roles.length),
               )
             }
-            size="sm"
+            size="dense"
             variant="outline"
           >
             Reset to shipped

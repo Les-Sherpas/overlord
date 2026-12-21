@@ -100,7 +100,7 @@ export const LongNotice: Story = {
 export const Queued: Story = {
   args: {
     actions: (
-      <Button size="xs" variant="outline">
+      <Button size="inline" variant="outline">
         Stop and send
       </Button>
     ),

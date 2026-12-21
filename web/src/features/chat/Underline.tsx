@@ -7,6 +7,7 @@ import {
 import { cn } from "cn";
 import { InfoIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
 import { Tip } from "@/components/atoms/Tooltip";
 import { DELIVERY_ICONS } from "./ActionButton";
@@ -62,13 +63,14 @@ export function Underline({
             </span>
           </Tip>
         </span>
-        <button
-          className="h-5.5 shrink-0 rounded-sm bg-card px-1.75 text-[length:calc(11.5px*var(--type-scale))] font-medium whitespace-nowrap text-foreground ring-1 ring-border ring-inset hover:bg-muted pointer-coarse:h-11"
+        <Button
+          className="text-[length:calc(11.5px*var(--type-scale))]"
           onClick={onDismiss}
-          type="button"
+          size="inline"
+          variant="outline"
         >
           Dismiss
-        </button>
+        </Button>
       </div>
     );
   }

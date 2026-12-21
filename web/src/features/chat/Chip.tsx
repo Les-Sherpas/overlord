@@ -19,6 +19,7 @@ import {
   SquareTerminalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
+import { Button } from "@/components/atoms/Button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { CHIP_INK, type ChipToneName, chipTone } from "./chipTone";
 import { TaskChip } from "./TaskChip";
@@ -58,13 +59,13 @@ function InlineChip({ catalog, chip }: { readonly catalog: Catalog | null; reado
       <TooltipTrigger
         render={
           // A button, so the keyboard reaches its description too; pressing it does nothing else.
-          <button
+          <Button
             aria-label={chipSpoken(chip, catalog)}
             className={cn(
-              "inline cursor-default rounded-md px-1.5 py-px text-foreground [box-decoration-break:clone] focus-visible:outline-2 focus-visible:outline-ring",
+              "inline cursor-default rounded-md px-1.5 py-px text-foreground [box-decoration-break:clone]",
               chipTone({ tone: look.tone }),
             )}
-            type="button"
+            variant="bare"
           />
         }
       >

@@ -53,7 +53,8 @@ export function FileChips({
               aria-label={`Remove ${file.name}`}
               className="shrink-0 pointer-coarse:size-8"
               onClick={() => remove(file.id)}
-              size="icon-xs"
+              size="inline"
+              iconOnly
               variant="ghost"
             >
               <XIcon />
@@ -110,7 +111,7 @@ export function ImageChips({
                 aria-label={`Retry image ${index + 1}: ${image.error}`}
                 className="absolute inset-x-1 bottom-1 h-5 text-xs"
                 onClick={() => retry(image.id)}
-                size="xs"
+                size="inline"
                 title={image.error}
                 variant="destructive"
               >
@@ -121,7 +122,8 @@ export function ImageChips({
               aria-label={`Remove image ${index + 1}`}
               className="absolute top-1 right-1 pointer-coarse:size-8"
               onClick={() => remove(image.id)}
-              size="icon-xs"
+              size="inline"
+              iconOnly
               variant="secondary"
             >
               <XIcon />

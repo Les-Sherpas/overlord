@@ -60,7 +60,7 @@ export function DeclineAsk({
           keep.current?.focus();
         }}
         ref={open}
-        size="xs"
+        size="inline"
         type="button"
         variant="ghost"
       >
@@ -82,7 +82,7 @@ export function DeclineAsk({
           open.current?.focus();
         }}
         ref={keep}
-        size="xs"
+        size="inline"
         type="button"
         variant="outline"
       >
@@ -93,7 +93,7 @@ export function DeclineAsk({
         disabled={busy}
         focusableWhenDisabled
         onClick={onDecline}
-        size="xs"
+        size="inline"
         type="button"
         variant="destructive"
       >
@@ -266,7 +266,7 @@ export function AskForm({ ask }: { readonly ask: PendingAsk }) {
           className={`min-w-16 ${BUSY}`}
           disabled={state.sending !== null}
           focusableWhenDisabled
-          size="xs"
+          size="inline"
           type="submit"
         >
           {state.sending === "answer" ? "Sending…" : "Send"}

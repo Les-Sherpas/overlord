@@ -18,7 +18,7 @@ export const BOX = "max-w-[68ch] rounded-md border p-3 text-sm text-pretty";
 function CopyDraft({ text }: { readonly text: () => string }) {
   const { copied, copy } = useCopy("Couldn't copy your draft");
   return (
-    <Button onClick={() => copy(text())} size="sm" type="button" variant="outline">
+    <Button onClick={() => copy(text())} size="dense" type="button" variant="outline">
       {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
       {copied ? "Copied" : "Copy my draft"}
     </Button>
@@ -35,7 +35,7 @@ export function GoneActions({
 }) {
   return (
     <>
-      <Button data-reader-primary onClick={controls.advance} size="sm" type="button">
+      <Button data-reader-primary onClick={controls.advance} size="dense" type="button">
         Next question ↓
       </Button>
       <CopyDraft text={text} />

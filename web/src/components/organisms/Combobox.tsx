@@ -5,12 +5,7 @@ import { cn } from "cn";
 import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/atoms/Button";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/molecules/InputGroup";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 import { TOUCH_ROW } from "../../lib/phoneSheet";
 
 const Combobox = ComboboxPrimitive.Root;
@@ -37,7 +32,7 @@ function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
   return (
     <ComboboxPrimitive.Clear
       data-slot="combobox-clear"
-      render={<InputGroupButton variant="ghost" size="icon-xs" />}
+      render={<Button iconOnly size="inline" variant="ghost" />}
       className={cn(className)}
       {...props}
     >
@@ -62,8 +57,9 @@ function ComboboxInput({
       <ComboboxPrimitive.Input render={<InputGroupInput disabled={disabled} />} {...props} />
       <InputGroupAddon align="inline-end">
         {showTrigger && (
-          <InputGroupButton
-            size="icon-xs"
+          <Button
+            iconOnly
+            size="inline"
             variant="ghost"
             render={<ComboboxTrigger />}
             data-slot="input-group-button"
@@ -223,7 +219,7 @@ function ComboboxChip({
       {children}
       {showRemove && (
         <ComboboxPrimitive.ChipRemove
-          render={<Button variant="ghost" size="icon-xs" />}
+          render={<Button variant="ghost" size="inline" iconOnly />}
           className="-ml-1 opacity-50 hover:opacity-100"
           aria-label={removeLabel ?? "Remove"}
           data-slot="combobox-chip-remove"

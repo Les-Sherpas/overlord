@@ -8,12 +8,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Tip } from "@/components/atoms/Tooltip";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/molecules/InputGroup";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 
 /**
  * A model id: picked from the catalog's models (`GET /api/models`), the row's explicit Off where it has one, or
@@ -85,7 +80,7 @@ export function ModelControl({
                 aria-label="Show models"
                 disabled={disabled}
                 className="border-transparent bg-transparent data-popup-open:bg-transparent"
-                render={<InputGroupButton size="icon-xs" variant="ghost" />}
+                render={<Button iconOnly size="inline" variant="ghost" />}
               >
                 <ChevronDownIcon className="text-muted-foreground" />
               </Autocomplete.Trigger>
@@ -141,13 +136,13 @@ export function ModelControl({
         </Autocomplete.Root>
         {saveable ? (
           <>
-            <Button disabled={disabled} size="sm" type="submit">
+            <Button disabled={disabled} size="dense" type="submit">
               Save
             </Button>
             <Button
               disabled={disabled}
               onClick={field.revert}
-              size="sm"
+              size="dense"
               type="button"
               variant="ghost"
             >

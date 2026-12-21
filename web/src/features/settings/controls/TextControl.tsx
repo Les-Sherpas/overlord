@@ -72,13 +72,13 @@ export function TextControl({
         </Tip>
         {dirty ? (
           <>
-            <Button disabled={disabled || bad} size="sm" type="submit">
+            <Button disabled={disabled || bad} size="dense" type="submit">
               Save
             </Button>
             <Button
               disabled={disabled}
               onClick={field.revert}
-              size="sm"
+              size="dense"
               type="button"
               variant="ghost"
             >

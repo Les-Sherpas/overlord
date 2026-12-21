@@ -58,7 +58,8 @@ export function LensFullscreenButton({
     <Button
       aria-label={`Open ${title} full screen`}
       className={cn("shrink-0 text-muted-foreground", className)}
-      size="icon-xs"
+      size="inline"
+      iconOnly
       title="Full screen"
       variant="ghost"
       {...props}
@@ -104,7 +105,7 @@ export function LensFullscreen({
             </DialogPrimitive.Title>
             <DialogPrimitive.Close
               aria-label="Close full screen"
-              render={<Button size="icon" title="Close (Esc)" variant="ghost" />}
+              render={<Button size="control" iconOnly title="Close (Esc)" variant="ghost" />}
             >
               <XIcon />
             </DialogPrimitive.Close>

@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { KIND_STYLE, KindIcon } from "./kinds";
 
@@ -275,21 +276,21 @@ export function Contents({
           const title = lineTitle(line, titles);
           const node = <LineNode kind={line.kind} section={section} />;
           const lineButton = (children?: ReactNode) => (
-            <button
+            <Button
               aria-current={here ? "location" : undefined}
               aria-label={`${KIND_LABELS[line.kind]}: ${title}`}
               className={cn(
-                "flex h-full w-full min-w-0 items-center gap-2 rounded-lg pr-2 pl-3 text-left text-xs outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                "h-full gap-2 rounded-lg pr-2 pl-3 text-xs transition-colors hover:bg-foreground/5",
                 section ? "font-medium text-foreground" : "text-muted-foreground",
               )}
               data-line={at}
               data-node={section ? "section" : "moment"}
               onClick={() => jump(line.key)}
               tabIndex={at === stop ? 0 : -1}
-              type="button"
+              variant="row"
             >
               {children}
-            </button>
+            </Button>
           );
           return (
             <li

@@ -30,10 +30,10 @@ export function Unsent({
           role="alert"
         >
           <span>Not sent: {sent.error}</span>
-          <Button onClick={() => resend(sent.cid)} size="xs" variant="outline">
+          <Button onClick={() => resend(sent.cid)} size="inline" variant="outline">
             Retry
           </Button>
-          <Button onClick={() => dismiss(sent.cid)} size="xs" variant="ghost">
+          <Button onClick={() => dismiss(sent.cid)} size="inline" variant="ghost">
             Dismiss
           </Button>
         </p>

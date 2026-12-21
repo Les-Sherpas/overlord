@@ -71,7 +71,7 @@ export function PromptControl({
         aria-label={`${writable ? "Edit" : "Read"} ${row.label}`}
         disabled={disabled}
         onClick={() => setOpen(true)}
-        size="sm"
+        size="dense"
         variant="outline"
       >
         {writable ? "Edit" : "Read"}
@@ -141,7 +141,7 @@ export function PromptControl({
                   <Button
                     disabled={disabled}
                     onClick={editor.startFromDefault}
-                    size="sm"
+                    size="dense"
                     variant="outline"
                   >
                     Start from the default

@@ -9,6 +9,7 @@ import {
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
 import * as React from "react";
+import { Button } from "@/components/atoms/Button";
 import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import {
   Sheet,
@@ -301,13 +302,13 @@ function SidebarRail({ className }: { className?: string }) {
   if (state === "collapsed" || isMobile || rail === null) {
     return (
       <Tip text="Toggle sidebar">
-        <button
+        <Button
           data-sidebar="rail"
           data-slot="sidebar-rail"
           aria-label="Toggle sidebar"
           tabIndex={-1}
           onClick={toggleSidebar}
-          type="button"
+          variant="bare"
           className={cn(
             RAIL_EDGE,
             "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",

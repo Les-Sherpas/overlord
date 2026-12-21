@@ -30,7 +30,7 @@ export const Default: Story = {
         <EmptyDescription>New messages show up here.</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button size="sm">Compose</Button>
+        <Button size="dense">Compose</Button>
       </EmptyContent>
     </Empty>
   ),

@@ -40,6 +40,7 @@ import {
   VaultIcon,
 } from "lucide-react";
 import { type KeyboardEvent, type Ref, useContext } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 
@@ -95,16 +96,16 @@ function Entry({
   readonly alert?: string | undefined;
 }) {
   return (
-    <button
+    <Button
       aria-current={current ? "page" : undefined}
       data-section={id}
       className={cn(
-        "flex h-8 w-full items-center gap-2.5 rounded-sm px-2 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11",
+        "h-8 gap-2.5 rounded-sm px-2 text-sm pointer-coarse:h-11",
         current &&
           "bg-sidebar-accent font-medium text-sidebar-accent-foreground rounded-l-none shadow-active-bar hover:bg-sidebar-accent",
       )}
       onClick={onPick}
-      type="button"
+      variant="row"
     >
       <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">{title}</span>
@@ -124,7 +125,7 @@ function Entry({
       {phone ? (
         <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       ) : null}
-    </button>
+    </Button>
   );
 }
 

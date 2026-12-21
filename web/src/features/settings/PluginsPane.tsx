@@ -227,7 +227,7 @@ function PluginRow({
       </Badge>
       <fieldset aria-label={`${entry.name} controls`} className="ms-auto flex items-center gap-2">
         {needsReview ? (
-          <Button disabled={busy} onClick={onReview} size="sm">
+          <Button disabled={busy} onClick={onReview} size="dense">
             Review
           </Button>
         ) : null}
@@ -238,7 +238,8 @@ function PluginRow({
                 <Button
                   aria-label={`More actions for ${entry.name}`}
                   disabled={busy}
-                  size="icon-sm"
+                  size="dense"
+                  iconOnly
                   variant="ghost"
                 />
               }
@@ -264,7 +265,8 @@ function PluginRow({
             className="text-destructive hover:text-destructive"
             disabled={busy}
             onClick={onRemove}
-            size="icon-sm"
+            size="dense"
+            iconOnly
             variant="ghost"
           >
             <Trash2Icon aria-hidden="true" />
@@ -439,7 +441,12 @@ function TextField({
           onChange={(e) => setTyped(e.target.value)}
           value={draft}
         />
-        <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+        <Button
+          disabled={busy || !dirty || !parsed.ok}
+          size="dense"
+          type="submit"
+          variant="outline"
+        >
           Save
         </Button>
       </div>
@@ -551,7 +558,12 @@ function SuggestField({
               </ComboboxList>
             </ComboboxContent>
           </Combobox>
-          <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+          <Button
+            disabled={busy || !dirty || !parsed.ok}
+            size="dense"
+            type="submit"
+            variant="outline"
+          >
             Save
           </Button>
         </div>
@@ -589,7 +601,7 @@ function GithubProblem({
       {problem.command === null ? null : (
         <p className="flex items-start gap-2">
           <InlineCode className="min-w-0 flex-1 select-all py-1">{problem.command}</InlineCode>
-          <CopyButton label="the command" size="icon-xs" text={problem.command} />
+          <CopyButton label="the command" size="inline" text={problem.command} />
         </p>
       )}
       {problem.link === null ? null : (
@@ -607,7 +619,7 @@ function GithubProblem({
       )}
       {problem.tokenHelps && onUseToken !== null ? (
         <p>
-          <Button onClick={onUseToken} size="sm" variant="outline">
+          <Button onClick={onUseToken} size="dense" variant="outline">
             Use another token
           </Button>
         </p>
@@ -836,15 +848,15 @@ function GithubTokenRow({
       </div>
       {view?.set ? (
         <span className="flex items-center gap-2">
-          <Button disabled={busy} onClick={onSet} size="sm" variant="outline">
+          <Button disabled={busy} onClick={onSet} size="dense" variant="outline">
             Replace
           </Button>
-          <Button disabled={busy} onClick={onRemove} size="sm" variant="outline">
+          <Button disabled={busy} onClick={onRemove} size="dense" variant="outline">
             Remove
           </Button>
         </span>
       ) : (
-        <Button disabled={busy || read.isPending} onClick={onSet} size="sm" variant="outline">
+        <Button disabled={busy || read.isPending} onClick={onSet} size="dense" variant="outline">
           Set token
         </Button>
       )}

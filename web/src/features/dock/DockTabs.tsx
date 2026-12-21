@@ -302,7 +302,8 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
               <Button
                 aria-label="Close"
                 className="text-muted-foreground"
-                size="icon-header"
+                size="control"
+                iconOnly
                 variant="ghost"
               />
             }
@@ -358,12 +359,12 @@ function DockTab({
       transition={{ layout: LAYOUT_SPRING }}
     >
       <Tip text={view.subtitle == null ? undefined : `${view.label} · ${view.subtitle}`}>
-        <button
+        <Button
           aria-controls={panelId(tab)}
           aria-keyshortcuts={view.closable ? "Delete Backspace" : undefined}
           aria-selected={current}
           className={cn(
-            "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+            "relative flex items-center gap-1.5 rounded-md px-2.5 text-sm font-medium hover:text-foreground focus-visible:outline-offset-[-2px]",
             // An item's tab drops its × on a phone: the sheet's Close is its one ×, and the item's panel closes
             // its row from inside (Escape), the focused tab from the keyboard (Delete).
             view.closable && (view.item ? "pr-1 max-md:pr-2.5" : "pr-1"),
@@ -380,7 +381,7 @@ function DockTab({
           }}
           role="tab"
           tabIndex={current ? 0 : -1}
-          type="button"
+          variant="bare"
         >
           {current ? (
             <m.span
@@ -404,26 +405,28 @@ function DockTab({
               </span>
             </span>
           )}
-        </button>
+        </Button>
       </Tip>
       {view.closable ? (
         <Tip text={`Close ${view.label} (Delete)`}>
-          <button
+          <Button
             aria-hidden="true"
             // Hidden from assistive tech: a tablist holds tabs only; the focused tab's Delete closes it.
             className={cn(
-              "my-auto grid size-6 place-items-center rounded-sm text-subtle-foreground hover:bg-muted hover:text-foreground pointer-coarse:size-11",
+              "my-auto text-subtle-foreground",
               // Only the shown tab, or the one under the pointer, shows its ×; a touch screen always does.
               !current &&
                 "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
               view.item && "max-md:hidden",
             )}
+            iconOnly
             onClick={onClose}
+            size="inline"
             tabIndex={-1}
-            type="button"
+            variant="quiet"
           >
             <XIcon className="size-3" />
-          </button>
+          </Button>
         </Tip>
       ) : null}
     </m.span>

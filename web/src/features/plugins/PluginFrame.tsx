@@ -444,7 +444,7 @@ function NeedsReview({
         <p className="max-w-xs text-muted-foreground text-sm">
           {title} runs only once you have reviewed what it asks for.
         </p>
-        <Button onClick={onReview} size="sm" variant="outline">
+        <Button onClick={onReview} size="dense" variant="outline">
           Review
         </Button>
         {children}
@@ -471,10 +471,10 @@ function FailedScreen({
       <div className="flex flex-col items-center gap-3">
         <p className="font-medium text-foreground text-sm">{title} didn't start</p>
         <div className="flex gap-2">
-          <Button onClick={onReload} size="sm" variant="outline">
+          <Button onClick={onReload} size="dense" variant="outline">
             Reload
           </Button>
-          <Button aria-expanded={details} onClick={onDetails} size="sm" variant="ghost">
+          <Button aria-expanded={details} onClick={onDetails} size="dense" variant="ghost">
             Details
           </Button>
         </div>

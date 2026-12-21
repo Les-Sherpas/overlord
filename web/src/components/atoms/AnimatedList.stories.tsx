@@ -32,7 +32,7 @@ function Demo() {
                 motion.leave(name);
                 setGone((g) => [...g, name]);
               }}
-              size="xs"
+              size="inline"
               variant="outline"
             >
               Done
@@ -49,7 +49,7 @@ function Demo() {
             setGone((g) => g.slice(0, -1));
           }
         }}
-        size="sm"
+        size="dense"
         variant="ghost"
       >
         Undo

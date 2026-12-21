@@ -28,7 +28,7 @@ export function HeaderToolButton({
           "@max-3xl/toolbar:border-border @max-3xl/toolbar:bg-card @max-3xl/toolbar:text-primary @max-3xl/toolbar:hover:border-border-strong @max-3xl/toolbar:hover:bg-muted @max-3xl/toolbar:hover:text-primary",
         className,
       )}
-      size="header"
+      size="control"
       title={label}
       variant={primary ? "default" : "outline"}
       {...props}

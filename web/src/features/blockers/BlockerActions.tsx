@@ -89,7 +89,8 @@ function AllowButton({
             <Button
               aria-label={`More ways to allow: ${blocker.prose}`}
               className="rounded-l-none border-l-0"
-              size="icon"
+              size="control"
+              iconOnly
               variant="outline"
             />
           }

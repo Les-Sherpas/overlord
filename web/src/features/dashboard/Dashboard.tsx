@@ -203,7 +203,8 @@ function PluginCard({
           aria-label={`Open ${screen.title} as a tab`}
           className="border-transparent bg-transparent text-muted-foreground"
           onClick={() => dock.screens.open(screen.key)}
-          size="icon-xs"
+          size="inline"
+          iconOnly
           title="Open as a tab"
           variant="ghost"
         >
@@ -252,7 +253,8 @@ function LensCard({
           className="border-transparent bg-transparent text-muted-foreground"
           disabled={remove.isPending}
           onClick={() => setConfirming(true)}
-          size="icon-xs"
+          size="inline"
+          iconOnly
           title="Remove from the dashboard"
           variant="ghost"
         >

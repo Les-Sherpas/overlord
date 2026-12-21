@@ -9,7 +9,7 @@ const row = (key: string, who: string, what: string) => (
     <Badge variant="warn">{key}</Badge>
     <span className="font-medium">{who}</span>
     <span className="min-w-0 flex-1 truncate">{what}</span>
-    <Button size="sm" variant="outline">
+    <Button size="dense" variant="outline">
       Open
     </Button>
   </li>

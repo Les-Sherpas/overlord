@@ -124,7 +124,7 @@ export function RowActions({
             aria-label={`Force run ${entry.command}`}
             className="max-sm:hidden"
             onClick={() => setAsking("force")}
-            size="xs"
+            size="inline"
             variant="outline"
           >
             <PlayIcon data-icon="inline-start" />
@@ -134,7 +134,12 @@ export function RowActions({
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button aria-label={`Actions for ${entry.command}`} size="icon-xs" variant="ghost" />
+              <Button
+                aria-label={`Actions for ${entry.command}`}
+                size="inline"
+                iconOnly
+                variant="ghost"
+              />
             }
           >
             <EllipsisIcon />

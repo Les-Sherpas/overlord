@@ -41,12 +41,12 @@ export function MessagePinRow({
             open(sessionLink(pin.session, project));
             flashMessage(pin.entry_key);
           }}
-          size="xs"
+          size="inline"
           variant="ghost"
         >
           Open
         </Button>
-        <Button onClick={() => onUnpin(pin.id)} size="xs" variant="ghost">
+        <Button onClick={() => onUnpin(pin.id)} size="inline" variant="ghost">
           Unpin
         </Button>
       </div>

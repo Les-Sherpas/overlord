@@ -3,6 +3,7 @@ import { agentCountWords } from "@overlord/core/agentCounts/words";
 import { useQuery } from "@tanstack/react-query";
 import { BotIcon } from "lucide-react";
 import { Fragment } from "react";
+import { Button } from "@/components/atoms/Button";
 import { StripCell } from "@/components/atoms/StripCell";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 
@@ -40,7 +41,7 @@ export function AgentCounts({
             aria-label={words.line}
             className="cursor-default"
             icon={BotIcon}
-            render={<button type="button" />}
+            render={<Button variant="bare" />}
           />
         }
       >

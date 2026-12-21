@@ -56,7 +56,7 @@ export function UndoBar({ entry }: { readonly entry: NoticeEntry }) {
             undo.run();
             notifications.remove(entry.id);
           }}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           <Undo2Icon aria-hidden="true" />
@@ -67,7 +67,8 @@ export function UndoBar({ entry }: { readonly entry: NoticeEntry }) {
         aria-label={`Dismiss ${notice.title}`}
         className="border-transparent bg-transparent text-background hover:bg-background/15 hover:text-background"
         onClick={() => notifications.dismiss(entry.id)}
-        size="icon"
+        size="control"
+        iconOnly
         variant="ghost"
       >
         <XIcon aria-hidden="true" />

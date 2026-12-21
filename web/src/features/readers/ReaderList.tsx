@@ -47,7 +47,7 @@ function EmptyList({ title, onLeave }: { readonly title: string; readonly onLeav
       <p className="max-w-[68ch] text-sm text-muted-foreground">
         New {title.toLowerCase()} show here. The tab stays open until you leave it.
       </p>
-      <Button onClick={onLeave} size="sm" variant="outline">
+      <Button onClick={onLeave} size="dense" variant="outline">
         Back to the Dashboard
       </Button>
     </div>
@@ -100,7 +100,7 @@ function Row<E extends ReaderEntry>({
       data-cursor={cursor}
       itemKey={entry.id}
     >
-      <button
+      <Button
         aria-labelledby={labelId}
         className={cn(
           ROW_FOCUS,
@@ -109,7 +109,7 @@ function Row<E extends ReaderEntry>({
         data-reader-row={entry.id}
         onClick={() => onOpen(entry.id)}
         tabIndex={cursor ? 0 : -1}
-        type="button"
+        variant="bare"
       />
       <div className="pointer-events-none relative flex min-w-0 items-center gap-2 px-4 py-2.5 pointer-coarse:min-h-11 pointer-coarse:py-3 [&_:is(a,button,input,select,textarea,[role=button])]:pointer-events-auto">
         <div className="min-w-0 flex-1" id={labelId}>

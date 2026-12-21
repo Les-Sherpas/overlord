@@ -154,7 +154,7 @@ function GoBody({ q, answer, disabled, submit, note, trailing }: BodyProps<Templ
           aria-pressed={said === null ? undefined : said === "go"}
           disabled={disabled}
           onClick={() => submit({ action: "go" })}
-          size="sm"
+          size="dense"
           type="button"
           variant="default"
         >
@@ -164,7 +164,7 @@ function GoBody({ q, answer, disabled, submit, note, trailing }: BodyProps<Templ
           aria-pressed={said === null ? undefined : said === "hold"}
           disabled={disabled}
           onClick={() => submit({ action: "hold" })}
-          size="sm"
+          size="dense"
           type="button"
           variant="outline"
         >
@@ -203,7 +203,7 @@ function ChoiceBody({
           data-reader-primary={primary && !disabled ? "" : undefined}
           disabled={disabled}
           onClick={() => submit({ choice: picked })}
-          size="sm"
+          size="dense"
           type="button"
         >
           Send
@@ -249,7 +249,7 @@ function MultiBody({
           data-reader-primary={primary && !disabled ? "" : undefined}
           disabled={disabled || !complete}
           onClick={() => submit({ ...picked })}
-          size="sm"
+          size="dense"
           type="button"
         >
           Send
@@ -304,7 +304,7 @@ function ValueBody({
         <Button
           data-reader-primary={primary && !disabled ? "" : undefined}
           disabled={disabled || problem !== null}
-          size="sm"
+          size="dense"
           type="submit"
         >
           Send
@@ -365,7 +365,7 @@ function DraftBody({
           data-reader-primary={primary && !disabled ? "" : undefined}
           disabled={disabled || text.trim() === ""}
           onClick={() => submit({ action: "send", text })}
-          size="sm"
+          size="dense"
           type="button"
         >
           Send
@@ -373,7 +373,7 @@ function DraftBody({
         <Button
           disabled={disabled}
           onClick={() => submit({ action: "hold" })}
-          size="sm"
+          size="dense"
           type="button"
           variant="outline"
         >
@@ -391,7 +391,7 @@ function DoneBody({ q, disabled, submit, note, trailing, primary }: BodyProps<Te
         <code className="min-w-0 flex-1 whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">
           {q.command}
         </code>
-        <CopyButton label="the command" size="icon-xs" text={q.command} />
+        <CopyButton label="the command" size="inline" text={q.command} />
       </div>
       {note}
       <Actions trailing={trailing}>
@@ -399,7 +399,7 @@ function DoneBody({ q, disabled, submit, note, trailing, primary }: BodyProps<Te
           data-reader-primary={primary && !disabled ? "" : undefined}
           disabled={disabled}
           onClick={() => submit({ action: "done" })}
-          size="sm"
+          size="dense"
           type="button"
         >
           Done

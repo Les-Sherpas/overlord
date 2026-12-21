@@ -103,7 +103,7 @@ export function RouteControl({
             key={destination}
             onClick={() => onChange(destination)}
             role="radio"
-            size="xs"
+            size="inline"
             tabIndex={checked ? 0 : -1}
             title={`${DELIVERY_WORDS[destination]} · ${DELIVERY_SAID[destination]}`}
             variant="ghost"
@@ -150,7 +150,7 @@ export function RouteChooser({
                 : "bg-muted text-foreground ring-border-faint hover:bg-surface-3",
             )}
             disabled={disabled}
-            size="compact"
+            size="dense"
             variant="ghost"
           />
         }

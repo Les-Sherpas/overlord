@@ -56,7 +56,8 @@ export function Search({
         className={cn("@3xl/toolbar:hidden group-data-[search=open]/bar:hidden", COMPACT_ICON)}
         onClick={openAndFocus}
         ref={magnifier}
-        size="icon-header"
+        size="control"
+        iconOnly
         variant="outline"
       >
         <SearchIcon />
@@ -119,7 +120,8 @@ export function Search({
         // leaves the field for the next control, never for this button, which folds away with the bar.
         onPointerDown={(e) => e.preventDefault()}
         tabIndex={-1}
-        size="icon-header"
+        size="control"
+        iconOnly
         variant="outline"
       >
         <XIcon />

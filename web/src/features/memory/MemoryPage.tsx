@@ -38,7 +38,7 @@ import { isOneOf } from "@/lib/oneOf";
 import { TAP_BAND_MIN_W } from "@/lib/tapTarget";
 
 /** A text control drawn at its text, hit at 44px on touch by an invisible `after` (the row above and below are never reached). */
-const TAP = `relative w-fit text-xs text-muted-foreground underline-offset-4 hover:underline ${TAP_BAND_MIN_W}`;
+const TAP = `relative w-fit text-xs ${TAP_BAND_MIN_W}`;
 
 /** A busy control stays focusable (`aria-disabled`, not `disabled`) and at full contrast, its spinner saying it works. */
 const BUSY_FOCUSABLE = "aria-busy:cursor-progress aria-disabled:not-aria-busy:opacity-50";
@@ -95,7 +95,7 @@ function MemoryRowView({
             <Button
               aria-label={`Delete memory row ${row.id}`}
               onClick={() => onDelete(row)}
-              size="xs"
+              size="inline"
               variant="ghost"
             >
               <Trash2Icon />
@@ -110,38 +110,41 @@ function MemoryRowView({
       {cut || kept !== null ? (
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {cut ? (
-            <button
+            <Button
               aria-expanded={open}
               className={TAP}
               onClick={() => setOpen(!open)}
-              type="button"
+              size="flush"
+              variant="subtle"
             >
               {open ? "Show less" : "Show all"}
-            </button>
+            </Button>
           ) : null}
           {kept === null ? null : (
-            <button
+            <Button
               aria-expanded={why === "kept"}
               className={TAP}
               onClick={() => toggleWhy("kept")}
-              type="button"
+              size="flush"
+              variant="subtle"
             >
               Why it stays
-            </button>
+            </Button>
           )}
         </div>
       ) : null}
       {scores === null ? null : (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <p className="text-2xs text-muted-foreground tabular-nums">{scores}</p>
-          <button
+          <Button
             aria-expanded={why === "scores"}
             className={cn(TAP, "text-2xs")}
             onClick={() => toggleWhy("scores")}
-            type="button"
+            size="flush"
+            variant="subtle"
           >
             Why
-          </button>
+          </Button>
         </div>
       )}
       {why === "scores" ? (
@@ -157,9 +160,15 @@ function ReasonDetails({ reason }: { readonly reason: string }) {
   const [open, setOpen] = useState(false);
   return (
     <span className="mt-2 flex flex-col items-center gap-1">
-      <button aria-expanded={open} className={TAP} onClick={() => setOpen(!open)} type="button">
+      <Button
+        aria-expanded={open}
+        className={TAP}
+        onClick={() => setOpen(!open)}
+        size="flush"
+        variant="subtle"
+      >
         Details
-      </button>
+      </Button>
       {open ? <span className="text-xs text-subtle-foreground">{reason}</span> : null}
     </span>
   );
@@ -173,7 +182,7 @@ function RetryButton({
 }: {
   readonly retrying: boolean;
   readonly onRetry: () => void;
-  readonly size?: "sm";
+  readonly size?: "dense";
 }) {
   return (
     <Button
@@ -367,8 +376,8 @@ function MemorySearchForm({
               model.clear();
               searchBox.current?.focus();
             }}
-            size="icon-xs"
-            type="button"
+            size="inline"
+            iconOnly
             variant="ghost"
           >
             <XIcon />
@@ -526,9 +535,9 @@ function MemoryList({
           )}
         </p>
         {model.filtered && !none ? (
-          <button className={TAP} onClick={clearFilters} type="button">
+          <Button className={TAP} onClick={clearFilters} size="flush" variant="subtle">
             Clear filters
-          </button>
+          </Button>
         ) : null}
       </div>
       {model.failure === null ? null : (
@@ -536,7 +545,7 @@ function MemoryList({
           <p>
             <FailureText failure={model.failure} retrying={model.retrying} />
           </p>
-          <RetryButton onRetry={model.retry} retrying={model.retrying} size="sm" />
+          <RetryButton onRetry={model.retry} retrying={model.retrying} size="dense" />
         </div>
       )}
       {rows.length === 0 ? (

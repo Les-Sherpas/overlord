@@ -336,7 +336,8 @@ function ContentsSheet({
         aria-label="Contents of the conversation"
         className="absolute bottom-3 left-3 z-float rounded-md shadow-md pointer-coarse:size-11"
         onClick={() => setOpen(true)}
-        size="icon-sm"
+        size="dense"
+        iconOnly
         variant="outline"
       >
         <TableOfContentsIcon aria-hidden="true" />

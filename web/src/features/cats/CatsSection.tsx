@@ -69,7 +69,8 @@ export function CatsSection() {
                 aria-label={`Remove cat ${n}`}
                 disabled={roster.length <= 1}
                 onClick={() => setCatsRoster(roster.filter((other) => other.id !== cat.id))}
-                size="icon-sm"
+                size="dense"
+                iconOnly
                 variant="ghost"
               >
                 <Trash2Icon />
@@ -79,11 +80,11 @@ export function CatsSection() {
         })}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button disabled={roster.length >= MAX_CATS} onClick={add} size="sm" variant="outline">
+        <Button disabled={roster.length >= MAX_CATS} onClick={add} size="dense" variant="outline">
           <PlusIcon data-icon="inline-start" />
           Add cat
         </Button>
-        <Button onClick={resetCatsRoster} size="sm" variant="outline">
+        <Button onClick={resetCatsRoster} size="dense" variant="outline">
           <RotateCcwIcon data-icon="inline-start" />
           Reset to the four
         </Button>

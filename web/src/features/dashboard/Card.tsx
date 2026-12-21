@@ -2,6 +2,7 @@ import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { cn } from "cn";
 import { GripVerticalIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/atoms/Button";
 import { ROW_FOCUS } from "@/lib/rowFocus";
 import { CiteItem } from "./CiteItem";
 import { useChrome } from "./gridChrome";
@@ -50,18 +51,17 @@ export function Card({
         onPointerUp={chrome?.onPointerEnd}
       >
         {chrome === null ? null : (
-          <button
+          <Button
             aria-label={`Move or resize ${card.item.title}: column ${chrome.cell.col + 1}, row ${chrome.cell.row + 1}, ${chrome.cell.w} by ${chrome.cell.h} cells. Arrow keys move, Shift and arrow keys resize.`}
-            className={cn(
-              ROW_FOCUS,
-              "-ml-1 inline-flex shrink-0 cursor-grab items-center text-subtle-foreground hover:text-foreground pointer-coarse:min-h-11",
-            )}
+            className={cn(ROW_FOCUS, "-ml-1 cursor-grab text-subtle-foreground")}
             data-grip=""
+            iconOnly
             onKeyDown={chrome.onGripKeyDown}
-            type="button"
+            size="inline"
+            variant="quiet"
           >
             <GripVerticalIcon aria-hidden="true" className="size-4" />
-          </button>
+          </Button>
         )}
         <h2 className="ov-card-title">{title}</h2>
         <Handle value={card.item.ref} />

@@ -91,7 +91,7 @@ function SkillsFilter({
         aria-label={`Turn on the ${toOn.length} shown skills that are off`}
         disabled={toOn.length === 0}
         onClick={() => onAll(toOn, true)}
-        size="sm"
+        size="dense"
         variant="outline"
       >
         All on
@@ -100,7 +100,7 @@ function SkillsFilter({
         aria-label={`Turn off the ${toOff.length} shown skills that are on`}
         disabled={toOff.length === 0}
         onClick={() => onAll(toOff, false)}
-        size="sm"
+        size="dense"
         variant="outline"
       >
         All off

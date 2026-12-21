@@ -21,7 +21,7 @@ function Entries({ count }: { readonly count: number }) {
           key={entry}
         >
           <span className="min-w-0 truncate">{entry}</span>
-          <Button size="sm" variant="outline">
+          <Button size="dense" variant="outline">
             Clear
           </Button>
         </li>

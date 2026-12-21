@@ -12,7 +12,7 @@ import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { CpuIcon } from "lucide-react";
-import { buttonVariants } from "@/components/atoms/Button";
+import { Button, buttonVariants } from "@/components/atoms/Button";
 import { MeterBar } from "@/components/atoms/MeterBar";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/atoms/Popover";
 import { EmptyState } from "@/components/molecules/EmptyState";
@@ -77,9 +77,9 @@ function Meter({
         <PopoverTrigger
           openOnHover={true}
           render={
-            <button
-              className={`relative flex cursor-default items-baseline justify-between gap-2 rounded-sm text-left text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:flex-col max-sm:items-start max-sm:gap-0 ${TAP_BAND}`}
-              type="button"
+            <Button
+              className={`relative flex cursor-default items-baseline justify-between gap-2 rounded-sm text-left text-xs max-sm:flex-col max-sm:items-start max-sm:gap-0 ${TAP_BAND}`}
+              variant="bare"
             />
           }
         >

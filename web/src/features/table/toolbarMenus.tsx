@@ -117,7 +117,7 @@ export function FilterMenu<T extends RowData>({
               active > 0 &&
                 "@max-3xl/toolbar:bg-accent @max-3xl/toolbar:text-accent-foreground @max-3xl/toolbar:hover:text-accent-foreground @max-3xl/toolbar:aria-expanded:text-accent-foreground",
             )}
-            size="header"
+            size="control"
             variant="outline"
           >
             <PlusIcon className="@max-3xl/toolbar:hidden" />
@@ -356,7 +356,7 @@ export function ViewMenu<T extends RowData>({
               holds &&
                 "bg-accent text-accent-foreground @max-3xl/toolbar:text-accent-foreground @max-3xl/toolbar:hover:text-accent-foreground @max-3xl/toolbar:aria-expanded:text-accent-foreground",
             )}
-            size="header"
+            size="control"
             variant="outline"
           >
             <SlidersHorizontalIcon />

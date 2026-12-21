@@ -121,7 +121,7 @@ function FilterMenu({
               narrowing &&
                 "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
             )}
-            size="header"
+            size="control"
             variant={narrowing ? "outline" : "ghost"}
           >
             <span
@@ -182,7 +182,7 @@ function MoreFilters({
               "shrink-0",
               on && "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
             )}
-            size="header"
+            size="control"
             variant={on ? "outline" : "ghost"}
           >
             More filters
@@ -247,7 +247,7 @@ function NeedsReplyChip({
         on && "border-accent-border bg-accent text-accent-foreground hover:bg-accent/80",
       )}
       onClick={() => onView(withNeedsReply(view, !on))}
-      size="header"
+      size="control"
       title={
         on
           ? `Showing the messages waiting on your reply: click for every ${word(vocab, "todo")} again`
@@ -314,7 +314,7 @@ export function InboxFilters({
               needsReplyOn(view) ? withNeedsReply(view, false) : { ...view, filters: defaults },
             )
           }
-          size="header"
+          size="control"
           variant="ghost"
         >
           <RotateCcwIcon /> Reset to default

@@ -16,7 +16,8 @@ export function DockFullScreen() {
     <Button
       aria-label={full ? "Side view" : "Full screen"}
       onClick={() => dock.setFull(!full)}
-      size="icon-sm"
+      size="dense"
+      iconOnly
       title={full ? "Side view" : "Full screen"}
       variant="outline"
     >

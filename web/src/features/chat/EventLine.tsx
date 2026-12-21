@@ -2,6 +2,7 @@ import { useRowOpen } from "@overlord/core/chat/openRows";
 import { cn } from "cn";
 import { ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Tip } from "@/components/atoms/Tooltip";
 
 /** An opened row's prose (a message's words, a thought): the chat's label size, its line breaks kept. */
@@ -151,21 +152,21 @@ export function EventLine({
       >
         {opens ? (
           <Tip text={title}>
-            <button
+            <Button
               aria-controls={drawn ? `${id}-body` : undefined}
               aria-expanded={open}
               className={cn(
-                "group/event flex min-w-0 flex-1 cursor-pointer gap-1.5 self-stretch rounded-sm text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                "group/event flex min-w-0 flex-1 cursor-pointer gap-1.5 self-stretch rounded-sm text-left hover:text-foreground",
                 wrapped ? "items-start" : "items-center",
               )}
               onClick={() => {
                 clicked.current = true;
                 setOpen(!open);
               }}
-              type="button"
+              variant="bare"
             >
               {line}
-            </button>
+            </Button>
           </Tip>
         ) : (
           <Tip text={title}>

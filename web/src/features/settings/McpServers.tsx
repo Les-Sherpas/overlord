@@ -177,7 +177,7 @@ function WaitingLogin({
               placeholder="http://localhost:…/callback?code=…"
               value={address}
             />
-            <Button disabled={finishing || address.trim() === ""} size="sm" type="submit">
+            <Button disabled={finishing || address.trim() === ""} size="dense" type="submit">
               Finish login
             </Button>
           </div>
@@ -224,7 +224,7 @@ function ServerRow({
       <fieldset aria-label={`${server.name} controls`} className={cn("ms-auto", CONTROL_COLUMNS)}>
         <div className="flex justify-end">
           {login === "log-in" ? (
-            <Button disabled={busy} onClick={onLogin} size="sm">
+            <Button disabled={busy} onClick={onLogin} size="dense">
               Log in
             </Button>
           ) : login === "log-in-again" ? (
@@ -234,7 +234,8 @@ function ServerRow({
                   <Button
                     aria-label={`More actions for ${server.name}`}
                     disabled={busy}
-                    size="icon-sm"
+                    size="dense"
+                    iconOnly
                     variant="ghost"
                   />
                 }
@@ -252,7 +253,8 @@ function ServerRow({
           className="text-destructive hover:text-destructive"
           disabled={busy}
           onClick={onRemove}
-          size="icon-sm"
+          size="dense"
+          iconOnly
           variant="ghost"
         >
           <Trash2Icon aria-hidden="true" />
@@ -453,7 +455,7 @@ function AddServerDialog({
             <Button
               aria-pressed={stdio}
               onClick={() => set({ transport: "stdio" })}
-              size="sm"
+              size="dense"
               type="button"
               variant={stdio ? "default" : "outline"}
             >
@@ -462,7 +464,7 @@ function AddServerDialog({
             <Button
               aria-pressed={!stdio}
               onClick={() => set({ transport: "http" })}
-              size="sm"
+              size="dense"
               type="button"
               variant={stdio ? "outline" : "default"}
             >
@@ -508,7 +510,7 @@ export function McpServers() {
             page.clearFailure();
             setAdding(true);
           }}
-          size="sm"
+          size="dense"
         >
           <PlusIcon aria-hidden="true" />
           Add server

@@ -190,7 +190,7 @@ function Earlier({ history, load }: { readonly history: History; readonly load: 
         <Button
           disabled={history.loading}
           onClick={load}
-          size="sm"
+          size="dense"
           title={`${history.above} lines of the session above`}
           variant="outline"
         >
@@ -550,7 +550,7 @@ export function Transcript({
                       });
                     }
                   }}
-                  size="sm"
+                  size="dense"
                   title="Back to the start of this reply"
                   variant="outline"
                 >
@@ -564,7 +564,7 @@ export function Transcript({
                 <Button
                   className="rounded-md shadow-md pointer-coarse:h-11"
                   onClick={() => scrollToEnd(scrollBehavior())}
-                  size="sm"
+                  size="dense"
                   title="Jump to the latest message and follow it"
                   variant="outline"
                 >

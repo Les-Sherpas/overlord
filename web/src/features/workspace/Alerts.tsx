@@ -88,7 +88,7 @@ export function AskMain({
         })
       }
       data-reader-primary={primary ? "" : undefined}
-      size="sm"
+      size="dense"
       variant={primary ? "default" : "outline"}
     >
       {capitalise(remedy.verb)}
@@ -164,7 +164,7 @@ function AlertRow({
               aria-expanded={more}
               className="pointer-coarse:h-11"
               onClick={() => setMore(!more)}
-              size="sm"
+              size="dense"
               variant="ghost"
             >
               Details
@@ -184,7 +184,8 @@ function AlertRow({
                 run: () => dismissAlerts(project, alert.keys),
               })
             }
-            size="icon-sm"
+            size="dense"
+            iconOnly
             title="Dismiss until it recurs"
             variant="ghost"
           >

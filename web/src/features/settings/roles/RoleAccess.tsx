@@ -65,7 +65,7 @@ function Names({
               aria-expanded={all}
               className="h-6 px-1.5 text-xs pointer-coarse:min-h-11"
               onClick={() => setAll(!all)}
-              size="sm"
+              size="dense"
               variant="ghost"
             >
               {all ? "Show fewer" : `Show all ${names.length}`}
@@ -167,7 +167,7 @@ export function RoleAccess({
           <span className="text-muted-foreground">
             The installed servers and skills could not be read: {access.error}
           </span>
-          <Button disabled={access.retrying} onClick={access.retry} size="sm" variant="outline">
+          <Button disabled={access.retrying} onClick={access.retry} size="dense" variant="outline">
             {access.retrying ? "Reading…" : "Try again"}
           </Button>
         </div>

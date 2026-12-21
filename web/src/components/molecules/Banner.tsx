@@ -45,7 +45,8 @@ export function Banner({
         aria-label={dismissLabel}
         className="shrink-0"
         onClick={onDismiss}
-        size="icon-sm"
+        size="dense"
+        iconOnly
         title="Dismiss"
         variant="ghost"
       >

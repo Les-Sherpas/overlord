@@ -75,7 +75,7 @@ export function RoleFinalPrompt({
         <p>
           Couldn't read the {roleId} role's prompt: {messageOf(read.error)}
         </p>
-        <Button onClick={() => void read.refetch()} size="sm" variant="outline">
+        <Button onClick={() => void read.refetch()} size="dense" variant="outline">
           <RotateCwIcon aria-hidden="true" />
           Read again
         </Button>
@@ -96,7 +96,7 @@ export function RoleFinalPrompt({
           <span className={META}>Preview · Overlord's part, for a stand-in session</span>
           <SizeLine text={view.text} />
           <span className="ml-auto">
-            <CopyButton label={`the ${roleId} role's prompt`} size="sm" text={view.text}>
+            <CopyButton label={`the ${roleId} role's prompt`} size="dense" text={view.text}>
               Copy
             </CopyButton>
           </span>

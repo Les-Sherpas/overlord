@@ -24,7 +24,7 @@ const meta = {
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button aria-label="Actions" size="icon" variant="outline">
+          <Button aria-label="Actions" size="control" iconOnly variant="outline">
             <MoreHorizontalIcon aria-hidden="true" />
           </Button>
         }
