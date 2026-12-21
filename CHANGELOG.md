@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.2.0](https://github.com/Les-Sherpas/overlord/compare/v17.1.0...v17.2.0) (2026-12-21)
+
+
+### Features
+
+* **nodes:** the main session runs commands on a Mac itself (host-exec) ([#414](https://github.com/Les-Sherpas/overlord/issues/414)) ([d06b765](https://github.com/Les-Sherpas/overlord/commit/d06b7653913a92e550825bc1266233124b8d5e48))
+* **vault:** sessions create vault items after Touch ID on the Mac ([#416](https://github.com/Les-Sherpas/overlord/issues/416)) ([b03434d](https://github.com/Les-Sherpas/overlord/commit/b03434d1dc6c463b3f235ea56fe707c9ce4e772f))
+
 ## [17.1.0](https://github.com/Les-Sherpas/overlord/compare/v17.0.0...v17.1.0) (2026-12-20)
 
 
