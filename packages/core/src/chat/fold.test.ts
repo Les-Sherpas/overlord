@@ -1529,3 +1529,137 @@ describe("messageEntries", () => {
     expect(keys({ content: "hi", role: "user" })).toEqual([null]);
   });
 });
+
+describe("compaction", () => {
+  it("folds an automatic pass: a running row, then its outcome and counts", () => {
+    let state = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "threshold", action: "context-full" }),
+      AT,
+    );
+    const running = state.compactions.filter((c) => c.outcome === "running");
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({ method: "soft", reason: "threshold", startedAt: AT });
+    // The running pass draws a compaction row.
+    expect(drawnRows(state).map((r) => (r.kind === "message" ? r.entry.role : null))).toContain(
+      "compaction",
+    );
+    state = fold(
+      state,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "context-full",
+        aborted: false,
+        willRetry: false,
+        result: { firstKeptEntryId: "e9", summary: "s", tokensBefore: 48_210 },
+      }),
+      AT + 5_000,
+    );
+    expect(state.compactions).toHaveLength(1);
+    expect(state.compactions[0]).toMatchObject({
+      endedAt: AT + 5_000,
+      method: "soft",
+      outcome: "done",
+      tokensBefore: 48_210,
+    });
+  });
+
+  it("folds a manual pass, naming the mode of a `/compact <mode>`", () => {
+    let state = fold(
+      initial([]),
+      agentFrame(1, { type: "manual_compaction_start", mode: "handoff" }),
+      AT,
+    );
+    expect(state.compactions[0]).toMatchObject({ mode: "handoff", reason: "manual" });
+    state = fold(
+      state,
+      agentFrame(2, {
+        type: "manual_compaction_end",
+        aborted: false,
+        skipped: true,
+        errorMessage: "Already compacted",
+      }),
+      AT,
+    );
+    expect(state.compactions[0]).toMatchObject({
+      error: "Already compacted",
+      outcome: "skipped",
+    });
+  });
+
+  it("shows an aborted and a failed pass, never silently", () => {
+    let aborted = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "overflow", action: "shake" }),
+      AT,
+    );
+    aborted = fold(
+      aborted,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "shake",
+        aborted: true,
+        willRetry: false,
+      }),
+      AT,
+    );
+    expect(aborted.compactions[0]).toMatchObject({ method: "shake", outcome: "aborted" });
+
+    let failed = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "idle", action: "handoff" }),
+      AT,
+    );
+    failed = fold(
+      failed,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "handoff",
+        aborted: false,
+        willRetry: true,
+        errorMessage: "Handoff timed out after 30s",
+      }),
+      AT,
+    );
+    expect(failed.compactions[0]).toMatchObject({
+      error: "Handoff timed out after 30s",
+      outcome: "failed",
+      willRetry: true,
+    });
+  });
+
+  it("drops a live pass once its committed entry lands", () => {
+    let state = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "idle", action: "soft" }),
+      AT,
+    );
+    state = fold(
+      state,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "soft",
+        aborted: false,
+        willRetry: false,
+      }),
+      AT,
+    );
+    expect(state.compactions).toHaveLength(1);
+    state = fold(
+      state,
+      entryFrame("100:9:e1", {
+        at: AT,
+        compaction: { method: "soft", outcome: "done", tokens_before: 100 },
+        id: "e1",
+        key: null,
+        role: "compaction",
+        text: "",
+        ts: null,
+      }),
+      AT,
+    );
+    // The committed line draws it now: the live pass is gone.
+    expect(state.compactions).toHaveLength(0);
+    expect(state.entries.at(-1)?.role).toBe("compaction");
+  });
+});

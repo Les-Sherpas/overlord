@@ -244,6 +244,29 @@ async fn a_form_a_watcher_a_running_call_a_reported_turn_a_recent_use_or_the_mai
     }
 }
 
+/// A compacting child (nobody watching): the sweep asks it before stopping it, reads `isCompacting`, and leaves it
+/// running; once the pass ends a grace from there hibernates it.
+#[tokio::test]
+async fn a_compacting_child_is_not_hibernated_until_the_pass_ends() {
+    let fake = Fake::new().with("FAKE_AGENT_COMPACTING", "1");
+    let clock = FakeClock::new(T0);
+    let (sup, _) = sleepy(&fake, &clock, |_| {});
+    started(&sup, &fake).await;
+    assert!(
+        sup.status(SESSION)
+            .await
+            .unwrap()
+            .status
+            .unwrap()
+            .compacting
+    );
+    clock.advance(GRACE * 2);
+    assert_eq!(sup.hibernate_idle().await, NONE, "a compaction");
+    // The process is the same: nothing restarted it.
+    assert_eq!(argvs(&fake).len(), 1);
+    sup.stop(SESSION).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_prompt_to_a_hibernated_session_resumes_it_on_its_session_file_then_delivers() {
     let fake = Fake::new();

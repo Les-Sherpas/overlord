@@ -81,7 +81,9 @@ pub const WATCH_LINGER: Duration = Duration::from_secs(120);
 pub const IDLE_SWEEP: Duration = Duration::from_secs(30);
 /// The longest a quiet-point restart waits for the running tool calls to end.
 pub const QUIET_BOUND: Duration = Duration::from_mins(15);
-/// The session events every child forwards, watched or not (plan decision 2): the running tool calls.
+/// The session events every child forwards, watched or not (plan decision 2): the running tool calls. A compaction is
+/// not here: an unwatched child's `isCompacting` is read from `get_state`, which the status and the idle sweep both
+/// call ([`Supervisor::status`], [`Supervisor::hibernate_idle`]), and its bounds hold the hibernation off it.
 pub const QUIET_EVENTS: [&str; 3] = [
     "tool_execution_start",
     "tool_execution_end",
@@ -327,13 +329,16 @@ impl Entry {
             || !self.spec.append_system_prompt.is_empty()
     }
 
-    /// Its child runs ready and does nothing the host can see: no form, no tool call, no request in flight, nobody
-    /// watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the agent's to say.
+    /// Its child runs ready and does nothing the host can see: no form, no tool call, no compaction, no request in
+    /// flight, nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
+    /// agent's to say. A compacting child is not idle: stopping it would cut the pass (and, for `remote`, leave the
+    /// provider's own compaction half-applied).
     fn idle(&self) -> bool {
         self.child.is_some()
             && self.ready
             && !self.stopping
             && self.start_error.is_none()
+            && !self.compacting
             && self.forms.is_empty()
             && self.calls.is_empty()
             && self.pending.is_empty()

@@ -22,6 +22,21 @@ import { revealRow } from "./useTranscriptWindow";
 
 const SESSION = "SpongyTesla";
 
+/** The session's status, which the chat reads for its context share (and its running-compaction row). */
+const STATUS = {
+  asks: [],
+  compacting: false,
+  context: { percent: 31, tokens: 62_000, window: 200_000 },
+  main: false,
+  profile: "worker",
+  ready: true,
+  running: true,
+  session: SESSION,
+  session_file: "s",
+  workspace: "/p",
+  working: false,
+} as const;
+
 /** A log whose first page holds only the end, and whose page above lands when asked. */
 function Landing() {
   const [page, setPage] = useState({
@@ -55,6 +70,7 @@ function Landing() {
 /** The workspace's sessions: Lead's omp answers `agent://75372`. */
 beforeEach(() => {
   serve({
+    [`GET /api/sessions/${SESSION}/status`]: () => STATUS,
     "GET /api/sessions": () => [
       {
         main: true,
@@ -431,6 +447,7 @@ describe("a session's chat lenses", () => {
 
   it("draw the lens live in the flow, and an earlier entry of the same id as replaced", async () => {
     serve({
+      [`GET /api/sessions/${SESSION}/status`]: () => STATUS,
       "GET /api/snapshot": () => snapshotFixture,
       "GET /api/egress": () => ({ hosts: [], secrets: [] }),
       "GET /api/lenses/:id": () => ({
@@ -466,6 +483,7 @@ describe("a session's chat lenses", () => {
 describe("a chat lens set outside a tool call", () => {
   it("draws in the chat at its first set time though no lens_set call of the transcript anchors it", async () => {
     serve({
+      [`GET /api/sessions/${SESSION}/status`]: () => STATUS,
       "GET /api/snapshot": () => snapshotFixture,
       "GET /api/egress": () => ({ hosts: [], secrets: [] }),
       "GET /api/lenses": () => ({

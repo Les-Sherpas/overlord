@@ -13,6 +13,7 @@ import {
   MOTION_EASE_MOVE,
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
+import { useContextReading } from "@overlord/core/usage/useContextReading";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpToLineIcon, MessagesSquareIcon } from "lucide-react";
@@ -60,7 +61,9 @@ function pullUp(turns: readonly Turn[], i: number): string {
 function edge(turn: Turn, side: "start" | "end"): "meta" | "bubble" | "prose" {
   if (turn.kind === "one") {
     const { role } = turn.row.entry;
-    return role === "notice" || role === "irc" ? "meta" : "bubble";
+    // A harness record (a notice, another agent's message, a compaction divider) is a one-line row: it pulls up
+    // against the rows around it, never taking the gap a bubble does.
+    return role === "notice" || role === "irc" || role === "compaction" ? "meta" : "bubble";
   }
   const row = side === "start" ? turn.rows[0] : turn.rows.at(-1);
   return row?.kind === "group" ? "meta" : "prose";
@@ -323,11 +326,15 @@ export function Transcript({
   // The chat's stored lenses: one set from a shell or a script has no `lens_set` call to draw it in place of, so the
   // model draws it where it was first set.
   const stored = useQuery(lensesQuery(project, { placement: "chat", session }));
+  // A compaction running now, as the session's status reports it: the model stands a row in for one this page joined
+  // after, whose start event it never saw.
+  const reading = useContextReading(session, project);
   const { revised, streaming, turns } = useTranscriptModel(
     state,
     // Held back until the transcript is read: before that, a lens a call anchors would show as unanchored.
     loading ? NO_LENSES : (stored.data?.lenses ?? NO_LENSES),
     !history.more,
+    reading?.compacting === true,
   );
   // An empty log reads as an empty conversation only once the transcript has been read, and its start is held; before
   // that any absence is a wait.
