@@ -316,9 +316,9 @@ describe("the Roles & jobs page", () => {
       .map((li) => li.textContent);
     // A turn is said as one: on a phone no column title stands above it.
     expect(lines).toEqual([
-      "Merge slot #452o/r#552 · Ann · t452calledturn nowdue in 20m",
-      "Merge slot #453o/r#553 · Bob · t453readyturn 2nd",
-      "Merge slot #454o/r#554 · Ann · t454its gatepreparing—ETA 5m",
+      "Merge slot #452Pull request o/r#552 · Ann · t452calledturn nowdue in 20m",
+      "Merge slot #453Pull request o/r#553 · Bob · t453readyturn 2nd",
+      "Merge slot #454Pull request o/r#554 · Ann · t454its gatepreparing—ETA 5m",
       "Merge slot #455no PR yet · Ann · t455its pull requestordered—ETA 20m",
     ]);
   });

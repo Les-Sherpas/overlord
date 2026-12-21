@@ -83,7 +83,7 @@ function LinkEntry({ link }: { readonly link: TaskLink }) {
           className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground text-xs"
           data-slot="ticket-link-slot"
         >
-          <span aria-hidden="true" className="contents">
+          <span aria-hidden="true" className="inline-flex items-center gap-x-1.5">
             <MergeSlotTag number={detail.slotNumber} />
             <span>{detail.slotState}</span>
           </span>
