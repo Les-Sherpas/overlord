@@ -21,7 +21,7 @@ use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
 use crate::date_parse::date_parse;
-use crate::lenses::rules::{LENS_SET, chat_lens_call};
+use crate::lenses::rules::{LENS_SET, QUESTION, chat_lens_call};
 
 /// The main session's `ask` tool: its HTML form, drawn as an answerable card.
 pub const ASK: &str = "ask";
@@ -607,7 +607,10 @@ fn result_entries(m: &Entry, base: &Base, blobs: &Path) -> Vec<TranscriptEntry> 
     let failed = m.get("isError") == Some(&Value::Bool(true));
     // A shown ask's, lens's or card's result says nothing the user needs: what it drew replaces it. A refused one stays,
     // as a failed call.
-    if tool.is_some_and(|t| t == ASK || t == TICKET_CARD || LENS_SET.contains(&t)) && !failed {
+    if tool.is_some_and(|t| {
+        t == ASK || t == TICKET_CARD || LENS_SET.contains(&t) || QUESTION.contains(&t)
+    }) && !failed
+    {
         return Vec::new();
     }
     let Some(call_id) = m.get("toolCallId").and_then(Value::as_str) else {
@@ -964,6 +967,27 @@ mod tests {
                 "a refused lens call keeps its failed result"
             );
         }
+    }
+
+    /// A `question` call stays a tool line, never a lens; its result that went through is not drawn, a failed one is.
+    #[test]
+    fn a_question_call_is_a_tool_line_and_its_good_result_is_not_drawn() {
+        let call = json!({
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": "q1", "name": "question",
+                         "arguments": {"id": "ship", "title": "Ship?", "placement": "chat"}}],
+        });
+        let drawn = message_entries(call.as_object().unwrap(), Some("e1"), None, Path::new("/"));
+        assert_eq!(
+            serde_json::to_value(&drawn[0]).unwrap()["role"],
+            json!("tool")
+        );
+        let result = |failed: bool| {
+            let m = json!({"role": "toolResult", "toolCallId": "q1", "toolName": "question",
+                           "isError": failed, "content": [{"type": "text", "text": "{}"}]});
+            message_entries(m.as_object().unwrap(), Some("e2"), None, Path::new("/")).len()
+        };
+        assert_eq!((result(false), result(true)), (0, 1));
     }
 
     fn custom(details: &Value) -> ReadEntry {

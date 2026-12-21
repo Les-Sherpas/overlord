@@ -956,7 +956,7 @@ describe("a question call", () => {
     type: "toolCall" as const,
   });
 
-  it("stays a tool line, never a lens: a question lives in the Questions panel", () => {
+  it("stays a tool line, never a lens (a question lives in the Questions panel), and its result is not drawn", () => {
     const message = {
       content: [
         call(
@@ -987,7 +987,8 @@ describe("a question call", () => {
       toolCallId: "q1",
       toolName: "mcp__overlord_question",
     };
-    expect(messageEntries(result).map((e) => e.role)).toEqual(["result"]);
+    expect(messageEntries(result)).toEqual([]);
+    expect(messageEntries({ ...result, isError: true }).map((e) => e.role)).toEqual(["result"]);
   });
 });
 

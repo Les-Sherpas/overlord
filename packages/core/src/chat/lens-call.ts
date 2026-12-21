@@ -7,6 +7,9 @@
 /** The tool as the main session sees it (through the MCP connector), and as the CLI names it. */
 export const LENS_SET_TOOLS: ReadonlySet<string> = new Set(["mcp__overlord_lens_set", "lens_set"]);
 
+/** The `question` tool: its call stays a tool line (a question lives in the Questions panel), its result is not drawn. */
+export const QUESTION_TOOLS: ReadonlySet<string> = new Set(["mcp__overlord_question", "question"]);
+
 const MAX_ID = 64;
 const MAX_TITLE = 120;
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;

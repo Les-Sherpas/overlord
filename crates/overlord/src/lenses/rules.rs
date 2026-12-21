@@ -33,6 +33,8 @@ pub fn is_lens_id(id: &str) -> bool {
 /// The tools whose call the chat draws as a lens: `lens_set` (a chat lens only), MCP-named or bare. A `question` is
 /// not one: it lives in the Questions panel.
 pub const LENS_SET: [&str; 2] = ["mcp__overlord_lens_set", "lens_set"];
+/// The `question` tool: its call stays a tool line, and its answered-at-once result is not drawn.
+pub const QUESTION: [&str; 2] = ["mcp__overlord_question", "question"];
 
 /// The id and title of a call the chat draws in place of its tool line: a chat `lens_set` (tool `name`) whose id and
 /// title pass the lens rule; `None` for any other call, a `question` included.

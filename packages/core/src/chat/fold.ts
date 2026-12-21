@@ -16,7 +16,7 @@ import type {
 import { z } from "zod";
 import { ASK, formProblem } from "./ask";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
-import { chatLensOf, LENS_SET_TOOLS } from "./lens-call";
+import { chatLensOf, LENS_SET_TOOLS, QUESTION_TOOLS } from "./lens-call";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
 
 /** Pictures as an entry carries them: base64 and their type. */
@@ -929,7 +929,8 @@ function resultEntries(m: AgentMessage, base: Base): TranscriptEntry[] {
   if (
     (m.toolName === ASK ||
       m.toolName === TICKET_CARD ||
-      (m.toolName !== undefined && LENS_SET_TOOLS.has(m.toolName))) &&
+      (m.toolName !== undefined &&
+        (LENS_SET_TOOLS.has(m.toolName) || QUESTION_TOOLS.has(m.toolName)))) &&
     m.isError !== true
   ) {
     return [];
