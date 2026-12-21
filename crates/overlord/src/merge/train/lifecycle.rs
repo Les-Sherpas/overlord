@@ -170,9 +170,9 @@ pub fn move_driver_in(
 
 /// Whether `slot` is the one slot that becomes the pull request of the train `from` declared on its base: among the
 /// live slots on that base no train carries, held by `from` or of `slot`'s ticket, the one on branch `train/<slug>`
-/// (its pending link's or its pull request's, the branch brief rule `merge-train` builds on; the lowest number if
-/// several are), else the only one. The set counts the ticket's slots whether moved yet or not, so the answer never
-/// depends on the order a ticket's slots move in.
+/// (its pending link's or its pull request's, the branch `merge_train_declare` tells the driver to build; the lowest
+/// number if several are), else the only one. The set counts the ticket's slots whether moved yet or not, so the
+/// answer never depends on the order a ticket's slots move in.
 fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
     let rows: Vec<(i64, bool)> = db
         .conn()

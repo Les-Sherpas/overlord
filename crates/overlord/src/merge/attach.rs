@@ -467,9 +467,10 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
 
 - {line}{train}{carried}
 
-Overlord marks it ready once \
-         its head is self-reviewed with no finding open (`merge_review`) and every check on it is green; \
-         `merge_update` with `hold: true` keeps it back.",
+Run your gate on that head, then \
+         self-review it and record it (`merge_review`): overlord marks it ready once its head is self-reviewed with \
+         no finding open and every check on it is green; `merge_update` with `hold: true` keeps it back. Each head \
+         you push, a fix of what the land sends back included, needs the gate and a new self-review.",
         slot.label(),
         name = slot.name(),
         head = short(&slot.head_sha),
@@ -522,10 +523,11 @@ pub async fn attach_found(
     match attach_pr(c, slot, pr, OVERLORD).await {
         Ok(attached) => {
             let body = format!(
-                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Self-review \
-                 the head (omp's reviewer or open-code-review), fix what it finds and record it (`merge_review`): \
-                 overlord marks the slot ready once that head is reviewed clean and every check on it is green \
-                 (`merge_update` with `hold: true` and a `reason` keeps it back).",
+                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Run your \
+                 gate on that head, then self-review it (omp's reviewer or open-code-review), fix what it finds and \
+                 record it (`merge_review`): overlord marks the slot ready once that head is reviewed clean and every \
+                 check on it is green (`merge_update` with `hold: true` and a `reason` keeps it back). Each head you \
+                 push, a fix of what the land sends back included, needs the gate and a new self-review.",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

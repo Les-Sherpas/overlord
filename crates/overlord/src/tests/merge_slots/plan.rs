@@ -757,7 +757,8 @@ fn auto_merge_no_keeps_ready_slots_out_of_the_order_and_ask_lists_them_callable_
     assert_eq!(held.callable, Vec::<i64>::new());
     assert_eq!(
         waiting(&held, deploying),
-        "merge.auto-merge is no: the user sets it to yes or ask (a merge there deploys)"
+        "merge.auto-merge is no: the user sets it to yes or ask (a merge there deploys); tell the main session \
+         once, naming the slots that wait"
     );
 
     crate::store::stored::store_value(&db, KEY, "merge.auto-merge", "ask", T0).unwrap();

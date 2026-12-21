@@ -6,11 +6,11 @@
 //! Main session   Common → Delegate to omp → Lead System → Lead Personality
 //! Worker         Common → Merge → Peers → Delivery basics → Delegate to omp → Worker
 //! Documentalist  Common → Peers → Documentalist
-//! Orchestrator   Common → Merge → Peers → Delivery basics → Orchestrator
+//! Orchestrator   Common → Peers → Orchestrator
 //! ```
 //!
-//! Each rule a part cites by id (``rule `gate` ``) is one its readers' stacks hold: Delivery basics is shared so the
-//! orchestrator's citation of its rules resolves, Delegate to omp so the Lead System's does.
+//! Each rule a part cites by id (``rule `gate` ``) is one its readers' stacks hold: Delegate to omp is shared so the
+//! Lead System's citation of its rule resolves.
 //!
 //! A workspace may set its own (`role_stacks`); without a row a role reads the shipped one. A session's prompt file is
 //! the fixed section, then each part of its stack rendered with the one value set (`brief::prompt_values`), one line
@@ -60,15 +60,14 @@ impl Include {
     }
 }
 
-/// The stack the binary ships for `role`: Common, the shared parts the role reads, then the role's own parts. The main
-/// session never merges and a documentalist never opens the delivery cycle: neither reads the merge procedure or
-/// delivery basics; the main session's peers are its Lead System's.
+/// The stack the binary ships for `role`: Common, the shared parts the role reads, then the role's own parts. Only the
+/// worker opens pull requests: only it reads the merge procedure and delivery basics; the main session's peers are its
+/// Lead System's.
 pub fn shipped_stack(role: Profile) -> Vec<Include> {
     let shared: &[&str] = match role {
         Profile::Lead => &[DELEGATE_TO_OMP],
         Profile::Worker => &[MERGE, PEERS, DELIVERY_BASICS, DELEGATE_TO_OMP],
-        Profile::Documentalist => &[PEERS],
-        Profile::Orchestrator => &[MERGE, PEERS, DELIVERY_BASICS],
+        Profile::Documentalist | Profile::Orchestrator => &[PEERS],
     };
     let own: &[&str] = match role {
         Profile::Lead => &[Profile::Lead.prompt_id(), LEAD_PERSONALITY_PROMPT_ID],
@@ -877,22 +876,13 @@ mod tests {
         );
         assert_eq!(
             ids(&shipped_stack(Profile::Orchestrator)),
-            [
-                "common",
-                "merge",
-                "peers",
-                "delivery-basics",
-                "orchestrator"
-            ]
+            ["common", "peers", "orchestrator"]
         );
-        assert_eq!(
-            readers_of(&db, KEY, "merge").unwrap(),
-            [Profile::Worker, Profile::Orchestrator]
-        );
+        assert_eq!(readers_of(&db, KEY, "merge").unwrap(), [Profile::Worker]);
     }
 
-    /// A rule a shipped part cites by id is one its reader's stack reads: the shared parts carry the worker's rules the
-    /// merge procedure, the orchestrator and the Lead System cite, and no part cites a rule only another role reads.
+    /// A rule a shipped part cites by id is one its reader's stack reads: the shared parts carry the rules the Lead
+    /// System cites, and no part cites a rule only another role reads.
     #[test]
     fn every_shipped_stack_reads_the_rules_its_parts_cite() {
         let db = world();
@@ -954,7 +944,7 @@ mod tests {
             &db,
             KEY,
             w,
-            &[inc("common", &["voice"]), inc("worker", &["memory"])],
+            &[inc("common", &["voice"]), inc("worker", &["credentials"])],
         )
         .unwrap();
     }

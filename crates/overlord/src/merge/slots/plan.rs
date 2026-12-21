@@ -150,7 +150,8 @@ fn out_of_order_reason(
     if mode == AutoMerge::No {
         return Ok(Some((
             format!(
-                "merge.auto-merge is no: the user sets it to yes or ask ({})",
+                "merge.auto-merge is no: the user sets it to yes or ask ({}); tell the main session once, naming the \
+                 slots that wait",
                 deploy_effect(db, key, slot)?
             ),
             None,
