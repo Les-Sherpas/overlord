@@ -180,7 +180,7 @@ id = "profiles"
 text = '''
 `dispatch` takes a `profile`, which decides the session that works the {{ t_ticket }}:
 - **`worker`** (the default): code, fixes, features, anything that changes a repository. It gets a worktree and a branch
-  and delivers through a pull request and a merge slot, reviewing its own work before the merge.
+  and delivers through a pull request and a merge slot; overlord reviews each head it pushes before the merge.
 - **`documentalist`**: reports, documents, lavish artifacts, research, audits, design drafts, answers to "show me" and
   any work whose output is something the user reads, not a change to merge. It gets a scratch directory, no worktree
   and no branch, iterates with {{ USER }} on the artifact, and commits, pushes and merges nothing; the guard refuses

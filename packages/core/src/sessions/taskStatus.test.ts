@@ -91,6 +91,7 @@ describe("taskStatusKeyOf", () => {
     ["ci_failing", "checks-red"],
     ["ci_running", "checks"],
     ["merge_preparing", "merge"],
+    ["merge_needs_review", "merge"],
     ["merge_call", "merge"],
     ["merge_called", "merge"],
     ["merge_expired", "merge"],

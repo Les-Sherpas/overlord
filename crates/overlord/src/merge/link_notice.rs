@@ -246,9 +246,9 @@ pub async fn tell_check_red(
     );
     let prose = format!(
         "{} failed on the head {} of your pull request `{}#{pr}` (slot {}). Fixing it comes before anything else: read \
-         the failure below, fix it and push, self-review the new head and record it (`merge_review`); overlord marks the \
-         slot ready once every check on it is green. A red head is never called. This is said once for this head and \
-         check.\n\n{}",
+         the failure below, fix it and push; overlord reviews the new head and marks the slot ready once that review \
+         left no finding open and every check on it is green. A red head is never called. This is said once for this \
+         head and check.\n\n{}",
         check.name,
         short(head),
         slot.repo,

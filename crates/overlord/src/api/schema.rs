@@ -276,6 +276,7 @@ pub enum WaitingKind {
     MergeExpired,
     BaseBusy,
     MergePreparing,
+    MergeNeedsReview,
     MergeCall,
     CiRunning,
     Unknown,

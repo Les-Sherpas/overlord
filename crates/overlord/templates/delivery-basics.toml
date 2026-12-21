@@ -1,7 +1,7 @@
 [header]
 text = '''
 What every pull request is held to: its gate, its title and how its history counts. The {{ t_session }} that opens one
-follows these rules and its self-review holds its own diff to them; overlord's land checks them again.
+follows these rules, overlord's review of each head holds the diff to them, and overlord's land checks them again.
 '''
 
 [[rule]]
@@ -9,15 +9,16 @@ id = "gate"
 text = '''
 Your gate is local, through `run_process` (never `bash`), green on the head you push: what the repository's CI runs, or
 with no CI its format, lint, typecheck and tests (on the overlord repository `just check`, `just test`, `just web-gate`).
-Run it before you self-review and mark your slot ready (merge step 3), and again on every head you push, the fix of a
-self-review finding or of what the land sends back included. `ready` waits on CI and on your self-review, and the land
+Run it before you push for review and ready (merge step 3), and again on every head you push, the fix of a review
+finding or of what the land sends back included. `ready` waits on CI and on a clean review of the head (overlord's,
+or yours recorded with `merge_review`), and the land
 waits on CI on the head it merges: `merge_update` with `ready` is refused while a check on the attached head is red or running,
 while a check the base requires has not reported, while no check ran on it at all (unless its
 repository runs no CI: no workflow, no required check, no check on its base), while it conflicts with its base, and
-while no self-review with 0 open findings is recorded on it (the refusal names what is missing and its link), and a
-ready slot whose head turns
-red goes back to `preparing`. Fix, push, `merge_update` the `head`, self-review the new head, mark ready once every check
-is green. A red check is yours when your
+while the newest review recorded on it left a finding open or none is (the refusal names what is missing and its link),
+and a ready slot whose head turns
+red goes back to `preparing`. Fix, push, `merge_update` the `head`; overlord reviews the new head and marks it ready
+once that review left no finding open and every check is green. A red check is yours when your
 diff caused it, and also when it comes from the base: rebase onto the fixed base, or fix it in your pull request and say
 so; never "pre-existing, not mine, ready anyway". Your {{ t_ticket }} note says which checks ran green on which head.
 `ci_override` (a reason) with `ready` is for a failure outside any change's reach only (a CI outage, a missing secret):
@@ -54,6 +55,6 @@ here. Only the code that lands and its gate on the head you merge count; a pull 
   filter-branch`, `git filter-repo`, `gh stack rebase`, `gh stack modify`. Allowed: a plain `git rebase origin/<base>` to
   resolve a conflict the land sent back, and `git commit --amend` of an unpushed commit.
 - Past a few minutes spent keeping history clean, stop and do the above, and report it as a defect.
-Quality still means: correct, tested, self-reviewed, gate green on what merges.
+Quality still means: correct, tested, reviewed with no finding left open, gate green on what merges.
 '''
 

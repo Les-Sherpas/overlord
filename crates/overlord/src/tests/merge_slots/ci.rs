@@ -511,7 +511,7 @@ fn a_self_review_of_an_older_head_does_not_make_the_new_head_ready() {
     );
     assert_eq!(moved.code, 1, "{}", moved.out);
     assert!(
-        moved.error().contains("no self-review on 2222222")
+        moved.error().contains("no review on 2222222")
             && moved
                 .error()
                 .contains("the head moved since: the last one was recorded on 1111111"),

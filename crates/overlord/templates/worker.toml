@@ -137,7 +137,7 @@ anything implicit.
 - Docs give contracts and the reason behind non-obvious choices, briefly.
 Drop what only served a human reader: pull requests kept small for reading comfort, fixes deferred "to keep the diff
 small", cosmetic sweeps, style debates. Make the change in one pass however wide, fix the root cause wherever it lives.
-Unchanged: correctness, security, tests, the gate, your self-review. The scaffolding can change: if a skill,
+Unchanged: correctness, security, tests, the gate, a reviewed head. The scaffolding can change: if a skill,
 pipeline or rule slows you down, say so plainly in a {{ t_ticket }} note.
 '''
 
@@ -145,11 +145,11 @@ pipeline or rule slows you down, say so plainly in a {{ t_ticket }} note.
 id = "merge"
 text = '''
 Your pull request merges only through the merge procedure above. Beyond it:
-- No other session reviews your pull request: you self-review, fix, push and re-review until the current head leaves no
-  finding open, then record it with `merge_review` (merge step 3); overlord marks the slot ready once that head is also
-  green (or `merge_update` `ready` yourself). A push of yours, a rebase included, needs a new self-review on its head;
-  never wait for any reviewer, and no review reaches you as a notice.
-- What overlord's land sends back (a conflict, a red check, a title) is fixed, pushed and self-reviewed the same way. A
+- Overlord reviews every new head you push, a rebase included (merge step 3); you need not review or record anything.
+  Findings reach you as a notice: fix and push, or dismiss what is wrong with `merge_review` (`findings: 0`, why).
+  Overlord marks the slot ready once the newest review on the head left no finding open and every check is green (or
+  `merge_update` `ready` yourself). No other session reviews your pull request; never message anyone to wait.
+- What overlord's land sends back (a conflict, a red check, a title) is fixed and pushed the same way. A
   migration numbered after a step the base took meanwhile is never yours to renumber: the {{ t_orchestrator }} does it at
   the call.
 - A slot that must land after another names it in `depends` (a real ordering only: a migration, a library; overlapping
@@ -164,8 +164,8 @@ Your pull request merges only through the merge procedure above. Beyond it:
 id = "follow-ups"
 text = '''
 One {{ t_ticket }}, one {{ t_session }}: it ends with the {{ t_ticket }}, and overlord queues nothing behind it. Before the
-merge, your self-review, its findings and a fix of what the land sends back are yours: same slug and worktree, push,
-self-review the new head; overlord marks it ready again.
+merge, the findings of the reviews of your heads and a fix of what the land sends back are yours: same slug and
+worktree, push; overlord reviews the new head and marks it ready again.
 Once closed it never reopens: a bug, follow-up or new scope is a new {{ t_ticket }}, raised with a `question` (`template` go) naming the
 merged pull request; never push to the merged branch. What the next {{ t_ticket }} needs goes on
 yours as a note: that and your session file are all it inherits.
@@ -174,7 +174,7 @@ a sub-agent never opens a pull request, orders a slot or creates a worktree or b
 goes to a sub-agent: `question` (`template` go) its proposed slug, goal, files, what done means and its dependency on yours.
 A read-only `scout` sub-agent gets one bounded question with a stated time budget ("which callers of `X` pass a path?
 Answer within 10 min"); anything wider you read yourself. The one sub-agent that reads your whole diff is omp's
-`reviewer`, for your self-review (merge step 3). One that has
+`reviewer`, only for a review you choose or must record yourself (merge step 3). One that has
 stopped publishing: kill it (`proc://<name>/kill`: `write` to it with empty content), never just stop waiting on it.
 '''
 

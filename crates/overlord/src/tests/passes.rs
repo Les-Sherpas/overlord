@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 
 mod auto_ready;
 mod callable;
+mod head_review;
 mod land;
 mod pass_wiring;
 mod rebase_needed;

@@ -123,8 +123,8 @@ pub struct Landed {
     pub at: Option<String>,
 }
 
-/// One merge slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train
-/// it carries or rides.
+/// One merge slot as the panel reads it: its state, the review recorded on its head, its place in the plan and the
+/// train it carries or rides.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct SlotRow {
     pub slot: i64,
@@ -149,7 +149,8 @@ pub struct SlotRow {
     pub position: Option<usize>,
     /// One line on what it waits for, or why it is not callable.
     pub waiting: String,
-    /// The self-review its holder recorded on its current head; null while none is.
+    /// The newest review recorded on its current head (overlord's own, session `overlord`, or its holder's
+    /// `merge_review`); null while none is.
     #[schema(required = true)]
     pub self_review: Option<SelfReview>,
     /// The slot it waits behind and the change they share, as `waiting` says it in words; null when it waits behind no
@@ -384,7 +385,7 @@ async fn view(s: &Swarm, pane: Option<&str>) -> Result<HomeView, Error> {
 
 /// Every live slot (`ordered` … `expired`), and each slot a train carries: what the orchestrator has to decide or
 /// watch, and which train carries the ones that are not called on their own. Each row carries its base, its head, the
-/// self-review on it, its plan position and what it carries or rides (`merge::train`), so the panel draws one row per
+/// review recorded on it, its plan position and what it carries or rides (`merge::train`), so the panel draws one row per
 /// train rather than N unrelated requests.
 fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
     let mut rows: Vec<Slot> = live_slots(db, key)?;
@@ -408,7 +409,7 @@ fn merge_slots(db: &Db, key: &str, now: f64) -> Result<Vec<SlotRow>, Error> {
         .collect()
 }
 
-/// One slot as the panel reads it: its state, the self-review on its head, its place in the plan and the train it
+/// One slot as the panel reads it: its state, the review recorded on its head, its place in the plan and the train it
 /// carries or rides.
 fn slot_row_of(
     db: &Db,

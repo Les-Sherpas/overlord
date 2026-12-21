@@ -458,7 +458,7 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
     let train = match super::train::carried_prs(&db, key, &slot.repo, pr)? {
         list if list.is_empty() => String::new(),
         list => format!(
-            "\n\nIt is a merge train carrying {}: one call merges them all, and its self-review covers them all.",
+            "\n\nIt is a merge train carrying {}: one call merges them all, and the review of its head covers them all.",
             super::train::pr_list(&list)
         ),
     };
@@ -467,8 +467,8 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
 
 - {line}{train}{carried}
 
-Overlord marks it ready once \
-         its head is self-reviewed with no finding open (`merge_review`) and every check on it is green; \
+Overlord reviews its head itself and marks it ready once \
+         that review left no finding open and every check on it is green; \
          `merge_update` with `hold: true` keeps it back.",
         slot.label(),
         name = slot.name(),
@@ -522,10 +522,11 @@ pub async fn attach_found(
     match attach_pr(c, slot, pr, OVERLORD).await {
         Ok(attached) => {
             let body = format!(
-                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Self-review \
-                 the head (omp's reviewer or open-code-review), fix what it finds and record it (`merge_review`): \
-                 overlord marks the slot ready once that head is reviewed clean and every check on it is green \
-                 (`merge_update` with `hold: true` and a `reason` keeps it back).",
+                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Overlord \
+                 reviews every new head itself (omp's reviewer, about 90 s after it sees it) and tells you any \
+                 finding: fix and push, or dismiss what is wrong with `merge_review` (`findings: 0`, why). It marks \
+                 the slot ready once the newest review on the head left no finding open and every check on it is \
+                 green (`merge_update` with `hold: true` and a `reason` keeps it back).",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

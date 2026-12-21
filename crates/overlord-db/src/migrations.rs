@@ -1576,7 +1576,36 @@ END;",
     &|c: &Connection| {
         c.execute_batch("ALTER TABLE lenses ADD COLUMN actions TEXT NOT NULL DEFAULT '[]';")
     },
+    // 140: overlordd reviews every head of an attached slot itself (`overlord::merge::head_review`): one row per head
+    // seen, keyed by its sha. `waiting` until its debounce ends, `queued` once its `merge.review` job is in `jobs`
+    // (`job_id`), `running` while omp's reviewer runs on it; it ends `done` (its verdict recorded in
+    // `merge_self_reviews` as session `overlord`), `superseded` (a newer head came), `covered` (a self-review was
+    // recorded on the head by hand), `carried` (an earlier head with the same patch id was reviewed clean), `failed`
+    // (its job died) or `skipped` (too large to review). `report` is the reviewer's JSON, `error` why it failed or was
+    // skipped.
+    &|c: &Connection| c.execute_batch(MERGE_HEAD_REVIEWS_TABLE),
 ];
+
+/// Step 140's table ([`MIGRATIONS`]' comment).
+pub const MERGE_HEAD_REVIEWS_TABLE: &str = "CREATE TABLE merge_head_reviews (
+      id INTEGER PRIMARY KEY,
+      workspace TEXT NOT NULL REFERENCES \"workspaces\"(key),
+      repo TEXT NOT NULL, pr INTEGER NOT NULL, sha TEXT NOT NULL,
+      slot_no INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN
+        ('waiting','queued','running','done','superseded','covered','carried','failed','skipped')),
+      due_ts REAL NOT NULL,
+      job_id INTEGER,
+      findings INTEGER CHECK (findings >= 0),
+      report TEXT,
+      error TEXT,
+      queued_ts REAL NOT NULL,
+      started_ts REAL,
+      ended_ts REAL,
+      UNIQUE (workspace, repo, pr, sha)
+    );
+    CREATE INDEX merge_head_reviews_live ON merge_head_reviews (workspace, state)
+      WHERE state IN ('waiting','queued','running');";
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.
 const STALE_UPGRADE_NOTES: [&str; 2] = [

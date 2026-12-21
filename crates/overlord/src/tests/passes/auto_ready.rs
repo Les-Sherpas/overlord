@@ -10,7 +10,7 @@ use super::*;
 use crate::merge::slots::{NewSelfReview, ReviewTool, record_self_review};
 
 /// Ann's self-review of slot #1 on `sha` (its head then), leaving `findings` open, as `merge review` records it.
-fn self_reviewed(fx: &Fx, sha: &str, findings: i64, at: f64) {
+pub(super) fn self_reviewed(fx: &Fx, sha: &str, findings: i64, at: f64) {
     let on = Slot {
         head_sha: sha.to_owned(),
         ..merge_slot_now(fx)
@@ -33,7 +33,7 @@ fn self_reviewed(fx: &Fx, sha: &str, findings: i64, at: f64) {
 
 /// `#5` open on `head`, its rust check concluded `rust` (`SUCCESS`, `FAILURE`; `IN_PROGRESS` while running) and GitHub
 /// saying `mergeable` (`MERGEABLE`, `CONFLICTING`); `main` requires no check and the head keeps the repository's tree.
-fn open_for_gate(fx: &Fx, head: &str, rust: &str, mergeable: &str) {
+pub(super) fn open_for_gate(fx: &Fx, head: &str, rust: &str, mergeable: &str) {
     let (status, conclusion) = match rust {
         "IN_PROGRESS" => ("IN_PROGRESS", ""),
         done => ("COMPLETED", done),
@@ -70,7 +70,7 @@ fn auto_ready_notices(fx: &Fx) -> Vec<String> {
         .collect()
 }
 
-fn auto_readies(fx: &Fx) -> i64 {
+pub(super) fn auto_readies(fx: &Fx) -> i64 {
     count_events(&fx.db(), KEY, 1, "ready-auto").unwrap()
 }
 

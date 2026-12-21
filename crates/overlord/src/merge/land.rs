@@ -5,7 +5,7 @@
 //! 1. A branch behind its base is brought up to date through GitHub's update-branch API, once per call when it is
 //!    behind, and again whenever GitHub's branch protection says it must be (`BEHIND`). The merge commit GitHub makes
 //!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated, so it is the
-//!    self-reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
+//!    reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
 //! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
 //!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
@@ -161,13 +161,13 @@ impl SendBack {
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` \
-                 (`merge_update`), self-review that head and record it (`merge_review`): overlord marks it ready again \
-                 once the new head is reviewed clean and green.",
+                 (`merge_update`): overlord reviews that head and marks it ready again once its review left no finding \
+                 open and it is green.",
                 base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!(
-                "{refusal} Then push the fix and record a self-review of the new head (`merge_review`): overlord \
-                 marks it ready once it is reviewed clean and green; or, once \
+                "{refusal} Then push the fix: overlord reviews the new head and marks it ready once its review left \
+                 no finding open and it is green; or, once \
                  the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
             ),
             SendBack::NotConventional(why) => {
@@ -177,8 +177,8 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push`, give the slot its new `head` (`merge_update`) and record a \
-                 self-review of it (`merge_review`): overlord marks it ready again once every check on it is green.",
+                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord reviews \
+                 it and marks it ready again once its review left no finding open and every check on it is green.",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -188,8 +188,8 @@ impl SendBack {
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
                  fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its \
-                 new `head` (`merge_update`) and record a self-review of it (`merge_review`): overlord marks it ready \
-                 again once every check on it is green.",
+                 new `head` (`merge_update`): overlord reviews it and marks it ready again once its review left no \
+                 finding open and every check on it is green.",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),

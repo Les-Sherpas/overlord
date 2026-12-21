@@ -4,7 +4,7 @@
 use overlord_core::compare::compare_strings;
 
 /// The declared actions.
-pub const JOB_ACTIONS: [&str; 7] = [
+pub const JOB_ACTIONS: [&str; 8] = [
     "backup.run",
     "supervisor.pass",
     "hindsight.retain",
@@ -13,6 +13,8 @@ pub const JOB_ACTIONS: [&str; 7] = [
     "artifacts.clean",
     // A user schedule's firing (`cron::dispatch`).
     "schedule.dispatch",
+    // One head of an attached merge slot reviewed by overlordd (`merge::head_review`), on consumers of its own.
+    "merge.review",
 ];
 
 /// [`JOB_ACTIONS`] sorted, as the refusals list them.

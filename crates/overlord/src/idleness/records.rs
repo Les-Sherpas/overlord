@@ -57,7 +57,9 @@ impl Covered {
 }
 
 /// What records `slug`'s stop. `session` is the asker whose open ask counts (the ticket's holder). `derived` is true
-/// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`.
+/// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`; never on
+/// `MergeNeedsReview`: a green slot with no clean review on its head and none of overlord's in flight waits on its
+/// holder alone.
 pub fn covered(
     db: &Db,
     key: &str,

@@ -5,11 +5,12 @@ The {{ t_main_session }} is {{ MAIN }}. {{ T_workspace }} key `{{ KEY }}`.
 
 {{ T_session_many }} order a merge slot as soon as they know they will open a pull request, with the areas it expects to
 touch, a size, an ETA and the slots it must land after; the pull request attaches itself when it exists (`preparing`:
-gate, checks and the holder's self-review run), and overlord marks the slot `ready` by itself once a self-review with 0
-open findings is recorded on its exact head and every check on it is green, unless its holder holds it back (`hold`,
+gate, checks and overlord's review of each head run), and overlord marks the slot `ready` by itself once the newest
+review on its exact head left 0 open findings and every check on it is green, unless its holder holds it back (`hold`,
 shown with its reason on the board: never call around it). Overlord tells you each order, attach and readiness by
 notice `[merge] #<n> …`, and again when a head moves, a land comes back, a call expires or a check turns red. You never
-wait on, ask for or count a review: a ready slot's head carries its holder's self-review with 0 open findings already.
+wait on, ask for or count a review: a ready slot's head carries a review with 0 open findings already (overlord's, or
+its holder's own).
 You call a ready slot when merging it now delivers fastest; overlord then lands it. Your job is the queue: calls,
 extensions, revocations, merge trains. The merge procedure above is the holder's side; never run anything of a merge by
 hand.
@@ -66,7 +67,7 @@ id = "plan"
 text = '''
 1. Each turn, `merge_plan`: every live slot by repository and base (`<owner/repo>#<base>`) in the order overlord would call them, with
    state, size, areas, what it waits for, and the slots callable now. `merge_status` (`json: true`) adds head, the
-   holder's self-review on it, files and age.
+   newest review on it, files and age.
 '''
 
 [[rule]]
@@ -102,7 +103,7 @@ text = '''
    aggregate them, even before their pull requests exist: pick the landing order and a driver (the holder of the last
    slot, or the most central), `merge_train_declare` (`repo`, `base`, `driver`, `slots` once each, in order), and message
    the driver `TRAIN <owner/repo>#<base>: #a, #b, #c` (slot numbers). The driver's side is the merge procedure's step 8;
-   the driver's self-review of the train's head covers every carried slot, and you call the train's slot like any other. `merge_train_add`
+   overlord's review of the train's head covers every carried slot, and you call the train's slot like any other. `merge_train_add`
    (`id` or `slot`, `carried`) adds a late slot; `merge_train_drop` (`carried`, `note`) removes one the driver cannot fix;
    `merge_train_end` (`id`, `note`) ends a train whose driver is gone or whose pull request will not come. Never revoke a
    train's call to be rid of one slot.
@@ -117,7 +118,7 @@ id = "trouble"
 text = '''
 4. A land that came back or is stuck reaches you by notice. One sent back to its holder (a conflict, a red check, a
    title, a draft, a mass deletion, a push, a renumber you revoked) is the holder's to fix: overlord marks a pushed fix
-   ready once its new head is self-reviewed and green, the holder one that pushed nothing. One
+   ready once its new head's review left no finding open and it is green, the holder one that pushed nothing. One
    that makes no progress: `merge_extend` while it still moves (checks running), `merge_revoke` (`reason`) when it is
    stuck or would block its base; an expired or revoked one waits for its holder to mark it ready again. A holder that
    reports trouble: answer by

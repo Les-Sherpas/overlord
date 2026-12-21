@@ -424,7 +424,7 @@ pub enum HoldEdit {
 
 /// Refresh a slot: a new attached head (which sends it back to `preparing`, a landing one included), the edits the plan
 /// reads, its hold, and `ready` when the gate is green. `ready` is refused unless the head it lands on holds a
-/// self-review that left no finding open ([`super::self_review_refusal`]); the caller checked its CI
+/// review that left no finding open ([`super::self_review_refusal`]); the caller checked its CI
 /// (`crate::merge::ready_gate`). A `ready` on an expired slot requeues it, keeping its age and place; a `ready` on a held
 /// slot is refused. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
 pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
@@ -572,7 +572,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
         ) {
-            if let Some(refusal) = super::self_review_refusal(db, key, &s)? {
+            if let Some(refusal) = super::self_review_refusal(db, key, &s, now)? {
                 return Err(refusal);
             }
             let s = set_state(db, &s, SlotState::Ready, None, now)?;
