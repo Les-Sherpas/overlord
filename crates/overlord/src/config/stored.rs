@@ -1163,6 +1163,23 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| {
             format!(
+                "Overlord closes {} by itself",
+                word(v, TermId::Ticket, Say::MANY)
+            )
+        },
+        note: |v| {
+            format!(
+                "Off (the default): overlord never closes a {ticket} on its own. A merged pull request shows on the {ticket} and wakes its {session}, which closes it with `subject_close` once its work is done (a release, a live check); a {session} is never retired while its {ticket} is open. On: overlord also closes a {ticket} whose every pull request merged once its {session} settled with nothing else open, and a {documentalist}'s {ticket} after the idle minutes below; its {session} is retired with it.",
+                ticket = word(v, TermId::Ticket, Say::ONE),
+                session = word(v, TermId::Session, Say::ONE),
+                documentalist = word(v, TermId::Documentalist, Say::ONE),
+            )
+        },
+        ..plain(AUTO_CLOSE_SETTING, Section::Sessions, choice("off", ON_OFF))
+    },
+    StoredSpec {
+        label: |v| {
+            format!(
                 "Minutes a {} stays open while its {} is idle",
                 word(v, TermId::Documentalist, Say::ONE),
                 word(v, TermId::Session, Say::ONE)

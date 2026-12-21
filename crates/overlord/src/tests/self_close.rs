@@ -22,6 +22,7 @@ use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
 use crate::store::sessions::{NewSession, add_session, add_worker, read_session};
+use crate::store::stored::{forget_value, store_value};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
@@ -609,6 +610,27 @@ async fn the_close_retires_the_workers_session_and_only_a_worker_s() {
 
 /// Off (the default): a merged ticket whose session settled stays open and its session alive; so does a documentalist's
 /// idle ticket. The merge reaches the session as its task-link notice (`merge::link_notice`), which wakes it to close.
+#[tokio::test]
+async fn with_auto_close_off_nothing_closes_and_no_session_retires() {
+    let fx = Fx::off();
+    fx.merged("done", "Les-Sherpas/app", 9);
+    fx.documentalist();
+    fx.ticket("report", "Doc", T0);
+    for now in [T0 + 60.0, T0 + DOCUMENTALIST_IDLE + 3600.0] {
+        assert_eq!(fx.close(now).await, NONE);
+        assert_eq!(
+            close_all(&fx.swarm, now).await.unwrap(),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(fx.closed(&["done", "report"]), [false, false]);
+    assert!(!fx.retired("Ann") && !fx.retired("Doc"));
+    assert!(fx.told.sent().is_empty());
+    // The session closes it itself; then the close hooks retire it as before.
+    fx.close_by_hand("done").await;
+    assert!(fx.retired("Ann"));
+}
+
 #[tokio::test]
 async fn a_worker_holding_another_open_ticket_outlives_the_one_that_closed() {
     let fx = Fx::new();

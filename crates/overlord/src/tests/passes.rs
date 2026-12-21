@@ -673,7 +673,8 @@ async fn a_declared_stop_opens_no_card() {
 }
 
 #[tokio::test]
-async fn a_ticket_whose_pull_requests_all_merged_is_a_done_not_an_undeclared_stop() {
+async fn with_auto_close_on_a_ticket_whose_pull_requests_all_merged_is_a_done_not_an_undeclared_stop()
+ {
     let (fx, _file) = gate_fx(T0 + 100.0);
     crate::store::stored::store_value(
         &fx.db(),
