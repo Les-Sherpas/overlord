@@ -1756,7 +1756,8 @@ describe("compaction", () => {
       AT,
     );
     expect(needsCompactionStandIn(ran, true)).toBe(false);
-    // A committed line this page read is its own row too.
+    // A committed line in the read is an older, unrelated pass (a running one writes none): the running pass still
+    // needs its row, so the stand-in stands.
     const read = fold(
       fresh,
       entryFrame("100:9:e1", {
@@ -1770,6 +1771,30 @@ describe("compaction", () => {
       }),
       AT,
     );
-    expect(needsCompactionStandIn(read, true)).toBe(false);
+    expect(needsCompactionStandIn(read, true)).toBe(true);
+    // A pass this page committed (its line read after it folded the end event) is drawn: no stand-in.
+    const committed = fold(
+      fold(
+        ran,
+        agentFrame(2, {
+          type: "auto_compaction_end",
+          action: "context-full",
+          aborted: false,
+          willRetry: false,
+        }),
+        AT + 5_000,
+      ),
+      entryFrame("100:9:e1", {
+        at: AT,
+        compaction: { method: "soft", outcome: "done" },
+        id: "e1",
+        key: null,
+        role: "compaction",
+        text: "",
+        ts: null,
+      }),
+      AT + 5_000,
+    );
+    expect(needsCompactionStandIn(committed, true)).toBe(false);
   });
 });

@@ -583,16 +583,13 @@ function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatSt
 
 /**
  * Whether a page shows the stand-in running row for a compaction it joined after. The status's `isCompacting` lags the
- * stream by a poll, so the stand-in shows only for a page that has drawn no pass at all: no start event folded
- * (`compactionSeq` 0, the only source of a live pass) and no `compaction` line read. A page that already drew a pass,
- * or read one back, is covered by that row, and a stale flag adds no second.
+ * stream by a poll, so the stand-in stands only for a page that folded no compaction event: every event that opens a
+ * pass bumps `compactionSeq`, so 0 means no live pass (none needs the stand-in), and any pass this page drew — running,
+ * or done and awaiting its line — keeps the stale flag from adding a second. A committed line in the transcript read is
+ * an older, unrelated pass (a running one writes none), so it never suppresses the stand-in.
  */
 export function needsCompactionStandIn(state: ChatState, compacting: boolean): boolean {
-  return (
-    compacting &&
-    state.compactionSeq === 0 &&
-    !state.entries.some((entry) => entry.role === "compaction")
-  );
+  return compacting && state.compactionSeq === 0;
 }
 
 /**
