@@ -329,8 +329,9 @@ fn every_role_reads_what_it_read_before_parts_after_its_overrides_and_amendments
     before.overrides.insert(
         "lead-system",
         edited("lead-system", |doc| {
-            doc.rules[1].when = None;
-            doc.rules[1].body = "Ask for the user's name once.".into();
+            let user_name = doc.rules.iter_mut().find(|r| r.id == "user-name").unwrap();
+            user_name.when = None;
+            user_name.body = "Ask for the user's name once.".into();
             doc.rules
                 .iter_mut()
                 .find(|r| !r.examples.is_empty())
