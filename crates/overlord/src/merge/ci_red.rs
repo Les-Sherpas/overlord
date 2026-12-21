@@ -309,9 +309,9 @@ fn orchestrator_prose(
     };
     format!(
         "{} failed on the head {} of slot {} (`{}`{holder}). {ask} If it still idles on this red head at your next \
-         turn, or the failure is out of any session's reach (a missing secret, a dead agent, an infrastructure \
-         error), tell the main session (`BLOCKED:`) with the link and the error. This is said once for this head \
-         and check.\n\n{}",
+         turn (unless the main session told you to hold that one), or the failure is out of any session's reach (a \
+         missing secret, a dead agent, an infrastructure error), tell the main session (`BLOCKED:`) with the link and \
+         the error. This is said once for this head and check.\n\n{}",
         check.name,
         short(head),
         t.label(),

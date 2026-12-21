@@ -623,10 +623,19 @@ async fn settled_or_tick(deps: &RunnerDeps, abort: Option<&Abort>) -> Option<Que
     }
 }
 
-/// The text a tool result carries: the tail, then the exit code.
+/// What a run its deadline killed tells the session, after its exit code.
+const DEADLINE_ADVICE: &str = "A run that timed out (exit 124) or that you killed is diagnosed, never rerun with a longer `timeout_s`: read its last lines and find what it waits on (`cat /proc/<pid>/wchan` on Linux, `sample <pid>` on macOS). Test runs take a short `timeout_s` and a name filter first; the whole suite once, last.";
+
+/// The text a tool result carries: the tail, then the exit code, and on a deadline what to do about it.
 pub fn answer_text(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Refused(why) => why.clone(),
+        Outcome::Ran {
+            code: DEADLINE_CODE,
+            output,
+        } => format!("{output}\nexit code: {DEADLINE_CODE}\n{DEADLINE_ADVICE}")
+            .trim()
+            .to_owned(),
         Outcome::Ran { code, output } => format!("{output}\nexit code: {code}").trim().to_owned(),
     }
 }

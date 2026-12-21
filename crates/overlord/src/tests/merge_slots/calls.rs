@@ -890,7 +890,8 @@ fn auto_merge_no_calls_no_slot() {
     assert_eq!(held.code, 1, "{}", held.err);
     assert_eq!(
         held.error(),
-        "merge.auto-merge is no: slot #1 waits for the user, who sets it to yes or ask"
+        "merge.auto-merge is no: slot #1 waits for the user, who sets it to yes or ask; tell the main session once, \
+         naming the slots that wait"
     );
     assert_eq!(s.slot(slot).state.as_str(), "ready");
 }

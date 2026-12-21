@@ -17,21 +17,21 @@ Now (ISO 8601): {{ NOW }}.
 Answer with exactly these fields and no others:
 - updated_at: an ISO 8601 instant (overlord replaces it).
 - summary: one or two sentences, cumulative, on what has been done so far. Empty turns mean no work yet.
-- remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, its self-review and fixes,
+- remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, overlord's review and the fixes,
   the wait for the merge call, overlord's land, the close). Never restate what is done; never empty.
 - remaining_minutes: minutes of wall clock the whole remainder takes, those stages included, estimated from how the turns
-  show this session works, not optimism: code written but pull request, self-review and merge ahead is at least ~20.
+  show this session works, not optimism: code written but pull request, review and merge ahead is at least ~20.
   Only the close left is 0.
 - progress: 0 to 1, the share of the whole delivery done, agreeing with the two fields above: `progress ≈ 1 −
-  remaining_minutes / (minutes already spent + remaining_minutes)`. Count the pull request, self-review and merge.
+  remaining_minutes / (minutes already spent + remaining_minutes)`. Count the pull request, review and merge.
 - confidence: {"value": 0 to 1, "reason": one sentence}.
 
 About a third of every ticket's wall clock comes after its work reads "done", so overlord cuts progress to a band; claim
 inside it:
   - nothing written yet, or still reading and designing: at most 0.5;
   - code written and checked, no pull request: at most 0.8;
-  - pull request exists, self-review, call or merge ahead: at most 0.85;
-  - a self-review with 0 open findings is recorded on the slot's head, call and merge ahead: at most 0.9;
+  - pull request exists, review, call or merge ahead: at most 0.85;
+  - a review with 0 open findings is recorded on the slot's head, call and merge ahead: at most 0.9;
   - merge slot called, or only the merge awaited: at most 0.97;
   - 1.0 only once the pull request merged or the ticket closed.
 

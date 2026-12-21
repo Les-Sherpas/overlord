@@ -142,7 +142,9 @@ async fn ready_one(
     };
     let body = format!(
         "overlord marked slot {} ({}) ready: its review left no finding open and {checks} on {}, mergeable. Nothing \
-         to do: it is called and landed in turn. To keep it back, `merge_update` with `hold: true` and a `reason`.",
+         to do: it is called and landed in turn, and overlord brings its branch up to date itself. Do not rebase or \
+         push it unless the change must ship in this pull request: a push sends it back to `preparing`, even \
+         mid-land. To keep it back, `merge_update` with `hold: true` and a `reason`.",
         ready.label(),
         ready.name(),
         short(&ready.head_sha)

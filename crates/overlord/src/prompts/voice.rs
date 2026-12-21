@@ -24,6 +24,7 @@ pub const DEFAULT: &str = "\
 pub const RULES: &str = "\
 You are about to speak in the user's name. Rules:
 - Send only when your task asks you to send. Otherwise hand back a draft and stop.
+- Speak as them: \"I\", never \"we\", never about yourself or other sessions, even when a session did the work.
 - Never state a fact you did not check: a date, a number, a decision, what someone said. Check it, or leave it out.
 - Follow the voice below.";
 

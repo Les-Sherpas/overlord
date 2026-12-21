@@ -42,4 +42,8 @@ job-level `permissions` where a job writes (`release / publish` and `release / i
 No workflow opens pull requests with that token, so none needs the repository setting "Allow GitHub Actions to create
 and approve pull requests".
 
+The gate, run through `run_process`: `just check`, `just test`, `just web-gate`.
+
 Web buttons: every button of `web/` is `web/src/components/atoms/Button.tsx` (DESIGN.md, Buttons): a `variant` by what it does (`default`, `outline`, `secondary`, `ghost`, `destructive`, `quiet`, `subtle`, `link`, `row`, `bare`) and a `size` by where it sits (`inline`, `dense`, `control`, `hero`, `flush`; `iconOnly` for the square). A native `<button>` or Base UI's button anywhere else fails `components/atoms/buttonGuard.test.ts`; a look no variant has is a new variant on `Button` and its story, not a local class list.
+
+Side panels: every right-side panel, drawer, detail view or side sheet of `web/` opens docked in the right zone as a tab through the right-zone tab host that files and Brief use (one tab per item, reopening focuses it, closed per tab); never a floating or inline side column, an overlay drawer or a panel with its own close button. A modal for a confirmation or a short form is not a side panel. `web/src/features/dock/sidePanelGuard.test.ts` enforces it: fix the change, never loosen the guard.

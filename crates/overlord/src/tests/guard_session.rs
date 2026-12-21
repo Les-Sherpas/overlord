@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::guard::DEFS_MARKER;
 use crate::guard::check::{StandingMemo, check};
 use crate::guard::host::HostProbe;
-use crate::guard::session::{Guard, Identity, MERGE_TOLD, identity, reason};
+use crate::guard::session::{Guard, Identity, MERGE_TOLD, ROUTE_TO_MAIN, identity, reason};
 use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::guard::{Defs, Hit, Probe, ProbeError, RepoForm, RowRef, Rule, Standing};
@@ -734,7 +734,9 @@ fn a_vault_habit_is_refused_with_the_grant_tools_and_what_was_caught() {
     let text = reason(&hit(Rule::VaultHabit, "op read"), Some(&worker()));
     assert_eq!(
         text,
-        "overlord guard: refused before it ran (rule `vault-habit`): op read\nCredentials (passwords, tokens, keys) come only from unlock_vault, search_credential, get_credential and with_credentials. op read was refused."
+        format!(
+            "overlord guard: refused before it ran (rule `vault-habit`): op read\nCredentials (passwords, tokens, keys) come only from unlock_vault, search_credential, get_credential and with_credentials. op read was refused.\n{ROUTE_TO_MAIN}"
+        )
     );
 }
 

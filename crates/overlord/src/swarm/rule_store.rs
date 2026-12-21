@@ -390,15 +390,15 @@ mod tests {
     #[test]
     fn an_amendment_replaces_one_rule_and_leaves_the_others() {
         let db = world();
-        let before = body_of(&render(&db), "ship");
-        set(&db, "merge", "Only the lead merges.", false).unwrap();
-        assert_eq!(body_of(&render(&db), "merge"), "Only the lead merges.");
-        assert_eq!(body_of(&render(&db), "ship"), before);
+        let before = body_of(&render(&db), "ask");
+        set(&db, "ticket", "Only the lead merges.", false).unwrap();
+        assert_eq!(body_of(&render(&db), "ticket"), "Only the lead merges.");
+        assert_eq!(body_of(&render(&db), "ask"), before);
         assert!(amendments(&db, KEY).unwrap()[0].base_hash.is_some());
     }
 
     #[test]
-    fn an_added_rule_goes_after_the_repos_rules_before_the_footer() {
+    fn an_added_rule_goes_after_the_repos_rules() {
         let db = world();
         set(&db, "hotfix", "A hotfix skips the queue.", true).unwrap();
         let ids: Vec<String> = rule_spans(&render(&db))
@@ -407,23 +407,17 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids.last().map(String::as_str), Some("hotfix"));
-        assert!(
-            render(&db).ends_with(
-                "</rule>\n\nA task reaches you as a prompt: start it. None yet: end your turn.\n"
-            ),
-            "the footer closes the brief"
-        );
     }
 
     #[test]
     fn clear_goes_back_to_the_repos_text() {
         let db = world();
         let plain = render(&db);
-        set(&db, "merge", "x", false).unwrap();
+        set(&db, "ticket", "x", false).unwrap();
         assert_ne!(render(&db), plain);
-        assert!(clear_rule(&db, KEY, "merge", "RubyGorge", T0).unwrap());
+        assert!(clear_rule(&db, KEY, "ticket", "RubyGorge", T0).unwrap());
         assert_eq!(render(&db), plain);
-        assert!(!clear_rule(&db, KEY, "merge", "RubyGorge", T0).unwrap());
+        assert!(!clear_rule(&db, KEY, "ticket", "RubyGorge", T0).unwrap());
         let by: Vec<(i64, String)> = revisions(&db, KEY, "worker")
             .unwrap()
             .into_iter()
@@ -470,7 +464,7 @@ mod tests {
         let db = world();
         db.conn()
             .execute(
-                "INSERT INTO part_rules (workspace, part, id, origin, text, set_ts) VALUES (?, 'worker', 'merge', 'repo', ?, ?)",
+                "INSERT INTO part_rules (workspace, part, id, origin, text, set_ts) VALUES (?, 'worker', 'ticket', 'repo', ?, ?)",
                 rusqlite::params![KEY, "Ask the {{ t_quen }}.", T0],
             )
             .unwrap();
@@ -491,9 +485,9 @@ mod tests {
     #[test]
     fn set_refuses_new_for_a_repo_rule_a_bad_id_and_empty_or_tagged_text() {
         let db = world();
-        assert!(refusal(&db, "merge", "x", true).contains("is a repo rule"));
-        assert!(refusal(&db, "Merge", "x", false).contains("is no rule id"));
-        assert!(refusal(&db, "merge", " ", false).contains("a rule needs text"));
+        assert!(refusal(&db, "ticket", "x", true).contains("is a repo rule"));
+        assert!(refusal(&db, "Ticket", "x", false).contains("is no rule id"));
+        assert!(refusal(&db, "ticket", " ", false).contains("a rule needs text"));
         assert!(
             refusal(&db, "x", "<rule id=\"y\">\nz\n</rule>", true)
                 .contains("carries no <rule> or <example> tags")
@@ -503,12 +497,12 @@ mod tests {
     #[test]
     fn set_refuses_text_the_brief_cannot_render() {
         let db = world();
-        let e = refusal(&db, "merge", "the {{ t_quen }} merges", false);
+        let e = refusal(&db, "ticket", "the {{ t_quen }} merges", false);
         assert!(e.contains("`t_quen` is undefined"), "{e}");
         assert!(e.contains("t_main_session"), "{e}");
         assert!(
-            refusal(&db, "merge", "{% if coordinators %}open", false)
-                .contains("rule `merge` (worker.toml) does not render")
+            refusal(&db, "ticket", "{% if coordinators %}open", false)
+                .contains("rule `ticket` (worker.toml) does not render")
         );
         assert_eq!(amendments(&db, KEY).unwrap(), Vec::new());
     }
@@ -517,8 +511,8 @@ mod tests {
     fn code_braces_are_text() {
         let db = world();
         let text = r#"Run `jq '{"a": .b}'`, `echo ${HOME}` and `format!("{x}")`."#;
-        set(&db, "merge", text, false).unwrap();
-        assert_eq!(body_of(&render(&db), "merge"), text);
+        set(&db, "ticket", text, false).unwrap();
+        assert_eq!(body_of(&render(&db), "ticket"), text);
     }
 
     /// A rule id names one rule of a session's prompt: one the merge procedure already gives a rule is refused for the
@@ -526,9 +520,9 @@ mod tests {
     #[test]
     fn set_refuses_an_id_another_part_of_the_workers_stack_already_has() {
         let db = world();
-        let e = refusal(&db, "slot-order", "Mine.", true);
+        let e = refusal(&db, "slot-roles", "Mine.", true);
         assert!(
-            e.contains("rule `slot-order` is in part `merge` and in part `worker`"),
+            e.contains("rule `slot-roles` is in part `merge` and in part `worker`"),
             "{e}"
         );
         assert_eq!(amendments(&db, KEY).unwrap(), Vec::new());
@@ -537,8 +531,8 @@ mod tests {
     #[test]
     fn the_repo_rules_are_the_briefs() {
         let rules = repo_rules().unwrap();
-        assert_eq!(rules["merge"].file, "worker.toml");
-        assert_eq!(rules["memory"].file, "worker.toml");
+        assert_eq!(rules["ask"].file, "worker.toml");
+        assert_eq!(rules["ticket"].file, "worker.toml");
         assert!(
             !rules.contains_key("gate"),
             "a rule of a shared part (Delivery basics) is not the worker's to amend"

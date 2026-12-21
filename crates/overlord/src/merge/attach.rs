@@ -467,9 +467,10 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
 
 - {line}{train}{carried}
 
-Overlord reviews its head itself and marks it ready once \
-         that review left no finding open and every check on it is green; \
-         `merge_update` with `hold: true` keeps it back.",
+Run your gate on that head: overlord \
+         reviews it itself and marks it ready once that review left no finding open and every check on it is green; \
+         `merge_update` with `hold: true` keeps it back. Each head you push, a fix of what the land sends back \
+         included, needs the gate; overlord reviews it again.",
         slot.label(),
         name = slot.name(),
         head = short(&slot.head_sha),
@@ -522,11 +523,12 @@ pub async fn attach_found(
     match attach_pr(c, slot, pr, OVERLORD).await {
         Ok(attached) => {
             let body = format!(
-                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Overlord \
-                 reviews every new head itself (omp's reviewer, about 90 s after it sees it) and tells you any \
-                 finding: fix and push, or dismiss what is wrong with `merge_review` (`findings: 0`, why). It marks \
-                 the slot ready once the newest review on the head left no finding open and every check on it is \
-                 green (`merge_update` with `hold: true` and a `reason` keeps it back).",
+                "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Run your \
+                 gate on that head. Overlord reviews every new head itself (omp's reviewer, about 90 s after it sees \
+                 it) and tells you any finding: fix and push, or dismiss what is wrong with `merge_review` \
+                 (`findings: 0`, why). It marks the slot ready once the newest review on the head left no finding \
+                 open and every check on it is green (`merge_update` with `hold: true` and a `reason` keeps it back). \
+                 Each head you push, a fix of what the land sends back included, needs the gate.",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

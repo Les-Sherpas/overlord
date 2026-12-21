@@ -16,7 +16,7 @@ use crate::client::api_request;
 use crate::lavish::store::{self, ArtifactKind};
 use crate::store::tokens::{issue_session_token, revoke_token};
 
-pub const PUBLISH_HELP: &str = "Show the user one or more files as an artifact in their Artifacts space: one .html page they can answer (read `overlord lavish design` first), one .md document, one .svg diagram, or one to twenty .png/.jpg/.jpeg/.gif/.webp images.\n\nFiles must be inside your worktree or working directory; all but the HTML page are copied, so they outlive it. Publishing the same HTML file again updates its artifact, and the user's feedback on it arrives as messages in your chat.";
+pub const PUBLISH_HELP: &str = "Show the user one or more files as an artifact in their Artifacts space: one .html page they can answer (read `overlord lavish design` first), one .md document, one .svg diagram, or one to twenty .png/.jpg/.jpeg/.gif/.webp images.\n\nFiles must be inside your worktree or working directory; all but the HTML page are copied, so they outlive it. Publishing the same HTML file again updates its artifact, and the user's feedback on it arrives as messages in your chat.\n\nA report, research or plan that ships in the repository is instead a Markdown file directly under `docs/reports/`, `docs/research/` or `docs/plans/` (first line an H1, images under `docs/<dir>/<name>/` linked relatively): overlord files it in Artifacts once its pull request merges.";
 pub const END_HELP: &str =
     "End your own HTML artifact: it stays readable, and no longer takes feedback.";
 pub const LIST_HELP: &str =

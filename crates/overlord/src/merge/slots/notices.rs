@@ -50,8 +50,8 @@ pub async fn tell_orchestrator_on(
     let who = orchestrator.as_deref().unwrap_or("No orchestrator");
     let needs = format!(
         "{who} could not be told ({why}): overlord starts or restarts it on its next pass. Check `status` once; once it \
-         runs, message it these facts; still none, pin a note for the user (`level: \"HIGH\"`). Never call it \
-         yourself.\n\n{body}"
+         runs, message it these facts; still none, ask the user with a `done` `question` that the orchestrator is \
+         down. Never call it yourself.\n\n{body}"
     );
     tell_main(
         notify,

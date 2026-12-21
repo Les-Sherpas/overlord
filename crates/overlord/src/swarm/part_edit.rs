@@ -1242,7 +1242,7 @@ mod tests {
             &db,
             "worker",
             &edit(
-                "memory",
+                "ticket",
                 RulePatch {
                     examples: Some(pair.clone()),
                     when: Some(RuleWhen::UserUnnamed),
@@ -1255,7 +1255,7 @@ mod tests {
         .unwrap();
         let row = load_layer(&db, KEY, "worker")
             .unwrap()
-            .rule("memory")
+            .rule("ticket")
             .cloned()
             .unwrap();
         assert_eq!(row.examples, Some(pair));
@@ -1263,18 +1263,18 @@ mod tests {
         assert_eq!(row.place, Place::First);
         assert!(!row.active);
         let shipped = repo_part("worker").unwrap().shipped_doc().unwrap();
-        let memory = shipped.rules.iter().find(|r| r.id == "memory").unwrap();
+        let ticket = shipped.rules.iter().find(|r| r.id == "ticket").unwrap();
         run(
             &db,
             "worker",
             &edit(
-                "memory",
+                "ticket",
                 RulePatch {
-                    examples: Some(memory.examples.clone()),
+                    examples: Some(ticket.examples.clone()),
                     when: Some(RuleWhen::Always),
                     place: Some(Place::Shipped),
                     active: Some(true),
-                    text: Some(memory.body.clone()),
+                    text: Some(ticket.body.clone()),
                 },
             ),
         )
@@ -1300,7 +1300,7 @@ mod tests {
             (
                 "worker",
                 edit(
-                    "memory",
+                    "ticket",
                     RulePatch {
                         place: Some(Place::After("nope".into())),
                         ..RulePatch::default()
@@ -1311,7 +1311,7 @@ mod tests {
             (
                 "worker",
                 PartOp::AddRule(NewRule {
-                    id: "memory".into(),
+                    id: "ticket".into(),
                     text: "Again.".into(),
                     examples: Vec::new(),
                     when: RuleWhen::Always,
@@ -1387,12 +1387,21 @@ mod tests {
     #[test]
     fn a_rule_switched_off_that_another_part_cites_warns_of_a_dangling_reference() {
         let db = world();
+        run(
+            &db,
+            "orchestrator",
+            &PartOp::AddRule(NewRule {
+                id: "house".into(),
+                text: "Keep rule `scratch` in mind.".into(),
+                examples: Vec::new(),
+                when: RuleWhen::Always,
+                place: Place::First,
+            }),
+        )
+        .unwrap();
         let mut stack = role_stack(&db, KEY, Profile::Orchestrator).unwrap();
-        let at = stack
-            .iter()
-            .position(|i| i.part == "delivery-basics")
-            .unwrap();
-        stack[at].disabled_rules = vec!["speed-over-history".into()];
+        let at = stack.iter().position(|i| i.part == "common").unwrap();
+        stack[at].disabled_rules = vec!["scratch".into()];
         let blast = preview_stack(&db, KEY, Profile::Orchestrator, Some(&stack), &BY).unwrap();
         let dangling: Vec<_> = blast
             .problems
@@ -1401,7 +1410,7 @@ mod tests {
             .collect();
         assert!(
             dangling.iter().any(|p| p.detail
-                == "part `orchestrator` cites rule `speed-over-history`, which the orchestrator stack does not read"),
+                == "part `orchestrator` cites rule `scratch`, which the orchestrator stack does not read"),
             "{dangling:?}"
         );
         let confirm = stack_confirm(&db, KEY, Profile::Orchestrator).unwrap();
@@ -1448,7 +1457,7 @@ mod tests {
             when: RuleWhen::Always,
             place: Place::First,
         });
-        let blast = preview_part_op(&db, KEY, "merge", &op, &BY).unwrap();
+        let blast = preview_part_op(&db, KEY, "peers", &op, &BY).unwrap();
         assert_eq!(blast.sessions.told_now, ["Sam"]);
         assert_eq!(blast.sessions.pane_gone, ["Cy"]);
         assert_eq!(blast.sessions.next_start, ["Sam", "Bea", "Cy"]);
@@ -1457,12 +1466,16 @@ mod tests {
             blast.confirm,
             Confirm {
                 revision: 0,
-                roles: vec![Profile::Worker, Profile::Orchestrator]
+                roles: vec![
+                    Profile::Worker,
+                    Profile::Documentalist,
+                    Profile::Orchestrator
+                ]
             }
         );
-        let merge = repo_part("merge").unwrap();
+        let peers = repo_part("peers").unwrap();
         assert!(
-            !rule_views(&merge, &load_layer(&db, KEY, "merge").unwrap())
+            !rule_views(&peers, &load_layer(&db, KEY, "peers").unwrap())
                 .unwrap()
                 .iter()
                 .any(|v| v.rule.id == "house")

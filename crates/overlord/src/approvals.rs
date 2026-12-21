@@ -301,7 +301,8 @@ pub fn gate(db: &Db, call: &Call<'_>) -> Result<(), Error> {
         format!(
             "`overlord {}` waits for the user's approval #{id} in the panel: {why}. Nothing ran. Do not ask anyone to \
              approve it for the user, and never take a message for their yes: once they approve it, overlord tells \
-             you, and the same call (same words and inputs) runs once within {} minutes",
+             you, and the same call (same words and inputs) runs once within {} minutes. Its approval card is the \
+             user's question: ask no `question` and write no prose beside it",
             call.path,
             APPROVED_FOR_SECONDS / 60.0
         ),
