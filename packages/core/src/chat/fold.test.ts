@@ -17,6 +17,7 @@ import {
   initial,
   liveEntries,
   messageEntries,
+  needsCompactionStandIn,
   type ShownRow,
   type Spoken,
   span,
@@ -24,6 +25,7 @@ import {
   turnsOf,
   WORKING_KEY,
 } from "./fold";
+import { liveEntry } from "./compaction";
 
 const AT = 1_700_000_000_000;
 const KEY = `assistant:${AT}`;
@@ -1712,5 +1714,62 @@ describe("compaction", () => {
     );
     // Pass 1's committed line must not drop pass 2's done row, which still needs its row until its line lands.
     expect(state.compactions.filter((c) => c.outcome === "done")).toHaveLength(1);
+  });
+
+  it("carries the end event's summary onto the committed live row, before its line lands", () => {
+    let state = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "threshold", action: "context-full" }),
+      AT,
+    );
+    state = fold(
+      state,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "context-full",
+        aborted: false,
+        willRetry: false,
+        result: { summary: "the summary the pass left", tokensBefore: 48_210 },
+      }),
+      AT,
+    );
+    // The live row carries the summary the result reported: the persisted line has not landed yet.
+    expect(state.compactions[0]).toMatchObject({
+      outcome: "done",
+      summary: "the summary the pass left",
+      tokensBefore: 48_210,
+    });
+    expect(liveEntry(state.compactions[0])).toMatchObject({
+      compaction: { outcome: "done", summary: "the summary the pass left" },
+    });
+  });
+
+  it("stands a live pass in only for a page that drew none, never beside one", () => {
+    const fresh = initial([]);
+    expect(needsCompactionStandIn(fresh, true)).toBe(true);
+    // The status cleared: no stand-in.
+    expect(needsCompactionStandIn(fresh, false)).toBe(false);
+    // A pass this page drew (a start event folded) is its own row: the lagging flag adds no second.
+    const ran = fold(
+      fresh,
+      agentFrame(1, { type: "auto_compaction_start", reason: "threshold", action: "context-full" }),
+      AT,
+    );
+    expect(needsCompactionStandIn(ran, true)).toBe(false);
+    // A committed line this page read is its own row too.
+    const read = fold(
+      fresh,
+      entryFrame("100:9:e1", {
+        at: AT,
+        compaction: { method: "soft", outcome: "done" },
+        id: "e1",
+        key: null,
+        role: "compaction",
+        text: "",
+        ts: null,
+      }),
+      AT,
+    );
+    expect(needsCompactionStandIn(read, true)).toBe(false);
   });
 });

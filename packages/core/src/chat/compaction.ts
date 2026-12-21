@@ -28,6 +28,8 @@ export type LiveCompaction = {
   readonly tokensBefore: number | null;
   readonly outcome: CompactionOutcome;
   readonly error: string | null;
+  /** The summary a committed live pass left (`result.summary`); null while it runs or when its end carried none. */
+  readonly summary: string | null;
   readonly willRetry: boolean;
 };
 
@@ -150,6 +152,7 @@ export function foldCompaction(
           outcome: "running",
           reason: event.reason,
           startedAt: at,
+          summary: null,
           tokensBefore: null,
           willRetry: false,
         },
@@ -166,6 +169,7 @@ export function foldCompaction(
           outcome: "running",
           reason: "manual",
           startedAt: at,
+          summary: null,
           tokensBefore: null,
           willRetry: false,
         },
@@ -178,6 +182,7 @@ export function foldCompaction(
         result: event.result,
         reason: null,
         skipped: event.skipped,
+        summary: event.result?.summary,
         willRetry: event.willRetry,
       });
     case "manual_compaction_end":
@@ -188,6 +193,7 @@ export function foldCompaction(
         result: event.result,
         reason: null,
         skipped: event.skipped,
+        summary: event.result?.summary,
         willRetry: false,
       });
   }
@@ -227,15 +233,17 @@ function close(
     aborted: boolean;
     errorMessage: string | undefined;
     method: string | null;
-    result: { tokensBefore?: number | undefined } | undefined;
+    result: { tokensBefore?: number | undefined; summary?: string | undefined } | undefined;
     reason: string | null;
     skipped: boolean | undefined;
+    summary: string | undefined;
     willRetry: boolean;
   },
 ): readonly LiveCompaction[] {
   const outcome = outcomeOf(end);
   const error = end.errorMessage === undefined || end.errorMessage === "" ? null : end.errorMessage;
   const before = end.result?.tokensBefore ?? null;
+  const summary = end.summary === undefined || end.summary === "" ? null : end.summary;
   const prior = open(live);
   const closed: LiveCompaction = {
     endedAt: at,
@@ -246,6 +254,7 @@ function close(
     outcome,
     reason: prior?.reason ?? end.reason,
     startedAt: prior?.startedAt ?? at,
+    summary: summary ?? prior?.summary ?? null,
     tokensBefore: before ?? prior?.tokensBefore ?? null,
     willRetry: end.willRetry,
   };
@@ -271,6 +280,7 @@ export function liveEntry(live: LiveCompaction): TranscriptEntry {
       tokens_before: live.tokensBefore ?? undefined,
       ...(live.outcome === "running" ? {} : { outcome: live.outcome }),
       ...(live.error === null ? {} : { error: live.error }),
+      ...(live.summary === null ? {} : { summary: live.summary }),
       ...(live.willRetry ? { will_retry: true } : {}),
     },
     id: live.key,
@@ -296,6 +306,7 @@ export function assumedRunning(key: string): LiveCompaction {
     outcome: "running",
     reason: null,
     startedAt: null,
+    summary: null,
     tokensBefore: null,
     willRetry: false,
   };

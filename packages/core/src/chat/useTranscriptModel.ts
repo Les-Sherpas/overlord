@@ -1,7 +1,14 @@
 import { useMemo } from "react";
 import { revisedLenses } from "./answers";
 import { assumedRunning } from "./compaction";
-import { type ChatState, drawnRows, groupRows, liveEntries, turnsOf } from "./fold";
+import {
+  type ChatState,
+  drawnRows,
+  groupRows,
+  liveEntries,
+  needsCompactionStandIn,
+  turnsOf,
+} from "./fold";
 import { type StoredChatLens, withUnanchoredLenses } from "./lens-unanchored";
 
 /** The key of the row a page draws for a compaction it joined mid-way (no start event seen): fixed, so a redraw keeps
@@ -24,10 +31,9 @@ export function useTranscriptModel(
   const state = useMemo(() => {
     // A page that joined during a compaction saw no start event: the status's `isCompacting` stands one in, so the
     // running row shows. It drops when the status clears (a committed pass's persisted line draws itself then).
-    const shown =
-      compacting && !folded.compactions.some((c) => c.outcome === "running")
-        ? { ...folded, compactions: [...folded.compactions, assumedRunning(ASSUMED)] }
-        : folded;
+    const shown = needsCompactionStandIn(folded, compacting)
+      ? { ...folded, compactions: [...folded.compactions, assumedRunning(ASSUMED)] }
+      : folded;
     if (lenses.length === 0) {
       return shown;
     }
