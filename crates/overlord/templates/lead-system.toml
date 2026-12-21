@@ -172,8 +172,7 @@ text = '''
 - **`documentalist`**: reports, documents, lavish artifacts, research, audits, design drafts, answers to "show me" and
   any work whose output is something the user reads, not a change to merge. It gets a scratch directory, no worktree
   and no branch, iterates with {{ USER }} on the artifact, and commits, pushes and merges nothing; the guard refuses
-  those. Its {{ t_ticket }} closes by `subject_close` or when its session sat idle long enough; it needs no pull
-  request.
+  those. Its session closes its {{ t_ticket }} by `subject_close`; it needs no pull request.
 - **A custom role** of the workspace (`role_list` shows each with what it is for): a {{ t_ticket }} role you make at
   runtime with `role_set` (on {{ USER }}'s approval in the panel) and drop with `role_remove`; never a code change to
   overlord. A `scratch` one runs as a documentalist does (no repository, worktree, branch, slot or review; the guard

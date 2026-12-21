@@ -1,5 +1,6 @@
 //! The end-of-turn gate: a settled session holding a ticket must leave a record (an ask, a link, a wait or parked card,
-//! a derived wait, or every pull request merged). A turn that ended with none opens the broken-agent card
+//! a derived wait, or, while `subjects.auto-close` is on, every pull request merged). A turn that ended with none opens
+//! the broken-agent card
 //! `undeclared-stop` once `idleness.gate-grace-seconds` have passed, and each further undeclared stop of that session
 //! climbs one rung of the ladder ([`super::ladder`]). A declared stop clears the card, and so does a recovery: the
 //! session working again after the card opened or its last rung ran ([`recovered`]), which tells the session once. The
@@ -38,7 +39,7 @@ pub enum GateVerdict {
     Busy,
     /// Something records the stop.
     Declared,
-    /// Every pull request merged: a done, autoclose's.
+    /// Every pull request merged and `subjects.auto-close` on: a done, autoclose's.
     Done,
     /// Nothing declared yet, within the grace.
     Grace,
@@ -56,7 +57,7 @@ pub fn verdict(
     let Some(since) = settled_since else {
         return GateVerdict::Busy;
     };
-    if covered.all_merged {
+    if covered.done_by_merge() {
         GateVerdict::Done
     } else if covered.declared() {
         GateVerdict::Declared

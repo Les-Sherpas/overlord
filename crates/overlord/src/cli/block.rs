@@ -26,7 +26,7 @@ use crate::conditions::catalog::CATALOG;
 use crate::conditions::watch::{
     Condition, Review, check_params, lookup, park_refusal, parse_args, run_with_token, target_of,
 };
-use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
+use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING, auto_close};
 use crate::idleness::autoclose;
 use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
@@ -192,8 +192,9 @@ struct HandClearOf<'a> {
 }
 
 /// A hold of a ticket ended by someone other than its holder (the main session, the user), read right after the clear:
-/// who to tell and whether it was the ticket's last hold. Autoclose keeps the ticket open until its holder takes a turn
-/// after such a clear (`idleness::autoclose`), so the holder is told, which gives it that turn.
+/// who to tell and whether it was the ticket's last hold. Autoclose (only while `subjects.auto-close` is on) keeps the
+/// ticket open until its holder takes a turn after such a clear (`idleness::autoclose`), so the holder is told, which
+/// gives it that turn.
 struct HandClear {
     /// The live session holding the ticket, when it is not the clearer.
     holder: Option<String>,
@@ -220,7 +221,7 @@ impl HandClear {
     ) -> Result<HandClear, Error> {
         let record = record_of(db, key, entry.slug)?;
         let last_hold = match record.session.as_deref() {
-            Some(session) if entry.hold && record.is_open() => {
+            Some(session) if entry.hold && record.is_open() && auto_close(db, key)? => {
                 autoclose::nothing_holds(db, key, entry.slug, session, now)?
             }
             _ => false,
@@ -1128,9 +1129,9 @@ fn last_hold_warning(told: bool) -> String {
 
 /// `blocker clear`: the main session (or the user) ends any open card or task link of the workspace, recording who and
 /// `cleared: <reason>`, then tells the live session holding its ticket, so it declares again if it still waits. When
-/// the entry was a hold (a wait or parked card, a task link) and nothing holds the ticket after it
-/// ([`autoclose::nothing_holds`]: every PR merged, no other hold), the output carries a `warning`: autoclose closes the
-/// ticket once its session took a turn after this clear with nothing declared.
+/// the entry was a hold (a wait or parked card, a task link), `subjects.auto-close` is on and nothing holds the ticket
+/// after it ([`autoclose::nothing_holds`]: every PR merged, no other hold), the output carries a `warning`: autoclose
+/// closes the ticket once its session took a turn after this clear with nothing declared.
 async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
     let now = ctx.clock.now();
     let id = card_id(ctx.required("id")?)?;
@@ -1362,6 +1363,23 @@ mod tests {
             self.run(session, &args)
         }
 
+        /// Turn `subjects.auto-close` on, as the main session's `config set` would.
+        fn auto_close_on(&self) {
+            let db = overlord_db::Db::open(
+                &overlord_db::path_in(&self.world.state_dir()),
+                &self.world.env,
+            )
+            .unwrap();
+            crate::store::stored::store_value(
+                &db,
+                KEY,
+                crate::config::stored::AUTO_CLOSE_SETTING,
+                "on",
+                0.0,
+            )
+            .unwrap();
+        }
+
         fn link(&self, slug: &str, state: &str, pr: i64) {
             let db = overlord_db::Db::open(
                 &overlord_db::path_in(&self.world.state_dir()),
@@ -1547,6 +1565,7 @@ mod tests {
     fn clearing_the_last_hold_of_a_ticket_whose_prs_all_merged_warns_and_tells_the_holder_it_may_close()
      {
         let s = Suite::new();
+        s.auto_close_on();
         s.link("ann-work", "merged", 7);
         let id = raw_card(&s, "ann-work", BlockerKind::Wait, "Ann");
         let r = blocker_clear(&s, "Q", &format!("B{id}"), "the probe is stale");
@@ -1573,6 +1592,18 @@ mod tests {
             "{}",
             told[0]
         );
+    }
+
+    #[test]
+    fn with_auto_close_off_clearing_the_last_hold_of_a_merged_ticket_warns_of_no_close() {
+        let s = Suite::new();
+        s.link("ann-work", "merged", 7);
+        let id = raw_card(&s, "ann-work", BlockerKind::Wait, "Ann");
+        let r = blocker_clear(&s, "Q", &format!("B{id}"), "the probe is stale");
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(r.json()["warning"], Value::Null, "overlord closes nothing");
+        let told = notices_to(&s, "Ann");
+        assert!(!told[0].contains("closes your ticket"), "{}", told[0]);
     }
 
     #[test]

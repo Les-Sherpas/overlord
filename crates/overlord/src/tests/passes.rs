@@ -673,14 +673,41 @@ async fn a_declared_stop_opens_no_card() {
 }
 
 #[tokio::test]
-async fn a_ticket_whose_pull_requests_all_merged_is_a_done_not_an_undeclared_stop() {
+async fn with_auto_close_on_a_ticket_whose_pull_requests_all_merged_is_a_done_not_an_undeclared_stop()
+ {
     let (fx, _file) = gate_fx(T0 + 100.0);
+    crate::store::stored::store_value(
+        &fx.db(),
+        KEY,
+        crate::config::stored::AUTO_CLOSE_SETTING,
+        "on",
+        T0,
+    )
+    .unwrap();
     fx.sql(&format!(
         "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
          VALUES ('{KEY}', 'a', 'o/a', 7, 'merged', 'branch', 0)"
     ));
     fx.gate(T0 + 400.0).await;
     none(&fx.cards("a"));
+}
+
+/// `subjects.auto-close` off (the default): a merge is not done. The session that stops after it without closing its
+/// ticket or declaring what it waits on is told to, so it never sits idle on an open merged ticket.
+#[tokio::test]
+async fn with_auto_close_off_a_merged_ticket_left_unclosed_is_an_undeclared_stop() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.sql(&format!(
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+         VALUES ('{KEY}', 'a', 'o/a', 7, 'merged', 'branch', 0)"
+    ));
+    fx.gate(T0 + 400.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    let log = fx.ladder.log();
+    assert!(
+        log.last().is_some_and(|l| l.contains("`subject_close`")),
+        "{log:?}"
+    );
 }
 
 #[tokio::test]
@@ -2407,6 +2434,14 @@ async fn the_last_pull_request_of_a_task_to_merge_tells_its_holder_every_one_mer
     ] {
         assert!(told[0].1.contains(part), "{part:?} not in\n{}", told[0].1);
     }
+    // `subjects.auto-close` off (the default): the notice woke its session, and overlord's self-close leaves the
+    // merged ticket open for that session to close.
+    let closed = crate::swarm::self_close::close_pass(&fx.swarm, KEY, T0 + 3600.0)
+        .await
+        .unwrap();
+    assert!(closed.is_empty(), "{closed:?}");
+    let ticket = crate::store::tickets::get(&fx.swarm.db(), KEY, "fix").unwrap();
+    assert!(ticket.closed.is_none(), "{ticket:?}");
 }
 
 #[tokio::test]

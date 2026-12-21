@@ -11,10 +11,11 @@ import { word } from "../vocab";
 import type { ChipTask } from "./tasks";
 
 /**
- * A ticket's place on its way in: open with a pull request (`pr`), open with no pull request yet (`draft`), or closed
- * (a ticket with a pull request closes itself once it merged).
+ * A ticket's place on its way in: open with a pull request (`pr`), open with every pull request merged (`merged`: its
+ * session closes it once the steps after the merge are done; overlord does not close it by itself unless
+ * `subjects.auto-close` is on), open with no pull request yet (`draft`), or closed.
  */
-export type TicketStatus = "pr" | "draft" | "closed";
+export type TicketStatus = "pr" | "merged" | "draft" | "closed";
 
 /** A pull request: its number, and its address when known. */
 type Pr = { readonly number: number; readonly url: string | null };
@@ -51,7 +52,11 @@ export function ticketView(slug: string, subjects: readonly TableTicket[]): Tick
   const pr = ownPr(s);
   let status: TicketStatus = "closed";
   if (s.closed === null) {
-    status = pr === null ? "draft" : "pr";
+    if (pr === null) {
+      status = "draft";
+    } else {
+      status = s.all_merged ? "merged" : "pr";
+    }
   }
   return { kind: "ticket", pr, status, task: { id: s.id, slug: s.slug, title: s.title } };
 }

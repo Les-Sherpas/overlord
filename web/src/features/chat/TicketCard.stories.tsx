@@ -148,7 +148,36 @@ export const PullRequestOpen: Story = {
   },
 };
 
-/** Closed: a ticket with a pull request closes itself once it merged. */
+/** Open, every pull request merged: its session closes it once the steps after the merge are done. */
+export const PullRequestMerged: Story = {
+  args: {
+    view: ticketView("process-footprint", [
+      {
+        ...FOOTPRINT,
+        all_merged: true,
+        links: [
+          {
+            link: 1,
+            repo: "les-sherpas/overlord",
+            base: "main",
+            branch: "feat/process-footprint",
+            pr: 599,
+            url: "https://github.com/Les-Sherpas/overlord/pull/599",
+            state: "merged",
+            merge_sha: "4f9c2d1a7b3e",
+            slot: null,
+            slot_state: null,
+            self_review: null,
+            checks: { head: null, pass: 0, pending: 0, fail: [], ignored: 0, runs: [] },
+            trunk: [],
+          },
+        ],
+      },
+    ]),
+  },
+};
+
+/** Closed: its session closed it. */
 export const Closed: Story = {
   args: { view: ticketView("resume-wedged-agent", [WEDGED]) },
 };

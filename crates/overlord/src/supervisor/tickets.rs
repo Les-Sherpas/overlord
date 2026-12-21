@@ -5,7 +5,8 @@
 //!
 //! Nothing is due on a ticket whose stop is recorded: an open task link or wait or parked card covers it
 //! ([`crate::idleness::records::covered`]). An idle session is the end-of-turn gate's business
-//! (`crate::idleness::gate`), a finished one autoclose's (`crate::idleness::autoclose`); this module sends no idle
+//! (`crate::idleness::gate`, which also holds a merged ticket's session to its `subject_close`), a finished one its
+//! session's to close, or autoclose's while `subjects.auto-close` is on (`crate::idleness::autoclose`); this module sends no idle
 //! nudge and no reminder of a wait on the main session.
 //!
 //! Light model mapping (no state, status, `live` column, claim, ETA, READY columns, PR state, ship phase or progress
@@ -231,7 +232,8 @@ enum Merged {
     No,
     /// Its pull request merged; another pull request or merge slot of it is still open.
     Pr,
-    /// Its pull request merged and nothing else of it is open: autoclose closes it (`idleness::autoclose`).
+    /// Its pull request merged and nothing else of it is open: its session closes it (`subject_close`), or autoclose
+    /// does while `subjects.auto-close` is on (`idleness::autoclose`).
     Every,
 }
 

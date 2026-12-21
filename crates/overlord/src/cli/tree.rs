@@ -251,7 +251,7 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
                 Opt::string("text").required().help("the note, plain text or Markdown: one or two lines naming the milestone, extra context after a blank line; pull requests as #<n>, commands and hashes in backticks"),
             ])),
             // Layer 10, the light ticket model: the only lifecycle verb.
-            ("close", keyed_verb("Close a ticket for good once its work is done: its last pull request merged, or it needs none. A closed ticket never reopens, and the session holding it ends with it.\n\nCall it as your session's last act; follow-up work is a new ticket the main session dispatches. Run by the ticket's session, the main session or the user; refused for anyone else, and for a ticket already closed. Returns the closed slug.", vec![
+            ("close", keyed_verb("Close a ticket for good once every done-criterion is met: its pull requests merged and every step after them (a release, a live check) done, or it needs none. A merge alone is not done, and overlord does not close a ticket for you. A closed ticket never reopens, and the session holding it ends with it.\n\nCall it as your session's last act; follow-up work is a new ticket the main session dispatches. Run by the ticket's session, the main session or the user; refused for anyone else, and for a ticket already closed. Returns the closed slug.", vec![
                 Opt::string("slug").required().help(TICKET_SLUG),
                 Opt::string("note").help("what was done and checked, and what was not, kept on the ticket"),
             ])),

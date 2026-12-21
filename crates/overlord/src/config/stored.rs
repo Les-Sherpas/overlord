@@ -148,8 +148,13 @@ pub const PLACEMENT_MIN_DISK_SETTING: &str = "nodes.placement.min-disk-free-gib"
 /// How long overlord's land of a called slot may go without progress when the orchestrator names no time; each update
 /// of the branch restarts it.
 pub const TICKET_TTL_SETTING: &str = "merge.ticket-ttl-minutes";
+/// Whether overlordd closes a ticket on its own (`crate::swarm::self_close`): `on` closes one whose every pull request
+/// merged once its session settled, and a documentalist's after [`DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING`]; `off` (the
+/// default) never, a merge only shows on the ticket and wakes its session, which closes it with `subject close`. Read
+/// with [`auto_close`].
+pub const AUTO_CLOSE_SETTING: &str = "subjects.auto-close";
 /// Minutes a documentalist's ticket, which has no pull request, stays open while its session is idle, before overlord
-/// closes it.
+/// closes it; only while [`AUTO_CLOSE_SETTING`] is on.
 pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING: &str = "tickets.documentalist_close_after_idle";
 pub const DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES: i64 = 60;
 /// Whether overlord's land may merge a pull request GitHub's base branch policy blocks (skipping code-owner review), the
@@ -1158,11 +1163,29 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |v| {
             format!(
+                "Overlord closes {} by itself",
+                word(v, TermId::Ticket, Say::MANY)
+            )
+        },
+        note: |v| {
+            format!(
+                "Off (the default): overlord never closes a {ticket} on its own. A merged pull request shows on the {ticket} and wakes its {session}, which closes it with `subject_close` once its work is done (a release, a live check); a {session} is never retired while its {ticket} is open. On: overlord also closes a {ticket} whose every pull request merged once its {session} settled with nothing else open, and a {documentalist}'s {ticket} after the idle minutes below; its {session} is retired with it.",
+                ticket = word(v, TermId::Ticket, Say::ONE),
+                session = word(v, TermId::Session, Say::ONE),
+                documentalist = word(v, TermId::Documentalist, Say::ONE),
+            )
+        },
+        ..plain(AUTO_CLOSE_SETTING, Section::Sessions, choice("off", ON_OFF))
+    },
+    StoredSpec {
+        label: |v| {
+            format!(
                 "Minutes a {} stays open while its {} is idle",
                 word(v, TermId::Documentalist, Say::ONE),
                 word(v, TermId::Session, Say::ONE)
             )
         },
+        when: Some((AUTO_CLOSE_SETTING, "on")),
         note: |v| {
             format!(
                 "A {} has no pull request to merge, so overlord closes its {} once its {} was idle this long, unless it closed it first. The {} is retired with it.",
@@ -1611,6 +1634,11 @@ pub fn stored_spec(id: &str) -> Option<&'static StoredSpec> {
 
 fn spec_of(id: &str) -> Result<&'static StoredSpec, Error> {
     stored_spec(id).ok_or_else(|| Error::refused(format!("no stored setting {}", repr(id))))
+}
+
+/// Whether overlordd closes tickets on its own in workspace `key` ([`AUTO_CLOSE_SETTING`]): off unless set `on`.
+pub fn auto_close(db: &Db, key: &str) -> Result<bool, Error> {
+    Ok(stored_choice(db, key, AUTO_CLOSE_SETTING, ON_OFF, "off")? == "on")
 }
 
 /// The workspace's value of stored setting `id` as its row shows it: its default when nothing valid is stored.

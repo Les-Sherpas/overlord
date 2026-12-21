@@ -1,7 +1,8 @@
 //! A ticket's progress, derived from the facts overlord already holds instead of from the model's optimism
 //! (`docs/reports/progress-calibration.md`): the stage the ticket has reached sets the band its number may live in, and
-//! the watcher's claim only fills that band. A ticket with no pull request cannot read 90%, and one that is not merged or
-//! closed cannot read 100%.
+//! the watcher's claim only fills that band. A ticket with no pull request cannot read 90%, and one that is not closed
+//! cannot read 100%: a merge is not done (a release or a live check may follow), and overlord closes nothing by itself
+//! unless `subjects.auto-close` is on.
 //!
 //! The caps come from the measured curve: on the closed tickets of this workspace the pull request was attached at a
 //! median 85% of the ticket's wall clock, so a task that reads "done" before its pull request exists is the plateau the user
@@ -27,7 +28,9 @@ pub enum Stage {
     Reviewed,
     /// Its merge slot was called: the merge belongs to the orchestrator's queue, not the session.
     Called,
-    /// Its pull request merged (a `merged`, `merged-outside` or `merged-in-train` event), or the ticket closed.
+    /// Its pull request merged (a `merged`, `merged-outside` or `merged-in-train` event), the ticket still open.
+    Merged,
+    /// The ticket closed.
     Done,
 }
 
@@ -54,6 +57,7 @@ impl Stage {
             Stage::PullRequest => (0.6, 0.85),
             Stage::Reviewed => (0.75, 0.9),
             Stage::Called => (0.85, 0.97),
+            Stage::Merged => (0.9, 0.99),
             Stage::Done => (1.0, 1.0),
         };
         Band { floor, ceiling }
@@ -68,8 +72,8 @@ pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
         .query_row(
             concat!(
                 "SELECT CASE
-                WHEN s.closed_ts IS NOT NULL
-                  OR ",
+                WHEN s.closed_ts IS NOT NULL THEN 5
+                WHEN ",
                 slots::ticket_slot_event_sql!(slots::merged_kinds_sql!()),
                 " THEN 4
                 WHEN ",
@@ -90,7 +94,8 @@ pub fn stage(db: &Db, key: &str, slug: &str) -> Result<Stage, Error> {
         )
         .optional()?;
     Ok(match found {
-        Some(4) => Stage::Done,
+        Some(5) => Stage::Done,
+        Some(4) => Stage::Merged,
         Some(3) => Stage::Called,
         Some(2) => Stage::Reviewed,
         Some(1) => Stage::PullRequest,
@@ -171,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn each_milestone_raises_the_cap_and_only_merged_or_closed_reads_a_hundred() {
+    fn each_milestone_raises_the_cap_and_only_closed_reads_a_hundred() {
         let db = world();
         let slot_no = slot(&db, Some(7), "abc", "ready");
         assert_eq!(stage(&db, KEY, SLUG).unwrap(), Stage::PullRequest);
@@ -194,6 +199,16 @@ mod tests {
         assert_eq!(clamped(&db, 0.99), 0.97);
 
         event(&db, slot_no, "merged");
+        assert_eq!(stage(&db, KEY, SLUG).unwrap(), Stage::Merged);
+        assert_eq!(clamped(&db, 0.4), 0.9, "a merge lifts the floor");
+        assert_eq!(clamped(&db, 1.0), 0.99, "a merged open ticket is not done");
+
+        db.conn()
+            .execute(
+                "UPDATE subjects SET closed_ts=40 WHERE workspace=? AND slug=?",
+                [KEY, SLUG],
+            )
+            .unwrap();
         assert_eq!(clamped(&db, 0.4), 1.0);
     }
 

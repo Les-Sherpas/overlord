@@ -1,5 +1,6 @@
 //! What covers a stop, and who may end a card. A stop is declared when an open ask, task link, wait or parked card,
-//! derived wait or merged pull request covers it ([`covered`]); the cards Overlord itself opens for a broken stop
+//! derived wait or (while `subjects.auto-close` is on) merged pull request covers it ([`covered`]); the cards Overlord
+//! itself opens for a broken stop
 //! ([`open_broken`], [`clear_broken`]) and the spec's "Who clears" table ([`may_clear`]) live here too.
 
 use overlord_core::Error;
@@ -37,12 +38,21 @@ pub struct Covered {
     pub derived: bool,
     /// Every pull request link merged, with at least one.
     pub all_merged: bool,
+    /// The workspace's `subjects.auto-close` is on: overlord closes a ticket whose every pull request merged, so
+    /// [`Self::all_merged`] records the stop. Off, a merged ticket's session still owes its stop a record
+    /// (`subject_close`, or a wait for what comes after the merge).
+    pub merge_closes: bool,
 }
 
 impl Covered {
-    /// Any source records it: `ask || deps > 0 || cards > 0 || derived || all_merged`.
+    /// Overlord's autoclose ends the ticket: every pull request merged and `subjects.auto-close` on.
+    pub fn done_by_merge(&self) -> bool {
+        self.all_merged && self.merge_closes
+    }
+
+    /// Any source records it: `ask || deps > 0 || cards > 0 || derived || done_by_merge()`.
     pub fn declared(&self) -> bool {
-        self.ask || self.deps > 0 || self.cards > 0 || self.derived || self.all_merged
+        self.ask || self.deps > 0 || self.cards > 0 || self.derived || self.done_by_merge()
     }
 }
 
@@ -82,6 +92,7 @@ pub fn covered(
         cards,
         derived,
         all_merged,
+        merge_closes: crate::config::stored::auto_close(db, key)?,
     })
 }
 

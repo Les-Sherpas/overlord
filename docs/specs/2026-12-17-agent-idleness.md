@@ -218,13 +218,15 @@ The agent's choice of verb is the classification. Each verb checks its required 
 
 ### Overlord writes (D3)
 
-- **1 done:** the ticket closes when all of these hold:
+- **1 done:** only while the workspace's `subjects.auto-close` is on (default off: overlord closes no ticket by itself,
+  a merge only wakes the session through its task-link notice and the session closes its own ticket with
+  `subject_close`), the ticket closes when all of these hold:
   - every PR link is merged, with at least one link;
   - its session is settled;
   - it has no open ask, link or card.
 
-  This is `done-autoclose`. A ticket with no PR link keeps today's close rules (`swarm/self_close.rs`, documentalist
-  tickets). Nothing records acceptance criteria today, so "criteria ticked" is not part of the test.
+  This is `done-autoclose`. A ticket with no PR link closes by the documentalist idle rule (`swarm/self_close.rs`),
+  under the same setting. Nothing records acceptance criteria today, so "criteria ticked" is not part of the test.
 - **3 blocked-rule:** when the guard refuses (`guard/session.rs::reason`), the guard extension records the amber card
   (`blocked-rule-self-record`) with the rule id and the refused call.
 - **4a broken-infra:** red cards opened from today's facts:
@@ -250,7 +252,8 @@ A turn counts as declared when any of these hold:
 - the session has an open ask;
 - the ticket has an open `task_deps` row, or an open `blockers` row of kind `wait` or `parked`;
 - `waiting_on` derives one of the D3 kinds above;
-- every PR link is merged (the stop is a done; autoclose handles it).
+- every PR link is merged and `subjects.auto-close` is on (the stop is a done; autoclose handles it). Off, a merged
+  ticket's session must still close it or declare what it waits on.
 
 A turn that ends with nothing declared opens a 4b card `undeclared-stop` after a grace of 20 s
 (`idleness.gate-grace-seconds`). The grace lets a wake that is already in flight land.
