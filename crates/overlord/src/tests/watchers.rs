@@ -578,7 +578,7 @@ async fn the_milestones_cap_what_the_model_claims() {
 }
 
 #[tokio::test]
-async fn a_merged_ticket_reads_a_hundred_while_the_model_still_hedges() {
+async fn a_merged_open_ticket_never_reads_done_while_the_model_hedges() {
     let world = World::new();
     let slot = ready_slot(
         &world.db,
@@ -599,7 +599,8 @@ async fn a_merged_ticket_reads_a_hundred_while_the_model_still_hedges() {
     let deps = world.deps(&gateway);
     gateway.answer(answer(&input("Merged, closing.", 0.9)));
     world.tick(&deps, T0 + 30.0).await;
-    assert_eq!(world.state().unwrap()["progress"], 1.0);
+    // Merged is not done: the session still closes its ticket, so the bar stays under 100%.
+    assert_eq!(world.state().unwrap()["progress"], 0.9);
 }
 
 #[tokio::test]
