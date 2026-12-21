@@ -40,7 +40,7 @@ use crate::node::registry::{self, NodeState};
 use crate::profile::Role;
 use crate::rpc::backend::{Backend, SecretCommand};
 use crate::store::stored::stored_text;
-use crate::swarm::panes::session_home;
+use crate::swarm::panes::{session_dir, session_home};
 use crate::vault::route::{NODE_PREFERENCE_SETTING, choose_unlock_node, preference_of};
 use crate::vault::run::{Run, TIMEOUT_DEFAULT_S, TIMEOUT_MAX_S};
 use crate::vault::template::{
@@ -421,8 +421,8 @@ fn run_of(ctx: &Ctx, cwd: PathBuf) -> Result<Run, Error> {
     })
 }
 
-/// Where the run goes: `cwd` as given (absolute), else the calling session's own directory (asked of the session host
-/// by [`session_home`]), else the client's directory.
+/// Where the run goes: `cwd` as given (absolute), else the calling session's own directory ([`run_home`]), else the
+/// client's directory.
 enum RunDir {
     At(PathBuf),
     SessionHome(String),
@@ -447,6 +447,23 @@ fn run_dir(ctx: &Ctx, session: Option<String>) -> Result<RunDir, Error> {
         .map_err(|_| Error::refused("no directory to run in: give cwd"))
 }
 
+/// The directory on the central a `with_credentials` of `session` runs in when it names none: the session's own
+/// ([`session_home`]) when the central hosts it; for a session placed on a node, whose directory is its replica on
+/// that node and no path here, the one the central keeps for it by name ([`session_dir`]), so its command runs at all.
+async fn run_home(
+    rpc: &dyn Backend,
+    session: &str,
+    env: &overlord_core::Env,
+) -> Result<PathBuf, Error> {
+    if rpc.node_of(session).is_some() {
+        return session_dir(
+            session,
+            overlord_core::state::StateDir::resolve(env)?.path(),
+        );
+    }
+    session_home(rpc, session, env).await
+}
+
 /// Run one command with values filled.
 async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let links = links(&ctx)?;
@@ -467,9 +484,7 @@ async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
         Ok(allowed) => {
             let cwd = match run_dir(&ctx, allowed.session.clone()) {
                 Ok(RunDir::At(path)) => Ok(path),
-                Ok(RunDir::SessionHome(session)) => {
-                    session_home(rpc.as_ref(), &session, &env).await
-                }
+                Ok(RunDir::SessionHome(session)) => run_home(rpc.as_ref(), &session, &env).await,
                 Err(e) => Err(e),
             };
             cwd.and_then(|cwd| run_of(&ctx, cwd))

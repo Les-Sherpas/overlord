@@ -16,16 +16,21 @@ use super::uplink::Probe;
 use crate::doctor::host::which_on_path;
 
 /// The tools a node looks for on its `PATH` and reports in `hello`: what placement matches a task's needs against.
-pub const TOOLS: [&str; 11] = [
+/// `aws`, `session-manager-plugin` and `mysql` are the production database's path (an SSM tunnel, then the client;
+/// docs/specs/2026-12-15-server-compose-stack.md §9); the server image's `mariadb-client-core` installs `mysql`.
+pub const TOOLS: [&str; 14] = [
+    "aws",
     "brew",
     "bun",
     "cargo",
     "docker",
     "gh",
     "git",
+    "mysql",
     "node",
     "omp",
     "python3",
+    "session-manager-plugin",
     "swift",
     "xcodebuild",
 ];
@@ -141,5 +146,56 @@ impl Probe for HostProbe {
                 crate::config::daemon::node_exec_mode(&self.env).unwrap_or(ExecMode::Off),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    use overlord_core::Env;
+
+    use super::{HostProbe, Probe};
+
+    /// A probe reading `env`, its home `home`.
+    fn probe(env: Env, home: &std::path::Path) -> HostProbe {
+        HostProbe::new(
+            env,
+            home.to_path_buf(),
+            Arc::new(Vec::new),
+            "0.0.0".to_owned(),
+            Arc::new(|| None),
+            Arc::new(Vec::new),
+        )
+    }
+
+    #[test]
+    fn hello_reports_the_database_tools_on_path_and_skips_what_is_not_executable_or_not_listed() {
+        let bin = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let tool = |dir: &std::path::Path, name: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // What the server image puts on a node container's PATH for the production database.
+        tool(bin.path(), "aws", 0o755);
+        tool(bin.path(), "session-manager-plugin", 0o755);
+        tool(other.path(), "mysql", 0o755);
+        tool(other.path(), "git", 0o755);
+        // On PATH but not executable, and executable but not a tool placement asks for.
+        tool(bin.path(), "bun", 0o644);
+        tool(bin.path(), "mariadb", 0o755);
+        let path = format!("{}:{}", bin.path().display(), other.path().display());
+
+        let hello = probe(Env::empty().with("PATH", path), bin.path()).hello();
+
+        assert_eq!(
+            hello.host.tools,
+            ["aws", "git", "mysql", "session-manager-plugin"],
+            "the tools reported, in TOOLS order"
+        );
     }
 }

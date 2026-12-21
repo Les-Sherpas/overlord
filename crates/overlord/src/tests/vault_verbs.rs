@@ -504,6 +504,49 @@ async fn refs_with_spaces_and_a_one_time_password_run_in_the_session_s_own_direc
     s.node.task.abort();
 }
 
+/// A session placed on a node has its directory on the node (its replica), no path on the central: its run with no
+/// `cwd` goes to the directory the central keeps for it, and a script given as a `file` reaches the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_placed_on_a_node_runs_in_its_central_directory_not_its_node_replica() {
+    let s = Suite::new().await;
+    let node = s.node.links.live()[0].id.clone();
+    s.node
+        .links
+        .placed
+        .place("Ann", &node, LAPTOP, "folders/ann")
+        .unwrap();
+    // What the node reports as Ann's directory: a path in the node's container, none on the central.
+    let replica = "/node-container/var/lib/overlord/.overlord/home/folders/ann";
+    assert!(s.node.links.placed.home("Ann", replica, "Ann"));
+    assert!(!std::path::Path::new(replica).exists());
+    unlock(&s, "Ann", "prod database");
+
+    let ran = s.json(
+        "Ann",
+        &[
+            "credential",
+            "run",
+            "--command",
+            r#"echo "cwd=$(pwd -P)"; bash "$RUN""#,
+            "--env",
+            "T=op://Private/GitHub/token",
+            "--file",
+            "RUN=echo \"token=$T\"",
+        ],
+    );
+    assert_eq!(ran["exit_code"], 0, "{ran}");
+    let stdout = ran["stdout"].as_str().unwrap();
+    let home = std::fs::canonicalize(s.world.state_dir().join("sessions").join("ann")).unwrap();
+    assert!(
+        stdout.contains(&format!("cwd={}\n", home.display())),
+        "a node session's run goes to its directory on the central, {}, not {replica}: {stdout}",
+        home.display()
+    );
+    assert!(stdout.contains("token=[secret]\n"), "{stdout}");
+    holds_no_value("the run's answer", &ran.to_string());
+    s.node.task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_binary_attachment_reaches_its_file_byte_for_byte_and_env_refuses_it() {
     let s = Suite::new().await;

@@ -877,12 +877,12 @@ Catalog `name` (params as `arg` param=value): pr-merged (pr), slot-ready (slot),
             ("search", keyed_verb("Find items by title through every open window of a vault your role uses (unlock_vault opens one): their fields' refs, never a value; items on the vault node's blacklist are left out. Prints {windows, items: [{provider, vault, item, id, fields: [{label, type, ref}]}]}.", vec![
                 Opt::positional("query").help("words of the item's title"),
             ])),
-            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command, read through the open window of their vault (unlock_vault opens one); values in its output read [secret]. Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
+            ("run", keyed_verb("Run one command with credentials filled from refs into env, files or stdin, never into the command, read through the open window of their vault (unlock_vault opens one); values in its output read [secret].\n\nIt runs on the central: a session placed on a node gives the whole script in the command or a `file` (none of its own files are there). Prints {exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated}, 1 MiB per stream.", vec![
                 Opt::string("command").required().help("run by /bin/bash -c; it reads the values from env, files or stdin"),
                 Opt::strings("env").help("NAME=<template>, e.g. GH_TOKEN=op://Private/GitHub/token or AUTH=Bearer {{op://Private/API/token}}"),
                 Opt::strings("file").help("NAME=<template>: filled into a temporary file whose path is $NAME, removed after"),
                 Opt::string("stdin").help("a template fed to stdin, e.g. {{bw://<id>/password}}"),
-                Opt::string("cwd").help("an absolute directory; default: the session's worktree"),
+                Opt::string("cwd").help("an absolute directory on the central; default: the session's worktree, or for a session placed on a node the directory the central keeps for it"),
                 Opt::int("timeout").default_int(300).help("seconds, 1 to 540"),
             ])),
             ("get", keyed_verb("Give your session a credential through the open window of its vault (unlock_vault opens one): your bash tool reads it as the placeholder printed, filled only inside bash commands until the window closes, never shown. Prints {ref, placeholder, until_ts}.", vec![
