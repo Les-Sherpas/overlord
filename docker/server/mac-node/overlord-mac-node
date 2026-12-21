@@ -567,6 +567,8 @@ ensure_sessions_key() {
   need sesame
   mkdir -p "$conf"
   chmod 0700 "$conf"
+  # keygen refuses an existing file: an interrupted run's leftover goes first.
+  rm -f "$sessions_key.new"
   (umask 077 && sesame keygen "$sessions_key.new" >"$conf/sessions-sesame.pub") || die "sesame keygen $sessions_key.new failed"
   mv -f "$sessions_key.new" "$sessions_key"
   say "wrote the sessions' broker key $sessions_key: register workload overlord-sessions-$(setting OVERLORD_NODE_NAME) with key: { public_key: \"$(sed -n 's/^public_key: //p' "$conf/sessions-sesame.pub")\" } (sherpas-infrastructure machine-credentials.yaml)"

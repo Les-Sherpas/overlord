@@ -958,11 +958,11 @@ echo "$@" >>"$HOME/sesame.log"
         .filter((l) => l.includes("="))
         .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
     );
-    const environment = composeFile().services.node?.environment ?? {};
-    expect(interpolate(environment.SESAME_AUTH ?? "", vars)).toBe(
+    const environment = composeFile().services["node"]?.environment ?? {};
+    expect(interpolate(environment["SESAME_AUTH"] ?? "", vars)).toBe(
       "key:overlord-sessions-laptop:/etc/overlord-sessions-sesame.key",
     );
-    expect(interpolate(environment.SESAME_URL ?? "", vars)).toBe("https://sesame.example");
+    expect(interpolate(environment["SESAME_URL"] ?? "", vars)).toBe("https://sesame.example");
     // A second `up` keeps the key: its public half is the registry's.
     expect(up().status).toBe(0);
     expect(readFileSync(join(home, "sesame.log"), "utf8").match(/^keygen /gmu)).toHaveLength(1);

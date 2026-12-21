@@ -37,7 +37,8 @@ services:
       # machine-credentials.yaml with the grants its sessions' gates read, e.g. `sesame get npm-read`): never the Mac's
       # own overlord-node-<name> key, which pulls the image.
       SESAME_URL: ${SESAME_URL:-https://sesame.sherpas.com}
-      SESAME_AUTH: key:overlord-sessions-${OVERLORD_NODE_NAME:?OVERLORD_NODE_NAME is unset in node.env}:/etc/overlord-sessions-sesame.key
+      # `:-`, not `:?`: a node.env from before this file (`up` rewrites it) must still let status, logs and down run.
+      SESAME_AUTH: key:overlord-sessions-${OVERLORD_NODE_NAME:-}:/etc/overlord-sessions-sesame.key
     # A host path that is missing fails `up` instead of becoming an empty directory on the Mac.
     volumes:
       - node-home:/var/lib/overlord
@@ -59,7 +60,7 @@ services:
         bind: { create_host_path: false }
       # The sessions' broker key (`overlord-mac-node up` makes it once), the file alone, read-only.
       - type: bind
-        source: ${OVERLORD_NODE_SESSIONS_SESAME_KEY:?OVERLORD_NODE_SESSIONS_SESAME_KEY is unset in node.env}
+        source: ${OVERLORD_NODE_SESSIONS_SESAME_KEY:-${OVERLORD_NODE_HOST_HOME}/.config/overlord-mac-node/sessions-sesame.key}
         target: /etc/overlord-sessions-sesame.key
         read_only: true
         bind: { create_host_path: false }
