@@ -10,7 +10,7 @@
 #
 # Then `approve-create`, built with -D OVERLORD_HELPER_PREVIEW (the runner has no Touch ID, which the wrapper's build
 # checks before drawing anything): ONE window holding the text and the embedded Touch ID (its status line is the
-# embedded window's, never the fallback alert's), captured in light and dark; Return denies (exit 1, "denied"); Approve
+# embedded window's, never the fallback alert's), captured in light and dark; Deny (exit 1, "denied"); Approve
 # evaluates Touch ID on that window's context, which this runner answers unavailable (exit 4); the timeout ends it
 # (exit 2).
 #
@@ -33,8 +33,8 @@ build() {
 
 # windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number;
 # windows <pid> name: its title (an NSAlert's is empty; the approval window's is "Overlord"; needs the screen-recording
-# permission screencapture already has here); windows <pid> approve: the global point of its Approve button, the
-# bottom-right one (20 pt margins, as the window lays it out).
+# permission screencapture already has here); windows <pid> approve|deny: the global point of its Approve button, the
+# bottom-right one, or of Deny left of it (20 pt margins, as the window lays it out).
 cat >"$work/windows.swift" <<'EOF'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
@@ -45,10 +45,10 @@ case "id":
     print(owned.first?[kCGWindowNumber as String] as? Int ?? 0)
 case "name":
     print(owned.first?[kCGWindowName as String] as? String ?? "")
-case "approve":
+case "approve", "deny":
     let b = owned.first?[kCGWindowBounds as String] as? [String: Double] ?? [:]
     let right = (b["X"] ?? 0) + (b["Width"] ?? 0), bottom = (b["Y"] ?? 0) + (b["Height"] ?? 0)
-    print("\(Int(right - 56)), \(Int(bottom - 51))")
+    print("\(Int(right - (CommandLine.arguments[2] == "deny" ? 126 : 56))), \(Int(bottom - 51))")
 default:
     print(owned.count)
 }
@@ -192,7 +192,7 @@ appearance() {
   sleep 1
 }
 
-echo "== approve-create: one window with Touch ID inside, light and dark; Return denies"
+echo "== approve-create: one window with Touch ID inside, light and dark; Deny"
 start_create "${create[@]}"
 [ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
 # An NSAlert's window has no title; the window with Touch ID inside is titled Overlord.
@@ -204,9 +204,9 @@ for mode in light dark; do
   screencapture -x -o -l "$window" "$out/approve-create-$mode.png" || true
 done
 appearance light
-keys 'key code 36' # Return: Deny, the default
+osascript -e "tell application \"System Events\" to click at {$("$work/windows" "$pid" deny)}" >/dev/null
 finish
-[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Return gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
+[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Deny gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
 
 echo "== approve-create: Approve evaluates Touch ID in the same window (unavailable on this runner, exit 4)"
 start_create "${create[@]}"
