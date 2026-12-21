@@ -447,6 +447,23 @@ fn run_dir(ctx: &Ctx, session: Option<String>) -> Result<RunDir, Error> {
         .map_err(|_| Error::refused("no directory to run in: give cwd"))
 }
 
+/// The directory on the central a `with_credentials` of `session` runs in when it names none: the session's own
+/// ([`session_home`]) when the central hosts it; for a session placed on a node, whose directory is its replica on
+/// that node and no path here, the one the central keeps for it by name ([`session_dir`]), so its command runs at all.
+async fn run_home(
+    rpc: &dyn Backend,
+    session: &str,
+    env: &overlord_core::Env,
+) -> Result<PathBuf, Error> {
+    if rpc.node_of(session).is_some() {
+        return session_dir(
+            session,
+            overlord_core::state::StateDir::resolve(env)?.path(),
+        );
+    }
+    session_home(rpc, session, env).await
+}
+
 /// Run one command with values filled.
 async fn run_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let links = links(&ctx)?;
