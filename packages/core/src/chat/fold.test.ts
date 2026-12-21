@@ -7,6 +7,7 @@ import {
   type TranscriptEntry,
 } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
+import { liveEntry } from "./compaction";
 import {
   type ChatState,
   drawnRows,
@@ -25,7 +26,6 @@ import {
   turnsOf,
   WORKING_KEY,
 } from "./fold";
-import { liveEntry } from "./compaction";
 
 const AT = 1_700_000_000_000;
 const KEY = `assistant:${AT}`;
