@@ -232,7 +232,7 @@ lavish-design-eval model="deepseek/deepseek-v4.1-flash-1017":
     bun scripts/lavish-eval/generate.ts --model {{ quote(model) }} --overlord "${CARGO_TARGET_DIR:-{{justfile_directory()}}/target}/debug/overlord"
     "$just" --justfile "$file" lavish-lint
 
-[doc("The ticket title eval: a model writes the title of each request of scripts/ticket-title-eval/cases.json (`omp -p`, the `title` help as its only guidance), wrapped at the Task column's width; fails on a title that breaks a rule of the help (over 60 characters or 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term missing) or more than 3 titles over 40 characters. Model-judged: gate on 2 passing runs of 3. `--prompt` defaults to the shipped help; pass scripts/ticket-title-eval/baseline-prompt.txt for the old one")]
+[doc("The ticket title eval: a model writes the title of each request of scripts/ticket-title-eval/cases.json (`omp -p`, the `title` help as its only guidance), wrapped at the Task column's width; fails on a title that breaks a rule of the help (over 60 characters or 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term missing) or more than 4 titles over 40 characters. Model-judged: gate on 2 passing runs of 3. `--prompt` defaults to the shipped help; pass scripts/ticket-title-eval/baseline-prompt.txt for the old one")]
 ticket-title-eval *args:
     bun scripts/ticket-title-eval/run.ts {{ args }}
 

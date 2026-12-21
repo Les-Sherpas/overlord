@@ -3,7 +3,7 @@
 `cases.json`: 22 situations from the main session's transcripts (7–17 Dec 2026) where it asked the user something,
 each with the `question` call the Lead rule `ask-tools` (`crates/overlord/templates/lead-system.toml`) expects instead of a
 question in prose, a lens used to ask or an `ask` form. Names, accounts and hosts are scrubbed (`scripts/eval-scrub.ts`); the user is Alex, as in
-`scripts/concise-reply-eval`. No runner exists yet; this is the set and how to score it.
+`scripts/concise-reply-eval`. `run.ts` runs it (`just ask-tools-eval`, see Runner below).
 
 ## A case
 

@@ -224,6 +224,14 @@ async function main(argv: readonly string[]): Promise<number> {
   const jobs = Number(flag(argv, "--jobs") ?? 6);
   const repeat = Number(flag(argv, "--repeat") ?? 1);
   const allow = Number(flag(argv, "--allow-fail") ?? 1);
+  if (!Number.isInteger(repeat) || repeat < 1) {
+    throw new Error(`--repeat must be an integer of at least 1, got ${flag(argv, "--repeat")}`);
+  }
+  if (!Number.isFinite(allow) || allow < 0) {
+    throw new Error(
+      `--allow-fail must be a number of at least 0, got ${flag(argv, "--allow-fail")}`,
+    );
+  }
   const only = flag(argv, "--role") as Role | undefined;
   const peersFile = flag(argv, "--peers");
   const peers = peersFile === undefined ? await shippedPeers() : await readFile(peersFile, "utf8");
