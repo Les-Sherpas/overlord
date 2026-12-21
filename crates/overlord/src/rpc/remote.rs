@@ -414,6 +414,7 @@ impl Backend for RemoteBackend {
         session: &'a str,
         _model: &'a str,
         _thinking: Option<&'a str>,
+        _role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move { Err(no_frame(session, "switch its model")) })
     }
@@ -660,11 +661,12 @@ impl Backend for Routed {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.of(session)
                 .await?
-                .set_model(session, model, thinking)
+                .set_model(session, model, thinking, role)
                 .await
         })
     }

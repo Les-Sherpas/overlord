@@ -330,14 +330,25 @@ export const ModelPicker: Story = {
       [`GET /api/sessions/${SESSION}/models`]: {
         recent: 2,
         rows: [
-          { current: true, id: "auto", name: "auto", provider: "mimic" },
+          {
+            current: true,
+            id: "auto",
+            name: "auto",
+            provider: "mimic",
+            thinking: ["low", "medium", "high"],
+            thinkingLevel: "high",
+          },
           { id: "default", name: "Default", provider: "mimic" },
           { id: "opus-4-5", name: "Claude Opus 4.5", provider: "anthropic" },
           {
             id: "qwen3-coder-480b-a35b-instruct-turbo-preview-2026-11",
             name: "Qwen3 Coder 480B A35B Instruct Turbo Preview (November 2026 build)",
             provider: "openrouter",
-            roles: [{ label: "plan" }, { label: "task" }],
+            roles: [
+              { role: "plan", label: "plan" },
+              { role: "task", label: "task" },
+            ],
+            thinking: ["medium", "high", "xhigh"],
             thinkingLevel: "xhigh",
           },
           { id: "gpt-6-sol", name: "GPT-6 Sol", provider: "openai" },

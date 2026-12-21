@@ -623,7 +623,7 @@ async fn resumes_a_session_on_the_model_it_was_switched_to_not_the_one_it_starte
     first.model = Some("anthropic/claude-opus-5-5".to_owned());
     host.rpc.start(&first).await.unwrap();
     host.rpc
-        .set_model(SESSION, "openai/gpt-6", Some("high"))
+        .set_model(SESSION, "openai/gpt-6", Some("high"), None)
         .await
         .unwrap();
     host.close().await;

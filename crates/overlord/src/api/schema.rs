@@ -744,6 +744,10 @@ pub struct ModelBody {
     )]
     #[schema(min_length = 1, nullable = false)]
     pub model_id: Option<String>,
+    /// The OMP quick role to apply with this model, if the picker returned one.
+    #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
+    #[schema(min_length = 1, nullable = false)]
+    pub role: Option<String>,
     #[serde(
         default,
         deserialize_with = "extract::present",

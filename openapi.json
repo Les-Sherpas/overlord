@@ -27684,6 +27684,11 @@
             "type": "string",
             "minLength": 1
           },
+          "role": {
+            "type": "string",
+            "description": "The OMP quick role to apply with this model, if the picker returned one.",
+            "minLength": 1
+          },
           "thinkingLevel": {
             "type": "string",
             "enum": [

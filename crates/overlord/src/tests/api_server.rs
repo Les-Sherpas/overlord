@@ -1185,7 +1185,7 @@ async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_na
             json!(["prompt", "Cid", "go", null, []]),
             json!(["steer", "Cid", "now", []]),
             json!(["abort", "Cid"]),
-            json!(["set_model", "Cid", "fake/one", null]),
+            json!(["set_model", "Cid", "fake/one", null, null]),
         ]
     );
 }
@@ -1230,7 +1230,7 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
     assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
     assert_eq!(
         f.rpc.calls(),
-        vec![json!(["set_model", "Ann", "fake/one", "high"])]
+        vec![json!(["set_model", "Ann", "fake/one", "high", null])]
     );
 }
 
@@ -1830,8 +1830,9 @@ impl Backend for Hooked {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
-        self.inner.set_model(session, model, thinking)
+        self.inner.set_model(session, model, thinking, role)
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
         self.inner.fresh_session(session)

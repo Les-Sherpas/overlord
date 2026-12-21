@@ -55,12 +55,13 @@ pub trait Backend: Send + Sync + fmt::Debug {
         self.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
     }
     fn foreground<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<Foreground>>;
-    /// Switch the running child to the agent's `provider/id` (and `thinking` level, when given), in place: no restart.
+    /// Switch the running child's model in place, forwarding any explicit thinking level or quick role to OMP.
     fn set_model<'a>(
         &'a self,
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()>;
     /// Move a settled child to a new session in place; the new session file. Refused mid-turn.
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String>;

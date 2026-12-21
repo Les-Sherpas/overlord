@@ -1,11 +1,22 @@
 import { Popover } from "@base-ui/react/popover";
 import { messageOf } from "@overlord/api/errors";
 import type { ChipServed } from "@overlord/core/chat/served";
-import { levelWord, type ThinkingLevel } from "@overlord/core/chat/thinking";
-import { type ModelRow, rowFacts, useModelPicker } from "@overlord/core/chat/useModelPicker";
+import { levelWord } from "@overlord/core/chat/thinking";
+import {
+  type ModelRow,
+  type PickerThinkingLevel,
+  useModelPicker,
+} from "@overlord/core/chat/useModelPicker";
 import { cn } from "cn";
 import { CpuIcon, SearchIcon } from "lucide-react";
-import { type ComponentProps, type KeyboardEvent, type RefObject, useId, useRef } from "react";
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { Button } from "@/components/atoms/Button";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
@@ -35,10 +46,10 @@ type ChipWords = {
  */
 function chipWords(
   live: string | null,
-  thinking: ThinkingLevel,
+  thinking: string | null,
   { mode, served }: ChipServed,
 ): ChipWords {
-  const level = thinking.current === null ? null : levelWord(thinking.current);
+  const level = thinking === null ? null : levelWord(thinking);
   const tone: ChipTone = mode === "chosen" ? "plain" : mode;
   if (served === null) {
     const auto =
@@ -84,7 +95,7 @@ function ModelThinkingChip({
   /** The live model's name or ref, when the session reports one. */
   readonly live: string | null;
   readonly served: ChipServed;
-  readonly thinking: ThinkingLevel;
+  readonly thinking: string | null;
 }) {
   const { label, level, leveled, provider, title, tone, value } = chipWords(live, thinking, served);
   const change = `Change model and thinking level (${ALT}P)`;
@@ -136,54 +147,116 @@ function Row({
 }: {
   readonly at: boolean;
   readonly id: string;
-  readonly onPick: (row: ModelRow) => void;
+  readonly onPick: () => void;
   readonly pending: boolean;
   readonly row: ModelRow;
 }) {
-  const facts = rowFacts(row);
   const ref = `${row.provider}/${row.id}`;
+  const title = row.role === undefined ? row.name : `@${row.role}`;
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the combobox keeps focus and highlights these options with its arrow keys.
     <div
       aria-disabled={pending}
       aria-selected={at}
       className={cn(
-        "flex cursor-default flex-wrap items-baseline gap-x-1.75 rounded-md px-2 py-1.25 text-(length:--text-sm)",
+        "flex cursor-pointer flex-wrap items-baseline gap-x-1.75 rounded-md px-2 py-1.25 text-(length:--text-sm)",
         "pointer-coarse:min-h-11 pointer-coarse:py-3",
         at && "bg-accent text-accent-foreground",
-        row.overContext === true && "text-muted-foreground",
       )}
       id={id}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        onPick(row);
-      }}
+      onClick={onPick}
+      onMouseDown={(event) => event.preventDefault()}
       role="option"
       tabIndex={-1}
     >
-      <Tip text={row.name ?? row.id}>
-        <span className="max-w-full min-w-0 truncate">{row.name ?? row.id}</span>
+      <Tip text={title}>
+        <span className="max-w-full min-w-0 truncate">{title}</span>
       </Tip>
-      {row.name === undefined || row.name === row.id ? null : (
-        <span className="min-w-0 truncate font-mono text-(length:--text-2xs) text-muted-foreground">
-          {ref}
-        </span>
-      )}
+      <span className="min-w-0 truncate font-mono text-(length:--text-2xs) text-muted-foreground">
+        {ref}
+      </span>
       {row.current === true ? (
         <span className="ml-auto text-(length:--text-2xs) text-muted-foreground">current</span>
       ) : null}
-      {facts === "" ? null : (
-        <span className="min-w-0 truncate text-(length:--text-2xs) text-muted-foreground">
-          {facts}
+      {row.roles?.map(({ role, label, auto }) => (
+        <span className="text-(length:--text-2xs) text-muted-foreground" key={role}>
+          {auto === true ? `${label} (auto)` : label}
+        </span>
+      ))}
+      {row.thinkingLevel === undefined ? null : (
+        <span className="text-(length:--text-2xs) text-muted-foreground">
+          thinking {levelWord(row.thinkingLevel)}
         </span>
       )}
+      {row.overContext === true ? (
+        <span className="text-(length:--text-2xs) text-muted-foreground">
+          too small for this conversation
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function PickerFooter({
+  chooseLevel,
+  levels,
+  pending,
+  pickHighlighted,
+  pickedLevel,
+}: {
+  readonly chooseLevel: (level: PickerThinkingLevel) => void;
+  readonly levels: readonly PickerThinkingLevel[] | undefined;
+  readonly pending: boolean;
+  readonly pickHighlighted: () => void;
+  readonly pickedLevel: PickerThinkingLevel | undefined;
+}) {
+  return (
+    <div className="flex shrink-0 flex-col gap-1.25 border-t border-border-faint px-2 py-1.5 text-xs">
+      {levels === undefined || levels.length === 0 ? null : (
+        <fieldset className="min-w-0">
+          <legend className="mb-1.25">Thinking level</legend>
+          <div className="flex w-full flex-wrap gap-px rounded-md bg-muted p-0.5">
+            {levels.map((level) => {
+              const checked = level === pickedLevel;
+              return (
+                <Button
+                  aria-pressed={checked}
+                  className={cn(
+                    "h-6 flex-auto rounded-sm px-1.5 text-(length:--text-2xs) font-medium pointer-coarse:h-11",
+                    checked
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                  )}
+                  disabled={pending}
+                  key={level}
+                  onClick={() => chooseLevel(level)}
+                  size="inline"
+                  variant="ghost"
+                >
+                  {levelWord(level)}
+                </Button>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
+      <Button
+        className="self-end"
+        disabled={pending}
+        onClick={pickHighlighted}
+        size="dense"
+        variant="default"
+      >
+        {pending ? "Switching…" : "Switch model"}
+      </Button>
     </div>
   );
 }
 
 /**
  * The session's model and thinking level: one chip in the bar and, anchored above it, one popover in the bar's grammar:
- * a search field, the models (Recent first) as a listbox, then the thinking levels as a row of radios. Enter switches
- * to the highlighted model and gives focus back to the composer; a level switches at once. Opened by the chip, Alt+P
+ * a search field, OMP's rows in a listbox, and the highlighted row's thinking steps. Enter or Switch model applies
+ * the selection and gives focus back to the composer. Opened by the chip, Alt+P
  * (from the composer or the page; another field keeps its own) or `/model`; a click outside or Escape closes it, focus
  * back on the chip. The popover flips and shifts to stay inside the window, only the model list scrolls.
  */
@@ -213,7 +286,7 @@ export function ModelChip({
   readonly session: string;
   readonly served: ChipServed;
   readonly setQuery: (query: string) => void;
-  readonly thinking: ThinkingLevel;
+  readonly thinking: string | null;
 }) {
   // A close the user asked for (Escape, a click outside) gives focus back to the chip; the close a switch makes, to the
   // composer, where the next message is written.
@@ -233,9 +306,15 @@ export function ModelChip({
     open,
     query,
   });
-  const { at, pending, recent, rows } = models;
+  const { at, pending, recent, rows, total } = models;
   const list = useId();
+  const active = rows.length === 0 ? undefined : `${list}-${at}`;
   const search = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (open && active !== undefined) {
+      document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [active, open]);
   const dismiss = () => {
     dismissing.current = true;
     models.changeOpen(false);
@@ -259,10 +338,13 @@ export function ModelChip({
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) {
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       models.moveHighlight(event.key === "ArrowDown" ? 1 : -1);
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    } else if (event.key === "Enter") {
       event.preventDefault();
       models.pickHighlighted();
     } else if (event.key === "Escape") {
@@ -284,8 +366,8 @@ export function ModelChip({
         <Row
           at={offset + index === at}
           id={`${list}-${offset + index}`}
-          key={`${row.provider}/${row.id}/${row.role ?? ""}`}
-          onPick={models.pick}
+          key={JSON.stringify([row.provider, row.id, row.role])}
+          onPick={() => models.highlightRow(offset + index)}
           pending={pending}
           row={row}
         />
@@ -341,7 +423,7 @@ export function ModelChip({
             <div className="mx-1 mb-1.25 flex h-7 shrink-0 items-center gap-1.75 rounded-md px-2 text-xs text-subtle-foreground ring-1 ring-border ring-inset pointer-coarse:h-11">
               <SearchIcon aria-hidden="true" className="size-3.25 shrink-0" />
               <input
-                aria-activedescendant={rows.length === 0 ? undefined : `${list}-${at}`}
+                aria-activedescendant={active}
                 aria-autocomplete="list"
                 aria-controls={list}
                 aria-expanded={rows.length > 0}
@@ -350,7 +432,8 @@ export function ModelChip({
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-subtle-foreground"
                 onChange={(event) => models.changeQuery(event.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="Search models"
+                placeholder="Search models or @ roles"
+                readOnly={pending}
                 ref={search}
                 role="combobox"
                 value={query}
@@ -364,7 +447,12 @@ export function ModelChip({
             >
               {recent > 0 ? group("Recent", rows.slice(0, recent), 0, true) : null}
               {rows.length > recent
-                ? group("All models", rows.slice(recent), recent, recent > 0)
+                ? group(
+                    query.trim() === "" ? "All models" : "Matches",
+                    rows.slice(recent),
+                    recent,
+                    recent > 0,
+                  )
                 : null}
             </div>
             {models.listError === null ? null : (
@@ -382,43 +470,17 @@ export function ModelChip({
                 {query.trim() === "" ? "No models are available." : `No model matches “${query}”.`}
               </p>
             )}
-            <div aria-hidden="true" className="mx-1.5 my-1 h-px shrink-0 bg-border-faint" />
-            <div className="flex shrink-0 flex-col gap-1.25 px-2 py-1.25 text-[length:calc(12.5px*var(--type-scale))]">
-              <span>Thinking</span>
-              <div
-                aria-label="Thinking level"
-                className="flex w-full flex-wrap gap-px rounded-md bg-muted p-0.5"
-                role="radiogroup"
-              >
-                {thinking.levels.map((level) => {
-                  const checked = level === thinking.current;
-                  return (
-                    <Button
-                      aria-checked={checked}
-                      className={cn(
-                        "h-6 flex-auto rounded-sm px-1.5 text-(length:--text-2xs) font-medium pointer-coarse:h-11",
-                        checked
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                      )}
-                      disabled={thinking.pending}
-                      key={level}
-                      onClick={() => thinking.choose(level)}
-                      role="radio"
-                      size="inline"
-                      variant="ghost"
-                    >
-                      {levelWord(level)}
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-            {thinking.error === null ? null : (
-              <ErrorLine className="shrink-0 px-2 pb-1" size="xs">
-                {thinking.error}
-              </ErrorLine>
-            )}
+            {!models.loaded && models.listError === null ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground" role="status">
+                Loading models…
+              </p>
+            ) : null}
+            {total > rows.length ? (
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                Showing {rows.length} of {total}. Search to narrow the list.
+              </p>
+            ) : null}
+            {rows.length > 0 ? <PickerFooter {...models} /> : null}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

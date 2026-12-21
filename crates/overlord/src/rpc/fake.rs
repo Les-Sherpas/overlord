@@ -544,6 +544,7 @@ impl Backend for FakeHost {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        _role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
         self.reply("set_model", |r| r.set_model(session, model, thinking))
     }

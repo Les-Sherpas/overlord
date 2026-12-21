@@ -1557,14 +1557,14 @@ impl Supervisor {
         }))
     }
 
-    /// Switch the running child to the agent's `provider/id`, then its thinking level when one is given: the agent
-    /// records both in the session, so a `--resume` keeps them. The entry's spec takes the same selector, so a crash
-    /// restart runs it too, and so does a session host restarted from its store.
+    /// OMP records the live switch, including its quick role, in the session. The start spec retains the selector
+    /// for crash restarts; role state stays in OMP.
     pub async fn set_model(
         &self,
         session: &str,
         model: &str,
         thinking: Option<&str>,
+        role: Option<&str>,
     ) -> Result<(), Error> {
         let split = model
             .split_once('/')
@@ -1576,22 +1576,15 @@ impl Supervisor {
             )));
         };
         let id = self.ready_awake(session, "a model switch").await?;
-        self.request(
-            session,
-            Some(id),
-            json!({ "type": "set_model", "provider": provider, "modelId": model_id }),
-            COMMAND_TIMEOUT,
-        )
-        .await?;
+        let mut command = json!({ "type": "set_model", "provider": provider, "modelId": model_id });
         if let Some(level) = thinking {
-            self.request(
-                session,
-                Some(id),
-                json!({ "type": "set_thinking_level", "level": level }),
-                COMMAND_TIMEOUT,
-            )
-            .await?;
+            command["thinkingLevel"] = level.into();
         }
+        if let Some(role) = role {
+            command["role"] = role.into();
+        }
+        self.request(session, Some(id), command, COMMAND_TIMEOUT)
+            .await?;
         let mut state = self.lock();
         if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
             entry.spec.model = Some(match thinking {
@@ -2102,8 +2095,9 @@ impl Backend for Supervisor {
         session: &'a str,
         model: &'a str,
         thinking: Option<&'a str>,
+        role: Option<&'a str>,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(Supervisor::set_model(self, session, model, thinking))
+        Box::pin(Supervisor::set_model(self, session, model, thinking, role))
     }
 
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {

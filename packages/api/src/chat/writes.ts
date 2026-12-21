@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import {
   postApiSessionsByIdModelMutation,
-  postApiSessionsByIdThinkingMutation,
   postApiSessionsByIdTreeNavigateMutation,
 } from "../client/@tanstack/react-query.gen";
 import {
@@ -150,7 +149,7 @@ export function useCompactSession(
   );
 }
 
-/** The session's thinking levels, current level and live model (`GET /thinking`), shared by both pickers. */
+/** The session's current level and live model (`GET /thinking`), for the model chip. */
 export function useSessionThinking(session: string, project: string, enabled: boolean) {
   return useQuery({
     enabled,
@@ -163,32 +162,8 @@ export function useSessionLastRequest(session: string, project: string, enabled:
   return useQuery({ enabled, ...sessionLastRequestQuery(session, project) });
 }
 
-/** `POST /thinking`: the session's level, the thinking read refetched once it is set. */
-export function useSetThinking(session: string, project: string) {
-  const queryClient = useQueryClient();
-  const settled = useChatSettled(session, project);
-  return useMutation({
-    ...postApiSessionsByIdThinkingMutation(),
-    onSettled: () => {
-      void settled();
-    },
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: sessionThinkingQuery({ path: { id: session }, query: { project } }).queryKey,
-      }),
-  });
-}
-
-/**
- * `POST /model`: switches the session to a model. Once it has, the picker's list (`listing`, the read it shows) and the
- * thinking read, which depends on the model, are refetched, then `onSwitched` runs.
- */
-export function useSwitchModel(
-  session: string,
-  project: string,
-  listing: Parameters<typeof sessionModelsQuery>[0],
-  onSwitched: () => void,
-) {
+/** `POST /model`: after a switch, invalidate every picker query for this session and its live chip. */
+export function useSwitchModel(session: string, project: string, onSwitched: () => void) {
   const queryClient = useQueryClient();
   const settled = useChatSettled(session, project);
   return useMutation({
@@ -197,10 +172,9 @@ export function useSwitchModel(
       void settled();
     },
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: sessionModelsQuery(listing).queryKey });
-      void queryClient.invalidateQueries({
-        queryKey: sessionThinkingQuery({ path: { id: session }, query: { project } }).queryKey,
-      });
+      const scope = { path: { id: session }, query: { project } };
+      void queryClient.invalidateQueries({ queryKey: sessionModelsQuery(scope).queryKey });
+      void queryClient.invalidateQueries({ queryKey: sessionThinkingQuery(scope).queryKey });
       onSwitched();
     },
   });

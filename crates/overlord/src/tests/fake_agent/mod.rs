@@ -927,11 +927,16 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
         }
         "set_model" => {
             let model_id = js_string(command.get("modelId"));
-            lock(&fake.state).model = json!({
+            let mut state = lock(&fake.state);
+            state.model = json!({
                 "id": model_id,
                 "name": model_id,
                 "provider": js_string(command.get("provider")),
             });
+            if let Some(level) = command.get("thinkingLevel") {
+                state.thinking = js_string(Some(level));
+            }
+            drop(state);
             let data = present(&[
                 ("id", command.get("modelId")),
                 ("provider", command.get("provider")),

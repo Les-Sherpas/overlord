@@ -360,7 +360,12 @@ async fn session_model(
     let (picked, thinking) = selector_of(&body)?;
     call.deps
         .rpc
-        .set_model(&rec.name, &picked, thinking.as_deref())
+        .set_model(
+            &rec.name,
+            &picked,
+            thinking.as_deref(),
+            body.role.as_deref(),
+        )
         .await?;
     let stored = match &thinking {
         Some(level) => format!("{picked}:{level}"),
