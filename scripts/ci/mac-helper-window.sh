@@ -59,6 +59,8 @@ keys() { osascript -e "tell application \"System Events\" to $1"; sleep 0.4; }
 fail() {
   echo "FAIL: $*" >&2
   screencapture -x "$out/failure.png" || true
+  # The helper's threads at the failure, when it still runs.
+  if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then sample "$pid" 1 -file "$out/failure-sample.txt" >/dev/null 2>&1 || true; fi
   exit 1
 }
 
@@ -192,6 +194,18 @@ appearance() {
   sleep 1
 }
 
+echo "== approve-create: the timeout"
+start_create approve-create --title "Overlord asks to create a vault item" --timeout 5
+finish
+[ "$rc" = 2 ] && grep -qx "timed out" "$work/stderr" || fail "the timeout gave exit $rc, not 2"
+
+# ax <what>: what System Events reads of the helper's windows, logged only (evidence: the AX tree of an accessory app).
+ax() { echo "ax $1: $(osascript -e "tell application \"System Events\" to get name of every window of (first process whose unix id is $pid)" 2>&1)"; }
+start "$helper" ask --title "AX probe" --timeout 20 --message "A made-up reason." --field "code:Code"
+ax ask
+keys 'key code 53'
+finish
+
 echo "== approve-create: one window with Touch ID inside, light and dark; Deny"
 start_create "${create[@]}"
 [ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
@@ -199,6 +213,8 @@ start_create "${create[@]}"
 title=$("$work/windows" "$pid" name)
 [ "$title" = Overlord ] || fail "approve-create drew a window titled '$title' (the fallback alert has none), not the one with Touch ID inside"
 window=$("$work/windows" "$pid" id)
+ax approve-create
+sample "$pid" 1 -file "$out/approve-create-sample.txt" >/dev/null 2>&1 || true
 for mode in light dark; do
   appearance "$mode"
   screencapture -x -o -l "$window" "$out/approve-create-$mode.png" || true
@@ -215,10 +231,5 @@ start_create "${create[@]}"
 osascript -e "tell application \"System Events\" to click at {$("$work/windows" "$pid" approve)}" >/dev/null
 finish
 [ "$rc" = 4 ] && grep -qx unavailable "$work/stderr" || fail "Approve without Touch ID gave exit $rc, stderr '$(cat "$work/stderr")', not 4 and unavailable"
-
-echo "== approve-create: the timeout"
-start_create approve-create --title "Overlord asks to create a vault item" --timeout 5
-finish
-[ "$rc" = 2 ] && grep -qx "timed out" "$work/stderr" || fail "the timeout gave exit $rc, not 2"
 
 echo "every window check passed"
