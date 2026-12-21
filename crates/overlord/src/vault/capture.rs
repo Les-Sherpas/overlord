@@ -20,6 +20,19 @@ pub const CAPTURES_MAX: usize = 16;
 pub const CAPTURE_MAX_BYTES: usize = 64 * 1024;
 /// What every handle starts with.
 pub const HANDLE_PREFIX: &str = "cap_";
+/// How many random bytes a handle carries, as lowercase hex after [`HANDLE_PREFIX`].
+const HANDLE_BYTES: usize = 12;
+
+/// Whether `text` has a handle's exact shape: [`HANDLE_PREFIX`] then 24 lowercase hex digits. Anything else is never
+/// looked up nor quoted (it may be a value typed where a handle belongs).
+pub fn is_handle(text: &str) -> bool {
+    text.strip_prefix(HANDLE_PREFIX).is_some_and(|hex| {
+        hex.len() == HANDLE_BYTES * 2
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
 
 /// One captured value: who captured it, where it came from as they said, when it lapses. Its `Debug` never shows the
 /// value.
@@ -69,7 +82,7 @@ impl Captures {
             ));
         }
         cleaner.add(&value);
-        let id = crate::digest::random_bytes(12)
+        let id = crate::digest::random_bytes(HANDLE_BYTES)
             .map(|bytes| format!("{HANDLE_PREFIX}{}", crate::digest::hex(&bytes)))
             .map_err(|e| e.message().to_owned())?;
         let mut held = crate::locks::lock(&self.held);
@@ -147,10 +160,9 @@ mod tests {
                 100.0,
             )
             .unwrap();
-        assert!(
-            got.handle.starts_with("cap_") && got.handle.len() == 28,
-            "{got:?}"
-        );
+        assert!(super::is_handle(&got.handle), "{got:?}");
+        assert!(!super::is_handle("cap_sk-live-not-a-handle"));
+        assert!(!super::is_handle(&got.handle.to_uppercase()));
         assert!(!got.handle.contains("s3cret"));
         assert_eq!(
             cleaner.clean("leaked s3cret-value-1"),

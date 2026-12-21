@@ -994,7 +994,7 @@ fn parse_field(nth: usize, spec: &str) -> Result<FieldSpec, String> {
     let source = source.trim();
     let handle = if source == PASTE {
         None
-    } else if source.starts_with(crate::vault::capture::HANDLE_PREFIX) {
+    } else if crate::vault::capture::is_handle(source) {
         Some(source.to_owned())
     } else {
         return Err(format!(
@@ -1224,6 +1224,7 @@ mod tests {
             "sk-live-VALUE-123",
             "c2stbGl2ZS1WQUxVRS0xMjM=",
             "https://x.test/?sk-live-VALUE-123=1",
+            "s=concealed:cap_sk-live-VALUE-123",
         ] {
             let why = parse_field(2, spec).unwrap_err();
             assert!(why.starts_with("field 2: "), "{why}");
@@ -1234,8 +1235,9 @@ mod tests {
         }
         let ok = parse_field(1, "client_id = text : paste").unwrap();
         assert_eq!((ok.label.as_str(), ok.handle), ("client_id", None));
-        let held = parse_field(1, "s=concealed:cap_0a1b").unwrap();
-        assert_eq!(held.handle.as_deref(), Some("cap_0a1b"));
+        let handle = format!("cap_{}", "0a1b".repeat(6));
+        let held = parse_field(1, &format!("s=concealed:{handle}")).unwrap();
+        assert_eq!(held.handle, Some(handle));
     }
 
     #[test]
