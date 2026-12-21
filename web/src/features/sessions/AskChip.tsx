@@ -7,7 +7,7 @@ import { Button } from "@/components/atoms/Button";
  * A task's pending ask, as a chip that opens it: the Questions list at it, as the task menu's "Open …'s ask" does (the panel's
  * `openAsk`), for the oldest of its session's asks. A real button, drawn 24px tall beside the 20px state tag on every
  * pointer; on touch an invisible band above and below makes it a 44px target without making the row taller. Nothing
- * without an ask. The row's Status cell and the task's panel both lead with it.
+ * without an ask. The row's state line and the task's panel both lead with it.
  */
 export function AskChip({ row }: { readonly row: SubjectRow }) {
   const { openAsk } = usePanel();

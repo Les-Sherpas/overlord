@@ -379,7 +379,7 @@ const BASE_SUBJECT = fixture.table.subjects.find(
   (s) => s.slug === "cache-bust",
 ) as (typeof fixture.table.subjects)[number];
 
-/** A row of the Status column story: `progress` and `summary` the watcher's state, `waiting` overlordd's fact, `links` its PRs. */
+/** A row of the status story: `progress` and `summary` the watcher's state, `waiting` overlordd's fact, `links` its PRs. */
 function statusRow(
   id: string,
   slug: string,
@@ -453,7 +453,7 @@ function cardWait(
 }
 
 /**
- * The Status column's every kind of row: ready for its merge call, CI running 3/6, CI failed, working, idle between turns,
+ * Every kind of task state on the task cell's state line: ready for its merge call, CI running 3/6, CI failed, working, idle between turns,
  * one nobody holds yet, and the card waits (a merge, a custom probe, the guard, a park), an ask and a dependency.
  */
 const STATUS_SNAPSHOT: Snapshot = snapshotOf({
@@ -673,16 +673,16 @@ const CLOSED_PR_SNAPSHOT: Snapshot = snapshotOf({
 /** A ticket's closed, superseded pull request drawn as closed, with no CI bar, beside its open replacement. */
 export const ClosedPullRequestBesideAnOpenOne: Story = { args: { snapshot: CLOSED_PR_SNAPSHOT } };
 
-/** The Status column's every kind of row, light. */
+/** Every kind of task state on the task cell's state line, light. */
 export const StatusColumn: Story = { args: { snapshot: STATUS_SNAPSHOT } };
 
-/** The Status column's every kind of row, dark. */
+/** Every kind of task state on the task cell's state line, dark. */
 export const StatusColumnDark: Story = {
   args: { snapshot: STATUS_SNAPSHOT },
   globals: { theme: "dark" },
 };
 
-/** The Status column's every kind of row on a phone. */
+/** Every kind of task state on the task cell's state line on a phone. */
 export const StatusColumnOnAPhone: Story = {
   args: { snapshot: STATUS_SNAPSHOT },
   globals: { viewport: { value: "mobile1" } },

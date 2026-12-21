@@ -606,26 +606,44 @@ describe("the Tasks page", () => {
     expect(panel.textContent).not.toContain("Ann");
   });
 
-  it("draws the watcher's progress as a column and its summary under the title, a warning when stale", () => {
+  it("draws the status, the meter and the summary in the one task cell, no Status or Progress column, a warning when stale", () => {
     renderPanel();
     const rows = within(table());
-    expect(rows.getByRole("columnheader", { name: /^Progress/u })).toBeTruthy();
+    expect(rows.queryByRole("columnheader", { name: /^Progress/u })).toBeNull();
+    expect(rows.queryByRole("columnheader", { name: /^Status/u })).toBeNull();
     expect(rows.queryByRole("columnheader", { name: /^Summary/u })).toBeNull();
     const failing = rowOf("Bust the asset cache");
-    expect(failing.textContent).toContain("70%");
+    const cell = rows.getByText("Bust the asset cache").closest("td");
+    // The chip, the meter and the summary share the task's cell: nothing for a second column to overlap.
+    expect(within(failing).getByText("70%").closest("td")).toBe(cell);
+    expect(failing.querySelector("[data-slot=task-status]")?.closest("td")).toBe(cell);
+    expect(
+      within(failing).getByText("Cleared the stale keys", { exact: false }).closest("td"),
+    ).toBe(cell);
     expect(within(failing).getAllByLabelText("Watcher behind or failing")).toHaveLength(1);
-    // The summary is the title cell's second line, not a cell of its own.
-    const summary = within(failing).getByText("Cleared the stale keys", { exact: false });
-    expect(summary.closest("td")).toBe(rows.getByText("Bust the asset cache").closest("td"));
+    // The chip and the meter sit on the state line, outside the row's link: no control inside the `<a>`.
+    const link = failing.querySelector("a[data-primary]");
+    expect(link?.querySelector("[data-slot=task-status], [data-slot=task-meter]")).toBeNull();
+    expect(link?.textContent).toContain("Bust the asset cache");
   });
 
-  it("leaves the Progress column out entirely while the experimental progress flag is off", () => {
+  it("still sorts by status and progress from View's Sort, though neither is a column", async () => {
+    renderPanel();
+    await userEvent.click(screen.getByRole("button", { name: "View" }));
+    const sort = (await screen.findByText("Sort")).closest("[role=group]");
+    const orders = within(sort as HTMLElement)
+      .getAllByRole("menuitemradio")
+      .map((r) => r.textContent ?? "");
+    expect(orders.some((o) => /^Status/u.test(o))).toBe(true);
+    expect(orders.some((o) => /^Progress/u.test(o))).toBe(true);
+  });
+
+  it("leaves the meter off the state line while the experimental progress flag is off", () => {
     renderPanel(snapshotOf({ ...fixture, sections: { ...fixture.sections, progress: false } }));
     const rows = within(table());
     expect(rows.queryByRole("columnheader", { name: /^Progress/u })).toBeNull();
     // The flag covers the progress bar alone: the status chip, the summary under the title and the reason it waits on
-    // all stay, and the empty column leaves no gap.
-    expect(rows.getByRole("columnheader", { name: /^Status/u })).toBeTruthy();
+    // all stay.
     expect(within(rowOf("Fix the login redirect")).getByText("Working")).toBeTruthy();
     const failing = rowOf("Bust the asset cache");
     expect(within(failing).getByText("Cleared the stale keys", { exact: false })).toBeTruthy();
@@ -910,9 +928,10 @@ describe("the Tasks page", () => {
     expect(items.some((i) => /^Waiting on merge/u.test(i.textContent ?? ""))).toBe(true);
   });
 
-  it("filters by status, the chip's fixed set", async () => {
+  it("filters by status, the chip's fixed set, from the toolbar: status has no column", async () => {
     renderPanel();
-    await userEvent.click(screen.getByRole("button", { name: "Filter Status" }));
+    expect(screen.queryByRole("button", { name: "Filter Status" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Filter" }));
     await userEvent.click(
       await screen.findByRole("menuitemcheckbox", { name: /Waiting on merge/u }),
     );

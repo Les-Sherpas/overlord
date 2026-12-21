@@ -352,15 +352,16 @@ function useTableModel<T extends RowData>({
         c.columnDef.meta?.groupOnly !== true &&
         !narrow.some((n) => n.id === c.id),
     );
-  // Sort offers what the reader sees: a shown column, or on a phone one folded into the second line.
+  // Sort offers what the reader sees: a shown column, on a phone one folded into the second line, or a column another
+  // cell draws (`sortInView`).
   const sortable = table
     .getAllLeafColumns()
     .filter(
       (c) =>
         c.getCanSort() &&
-        c.columnDef.meta?.groupOnly !== true &&
         c.columnDef.meta?.headerSortOnly !== true &&
-        (c.getIsVisible() || aside.includes(c.id)),
+        (c.columnDef.meta?.sortInView === true ||
+          (c.columnDef.meta?.groupOnly !== true && (c.getIsVisible() || aside.includes(c.id)))),
     );
   // A phone's list has no header row on screen: the cells fold into a list, so it would only stick a bar over the
   // rows. A table that selects says its Select all in the View menu and the selection bar instead.

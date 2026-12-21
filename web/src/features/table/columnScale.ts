@@ -31,12 +31,12 @@ export const COL = {
   TIME: text(136),
   /** A state with its mark. */
   STATE: text(144),
-  /** A pull request's link and checks. */
-  LINK: text(168),
   /** A name or a row's action buttons. */
   NAME: text(176),
   /** A title's floor. */
   TITLE_FLOOR: text(200),
+  /** A pull request: its repository, number and merge slot on one line. */
+  LINK: text(208),
   /** A status with its reason. */
   STATUS: text(224),
   /** A task, standing alone beside no panel. */

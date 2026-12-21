@@ -113,7 +113,7 @@ export const RunningDark: Story = {
   globals: { theme: "dark" },
 };
 
-/** The Status column's line: a short meter, the time left else the time elapsed, a failure by its check's name. */
+/** The task cell's checks line: a short meter, the time left else the time elapsed, a failure by its check's name. */
 export const Compact: Story = {
   render: () => (
     <div className="flex flex-col gap-2">

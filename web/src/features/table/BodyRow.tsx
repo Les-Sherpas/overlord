@@ -26,6 +26,22 @@ function foldLabelOf<T extends RowData>(column: ListColumn<T>, row: T): string |
   return word === "" ? undefined : word;
 }
 
+/** A primary-cell part's line (`primaryAbove`, `primaryBelow`) for `row`; nothing when the column draws none. */
+function primaryPart<T extends RowData>(
+  part: ((row: never, grouped: readonly string[]) => ReactNode) | undefined,
+  row: ListRow<T>,
+): ReactNode {
+  // `Col<T>` types a part's row as the table's own, which `row.original` is.
+  const drawn =
+    part === undefined
+      ? null
+      : (part as (row: T, grouped: readonly string[]) => ReactNode)(
+          row.original,
+          row.getAllCells().flatMap((c) => (c.column.getIsGrouped() ? [c.column.id] : [])),
+        );
+  return drawn === null || drawn === undefined || drawn === false ? null : drawn;
+}
+
 /** Whether a click landed on a control of its own inside the row (a link, a button, a menu), not on the row itself. */
 function onControl(event: MouseEvent): boolean {
   const target = event.target instanceof Element ? event.target : null;
@@ -289,10 +305,23 @@ export function BodyRow<T extends RowData>({
           key={cell.id}
         >
           {/* A grouped column's cell draws nothing (its group row says it); one that says more than the group's value keeps it. */}
-          {quiet(cell) ? null : link !== null && cell.column.id === primary ? (
-            <PrimaryControl current={current} hint={rowHint?.(row.original) ?? null} link={link}>
-              <CellContent cell={cell} />
-            </PrimaryControl>
+          {quiet(cell) ? null : cell.column.id === primary ? (
+            <PrimaryCell
+              above={primaryPart(cell.column.columnDef.meta?.primaryAbove, row)}
+              below={primaryPart(cell.column.columnDef.meta?.primaryBelow, row)}
+            >
+              {link === null ? (
+                <CellContent cell={cell} />
+              ) : (
+                <PrimaryControl
+                  current={current}
+                  hint={rowHint?.(row.original) ?? null}
+                  link={link}
+                >
+                  <CellContent cell={cell} />
+                </PrimaryControl>
+              )}
+            </PrimaryCell>
           ) : link !== null &&
             cell.column.columnDef.meta?.rowLink === true &&
             !blank(cell.getValue()) ? (
@@ -352,4 +381,32 @@ function drawCell<T extends RowData>(cell: Cell<Features, T, unknown>): ReactNod
 
 function CellContent<T extends RowData>({ cell }: { readonly cell: Cell<Features, T, unknown> }) {
   return drawCell(cell);
+}
+
+/**
+ * The primary cell's content: its link (or its bare content) with the column's own lines around it, `above` drawn first
+ * though it follows the link in the DOM. Each line sits over the link's stretched band (`relative`), so its controls take
+ * their own clicks; a click on its words bubbles to the row, which follows the link. Without either line, the link alone.
+ */
+function PrimaryCell({
+  above,
+  below,
+  children,
+}: {
+  readonly above: ReactNode;
+  readonly below: ReactNode;
+  readonly children: ReactNode;
+}) {
+  if (above === null && below === null) {
+    return children;
+  }
+  return (
+    <span className="flex min-w-0 flex-col gap-1">
+      {children}
+      {above === null ? null : (
+        <span className="relative order-first flex min-w-0 items-center">{above}</span>
+      )}
+      {below === null ? null : <span className="relative flex min-w-0 items-center">{below}</span>}
+    </span>
+  );
 }
