@@ -106,7 +106,7 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let mut callable = Vec::new();
     for (_, mut queue) in queues {
         queue.sort_by(queue_order);
-        place_queue(db, key, queue, mode, &mut places, &mut callable)?;
+        place_queue(db, key, queue, mode, now, &mut places, &mut callable)?;
     }
     places.extend(out_of_order);
     // One queue across repositories and bases, by turn; the slots out of the order last, by number.
@@ -217,12 +217,13 @@ fn queue_order(left: &Slot, right: &Slot) -> std::cmp::Ordering {
 }
 
 /// Place one sorted queue of a repository and base: each slot gets its turn and its waiting line, and the ready slots
-/// nothing ahead holds back join `callable`.
+/// nothing ahead holds back join `callable`. `now` dates overlord's review of a preparing slot's head.
 fn place_queue(
     db: &Db,
     key: &str,
     queue: Vec<Slot>,
     mode: AutoMerge,
+    now: f64,
     places: &mut Vec<Place>,
     callable: &mut Vec<i64>,
 ) -> Result<(), Error> {
@@ -261,10 +262,7 @@ fn place_queue(
             (SlotState::Ordered, _) => String::from("no pull request attached yet"),
             (SlotState::Preparing, _) => match slot.hold.as_deref() {
                 Some(reason) => format!("held by its session: {reason}"),
-                None => format!(
-                    "attached: its gate, CI and self-review run (self-review: {})",
-                    self_review_label(db, key, &slot)?
-                ),
+                None => preparing_waiting(db, key, &slot, now)?,
             },
             (SlotState::Expired, _) => {
                 String::from("its call ran out: its session marks it ready again to requeue it")
@@ -289,6 +287,21 @@ fn place_queue(
         places.push(place);
     }
     Ok(())
+}
+
+/// The plan line of an unheld `preparing` slot: the review its holder owes when it is green with none clean on its head
+/// and none of overlord's in flight (`review missing: …`), otherwise what runs on its head, its self-review and
+/// overlord's review as the board says them.
+fn preparing_waiting(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<String, Error> {
+    if let Some(reason) = crate::merge::head_review::review_missing(db, key, slot)? {
+        return Ok(format!("review missing: {reason}"));
+    }
+    let overlords = crate::merge::head_review::review_label(db, key, slot, now)?
+        .map_or_else(String::new, |label| format!("; {label}"));
+    Ok(format!(
+        "attached: CI and overlord's review run (self-review: {}{overlords})",
+        self_review_label(db, key, slot)?
+    ))
 }
 
 /// The plan line of a callable `ready` slot: whether `merge.auto-merge` makes the orchestrator ask first (`ask`, or

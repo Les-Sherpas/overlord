@@ -1,7 +1,7 @@
 //! A slot the orchestrator can call now tells it so. The orchestrator acts on notices, and marking a slot ready sends
 //! none, so the slots pass ([`super::pass`]) runs [`tell_callable`] after each workspace's settles: a slot is callable
 //! when the plan lists it callable ([`plan`]: ready, `merge.auto-merge` not `no`, its dependencies merged, no ready or called slot
-//! of its base ahead of it touching its areas; a slot is ready only with a self-review on its head), and the checks on
+//! of its base ahead of it touching its areas; a slot is ready only with a clean review on its head), and the checks on
 //! its head that gate a call ([`super::gh::call_checks`], less the
 //! `merge.ignored-checks` patterns) pass or are none, as GitHub read them this round on the head it holds.
 //!

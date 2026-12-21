@@ -736,7 +736,7 @@ fn refuses_to_enqueue_a_type_the_registry_does_not_have() {
     assert_eq!(
         enqueue(&db, "nope.run", &Map::new(), T0).unwrap_err(),
         Error::refused(
-            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, schedule.dispatch, supervisor.pass, upgrade.advise"
+            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, merge.review, schedule.dispatch, supervisor.pass, upgrade.advise"
         )
     );
 }
@@ -753,6 +753,12 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
     parts.push(crate::cron::dispatch::schedule_handlers(Arc::new(|| {
         Err(Error::internal("no swarm in this test"))
     })));
+    parts.push(crate::merge::head_review::job::head_review_handlers(
+        Arc::new(|| Err(Error::internal("no swarm in this test"))),
+        Arc::new(crate::merge::head_review::omp_reviewer::OmpReviewer::new(
+            Arc::new(overlord_core::exec::FakeExec::new()),
+        )),
+    ));
     let tables = JobTables::compose(parts).unwrap();
     assert!(tables.get("backup.run").is_some());
     assert!(tables.get("hindsight.retain").is_some());
@@ -760,6 +766,7 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
     assert!(tables.get("supervisor.pass").is_some());
     assert!(tables.get("artifacts.clean").is_some());
     assert!(tables.get("schedule.dispatch").is_some());
+    assert!(tables.get("merge.review").is_some());
     assert_eq!(
         JobTables::compose(vec![
             crate::backup::handlers::backup_handlers(),
@@ -779,7 +786,7 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
         Error::internal(
             "job actions out of step with the registry:\n  \
              registered: backup.run,hindsight.retain,nope\n  \
-             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,schedule.dispatch,supervisor.pass,upgrade.advise"
+             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,merge.review,schedule.dispatch,supervisor.pass,upgrade.advise"
         )
     );
 }

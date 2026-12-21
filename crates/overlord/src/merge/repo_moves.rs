@@ -104,13 +104,15 @@ fn move_carried_slots_in(
     Ok(stranded)
 }
 
-/// Move the self-reviews, head facts and admin-merge rows of `m`'s pull requests from `repo` to `m.to`, so
-/// none of it blocks, claims, approves or lets through a pull request of the repository now bearing the name. A row
-/// already recorded at the destination is the same pull request's: the moved copy goes. Joins the caller's transaction.
+/// Move the self-reviews, overlord's head reviews, head facts and admin-merge rows of `m`'s pull requests from `repo`
+/// to `m.to`, so none of it blocks, claims, approves or lets through a pull request of the repository now bearing the
+/// name. A row already recorded at the destination is the same pull request's: the moved copy goes. Joins the caller's
+/// transaction.
 fn move_pr_rows_in(db: &Db, key: &str, repo: &str, m: &Moved) -> Result<(), Error> {
     let c = db.conn();
     for table in [
         "merge_self_reviews",
+        "merge_head_reviews",
         "merge_head_facts",
         "admin_merge_grant",
         "admin_merge_event",

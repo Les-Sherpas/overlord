@@ -187,6 +187,7 @@ function waitingKey(waiting: WaitingOn): TaskStatusKey {
     case "ci_running":
       return "checks";
     case "merge_preparing":
+    case "merge_needs_review":
     case "merge_call":
     case "merge_called":
     case "merge_expired":

@@ -1,6 +1,7 @@
 //! `overlord merge order|attach|update|review|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
-//! the merge slots a session orders as soon as it knows it will open a pull request, attaches to it, self-reviews its
-//! head (`review`) and marks ready; the
+//! the merge slots a session orders as soon as it knows it will open a pull request and attaches to it; overlordd
+//! reviews each head itself (`merge::head_review`), the session may record a review (`review`: dismissing findings, or
+//! the fallback when overlord's was skipped or failed) and marks ready; the
 //! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
 //! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: a
 //! call starts overlord's land of the slot (`merge::land`, run by the slots pass), and no session ever merges. A head
@@ -554,16 +555,18 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(out))
 }
 
-/// `merge review`: the slot's holder (or the main session) records the self-review it ran on the slot's attached head:
+/// `merge review`: the slot's holder (or the main session) records a review of the slot's attached head (optional:
+/// overlordd reviews each head itself; this dismisses its findings or stands in when it was skipped or failed):
 /// `tool` (`omp-review` or `ocr`), `head` as GitHub shows it now (it must be the slot's head), the `findings` still
 /// open on it and a `summary` of what was found and fixed or dismissed. A slot is marked ready (by overlordd's
-/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only with one on its head and 0 findings.
+/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only when the newest review on its head
+/// left 0 findings.
 async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let slot_no = named_slot(&ctx)?;
     let gate = Gate {
-        does: "records the self-review of a merge slot's head",
-        instead: "a slot's head is self-reviewed by its work ticket's session, or the main session",
+        does: "records a review of a merge slot's head",
+        instead: "a slot's review is recorded by its work ticket's session, or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let tool = ReviewTool::parse(js_trim(ctx.required("tool")?))?;
@@ -867,8 +870,8 @@ fn require_orchestrator_caller(
     let gate = Gate {
         does,
         instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request \
-                  and push until its checks are green, self-review its head and record it with `merge review`, then end \
-                  your turn: overlord marks it ready once self-reviewed and green, and lands it once called",
+                  and push until its checks are green, then end your turn: overlord reviews each head itself, marks the \
+                  slot ready once that review left no finding open and it is green, and lands it once called",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;
@@ -1375,8 +1378,8 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head. Fix what the train found and push, self-review the new head (`merge_review`): overlord marks it ready \
-         again once that head is self-reviewed and green; `merge_status` says where it stands.",
+         head. Fix what the train found and push: overlord reviews the new head and marks it ready again once that \
+         review left no finding open and the head is green; `merge_status` says where it stands.",
         back.label(),
         back.name(),
         train.name()

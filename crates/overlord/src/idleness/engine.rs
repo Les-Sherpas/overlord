@@ -51,10 +51,14 @@ use crate::swarm::waiting_on::{WaitingKind, waiting_on};
 use rusqlite::params;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeFact {
     /// Not merged yet: preparing, called, busy, or waiting for the call.
     Pending,
+    /// Its slot is green but has no clean review on its head and none of overlord's in flight
+    /// ([`crate::merge::head_review::review_missing`], the reason): it waits on its holder alone, so no card of
+    /// overlord's holds it.
+    ReviewMissing(String),
     /// Every pull request of the ticket merged.
     Merged,
     /// The slot's call ran out.
@@ -185,12 +189,16 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             Some(RunStatus::Failed(why)) => ended_with("failed", why.clone()),
             Some(RunStatus::Running) | None => Settled::Holds,
         },
-        Case::PrMerged => match facts.merge {
+        Case::PrMerged => match &facts.merge {
             Some(MergeFact::Merged) => ended("merged"),
             Some(MergeFact::Expired) => ended("expired"),
             Some(MergeFact::Closed) => ended_with(
                 "cant-hold",
                 "its pull request was closed without merging: the merge this card waited for cannot happen".to_owned(),
+            ),
+            Some(MergeFact::ReviewMissing(reason)) => ended_with(
+                "cant-hold",
+                format!("its slot is green but {reason}: it waits on its holder, not on overlord"),
             ),
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
@@ -615,6 +623,7 @@ fn derived_case(kind: WaitingKind) -> Option<Case> {
         WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
             Some(Case::PrMerged)
         }
+        // `MergeNeedsReview` among them: green and unreviewed, its holder acts on it, nothing of overlord's to wait for.
         _ => None,
     }
 }
@@ -772,21 +781,30 @@ async fn read_facts(
                 MergeFact::Merged
             } else if all_closed {
                 MergeFact::Closed
-            } else if crate::merge::slots::live_slots(&db, key)?
-                .into_iter()
-                .filter(|slot| slot.slug == card.slug)
-                .filter(|slot| {
-                    scoped.as_ref().is_none_or(|(repo, n)| {
-                        slot.pr == Some(*n) && slot.repo.eq_ignore_ascii_case(repo)
-                    })
-                })
-                .max_by_key(|slot| slot.slot_no)
-                .is_some_and(|slot| slot.state == crate::merge::slots::SlotState::Expired)
-            {
-                // Read off the slot itself: `waiting_on` would name this very card first, never the expiry.
-                MergeFact::Expired
             } else {
-                MergeFact::Pending
+                // Read off the slot itself: `waiting_on` would name this very card first, never the expiry nor the
+                // missing review.
+                let slot = crate::merge::slots::live_slots(&db, key)?
+                    .into_iter()
+                    .filter(|slot| slot.slug == card.slug)
+                    .filter(|slot| {
+                        scoped.as_ref().is_none_or(|(repo, n)| {
+                            slot.pr == Some(*n) && slot.repo.eq_ignore_ascii_case(repo)
+                        })
+                    })
+                    .max_by_key(|slot| slot.slot_no);
+                match slot {
+                    Some(slot) if slot.state == crate::merge::slots::SlotState::Expired => {
+                        MergeFact::Expired
+                    }
+                    Some(slot) => {
+                        match crate::merge::head_review::review_missing(&db, key, &slot)? {
+                            Some(reason) => MergeFact::ReviewMissing(reason),
+                            None => MergeFact::Pending,
+                        }
+                    }
+                    None => MergeFact::Pending,
+                }
             });
         }
         Case::OutsidePrMerged => {
@@ -1580,7 +1598,8 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_ends_merged_or_expired_and_an_outside_pull_request_merged_or_closed() {
+    fn a_merge_ends_merged_expired_or_on_a_missing_review_and_an_outside_pull_request_merged_or_closed()
+     {
         let merge = case("pr-merged");
         let with = |m| CaseFacts {
             merge: Some(m),
@@ -1597,6 +1616,23 @@ mod tests {
         assert_eq!(
             decide(&merge, &with(MergeFact::Expired), T0),
             end("expired", None)
+        );
+        assert_eq!(
+            decide(
+                &merge,
+                &with(MergeFact::ReviewMissing(
+                    "overlord's review of abc1234 failed (omp died): record one by hand with `merge_review`"
+                        .to_owned()
+                )),
+                T0
+            ),
+            end(
+                "cant-hold",
+                Some(
+                    "its slot is green but overlord's review of abc1234 failed (omp died): record one by hand with \
+                     `merge_review`: it waits on its holder, not on overlord"
+                )
+            )
         );
         let outside = case("outside-pr-merged");
         let url = "https://github.com/o/r/pull/7";
@@ -1938,6 +1974,88 @@ mod tests {
         round(&fx, &ops, &mut memory, T0 + 20.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("expired"));
         assert_eq!(fx.sent().len(), 1);
+    }
+
+    /// Slot #1122's regression: a green `preparing` slot whose holder is down kept overlord's derived `pr-merged` card
+    /// open forever, so the holder's stop read as a declared wait. While overlord reviews the head the card holds; once
+    /// that review failed, only the holder can move the slot: the card ends `cant-hold`, is not raised again, and the
+    /// stop is no longer covered.
+    #[tokio::test]
+    async fn a_green_slot_whose_review_failed_ends_its_merge_card_and_no_longer_covers_the_stop() {
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
+                 VALUES (?1, 'o/r', 10, ?2, ?3, 'running', ?4, ?4)",
+                params![KEY, SHA, slot.slot_no, T0],
+            )
+            .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 10.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        let card = &open[0];
+        assert_eq!(
+            (card.name.as_str(), card.raised_by.as_str()),
+            ("pr-merged", "overlord")
+        );
+        assert!(
+            crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 10.0)
+                .unwrap()
+                .declared(),
+            "overlord reviews the head: the stop waits on overlord"
+        );
+
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE workspace=?2",
+                params![T0 + 15.0, KEY],
+            )
+            .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 20.0).await;
+        round(&fx, &ops, &mut memory, T0 + 30.0).await;
+        let ended = row(&fx, card.id);
+        assert_eq!(ended.outcome.as_deref(), Some("cant-hold"), "{ended:?}");
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "its holder is told once: {sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .contains("overlord's review of 1111111 failed (omp died)"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            blockers::open_of(&fx.db(), KEY, "a").unwrap().is_empty(),
+            "the card is not raised again"
+        );
+        let stop =
+            crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 30.0).unwrap();
+        assert!(!stop.declared(), "{stop:?}");
     }
 
     /// Ticket `a`'s link to `o/r#<pr>` in `state`.

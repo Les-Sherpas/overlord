@@ -115,8 +115,8 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     assert!(
         new.iter().any(|t| t.ends_with(
             "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and fix what comes \
-             back; overlord marks it ready once its head is self-reviewed clean (`merge_review`) and green, and lands \
-             it once it is called."
+             back; overlord reviews each head and marks it ready once that review left no finding open and the head is \
+             green, and lands it once it is called."
         )),
         "{new:?}"
     );

@@ -361,7 +361,7 @@ fn stuck_due(row: &Row, derived: &Derived, reading: &Reading<'_>) -> Option<Due>
     if derived.ready_held_by_policy {
         return None;
     }
-    // `ready_ts` is the merge slot's last progress (an event, its order, or a self-review): a ticket that moves is
+    // `ready_ts` is the merge slot's last progress (an event, its order, or a recorded review): a ticket that moves is
     // never stuck.
     let mark = format!(
         "{}@{}@{}",
@@ -448,7 +448,7 @@ fn ticket(row: Row, reading: &Reading<'_>) -> Ticket {
     }
 }
 
-/// The open tickets' rows. A merge slot's progress is its newest merge event (a self-review, a call, a
+/// The open tickets' rows. A merge slot's progress is its newest merge event (a recorded review, a call, a
 /// new head) or its order. With one MAX, SQLite takes the bare columns from the row holding it: a slug's newest
 /// slot.
 fn rows(db: &Db, key: &str) -> Result<Vec<Row>, Error> {

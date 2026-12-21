@@ -247,7 +247,7 @@ fn reason_for_a_merge_is_the_same_for_every_session_and_names_overlord_s_land() 
             );
         }
     }
-    assert!(MERGE_TOLD.contains("overlord marks its merge slot ready"));
+    assert!(MERGE_TOLD.contains("marks its merge slot ready"));
     assert!(MERGE_TOLD.contains("`merge_call`"));
     assert!(!MERGE_TOLD.contains("--admin"));
 }

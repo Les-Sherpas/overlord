@@ -23,6 +23,7 @@ pub mod facts;
 pub mod gh;
 pub mod gh_batch;
 pub mod gh_rest;
+pub mod head_review;
 pub mod ladder;
 pub mod land;
 pub mod link_notice;

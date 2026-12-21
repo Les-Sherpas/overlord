@@ -1,9 +1,12 @@
-//! Self-reviews (`merge_self_reviews`): the slot's holder runs omp's reviewer or open-code-review on its slot's exact
-//! attached head, fixes what it finds, and records it ([`record_self_review`]): `findings` counts the findings still
-//! open on that head, the summary lists what was found, fixed or dismissed. `merge update --ready` needs one on the
-//! current head that left no finding open ([`self_review_refusal`]); a head that moved needs a new one.
+//! Recorded reviews of a slot's exact attached head (`merge_self_reviews`, [`record_self_review`]): overlordd's own
+//! (`crate::merge::head_review`, session `overlord`, tool `omp-review`), run on every new head of an attached slot,
+//! and the holder's optional ones (`merge_review`: dismissing findings of overlord's, or the fallback when overlord's
+//! was skipped or failed). `findings` counts the findings still open on that head, the summary lists what was found,
+//! fixed or dismissed; the newest record on a head wins. `merge update --ready` needs one on the current head that left
+//! no finding open ([`self_review_refusal`]); a head that moved needs a new one, which overlordd runs itself.
 
 use super::rows::{Slot, event, event_kind};
+use crate::merge::head_review::{ReviewState, review_on};
 use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
@@ -219,9 +222,19 @@ pub fn self_review_label(db: &Db, key: &str, slot: &Slot) -> Result<String, Erro
     })
 }
 
-/// Why `merge update --ready` refuses `slot` on its self-review, `None` when it may be ready: no self-review on the
-/// current head (naming the head an older one was recorded on), or one that left findings open.
-pub(crate) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Option<Error>, Error> {
+/// What a refusal tells the holder to do when overlord's review of its head failed or was skipped.
+const OWN_REVIEW: &str = "run omp's reviewer yourself (the `task` tool with `agent: \"reviewer\"`) and record it with `merge_review`";
+
+/// Why `merge update --ready` refuses `slot` on its review at `now`, `None` when it may be ready: the newest review on
+/// the current head left findings open; overlord's review of it is still waiting, queued or running; overlord's review
+/// failed or was skipped (record one with `merge_review`); or none is recorded and none is under way (naming the head an
+/// older one was recorded on).
+pub(crate) fn self_review_refusal(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    now: f64,
+) -> Result<Option<Error>, Error> {
     let head = short(&slot.head_sha);
     if let Some(r) = self_review_on(db, key, slot)? {
         if r.findings == 0 {
@@ -229,11 +242,38 @@ pub(crate) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Opt
         }
         let plural = if r.findings == 1 { "" } else { "s" };
         return Ok(Some(Error::refused(format!(
-            "slot {}: its self-review on {head} left {} finding{plural} open: fix them, push, review the new head and \
-             record it again",
+            "slot {}: the review on {head} (by {}) left {} finding{plural} open: fix them and push (overlord reviews \
+             the new head), or dismiss what is wrong with `merge_review` (`findings: 0`, `summary` why)",
             slot.label(),
+            r.session,
             r.findings
         ))));
+    }
+    match review_on(db, key, slot)? {
+        Some(r) if r.state.is_live() => {
+            return Ok(Some(Error::refused(format!(
+                "slot {}: overlord is reviewing {head} ({} {}m ago): it marks the slot ready once that review leaves \
+                 no finding open and every check is green",
+                slot.label(),
+                r.state.as_str(),
+                super::minutes(now - r.queued_ts).max(0)
+            ))));
+        }
+        Some(r) if r.state == ReviewState::Failed => {
+            return Ok(Some(Error::refused(format!(
+                "slot {}: overlord's review of {head} failed: {}; {OWN_REVIEW}",
+                slot.label(),
+                r.error.as_deref().unwrap_or("no reason recorded")
+            ))));
+        }
+        Some(r) if r.state == ReviewState::Skipped => {
+            return Ok(Some(Error::refused(format!(
+                "slot {}: overlord skipped its review of {head}: {}; {OWN_REVIEW}",
+                slot.label(),
+                r.error.as_deref().unwrap_or("no reason recorded")
+            ))));
+        }
+        _ => {}
     }
     let moved = match latest_self_review(db, key, slot)? {
         Some(r) => format!(
@@ -243,8 +283,9 @@ pub(crate) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Opt
         None => String::new(),
     };
     Ok(Some(Error::refused(format!(
-        "slot {}: no self-review on {head}{moved}: run omp's reviewer on it (the `task` tool with `agent: \"reviewer\"`, \
-         what `/review` runs) or open-code-review, fix what it finds, record it with `merge_review`, then mark ready",
+        "slot {}: no review on {head}{moved}: overlord reviews each head of an attached slot within a couple of minutes \
+         of seeing it and marks the slot ready once that review leaves no finding open and every check is green; or \
+         record one yourself with `merge_review`",
         slot.label()
     ))))
 }

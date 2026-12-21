@@ -237,6 +237,12 @@ pub fn parts(rt: &Runtime) -> Parts {
     tables.push(crate::cron::dispatch::schedule_handlers(Arc::clone(
         &rt.open_swarm,
     )));
+    tables.push(crate::merge::head_review::job::head_review_handlers(
+        Arc::clone(&rt.open_swarm),
+        Arc::new(crate::merge::head_review::omp_reviewer::OmpReviewer::new(
+            Arc::new(overlord_core::exec::RealExec::new(rt.env.clone())),
+        )),
+    ));
     let (loops, footprint_running) = loops(rt);
     Parts {
         passes,

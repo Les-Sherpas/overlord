@@ -55,9 +55,13 @@ pub enum WaitingKind {
     /// Another slot holds it back: that slot holds its base's call, or its session named that slot in its `depends`
     /// and it has not merged.
     BaseBusy,
-    /// Its pull request is attached to its slot: its session marks it ready once its gate is green and its self-review
-    /// is recorded on the head.
+    /// Its pull request is attached to its slot: overlord reviews its head and marks it ready once that review left no
+    /// finding open and every check is green.
     MergePreparing,
+    /// Its slot is green, but no review on its head is clean (none left zero findings) and none of overlord's is in flight
+    /// (`merge::head_review::review_missing`): it waits on its holder alone, to fix or dismiss the findings or to
+    /// record a review by hand. No declared wait.
+    MergeNeedsReview,
     /// Ready: the orchestrator calls it in its turn.
     MergeCall,
     /// Its pull request's checks still run.
@@ -497,7 +501,19 @@ fn merge_fact(
             )
         });
     }
-    Ok(turn_fact(slot, &pr, session, facts))
+    if slot.state == SlotState::Preparing
+        && let Some(reason) = crate::merge::head_review::review_missing(db, key, slot)?
+    {
+        return Ok(fact(
+            WaitingKind::MergeNeedsReview,
+            format!("Review missing · {pr}"),
+            format!(
+                "{pr} is green on slot {} but {reason}: {session} acts on it.",
+                slot.label()
+            ),
+        ));
+    }
+    Ok(turn_fact(slot, &pr, facts))
 }
 
 /// `slot` (its pull request `pr` as named) on a merge train: landed with one, or carried by one, declared or live.
@@ -601,13 +617,14 @@ fn call_fact(slot: &Slot, pr: &str, session: &str, now: f64) -> Option<WaitingOn
 }
 
 /// `slot` waiting its turn: still preparing, behind another slot's call on its base, or ready to be called.
-fn turn_fact(slot: &Slot, pr: &str, session: &str, facts: &Facts) -> WaitingOn {
+fn turn_fact(slot: &Slot, pr: &str, facts: &Facts) -> WaitingOn {
     if slot.state == SlotState::Preparing {
         return fact(
             WaitingKind::MergePreparing,
             format!("Slot {} attached · {pr}", slot.label()),
             format!(
-                "{pr} is attached to slot {}: {session} marks it ready once its gate is green and its self-review is recorded.",
+                "{pr} is attached to slot {}: overlord reviews its head and marks it ready once that review left no \
+                 finding open and every check is green.",
                 slot.label()
             ),
         );
@@ -1154,6 +1171,34 @@ mod tests {
             expired.detail.contains("Ann marks it ready again"),
             "{}",
             expired.detail
+        );
+    }
+
+    #[test]
+    fn a_green_preparing_slot_whose_review_was_skipped_waits_on_its_holder() {
+        let db = fresh();
+        let slot = requested(&db, "i");
+        db.conn()
+            .execute("UPDATE merge_slot SET state='preparing' WHERE pr=10", [])
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts, error)
+                 VALUES (?1, lower(?2), 10, ?3, ?4, 'skipped', ?5, ?5, '20000 changed lines')",
+                params![KEY, REPO, SHA, slot.slot_no, T0],
+            )
+            .unwrap();
+        let missing = of(&db, "i");
+        assert_eq!(
+            (missing.kind, missing.text.as_str()),
+            (WaitingKind::MergeNeedsReview, "Review missing · #10")
+        );
+        assert!(
+            missing
+                .detail
+                .contains("overlord skipped 1111111 (20000 changed lines)"),
+            "{}",
+            missing.detail
         );
     }
 
