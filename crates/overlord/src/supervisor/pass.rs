@@ -424,15 +424,15 @@ pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
     let pushed: Vec<String> = stalls
         .into_iter()
         .chain(send_due(&push).await?)
-    .map(|p| {
-        format!(
-            "{} {} {}",
-            p.kind,
-            p.id.as_deref().unwrap_or("null"),
-            p.slug
-        )
-    })
-    .collect();
+        .map(|p| {
+            format!(
+                "{} {} {}",
+                p.kind,
+                p.id.as_deref().unwrap_or("null"),
+                p.slug
+            )
+        })
+        .collect();
     mark_end(&lock(d.db), d.key, JobName::Supervisor, d.now)?;
     let parts: Vec<String> = [
         (!stalled.is_empty()).then(|| format!("stalled: {}", stalled.join(", "))),
