@@ -9,10 +9,10 @@
 #   (exit 1, nothing on stdout); the timeout ends it (exit 2); the legacy `--kind password` takes a paste too.
 #
 # Then `approve-create`, built with -D OVERLORD_HELPER_PREVIEW (the runner has no Touch ID, which the wrapper's build
-# checks before drawing anything): ONE window holding the text and the embedded Touch ID (its status line is the
-# embedded window's, never the fallback alert's), captured in light and dark; Deny (exit 1, "denied"); Approve
-# evaluates Touch ID on that window's context, which this runner answers unavailable (exit 4); the timeout ends it
-# (exit 2).
+# checks before drawing anything): the timeout ends it (exit 2); ONE window, titled Overlord (the fallback NSAlert's
+# has no title), captured in light and dark; Return denies (exit 1, "denied"). Approve is not pressed: the helper's
+# windows have no accessibility tree on the runner (System Events lists none, even for `ask`, and its clicks fail
+# -25204), so only keystrokes reach them, and the runner has no Touch ID to evaluate.
 #
 # Every value here is made up. Screenshots go to <out dir> (the job uploads them). With <before source>, the same paste
 # is tried on that older helper first and its outcome recorded in <out dir>/before.txt, never failing the run.
@@ -33,8 +33,7 @@ build() {
 
 # windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number;
 # windows <pid> name: its title (an NSAlert's is empty; the approval window's is "Overlord"; needs the screen-recording
-# permission screencapture already has here); windows <pid> approve|deny: the global point of its Approve button, the
-# bottom-right one, or of Deny left of it (20 pt margins, as the window lays it out).
+# permission screencapture already has here).
 cat >"$work/windows.swift" <<'EOF'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
@@ -45,10 +44,6 @@ case "id":
     print(owned.first?[kCGWindowNumber as String] as? Int ?? 0)
 case "name":
     print(owned.first?[kCGWindowName as String] as? String ?? "")
-case "approve", "deny":
-    let b = owned.first?[kCGWindowBounds as String] as? [String: Double] ?? [:]
-    let right = (b["X"] ?? 0) + (b["Width"] ?? 0), bottom = (b["Y"] ?? 0) + (b["Height"] ?? 0)
-    print("\(Int(right - (CommandLine.arguments[2] == "deny" ? 126 : 56))), \(Int(bottom - 51))")
 default:
     print(owned.count)
 }
@@ -199,37 +194,26 @@ start_create approve-create --title "Overlord asks to create a vault item" --tim
 finish
 [ "$rc" = 2 ] && grep -qx "timed out" "$work/stderr" || fail "the timeout gave exit $rc, not 2"
 
-# ax <what>: what System Events reads of the helper's windows, logged only (evidence: the AX tree of an accessory app).
-ax() { echo "ax $1: $(osascript -e "tell application \"System Events\" to get name of every window of (first process whose unix id is $pid)" 2>&1)"; }
-start "$helper" ask --title "AX probe" --timeout 20 --message "A made-up reason." --field "code:Code"
-ax ask
-keys 'key code 53'
-finish
-
-echo "== approve-create: one window with Touch ID inside, light and dark; Deny"
+echo "== approve-create: one window with Touch ID inside, captured light and dark"
 start_create "${create[@]}"
 [ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
 # An NSAlert's window has no title; the window with Touch ID inside is titled Overlord.
 title=$("$work/windows" "$pid" name)
 [ "$title" = Overlord ] || fail "approve-create drew a window titled '$title' (the fallback alert has none), not the one with Touch ID inside"
 window=$("$work/windows" "$pid" id)
-ax approve-create
-sample "$pid" 1 -file "$out/approve-create-sample.txt" >/dev/null 2>&1 || true
 for mode in light dark; do
   appearance "$mode"
   screencapture -x -o -l "$window" "$out/approve-create-$mode.png" || true
 done
 appearance light
-osascript -e "tell application \"System Events\" to click at {$("$work/windows" "$pid" deny)}" >/dev/null
-finish
-[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Deny gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
+# Switching the appearance through System Events can take the keyboard focus, so this window is only captured.
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
 
-echo "== approve-create: Approve evaluates Touch ID in the same window (unavailable on this runner, exit 4)"
+echo "== approve-create: Return denies"
 start_create "${create[@]}"
-# The helper's windows are not in its accessibility tree here (System Events finds no window 1), so a click at the
-# button's point.
-osascript -e "tell application \"System Events\" to click at {$("$work/windows" "$pid" approve)}" >/dev/null
+keys 'key code 36' # Return: Deny, the default button
 finish
-[ "$rc" = 4 ] && grep -qx unavailable "$work/stderr" || fail "Approve without Touch ID gave exit $rc, stderr '$(cat "$work/stderr")', not 4 and unavailable"
+[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Return gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
 
 echo "every window check passed"
