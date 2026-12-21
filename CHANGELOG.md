@@ -2,6 +2,13 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.4.0](https://github.com/Les-Sherpas/overlord/compare/v17.3.0...v17.4.0) (2026-12-21)
+
+
+### Features
+
+* **subjects:** overlord closes no ticket by itself unless subjects.auto-close is on ([#423](https://github.com/Les-Sherpas/overlord/issues/423)) ([657f6ca](https://github.com/Les-Sherpas/overlord/commit/657f6cac5c00e3b8d04cffe782de3cd8134b37e9))
+
 ## [17.3.0](https://github.com/Les-Sherpas/overlord/compare/v17.2.0...v17.3.0) (2026-12-21)
 
 
