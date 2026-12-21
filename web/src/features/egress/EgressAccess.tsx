@@ -59,7 +59,7 @@ function HostRow({
         aria-label={host.revoked ? `Allow ${host.host} again` : `Revoke ${host.host}`}
         disabled={busy}
         onClick={() => onRevoked(!host.revoked)}
-        size="xs"
+        size="inline"
         variant="ghost"
       >
         {host.revoked ? "Allow again" : "Revoke"}
@@ -89,7 +89,7 @@ function SecretRow({
         aria-label={`Remove ${secret.ref} for ${secret.host}`}
         disabled={busy}
         onClick={onRemove}
-        size="xs"
+        size="inline"
         variant="ghost"
       >
         Remove

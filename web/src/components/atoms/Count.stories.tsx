@@ -19,11 +19,11 @@ function Stepper() {
   const [value, setValue] = useState(9);
   return (
     <div className="flex items-center gap-3">
-      <Button onClick={() => setValue((v) => Math.max(0, v - 1))} size="sm" variant="outline">
+      <Button onClick={() => setValue((v) => Math.max(0, v - 1))} size="dense" variant="outline">
         −
       </Button>
       <Count className="text-lg" value={value} />
-      <Button onClick={() => setValue((v) => v + 1)} size="sm" variant="outline">
+      <Button onClick={() => setValue((v) => v + 1)} size="dense" variant="outline">
         +
       </Button>
     </div>

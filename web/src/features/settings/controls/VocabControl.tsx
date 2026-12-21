@@ -63,13 +63,13 @@ export function VocabControl({ row, write, reset, disabled, describedBy }: Contr
       </div>
       {dirty ? (
         <div className="flex gap-2">
-          <Button disabled={disabled || field.unsavable} size="sm" type="submit">
+          <Button disabled={disabled || field.unsavable} size="dense" type="submit">
             Save
           </Button>
           <Button
             disabled={disabled}
             onClick={field.revert}
-            size="sm"
+            size="dense"
             type="button"
             variant="ghost"
           >

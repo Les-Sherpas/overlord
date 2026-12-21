@@ -31,16 +31,16 @@ export function AskPointerRow({
   if (!named) {
     return (
       <li className="flex flex-col gap-1 py-1">
-        <button
-          className="-mx-1.5 flex min-h-11 items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-warn/10 focus-visible:outline-2 focus-visible:outline-ring"
+        <Button
+          className="-mx-1.5 min-h-11 gap-2 rounded-md px-1.5 py-1 hover:bg-warn/10"
+          variant="row"
           onClick={() => openAsk(ask)}
-          type="button"
         >
           <span className="line-clamp-4 min-w-0 flex-1 text-pretty [overflow-wrap:anywhere]">
             {askLine(ask)}
           </span>
           <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0" />
-        </button>
+        </Button>
         <Age at={ask.created} className="text-2xs" now={now} verb="asked" />
       </li>
     );
@@ -68,7 +68,7 @@ export function AskPointerRow({
       <Button
         aria-label={`Open ${ask.session}'s ask`}
         onClick={() => openAsk(ask)}
-        size="sm"
+        size="dense"
         variant={first ? "default" : "ghost"}
       >
         Open

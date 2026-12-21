@@ -26,7 +26,7 @@ import { MessageSquareIcon, PauseIcon, TriangleAlertIcon } from "lucide-react";
 import { type Ref, useId } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/atoms/Alert";
 import { Badge } from "@/components/atoms/Badge";
-import { buttonVariants } from "@/components/atoms/Button";
+import { Button, buttonVariants } from "@/components/atoms/Button";
 import { DockRow } from "@/components/atoms/DockRow";
 import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useDockOrNull } from "@/features/dock/DockProvider";
@@ -141,13 +141,14 @@ function TicketArtifacts({ slug }: { readonly slug: string }) {
       <ul className="flex min-w-0 flex-col gap-1">
         {artifacts.map((artifact) => (
           <li className="flex min-w-0 items-center gap-2" key={artifact.id}>
-            <button
-              className="min-w-0 truncate rounded-sm text-left font-medium text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            <Button
+              className="min-w-0 justify-start truncate rounded-sm text-left underline-offset-2"
               onClick={() => dock.openArtifact(artifact.id)}
-              type="button"
+              size="flush"
+              variant="link"
             >
               {artifact.title}
-            </button>
+            </Button>
             <Badge variant={artifact.state === "open" ? "ok" : "secondary"}>{artifact.state}</Badge>
           </li>
         ))}
@@ -215,7 +216,7 @@ export function TicketPanel({
             ) : (
               <a
                 aria-label={`Open chat with ${ticket.session}`}
-                className={cn(buttonVariants({ size: "xs", variant: "outline" }))}
+                className={cn(buttonVariants({ size: "inline", variant: "outline" }))}
                 href={chatLink.href}
                 onClick={(event) => followInApp(event, chatLink.follow)}
               >

@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ArrowUpIcon, SearchIcon, XIcon } from "lucide-react";
 import { expect } from "storybook/test";
+import { Button } from "@/components/atoms/Button";
 import {
   InputGroup,
   InputGroupAddon,
-  InputGroupButton,
   InputGroupInput,
   InputGroupText,
   InputGroupTextarea,
@@ -49,9 +49,9 @@ export const WithButton: Story = {
     <InputGroup {...args}>
       <InputGroupInput aria-label="Filter" defaultValue="failing" />
       <InputGroupAddon align="inline-end">
-        <InputGroupButton aria-label="Clear the filter" size="icon-xs">
+        <Button aria-label="Clear the filter" iconOnly size="inline" variant="ghost">
           <XIcon />
-        </InputGroupButton>
+        </Button>
       </InputGroupAddon>
     </InputGroup>
   ),
@@ -69,9 +69,9 @@ export const Composer: Story = {
     <InputGroup {...args}>
       <InputGroupTextarea aria-label="Message" placeholder="Ask anything" />
       <InputGroupAddon align="block-end">
-        <InputGroupButton aria-label="Send" className="ml-auto" size="icon-sm" variant="default">
+        <Button aria-label="Send" className="ml-auto" iconOnly size="dense">
           <ArrowUpIcon />
-        </InputGroupButton>
+        </Button>
       </InputGroupAddon>
     </InputGroup>
   ),

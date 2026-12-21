@@ -110,7 +110,7 @@ export function ImageChips({
                 aria-label={`Retry image ${index + 1}: ${image.error}`}
                 className="absolute inset-x-1 bottom-1 h-5 text-xs"
                 onClick={() => retry(image.id)}
-                size="xs"
+                size="inline"
                 title={image.error}
                 variant="destructive"
               >

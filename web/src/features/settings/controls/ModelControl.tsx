@@ -11,7 +11,6 @@ import { Tip } from "@/components/atoms/Tooltip";
 import {
   InputGroup,
   InputGroupAddon,
-  InputGroupButton,
   InputGroupInput,
 } from "@/components/molecules/InputGroup";
 
@@ -85,7 +84,7 @@ export function ModelControl({
                 aria-label="Show models"
                 disabled={disabled}
                 className="border-transparent bg-transparent data-popup-open:bg-transparent"
-                render={<InputGroupButton size="icon-xs" variant="ghost" />}
+                render={<Button iconOnly size="inline" variant="ghost" />}
               >
                 <ChevronDownIcon className="text-muted-foreground" />
               </Autocomplete.Trigger>
@@ -141,13 +140,13 @@ export function ModelControl({
         </Autocomplete.Root>
         {saveable ? (
           <>
-            <Button disabled={disabled} size="sm" type="submit">
+            <Button disabled={disabled} size="dense" type="submit">
               Save
             </Button>
             <Button
               disabled={disabled}
               onClick={field.revert}
-              size="sm"
+              size="dense"
               type="button"
               variant="ghost"
             >

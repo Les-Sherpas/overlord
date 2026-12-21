@@ -1,6 +1,7 @@
 import { type ResolvedFile, useResolvedFiles } from "@overlord/api/files/resolve";
 import { FileTextIcon } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
+import { Button } from "@/components/atoms/Button";
 import { InlineCode } from "@/components/atoms/InlineCode";
 import { Tip } from "@/components/atoms/Tooltip";
 
@@ -63,10 +64,10 @@ export function FileLink({
 }) {
   return (
     <Tip text={`Open ${file.resolved} in the side panel`}>
-      <button
-        className="inline cursor-pointer text-left text-prose-link underline decoration-prose-link/40 decoration-[0.06em] underline-offset-[0.2em] [overflow-wrap:anywhere] hover:decoration-prose-link focus-visible:outline-2 focus-visible:outline-ring"
+      <Button
+        className="inline cursor-pointer text-left text-prose-link underline decoration-prose-link/40 decoration-[0.06em] underline-offset-[0.2em] [overflow-wrap:anywhere] hover:decoration-prose-link"
         onClick={() => open(file)}
-        type="button"
+        variant="bare"
       >
         {code ? (
           <InlineCode variant="prose">{children}</InlineCode>
@@ -76,7 +77,7 @@ export function FileLink({
             {children}
           </>
         )}
-      </button>
+      </Button>
     </Tip>
   );
 }

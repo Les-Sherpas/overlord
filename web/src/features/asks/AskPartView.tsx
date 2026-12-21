@@ -221,7 +221,7 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
           className="max-sm:h-11 max-sm:flex-1"
           disabled={disabled}
           onClick={() => set(false)}
-          size="sm"
+          size="dense"
           type="button"
           variant={control.value === false ? "destructive" : "outline"}
         >
@@ -233,7 +233,7 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
           className="max-sm:h-11 max-sm:flex-1"
           disabled={disabled}
           onClick={() => set(true)}
-          size="sm"
+          size="dense"
           type="button"
           variant={control.value === true ? "default" : "outline"}
         >

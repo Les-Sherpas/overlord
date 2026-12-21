@@ -74,19 +74,19 @@ export function SelectionBar({
               selected
             </span>
             {state.selectAll === null ? null : (
-              <Button onClick={state.pickAll} size="sm" variant="link">
+              <Button onClick={state.pickAll} size="dense" variant="link">
                 Select all {state.selectAll}
               </Button>
             )}
             {state.more ? (
-              <Button onClick={state.toggleEverything} size="sm" variant="link">
+              <Button onClick={state.toggleEverything} size="dense" variant="link">
                 {state.everything
                   ? `Only this page's ${state.chosen}`
                   : `Select all ${state.all} ${state.noun(state.all)}`}
               </Button>
             ) : null}
             {actions}
-            <Button onClick={state.clear} size="sm" variant="ghost">
+            <Button onClick={state.clear} size="dense" variant="ghost">
               Clear
             </Button>
           </m.div>

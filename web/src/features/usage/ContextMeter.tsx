@@ -70,7 +70,7 @@ export function ContextMeter({
         className="h-5 gap-1 px-1.5 text-xs"
         disabled={unavailable}
         onClick={() => compacting.setAsk("")}
-        size="sm"
+        size="dense"
         variant="ghost"
       >
         {busy ? (

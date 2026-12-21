@@ -405,7 +405,7 @@ export function ModelChip({
                       key={level}
                       onClick={() => thinking.choose(level)}
                       role="radio"
-                      size="xs"
+                      size="inline"
                       variant="ghost"
                     >
                       {levelWord(level)}

@@ -119,9 +119,9 @@ export function FilterChip<T extends RowData>({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <button
-              className="inline-flex h-full min-w-0 items-center gap-1.5 rounded-l-lg pl-2.5 pr-1.5 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              type="button"
+            <Button
+              className="inline-flex h-full min-w-0 items-center gap-1.5 rounded-l-lg pl-2.5 pr-1.5"
+              variant="bare"
             >
               <span className="text-muted-foreground">{label}:</span>
               <span className="min-w-0 max-w-56 truncate font-medium">
@@ -134,7 +134,7 @@ export function FilterChip<T extends RowData>({
                 {chosen.length > 2 ? ` +${chosen.length - 2}` : ""}
               </span>
               <ChevronDownIcon aria-hidden="true" className="size-3.5" />
-            </button>
+            </Button>
           }
         />
         <DropdownMenuContent align="start" className="max-h-80 min-w-52">
@@ -145,14 +145,14 @@ export function FilterChip<T extends RowData>({
           />
         </DropdownMenuContent>
       </DropdownMenu>
-      <button
+      <Button
         aria-label={`Remove the ${label} filter`}
-        className="inline-flex h-full items-center rounded-r-lg pr-2 pl-1 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="inline-flex h-full items-center rounded-r-lg pr-2 pl-1 hover:text-foreground"
         onClick={() => setFilter(column.id, [])}
-        type="button"
+        variant="bare"
       >
         <XIcon aria-hidden="true" className="size-3.5" />
-      </button>
+      </Button>
     </span>
   );
 }
@@ -199,14 +199,15 @@ export function FilteredLine<T extends RowData>({
         </span>
         <span className="shrink-0 whitespace-nowrap tabular-nums">· {count}</span>
       </p>
-      <button
+      <Button
         aria-label="Clear filters"
-        className="relative inline-flex size-8 shrink-0 items-center justify-center rounded-md hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none after:absolute after:-inset-1.5"
+        className="shrink-0"
+        iconOnly
         onClick={onClear}
-        type="button"
+        variant="quiet"
       >
         <XIcon aria-hidden="true" className="size-4" />
-      </button>
+      </Button>
     </div>
   );
 }

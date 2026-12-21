@@ -20,7 +20,7 @@ function ExactCall({ command }: { readonly command: string }) {
         <h3 className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
           Exact call
         </h3>
-        <Button onClick={() => copy(command)} size="xs" type="button" variant="ghost">
+        <Button onClick={() => copy(command)} size="inline" type="button" variant="ghost">
           {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
           {copied ? "Copied" : "Copy"}
         </Button>
@@ -111,7 +111,7 @@ export function ApprovalActions({
         data-reader-primary={stale ? undefined : ""}
         disabled={node !== null && !node.open}
         onClick={() => decide(true)}
-        size="sm"
+        size="dense"
         type="button"
         variant={stale ? "outline" : "default"}
       >
@@ -121,7 +121,7 @@ export function ApprovalActions({
         <Button
           disabled={node !== null && !node.open}
           onClick={() => decide(false)}
-          size="sm"
+          size="dense"
           type="button"
           variant="outline"
         >

@@ -52,12 +52,12 @@ function Actions({ entry }: { readonly entry: NoticeEntry }) {
   return (
     <span className="col-span-2 col-start-2 flex flex-wrap gap-1.5 pt-2 max-md:*:flex-1">
       {secondary === undefined ? null : (
-        <Button onClick={() => answer(secondary.run)} size="sm" variant="outline">
+        <Button onClick={() => answer(secondary.run)} size="dense" variant="outline">
           {secondary.label}
         </Button>
       )}
       {action === undefined ? null : (
-        <Button onClick={() => answer(action.run)} size="sm">
+        <Button onClick={() => answer(action.run)} size="dense">
           {action.label}
         </Button>
       )}
@@ -140,13 +140,14 @@ export function PopUp() {
         )}
         <Actions entry={entry} />
         {shown.more === 0 ? null : (
-          <button
-            className="absolute -bottom-3 left-1/2 h-6 -translate-x-1/2 rounded-full border border-border bg-card px-2.5 text-2xs font-semibold whitespace-nowrap text-foreground shadow-xs hover:bg-muted pointer-coarse:h-11"
+          <Button
+            className="absolute -bottom-3 left-1/2 -translate-x-1/2 rounded-full px-2.5 text-2xs font-semibold shadow-xs"
             onClick={() => notifications.skip()}
-            type="button"
+            size="inline"
+            variant="outline"
           >
             +{shown.more} more
-          </button>
+          </Button>
         )}
       </div>
     </div>

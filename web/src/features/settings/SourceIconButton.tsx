@@ -12,6 +12,7 @@ import { Announce } from "@overlord/core/settings/announce";
 import { sourceLabel } from "@overlord/core/sources";
 import { PencilIcon } from "lucide-react";
 import { useContext, useRef } from "react";
+import { Button } from "@/components/atoms/Button";
 import { SourceGlyph } from "@/components/atoms/SourceGlyph";
 import { Tip } from "@/components/atoms/Tooltip";
 import { ACCEPTED, base64Of, checkPick, rasterize } from "./rasterize";
@@ -60,13 +61,13 @@ export function SourceIconButton({
   return (
     <div className="flex shrink-0 flex-col items-center gap-0.5">
       <Tip text={`Change ${label} icon`}>
-        <button
+        <Button
           aria-busy={busy}
           aria-label={`Change ${label} icon`}
-          className="group/icon relative inline-flex items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-progress pointer-coarse:size-11"
+          className="group/icon relative inline-flex items-center justify-center rounded-full disabled:cursor-progress pointer-coarse:size-11"
           disabled={busy}
           onClick={() => input.current?.click()}
-          type="button"
+          variant="bare"
         >
           <SourceGlyph channel={channel} decorative={true} icon={icon} size="md" />
           <span
@@ -75,7 +76,7 @@ export function SourceIconButton({
           >
             <PencilIcon className="size-3.5 pointer-coarse:size-2.5" />
           </span>
-        </button>
+        </Button>
       </Tip>
       <input
         accept={ACCEPTED.join(",")}
@@ -91,15 +92,16 @@ export function SourceIconButton({
         aria-hidden="true"
       />
       {icon === null ? null : (
-        <button
+        <Button
           aria-label={`Reset ${label} icon to its logo`}
-          className="rounded-sm px-1 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          className="rounded-sm px-1 text-2xs pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           disabled={busy}
           onClick={() => reset.mutate()}
-          type="button"
+          size="flush"
+          variant="subtle"
         >
           Reset
-        </button>
+        </Button>
       )}
     </div>
   );

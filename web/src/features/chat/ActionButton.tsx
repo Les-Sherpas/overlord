@@ -69,7 +69,7 @@ export function ActionButton({
           event.preventDefault();
         }
       }}
-      size="compact"
+      size="dense"
       title={holding ?? `${word} (Enter)`}
       variant={route === "queue" || route === "stop" ? "outline" : "default"}
     >

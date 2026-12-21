@@ -79,11 +79,11 @@ export function SecretControl({ row, project }: SecretProps) {
   }
   return (
     <div className="flex flex-wrap gap-3">
-      <Button onClick={secret.openSet} size="sm" variant="outline">
+      <Button onClick={secret.openSet} size="dense" variant="outline">
         {sealed.stored ? "Rotate value…" : "Set value…"}
       </Button>
       {sealed.stored ? (
-        <Button onClick={secret.openDelete} size="sm" variant="ghost">
+        <Button onClick={secret.openDelete} size="dense" variant="ghost">
           Delete…
         </Button>
       ) : null}
@@ -116,7 +116,7 @@ export function AddSecretControl({ row, project }: SecretProps) {
   const id = useId();
   return (
     <>
-      <Button disabled={!row.key} onClick={add.openDialog} size="sm" variant="outline">
+      <Button disabled={!row.key} onClick={add.openDialog} size="dense" variant="outline">
         {add.label}
       </Button>
       <ValueDialog

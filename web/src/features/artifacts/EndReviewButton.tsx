@@ -42,7 +42,7 @@ export function EndReviewButton({
           setArmed(true);
         }
       }}
-      size="sm"
+      size="dense"
       variant={armed ? "destructive" : "ghost"}
     >
       {words}

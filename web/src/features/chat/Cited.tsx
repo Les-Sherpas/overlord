@@ -57,14 +57,15 @@ function ArtifactCaption({
   }
   return (
     <Tip text="Open the artifact at this part">
-      <button
+      <Button
         className={cn(CAPTION_BUTTON, "inline-flex min-w-0 items-center gap-0.5")}
+        size="flush"
+        variant="subtle"
         onClick={() => openArtifact(from.id, from.selector)}
-        type="button"
       >
         <span className="truncate">{source}</span>
         <ArrowUpRightIcon aria-hidden="true" className="size-3 shrink-0" />
-      </button>
+      </Button>
     </Tip>
   );
 }
@@ -86,9 +87,14 @@ function Caption({
   if (jump && isMessageSource(from) && from.key !== null) {
     return (
       <Tip text="Show the cited message">
-        <button className={CAPTION_BUTTON} onClick={() => showCited(from.key)} type="button">
+        <Button
+          className={CAPTION_BUTTON}
+          onClick={() => showCited(from.key)}
+          size="flush"
+          variant="subtle"
+        >
           {source}
-        </button>
+        </Button>
       </Tip>
     );
   }
@@ -183,13 +189,14 @@ export function Cited({
       )}
       {remark}
       {long ? (
-        <button
-          className="w-fit text-muted-foreground underline-offset-2 hover:text-foreground hover:underline pointer-coarse:py-2"
+        <Button
+          className="w-fit pointer-coarse:py-2"
+          size="flush"
+          variant="subtle"
           onClick={() => setOpen(!open)}
-          type="button"
         >
           {open ? "Less" : "More"}
-        </button>
+        </Button>
       ) : null}
     </figure>
   );

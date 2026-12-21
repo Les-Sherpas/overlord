@@ -103,14 +103,14 @@ export function HeaderCell<T extends RowData>({
       <span className="inline-flex items-center gap-0.5">
         {column.getCanSort() ? (
           <Tip text="Sort; shift-click adds a key">
-            <button
-              className="-ml-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+            <Button
+              className="-ml-1 inline-flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground pointer-coarse:min-h-11"
               onClick={column.getToggleSortingHandler()}
-              type="button"
+              variant="bare"
             >
               {meta?.label}
               <SortMark dir={dir} />
-            </button>
+            </Button>
           </Tip>
         ) : (
           <span className={meta?.quiet ? "sr-only" : undefined}>{meta?.label}</span>

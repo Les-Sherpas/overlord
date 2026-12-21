@@ -79,7 +79,7 @@ function Row({ entry, now }: { readonly entry: NoticeEntry; readonly now: number
                   button.run();
                   read();
                 }}
-                size="xs"
+                size="inline"
                 variant={i === 1 ? "default" : "outline"}
               >
                 {button.label}
@@ -164,18 +164,19 @@ export function Centre({ project }: { readonly project: string }) {
         role="toolbar"
       >
         {FILTERS.map(({ label, value }) => (
-          <button
+          <Button
             aria-pressed={filter === value}
-            className="h-6.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-accent-foreground pointer-coarse:h-11"
+            className="rounded-full px-2.5 font-medium"
             key={value}
             onClick={() => setFilter(value)}
-            type="button"
+            size="inline"
+            variant="quiet"
           >
             {label}
-          </button>
+          </Button>
         ))}
         <span className="flex-1" />
-        <Button onClick={() => notifications.markAllRead()} size="xs" variant="ghost">
+        <Button onClick={() => notifications.markAllRead()} size="inline" variant="ghost">
           Mark all read
         </Button>
       </div>

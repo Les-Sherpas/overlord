@@ -21,7 +21,7 @@ export function AskChip({ row }: { readonly row: SubjectRow }) {
       className="relative h-6 cursor-pointer overflow-visible hover:border-info pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5"
       data-slot="task-asks"
       onClick={() => openAsk(oldest)}
-      render={<button type="button" />}
+      render={<Button variant="bare" />}
       variant="info"
     >
       {count === 1 ? "Asks you" : `Asks you · ${count}`}

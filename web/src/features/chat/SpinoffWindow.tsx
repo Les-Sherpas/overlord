@@ -187,15 +187,15 @@ export function SpinoffWindow({
         style={{ height: box.h, left: box.x, top: box.y, width: box.w }}
       >
         <header className="flex items-center gap-1 border-b bg-card px-2 py-1">
-          <button
+          <Button
             aria-label="Move the spin-off (arrow keys)"
-            className="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-2 rounded-sm py-1 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:cursor-grabbing"
+            className="flex min-w-0 flex-1 cursor-grab touch-none items-center gap-2 rounded-sm py-1 text-left text-sm active:cursor-grabbing"
+            variant="bare"
             onKeyDown={arrows(false)}
             onPointerCancel={end}
             onPointerDown={begin(false)}
             onPointerMove={move}
             onPointerUp={end}
-            type="button"
           >
             <GripHorizontalIcon
               aria-hidden="true"
@@ -205,7 +205,7 @@ export function SpinoffWindow({
             <span className="truncate text-muted-foreground text-xs">
               a copy of this session, discarded on close
             </span>
-          </button>
+          </Button>
           <Button
             aria-label="Close the spin-off and discard it"
             onClick={() => {
@@ -242,9 +242,9 @@ export function SpinoffWindow({
             <ErrorLine>
               {error}{" "}
               {ready ? null : (
-                <button className="underline" onClick={retry} type="button">
+                <Button className="underline" onClick={retry} variant="bare">
                   Try again
-                </button>
+                </Button>
               )}
             </ErrorLine>
           )}
@@ -269,7 +269,7 @@ export function SpinoffWindow({
               value={text}
             />
             {chat.busy ? (
-              <Button aria-label="Stop the spin-off" onClick={stop} size="sm" variant="outline">
+              <Button aria-label="Stop the spin-off" onClick={stop} size="dense" variant="outline">
                 <SquareIcon />
                 Stop
               </Button>
@@ -277,22 +277,22 @@ export function SpinoffWindow({
               <Button
                 disabled={!ready || text.trim() === ""}
                 onClick={() => void submit()}
-                size="sm"
+                size="dense"
               >
                 Send
               </Button>
             )}
           </div>
         </div>
-        <button
+        <Button
           aria-label="Resize the spin-off (arrow keys)"
-          className="absolute bottom-0 left-0 size-4 cursor-nesw-resize touch-none rounded-tr-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="absolute bottom-0 left-0 size-4 cursor-nesw-resize touch-none rounded-tr-sm"
+          variant="bare"
           onKeyDown={arrows(true)}
           onPointerCancel={end}
           onPointerDown={begin(true)}
           onPointerMove={move}
           onPointerUp={end}
-          type="button"
         />
       </section>
     </div>

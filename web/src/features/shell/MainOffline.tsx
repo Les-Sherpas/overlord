@@ -37,7 +37,7 @@ export function MainOffline({
           <Link
             className={buttonVariants({
               className: "pointer-coarse:h-11",
-              size: "sm",
+              size: "dense",
               variant: "outline",
             })}
             search={{ project }}

@@ -313,7 +313,7 @@ function Panes({
     error === null ? null : (
       <Callout className={cn(data !== undefined && "mb-4")} title="Settings not read" tone="fault">
         <p>{error}</p>
-        <Button className="mt-2" onClick={retry} size="sm" variant="outline">
+        <Button className="mt-2" onClick={retry} size="dense" variant="outline">
           Try again
         </Button>
       </Callout>
@@ -386,15 +386,16 @@ function Grouped({
         return (
           <div className="flex flex-col gap-2" key={title}>
             <h3>
-              <button
-                className="flex items-center gap-1.5 rounded-md px-1 font-medium text-muted-foreground text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+              <Button
+                className="gap-1.5 rounded-md px-1 font-medium text-xs pointer-coarse:min-h-11"
                 onClick={() => onOpenAt(sectionId(title), first)}
-                type="button"
+                size="flush"
+                variant="subtle"
               >
                 <Icon aria-hidden="true" className="size-3.5" />
                 {title}
                 <ChevronRightIcon aria-hidden="true" className="size-3.5" />
-              </button>
+              </Button>
             </h3>
             <PartList project={project} quietAsk={false} shown={shownOf(inSection)} />
           </div>
@@ -421,7 +422,7 @@ function Results({
     return (
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-muted-foreground text-sm">No setting matches “{typed.trim()}”.</p>
-        <Button onClick={clearQuery} size="sm" variant="outline">
+        <Button onClick={clearQuery} size="dense" variant="outline">
           Clear the search
         </Button>
       </div>

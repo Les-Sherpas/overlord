@@ -58,7 +58,7 @@ export function CiteActions({
                   }
             }
             onPointerDown={holdSelection ? (event) => event.preventDefault() : undefined}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <Icon aria-hidden="true" />

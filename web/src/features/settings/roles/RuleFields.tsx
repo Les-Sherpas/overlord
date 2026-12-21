@@ -94,7 +94,7 @@ export function RuleFields({
               onClick={() =>
                 setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) })
               }
-              size="sm"
+              size="dense"
               variant="ghost"
             >
               Remove
@@ -102,10 +102,10 @@ export function RuleFields({
           </div>
         ))}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => add("pass")} size="sm" variant="outline">
+          <Button onClick={() => add("pass")} size="dense" variant="outline">
             Add a pass example
           </Button>
-          <Button onClick={() => add("fail")} size="sm" variant="outline">
+          <Button onClick={() => add("fail")} size="dense" variant="outline">
             Add a fail example
           </Button>
         </div>

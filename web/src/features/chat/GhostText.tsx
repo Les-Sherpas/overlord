@@ -1,4 +1,5 @@
 import { cn } from "cn";
+import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
 import { COMPOSER_TEXT } from "./text";
 
@@ -29,12 +30,12 @@ export function GhostText({
           Tab
         </Kbd>
       </div>
-      <button
+      <Button
         aria-label={`Use suggested message: ${text}`}
         className="ml-auto hidden h-11 shrink-0 items-center px-1 pointer-coarse:pointer-events-auto pointer-coarse:inline-flex"
         onClick={onAccept}
         tabIndex={-1}
-        type="button"
+        variant="bare"
       >
         <span
           aria-hidden="true"
@@ -42,7 +43,7 @@ export function GhostText({
         >
           Use
         </span>
-      </button>
+      </Button>
     </div>
   );
 }

@@ -50,7 +50,7 @@ export function BlockField({
             aria-label={`Edit the ${label.toLowerCase()} of ${part.title}`}
             className="ml-auto"
             onClick={() => setTyped({ base: over, text: block.template })}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             Edit

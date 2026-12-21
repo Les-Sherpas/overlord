@@ -68,7 +68,7 @@ export function ReaderHead({
       }
       facts={
         <>
-          <Button aria-label={`Back to ${title}`} onClick={onBack} size="sm" variant="ghost">
+          <Button aria-label={`Back to ${title}`} onClick={onBack} size="dense" variant="ghost">
             <ChevronLeftIcon aria-hidden="true" />
             {title}
           </Button>

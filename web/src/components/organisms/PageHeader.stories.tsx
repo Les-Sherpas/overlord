@@ -53,7 +53,7 @@ export const WithToolbar: Story = {
           placeholder="/ search tasks"
           size="header"
         />
-        <Button size="header" variant="outline">
+        <Button size="control" variant="outline">
           <PlusIcon /> New
         </Button>
       </div>
@@ -74,7 +74,7 @@ export const WithBack: Story = {
 export const WithActions: Story = {
   args: {
     actions: (
-      <Button aria-label="Help" size="icon-header" variant="outline">
+      <Button aria-label="Help" size="control" iconOnly variant="outline">
         <HelpCircleIcon />
       </Button>
     ),
@@ -87,27 +87,27 @@ export const WithEdgeControls: Story = {
     <HeaderEdgeContext
       value={{
         bell: (
-          <Button aria-label="Notifications" size="icon-header" variant="outline">
+          <Button aria-label="Notifications" size="control" iconOnly variant="outline">
             <BellIcon />
           </Button>
         ),
         blockers: (
-          <Button aria-label="Blockers" size="icon-header" variant="outline">
+          <Button aria-label="Blockers" size="control" iconOnly variant="outline">
             <TriangleAlertIcon />
           </Button>
         ),
         messagePins: (
-          <Button aria-label="Pins" size="icon-header" variant="outline">
+          <Button aria-label="Pins" size="control" iconOnly variant="outline">
             <PinIcon />
           </Button>
         ),
         dockToggle: (
-          <Button aria-label="Open the dock" size="icon-header" variant="outline">
+          <Button aria-label="Open the dock" size="control" iconOnly variant="outline">
             <PanelRightIcon />
           </Button>
         ),
         questions: (
-          <Button aria-label="Questions" size="icon-header" variant="outline">
+          <Button aria-label="Questions" size="control" iconOnly variant="outline">
             <HelpCircleIcon />
           </Button>
         ),
@@ -149,25 +149,25 @@ function AllControls({ compact = false }: { readonly compact?: boolean }) {
         <span className="inline-flex h-header-control items-center whitespace-nowrap text-sm text-muted-foreground tabular-nums @max-3xl/toolbar:hidden">
           28 todos
         </span>
-        <Button className={icon} size="header" variant="ghost">
+        <Button className={icon} size="control" variant="ghost">
           <PlusIcon className="@max-3xl/toolbar:hidden" />
           <span className="@max-3xl/toolbar:sr-only">Filter</span>
         </Button>
-        <Button className={icon} size="header" variant="outline">
+        <Button className={icon} size="control" variant="outline">
           <CheckCheckIcon className="@3xl/toolbar:hidden" />
           <span className="@max-3xl/toolbar:sr-only">Mark 28 seen</span>
         </Button>
-        <Button className={icon} size="header" variant="secondary">
+        <Button className={icon} size="control" variant="secondary">
           <LayersIcon />
           <span className="@max-3xl/toolbar:sr-only">Group: State</span>
           <ChevronDownIcon className="@max-3xl/toolbar:hidden" data-icon="inline-end" />
         </Button>
-        <Button className={icon} size="header">
+        <Button className={icon} size="control">
           <PlusIcon className="@3xl/toolbar:hidden" />
           <span className="@max-3xl/toolbar:sr-only">New todo…</span>
         </Button>
         <a
-          className={cn(buttonVariants({ size: "header", variant: "outline" }), icon)}
+          className={cn(buttonVariants({ size: "control", variant: "outline" }), icon)}
           href="#download"
         >
           <span className="@max-3xl/toolbar:sr-only">Download</span>
@@ -188,10 +188,10 @@ function AllControls({ compact = false }: { readonly compact?: boolean }) {
             <TabsTrigger value="docs">Documents</TabsTrigger>
           </TabsList>
         </Tabs>
-        <Button aria-label="Columns" className={icon} size="icon-header" variant="outline">
+        <Button aria-label="Columns" className={icon} size="control" iconOnly variant="outline">
           <Columns3Icon />
         </Button>
-        <Button aria-label="Close" size="icon-header" variant="ghost">
+        <Button aria-label="Close" size="control" iconOnly variant="ghost">
           <XIcon />
         </Button>
       </div>

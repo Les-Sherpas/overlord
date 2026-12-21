@@ -68,7 +68,7 @@ export function StoryTable({
     rowId: (r) => r.id,
     selectable,
     bulk: (chosen, clear) => (
-      <Button onClick={clear} size="sm" variant="outline">
+      <Button onClick={clear} size="dense" variant="outline">
         Close {chosen.length}
       </Button>
     ),

@@ -88,12 +88,11 @@ export function Face({
   readonly children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
+    <Button
       {...props}
       aria-label={label}
       className={cn(
-        "group/picker inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-left transition-colors duration-150 outline-none select-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring data-popup-open:bg-muted hover:[&_.text-subtle-foreground]:text-muted-foreground data-popup-open:[&_.text-subtle-foreground]:text-muted-foreground",
+        "group/picker inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-left transition-colors duration-150 select-none hover:bg-muted data-popup-open:bg-muted hover:[&_.text-subtle-foreground]:text-muted-foreground data-popup-open:[&_.text-subtle-foreground]:text-muted-foreground",
         // A touch cell is drawn 24px tall so a phone's second line stays one line; its hit area is the 44px an invisible
         // `after` reaches. The panel's chip has room, and grows.
         variant === "cell"
@@ -104,6 +103,7 @@ export function Face({
         event.stopPropagation();
         props.onClick?.(event);
       }}
+      variant="bare"
     >
       {children}
       <ChevronDownIcon
@@ -115,7 +115,7 @@ export function Face({
             : "opacity-70",
         )}
       />
-    </button>
+    </Button>
   );
 }
 

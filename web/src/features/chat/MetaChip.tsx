@@ -55,7 +55,7 @@ export function MetaChip({
         TONES[tone],
       )}
       data-tone={tone}
-      size="compact"
+      size="dense"
       variant="ghost"
     >
       {children}

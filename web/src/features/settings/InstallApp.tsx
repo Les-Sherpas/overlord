@@ -40,7 +40,7 @@ export function InstallApp() {
           onClick={() => {
             void promptInstall().then((accepted) => setDeclined(!accepted));
           }}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           Install Overlord

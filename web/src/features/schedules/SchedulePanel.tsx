@@ -83,7 +83,7 @@ function Prompt({ text }: { readonly text: string }) {
         {text}
       </p>
       {long ? (
-        <Button onClick={() => setAll(!all)} size="xs" variant="ghost">
+        <Button onClick={() => setAll(!all)} size="inline" variant="ghost">
           {all ? "Show less" : "Show all"}
         </Button>
       ) : null}
@@ -165,24 +165,24 @@ function UserView({
         actions={
           <>
             {proposal ? (
-              <Button onClick={actions.toggle.run} size="xs">
+              <Button onClick={actions.toggle.run} size="inline">
                 Enable
               </Button>
             ) : null}
             <Button
               disabled={actions.runNow === null}
               onClick={() => actions.runNow?.()}
-              size="xs"
+              size="inline"
               variant="outline"
             >
               <PlayIcon aria-hidden="true" /> Run now
             </Button>
             {proposal ? null : (
-              <Button onClick={actions.toggle.run} size="xs" variant="outline">
+              <Button onClick={actions.toggle.run} size="inline" variant="outline">
                 {actions.toggle.word}
               </Button>
             )}
-            <Button onClick={onEdit} size="xs" variant="outline">
+            <Button onClick={onEdit} size="inline" variant="outline">
               <PencilIcon aria-hidden="true" /> Edit
             </Button>
             <Button
@@ -291,7 +291,7 @@ function SystemView({
           )}
         </Section>
         <a
-          className={buttonVariants({ className: "w-fit", size: "sm", variant: "outline" })}
+          className={buttonVariants({ className: "w-fit", size: "dense", variant: "outline" })}
           href={hrefOf(settings)}
           onClick={(event) => followInApp(event, () => open(settings))}
         >

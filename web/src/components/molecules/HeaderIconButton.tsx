@@ -54,7 +54,7 @@ export function HeaderIconButton({
               className,
             )}
             data-tone={counted ? tone : undefined}
-            size={counted ? "header" : "icon-header"}
+            iconOnly={!counted}
             variant="outline"
             {...props}
           >

@@ -160,7 +160,7 @@ function FollowupItem({
           >
             <Button
               onClick={() => onOpen({ answer: "done", id: followup.id })}
-              size="sm"
+              size="dense"
               variant="outline"
             >
               <SendIcon aria-hidden="true" data-icon="inline-start" />
@@ -300,7 +300,7 @@ function FollowupButtons({
         >
           <Button
             onClick={() => onOpen({ answer: "yes", id: followup.id })}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
@@ -310,7 +310,7 @@ function FollowupButtons({
         <Tip slow side="top" text={`Draft a No to check before it goes: “${followup.decision.no}”`}>
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <XIcon aria-hidden="true" data-icon="inline-start" />
@@ -330,7 +330,7 @@ function FollowupButtons({
         >
           <Button
             onClick={() => act(acceptFollowup(followup, project))}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <CheckIcon aria-hidden="true" data-icon="inline-start" />
@@ -340,7 +340,7 @@ function FollowupButtons({
         <Tip slow side="top" text="Draft your refusal, with your reason, to check before it goes.">
           <Button
             onClick={() => onOpen({ answer: "no", id: followup.id })}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <XIcon aria-hidden="true" data-icon="inline-start" />
@@ -357,7 +357,7 @@ function FollowupButtons({
       side="top"
       text={`See the exact change to your ${calendarName(followup)} before it is made.`}
     >
-      <Button onClick={() => onOpen({ id: followup.id })} size="sm" variant="outline">
+      <Button onClick={() => onOpen({ id: followup.id })} size="dense" variant="outline">
         {again ? (
           <RotateCcwIcon aria-hidden="true" data-icon="inline-start" />
         ) : (

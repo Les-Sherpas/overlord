@@ -355,18 +355,24 @@ Every control is 1px-bordered, 32px tall by default, and moves only 1px when pre
 
 ### Buttons
 
+**One component draws every button of the app: `Button` (`web/src/components/atoms/Button.tsx`).** No feature writes a native `<button>` or imports Base UI's button; `components/atoms/buttonGuard.test.ts` fails on both. The named ones (`CopyButton`, `HeaderIconButton`, `HeaderToolButton`, `ActionButton`, `QuestionsButton`…) are domain wrappers around it that fix a variant, a size and a behaviour, never a second look. A look no variant has is a new variant on `Button` with its story, never a local class list. A link that must stay an `<a>` takes the look from `buttonVariants({ variant, size })`; a `Button` drawn as another element takes `render` with `nativeButton={false}`.
+
 | Variant | Look | Hover |
 |---|---|---|
-| Primary | filled teal, white text | 90% opacity |
-| Outline | white card fill, default border | strong border, muted fill |
-| Secondary | muted fill, default border | `surface-3` fill |
-| Ghost | like outline, with muted text; bordered here, not transparent | muted fill, text darkens |
-| Destructive | danger triplet: soft fill, danger border, danger text | fills with the border colour |
+| `default` | filled teal, white text: the one main action of a view | 90% opacity |
+| `outline` | white card fill, default border | strong border, muted fill |
+| `secondary` | muted fill, default border | `surface-3` fill |
+| `ghost` | like outline, with muted text; bordered here, not transparent | muted fill, text darkens |
+| `destructive` | danger triplet: soft fill, danger border, danger text | fills with the border colour |
+| `quiet` | no box, muted text: a tab's ×, a filter pill, "Jump to start"; `aria-pressed` fills it with the accent | muted fill |
+| `subtle` | no box, muted text inside a line of muted text (Show all, Reset, More) | text darkens, underline |
+| `link` | accent text, no box, for an action that reads as a link | underline |
+| `row` | a whole list row (a nav item, a revision, a message): left-aligned, full width, the row lays out its own content | muted fill |
+| `bare` | no look: a focusable trigger whose look another component draws (a chip, a meter, a strip cell, a drag handle) | none |
 
-- **Sizes:** default 32px tall with 10px horizontal padding and 14px medium text; xs 24px, sm 28px, lg 36px. Icon-only buttons are square at the same heights.
-- **Compact (`size="compact"`, `"icon-compact"`): the composer's one exception to the 32px rule.** 28px tall, 6px radius, 12px text, a 14px icon; 44px on a touch screen like every size. The command bar carries attach, more, the route, Stop and the action on one line, and at 32px each reads as a button competing with the message. It is for the composer's bar and the controls that live in it (the queue panel's row actions, the model and thinking chips); no page toolbar, header or form uses it, and nothing else in the app is 28px by this name.
+- **Sizes, by where the button sits:** `inline` 24px (an action in a table row, a chip, a line of facts); `dense` 28px, 12px text, 14px icon (a dock row, a card, a panel, the composer's bar); `control` 32px, the default (forms, dialogs, toolbars and every header bar: `--header-control-h`); `hero` 36px (a gate's one call to action); `flush` has no box and takes the text's own size, weight and line (a button inside a sentence or a caption). `iconOnly` makes any of them the square of its height; it takes its accessible name from `aria-label` or `title`. Every size is 44px on a touch screen. `row` and `bare` take no size.
 - **Focus, press, disabled:** focus draws a 2px ring-coloured outline offset by 2px; pressing translates the button down 1px; disabled is 50% opacity.
-- **Header controls share one height.** Every control in a header bar (page header, side-panel header, dialog and sheet close, file and image toolbars: search, buttons of every variant, toggles, segmented controls, chips, counts) is one outer height, border included: `--header-control-h`, 32px, or 44px on a touch screen. Use `size="header"` / `size="icon-header"` (Button), `size="header"` (Input, Toggle, TabsList) or `h-header-control`; icon-only ones are square at it. `features/shell/HeaderControls.stories.tsx` asserts it.
+- **Header controls share one height.** Every control in a header bar (page header, side-panel header, dialog and sheet close, file and image toolbars: search, buttons of every variant, toggles, segmented controls, chips, counts) is one outer height, border included: `--header-control-h`, 32px, or 44px on a touch screen. Use `size="control"` (Button, its icon-only square is `iconOnly`), `size="header"` (Input, Toggle, TabsList) or `h-header-control`. `features/shell/HeaderControls.stories.tsx` asserts it.
 
 ### Terminal grammar
 
@@ -380,7 +386,7 @@ Every control is 1px-bordered, 32px tall by default, and moves only 1px when pre
 - **Tasks ID column:** off by default (`defaultHidden` on `useDataTable`); the ticket panel carries the id, and the columns menu turns the column on, after which the reader's choice is remembered.
 - **Table view menu:** Group by and the columns share one "View" menu (a sliders icon) on the right of the toolbar, so a phone header carries one labelled control for both.
 - **Tab bar signals:** one per tab: the main session's state dot and its asks count; a count on Tasks and Messages, in the danger tone while a session needs attention (the item's name says so). No second dot.
-- **Composer:** idle, the line under the box says what Enter does and the route control is absent; the route control appears only while a turn runs. Touch targets are 44px under a coarse pointer, `icon-xs` included. On touch, where Enter is a new line and the button sends, no key caps show, the idle line is not drawn, and while a turn runs the line says what sending does; the route is one chooser naming the destination in a word ("Steer ▾", a sheet of the three), and a press on Send keeps the focus in the box. On a phone the page head carries the state alone: Navigator, Terminal and Details are rows of the composer's "…" sheet, and the line over the box shows only while a turn runs, as its activity and clock.
+- **Composer:** idle, the line under the box says what Enter does and the route control is absent; the route control appears only while a turn runs. Touch targets are 44px under a coarse pointer, `inline` included. On touch, where Enter is a new line and the button sends, no key caps show, the idle line is not drawn, and while a turn runs the line says what sending does; the route is one chooser naming the destination in a word ("Steer ▾", a sheet of the three), and a press on Send keeps the focus in the box. On a phone the page head carries the state alone: Navigator, Terminal and Details are rows of the composer's "…" sheet, and the line over the box shows only while a turn runs, as its activity and clock.
 - **Task ages** read "updated 40s ago" (when the summary was written; the Age column is the ticket's own age), right-aligned on the title line, and at the head of the summary line on a phone.
 - **Messages filters:** a filter that is not set is a ghost button; one that is set is outline with the accent fill. The Needs reply chip (reply icon, first on the bar) is one of them: on, it narrows the page to the inbound messages waiting on a reply.
 - **Brand mark:** `›_` on a primary square.
@@ -527,7 +533,7 @@ Everything an agent files for the user is the page `/artifacts`, after Messages 
 
 ### Chat head
 
-The chat head's toolbar carries the queued count and a lost stream's notice; its edge group carries one button family, 4px apart at every size: the **Terminal**, the Questions button and the dock's. Each is an outline `icon-header` square (a question mark in a circle for Questions; the Questions button widens to `header` only while it shows a count, then takes the warn triplet, kept on hover and while its tab is open). The Navigator, the system prompt and Details are rows of the composer's "…" door at every size. On a phone the head carries the state, the Questions button and the dock's button; Terminal is a row of that door too, the head having no room for a fourth control.
+The chat head's toolbar carries the queued count and a lost stream's notice; its edge group carries one button family, 4px apart at every size: the **Terminal**, the Questions button and the dock's. Each is an outline `control` `iconOnly` square (a question mark in a circle for Questions; the Questions button widens to a `control` button only while it shows a count, then takes the warn triplet, kept on hover and while its tab is open). The Navigator, the system prompt and Details are rows of the composer's "…" door at every size. On a phone the head carries the state, the Questions button and the dock's button; Terminal is a row of that door too, the head having no room for a fourth control.
 
 ### Merge queue
 

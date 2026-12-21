@@ -178,7 +178,7 @@ function AskActions({
           aria-keyshortcuts={SEND_SHORTCUT.aria}
           data-reader-primary={stale ? undefined : ""}
           form={formIdOf(ask)}
-          size="sm"
+          size="dense"
           type="submit"
           variant={stale ? "outline" : "default"}
         >
@@ -195,7 +195,7 @@ function AskActions({
                 ...(ask.call == null ? {} : { lines: choice.lines }),
               })
             }
-            size="sm"
+            size="dense"
             type="button"
             variant="outline"
           >

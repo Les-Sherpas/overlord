@@ -18,7 +18,7 @@ export function ErrorFallback({
     <div className="flex flex-col items-start gap-3 py-6">
       <h1 className="font-medium text-lg">{title}</h1>
       <ErrorLine muted>{messageOf(error)}</ErrorLine>
-      <Button disabled={retrying} onClick={onRetry} size="sm" variant="outline">
+      <Button disabled={retrying} onClick={onRetry} size="dense" variant="outline">
         Try again
       </Button>
     </div>

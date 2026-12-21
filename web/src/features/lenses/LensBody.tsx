@@ -440,7 +440,7 @@ export function LensBody({
           aria-expanded={unfolded}
           className="self-start"
           onClick={() => setUnfolded(!unfolded)}
-          size="xs"
+          size="inline"
           variant="ghost"
         >
           {unfolded ? "Show less" : "Show all"}

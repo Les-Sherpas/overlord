@@ -34,7 +34,7 @@ export function CiteItem({ item }: { readonly item: DashboardItem }) {
       aria-pressed={cited}
       className="shrink-0 border-transparent bg-transparent text-muted-foreground"
       onClick={cite}
-      size="xs"
+      size="inline"
       title={
         cited
           ? "Cited in the next message; remove it from the composer to undo"

@@ -56,7 +56,7 @@ export function UndoBar({ entry }: { readonly entry: NoticeEntry }) {
             undo.run();
             notifications.remove(entry.id);
           }}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           <Undo2Icon aria-hidden="true" />

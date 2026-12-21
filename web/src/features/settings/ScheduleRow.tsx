@@ -94,7 +94,7 @@ function ScheduleLine({
           <Button
             aria-label={`Edit schedule ${row.label}`}
             onClick={() => setEditing(true)}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <PencilIcon aria-hidden="true" />

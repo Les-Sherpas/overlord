@@ -19,7 +19,7 @@ export function Details({ text }: { readonly text: string }) {
         <pre className="max-h-[130px] min-w-0 flex-1 overflow-auto rounded-md bg-muted p-2 font-mono text-xs leading-normal [overflow-wrap:anywhere] whitespace-pre-wrap">
           {text}
         </pre>
-        <CopyButton label="the details" size="icon" text={text} variant="ghost" />
+        <CopyButton label="the details" size="control" text={text} variant="ghost" />
       </div>
     </details>
   );

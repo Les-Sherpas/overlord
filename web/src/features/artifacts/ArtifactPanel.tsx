@@ -144,10 +144,10 @@ export function ArtifactPanel({
     note = {
       actions: (
         <div className="flex gap-1.5">
-          <Button onClick={openChat} size="xs">
+          <Button onClick={openChat} size="inline">
             Open {session}'s chat
           </Button>
-          <Button onClick={citing.discardHeld} size="xs" variant="ghost">
+          <Button onClick={citing.discardHeld} size="inline" variant="ghost">
             Discard
           </Button>
         </div>
@@ -167,7 +167,7 @@ export function ArtifactPanel({
             citing.dismissAdded();
             window.setTimeout(focusComposer, 0);
           }}
-          size="xs"
+          size="inline"
           variant="outline"
         >
           Show
@@ -281,7 +281,7 @@ export function ArtifactPanel({
             <p className="break-words text-destructive">{failure.words}</p>
           </Tip>
           {failure.retry ? (
-            <Button onClick={view.retry} size="sm" variant="outline">
+            <Button onClick={view.retry} size="dense" variant="outline">
               <RotateCwIcon aria-hidden="true" />
               Try again
             </Button>

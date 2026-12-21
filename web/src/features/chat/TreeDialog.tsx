@@ -61,17 +61,17 @@ export function TreeDialog({
           {rows.map((row) => (
             <li key={row.id} style={{ paddingLeft: `${row.depth}rem` }}>
               <Tip text={row.leaf ? "The conversation is here already" : undefined}>
-                <button
+                <Button
                   aria-busy={going === row.id}
                   aria-current={row.leaf ? "step" : undefined}
                   className={cn(
-                    "flex w-full items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-muted disabled:hover:bg-transparent pointer-coarse:py-3",
+                    "items-baseline gap-2 rounded-md px-2 py-1 disabled:hover:bg-transparent pointer-coarse:py-3",
                     row.active ? "text-foreground" : "text-muted-foreground",
                     going === row.id && "bg-accent text-accent-foreground disabled:hover:bg-accent",
                   )}
                   disabled={pending}
                   onClick={() => rewind(row)}
-                  type="button"
+                  variant="row"
                 >
                   <span className="w-20 shrink-0 truncate text-xs">
                     {row.role === "user" ? `To ${session}` : session}
@@ -85,7 +85,7 @@ export function TreeDialog({
                   {row.active ? null : (
                     <span className="ml-auto shrink-0 text-xs">other branch</span>
                   )}
-                </button>
+                </Button>
               </Tip>
             </li>
           ))}

@@ -7,12 +7,12 @@ import { useCopy } from "@/lib/copy";
  * A button that copies `text` (or what `text()` returns when pressed) and says "Copied" for a moment: its icon becomes
  * a check and its accessible name "Copied". `label` names what is copied ("the details"): the name "Copy the details"
  * and the failure notice "Couldn't copy the details". `children` is a visible word beside the icon; without it
- * the button is an icon button and `size` should be an icon size.
+ * the button is an icon button (`iconOnly`) of `size`.
  */
 export function CopyButton({
   text,
   label,
-  size = "icon-sm",
+  size = "dense",
   variant = "outline",
   className,
   children,
@@ -31,6 +31,7 @@ export function CopyButton({
       aria-label={name}
       className={className}
       onClick={() => copy(typeof text === "function" ? text() : text)}
+      iconOnly={children === undefined}
       size={size}
       title={name}
       variant={variant}

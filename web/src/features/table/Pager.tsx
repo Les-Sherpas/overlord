@@ -142,7 +142,7 @@ export function Pager({
                   aria-label={`Page ${p}`}
                   className="min-w-8 px-2 tabular-nums pointer-coarse:h-11 aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-foreground"
                   onClick={() => onPage(p)}
-                  size="sm"
+                  size="dense"
                   variant="ghost"
                 >
                   {p}

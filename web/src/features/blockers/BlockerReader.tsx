@@ -61,12 +61,13 @@ function CardId({ id, tone }: { readonly id: string; readonly tone: BlockerTone 
   const { copied, copy } = useCopy("The ID couldn't be copied");
   return (
     <Tip text="Copy ID">
-      <button
+      <Button
         aria-label={copied ? `Copied ${id}` : `Copy card ID ${id}`}
-        className={`inline-flex h-6 shrink-0 items-center rounded-md border bg-card px-1.5 ${ID_BORDERS[tone]} font-mono text-xs font-medium text-foreground outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:h-11`}
+        className={cn("px-1.5 font-mono text-xs", ID_BORDERS[tone])}
+        size="inline"
+        variant="outline"
         data-slot="card-id"
         onClick={() => copy(id)}
-        type="button"
       >
         {copied ? (
           <>
@@ -76,7 +77,7 @@ function CardId({ id, tone }: { readonly id: string; readonly tone: BlockerTone 
         ) : (
           id
         )}
-      </button>
+      </Button>
     </Tip>
   );
 }

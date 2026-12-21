@@ -83,20 +83,20 @@ function AccountName({
     />
   ) : (
     <Tip text="Rename">
-      <button
+      <Button
         aria-label={`Rename ${row.label}`}
         className={cn(
-          "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          "min-w-0 flex-1 cursor-text truncate rounded-sm text-left font-medium underline-offset-4 hover:underline",
           tone,
         )}
         onClick={() => {
           ended.current = false;
           setEditing(true);
         }}
-        type="button"
+        variant="bare"
       >
         {row.label}
-      </button>
+      </Button>
     </Tip>
   );
 }
@@ -242,7 +242,7 @@ function AccountsHeading({
           Accounts
         </h3>
         {managed ? (
-          <Button onClick={accounts.openSignIn} size="xs" variant="ghost">
+          <Button onClick={accounts.openSignIn} size="inline" variant="ghost">
             <PlusIcon aria-hidden="true" />
             Add account
           </Button>

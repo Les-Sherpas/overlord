@@ -204,7 +204,7 @@ export function ActionGroups({
         disabled={args.why !== null}
         focusableWhenDisabled
         onClick={args.why === null ? args.run : undefined}
-        size="sm"
+        size="dense"
         variant={args.main ? "default" : "outline"}
       >
         <args.Icon aria-hidden="true" data-icon="inline-start" />
@@ -266,7 +266,7 @@ function PostponeMenu({
       <Tip slow side="top" text={postponeTip(words)}>
         <DropdownMenuTrigger
           render={
-            <Button className={className} size="sm" variant="outline">
+            <Button className={className} size="dense" variant="outline">
               <ClockIcon aria-hidden="true" data-icon="inline-start" />
               {POSTPONE_LABEL}
               <ChevronDownIcon data-icon="inline-end" />
@@ -314,7 +314,7 @@ export function PrimaryPair({
         disabled={why !== null}
         focusableWhenDisabled
         onClick={why === null ? () => handlers.mark("done") : undefined}
-        size="sm"
+        size="dense"
         variant="default"
       >
         <CheckIcon aria-hidden="true" data-icon="inline-start" />
@@ -387,7 +387,7 @@ export function PhoneMore({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button size="sm" variant="outline">
+          <Button size="dense" variant="outline">
             More
             <ChevronDownIcon data-icon="inline-end" />
           </Button>

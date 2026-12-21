@@ -10,10 +10,10 @@ const meta = {
     facts: <span>web/src/components/atoms/DockRow.tsx · 29 lines</span>,
     actions: (
       <>
-        <Button aria-label="Open in the editor" size="icon-sm" variant="outline">
+        <Button aria-label="Open in the editor" size="dense" iconOnly variant="outline">
           <ExternalLinkIcon />
         </Button>
-        <Button aria-label="Download" size="icon-sm" variant="outline">
+        <Button aria-label="Download" size="dense" iconOnly variant="outline">
           <DownloadIcon />
         </Button>
       </>

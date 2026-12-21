@@ -46,7 +46,7 @@ export function SharedPanel({ readers }: { readonly readers: Readers }) {
       {readers.fork === null || role === null ? null : (
         <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
           Change it only for {role} instead?
-          <Button onClick={readers.fork.start} size="xs" variant="outline">
+          <Button onClick={readers.fork.start} size="inline" variant="outline">
             Fork for {role}
           </Button>
         </p>
@@ -78,10 +78,10 @@ export function DraftMoved({
         {current.trim() === "" ? "(empty)" : current.trim()}
       </pre>
       <div className="flex flex-wrap gap-2">
-        <Button onClick={onReapply} size="sm" variant="outline">
+        <Button onClick={onReapply} size="dense" variant="outline">
           Reapply my edit
         </Button>
-        <Button onClick={onDrop} size="sm" variant="ghost">
+        <Button onClick={onDrop} size="dense" variant="ghost">
           Drop my edit
         </Button>
       </div>

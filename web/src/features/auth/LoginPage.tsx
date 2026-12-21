@@ -168,7 +168,7 @@ function Paste({ leave }: { readonly leave: () => void }) {
   const [open, setOpen] = useState(false);
   if (!open) {
     return (
-      <Button className={ACTION} onClick={() => setOpen(true)} size="lg" variant="outline">
+      <Button className={ACTION} onClick={() => setOpen(true)} size="hero" variant="outline">
         Signing in from a phone or another computer?
       </Button>
     );

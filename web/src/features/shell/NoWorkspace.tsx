@@ -25,7 +25,7 @@ export function NoWorkspace({
         title={`No ${word(NO_VOCAB, "workspace")} exists for ${project} yet.`}
       />
       <Link
-        className={buttonVariants({ className: "self-start", size: "sm" })}
+        className={buttonVariants({ className: "self-start", size: "dense" })}
         search={{ project }}
         to="/setup"
       >

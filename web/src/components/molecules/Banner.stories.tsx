@@ -38,7 +38,7 @@ export const FaultWithAction: Story = {
     lead: "Lead is offline",
     detail: ": its session isn't running, so nothing gets dispatched, answered or merged.",
     action: (
-      <a className={buttonVariants({ size: "sm", variant: "outline" })} href="/">
+      <a className={buttonVariants({ size: "dense", variant: "outline" })} href="/">
         Open the main session
       </a>
     ),

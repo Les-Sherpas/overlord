@@ -247,7 +247,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
       <TodoActions
         actions={
           <Tip slow side="top" text={investigateTip(word(vocab, "todo"))}>
-            <Button onClick={investigate} size="sm" variant="outline">
+            <Button onClick={investigate} size="dense" variant="outline">
               <SearchIcon aria-hidden="true" data-icon="inline-start" />
               Investigate
             </Button>
@@ -258,7 +258,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
-                  <Button size="sm" variant="outline">
+                  <Button size="dense" variant="outline">
                     More
                     <ChevronDownIcon data-icon="inline-end" />
                   </Button>
@@ -283,7 +283,7 @@ function PanelActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
         variant="panel"
       />
       {nothingToUndo ? null : (
-        <Button onClick={undo} size="sm" variant="ghost">
+        <Button onClick={undo} size="dense" variant="ghost">
           <Undo2Icon aria-hidden="true" data-icon="inline-start" />
           Undo
         </Button>
@@ -318,13 +318,13 @@ function PhoneActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
             disabled={handOff.why !== null}
             focusableWhenDisabled
             onClick={handOff.why === null ? handOff.run : undefined}
-            size="sm"
+            size="dense"
             variant="outline"
           >
             <SendIcon aria-hidden="true" data-icon="inline-start" />
             {HAND_OFF_LABEL}
           </Button>
-          <Button onClick={investigate} size="sm" variant="outline">
+          <Button onClick={investigate} size="dense" variant="outline">
             <SearchIcon aria-hidden="true" data-icon="inline-start" />
             Investigate
           </Button>
@@ -346,7 +346,7 @@ function PhoneActions({ todo, onLeave, onStay }: RowHooks & { readonly todo: Tod
         </p>
       </section>
       {nothingToUndo ? null : (
-        <Button className="self-start px-0" onClick={undo} size="sm" variant="link">
+        <Button className="self-start px-0" onClick={undo} size="dense" variant="link">
           <Undo2Icon aria-hidden="true" data-icon="inline-start" />
           Undo
         </Button>

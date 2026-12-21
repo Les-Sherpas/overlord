@@ -53,6 +53,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Button } from "@/components/atoms/Button";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { plural } from "@/lib/plural";
@@ -205,18 +206,19 @@ function Meta({
       )}
       <PrChip entry={entry} />
       {toggle ? (
-        <button
+        <Button
           aria-expanded={open}
-          className="inline-flex items-center gap-0.5 rounded-sm px-0.5 font-medium text-primary focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+          className="gap-0.5 rounded-sm px-0.5 pointer-coarse:min-h-11"
           onClick={onToggle}
-          type="button"
+          size="flush"
+          variant="link"
         >
           {entry.kind === "summary" ? "What changed" : "More"}
           <ChevronDownIcon
             aria-hidden="true"
             className={cn("size-3 transition-transform", open && "rotate-180")}
           />
-        </button>
+        </Button>
       ) : null}
     </p>
   );
@@ -304,11 +306,12 @@ function Run({
       <span className="flex w-history-glyph shrink-0 justify-center">
         <StatusDot className="mt-1.5" shape="square" tone="neutral" />
       </span>
-      <button
+      <Button
         aria-expanded={open}
-        className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-2xs text-subtle-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="min-w-0 gap-1.5 rounded-sm text-left text-2xs text-subtle-foreground"
         onClick={onToggle}
-        type="button"
+        size="flush"
+        variant="subtle"
       >
         <ChevronDownIcon
           aria-hidden="true"
@@ -317,7 +320,7 @@ function Run({
         <span className="min-w-0 [overflow-wrap:anywhere]">
           {count} routine events ({kinds}), {span}
         </span>
-      </button>
+      </Button>
     </li>
   );
 }
@@ -414,14 +417,14 @@ function Day({
 /** The newest entries the reader has not seen, over the top of the list while they are scrolled down. */
 function NewPill({ count, onGo }: { readonly count: number; readonly onGo: () => void }) {
   return (
-    <button
-      className="pointer-events-auto flex h-7 items-center gap-1.5 rounded-sm bg-primary px-3 font-medium text-primary-foreground text-xs shadow-md focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+    <Button
+      className="pointer-events-auto rounded-sm px-3 text-xs shadow-md"
       onClick={onGo}
-      type="button"
+      size="dense"
     >
       <ArrowUpIcon aria-hidden="true" className="size-3.5" />
       {count} new {plural(count, "entry", "entries")}
-    </button>
+    </Button>
   );
 }
 
@@ -473,7 +476,7 @@ function HistoryHead({
       >
         <ArrowDownToLineIcon aria-hidden="true" className="size-3.5" />
         Jump to start
-      </button>
+      </Button>
     </div>
   );
 }
@@ -508,13 +511,14 @@ function Foot({
     return (
       <p className="flex flex-wrap items-center gap-2 py-4 text-muted-foreground text-xs">
         {empty ? "Could not read the history." : "Could not read the older entries."}
-        <button
-          className="rounded-sm px-0.5 font-medium text-primary focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+        <Button
+          className="rounded-sm px-0.5 pointer-coarse:min-h-11"
           onClick={onRetry}
-          type="button"
+          size="flush"
+          variant="link"
         >
           Retry
-        </button>
+        </Button>
       </p>
     );
   }

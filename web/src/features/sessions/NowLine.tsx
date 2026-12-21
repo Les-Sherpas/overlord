@@ -7,6 +7,7 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
 import { useRef, useState } from "react";
+import { Button } from "@/components/atoms/Button";
 import { Markdown, NoImage } from "@/components/organisms/Markdown";
 import { useClamped } from "./useClamped";
 
@@ -38,18 +39,19 @@ export function NowLine({
           <Markdown image={NoImage} text={summary} />
         </div>
         {clamped || open ? (
-          <button
+          <Button
             aria-expanded={open}
-            className="mt-0.5 inline-flex items-center gap-0.5 rounded-sm px-0.5 font-medium text-primary text-xs focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
+            className="mt-0.5 gap-0.5 rounded-sm px-0.5 font-medium text-xs pointer-coarse:min-h-11"
             onClick={() => setOpen((was) => !was)}
-            type="button"
+            size="flush"
+            variant="link"
           >
             The whole summary
             <ChevronDownIcon
               aria-hidden="true"
               className={cn("size-3 transition-transform", open && "rotate-180")}
             />
-          </button>
+          </Button>
         ) : null}
       </div>
     </div>

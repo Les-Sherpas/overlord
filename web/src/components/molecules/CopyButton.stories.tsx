@@ -19,7 +19,7 @@ export const Icon: Story = {
 };
 
 /** With a visible word, for where an icon alone would be missed. */
-export const Labelled: Story = { args: { children: "Copy", size: "xs" } };
+export const Labelled: Story = { args: { children: "Copy", size: "inline" } };
 
 /** The quiet variant, for a control beside a block of text. */
-export const Ghost: Story = { args: { size: "icon", variant: "ghost" } };
+export const Ghost: Story = { args: { size: "control", variant: "ghost" } };

@@ -142,7 +142,7 @@ export function LensFrame({
               settle(item);
               item.reply(403, "the user denied the request");
             }}
-            size="xs"
+            size="inline"
             variant="outline"
           >
             Deny
@@ -154,7 +154,7 @@ export function LensFrame({
                 item.reply(done.status, done.body),
               );
             }}
-            size="xs"
+            size="inline"
           >
             Allow
           </Button>

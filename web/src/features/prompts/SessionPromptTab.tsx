@@ -36,7 +36,7 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
       className="text-muted-foreground"
       disabled={read.isFetching}
       onClick={() => void read.refetch()}
-      size="sm"
+      size="dense"
       variant="outline"
     >
       <RotateCwIcon aria-hidden="true" />
@@ -68,7 +68,7 @@ function ExactPrompt({ project, session }: { readonly project: string; readonly 
           <SizeLine text={view.text} />
           <span className="ml-auto flex items-center gap-1">
             {again}
-            <CopyButton label={`${session}'s prompt`} size="sm" text={view.text}>
+            <CopyButton label={`${session}'s prompt`} size="dense" text={view.text}>
               Copy
             </CopyButton>
           </span>

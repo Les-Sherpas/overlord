@@ -18,7 +18,7 @@ const STATE = {
 const meta = {
   args: {
     actions: (
-      <Button size="sm" variant="outline">
+      <Button size="dense" variant="outline">
         Close
       </Button>
     ),

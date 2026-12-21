@@ -69,15 +69,15 @@ function NavItem({
 }) {
   return (
     <li className="shrink-0">
-      <button
+      <Button
         aria-current={current ? "true" : undefined}
         className={cn(NAV_ITEM, current && NAV_CURRENT)}
         onClick={onPick}
-        type="button"
+        variant="row"
       >
         <span>{name}</span>
         <span className="font-normal text-2xs text-muted-foreground tabular-nums">{fact}</span>
-      </button>
+      </Button>
     </li>
   );
 }
@@ -130,7 +130,7 @@ export function RolesPane({
             void roles.refetch();
             void parts.refetch();
           }}
-          size="sm"
+          size="dense"
           variant="outline"
         >
           Try again

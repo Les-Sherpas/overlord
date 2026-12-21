@@ -249,7 +249,7 @@ export function FileBody({
         This file can't be shown here. Download it to open it.
       </p>
       <a
-        className={buttonVariants({ size: "sm", variant: "outline" })}
+        className={buttonVariants({ size: "dense", variant: "outline" })}
         download={name}
         href={fileUrl(path, true)}
       >

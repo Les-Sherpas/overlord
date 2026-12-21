@@ -12,7 +12,7 @@ const meta = {
   component: Collapsible,
   render: (args) => (
     <Collapsible {...args} className="flex w-72 flex-col">
-      <CollapsibleTrigger render={<Button size="sm" variant="ghost" />}>
+      <CollapsibleTrigger render={<Button size="dense" variant="ghost" />}>
         Show 2 hidden steps
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -60,7 +60,7 @@ export const Closing: Story = {
 export const Findable: Story = {
   render: (args) => (
     <Collapsible {...args} className="flex w-72 flex-col">
-      <CollapsibleTrigger render={<Button size="sm" variant="ghost" />}>
+      <CollapsibleTrigger render={<Button size="dense" variant="ghost" />}>
         Show 2 hidden steps
       </CollapsibleTrigger>
       <CollapsibleContent hiddenUntilFound={true}>

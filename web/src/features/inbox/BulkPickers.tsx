@@ -42,7 +42,7 @@ function BulkMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button size="sm" variant="outline">
+          <Button size="dense" variant="outline">
             <Icon aria-hidden="true" data-icon="inline-start" />
             {label}
             <ChevronDownIcon data-icon="inline-end" />

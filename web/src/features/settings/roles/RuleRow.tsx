@@ -50,7 +50,7 @@ export function GeneratedRuleRow({
             className="ml-auto"
             disabled={field.flow.busy}
             onClick={() => field.save({ op: "deleteRule", rule: rule.id })}
-            size="sm"
+            size="dense"
             variant="ghost"
           >
             Use the shipped rule
@@ -130,7 +130,7 @@ export function RuleRow({
               aria-expanded={history}
               aria-label={`Rule ${rule.id} history`}
               onClick={() => setHistory(!history)}
-              size="sm"
+              size="dense"
               variant="ghost"
             >
               History
@@ -147,7 +147,7 @@ export function RuleRow({
                   text: rule.template,
                 })
               }
-              size="sm"
+              size="dense"
               variant="outline"
             >
               Edit

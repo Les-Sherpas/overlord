@@ -729,7 +729,7 @@ export function TaskGraphView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3" data-slot="task-graph" ref={shell}>
       {pinned === null ? null : (
-        <Button className="w-fit" onClick={() => onPin(null)} size="xs" variant="outline">
+        <Button className="w-fit" onClick={() => onPin(null)} size="inline" variant="outline">
           Unpin {graph.byId.get(pinned)?.title ?? pinned}
           <XIcon />
         </Button>
@@ -911,13 +911,13 @@ export function TaskGraphView({
             <Button aria-label="Zoom out" onClick={() => zoomBy(1 / 1.3)} size="xs" variant="ghost">
               −
             </Button>
-            <Button onClick={fit} size="xs" variant="ghost">
+            <Button onClick={fit} size="inline" variant="ghost">
               Fit
             </Button>
-            <Button aria-label="Zoom in" onClick={() => zoomBy(1.3)} size="xs" variant="ghost">
+            <Button aria-label="Zoom in" onClick={() => zoomBy(1.3)} size="inline" variant="ghost">
               +
             </Button>
-            <Button onClick={reset} size="xs" variant="ghost">
+            <Button onClick={reset} size="inline" variant="ghost">
               Reset
             </Button>
           </div>

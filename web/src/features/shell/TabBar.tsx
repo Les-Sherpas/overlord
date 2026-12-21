@@ -17,7 +17,7 @@ import { installSteadyTaps } from "./steadyTaps";
 const TABBED: readonly string[] = ["/tasks", "/messages"];
 
 const TAB =
-  "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-2xs font-medium text-muted-foreground data-active:shadow-active-bar-top outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset";
+  "relative flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-2xs font-medium text-muted-foreground data-active:shadow-active-bar-top focus-visible:outline-offset-[-2px]";
 
 /** A count on a tab's icon: a small square badge over the icon's top right. */
 const TAB_COUNT = "absolute -top-1 left-[calc(50%+0.25rem)] h-4 min-w-4 px-1 tabular-nums";
@@ -143,13 +143,13 @@ export function TabBar({
           </Link>
         );
       })}
-      <button
+      <Button
         aria-expanded={openMobile}
         aria-haspopup="dialog"
         className={cn(TAB, openMobile && "text-accent-foreground")}
         data-active={openMobile || undefined}
         onClick={() => setOpenMobile(true)}
-        type="button"
+        variant="bare"
       >
         <span aria-hidden="true" className={tabIcon(openMobile)}>
           <MenuIcon />
@@ -165,7 +165,7 @@ export function TabBar({
         </span>
         <span className="max-w-full truncate">More</span>
         {silent ? <span className="sr-only">, overlord isn't answering</span> : null}
-      </button>
+      </Button>
     </nav>
   );
 }

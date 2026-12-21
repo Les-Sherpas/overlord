@@ -84,7 +84,7 @@ export function Verdict({ probe }: { readonly probe: ProbeJson }) {
   return (
     <Section
       end={
-        <CopyButton label="the verdict" size="xs" text={reasons} variant="ghost">
+        <CopyButton label="the verdict" size="inline" text={reasons} variant="ghost">
           Copy
         </CopyButton>
       }
@@ -123,11 +123,11 @@ export function Detail({
               {cut ? `last ${DETAIL_TAIL_LINES} of ${lines.length} lines` : `${lines.length} lines`}
             </span>
           ) : null}
-          <CopyButton label={label.toLowerCase()} size="xs" text={detail} variant="ghost">
+          <CopyButton label={label.toLowerCase()} size="inline" text={detail} variant="ghost">
             Copy
           </CopyButton>
           {lines.length > DETAIL_TAIL_LINES ? (
-            <Button aria-pressed={all} onClick={() => setAll(!all)} size="xs" variant="ghost">
+            <Button aria-pressed={all} onClick={() => setAll(!all)} size="inline" variant="ghost">
               <MaximizeIcon aria-hidden="true" />
               {all ? "Last 9" : `All ${lines.length}`}
             </Button>
@@ -204,7 +204,7 @@ export function RuleSection({
                   run: () => revokeGuardGrant(project, grant),
                 })
               }
-              size="xs"
+              size="inline"
               variant="ghost"
             >
               Revoke

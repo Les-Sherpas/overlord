@@ -82,7 +82,7 @@ export function ArtifactAlone({
             <p className="break-words text-destructive">{failure.words}</p>
           </Tip>
           {failure.retry ? (
-            <Button onClick={view.retry} size="sm" variant="outline">
+            <Button onClick={view.retry} size="dense" variant="outline">
               <RotateCwIcon aria-hidden="true" />
               Try again
             </Button>

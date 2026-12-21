@@ -47,7 +47,7 @@ function Step({
         <CircleIcon aria-hidden="true" className="group-hover/step:hidden" />
         <CheckIcon aria-hidden="true" className="hidden group-hover/step:block" />
       </Button>
-      <button
+      <Button
         aria-expanded={open}
         className={cn(
           ROW_FOCUS,
@@ -55,10 +55,10 @@ function Step({
           !open && "line-clamp-3",
         )}
         onClick={() => setOpen(!open)}
-        type="button"
+        variant="bare"
       >
         {step.text}
-      </button>
+      </Button>
       {step.state === "doing" ? (
         <span className="shrink-0 py-0.5 text-2xs text-muted-foreground tabular-nums">
           {step.percent === undefined ? "doing" : `doing · ${step.percent}%`}

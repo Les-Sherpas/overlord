@@ -1,5 +1,5 @@
 /**
- * The focus of a plain `<button>` row or `<a>` link on the panel: the solid 2px ring-coloured outline buttons draw (3:1
+ * The focus of a row (a `Button` `row`) or `<a>` link on the panel: the solid 2px ring-coloured outline buttons draw (3:1
  * on every surface, WCAG 1.4.11), so a keyboard reader sees one focus language, never the browser's outline.
  */
 export const ROW_FOCUS =
