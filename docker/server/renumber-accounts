@@ -5,6 +5,7 @@
 # except under Docker's and containerd's storage: an image layer's file whose number equals an old one belongs to the
 # image, and re-owning it would corrupt the image. Without --apply it prints what it would do and changes nothing.
 # Root only; every service using those accounts must be stopped (overlord, mimic-hub, vigied, caddy).
+# If ownership migration fails, fix the error and rerun --apply; the old IDs are retained until it completes.
 #
 # An account the host lacks is left alone (the image has it; the stack's setup makes its directories). An account at a
 # number another host account already holds stops the run: that collision needs a person.
@@ -30,19 +31,30 @@ for unit in overlord mimic-hub vigied caddy; do
   fi
 done
 
+pending=/var/lib/overlord-renumber-accounts.pending
 uid_moves=() gid_moves=()
-while read -r name uid gid; do
-  if [ "$uid" != - ] && cur=$(id -u "$name" 2>/dev/null) && [ "$cur" != "$uid" ]; then
-    other=$(getent passwd "$uid" | cut -d: -f1 || true)
-    [ -z "$other" ] || { echo "renumber-accounts: uid $uid (for $name) belongs to $other" >&2; exit 1; }
-    uid_moves+=("$name:$cur:$uid")
-  fi
-  if [ "$gid" != - ] && cur=$(getent group "$name" | cut -d: -f3) && [ -n "$cur" ] && [ "$cur" != "$gid" ]; then
-    other=$(getent group "$gid" | cut -d: -f1 || true)
-    [ -z "$other" ] || { echo "renumber-accounts: gid $gid (for $name) belongs to group $other" >&2; exit 1; }
-    gid_moves+=("$name:$cur:$gid")
-  fi
-done < <(wanted)
+if [ -e "$pending" ]; then
+  while IFS=: read -r kind move; do
+    case "$kind" in
+      user) uid_moves+=("$move") ;;
+      group) gid_moves+=("$move") ;;
+      *) echo "renumber-accounts: invalid ownership journal: $pending" >&2; exit 1 ;;
+    esac
+  done <"$pending"
+else
+  while read -r name uid gid; do
+    if [ "$uid" != - ] && cur=$(id -u "$name" 2>/dev/null) && [ "$cur" != "$uid" ]; then
+      other=$(getent passwd "$uid" | cut -d: -f1 || true)
+      [ -z "$other" ] || { echo "renumber-accounts: uid $uid (for $name) belongs to $other" >&2; exit 1; }
+      uid_moves+=("$name:$cur:$uid")
+    fi
+    if [ "$gid" != - ] && cur=$(getent group "$name" | cut -d: -f3) && [ -n "$cur" ] && [ "$cur" != "$gid" ]; then
+      other=$(getent group "$gid" | cut -d: -f1 || true)
+      [ -z "$other" ] || { echo "renumber-accounts: gid $gid (for $name) belongs to group $other" >&2; exit 1; }
+      gid_moves+=("$name:$cur:$gid")
+    fi
+  done < <(wanted)
+fi
 
 if [ ${#uid_moves[@]} -eq 0 ] && [ ${#gid_moves[@]} -eq 0 ]; then
   echo "renumber-accounts: every account already has the image's number"
@@ -56,16 +68,53 @@ for m in "${gid_moves[@]}"; do IFS=: read -r n a b <<<"$m"; echo "group $n: $a -
 # Container storage is skipped twice: as a mount of its own (the mount list) and as a directory of a mount (-prune).
 mounts=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs \
   | grep -v -E '^/(proc|sys|dev|run/user)(/|$)|^/var/lib/(docker|containerd)(/|$)')
+
+# Once an account changes, its original number can no longer be recovered from the account database.
+if [ ! -e "$pending" ]; then
+  tmp=$(mktemp "$pending.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  {
+    for m in "${gid_moves[@]}"; do printf 'group:%s\n' "$m"; done
+    for m in "${uid_moves[@]}"; do printf 'user:%s\n' "$m"; done
+  } >"$tmp"
+  mv -- "$tmp" "$pending"
+  trap - EXIT
+fi
+sync -f "$pending"
+
+check_id() {
+  if [ "$2" != "$3" ] && [ "$2" != "$4" ]; then
+    echo "renumber-accounts: $1 has changed to id ${2:-<missing>} since planning $3 -> $4" >&2
+    exit 1
+  fi
+}
+
 skip=(\( -path /var/lib/docker -o -path /var/lib/containerd \) -prune -o)
+rewrite_owners() {
+  local mp
+  while IFS= read -r mp; do
+    printf -v mp '%b' "$mp" # findmnt --raw hex-escapes unsafe path characters.
+    if ! find "$mp" -xdev "${skip[@]}" "$1" "$2" -exec "$3" -h "$4" {} +; then
+      echo "renumber-accounts: $3 from $2 to $4 on $mp failed; fix the error and rerun --apply" >&2
+      return 1
+    fi
+  done <<<"$mounts"
+}
+
 for m in "${gid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
-  groupmod -g "$b" "$n"
-  for mp in $mounts; do find "$mp" -xdev "${skip[@]}" -group "$a" -exec chgrp -h "$b" {} + 2>/dev/null || true; done
+  cur=$(getent group "$n" | cut -d: -f3)
+  check_id "group $n" "$cur" "$a" "$b"
+  if [ "$cur" = "$a" ]; then groupmod -g "$b" "$n"; fi
+  rewrite_owners -gid "$a" chgrp "$b"
   echo "group $n is $b"
 done
 for m in "${uid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
-  usermod -u "$b" "$n"
-  for mp in $mounts; do find "$mp" -xdev "${skip[@]}" -user "$a" -exec chown -h "$b" {} + 2>/dev/null || true; done
+  cur=$(id -u "$n")
+  check_id "user $n" "$cur" "$a" "$b"
+  if [ "$cur" = "$a" ]; then usermod -u "$b" "$n"; fi
+  rewrite_owners -uid "$a" chown "$b"
   echo "user $n is $b"
 done
+rm -- "$pending"
