@@ -164,6 +164,8 @@ struct Held {
     pane: Option<String>,
     /// The session is the main session or retired: never relaunched.
     exempt: bool,
+    /// The session is the main session: told once where a worker's ticket also tells the main session.
+    main: bool,
     /// Its newest merge, none while none merged.
     merged_ts: Option<f64>,
     cards: Vec<BlockerRow>,
@@ -208,7 +210,7 @@ impl Held {
 /// cards and links.
 fn held(db: &Db, key: &str) -> Result<Vec<Held>, Error> {
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT s.slug, s.id, s.session, a.pane, (a.main = 1 OR a.retired_ts IS NOT NULL), {MERGED_TS_SQL}
+        "SELECT s.slug, s.id, s.session, a.pane, (a.main = 1 OR a.retired_ts IS NOT NULL), {MERGED_TS_SQL}, a.main = 1
            FROM subjects s JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
           WHERE s.workspace=?1 AND {}
           ORDER BY s.created_ts, s.slug",
@@ -223,11 +225,12 @@ fn held(db: &Db, key: &str) -> Result<Vec<Held>, Error> {
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, bool>(4)?,
                 r.get::<_, Option<f64>>(5)?,
+                r.get::<_, bool>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|(slug, id, session, pane, exempt, merged_ts)| {
+        .map(|(slug, id, session, pane, exempt, merged_ts, main)| {
             Ok(Held {
                 cards: blockers::open_of(db, key, &slug)?,
                 links: links_of(db, key, &slug)?,
@@ -236,6 +239,7 @@ fn held(db: &Db, key: &str) -> Result<Vec<Held>, Error> {
                 id,
                 session,
                 exempt,
+                main,
                 merged_ts,
             })
         })
@@ -771,7 +775,9 @@ async fn tell_undelivered(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Pus
             from: OVERLORD,
             body: &main_body,
         };
-        if let Err(e) = tell_main(d.push.notify, d.push.db, key, &main_notice).await {
+        if !t.main
+            && let Err(e) = tell_main(d.push.notify, d.push.db, key, &main_notice).await
+        {
             tracing::info!(
                 "supervisor: {} undelivered not told to the main session: {}",
                 t.slug,

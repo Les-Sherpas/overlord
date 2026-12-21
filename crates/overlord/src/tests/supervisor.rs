@@ -1742,3 +1742,16 @@ async fn a_merged_ticket_left_open_with_a_red_push_pipeline_wakes_its_session_an
     assert_eq!(fx.heads_to("AgentA").len(), 1);
     assert_eq!(fx.heads_to("Lead").len(), 1);
 }
+
+#[tokio::test]
+async fn a_merged_ticket_the_main_session_holds_is_told_to_it_once() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    merged_with_red_push(&fx, t0);
+    fx.run("UPDATE subjects SET session='Lead' WHERE workspace=? AND slug='a'");
+    fx.pass(t0 + 1860.0).await;
+    assert_eq!(
+        fx.heads_to("Lead"),
+        ["[a] merged, not delivered: push pipeline red"]
+    );
+}
