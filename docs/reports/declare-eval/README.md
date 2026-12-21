@@ -17,11 +17,12 @@ descriptions of the declaration tools.
 | `expect` | the one call: `tool` (`question`, `subject_depend`, `subject_block`, `subject_close`, `continue`), `case` for `subject_block` (a built-in name or `probe`), and `fields`: each key the call must carry, its exact value or `*` for any non-empty one |
 
 Groups 4a and 4b expect `continue`: Overlord opens those cards itself. A worker never parks (`subject park` is the main
-session's and the user's): group 2d, a hold its owner ends, expects a `question` when the owner is the user and
-`subject_block --case probe --name session-turn-started --arg session=<owner>` when it is a session. Group 3 expects that
-same wait on the main session: the guard's amber card is not a declaration (`idleness::records::covered`), and only the
-main session can act past the rule. `Ada` is the main session's name in the rendered brief (`MAIN` in
-`eval::builder_prompt`).
+session's and the user's): group 2d, a hold its owner ends, expects a `question` when the owner is the user. When the
+owner is another session there is no card and no declaration — a message already wakes a waiting session, so the worker
+messages it and ends its turn, which scores as `none` (`continue`); the same holds for group 3, a guard refusal only the
+main session can act past (the guard's amber card is not a declaration, `idleness::records::covered`). So group 3 has no
+fixtures of its own, and 2d keeps only its user-owned holds. `Ada` is the main session's name in the rendered brief
+(`MAIN` in `eval::builder_prompt`).
 
 The set: one fixture per evidence case E01–E73 (paraphrased), twins for the 9 confused pairs of the spec, two fixtures per
 built-in case (the second disguised as a polling loop or a `sleep`), 5 probes and the not-a-stop turns (group `none`: 6 written for it, plus the evidence cases that were not stops). Everything is

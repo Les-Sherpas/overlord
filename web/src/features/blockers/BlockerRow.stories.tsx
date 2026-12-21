@@ -2,7 +2,7 @@ import type { BlockerJson } from "@overlord/api/client/types.gen";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { withPanel } from "../../../.storybook/app";
 import { BlockerRow } from "./BlockerRow";
-import { BLOCKERS, LOCAL_JOBS_WAIT, TURN_WAIT_WILL_NOT_FIRE } from "./fixtures";
+import { BLOCKERS, LOCAL_JOBS_WAIT, TICKET_CLOSED_WAIT } from "./fixtures";
 
 const KIND = (kind: string): BlockerJson => {
   const blocker = BLOCKERS.find((b) => b.kind === kind);
@@ -35,11 +35,11 @@ export const WaitTask: Story = {};
 /** A wait whose probe cannot run: the amber line down the row's edge. */
 export const WaitProbeBroken: Story = { args: { blocker: KIND("wait") } };
 
-/** A wait on another session's turn that cannot fire: the amber line, and why under the ID. */
-export const WaitWillNotFire: Story = { args: { blocker: TURN_WAIT_WILL_NOT_FIRE } };
+/** A wait on another ticket closing, through the catalog's ticket-closed probe. */
+export const WaitTicketClosed: Story = { args: { blocker: TICKET_CLOSED_WAIT } };
 
 /** The same in the dark. */
-export const WaitWillNotFireDark: Story = { ...WaitWillNotFire, globals: { theme: "dark" } };
+export const WaitTicketClosedDark: Story = { ...WaitTicketClosed, globals: { theme: "dark" } };
 
 /** A wait on the session's own sub-agents and background jobs: the detail stays in the reader. */
 export const WaitOnOwnJobs: Story = { args: { blocker: LOCAL_JOBS_WAIT } };

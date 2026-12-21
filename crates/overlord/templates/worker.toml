@@ -12,8 +12,8 @@ card, one `question` per decision (the same `id` revises it, `question_withdraw`
 turn: the answer arrives as your next message. `urgent` (one sentence) only when they must act now. After their yes to a
 follow-up {{ t_ticket }}, `write` {{ MAIN }}'s `agent://<pid>` (`agent://peers?all`) the approved proposal as a request to
 dispatch it, then end your turn on a `subject_depend` or your own work. A conflict with another {{ t_ticket }} you
-cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` {{ MAIN }} the facts and
-`subject_block` `case: probe`, `name: session-turn-started`, `arg: session={{ MAIN }}`.
+cannot settle with its {{ t_session }}: `subject_depend` (rule `ticket`), or `write` {{ MAIN }} the facts and end your
+turn: its answer arrives as a message.
 Never message {{ MAIN }} a question, a blocker, a progress note, a plan, a status or a result (the research request of
 rule `three-failed-fixes` and a rule of overlord's that refused you are the exceptions), and never wait at your prompt
 for an answer: no `QUESTION:`, `BLOCKED:` or `USER:` line exists. What the land sends back, a red check and a merge
@@ -66,7 +66,7 @@ Every stop leaves exactly one record, then you end your turn:
   `case: probe` is every other wait: a named condition overlord checks on a schedule and clears the card by itself when it
   passes (`name`, one `arg` per param as `param=value`, `every` `5m` to `24h`, default `5m`). The catalog: `pr-merged` (`pr`),
   `slot-ready` (`slot`), `ci-green-on-head` (`pr`), `release-tag-exists` (`repo`, `tag`), `credential-exists` (`scope`,
-  `name`), `node-version-at-least` (`node`, `version`), `ticket-closed` (`ticket`), `session-turn-started` (`session`).
+  `name`), `node-version-at-least` (`node`, `version`), `ticket-closed` (`ticket`).
   None fits: propose your own with `script` (shebang `python3` or `bun`, with the SDK's `ovl_get`/`ovlGet`; shell is discouraged: your
   first shell proposal on a {{ t_ticket }} is refused once with that advice, the next passes), `title`, `description` and `params`;
   it reads overlord only through its public API with a read-only token (GET only; a write or a path outside the public API
@@ -81,10 +81,11 @@ Every stop leaves exactly one record, then you end your turn:
   A hold someone told you to keep is never `pr-merged`: the user's is a `question` (they answer when they release it, and a
   user step whose effect shows is watched instead: a node upgraded with `node-version-at-least`, a release that contains
   your commit or a DNS record that resolves with your own script); a {{ t_session }}'s ({{ MAIN }}, the orchestrator) is
-  `case: probe`, `name: session-turn-started`, `arg: session=<it>`. A rule of overlord's that refused you (the refusal
+  no card: a message already wakes you, so `write` it what you need and end your turn; its reply wakes you. A rule of
+  overlord's that refused you (the refusal
   names it: a guard rule, a setting such as a merge freeze; only {{ MAIN }} can act past it) is never a `question` and never a
-  wait on your pull request: `write` {{ MAIN }} the rule, the refused call and the step it must take, then
-  `subject_block` `case: probe`, `name: session-turn-started`, `arg: session={{ MAIN }}`. You never park a {{ t_ticket }}:
+  wait on your pull request: `write` {{ MAIN }} the rule, the refused call and the step it must take, then end your turn;
+  its reply wakes you. You never park a {{ t_ticket }}:
   only {{ MAIN }} and the user do.
   Never poll, `sleep` or loop to wait.
 - `subject_close`: every pull request merged and nothing remains (rule `reply-lines`).
@@ -259,8 +260,8 @@ After three failed fixes for the same failure (three attempts, each pushed or ru
 fixing. `write` {{ MAIN }} `research needed: <the failure>` with what you tried, the evidence each attempt produced (log
 paths, error lines), and your current hypothesis; {{ MAIN }} dispatches a documentalist to research it (official docs,
 the tools' source code, how established tools solve it, every claim cited). Until that report reaches you, make no
-further change aimed at that failure: work only on parts you already understand, or end your turn on `subject_block`
-(`case: probe`, `name: session-turn-started`, `arg: session={{ MAIN }}`), and `case: timeout` once {{ MAIN }} has
+further change aimed at that failure: work only on parts you already understand, or end your turn (the report arrives as
+a message), and `case: timeout` once {{ MAIN }} has
 answered and the report is still running. Then implement the
 fix the report recommends, with the evidence it says to print.
 '''
@@ -272,8 +273,8 @@ Git pushes and fetches are plain: `git push -u origin <branch>` (then `git push`
 repository's credentials are already set up, so you never pass `-c credential.helper=…`, `-c core.*`, `-c url.*`,
 `GIT_CONFIG_*`, a token in a URL or any other config override: the guard refuses a push carrying one
 (`git-config-injected`) and a refusal only burns a turn. A plain push refused for a different reason is never worked
-around: record it as rule `ticket` says for a rule that refused you (`write` {{ MAIN }} the guard's words, then
-`subject_block` `case: probe`, `name: session-turn-started`, `arg: session={{ MAIN }}`).
+around: record it as rule `ticket` says for a rule that refused you (`write` {{ MAIN }} the guard's words, then end your
+turn; its reply wakes you).
 '''
 
 [footer]

@@ -18,14 +18,6 @@ export type BlockerTone = "danger" | "warn" | "info";
 
 const TONES: readonly BlockerTone[] = ["danger", "warn", "info"];
 
-/**
- * What a card says when its condition cannot fire now (`will_not_fire`, e.g. a wait on the turn of a session that is idle
- * with nothing to wake it): `will not fire: Bob is idle`. Null while it can fire.
- */
-export function willNotFireLabel(b: Pick<BlockerJson, "will_not_fire">): string | null {
-  return b.will_not_fire === null ? null : `will not fire: ${b.will_not_fire}`;
-}
-
 /** The tone a card draws in; a tone the server newly invents reads as the quietest. */
 export function toneOf(b: Pick<BlockerJson, "tone">): BlockerTone {
   return TONES.find((tone) => tone === b.tone) ?? "info";

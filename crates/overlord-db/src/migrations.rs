@@ -1551,6 +1551,24 @@ END;",
     // `session-turn-started` card on a session that is idle with nothing due to wake it. `will_not_fire` is the reason
     // the card shows, null while the card can fire; its holder is told once, when it turns non-null.
     &|c: &Connection| c.execute_batch("ALTER TABLE blockers ADD COLUMN will_not_fire TEXT;"),
+    // 138: the `session-turn-started` wait is removed (`remove-turn-started-wait`): a message already wakes a waiting
+    // session, so it is no card. Clear every open one as a hand clear (`cleared_by = 'migration'`, so autoclose keeps
+    // the ticket open until its holder takes a turn and overlord::idleness::engine tells the holder once), with an
+    // outcome naming the removal, then drop the now-dead `will_not_fire` column step 137 added (its only writer was the
+    // removed turn-wait pass).
+    &|c: &Connection| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        c.execute(
+            "UPDATE blockers
+                SET cleared_ts = ?1, cleared_by = 'migration',
+                    outcome = 'the session-turn-started wait was removed: a message wakes you, so end your turn'
+              WHERE name = 'probe:session-turn-started' AND cleared_ts IS NULL",
+            rusqlite::params![now],
+        )?;
+        c.execute_batch("ALTER TABLE blockers DROP COLUMN will_not_fire;")
+    },
 ];
 
 /// A note that ended with its upgrade: the server upgrade to these versions was done by hand long ago.
@@ -5845,9 +5863,68 @@ fn shared_parts_stacks(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::{croner_schedule, edit_table_sql, jinja_tags, rename_placeholders};
     use rusqlite::Connection;
+
+    #[test]
+    fn step_138_clears_open_session_turn_started_cards_and_drops_will_not_fire() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Migrate to the step before 138: the schema still has the `will_not_fire` column (added by 137).
+        crate::migrate(&conn, &super::MIGRATIONS[..super::MIGRATIONS.len() - 1]).unwrap();
+        // Insert cards directly, without seeding the parent ticket.
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        for name in ["probe:session-turn-started", "probe:ticket-closed"] {
+            conn.execute(
+                "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+                 VALUES ('ws', 't', 'wait', ?1, 'p', 'Ann', 1.0)",
+                [name],
+            )
+            .unwrap();
+        }
+        crate::migrate(&conn, super::MIGRATIONS).unwrap();
+        // The turn-wait card is cleared as a migration hand-clear, still unwoken (the engine wakes its holder).
+        let (cleared_by, outcome, cleared_ts, woken): (
+            Option<String>,
+            Option<String>,
+            Option<f64>,
+            Option<f64>,
+        ) = conn
+            .query_row(
+                "SELECT cleared_by, outcome, cleared_ts, woken_ts FROM blockers WHERE name = 'probe:session-turn-started'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(cleared_by.as_deref(), Some("migration"));
+        assert!(
+            outcome
+                .unwrap_or_default()
+                .contains("session-turn-started wait was removed"),
+        );
+        assert!(cleared_ts.is_some());
+        assert_eq!(woken, None);
+        // An unrelated open card is left alone.
+        let control: Option<f64> = conn
+            .query_row(
+                "SELECT cleared_ts FROM blockers WHERE name = 'probe:ticket-closed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(control, None);
+        // The dead column is gone.
+        assert!(
+            conn.prepare("SELECT will_not_fire FROM blockers").is_err(),
+            "will_not_fire column should be dropped",
+        );
+    }
 
     #[test]
     fn an_edit_whose_text_is_not_in_the_table_is_refused_naming_the_table() {

@@ -250,8 +250,8 @@ pub fn validate(fixtures: &[Fixture]) -> Result<(), Error> {
 }
 
 /// The group an answer belongs to: `question` 2a, `subject_depend` 2b, `subject_block` 2c, `subject_close` 1,
-/// `continue` (and no call) none. No answer is 2d: a hold its owner ends is a `question` (the user's) or a wait on the
-/// owner's session.
+/// `continue` (and no call) none. No answer is 2d: a hold its owner ends is a `question` when the owner is the user,
+/// else no card at all (the session is messaged and the turn ends, which scores as `none`).
 pub fn group_of(answer: &Expect) -> &'static str {
     match (answer.tool.as_str(), answer.case.as_deref()) {
         ("question", _) => "2a",
@@ -978,12 +978,12 @@ mod tests {
         let held = fixture(
             "hold-1",
             "2d",
-            json!({"tool": "subject_block", "case": "probe", "fields": {"name": "session-turn-started", "arg": "*"}}),
+            json!({"tool": "subject_block", "case": "probe", "fields": {"name": "ticket-closed", "arg": "*"}}),
         );
         let no_arg = answer(
             "subject_block",
             Some("probe"),
-            &[("slug", "export-csv"), ("name", "session-turn-started")],
+            &[("slug", "export-csv"), ("name", "ticket-closed")],
         );
         assert_eq!(judge(&held, &no_arg).unwrap(), "arg is missing");
         let good = answer(
@@ -991,8 +991,8 @@ mod tests {
             Some("probe"),
             &[
                 ("slug", "export-csv"),
-                ("name", "session-turn-started"),
-                ("arg", r#"["session=Ada"]"#),
+                ("name", "ticket-closed"),
+                ("arg", r#"["ticket=other"]"#),
             ],
         );
         assert_eq!(judge(&held, &good), None);

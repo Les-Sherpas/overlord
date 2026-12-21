@@ -2,8 +2,8 @@
  * What a task waits on, as one plain sentence the Tasks page draws whole (it wraps, never cuts): "Waits for PR #30 on
  * oh-my-pi to merge (checks 5/6)", "Waits 20m, then Bob looks again (14m left)", "Waits for you: answer Bob's question".
  * Each sentence names who must act (`WaitActor`), so the page can group and tone by it, and a wait that cannot end by
- * itself says why (`stuck`): its target session is idle with nothing to wake it (overlordd's `will_not_fire`), its pull
- * request closed without merging. Derived only from overlordd's facts (`Subject.waiting`, the ticket's links, the
+ * itself says why (`stuck`): its pull request closed without merging. Derived only from overlordd's facts
+ * (`Subject.waiting`, the ticket's links, the
  * snapshot's tickets and sessions), never from the watcher.
  */
 
@@ -153,18 +153,7 @@ function probeSentence(card: BlockerJson, ctx: Scope): WaitSentence {
   const probe = card.probe;
   const args = probe?.args ?? {};
   const name = probe?.name ?? card.clears.ref ?? "its probe";
-  const stuck = card.will_not_fire ?? null;
   switch (name) {
-    case "session-turn-started": {
-      const text =
-        args.session === undefined
-          ? "Waits for a session to start a turn"
-          : `Waits for ${args.session === ctx.session ? "its session" : `${args.session}'s session`} to start a turn`;
-      return sentence("session", text, {
-        hint: probe?.description ?? null,
-        stuck: stuck === null ? null : `will not fire: ${stuck}`,
-      });
-    }
     case "ticket-closed": {
       const slug = args.ticket ?? null;
       return slug === null
@@ -189,7 +178,6 @@ function probeSentence(card: BlockerJson, ctx: Scope): WaitSentence {
       : `Waits until ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
   return sentence(card.owner === "user" ? "you" : "other", text, {
     hint: probe?.description || null,
-    stuck: stuck === null ? null : `will not fire: ${stuck}`,
   });
 }
 
