@@ -2918,7 +2918,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "overlord"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "age",
  "aws-lc-rs",
@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-core"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "brush-parser",
  "clap",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-db"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "overlord-core",
  "rusqlite",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-github-app-key"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-node-proto"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "jsonschema",
  "schemars",
@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "overlord-testkit"
-version = "17.1.0"
+version = "17.2.0"
 dependencies = [
  "http",
  "overlord-core",
