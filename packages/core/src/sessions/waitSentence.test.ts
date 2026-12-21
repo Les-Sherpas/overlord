@@ -64,7 +64,6 @@ function card(clears: ClearsJson, extra: Partial<BlockerJson> = {}): WaitingOn {
       slug: "x",
       target: null,
       tone: "info",
-      will_not_fire: null,
       ...extra,
     } as BlockerJson,
     detail: "",
@@ -91,18 +90,16 @@ const PROBE = {
 };
 
 describe("a wait as one sentence", () => {
-  it("names a session-turn wait's target, and says it will not fire while that session is idle", () => {
+  it("names a ticket-closed wait's ticket by its title, linked by its slug", () => {
     const wait = card(
-      { kind: "probe", ref: "session-turn-started" },
-      {
-        probe: { ...PROBE, args: { session: "Peppy" }, name: "session-turn-started" },
-        will_not_fire: "Peppy is idle",
-      },
+      { kind: "probe", ref: "ticket-closed" },
+      { probe: { ...PROBE, args: { ticket: "vault-node" }, name: "ticket-closed" } },
     );
     expect(waitSentence(ticket(), wait, CTX)).toMatchObject({
-      actor: "session",
-      stuck: "will not fire: Peppy is idle",
-      text: "Waits for Peppy's session to start a turn",
+      actor: "task",
+      stuck: null,
+      text: "Waits for task “Run the vault on the Mac node” to close",
+      ticket: "vault-node",
     });
   });
 

@@ -125,7 +125,6 @@ async fn opens_every_allowlisted_read_and_another_sessions_conversation_stays_cl
         "/merge/slots/{number}",
         "/nodes/{name}",
         "/pulls",
-        "/sessions/{id}/turn",
         "/tags",
         "/ticket-states/{slug}",
         "/sessions",

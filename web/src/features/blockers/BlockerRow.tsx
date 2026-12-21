@@ -1,11 +1,5 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
-import {
-  byHandLabel,
-  clearsLabel,
-  kindLabel,
-  toneOf,
-  willNotFireLabel,
-} from "@overlord/core/blockers/blockers";
+import { byHandLabel, clearsLabel, kindLabel, toneOf } from "@overlord/core/blockers/blockers";
 import { usePanel } from "@overlord/core/panel/context";
 import { cn } from "cn";
 import {
@@ -47,22 +41,20 @@ export function probeCannotRun(blocker: Pick<BlockerJson, "probe">): boolean {
 }
 
 /**
- * The colour of the line down a row's left edge: red for a broken card, amber for one whose probe cannot run or whose
- * condition cannot fire now.
+ * The colour of the line down a row's left edge: red for a broken card, amber for one whose probe cannot run.
  */
 function barOf(blocker: BlockerJson): "bg-destructive-core" | "bg-warn-core" | null {
   if (toneOf(blocker) === "danger") {
     return "bg-destructive-core";
   }
-  return probeCannotRun(blocker) || blocker.will_not_fire !== null ? "bg-warn-core" : null;
+  return probeCannotRun(blocker) ? "bg-warn-core" : null;
 }
 
 /**
  * The content of one Blockers entry in the dock's list, inside the row `ReaderPush` draws (its button, cursor and
  * chevron): the kind chip in its tone, the holder (the task), the age; the card's sentence cut at two lines; the ID and
  * what clears the card on one line, cut with an ellipsis. Everything else (the detail, the probe, the rule, the ladder's
- * rung) is in the reader. A broken card draws the red line, one a probe cannot run the amber; one whose condition
- * cannot fire now draws the amber and says why under its ID ("will not fire: Bob is idle"); a failed clear says so.
+ * rung) is in the reader. A broken card draws the red line, one a probe cannot run the amber; a failed clear says so.
  */
 export function BlockerRow({
   blocker,
@@ -74,7 +66,6 @@ export function BlockerRow({
   const { vocab } = usePanel();
   const bar = barOf(blocker);
   const failure = useHeldFailure("blockers", blocker.id);
-  const stuck = willNotFireLabel(blocker);
   return (
     <div
       className="flex min-w-0 flex-1 gap-2.5 text-left"
@@ -103,12 +94,6 @@ export function BlockerRow({
             label={clearsLabel(blocker.clears, vocab)}
           />
         </div>
-        {stuck === null ? null : (
-          <p className="text-pretty text-xs font-medium text-warn" data-slot="will-not-fire">
-            {stuck.charAt(0).toUpperCase()}
-            {stuck.slice(1)}
-          </p>
-        )}
         {failure === null ? null : (
           <ErrorLine className="text-pretty" size="xs">
             {failure}

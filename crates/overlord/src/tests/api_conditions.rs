@@ -186,30 +186,6 @@ async fn a_condition_token_reads_each_public_route_of_its_workspace() {
         json!({"name": "mac1", "enrolled": false, "online": false, "version": null})
     );
 
-    let file = t.f.world.state_dir().join("ann.jsonl");
-    std::fs::write(
-        &file,
-        [
-            json!({"type": "message", "timestamp": "2026-12-18T10:00:00Z", "message": {"role": "user"}}),
-            json!({"type": "message", "timestamp": "2026-12-18T10:00:05Z", "message": {"role": "assistant"}}),
-        ]
-        .map(|l| format!("{l}\n"))
-        .concat(),
-    )
-    .unwrap();
-    t.f.open_db()
-        .conn()
-        .execute(
-            "UPDATE sessions SET session_file=?1 WHERE name='Ann'",
-            [file.to_str().unwrap()],
-        )
-        .unwrap();
-    let a = t.get(&format!("/api/sessions/Ann/turn?{q}")).await;
-    assert_eq!(a.status, StatusCode::OK, "{}", a.text);
-    let a = a.json();
-    assert_eq!(a["turn_started"], "2026-12-18T10:00:00Z");
-    assert_eq!(a["status"], json!(null));
-
     let a = t.get(&format!("/api/tickets?{q}")).await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.text);
 }
@@ -225,7 +201,6 @@ async fn what_does_not_exist_is_a_404_naming_it() {
         format!("/api/tags?{q}&repo=o/gone&tag=v1"),
         format!("/api/credentials/work/NO_SUCH?{q}"),
         format!("/api/nodes/ghost?{q}"),
-        format!("/api/sessions/Nobody/turn?{q}"),
     ] {
         let a = t.get(&path).await;
         assert_eq!(a.status, StatusCode::NOT_FOUND, "{path}: {}", a.text);
@@ -345,25 +320,7 @@ fn word(run: &crate::idleness::probes::ProbeRun) -> &'static str {
 async fn every_catalog_tool_answers_from_the_real_public_api_over_the_wire() {
     let t = api(gh());
     let url = serve(&t).await;
-    let file = t.f.world.state_dir().join("ann.jsonl");
-    std::fs::write(
-        &file,
-        format!(
-            "{}\n",
-            json!({"type": "message", "timestamp": "2026-12-18T10:00:00Z", "message": {"role": "user"}})
-        ),
-    )
-    .unwrap();
-    t.f.open_db()
-        .conn()
-        .execute(
-            "UPDATE sessions SET session_file=?1 WHERE name='Ann'",
-            [file.to_str().unwrap()],
-        )
-        .unwrap();
     let secret = OVERLORD_SECRETS.all()[0];
-    let before_turn = 1_700_000_000.0;
-    let after_turn = 1_900_000_000.0;
     let ci_pr = [("pr", PR)];
     let cases: Vec<Case> = vec![
         ("ticket-closed", vec![("ticket", "t-done")], 0.0, "held"),
@@ -412,24 +369,6 @@ async fn every_catalog_tool_answers_from_the_real_public_api_over_the_wire() {
         (
             "node-version-at-least",
             vec![("node", "ghost"), ("version", "1.0.0")],
-            0.0,
-            "missing",
-        ),
-        (
-            "session-turn-started",
-            vec![("session", "Ann")],
-            before_turn,
-            "held",
-        ),
-        (
-            "session-turn-started",
-            vec![("session", "Ann")],
-            after_turn,
-            "not-yet",
-        ),
-        (
-            "session-turn-started",
-            vec![("session", "Nobody")],
             0.0,
             "missing",
         ),

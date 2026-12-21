@@ -30,7 +30,6 @@ static ANY: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"^/tags$",
         r"^/credentials/[^/]+/[^/]+$",
         r"^/nodes/[^/]+$",
-        r"^/sessions/[^/]+/turn$",
     ]
     .iter()
     .filter_map(|p| Regex::new(p).ok())

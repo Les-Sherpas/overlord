@@ -77,17 +77,6 @@ pub const CATALOG: &[CatalogTool] = &[
         params: &["ticket"],
         script: include_str!("../../conditions/ticket-closed.py"),
     },
-    CatalogTool {
-        name: "session-turn-started",
-        title: "Session started a turn",
-        description: "Passes when the session started a turn after this card was raised, so it has seen what \
-            happened since. Not yet while its latest turn is older. `session` is the session's name. For the main session \
-            acting on your message only: never wait on another session's turn, wait on the thing you need from it \
-            (its ticket closed, its pull request merged). A card on a session that is idle with nothing due to wake it \
-            shows \"will not fire\" and its holder is told once.",
-        params: &["session"],
-        script: include_str!("../../conditions/session-turn-started.py"),
-    },
 ];
 
 /// The catalog tool called `name`.
@@ -182,18 +171,6 @@ mod tests {
             ["nodes", "off"] => (
                 200,
                 json!({"name": "off", "enrolled": true, "online": false, "version": "1.10.0"}),
-            ),
-            ["sessions", "fresh", "turn"] => (
-                200,
-                json!({"name": "fresh", "status": "working", "turn_started": "2026-12-18T10:00:00Z", "turn_started_ts": SINCE + 10.0}),
-            ),
-            ["sessions", "stale", "turn"] => (
-                200,
-                json!({"name": "stale", "status": "idle", "turn_started": "2026-12-18T09:00:00Z", "turn_started_ts": SINCE - 10.0}),
-            ),
-            ["sessions", "never", "turn"] => (
-                200,
-                json!({"name": "never", "status": null, "turn_started": null, "turn_started_ts": null}),
             ),
             _ => missing("thing"),
         }
@@ -382,26 +359,6 @@ mod tests {
                 "not-yet",
             ),
             ("ticket-closed", vec![("ticket", "ghost".into())], "missing"),
-            (
-                "session-turn-started",
-                vec![("session", "fresh".into())],
-                "held",
-            ),
-            (
-                "session-turn-started",
-                vec![("session", "stale".into())],
-                "not-yet",
-            ),
-            (
-                "session-turn-started",
-                vec![("session", "never".into())],
-                "not-yet",
-            ),
-            (
-                "session-turn-started",
-                vec![("session", "ghost".into())],
-                "missing",
-            ),
         ];
         for (name, args, want) in cases {
             let args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();

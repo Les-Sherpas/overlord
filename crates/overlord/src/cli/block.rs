@@ -522,6 +522,13 @@ fn resolve_watch(
     name: &str,
     every_default: &str,
 ) -> Result<Watch, Error> {
+    if name == "session-turn-started" {
+        return Err(Error::refused(
+            "the `session-turn-started` wait was removed: a message already wakes a waiting session, so never wait on \
+             another session's turn. Message the session (the main session for a rule only it can act past) what you \
+             need and end your turn; its reply wakes you. When the answer is the user's, raise a `question` card instead",
+        ));
+    }
     let (db, key) = (ctx.db()?, ctx.key()?);
     let script = ctx.args.str("script");
     let every = ctx
@@ -711,7 +718,7 @@ fn parked_watch(ctx: &Ctx, who: &Actor, slug: &str) -> Result<Option<Watch>, Err
         Some(name) => resolve_watch(ctx, who, slug, name, "5m").map(Some),
         None if owner == "user" => Ok(None),
         None => Err(Error::refused(format!(
-            "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `session-turn-started` fits \"{owner} must look at this first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
+            "a parked hold owned by {owner} needs `--watch <condition>` (with `--arg`): what that session does must be something Overlord can check, and a free-text condition is refused. The catalog has {}; `ticket-closed` fits \"{owner} must finish its ticket first\". Only a step the user takes, that no condition can see, parks without `--watch` (`--owner user`, shown with a Done button)",
             catalog_names()
         ))),
     }
@@ -1230,8 +1237,8 @@ mod tests {
         api: String,
     }
 
-    /// A public API stand-in: `ticket-states/{slug}` and `sessions/{name}/turn` answer for the seeded names, every
-    /// other read is a 404. It records the bearer tokens it saw, so a test can check they were the condition kind.
+    /// A public API stand-in: `ticket-states/{slug}` answers for the seeded names, every other read is a 404. It
+    /// records the bearer tokens it saw, so a test can check they were the condition kind.
     fn fake_api() -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1260,10 +1267,6 @@ mod tests {
                     "/api/ticket-states/done-t" => (
                         200,
                         r#"{"slug":"done-t","open":false,"closed":"2026-12-18T10:00:00Z","session":null}"#,
-                    ),
-                    "/api/sessions/Bob/turn" => (
-                        200,
-                        r#"{"name":"Bob","status":null,"turn_started":null,"turn_started_ts":null}"#,
                     ),
                     _ => (404, r#"{"error":"no such thing"}"#),
                 };
@@ -1913,11 +1916,11 @@ mod tests {
             "--owner",
             "Bob",
             "--condition",
-            "when Bob says",
+            "until open-t closes",
             "--watch",
-            "session-turn-started",
+            "ticket-closed",
             "--arg",
-            "session=Bob",
+            "ticket=open-t",
         ];
         let a = s.verb("Q", "park", &first);
         let b = s.verb("Q", "park", &first);
@@ -1940,6 +1943,29 @@ mod tests {
             "{}",
             other.out
         );
+    }
+
+    #[test]
+    fn declaring_the_removed_session_turn_started_wait_is_refused_with_how_to_wait_instead() {
+        let s = Suite::new();
+        let r = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug",
+                "ann-work",
+                "--case",
+                "probe",
+                "--name",
+                "session-turn-started",
+                "--arg",
+                "session=Bob",
+            ],
+        );
+        assert_ne!(r.code, 0, "{}{}", r.out, r.err);
+        let err = r.error();
+        assert!(err.contains("was removed"), "{err}");
+        assert!(err.contains("end your turn"), "{err}");
     }
 
     #[test]
@@ -2435,11 +2461,11 @@ mod tests {
                 "--owner",
                 "Bob",
                 "--condition",
-                "when Bob says",
+                "until open-t closes",
                 "--watch",
-                "session-turn-started",
+                "ticket-closed",
                 "--arg",
-                "session=Bob",
+                "ticket=open-t",
             ],
         );
         assert_eq!(watched.code, 0, "{}{}", watched.out, watched.err);
@@ -2454,9 +2480,9 @@ mod tests {
         let cards = crate::store::blockers::open_of(&db, KEY, "ann-work").unwrap();
         assert_eq!(
             (cards[0].name.as_str(), cards[0].owner.as_deref()),
-            ("probe:session-turn-started", Some("Bob"))
+            ("probe:ticket-closed", Some("Bob"))
         );
-        assert_eq!(cards[0].prose, "when Bob says");
+        assert_eq!(cards[0].prose, "until open-t closes");
         let park_on_user = [
             "--slug",
             "bob-work",

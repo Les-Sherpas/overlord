@@ -59,10 +59,6 @@ pub struct BlockerJson {
     /// A parked card nothing can watch: the user presses Done when they did their step. False for every card a
     /// condition watches, which clears itself.
     pub done_button: bool,
-    /// Why the card's condition cannot fire now (`<session> is idle`: a `session-turn-started` wait on a session
-    /// nothing will wake); null while it can. The card shows "will not fire: <why>".
-    #[schema(required = true)]
-    pub will_not_fire: Option<String>,
 }
 
 /// What ends a Blockers entry without anyone's hand, as `kind` and the one thing it names (`ref`); the panel words it
@@ -260,7 +256,7 @@ fn card_json(
         (BlockerKind::Wait, Some(case)) => (case.slug(), None),
         _ => (row.name.clone(), None),
     };
-    let stuck = probe.as_ref().is_some_and(|p| p.broken) || row.will_not_fire.is_some();
+    let stuck = probe.as_ref().is_some_and(|p| p.broken);
     let rule = match (row.kind, Rule::parse(&row.name)) {
         (BlockerKind::Rule, Some(rule)) => Some(RuleSwitchJson {
             setting: switch_id(rule),
@@ -294,7 +290,6 @@ fn card_json(
         rule,
         clears,
         done_button,
-        will_not_fire: row.will_not_fire,
     })
 }
 
@@ -338,7 +333,6 @@ pub fn blockers_json(db: &Db, key: &str, now: f64) -> Result<Vec<BlockerJson>, E
                 rule: None,
                 clears: ClearsJson::new("task", Some(dep.on_slug.clone())),
                 done_button: false,
-                will_not_fire: None,
             },
         ));
     }

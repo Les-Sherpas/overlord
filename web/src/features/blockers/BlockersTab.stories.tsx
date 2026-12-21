@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { DOCK_API, withDock, withDockTab } from "../../../.storybook/dock";
 import { BlockersTab } from "./BlockersTab";
-import { BLOCKERS, TURN_WAIT_WILL_NOT_FIRE } from "./fixtures";
+import { BLOCKERS, TICKET_CLOSED_WAIT } from "./fixtures";
 
 /** The tab opened at `item`'s reader, or at the list: what the head's ! button and a row's link do. */
 function OpenAt({ item }: { readonly item: string | null }) {
@@ -45,12 +45,12 @@ export const ListDark: Story = { globals: { theme: "dark" } };
 /** A wait whose probe cannot run: the warn box says what to do, the probe and its folded script under it. */
 export const ReaderProbeBroken: Story = { parameters: { item: "B12" } };
 
-/** A wait on another session's turn that cannot fire: the warn box says why and that its holder was told. */
-export const ReaderWillNotFire: Story = {
+/** A wait on another ticket closing: the ticket-closed probe, its condition in the quiet box. */
+export const ReaderTicketClosed: Story = {
   parameters: {
     api: {
       ...DOCK_API,
-      "GET /api/snapshot": { ...fixture, blockers: [...BLOCKERS, TURN_WAIT_WILL_NOT_FIRE] },
+      "GET /api/snapshot": { ...fixture, blockers: [...BLOCKERS, TICKET_CLOSED_WAIT] },
     },
     item: "B42",
   },

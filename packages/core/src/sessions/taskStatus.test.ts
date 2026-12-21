@@ -67,7 +67,6 @@ function card(kind: string, clears: ClearsJson, extra: Partial<BlockerJson> = {}
     slug: "fix-login",
     target: null,
     tone: "info",
-    will_not_fire: null,
     ...extra,
   } as BlockerJson;
 }
@@ -164,13 +163,13 @@ describe("taskStatusOf's condition", () => {
     });
   });
 
-  it("says a session-turn wait that cannot fire will not fire, as its own warning line", () => {
+  it("says a ticket-closed probe wait as a wait on that ticket, linked by its title", () => {
     const probe = {
-      args: { session: "Bob" },
+      args: { ticket: "db-migration" },
       broken: false,
       checks: 1,
       description: "",
-      name: "session-turn-started",
+      name: "ticket-closed",
       next: null,
       reasons: null,
       review: "catalog",
@@ -178,19 +177,14 @@ describe("taskStatusOf's condition", () => {
       title: "",
     } as BlockerJson["probe"];
     const status = taskStatusOf(
-      held(
-        card(
-          "wait",
-          { kind: "probe", ref: "session-turn-started" },
-          { probe, will_not_fire: "Bob is idle" },
-        ),
-      ),
+      held(card("wait", { kind: "probe", ref: "ticket-closed" }, { probe })),
       CTX,
     );
     expect(status.condition).toMatchObject({
-      actor: "session",
-      stuck: "will not fire: Bob is idle",
-      text: "Waits for Bob's session to start a turn",
+      actor: "task",
+      stuck: null,
+      text: "Waits for task “Migrate the database” to close",
+      ticket: "db-migration",
     });
   });
 

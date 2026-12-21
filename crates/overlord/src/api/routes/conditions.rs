@@ -1,5 +1,5 @@
 //! The reads a close condition (`idleness::probes`) makes through the public API: one ticket, one merge slot, one pull
-//! request, one tag, whether a secret is set, one node, a session's latest turn. All GET, all in one workspace
+//! request, one tag, whether a secret is set, one node. All GET, all in one workspace
 //! (`?project=`); a thing that does not exist is a 404 whose words name it, which a condition script reads as "names
 //! nothing that exists". A condition's token (`store::tokens`) reaches these and the other public reads only
 //! (`api::session_reads::condition_read_allowed`).
@@ -28,8 +28,6 @@ use crate::merge::slots::slot_of_no;
 use crate::node::registry::{self, NodeState};
 use crate::secrets::self_service::registry_secret;
 use crate::secrets::{Scope, SecretStore};
-use crate::session_files::entry::{as_entry, entry_ts, message_of, tail_lines};
-use crate::store::sessions::find_session;
 use crate::store::tickets::record_of;
 
 /// What the pull-request and tag reads run `gh` through, instead of the real thing.
@@ -54,7 +52,6 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(tag)))
         .routes(read().on(routes!(credential)))
         .routes(read().on(routes!(node)))
-        .routes(read().on(routes!(session_turn)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,21 +193,6 @@ pub struct ConditionNode {
     /// The release its last hello named.
     #[schema(required = true)]
     pub version: Option<String>,
-}
-
-/// When a session's latest turn started.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct ConditionSessionTurn {
-    pub name: String,
-    /// `working`, `asking`, `idle`, `running` (its host does not say whether it works) or `stopped`; null when
-    /// overlordd runs no child for it.
-    #[schema(required = true)]
-    pub status: Option<String>,
-    /// RFC 3339: the newest user message in the tail of its session file; null when the tail holds none.
-    #[schema(required = true)]
-    pub turn_started: Option<String>,
-    #[schema(required = true)]
-    pub turn_started_ts: Option<f64>,
 }
 
 /// A refusal of a read of a thing that is not there is a 404.
@@ -560,70 +542,5 @@ async fn node(
         enrolled: listed.state == NodeState::Enrolled,
         online: live.as_ref().is_some_and(|n| n.online),
         version: live.as_ref().and_then(|n| n.version().map(str::to_owned)),
-    })
-}
-
-#[utoipa::path(
-    get,
-    path = "/sessions/{id}/turn",
-    tag = "conditions",
-    params(("id" = String, Path), Project),
-    responses(
-        (status = 200, description = "When the session's latest turn started", body = ConditionSessionTurn),
-        (status = 400, description = "The query does not fit", body = schema::Error),
-        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
-        (status = 403, description = "A condition token of another workspace", body = schema::Error),
-        (status = 404, description = "No such session in the workspace", body = schema::Error)
-    )
-)]
-async fn session_turn(
-    call: Call,
-    Query(Project { project }): Query<Project>,
-    Path(id): Path<String>,
-) -> Result<Reply, ApiError> {
-    let rec = find_session(&call.deps.db(), &id, Some(&project))?
-        .ok_or_else(|| Error::NotFound(format!("no session {} in {project}", repr(&id))))?;
-    let reply = call.deps.rpc.status(&rec.name).await?;
-    let status = reply.status.as_ref();
-    let word = reply.known.then(|| {
-        if !status.is_some_and(|s| s.running) {
-            "stopped"
-        } else if status.is_some_and(|s| s.asking) {
-            "asking"
-        } else {
-            match crate::api::reads::working_of(status) {
-                Some(true) => "working",
-                Some(false) => "idle",
-                None => "running",
-            }
-        }
-        .to_owned()
-    });
-    let file = rec
-        .session_file
-        .clone()
-        .or_else(|| status.and_then(|s| s.session.clone()));
-    let ts = match file {
-        Some(file) => tokio::task::spawn_blocking(move || {
-            tail_lines(std::path::Path::new(&file))
-                .iter()
-                .rev()
-                .filter_map(|line| as_entry(line))
-                .find(|e| {
-                    e.get("type").and_then(Value::as_str) == Some("message")
-                        && message_of(e).get("role").and_then(Value::as_str) == Some("user")
-                        && entry_ts(e).is_some()
-                })
-                .and_then(|e| entry_ts(&e))
-        })
-        .await
-        .map_err(Error::internal)?,
-        None => None,
-    };
-    ok(ConditionSessionTurn {
-        name: rec.name,
-        status: word,
-        turn_started: iso(ts),
-        turn_started_ts: ts,
     })
 }
