@@ -40,8 +40,7 @@ function showCited(key: string | null): void {
   flashRow(row);
 }
 
-const CAPTION_BUTTON =
-  "truncate rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:py-2";
+const CAPTION_BUTTON = "inline-block truncate rounded-sm pointer-coarse:py-2";
 
 /** An artifact citation's source line in a sent message: opens the artifact in the dock at the cited part. */
 function ArtifactCaption({
@@ -170,7 +169,8 @@ export function Cited({
             aria-label={`Remove the citation of ${source}`}
             className="ml-auto pointer-coarse:size-8"
             onClick={remove}
-            size="icon-xs"
+            size="inline"
+            iconOnly
             variant="ghost"
           >
             <XIcon />

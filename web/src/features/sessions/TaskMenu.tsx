@@ -230,7 +230,8 @@ export function TaskMenu({
           <Button
             aria-label={`Actions for ${slug}`}
             className="pointer-coarse:size-11"
-            size="icon"
+            size="control"
+            iconOnly
             variant="ghost"
           >
             <EllipsisIcon />

@@ -9,6 +9,7 @@ import { cn } from "cn";
 import { ChevronRightIcon } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { AnimatedItem } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
 import { Checkbox } from "@/components/atoms/Checkbox";
 import { followInApp, type InAppLink } from "@/lib/links";
 import type { Features } from "./features";

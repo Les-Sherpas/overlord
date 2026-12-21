@@ -78,7 +78,8 @@ export function Pager({
       className={cn("pointer-coarse:size-11", wide && "max-sm:hidden")}
       disabled={target < 1 || target > pages || target === page}
       onClick={() => onPage(target)}
-      size="icon-sm"
+      size="dense"
+      iconOnly
       title={label}
       variant="ghost"
     >

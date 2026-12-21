@@ -8,11 +8,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Tip } from "@/components/atoms/Tooltip";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/molecules/InputGroup";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 
 /**
  * A model id: picked from the catalog's models (`GET /api/models`), the row's explicit Off where it has one, or

@@ -103,7 +103,8 @@ export function ConfidenceInfo({
           <Button
             aria-label="Why this confidence"
             className="border-transparent bg-transparent text-subtle-foreground pointer-coarse:size-11"
-            size="icon-xs"
+            size="inline"
+            iconOnly
             variant="ghost"
           />
         }

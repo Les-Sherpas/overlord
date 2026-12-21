@@ -211,7 +211,8 @@ export function SpinoffWindow({
             onClick={() => {
               void close().then(onClose);
             }}
-            size="icon-xs"
+            size="inline"
+            iconOnly
             variant="ghost"
           >
             <XIcon />

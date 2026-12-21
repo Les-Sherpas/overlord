@@ -137,7 +137,8 @@ function AllControls({ compact = false }: { readonly compact?: boolean }) {
         <Button
           aria-label="Search"
           className={cn("@3xl/toolbar:hidden", icon)}
-          size="icon-header"
+          size="control"
+          iconOnly
           variant="ghost"
         >
           <SearchIcon />

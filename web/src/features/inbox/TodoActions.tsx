@@ -63,7 +63,8 @@ export function TodoActions({
               className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               // The row opens its todo on a click: the menu's button keeps its own.
               onClick={(event) => event.stopPropagation()}
-              size="icon-sm"
+              size="dense"
+              iconOnly
               variant="ghost"
             >
               <EllipsisIcon aria-hidden="true" />

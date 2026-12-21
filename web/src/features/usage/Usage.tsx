@@ -156,7 +156,8 @@ function AccountRow({
             onPointerDown={move.onPointerDown}
             onPointerMove={move.onPointerMove}
             onPointerUp={move.onPointerUp}
-            size="icon-xs"
+            size="inline"
+            iconOnly
             title="Drag to reorder, or use the arrow keys"
             variant="ghost"
           >
@@ -181,7 +182,8 @@ function AccountRow({
               aria-label={`Remove ${row.label}`}
               disabled={busy}
               onClick={onRemove}
-              size="icon-xs"
+              size="inline"
+              iconOnly
               title="Remove from Mimic"
               variant="ghost"
             >

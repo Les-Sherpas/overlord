@@ -5,6 +5,7 @@ import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { ChevronDownIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,

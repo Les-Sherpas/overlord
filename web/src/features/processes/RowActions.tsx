@@ -134,7 +134,12 @@ export function RowActions({
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button aria-label={`Actions for ${entry.command}`} size="icon-xs" variant="ghost" />
+              <Button
+                aria-label={`Actions for ${entry.command}`}
+                size="inline"
+                iconOnly
+                variant="ghost"
+              />
             }
           >
             <EllipsisIcon />

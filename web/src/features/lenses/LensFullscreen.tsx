@@ -58,7 +58,8 @@ export function LensFullscreenButton({
     <Button
       aria-label={`Open ${title} full screen`}
       className={cn("shrink-0 text-muted-foreground", className)}
-      size="icon-xs"
+      size="inline"
+      iconOnly
       title="Full screen"
       variant="ghost"
       {...props}

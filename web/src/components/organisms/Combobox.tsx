@@ -5,11 +5,7 @@ import { cn } from "cn";
 import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/atoms/Button";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/molecules/InputGroup";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/molecules/InputGroup";
 import { TOUCH_ROW } from "../../lib/phoneSheet";
 
 const Combobox = ComboboxPrimitive.Root;

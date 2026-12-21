@@ -325,7 +325,8 @@ function QueueRow({
             className={ROW_BUTTON}
             disabled={pending !== null}
             onClick={onRemove}
-            size="icon-compact"
+            size="dense"
+            iconOnly
             title="Remove from the queue"
             variant="ghost"
           >
@@ -392,7 +393,8 @@ function StopAndSend({
               )}
               disabled={disabled}
               onClick={press}
-              size="icon-compact"
+              size="dense"
+              iconOnly
               variant="ghost"
             />
           }

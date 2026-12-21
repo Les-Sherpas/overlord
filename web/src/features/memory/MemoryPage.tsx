@@ -376,8 +376,8 @@ function MemorySearchForm({
               model.clear();
               searchBox.current?.focus();
             }}
-            size="icon-xs"
-            type="button"
+            size="inline"
+            iconOnly
             variant="ghost"
           >
             <XIcon />

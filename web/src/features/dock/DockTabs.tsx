@@ -302,7 +302,8 @@ export function DockTabs({ edge }: { readonly edge: "fold" | "close" }) {
               <Button
                 aria-label="Close"
                 className="text-muted-foreground"
-                size="icon-header"
+                size="control"
+                iconOnly
                 variant="ghost"
               />
             }

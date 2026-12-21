@@ -63,7 +63,8 @@ function SpinOffButton({ session, entryKey, author, at, text, className, project
           className,
         )}
         onClick={() => setOpen(true)}
-        size="icon-xs"
+        size="inline"
+        iconOnly
         title={spinOff}
         variant="outline"
       >

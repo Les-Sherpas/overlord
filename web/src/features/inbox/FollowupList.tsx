@@ -128,7 +128,8 @@ function FollowupItem({
               aria-label="Set aside"
               className="-my-1 text-muted-foreground pointer-coarse:size-11"
               onClick={() => act(dismissFollowup(followup, project))}
-              size="icon-xs"
+              size="inline"
+              iconOnly
               variant="ghost"
             >
               <XIcon aria-hidden="true" />

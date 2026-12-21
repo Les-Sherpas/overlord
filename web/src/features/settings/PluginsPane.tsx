@@ -238,7 +238,8 @@ function PluginRow({
                 <Button
                   aria-label={`More actions for ${entry.name}`}
                   disabled={busy}
-                  size="icon-sm"
+                  size="dense"
+                  iconOnly
                   variant="ghost"
                 />
               }
@@ -264,7 +265,8 @@ function PluginRow({
             className="text-destructive hover:text-destructive"
             disabled={busy}
             onClick={onRemove}
-            size="icon-sm"
+            size="dense"
+            iconOnly
             variant="ghost"
           >
             <Trash2Icon aria-hidden="true" />
@@ -439,7 +441,12 @@ function TextField({
           onChange={(e) => setTyped(e.target.value)}
           value={draft}
         />
-        <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+        <Button
+          disabled={busy || !dirty || !parsed.ok}
+          size="dense"
+          type="submit"
+          variant="outline"
+        >
           Save
         </Button>
       </div>
@@ -551,7 +558,12 @@ function SuggestField({
               </ComboboxList>
             </ComboboxContent>
           </Combobox>
-          <Button disabled={busy || !dirty || !parsed.ok} size="sm" type="submit" variant="outline">
+          <Button
+            disabled={busy || !dirty || !parsed.ok}
+            size="dense"
+            type="submit"
+            variant="outline"
+          >
             Save
           </Button>
         </div>

@@ -112,7 +112,8 @@ export function PopUp() {
           aria-label={`Dismiss ${notice.title}, keep it in notifications`}
           className="row-span-2 text-muted-foreground"
           onClick={() => notifications.dismiss(entry.id)}
-          size="icon"
+          size="control"
+          iconOnly
           variant="ghost"
         >
           <XIcon aria-hidden="true" />

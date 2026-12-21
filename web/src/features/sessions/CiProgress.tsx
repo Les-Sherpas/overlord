@@ -3,6 +3,7 @@ import { useNow } from "@overlord/core/now";
 import { ciProgress } from "@overlord/core/sessions/ciProgress";
 import { cn } from "cn";
 import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { useReducedMotion } from "@/lib/motion";

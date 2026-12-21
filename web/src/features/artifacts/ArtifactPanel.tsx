@@ -227,7 +227,8 @@ export function ArtifactPanel({
             <Button
               aria-label="Open in its own window"
               onClick={() => openAlone(project, artifactId)}
-              size="icon-sm"
+              size="dense"
+              iconOnly
               title="Open in its own window"
               variant="outline"
             >

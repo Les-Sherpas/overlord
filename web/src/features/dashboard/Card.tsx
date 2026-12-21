@@ -53,10 +53,7 @@ export function Card({
         {chrome === null ? null : (
           <Button
             aria-label={`Move or resize ${card.item.title}: column ${chrome.cell.col + 1}, row ${chrome.cell.row + 1}, ${chrome.cell.w} by ${chrome.cell.h} cells. Arrow keys move, Shift and arrow keys resize.`}
-            className={cn(
-              ROW_FOCUS,
-              "-ml-1 inline-flex shrink-0 cursor-grab items-center text-subtle-foreground hover:text-foreground pointer-coarse:min-h-11",
-            )}
+            className={cn(ROW_FOCUS, "-ml-1 cursor-grab text-subtle-foreground")}
             data-grip=""
             iconOnly
             onKeyDown={chrome.onGripKeyDown}

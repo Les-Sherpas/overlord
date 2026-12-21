@@ -6,6 +6,52 @@ import { withTip } from "@/components/atoms/Tooltip";
 const BASE =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50";
 
+/** A boxed control (every variant but `row` and `bare`): bordered box, centred label, 1px press, sized icon. */
+const CONTROL =
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all select-none active:not-aria-[haspopup]:translate-y-px aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+
+const VARIANT = {
+  /** The one main action of a view: the primary fill. */
+  default: "border-primary bg-primary text-primary-foreground hover:bg-primary/90",
+  /** A second action beside the main one. */
+  outline:
+    "border-border bg-card text-foreground hover:border-border-strong hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground",
+  secondary:
+    "border-border bg-secondary text-secondary-foreground hover:bg-surface-3 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+  /** A quiet action in a dense row: bordered, muted text (DESIGN.md, Buttons). */
+  ghost:
+    "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
+  destructive:
+    "border-destructive-border bg-destructive-soft text-destructive hover:bg-destructive-border focus-visible:border-destructive/40 focus-visible:ring-destructive/20",
+  /** Borderless and transparent, muted text: an action that must not read as a box (a tab's ×, a filter pill, "Jump to start"). Pressed, the accent fill. */
+  quiet:
+    "text-muted-foreground hover:bg-muted hover:text-foreground aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-accent-foreground",
+  /** A text action in a line of muted text (Show all, Reset, More): underlined on hover, no box. */
+  subtle: "text-muted-foreground underline-offset-4 hover:text-foreground hover:underline",
+  /** An action that reads as inline text, in the accent. */
+  link: "h-auto px-0 text-primary underline-offset-4 hover:underline",
+  /** A whole row of a list (a nav item, a revision, a message to rewind to): left-aligned, wrapping, muted hover fill; the row lays out its own content. */
+  row: "flex w-full min-w-0 cursor-pointer items-center text-left hover:bg-muted focus-visible:outline-offset-[-2px]",
+  /** No look of its own: a focusable trigger whose look is another component's (a Badge, a strip cell, a chip, a meter). */
+  bare: "",
+} as const;
+
+export type ButtonVariant = keyof typeof VARIANT;
+
+/** The variants that are not a box: no size, no control base. */
+const SHAPELESS: Record<ButtonVariant, boolean> = {
+  default: false,
+  outline: false,
+  secondary: false,
+  ghost: false,
+  destructive: false,
+  quiet: false,
+  subtle: false,
+  link: false,
+  row: true,
+  bare: true,
+};
+
 /**
  * Four heights, by role, each 44px under a coarse pointer, and `flush` for a button inside a line of text. DESIGN.md,
  * Buttons.

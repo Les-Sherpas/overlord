@@ -48,7 +48,9 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
                 <a
                   aria-label="Download"
                   // `cn` merges the base `border-transparent` away so the outline variant keeps its border.
-                  className={cn(buttonVariants({ size: "icon-sm", variant: "outline" }))}
+                  className={cn(
+                    buttonVariants({ size: "dense", iconOnly: true, variant: "outline" }),
+                  )}
                   download={name}
                   href={fileUrl(path, true)}
                 >
@@ -64,7 +66,8 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
               aria-label="Back to the previous file"
               disabled={history === null || history.cursor === 0}
               onClick={dock.fileBack}
-              size="icon-sm"
+              size="dense"
+              iconOnly
               title="Back"
               variant="ghost"
             >
@@ -74,7 +77,8 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
               aria-label="Forward to the next file"
               disabled={history === null || history.cursor >= history.entries.length - 1}
               onClick={dock.fileForward}
-              size="icon-sm"
+              size="dense"
+              iconOnly
               title="Forward"
               variant="ghost"
             >

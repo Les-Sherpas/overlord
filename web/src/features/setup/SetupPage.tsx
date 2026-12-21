@@ -174,7 +174,8 @@ function SetupForm({
               <Button
                 aria-label="Pick another name"
                 onClick={form.shuffle}
-                size="icon"
+                size="control"
+                iconOnly
                 type="button"
                 variant="outline"
               >

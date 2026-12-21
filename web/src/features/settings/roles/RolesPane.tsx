@@ -50,8 +50,7 @@ type Picked =
   | { readonly kind: "part"; readonly part: string }
   | { readonly kind: "usedBy" };
 
-const NAV_ITEM =
-  "flex w-full flex-col items-start rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11";
+const NAV_ITEM = "flex-col items-start rounded-sm px-2 py-1.5 text-sm pointer-coarse:min-h-11";
 const NAV_CURRENT =
   "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-active-bar hover:bg-sidebar-accent";
 

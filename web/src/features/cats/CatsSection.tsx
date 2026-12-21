@@ -69,7 +69,8 @@ export function CatsSection() {
                 aria-label={`Remove cat ${n}`}
                 disabled={roster.length <= 1}
                 onClick={() => setCatsRoster(roster.filter((other) => other.id !== cat.id))}
-                size="icon-sm"
+                size="dense"
+                iconOnly
                 variant="ghost"
               >
                 <Trash2Icon />

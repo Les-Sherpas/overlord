@@ -40,7 +40,8 @@ function Step({
         aria-label={`Tick: ${step.text}`}
         className="shrink-0 border-transparent bg-transparent text-subtle-foreground hover:text-ok"
         onClick={() => onTick(chantier, step)}
-        size="icon-xs"
+        size="inline"
+        iconOnly
         title="Tick: move it to the done file"
         variant="ghost"
       >

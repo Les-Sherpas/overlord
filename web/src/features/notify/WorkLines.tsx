@@ -67,7 +67,8 @@ export function UndoBar({ entry }: { readonly entry: NoticeEntry }) {
         aria-label={`Dismiss ${notice.title}`}
         className="border-transparent bg-transparent text-background hover:bg-background/15 hover:text-background"
         onClick={() => notifications.dismiss(entry.id)}
-        size="icon"
+        size="control"
+        iconOnly
         variant="ghost"
       >
         <XIcon aria-hidden="true" />

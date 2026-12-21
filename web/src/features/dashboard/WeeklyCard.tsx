@@ -67,7 +67,8 @@ export function WeeklyCard({
             aria-label="Previous week"
             onClick={() => setOffset(offset + 1)}
             className="border-transparent bg-transparent text-muted-foreground"
-            size="icon-xs"
+            size="inline"
+            iconOnly
             title="Previous week"
             variant="ghost"
           >
@@ -79,7 +80,8 @@ export function WeeklyCard({
             disabled={offset === 0}
             onClick={() => setOffset(offset - 1)}
             className="border-transparent bg-transparent text-muted-foreground"
-            size="icon-xs"
+            size="inline"
+            iconOnly
             title="Next week"
             variant="ghost"
           >
@@ -88,7 +90,8 @@ export function WeeklyCard({
           <Button
             aria-label="Copy as Markdown"
             onClick={() => copy(weeklyMarkdown(report))}
-            size="icon-xs"
+            size="inline"
+            iconOnly
             title="Copy as Markdown"
             variant="outline"
           >

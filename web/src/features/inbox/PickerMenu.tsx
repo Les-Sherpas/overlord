@@ -15,6 +15,7 @@ import { stateWord } from "@overlord/core/vocab";
 import { cn } from "cn";
 import { ChevronDownIcon, CircleDashedIcon, CircleDotIcon, type LucideIcon } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
+import { Button } from "@/components/atoms/Button";
 import {
   DropdownMenu,
   DropdownMenuContent,

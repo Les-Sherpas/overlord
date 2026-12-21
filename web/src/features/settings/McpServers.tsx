@@ -234,7 +234,8 @@ function ServerRow({
                   <Button
                     aria-label={`More actions for ${server.name}`}
                     disabled={busy}
-                    size="icon-sm"
+                    size="dense"
+                    iconOnly
                     variant="ghost"
                   />
                 }
@@ -252,7 +253,8 @@ function ServerRow({
           className="text-destructive hover:text-destructive"
           disabled={busy}
           onClick={onRemove}
-          size="icon-sm"
+          size="dense"
+          iconOnly
           variant="ghost"
         >
           <Trash2Icon aria-hidden="true" />

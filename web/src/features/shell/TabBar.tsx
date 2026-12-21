@@ -6,6 +6,7 @@ import { cn } from "cn";
 import { MenuIcon, MessageSquareIcon } from "lucide-react";
 import { useEffect } from "react";
 import { Badge } from "@/components/atoms/Badge";
+import { Button } from "@/components/atoms/Button";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { useSidebar } from "@/components/organisms/Sidebar";
 import { asksWord } from "./asksWord";

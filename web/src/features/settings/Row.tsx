@@ -257,7 +257,8 @@ export const Row = memo(function Row({
                 aria-label={`Reset ${row.label}`}
                 disabled={state.writing}
                 onClick={state.requestReset}
-                size="icon"
+                size="control"
+                iconOnly
                 title={`Reset to ${defaultLabel(row)}`}
                 variant="ghost"
               >
@@ -269,7 +270,8 @@ export const Row = memo(function Row({
                 aria-label={`Remove ${row.label}`}
                 disabled={state.writing || state.removePending}
                 onClick={() => state.setRemoving(true)}
-                size="icon"
+                size="control"
+                iconOnly
                 title="Remove from the list"
                 variant="ghost"
               >

@@ -68,7 +68,8 @@ export function AttachMenu({
             aria-label="Attach a file"
             className={DOOR}
             disabled={disabled}
-            size="icon-compact"
+            size="dense"
+            iconOnly
             title={`Attach an image, a video or any file up to ${UPLOAD_LIMIT} (or paste or drop one)`}
             variant="ghost"
           />
@@ -220,7 +221,8 @@ export function MoreMenu({
             aria-label={view === undefined ? "More conversation actions" : "More chat actions"}
             className={DOOR}
             disabled={!live && view === undefined}
-            size="icon-compact"
+            size="dense"
+            iconOnly
             variant="ghost"
           />
         }

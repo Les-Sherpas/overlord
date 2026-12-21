@@ -1,7 +1,12 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ArrowRightIcon, PlusIcon } from "lucide-react";
 import { expect, fn } from "storybook/test";
-import { Button } from "@/components/atoms/Button";
+import {
+  Button,
+  type ButtonSize,
+  type ButtonVariant,
+  buttonVariants,
+} from "@/components/atoms/Button";
 
 const meta = {
   title: "Atoms/Button",
@@ -103,6 +108,14 @@ export const Ghost: Story = { args: { children: "Show all", variant: "ghost" } }
 /** An action that destroys data; pair it with a confirmation. */
 export const Destructive: Story = { args: { children: "Delete", variant: "destructive" } };
 
+/** An icon in a bar, no box until hovered: a tab's ×, a filter pill; `aria-pressed` fills it with the accent. */
+export const Quiet: Story = {
+  args: { "aria-pressed": true, children: "All", size: "inline", variant: "quiet" },
+};
+
+/** A text action inside muted text, underlined on hover. */
+export const Subtle: Story = { args: { children: "Show all", size: "flush", variant: "subtle" } };
+
 /** An action that reads as inline text. */
 export const Link: Story = { args: { children: "View the log", size: "flush", variant: "link" } };
 
@@ -118,9 +131,13 @@ export const Row: Story = {
   ),
 };
 
-/** Icon only: the accessible name comes from `aria-label`. */
-export const Icon: Story = {
-  args: { "aria-label": "Add", children: <PlusIcon />, size: "icon", variant: "outline" },
+/** No look of its own: a focusable trigger whose look another component draws (a chip, a meter, a strip cell). */
+export const Bare: Story = {
+  args: {
+    children: "A chip with a tooltip",
+    className: "rounded-md bg-muted px-1.5",
+    variant: "bare",
+  },
 };
 
 /** Icon only: the accessible name comes from `aria-label`, or from `title`, which is also its tooltip. */

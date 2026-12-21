@@ -908,7 +908,12 @@ export function TaskGraphView({
         ) : null}
         {phone ? null : (
           <div className="absolute right-2 bottom-2 flex gap-1 rounded-md bg-card p-1">
-            <Button aria-label="Zoom out" onClick={() => zoomBy(1 / 1.3)} size="xs" variant="ghost">
+            <Button
+              aria-label="Zoom out"
+              onClick={() => zoomBy(1 / 1.3)}
+              size="inline"
+              variant="ghost"
+            >
               −
             </Button>
             <Button onClick={fit} size="inline" variant="ghost">

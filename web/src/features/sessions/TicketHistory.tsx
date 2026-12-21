@@ -469,11 +469,7 @@ function HistoryHead({
           {plus} milestones
         </span>
       </h3>
-      <button
-        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-medium text-2xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
-        onClick={onStart}
-        type="button"
-      >
+      <Button className="ml-auto text-2xs" onClick={onStart} size="inline" variant="quiet">
         <ArrowDownToLineIcon aria-hidden="true" className="size-3.5" />
         Jump to start
       </Button>

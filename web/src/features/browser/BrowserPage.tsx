@@ -35,7 +35,8 @@ function TabRow({
       <Button
         aria-label={`Close ${tab.title === "" ? "untitled tab" : tab.title}`}
         onClick={() => onClose(tab)}
-        size="icon"
+        size="control"
+        iconOnly
         title="Close this tab, whoever drives it"
         variant="outline"
       >

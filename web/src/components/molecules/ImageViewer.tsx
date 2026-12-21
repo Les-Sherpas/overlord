@@ -352,7 +352,8 @@ function Viewer({
             aria-label={`Download ${name}`}
             className={action}
             onClick={() => void download(src, name)}
-            size="icon-header"
+            size="control"
+            iconOnly
             title="Download"
             variant="ghost"
           >
@@ -362,7 +363,8 @@ function Viewer({
             aria-label={`Open ${name} in a new tab`}
             className={action}
             onClick={() => void openOriginal(src)}
-            size="icon-header"
+            size="control"
+            iconOnly
             title="Open original"
             variant="ghost"
           >
@@ -372,7 +374,8 @@ function Viewer({
             aria-label={expanded ? "Exit full screen" : "Expand to full screen"}
             className={action}
             onClick={() => setExpanded(!expanded)}
-            size="icon-header"
+            size="control"
+            iconOnly
             title={expanded ? "Exit full screen (F)" : "Expand (F)"}
             variant="ghost"
           >
@@ -381,7 +384,9 @@ function Viewer({
           <DialogPrimitive.Close
             aria-label="Close"
             ref={close}
-            render={<Button className={action} size="icon-header" title="Close" variant="ghost" />}
+            render={
+              <Button className={action} size="control" iconOnly title="Close" variant="ghost" />
+            }
           >
             <XIcon />
           </DialogPrimitive.Close>

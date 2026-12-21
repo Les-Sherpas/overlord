@@ -126,7 +126,8 @@ export function HeaderCell<T extends RowData>({
                     chosen.length === 0 &&
                       "opacity-0 group-hover/th:opacity-100 group-focus-within/th:opacity-100",
                   )}
-                  size="icon-xs"
+                  size="inline"
+                  iconOnly
                   variant="ghost"
                 >
                   <FilterIcon className={chosen.length > 0 ? "fill-current text-primary" : ""} />

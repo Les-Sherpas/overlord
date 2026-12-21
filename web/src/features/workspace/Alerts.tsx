@@ -184,7 +184,8 @@ function AlertRow({
                 run: () => dismissAlerts(project, alert.keys),
               })
             }
-            size="icon-sm"
+            size="dense"
+            iconOnly
             title="Dismiss until it recurs"
             variant="ghost"
           >

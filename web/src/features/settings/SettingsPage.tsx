@@ -214,7 +214,8 @@ function Body({
                       aria-label="All settings"
                       className="-ml-2"
                       onClick={page.back}
-                      size="icon-header"
+                      size="control"
+                      iconOnly
                       variant="ghost"
                     >
                       <ChevronLeftIcon />

@@ -188,7 +188,8 @@ function UserView({
             <Button
               aria-label="Delete"
               onClick={actions.remove}
-              size="icon-xs"
+              size="inline"
+              iconOnly
               title="Delete"
               variant="destructive"
             >
