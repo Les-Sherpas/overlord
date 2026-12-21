@@ -12,6 +12,7 @@ const MARKDOWN =
 function file(kind: "markdown" | "code" | "text" | "json" | "binary", text: string | null) {
   return {
     blob: null,
+    downloadable: true,
     kind,
     mtime: Date.UTC(2026, 10, 27, 10, 50),
     size: text?.length ?? 4096,

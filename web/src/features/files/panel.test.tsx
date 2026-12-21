@@ -30,6 +30,10 @@ const LOG = "/work/run.log";
 const PICTURE = "/work/Shot.png";
 const DOC = "/state/docs/reports/report.md";
 const DOC_NOTES = "/state/docs/reports/notes.md";
+const AT_LIMIT = "/work/at-limit.bin";
+const OVER_LIMIT = "/work/over-limit.bin";
+const LARGE_LOG = "/work/large.log";
+const DOWNLOAD_LIMIT = 175 * 1024 * 1024;
 const REPORT = [
   "# Report",
   "",
@@ -50,8 +54,25 @@ const Thumb: MarkdownImage = ({ name, src }) => <img alt={name} src={src} />;
 const WIDE = "/state/docs/design/wide.md";
 
 /** What overlordd answers for each file the panel reads. */
-const FILES: Record<string, { kind: string; body: string; truncated?: boolean }> = {
+const FILES: Record<
+  string,
+  { kind: string; body: string; truncated?: boolean; size?: number; downloadLimit?: number }
+> = {
   [BLOB]: { body: "\u0000\u0001", kind: "binary" },
+  [AT_LIMIT]: { body: "", downloadLimit: DOWNLOAD_LIMIT, kind: "binary", size: DOWNLOAD_LIMIT },
+  [OVER_LIMIT]: {
+    body: "",
+    downloadLimit: DOWNLOAD_LIMIT,
+    kind: "binary",
+    size: DOWNLOAD_LIMIT + 1,
+  },
+  [LARGE_LOG]: {
+    body: "started\n",
+    downloadLimit: DOWNLOAD_LIMIT,
+    kind: "text",
+    size: DOWNLOAD_LIMIT + 1,
+    truncated: true,
+  },
   [CODE]: { body: "one\ntwo\nthree\nfour\n", kind: "code" },
   [JSON_FILE]: { body: '{"a": [1, 2],\n"b": 3}', kind: "json" },
   [LOG]: { body: "started\nfailed\n", kind: "text" },
@@ -141,8 +162,11 @@ beforeEach(() => {
         headers: {
           "last-modified": new Date(Date.UTC(2026, 10, 27, 10, 50)).toUTCString(),
           "x-overlord-kind": file.kind,
-          "x-overlord-size": String(file.body.length),
+          "x-overlord-size": String(file.size ?? file.body.length),
           "x-overlord-truncated": file.truncated === true ? "1" : "0",
+          ...(file.downloadLimit === undefined
+            ? {}
+            : { "x-overlord-download-limit": String(file.downloadLimit) }),
         },
       });
     },
@@ -380,6 +404,26 @@ describe("the dock's Files tab", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByTestId("open").textContent).toBe(`${CODE}:null`);
+  });
+
+  it("offers downloads for a binary file at the server's maximum size", async () => {
+    layOut(1400);
+    renderDock({ file: AT_LIMIT, line: null });
+    const attachment = await screen.findByRole("link", { name: "Download at-limit.bin" });
+    const toolbar = screen.getByRole("link", { name: "Download" });
+    const href = `/api/files/read?path=${encodeURIComponent(AT_LIMIT)}&download=1`;
+    expect(attachment.getAttribute("href")).toBe(href);
+    expect(toolbar.getAttribute("href")).toBe(href);
+  });
+
+  it.each([
+    [OVER_LIMIT, "This file can't be shown here. It's too large to download."],
+    [LARGE_LOG, /first 2 MB shown, file too large to download/u],
+  ])("does not offer downloads for %s past the server limit", async (file, message) => {
+    layOut(1400);
+    renderDock({ file, line: null });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Download/u })).toBeNull();
   });
 
   it("offers a binary file for download, and says why a refused one can't open", async () => {

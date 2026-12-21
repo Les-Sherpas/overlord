@@ -171,12 +171,15 @@ export function fileFacts(file: OpenFile): string {
     file.kind === "json" ? "JSON" : `${file.kind.slice(0, 1).toUpperCase()}${file.kind.slice(1)}`;
   const lines = file.text === null ? null : linesOf(file.text).length;
   const at = file.mtime === null ? null : fullDateTime(file.mtime);
+  const preview = file.downloadable
+    ? "first 2 MB shown, download for the rest"
+    : "first 2 MB shown, file too large to download";
   return [
     kind,
     sizeWords(file.size),
     lines === null ? null : `${lines} lines`,
     at === null ? null : `modified ${at}`,
-    file.truncated ? "first 2 MB shown, download for the rest" : null,
+    file.truncated ? preview : null,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -242,6 +245,13 @@ export function FileBody({
   }
   if (file.kind === "image") {
     return <Picture blob={file.blob} name={name} />;
+  }
+  if (!file.downloadable) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        This file can't be shown here. It's too large to download.
+      </p>
+    );
   }
   return (
     <div className="flex flex-col items-start gap-3 text-sm">
