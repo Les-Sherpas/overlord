@@ -2,7 +2,6 @@
 //! --json` lists for the providers of `<agent dir>/models.yml`, and the override file.
 
 use crate::catalog::CatalogEntry;
-use crate::model::thinking::ThinkingLevel;
 use crate::session_files::session::SessionModel;
 use crate::swarm::models::{
     Catalog, CatalogModels, SessionModels, enabled_models, fetch_catalog, thinking_note,
@@ -13,10 +12,7 @@ use tempfile::TempDir;
 
 fn entry(provider: &str, id: &str, thinking: &[&str]) -> CatalogEntry {
     CatalogEntry {
-        thinking: thinking
-            .iter()
-            .map(|s| ThinkingLevel::parse(s).unwrap())
-            .collect(),
+        thinking: thinking.iter().map(|s| (*s).to_owned()).collect(),
         ..CatalogEntry::new(provider, id)
     }
 }
@@ -180,7 +176,9 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
     let path = dir.path().join("catalog.json");
     std::fs::write(
         &path,
-        r#"{"models":[{"provider":"mimic","id":"opus","thinking":["low","medium","high","xhigh"]},
+        r#"{"models":[{"provider":"mimic","id":"opus","thinking":["low","medium","high","xhigh","persistent"]},
+            {"provider":"mimic","id":"variant","thinking":["persistent"]},
+            {"provider":"mimic","id":"variant:persistent","thinking":[]},
             {"provider":"mimic","id":"plain","thinking":[]}]}"#,
     )
     .unwrap();
@@ -204,6 +202,23 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
         models.resolve("mimic/plain:high").await.unwrap(),
         run("mimic/plain", Some("off"))
     );
+    let enabled = enabled_models(&fetch_catalog(&models.env).await.unwrap());
+    for (selector, want) in [
+        (
+            "mimic/opus:persistent",
+            run("mimic/opus", Some("persistent")),
+        ),
+        (
+            "mimic/variant:persistent",
+            run("mimic/variant:persistent", None),
+        ),
+    ] {
+        // Both provider fallback and dead-session restart must be able to restore the saved selector.
+        validate_model(selector, &enabled).unwrap();
+        assert_eq!(thinking_note(selector, &enabled).unwrap(), None);
+        assert_eq!(models.resolve(selector).await.unwrap(), want);
+    }
+    assert!(refused(validate_model("mimic/plain:persistent", &enabled)));
     // `inherit` names no level: the session's own stays.
     assert_eq!(
         models.resolve("mimic/opus:inherit").await.unwrap(),

@@ -29,6 +29,7 @@ use crate::api::schema::{self, MaybeProject, wire_name};
 use crate::api::session_tree::rewind_tree;
 use crate::api::system_prompt::{OverlordTexts, SessionSystemPrompt, label_system_prompt};
 use crate::catalog::split;
+use crate::model::thinking::ThinkingLevel;
 use crate::profile::Role;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::store::overrides::drop_override;
@@ -271,7 +272,7 @@ fn selector_of(body: &schema::ModelBody) -> Result<(String, Option<&str>), Error
     if let Some(model) = body.model.as_deref().filter(|m| !m.trim().is_empty()) {
         let (picked, level) = split(model)
             .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(model))))?;
-        return Ok((picked, level.map(|level| level.name())));
+        return Ok((picked, level.map(ThinkingLevel::name)));
     }
     match (&body.provider, &body.model_id) {
         (Some(provider), Some(model_id)) => Ok((

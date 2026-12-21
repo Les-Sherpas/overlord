@@ -1,7 +1,6 @@
-use super::resolve::served_levels;
 use super::*;
 use crate::model::thinking::ThinkingLevel::{
-    Auto, High, Inherit, Low, Max, Medium, Minimal, Off, Xhigh,
+    self, Auto, High, Inherit, Low, Max, Medium, Minimal, Off, Xhigh,
 };
 use crate::models_file::ModelConfig;
 use overlord_core::exec::{FakeExec, Ran};
@@ -12,7 +11,7 @@ const REASONING: [ThinkingLevel; 5] = [Minimal, Low, Medium, High, Xhigh];
 /// `provider/id` serving `levels`.
 fn entry(provider: &str, id: &str, levels: &[ThinkingLevel]) -> CatalogEntry {
     CatalogEntry {
-        thinking: levels.to_vec(),
+        thinking: levels.iter().map(|l| l.name().to_owned()).collect(),
         ..CatalogEntry::new(provider, id)
     }
 }
@@ -31,7 +30,7 @@ fn catalog() -> Catalog {
     }
 }
 
-fn resolved(selector: &str) -> (String, Option<ThinkingLevel>) {
+fn resolved(selector: &str) -> (String, Option<String>) {
     let r = resolve(&catalog(), selector).unwrap();
     (format!("{}/{}", r.provider, r.id), r.level)
 }
@@ -80,14 +79,14 @@ fn a_tail_resolves_when_unique_and_a_bare_unknown_or_ambiguous_one_is_refused() 
         resolved("deepseek/deepseek-v4-pro-0813:high"),
         (
             "openrouter/deepseek/deepseek-v4-pro-0813".to_owned(),
-            Some(High)
+            Some("high".to_owned())
         )
     );
     assert_eq!(
         resolved("~deepseek/deepseek-flash-latest:max"),
         (
             "openrouter/~deepseek/deepseek-flash-latest".to_owned(),
-            Some(Max)
+            Some("max".to_owned())
         )
     );
     assert_eq!(
@@ -137,19 +136,17 @@ fn an_empty_selector_is_the_first_model_of_the_first_provider() {
 #[test]
 fn clamp_keeps_a_served_level_else_the_nearest_below_else_the_lowest() {
     let three = entry("p", "m", &[Low, High, Max]);
-    assert_eq!(served_levels(&three), [Low, High, Max]);
-    assert_eq!(clamp(&three, High), Some(High));
-    assert_eq!(clamp(&three, Medium), Some(Low));
-    assert_eq!(clamp(&three, Xhigh), Some(High));
-    assert_eq!(clamp(&three, Minimal), Some(Low));
+    assert_eq!(clamp_to(&three.thinking, High), Some(High));
+    assert_eq!(clamp_to(&three.thinking, Medium), Some(Low));
+    assert_eq!(clamp_to(&three.thinking, Xhigh), Some(High));
+    assert_eq!(clamp_to(&three.thinking, Minimal), Some(Low));
     for passing in [Off, Auto, Inherit] {
-        assert_eq!(clamp(&three, passing), Some(passing));
+        assert_eq!(clamp_to(&three.thinking, passing), Some(passing));
     }
-    let plain = entry("p", "plain", &[]);
-    assert_eq!(clamp(&plain, High), None);
-    assert_eq!(clamp(&plain, Off), Some(Off));
+    assert_eq!(clamp_to(&[], High), None);
+    assert_eq!(clamp_to(&[], Off), Some(Off));
     let mimic = entry("mimic", "m", &REASONING);
-    assert_eq!(clamp(&mimic, Max), Some(Xhigh));
+    assert_eq!(clamp_to(&mimic.thinking, Max), Some(Xhigh));
 }
 
 /// `omp models --json` as omp 19.4 prints it (verified fact 2): a built-in with `thinking` and `compat` null, and a
@@ -174,10 +171,16 @@ fn an_omp_listing_parses_with_its_served_levels_and_tool_choice() {
 #[test]
 fn a_model_of_another_kind_or_malformed_is_skipped_and_garbage_refused() {
     let text = r#"{"models":[{"provider":"p","kind":"embedding","id":"e"},{"provider":"p","id":"bare"},
-        {"provider":"x"},null,{"provider":"p","kind":"chat","id":"c","thinking":["low",3,"hig","max"]}]}"#;
+        {"provider":"x"},null,{"provider":"p","kind":"chat","id":"c","thinking":["low",3,"future-effort","max"]}]}"#;
     assert_eq!(
         parse(text).unwrap(),
-        [CatalogEntry::new("p", "bare"), entry("p", "c", &[Low, Max])]
+        [
+            CatalogEntry::new("p", "bare"),
+            CatalogEntry {
+                thinking: ["low", "future-effort", "max"].map(str::to_owned).to_vec(),
+                ..CatalogEntry::new("p", "c")
+            }
+        ]
     );
     assert!(parse("not json").is_err());
     assert_eq!(
@@ -267,7 +270,10 @@ async fn the_catalog_is_what_omp_lists_of_the_providers_models_yml_names_run_con
     let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
     let catalog = load_with(&env, &exec, &CatalogCache::new()).await.unwrap();
     assert_eq!(keys(&catalog), ["fake/m", "fake/plain"]);
-    assert_eq!(catalog.entries[0].thinking, REASONING.to_vec());
+    assert_eq!(
+        catalog.entries[0].thinking,
+        REASONING.map(ThinkingLevel::name)
+    );
     let calls = exec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].argv, ["/opt/omp", "models", "--json"]);

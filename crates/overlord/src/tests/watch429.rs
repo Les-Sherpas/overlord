@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use crate::catalog::CatalogEntry;
-use crate::model::thinking::ThinkingLevel::{High, Low, Max};
 use crate::rpc::backend::BoxFuture;
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::tickets::{NewTicket, add};
@@ -524,11 +523,11 @@ fn the_ticket_body_says_the_mimic_source_is_unavailable_after_three_failed_reads
 fn catalog() -> Catalog {
     enabled_models(&[
         CatalogEntry {
-            thinking: vec![Low, High, Max],
+            thinking: ["low", "high", "max"].map(str::to_owned).to_vec(),
             ..CatalogEntry::new("mimic", "auto")
         },
         CatalogEntry {
-            thinking: vec![Low, Max],
+            thinking: ["low", "max"].map(str::to_owned).to_vec(),
             ..CatalogEntry::new("anthropic", "claude-opus-5-5")
         },
     ])

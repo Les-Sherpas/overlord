@@ -16,7 +16,6 @@ use crate::api::{ApiDeps, Verbs};
 use crate::catalog::CatalogEntry;
 use crate::config::row::{VALUE, is_changed, visible_rows};
 use crate::config::settings;
-use crate::model::thinking::ThinkingLevel;
 use crate::secrets::age::tests::throwaway_recipient;
 use api_support::{As, Fixture, KEY, Session, T0, TOKEN, app, audit_rows, send, sign_in};
 use axum::Router;
@@ -100,7 +99,7 @@ fn api(setup: Setup) -> Api {
         Box::pin(async {
             Ok(vec![
                 CatalogEntry {
-                    thinking: vec![ThinkingLevel::Low],
+                    thinking: vec!["low".to_owned()],
                     ..CatalogEntry::new("p", "a")
                 },
                 CatalogEntry {
