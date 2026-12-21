@@ -695,7 +695,9 @@ export const TicketPanelPullRequests: Story = {
   args: { shown: "docs-sweep", snapshot: LINKS_SNAPSHOT },
   play: async ({ canvasElement }) => {
     const panel = await within(canvasElement).findByRole("region", { name: "Pull requests" });
-    await expect(within(panel).getByRole("link", { name: /^overlord #1080/u })).toBeTruthy();
+    await expect(
+      within(panel).getByRole("link", { name: /^Pull request overlord #1080/u }),
+    ).toBeTruthy();
     await expect(within(panel).getByText("biome")).toBeTruthy();
   },
 };

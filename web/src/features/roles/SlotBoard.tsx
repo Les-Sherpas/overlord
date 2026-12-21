@@ -49,11 +49,18 @@ function SlotLine({ slot, now }: { readonly slot: SlotRow; readonly now: number 
       <span
         className={`w-16 shrink-0 font-mono text-xl leading-none font-semibold max-sm:w-auto ${called ? "text-ok" : "text-foreground"}`}
       >
-        {entry.number}
+        <span className="sr-only">Merge slot</span> {entry.number}
       </span>
       <span className="min-w-0 flex-1 max-sm:col-span-2 max-sm:row-start-2">
         <span className="block truncate max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]">
-          <span className="font-medium text-foreground">{entry.target}</span>
+          <span className="font-medium text-foreground">
+            {slot.pr === null ? null : (
+              <>
+                <span className="sr-only">Pull request</span>{" "}
+              </>
+            )}
+            {entry.target}
+          </span>
           <span className="text-muted-foreground">{` · ${entry.owner}`}</span>
         </span>
         {entry.offDefault === "" ? null : (

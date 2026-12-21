@@ -188,8 +188,12 @@ export type LinkDetail = {
   readonly endedUnmerged: boolean;
   /** `les-sherpas/overlord into main`: the whole repository and the base. */
   readonly target: string;
-  /** `Merge slot #86 called to merge`; null with no slot. */
+  /** `Merge slot #86 called to merge`, the slot line's accessible text; null with no slot. */
   readonly slot: string | null;
+  /** The slot's number alone, `#86`, drawn as its tag (never as a pull request's link); null with no slot. */
+  readonly slotNumber: string | null;
+  /** The slot's state in words, `called to merge`, drawn after its tag; null with no slot. */
+  readonly slotState: string | null;
   /** The slot's self-review on its head: `self-review: clean`, `self-review: 2 open`, `no self-review`; null with no slot. */
   readonly selfReview: string | null;
   /** The tool, head and summary of that self-review (`omp-review on abc1234: …`); null with none recorded. */
@@ -238,6 +242,8 @@ export function linkDetail(link: TaskLink): LinkDetail {
         ? null
         : `${link.self_review.tool} on ${link.self_review.sha.slice(0, 7)}: ${link.self_review.summary}`,
     slot: link.slot === null ? null : `Merge slot #${link.slot} ${slotWords(link.slot_state)}`,
+    slotNumber: link.slot === null ? null : `#${link.slot}`,
+    slotState: link.slot === null ? null : slotWords(link.slot_state),
     state: linkStateWords(link.state),
     target: link.base === "" ? link.repo : `${link.repo} into ${link.base}`,
     title: `${repoName(link.repo)} ${linkLabel(link)}`,

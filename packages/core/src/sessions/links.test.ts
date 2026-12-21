@@ -150,6 +150,8 @@ describe("a link in the ticket panel", () => {
       selfReview: "self-review: 2 open",
       selfReviewTitle: "omp-review on abc1234: Fixed both; left a nit in the docs.",
       slot: "Merge slot #86 granted, ready to merge",
+      slotNumber: "#86",
+      slotState: "granted, ready to merge",
       state: "open",
       target: "les-sherpas/overlord into main",
       title: "overlord #1077",
@@ -163,6 +165,8 @@ describe("a link in the ticket panel", () => {
       selfReview: null,
       selfReviewTitle: null,
       slot: null,
+      slotNumber: null,
+      slotState: null,
     });
   });
 

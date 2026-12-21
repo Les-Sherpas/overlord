@@ -1,13 +1,15 @@
 import type { TaskLink } from "@overlord/api/client/types.gen";
 import { type FailedCheckView, linkDetail, NO_LINKS } from "@overlord/core/sessions/links";
 import { CircleXIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Tip } from "@/components/atoms/Tooltip";
 import { CiProgress } from "./CiProgress";
+import { MergeSlotTag } from "./MergeSlotTag";
 
 const LINK =
   "rounded-sm text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
 
-function ExternalLink({ href, children }: { readonly href: string; readonly children: string }) {
+function ExternalLink({ href, children }: { readonly href: string; readonly children: ReactNode }) {
   return (
     <a className={LINK} href={href} rel="noreferrer" target="_blank">
       {children}
@@ -48,25 +50,45 @@ function FailedCheck({ check }: { readonly check: FailedCheckView }) {
   );
 }
 
+/**
+ * One pull request: its title (`overlord #1077`) as a primary link, a screen reader hearing "pull request" before it;
+ * its merge slot on a line of its own as a `MergeSlotTag` and the slot's state, so the two numbers never read alike.
+ */
 function LinkEntry({ link }: { readonly link: TaskLink }) {
   const detail = linkDetail(link);
+  const title = (
+    <>
+      {link.pr === null ? null : (
+        // The space stays outside the hidden word: an accessible name trims each element's text.
+        <>
+          <span className="sr-only">Pull request</span>{" "}
+        </>
+      )}
+      {detail.title}
+    </>
+  );
   return (
     <li className="flex min-w-0 flex-col gap-0.5" data-slot="ticket-link">
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-        <span className="font-medium font-mono">
-          {detail.url === null ? (
-            detail.title
-          ) : (
-            <ExternalLink href={detail.url}>{detail.title}</ExternalLink>
-          )}
+        <span className="font-medium font-mono tabular-nums">
+          {detail.url === null ? title : <ExternalLink href={detail.url}>{title}</ExternalLink>}
         </span>
         <span className="text-muted-foreground text-xs">{detail.state}</span>
       </span>
       <span className="min-w-0 truncate font-mono text-muted-foreground text-xs">
         {detail.target}
       </span>
-      {detail.slot === null ? null : (
-        <span className="text-muted-foreground text-xs">{detail.slot}</span>
+      {detail.slotNumber === null ? null : (
+        <span
+          className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground text-xs"
+          data-slot="ticket-link-slot"
+        >
+          <span aria-hidden="true" className="inline-flex items-center gap-x-1.5">
+            <MergeSlotTag number={detail.slotNumber} />
+            <span>{detail.slotState}</span>
+          </span>
+          <span className="sr-only">{detail.slot}</span>
+        </span>
       )}
       {detail.selfReview === null ? null : (
         <Tip text={detail.selfReviewTitle ?? undefined}>

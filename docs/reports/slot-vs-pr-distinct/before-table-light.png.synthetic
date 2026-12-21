@@ -1,0 +1,1 @@
+Captured from the Storybook stories Pages/Sessions/TicketsPage (EveryPrState, TicketPanelPullRequests) in headless Chromium, before (origin/main) and after this change; every row, title, number and repository is the stories' hand-written fixture (packages/api testing snapshot.json, web/src/features/sessions/fixtures.ts), no real data.
