@@ -64,7 +64,11 @@ usage() { die 64 "overlord-mac-vault: $1"; }
 
 [ -n "$helper" ] && [ -x "$helper" ] || usage "OVERLORD_MAC_HELPER_BIN names no helper: overlord-mac-helper runs this script"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-vault.XXXXXX") || die 6 "failed: cannot make a temp directory"
-trap 'rm -rf "$tmp"' EXIT
+# The EXIT trap is the main process's alone: decrypt's watchdog, TERMed just after it forked, can take the signal before
+# bash has reset the traps it inherited and would run this one, deleting $tmp under the main process. $$ is the main
+# process in every subshell, and bash 3.2 has no $BASHPID, so the trap asks a child for its parent's pid.
+in_main_process() { [ "$(exec sh -c 'echo "$PPID"')" = "$$" ]; }
+trap 'in_main_process && rm -rf "$tmp"' EXIT
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
