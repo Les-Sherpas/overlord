@@ -1662,4 +1662,55 @@ describe("compaction", () => {
     expect(state.compactions).toHaveLength(0);
     expect(state.entries.at(-1)?.role).toBe("compaction");
   });
+
+  it("a committed line drops one pass, never a later one whose own line has not arrived", () => {
+    let state = fold(
+      initial([]),
+      agentFrame(1, { type: "auto_compaction_start", reason: "threshold", action: "context-full" }),
+      AT,
+    );
+    state = fold(
+      state,
+      agentFrame(2, {
+        type: "auto_compaction_end",
+        action: "context-full",
+        aborted: false,
+        willRetry: false,
+      }),
+      AT,
+    );
+    // Pass 1's committed line lands and draws it; its live row drops.
+    state = fold(
+      state,
+      entryFrame("100:9:e1", {
+        at: AT,
+        compaction: { method: "soft", outcome: "done" },
+        id: "e1",
+        key: null,
+        role: "compaction",
+        text: "",
+        ts: null,
+      }),
+      AT,
+    );
+    expect(state.compactions).toHaveLength(0);
+    // Pass 2 runs and commits; its own line has not arrived.
+    state = fold(
+      state,
+      agentFrame(3, { type: "auto_compaction_start", reason: "idle", action: "handoff" }),
+      AT,
+    );
+    state = fold(
+      state,
+      agentFrame(4, {
+        type: "auto_compaction_end",
+        action: "handoff",
+        aborted: false,
+        willRetry: false,
+      }),
+      AT,
+    );
+    // Pass 1's committed line must not drop pass 2's done row, which still needs its row until its line lands.
+    expect(state.compactions.filter((c) => c.outcome === "done")).toHaveLength(1);
+  });
 });

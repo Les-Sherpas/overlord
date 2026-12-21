@@ -106,8 +106,9 @@ function RunningCompaction({
   const reading = useContextReading(session, project);
   const now = useNow();
   return (
+    // No body while it runs: there is no outcome and no summary yet, and a body would open to the "compacted" prose
+    // before the pass committed. The row is the line, the spinner, the context share and the elapsed time.
     <EventLine
-      body={<CompactionBody compaction={compaction} />}
       detail={detailOf(compaction)}
       icon={<Spinner />}
       lead="Compacting the conversation"

@@ -556,12 +556,10 @@ export function fold(state: ChatState, frame: SessionEventFrame, at: number): Ch
  * was drawn from somewhere else: the transcript read, or another frame. An injected notice has no key and no repeat.
  */
 function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatState {
-  // A committed compaction's line replaces the live pass that drew it. Its line carries no key, so it never joins
-  // through the key path below.
+  // A committed compaction's line replaces the live pass that drew it: its own line draws the pass. Its line carries
+  // no key, so it never joins through the key path below.
   const compactions =
-    entry.role === "compaction"
-      ? reconcileCompactions(state.compactions, [...state.entries, entry])
-      : state.compactions;
+    entry.role === "compaction" ? dropCommittedCompaction(state.compactions) : state.compactions;
   if (entry.key === null) {
     return { ...state, compactions, entries: [...state.entries, entry] };
   }
@@ -584,31 +582,14 @@ function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatSt
 }
 
 /**
- * The live passes `entries` does not already draw: a `compaction` entry draws a committed pass, so the oldest done
- * passes drop with as many lines as arrived. An aborted, skipped or failed pass writes no line and always stays.
+ * The live passes a committed `compaction` line leaves: that line draws the pass it records, so the oldest done live
+ * pass drops with it. One line, one pass — the count is the line just read, never the lines already drawn — else a
+ * later pass's end would drop a done row whose own line has not arrived. An aborted, skipped or failed pass writes no
+ * line and always stays.
  */
-function reconcileCompactions(
-  live: readonly LiveCompaction[],
-  entries: readonly TranscriptEntry[],
-): readonly LiveCompaction[] {
-  let lines = 0;
-  for (const entry of entries) {
-    if (entry.role === "compaction") {
-      lines += 1;
-    }
-  }
-  if (lines === 0) {
-    return live;
-  }
-  const kept: LiveCompaction[] = [];
-  for (const pass of live) {
-    if (pass.outcome === "done" && lines > 0) {
-      lines -= 1;
-      continue;
-    }
-    kept.push(pass);
-  }
-  return kept;
+function dropCommittedCompaction(live: readonly LiveCompaction[]): readonly LiveCompaction[] {
+  const at = live.findIndex((pass) => pass.outcome === "done");
+  return at === -1 ? live : live.toSpliced(at, 1);
 }
 
 function foldAgent(state: ChatState, event: AgentEvent, arrived: number): ChatState {
@@ -673,11 +654,7 @@ function foldAgent(state: ChatState, event: AgentEvent, arrived: number): ChatSt
       if (compactions === null) {
         return state;
       }
-      return {
-        ...state,
-        compactionSeq: seq,
-        compactions: reconcileCompactions(compactions, state.entries),
-      };
+      return { ...state, compactionSeq: seq, compactions };
     }
   }
 }

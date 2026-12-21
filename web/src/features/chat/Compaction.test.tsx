@@ -92,6 +92,8 @@ describe("CompactionRow", () => {
     expect(await within(running).findByText(/context 88% used/u)).toBeTruthy();
     // The elapsed time counts from the entry's own time (1700000000000, long past: a whole number of seconds).
     expect(running.textContent).toMatch(/\d+s/u);
+    // A running pass committed nothing: it never reads as compacted, and has no body to claim it.
+    expect(running.textContent).not.toContain("Compacted");
   });
 
   it("shows a running pass with no context reading as a plain running state", () => {
