@@ -2,6 +2,14 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.8.2](https://github.com/Les-Sherpas/overlord/compare/v17.8.1...v17.8.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **chat:** pass OMP picker effort through unchanged ([#444](https://github.com/Les-Sherpas/overlord/issues/444)) ([f28f97a](https://github.com/Les-Sherpas/overlord/commit/f28f97ab27c77f9f978807a53f3ad265f8030add))
+* **models:** use native OMP providers throughout Overlord ([#446](https://github.com/Les-Sherpas/overlord/issues/446)) ([b37602a](https://github.com/Les-Sherpas/overlord/commit/b37602adb979e161c55a35c31e5f4280ca18f7c3))
+
 ## [17.8.1](https://github.com/Les-Sherpas/overlord/compare/v17.8.0...v17.8.1) (2026-12-21)
 
 
