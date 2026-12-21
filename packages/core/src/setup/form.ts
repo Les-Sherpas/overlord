@@ -1,4 +1,4 @@
-import type { Preflight, WorkspaceListing } from "@overlord/api/client/types.gen";
+import type { Models, Preflight, WorkspaceListing } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { modelsQuery } from "@overlord/api/models";
 import { useConnectMimic, useCreateWorkspace } from "@overlord/api/setup/writes";
@@ -6,7 +6,7 @@ import { NO_VOCAB } from "@overlord/api/vocab";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { word } from "../vocab";
-import { MIMIC_DEFAULT_URL, modelFor, passes, selectorOf } from "./model";
+import { MIMIC_DEFAULT_URL, modelFor, passes } from "./model";
 import { nameProblem, type Outcome, randomName } from "./steps";
 
 /** Whole seconds since `running` turned true, 0 while it is false. */
@@ -46,8 +46,16 @@ function blockerOf(
   return nameError === null ? null : "Fix the name to continue.";
 }
 
+/** The setup preflight established that Mimic isn't usable; don't offer stale OMP entries for it. */
+function withoutMimic(listed: Models): Models {
+  return {
+    ...listed,
+    models: listed.models.filter((model) => !model.startsWith("mimic/")),
+  };
+}
+
 /**
- * The setup form's state: the model (the preferred one unless another is picked), the workspace's name (picked for the
+ * The setup form's state: the model (the first in OMP's available list unless picked), the workspace's name (picked for the
  * user) and the create. "Create and start" waits for a session host that answers, a model, and a name nobody has. A
  * refusal after the main session started leaves a workspace recorded: it is handed on as the outcome only when the
  * workspaces read after it hold the key, and the form then says nothing more; a refusal before anything started stays
@@ -72,7 +80,12 @@ export function useSetupForm({
   const [unsure, setUnsure] = useState(false);
   const data = check.data;
   const modelsOk = data !== undefined && passes(data, "models");
-  const models = useQuery({ ...modelsQuery, enabled: modelsOk, retry: false });
+  const models = useQuery({
+    ...modelsQuery,
+    enabled: modelsOk,
+    retry: false,
+    ...(data?.mimic === "connected" ? {} : { select: withoutMimic }),
+  });
   const model = modelFor(data, models.data?.models, picked);
   const nameError = nameProblem(name, project, workspaces);
   const create = useCreateWorkspace(project, {
@@ -104,7 +117,7 @@ export function useSetupForm({
     shuffle: () => setName((n) => randomName(workspaces, Math.random, n)),
     submit: () => {
       if (!blocked && !create.isPending) {
-        create.mutate({ model: selectorOf(model), name: name.trim() });
+        create.mutate({ model, name: name.trim() });
       }
     },
     unsure,

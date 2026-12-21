@@ -184,7 +184,7 @@ impl ShellSpec {
             script.push('"');
         }
         script.push_str(" \"$SHELL\" -l");
-        self.program = "/bin/sh".to_owned();
+        "/bin/sh".clone_into(&mut self.program);
         self.args = vec!["-c".to_owned(), script, "overlord-terminal".to_owned()];
         let mut child_env: BTreeMap<String, String> = env
             .vars()

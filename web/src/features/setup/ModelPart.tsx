@@ -267,7 +267,7 @@ export function ModelPart({
           <CircleCheck aria-hidden className="size-5 text-ok-core" />
           Connected through Mimic{data.mimicUrl === undefined ? "" : ` at ${data.mimicUrl}`}
         </p>
-      ) : data.mimic === "no-account" ? (
+      ) : modelsOk ? null : data.mimic === "no-account" ? (
         <ConnectClaudeAccount project={project} />
       ) : (
         <MimicForm data={data} />

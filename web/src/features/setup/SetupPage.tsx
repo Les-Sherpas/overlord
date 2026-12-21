@@ -135,10 +135,14 @@ function SetupForm({
       }}
     >
       <Part
-        description="overlord runs every session through Mimic, the one model gateway. Give it Mimic's address and key."
+        description="Choose a model available to OMP. You can connect Mimic here or sign in to a provider with OMP."
         grow
         step={1}
-        title="Connect Mimic"
+        title={
+          check.data?.checks.some((c) => c.id === "models" && c.ok)
+            ? "Choose a model"
+            : "Connect Mimic"
+        }
       >
         <ModelPart
           model={model}

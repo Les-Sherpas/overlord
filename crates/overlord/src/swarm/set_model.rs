@@ -23,7 +23,7 @@ use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
 use crate::role_models::launch_model;
 use crate::session_files::session::SessionModel;
-use crate::session_host::{AgentProcess, Launch, PROGRAM, SessionPane, agent_pid, argv_model};
+use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model};
 use crate::store::overrides::drop_override;
 use crate::store::sessions;
 use crate::store::sessions::{
@@ -248,7 +248,8 @@ enum Live {
     Running {
         target: Target,
         pane_id: String,
-        pane: SessionPane,
+        program: Option<String>,
+        session: Option<String>,
         named: Option<SessionModel>,
     },
     Back(Value),
@@ -308,7 +309,8 @@ async fn live_target(
     Ok(Live::Running {
         target,
         pane_id,
-        pane,
+        program: pane.session,
+        session: pane.env_session.and_then(|s| s.value),
         named,
     })
 }
@@ -420,31 +422,31 @@ async fn relaunch_model(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p, named) =
+    let (target, pane_id, program, session, named) =
         match live_target(s, key, name, model, recording, options).await? {
             Live::Back(result) => return Ok(result),
             Live::Running {
                 target,
                 pane_id,
-                pane,
+                program,
+                session,
                 named,
-            } => (target, pane_id, pane, named),
+            } => (target, pane_id, program, session, named),
         };
-    let session = p.env_session.as_ref().and_then(|s| s.value.clone());
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
-    if p.session.is_none() && pid.is_none() {
+    if program.is_none() && pid.is_none() {
         let why = format!("no agent runs in {pane_id}");
         return bring_back(s, key, name, model, recording, &why).await;
     }
     let (Some(session), Some(pid), true) = (
         session.clone().filter(|s| !s.is_empty()),
         pid,
-        p.session.as_deref() == Some(PROGRAM),
+        program.as_deref() == Some(PROGRAM),
     ) else {
         return Err(Error::refused(format!(
             "no session to keep in {pane_id} (agent {}, session {}, pid {})",
-            quoted_or_none(p.session.as_deref()),
+            quoted_or_none(program.as_deref()),
             quoted_or_none(session.as_deref()),
             pid_or_none(pid)
         )));
@@ -544,37 +546,32 @@ pub async fn restart_session(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p, named) =
+    let (target, pane_id, program, session, named) =
         match live_target(s, key, name, model.unwrap_or(""), recording, options).await? {
             Live::Back(result) => return Ok(result),
             Live::Running {
                 target,
                 pane_id,
-                pane,
+                program,
+                session,
                 named,
-            } => (target, pane_id, pane, named),
+            } => (target, pane_id, program, session, named),
         };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
-    if pid.is_some() || p.session.is_some() {
+    if pid.is_some() || program.is_some() {
         if !options.force {
             return Err(Error::refused(format!(
                 "{name}'s pane {pane_id} still runs an agent ({}, pid {}); use set-model, or pass --force to stop \
                  and relaunch it",
-                quoted_or_none(p.session.as_deref()),
+                quoted_or_none(program.as_deref()),
                 pid_or_none(pid)
             )));
         }
-        let (Some(session), Some(running)) = (
-            p.env_session
-                .as_ref()
-                .and_then(|s| s.value.clone())
-                .filter(|s| !s.is_empty()),
-            running,
-        ) else {
+        let (Some(session), Some(running)) = (session.filter(|s| !s.is_empty()), running) else {
             return Err(Error::refused(format!(
                 "no session to keep in {pane_id} (agent {}, pid {})",
-                quoted_or_none(p.session.as_deref()),
+                quoted_or_none(program.as_deref()),
                 pid_or_none(pid)
             )));
         };
@@ -608,7 +605,7 @@ pub async fn restart_session(
         )
         .await;
     }
-    let session = match p.env_session.as_ref().and_then(|s| s.value.clone()) {
+    let session = match session {
         Some(session) => Some(session),
         None => sessions::session_file_of(&s.db(), key, name)?,
     };
