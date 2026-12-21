@@ -71,7 +71,18 @@ export function proseAsk(text: string): string | undefined {
 
 /** Action labels that answer a decision rather than drive a visual (a range, a series, a view). */
 const DECISION_ACTION =
-  /\b(?:approve|reject|confirm|accept|decline|deny|allow|yes|no|go|choose|pick|decide|merge|ship|cancel)\b/iu;
+  /\b(?:approve|reject|confirm|accept|decline|deny|allow|yes|no|go ahead|merge|ship|deploy|release|publish|send|delete|cancel)\b/iu;
+
+/** The human-readable text of a lens's `actions` (labels, titles, texts), not their ids or payloads. */
+function actionLabels(actions: unknown): string[] {
+  if (!Array.isArray(actions)) return typeof actions === "string" ? [actions] : [];
+  return actions.flatMap((a) => {
+    if (typeof a === "string") return [a];
+    if (typeof a !== "object" || a === null) return [];
+    const r = a as Record<string, unknown>;
+    return [r["label"], r["title"], r["text"]].filter((v): v is string => typeof v === "string");
+  });
+}
 
 /**
  * Whether a `lens_set` puts a question to the user: the `decision` template, a title or body in a banned asking phrasing or
@@ -85,8 +96,7 @@ export function lensPosesQuestion(args: Readonly<Record<string, unknown>>): bool
   if (words.some((w) => proseAsk(w) !== undefined || /\?\s*$/u.test(w.trim()))) {
     return true;
   }
-  const actions = args["actions"];
-  return actions !== undefined && DECISION_ACTION.test(JSON.stringify(actions));
+  return actionLabels(args["actions"]).some((l) => DECISION_ACTION.test(l));
 }
 
 /** Everything a turn writes that a user could read as a prompt: its chat text and the body of any published or filed document. */

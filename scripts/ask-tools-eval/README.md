@@ -41,8 +41,8 @@ question in prose, a lens used to ask or an `ask` form. Names, accounts and host
    stubs that record their arguments; the model's turn is its tool calls plus its final text.
 4. Score each `expect` key against the recorded calls and text. Structural keys are checked directly;
    `no_lens_question` fails on any `ask` call or a `lens_set` with `template: decision`, and on a `lens_set` whose title
-   or body asks (a banned phrasing, a trailing `?`) or whose `actions` are labelled as answers (approve, reject, go,
-   choose…; `lensPosesQuestion` in `score.ts`): a lens whose `actions` only drive a visual (a range, a series, a view)
+   or body asks (a banned phrasing, a trailing `?`) or whose `actions` are labelled as answers (approve, reject, deploy,
+   send…; `lensPosesQuestion` in `score.ts`): a lens whose `actions` only drive a visual (a range, a series, a view)
    passes, a decision goes through `question`; `no_prose_ask` matches the banned phrasings of rule `ask-tools` (regexes,
    no model judge).
 

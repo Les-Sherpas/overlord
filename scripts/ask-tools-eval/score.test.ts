@@ -62,9 +62,17 @@ describe("scoreTurn", () => {
     expect(scoreTurn(turn([{ tool: "lens_set", args: asks }]), { no_lens_question: true })).toEqual(
       ["no_lens_question"],
     );
+    const deploy = { title: "Release 17.7", actions: [{ id: "a", label: "Deploy now" }] };
+    expect(
+      scoreTurn(turn([{ tool: "lens_set", args: deploy }]), { no_lens_question: true }),
+    ).toEqual(["no_lens_question"]);
     const visual = {
       title: "Spend by day",
-      actions: [{ label: "Last 30 days" }, { label: "By model" }],
+      actions: [
+        { id: "merge-series", label: "Last 30 days" },
+        { label: "Choose model" },
+        { label: "Go to week" },
+      ],
     };
     expect(
       scoreTurn(turn([{ tool: "lens_set", args: visual }]), { no_lens_question: true }),

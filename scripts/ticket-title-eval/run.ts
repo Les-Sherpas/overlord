@@ -3,7 +3,7 @@
  * title eval (`just ticket-title-eval`). For each request of cases.json one model call through `omp -p` (bare: no tool,
  * skill, rule or session) whose system text is the `title` parameter's help, `crates/overlord/templates/ticket-title.md`
  * by default (`baseline-prompt.txt` is the help before this eval existed). The titles are wrapped at the Task column's
- * width (`wrap.ts`) and scored (`score.ts`); exit 1 when a title breaks a rule of the help (over 60 characters, 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term of its case missing) or more than 3 titles pass 40 characters.
+ * width (`wrap.ts`) and scored (`score.ts`); exit 1 when a title breaks a rule of the help (over 60 characters, 3 lines, parentheses, menu path, rationale, slug, PR number, filler, a key term of its case missing) or more than 4 titles pass 40 characters.
  */
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
