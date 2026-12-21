@@ -5884,7 +5884,7 @@ mod tests {
     fn step_138_clears_open_session_turn_started_cards_and_drops_will_not_fire() {
         let conn = Connection::open_in_memory().unwrap();
         // Migrate to the step before 138: the schema still has the `will_not_fire` column (added by 137).
-        crate::migrate(&conn, &super::MIGRATIONS[..138]).unwrap();
+        crate::migrate(&conn, &super::MIGRATIONS[..137]).unwrap();
         // Insert cards directly, without seeding the parent ticket.
         conn.pragma_update(None, "foreign_keys", false).unwrap();
         for name in ["probe:session-turn-started", "probe:ticket-closed"] {
