@@ -440,7 +440,7 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
         )
         .await;
     assert_eq!(named.status, StatusCode::OK, "{}", named.text);
-    assert_eq!(shell_args(&a, 1), runs(&["omp", "login", "anthropic"]));
+    assert_eq!(omp_args(&a, 1), ["/bin/sh", "login", "openai-codex-device"]);
     // `/logout`: an interactive omp, where the user types `/logout`.
     let logout = a.open(&a.me(), &open(json!({ "kind": "omp" }), None)).await;
     assert_eq!(logout.status, StatusCode::OK, "{}", logout.text);
