@@ -8,6 +8,12 @@
 #   from the code field; Return submits every value, one a line; an empty field keeps the window open; Esc cancels
 #   (exit 1, nothing on stdout); the timeout ends it (exit 2); the legacy `--kind password` takes a paste too.
 #
+# Then `approve-create`, built with -D OVERLORD_HELPER_PREVIEW (the runner has no Touch ID, which the wrapper's build
+# checks before drawing anything): ONE window holding the text and the embedded Touch ID (its status line is the
+# embedded window's, never the fallback alert's), captured in light and dark; Return denies (exit 1, "denied"); Approve
+# evaluates Touch ID on that window's context, which this runner answers unavailable (exit 4); the timeout ends it
+# (exit 2).
+#
 # Every value here is made up. Screenshots go to <out dir> (the job uploads them). With <before source>, the same paste
 # is tried on that older helper first and its outcome recorded in <out dir>/before.txt, never failing the run.
 set -euo pipefail
@@ -19,17 +25,24 @@ out=$(cd "$out" && pwd)
 src=docker/server/mac-node/overlord-mac-helper.swift
 work=$(mktemp -d)
 
+# build <source> <binary> [swiftc flags...]
 build() {
-  swiftc -O -o "$2" "$1"
+  swiftc -O "${@:3}" -o "$2" "$1"
   codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
 }
 
-# The on-screen windows a process owns (CGWindowList's owner pid needs no screen-recording permission).
+# windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number
+# (CGWindowList's owner pid and number need no screen-recording permission).
 cat >"$work/windows.swift" <<'EOF'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!
 let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-print(all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }.count)
+let owned = all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) >= 0 }
+if CommandLine.arguments.count > 2 {
+    print(owned.first?[kCGWindowNumber as String] as? Int ?? 0)
+} else {
+    print(owned.count)
+}
 EOF
 swiftc -O -o "$work/windows" "$work/windows.swift"
 
@@ -140,5 +153,65 @@ keys 'keystroke "v" using command down'
 keys 'key code 36'
 finish
 [ "$rc" = 0 ] && [ "$(cat "$work/stdout")" = PASTED-PW ] || fail "--kind password gave exit $rc"
+
+build "$src" "$work/preview" -D OVERLORD_HELPER_PREVIEW
+create=(approve-create --title "Overlord asks to create a vault item" --timeout 60)
+# What the central sends (node_vault::create::approval_text), every name made up.
+create_text=$(printf '%s\n' "Create a 1Password item" "" "Vault: Private" "Title: “Example API client”" \
+  "Category: API credential" "" "Fields (values are never shown):" \
+  "  • client_id (text, captured by the session)" "  • client_secret (concealed, you paste it next)" "" \
+  "Tags: created-by-overlord, example-ticket" "" "Requested by ExampleSession for example-ticket")
+
+# start_create: the preview helper's approve-create, its text on stdin.
+start_create() {
+  : >"$work/stdout"
+  printf '%s' "$create_text" | "$work/preview" "$@" >"$work/stdout" 2>"$work/stderr" &
+  pid=$!
+  local i
+  for i in $(seq 40); do
+    [ "$("$work/windows" "$pid")" -ge 1 ] && { sleep 1; return 0; }
+    sleep 0.25
+  done
+  fail "no approve-create window within 10 s"
+}
+
+# texts: the static texts of the helper's front window, through System Events.
+texts() {
+  osascript -e "tell application \"System Events\" to get value of static texts of window 1 of (first process whose unix id is $pid)"
+}
+
+# appearance <light|dark>: the system appearance, which a running window follows.
+appearance() {
+  local dark=false
+  [ "$1" = dark ] && dark=true
+  osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"
+  sleep 1
+}
+
+echo "== approve-create: one window with Touch ID inside, light and dark; Return denies"
+start_create "${create[@]}"
+[ "$("$work/windows" "$pid")" = 1 ] || fail "approve-create shows $("$work/windows" "$pid") windows, not 1"
+texts | grep -q "Touch ID is asked here once you approve." \
+  || fail "approve-create drew the fallback alert, not the window with Touch ID inside: $(texts)"
+window=$("$work/windows" "$pid" id)
+for mode in light dark; do
+  appearance "$mode"
+  screencapture -x -o -l "$window" "$out/approve-create-$mode.png" || true
+done
+appearance light
+keys 'key code 36' # Return: Deny, the default
+finish
+[ "$rc" = 1 ] && grep -qx denied "$work/stderr" || fail "Return gave exit $rc, stderr '$(cat "$work/stderr")', not 1 and denied"
+
+echo "== approve-create: Approve evaluates Touch ID in the same window (unavailable on this runner, exit 4)"
+start_create "${create[@]}"
+osascript -e "tell application \"System Events\" to click button \"Approve\" of window 1 of (first process whose unix id is $pid)" >/dev/null
+finish
+[ "$rc" = 4 ] && grep -qx unavailable "$work/stderr" || fail "Approve without Touch ID gave exit $rc, stderr '$(cat "$work/stderr")', not 4 and unavailable"
+
+echo "== approve-create: the timeout"
+start_create approve-create --title "Overlord asks to create a vault item" --timeout 5
+finish
+[ "$rc" = 2 ] && grep -qx "timed out" "$work/stderr" || fail "the timeout gave exit $rc, not 2"
 
 echo "every window check passed"
