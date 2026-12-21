@@ -2,6 +2,18 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.8.0](https://github.com/Les-Sherpas/overlord/compare/v17.7.0...v17.8.0) (2026-12-21)
+
+
+### Features
+
+* **merge:** overlord reviews every new head of an attached slot ([#436](https://github.com/Les-Sherpas/overlord/issues/436)) ([cff55c9](https://github.com/Les-Sherpas/overlord/commit/cff55c92a073ad938b83215ee7b4a1a6b63120d6))
+* **node:** sesame client in the image, Mac node sessions get their own broker workload ([#440](https://github.com/Les-Sherpas/overlord/issues/440)) ([169ca4e](https://github.com/Les-Sherpas/overlord/commit/169ca4ea2f1bddedcf31292712c1c0225223da5b))
+* **prompts:** every session's prompt trimmed to what it needs each turn; the rest moved to tool descriptions, refusals and notices ([#437](https://github.com/Les-Sherpas/overlord/issues/437)) ([d6f0d29](https://github.com/Les-Sherpas/overlord/commit/d6f0d2918136ef0088d9491631ba1b173f3e6770))
+* **prompts:** trim every role's prompt to the rules it needs each turn ([#437](https://github.com/Les-Sherpas/overlord/issues/437)) ([d6f0d29](https://github.com/Les-Sherpas/overlord/commit/d6f0d2918136ef0088d9491631ba1b173f3e6770))
+* **supervisor:** a timeout wait hiding a red check ends and wakes its session; a merged task with a red push pipeline is told ([#438](https://github.com/Les-Sherpas/overlord/issues/438)) ([fccd6c0](https://github.com/Les-Sherpas/overlord/commit/fccd6c00d1e2c06cc731e4563f485d98840d471b))
+* **supervisor:** relaunch dead task sessions, audit timeout waits, tell undelivered merges ([#438](https://github.com/Les-Sherpas/overlord/issues/438)) ([fccd6c0](https://github.com/Les-Sherpas/overlord/commit/fccd6c00d1e2c06cc731e4563f485d98840d471b))
+
 ## [17.7.0](https://github.com/Les-Sherpas/overlord/compare/v17.6.0...v17.7.0) (2026-12-21)
 
 
