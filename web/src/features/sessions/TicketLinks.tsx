@@ -9,7 +9,7 @@ import { MergeSlotTag } from "./MergeSlotTag";
 const LINK =
   "rounded-sm text-primary underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
 
-function ExternalLink({ href, children }: { readonly href: string; readonly children: string }) {
+function ExternalLink({ href, children }: { readonly href: string; readonly children: ReactNode }) {
   return (
     <a className={LINK} href={href} rel="noreferrer" target="_blank">
       {children}
