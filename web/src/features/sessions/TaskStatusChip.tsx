@@ -117,7 +117,7 @@ export function TaskConditionLine({
   readonly condition: TaskCondition;
   readonly ticketLink: (slug: string) => InAppLink;
   /**
-   * One line that truncates, for the table's Status cell, whose row must stay one height: the sentence clips (the whole
+   * One line that truncates, for the task cell's state line, whose row must stay one height: the sentence clips (the whole
    * of it, and why it cannot fire, are on hover and in the panel). Off (the default, the panel's own), it wraps in full.
    */
   readonly singleLine?: boolean;

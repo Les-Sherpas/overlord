@@ -83,7 +83,7 @@ const SWEEP_STAGGER_MS = 140;
  * sweep; on a failure or once all passed it settles, static, red or green. Hover or focus lists every check with its
  * state and duration, `reason` (why the ticket waits) first when given. `still` draws it without movement whatever the
  * reader's motion setting; a reader who asked for less motion gets that by default, with the same information.
- * `compact` (the Status column's one line): a shorter meter, the time left when known else the time elapsed, never both,
+ * `compact` (the task cell's checks line): one line, a shorter meter, the time left when known else the time elapsed, never both,
  * and a failure as the failing check's name; the tooltip keeps everything. `kind` puts its label chip ahead of the bar
  * and tints the running segments (`KIND`), so a branch's CI never reads as the trunk's.
  */
@@ -122,11 +122,7 @@ export function CiProgress({
         render={
           <Button
             aria-label={label}
-            className={cn(
-              "inline-flex max-w-full min-w-0 cursor-default items-center gap-x-1.5 rounded-sm text-xs tabular-nums",
-              // The Status column is narrow: the label chip takes its own line above the meter.
-              compact && "flex-wrap gap-y-1",
-            )}
+            className="inline-flex max-w-full min-w-0 cursor-default items-center gap-x-1.5 rounded-sm text-xs tabular-nums"
             data-kind={kind}
             data-slot="ci-progress"
             data-verdict={view.verdict}
@@ -135,7 +131,6 @@ export function CiProgress({
             <Badge aria-hidden="true" data-slot="ci-kind" variant={tone.badge}>
               {tone.label}
             </Badge>
-            {compact ? <span aria-hidden="true" className="h-0 basis-full" /> : null}
             <span
               aria-hidden="true"
               className={cn("flex h-1.5 shrink-0 gap-px", compact ? "w-14" : "w-20")}

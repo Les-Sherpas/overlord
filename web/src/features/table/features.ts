@@ -81,6 +81,15 @@ type ListColumnMeta = {
   /** Its cell carries the row's action (a link, or the button opening the row's detail); the first shown when none is. */
   readonly primary?: true;
   /**
+   * The primary cell's own controls, drawn in its box beside the row's link, never inside it (a chip or a link inside
+   * the `<a>` would be invalid HTML, a second tab stop and a doubled click): `primaryAbove` on a line over the link's
+   * text, `primaryBelow` on a line under it. In the DOM both follow the link, so a screen reader names the row before its state; a
+   * click on their words still reaches the row's link (the row forwards it), their controls take their own. Nothing
+   * (null) draws no line. `Col` types the row; the table calls it with the row it draws.
+   */
+  readonly primaryAbove?: (row: never) => ReactNode;
+  readonly primaryBelow?: (row: never) => ReactNode;
+  /**
    * Its cell names where the row's link goes (a ticket's session, whose chat the row opens): a click on it follows that
    * link, a modified click opens it in a new tab. Out of the tab order, so the row keeps one control.
    */
@@ -127,8 +136,10 @@ export type Features = typeof features;
 export type Col<T extends RowData> = ColumnDef<Features, T, unknown> & {
   /** Its stable id: the URL, the filters and the stored column choices name it. */
   readonly id: string;
-  readonly meta: Omit<ListColumnMeta, "foldLabel"> & {
+  readonly meta: Omit<ListColumnMeta, "foldLabel" | "primaryAbove" | "primaryBelow"> & {
     readonly foldLabel?: string | ((row: T) => string);
+    readonly primaryAbove?: (row: T) => ReactNode;
+    readonly primaryBelow?: (row: T) => ReactNode;
   };
 };
 

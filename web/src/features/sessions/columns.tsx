@@ -1,14 +1,8 @@
-import type { AskJson, TableTicket } from "@overlord/api/client/types.gen";
+import type { AskJson } from "@overlord/api/client/types.gen";
 import type { Vocab } from "@overlord/api/vocab";
-import { plainLine } from "@overlord/core/markdown/plainLine";
 import { ACTIVITIES, activityWord } from "@overlord/core/sessions/activity";
-import { attentionOf } from "@overlord/core/sessions/attention";
-import { ciFailed, ciRunning } from "@overlord/core/sessions/ciProgress";
-import { linkDetail, linkEndedUnmerged, linksSortValue } from "@overlord/core/sessions/links";
-import { progressText } from "@overlord/core/sessions/progress";
-import { heldAt, heldMark, type PanelRow, type SubjectRow } from "@overlord/core/sessions/rows";
-import { stalledReason } from "@overlord/core/sessions/stagnation";
-import { isOpen } from "@overlord/core/sessions/status";
+import { linksSortValue } from "@overlord/core/sessions/links";
+import type { PanelRow } from "@overlord/core/sessions/rows";
 import {
   TASK_STATUSES,
   taskStatusKey,
@@ -17,24 +11,15 @@ import {
   taskStatusWord,
 } from "@overlord/core/sessions/taskStatus";
 import type { WaitContext } from "@overlord/core/sessions/waitSentence";
-import { agoPast, instant, spanShort } from "@overlord/core/time";
+import { instant, spanShort } from "@overlord/core/time";
 import { word } from "@overlord/core/vocab";
-import { TriangleAlertIcon } from "lucide-react";
-import { Badge } from "@/components/atoms/Badge";
 import { CopyText } from "@/components/atoms/CopyText";
-import { Tip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
-import { ActivityDot } from "./ActivityDot";
-import { AskChip } from "./AskChip";
-import { BlockedByChain } from "./BlockedByChain";
-import { CiProgress } from "./CiProgress";
 import { LinksCell } from "./LinksCell";
-import { NodeBadge } from "./NodeBadge";
-import { ProgressBar } from "./ProgressBar";
+import { TaskCell, TaskChecksLine, TaskStateLine } from "./TaskCell";
 import { TaskMenu } from "./TaskMenu";
-import { TaskConditionLine, TaskStatusChip } from "./TaskStatusChip";
 
 /** The bands the table groups its tickets in, in its order: the open ones, then the closed ones. */
 const BANDS = ["open", "closed"] as const;
@@ -62,213 +47,11 @@ type PanelColumnsOpts = {
   readonly asks: readonly AskJson[];
   /** A ticket's panel as a link, by slug: the ticket a row waits behind. */
   readonly ticketLink: (slug: string) => InAppLink;
-  /** Whether the `panel.section.progress` flag is on: off leaves the Progress column out of the table entirely. */
+  /** Whether the `panel.section.progress` flag is on: off leaves the meter off the state line and progress off the sort. */
   readonly progress: boolean;
   /** Each project's title by key (`PanelRead.projects`): the chip a ticket in one shows. */
   readonly projectTitles: ReadonlyMap<string, string>;
 };
-
-/**
- * The title cell: its session's activity as a dot (`ActivityDot`) before the title, the title in full (it wraps, never
- * cuts), then muted what the watcher last summed up, led by when it did, wrapped to two lines at most: the summary is the
- * line that yields, the age leads it so it always shows. Both lines start past the dot. A held summary
- * (`SubjectRow.held`) reads dimmed, led by what it waits on ("waiting on B12") or else its time "as of …", with when and
- * what stopped it on hover. A ticket's open alerts stay off
- * the table (the ticket's side panel and the logs keep them), but for a stalled one: a small chip after the title, its
- * reason on hover. A ticket in a project shows its title as an outline chip after the title, the word for project on
- * hover.
- */
-function TitleCell({
-  row,
-  now,
-  vocab,
-  projectTitles,
-}: {
-  readonly row: SubjectRow;
-  readonly now: number;
-  readonly vocab: Vocab;
-  readonly projectTitles: ReadonlyMap<string, string>;
-}) {
-  const project = row.subject.project ?? null;
-  const summary = plainLine(row.state?.summary ?? "");
-  const at = summary === "" ? null : (row.subject.watcher?.last_ok ?? null);
-  const stalled = stalledReason(row.subject);
-  const ageWord =
-    at === null
-      ? ""
-      : row.held
-        ? `as of ${agoPast(heldAt(row.subject), now)}`
-        : `updated ${agoPast(at, now)}`;
-  return (
-    <span className="flex min-w-0 items-start gap-2">
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 gap-y-1">
-          <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{row.subject.title}</span>
-          {stalled === null ? null : (
-            <Badge data-slot="task-stalled" title={stalled} variant="secondary">
-              Stalled
-            </Badge>
-          )}
-          {project === null ? null : (
-            <Badge
-              data-slot="task-project"
-              title={`${word(vocab, "ticket-project", { sentence: true })}: ${projectTitles.get(project) ?? project}`}
-              variant="outline"
-            >
-              {projectTitles.get(project) ?? project}
-            </Badge>
-          )}
-          {row.node === null ? null : <NodeBadge node={row.node} />}
-        </span>
-        <Tip text={summary === "" ? undefined : summary}>
-          <span
-            className={`line-clamp-2 min-w-0 text-xs text-muted-foreground ${row.held ? "italic" : ""}`}
-          >
-            {at === null ? null : (
-              <Tip text={row.held ? `Last state, ${heldMark(row.subject, now)}` : undefined}>
-                <span className="text-subtle-foreground tabular-nums">{ageWord} · </span>
-              </Tip>
-            )}
-            {summary === "" ? "\u00a0" : summary}
-          </span>
-        </Tip>
-      </span>
-      {/* After the title in the DOM, so a screen reader names the task before its session's activity; drawn first. */}
-      <ActivityDot
-        activity={row.activity}
-        className="order-first mt-1.5"
-        incident={row.incident}
-        stuck={attentionOf(row) === "warn"}
-        vocab={vocab}
-      />
-    </span>
-  );
-}
-
-/** A watcher's progress: the bar and its percentage on one line, a warning when it is behind or failing, and when it
- * last wrote and the model's confidence in the tooltip. Dimmed while held, the tooltip opening with its mark. A dash for
- * a row with no state yet. */
-function ProgressCell({
-  watcher,
-  row,
-  now,
-}: {
-  readonly watcher: NonNullable<TableTicket["watcher"]>;
-  readonly row: SubjectRow;
-  readonly now: number;
-}) {
-  const state = row.state;
-  if (state === null) {
-    return <span className="text-subtle-foreground">—</span>;
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            <ProgressBar
-              confidence={state.confidence.value}
-              progress={state.progress}
-              tone={row.held ? "held" : watcher.stale ? "warn" : "ok"}
-              trackClassName="w-14 border border-border"
-            />
-            {watcher.stale ? (
-              <TriangleAlertIcon
-                aria-label="Watcher behind or failing"
-                className="size-3.5 text-warn"
-              />
-            ) : null}
-          </span>
-        }
-      />
-      <TooltipContent>
-        <span className="flex max-w-xs flex-col gap-0.5">
-          {row.held ? (
-            <span>Last state, {heldMark(row.subject, now)}</span>
-          ) : watcher.last_ok === null ? null : (
-            <span>Updated {agoPast(watcher.last_ok, now)}</span>
-          )}
-          <span>{progressText(state.progress, state.confidence.value)}</span>
-          {state.confidence.reason === "" ? null : <span>{state.confidence.reason}</span>}
-          {watcher.error === null ? null : <span>Last error: {watcher.error}</span>}
-        </span>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/**
- * The CI bars of an open ticket whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on
- * its merge commit, the queue build of its candidate): their progress goes under the chip. A link closed without
- * merging (`linkEndedUnmerged`) draws none: its checks never count.
- */
-function ciBars(row: PanelRow) {
-  if (!isOpen(row.subject)) {
-    return [];
-  }
-  return row.subject.links.flatMap((link) => {
-    if (linkEndedUnmerged(link)) {
-      return [];
-    }
-    const title = linkDetail(link).title;
-    const branch =
-      ciRunning(link.checks) || ciFailed(link.checks)
-        ? [{ checks: link.checks, key: `${link.link}`, kind: "branch" as const, title }]
-        : [];
-    const trunk = link.trunk
-      .filter((ci) => ciRunning(ci.checks) || ciFailed(ci.checks))
-      .map((ci) => ({ checks: ci.checks, key: `${link.link}-${ci.kind}`, kind: ci.kind, title }));
-    return [...branch, ...trunk];
-  });
-}
-
-/**
- * The Status cell: a pending ask first (`AskChip`, a chip that opens it) and the watcher's behind-or-failing mark when
- * the Progress column that carries it is hidden (`staleMark`); then the status chip (`taskStatusOf`, overlordd's facts
- * only), under it what ends its wait, then the CI progress of each pull request's branch, main CI or queue build that
- * runs or failed.
- */
-function StatusCell({
-  row,
-  ticketLink,
-  staleMark,
-  vocab,
-  waits,
-}: {
-  readonly row: PanelRow;
-  readonly ticketLink: (slug: string) => InAppLink;
-  readonly staleMark: boolean;
-  readonly vocab: Vocab;
-  readonly waits: WaitContext;
-}) {
-  const status = taskStatusOf(row, waits);
-  const stale = staleMark && row.subject.watcher?.stale === true;
-  return (
-    // One line, never a stack: the chip leads, why the task does not progress follows it clipped (`singleLine`: the
-    // whole sentence, and why it cannot fire, on hover and in the panel), the watcher's mark and the CI of a run at the
-    // end. Nothing wraps under anything, so the row's height stops moving with how long the status text is. The chips
-    // and the CI keep their own controls (this cell is not the row's link) so a tap on one is one action.
-    <span className="flex min-w-0 items-center gap-1.5">
-      <AskChip row={row} />
-      <TaskStatusChip status={status} vocab={vocab} />
-      {status.condition === null ? null : (
-        <span className="min-w-0 flex-1 overflow-hidden">
-          <TaskConditionLine condition={status.condition} singleLine ticketLink={ticketLink} />
-        </span>
-      )}
-      {stale ? (
-        <TriangleAlertIcon
-          aria-label="Watcher behind or failing"
-          className="size-3.5 shrink-0 text-warn"
-        />
-      ) : null}
-      {ciBars(row).map((bar) => (
-        <CiProgress checks={bar.checks} compact key={bar.key} kind={bar.kind} reason={bar.title} />
-      ))}
-      <BlockedByChain chain={row.subject.blocked_by} />
-    </span>
-  );
-}
 
 /**
  * A ticket's age, in short. A closed ticket's age counts from its close: its word rides before it at the desk, and a
@@ -285,12 +68,11 @@ function AgeCell({ age, row }: { readonly age: unknown; readonly row: PanelRow }
 
 /**
  * The table's columns: the band and the order (grouping and sorting only), the ticket's id first (a button that copies
- * it), the ticket (the row's link: its panel, its session's activity as a dot before its title), its session's
- * activity again as a filter (never drawn), its status (the watcher's state tag, and under it why it does not
- * progress), the watcher's progress and the pull request,
- * its age (since its close, else its creation), and its menu. No column names the session that runs it. The progress
- * column is there only while the `panel.section.progress` flag is on (`opts.progress`); off, the column leaves the
- * array, so the table draws no empty column and no gap.
+ * it), the task as one wide state-first cell (`TaskCell`: its state line, the row's link around its title and summary,
+ * its checks line), its session's activity, its status and its progress as filters and sorts (never drawn as columns:
+ * the cell says them), the pull request and its age (`aside`: under the title on a phone), and its menu. No column names
+ * the session that runs it. Progress sorts only while the `panel.section.progress` flag is on (`opts.progress`), which
+ * also draws the meter.
  */
 export function panelColumns({
   vocab,
@@ -343,13 +125,26 @@ export function panelColumns({
     {
       accessorFn: (r) => r.subject.title,
       cell: ({ row }) => (
-        <TitleCell now={now} projectTitles={projectTitles} row={row.original} vocab={vocab} />
+        <TaskCell now={now} projectTitles={projectTitles} row={row.original} vocab={vocab} />
       ),
       enableHiding: false,
       id: "name",
       meta: {
+        // From the top: its state line, then the title, line up with the PR and age cells' first line.
+        className: "[td&]:align-top",
         label: word(vocab, "ticket", { sentence: true }),
         primary: true,
+        primaryAbove: (r: PanelRow) => (
+          <TaskStateLine
+            now={now}
+            progress={progress}
+            row={r}
+            ticketLink={ticketLink}
+            vocab={vocab}
+            waits={waits}
+          />
+        ),
+        primaryBelow: (r: PanelRow) => <TaskChecksLine row={r} />,
         search: true,
         sortWords: ["A to Z", "Z to A"],
       },
@@ -376,54 +171,32 @@ export function panelColumns({
     },
     {
       // The status key (`taskStatusKeyOf`), the filter's values; sorted in `TASK_STATUSES`' order, what needs the eye
-      // first.
+      // first. Drawn as the chip on the task cell's state line; filtered, grouped and sorted, never a column.
       accessorFn: (r) => taskStatusKeyOf(r),
-      cell: ({ row }) => (
-        <StatusCell
-          row={row.original}
-          staleMark={!progress}
-          ticketLink={ticketLink}
-          vocab={vocab}
-          waits={waits}
-        />
-      ),
       filterFn: oneOf,
       id: "status",
       meta: {
-        aside: true,
-        className: "align-top pt-2.5",
         filter: true,
-        headerSortOnly: true,
+        groupOnly: true,
         label: "Status",
         valueLabel: (v) => {
           const key = taskStatusKey(v);
           return key === null ? String(v) : taskStatusWord(key, vocab);
         },
       },
-      minSize: COL.WORD,
-      size: COL.STATUS,
       sortFn: (a, b, id) => statusRank(a.getValue(id)) - statusRank(b.getValue(id)),
     },
     ...(progress
       ? [
           {
+            // Drawn as the meter at the end of the task cell's state line; sorted, never a column.
             accessorFn: (r) => r.state?.progress,
-            cell: ({ row }: { readonly row: { readonly original: PanelRow } }) => {
-              const watcher = row.original.subject.watcher;
-              return watcher === undefined ? null : (
-                <ProgressCell now={now} row={row.original} watcher={watcher} />
-              );
-            },
             id: "progress",
             meta: {
-              aside: true,
-              className: "align-top pt-2.5",
-              from: "lg",
+              groupOnly: true,
               label: "Progress",
               sortWords: ["least done first", "most done first"],
             },
-            minSize: COL.BADGE_FLOOR,
-            size: COL.BADGE,
             sortFn: "basic",
             sortUndefined: "last",
           } satisfies Col<PanelRow>,
@@ -461,7 +234,7 @@ export function panelColumns({
       accessorFn: (r) => linksSortValue(r.subject.links),
       cell: ({ row }) => <LinksCell links={row.original.subject.links} />,
       id: "pr",
-      meta: { aside: true, className: "align-top pt-2.5", label: "PR" },
+      meta: { aside: true, className: "align-top pt-3", label: "PR" },
       minSize: COL.WORD,
       size: COL.LINK,
       sortFn: "basic",
@@ -496,7 +269,7 @@ export function panelColumns({
       id: "for",
       meta: {
         aside: true,
-        className: "align-top pt-2.5 text-right",
+        className: "align-top pt-3 text-right",
         foldLabel: (r: PanelRow) => (r.subject.closed ? "closed" : "age"),
         label: "Age",
         sortWords: ["newest first", "oldest first"],

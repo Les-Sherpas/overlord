@@ -1,0 +1,3 @@
+Synthetic: main as of abca1475b (the row before this change), story `Pages/Sessions/TaskCell` rendered with this branch's story file over main's columns, captured as before-twelve-tasks-narrow-dark.png at deviceScaleFactor 2 (desktop 1440px, narrow 820px, phone 390px).
+Data: the story's invented tasks, repositories, pull request and slot numbers (TaskCell.stories.tsx); no real ticket, repository or number appears.
+Tool: playwright-core driving chrome-headless-shell against the local Storybook; no product data read.

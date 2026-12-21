@@ -7,6 +7,7 @@ import {
   NO_LINKS,
 } from "@overlord/core/sessions/links";
 import { CircleDashedIcon } from "lucide-react";
+import { Fragment } from "react";
 import { CopyText } from "@/components/atoms/CopyText";
 import { StatusDot } from "@/components/atoms/StatusDot";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/atoms/Tooltip";
@@ -28,22 +29,12 @@ const CI_DOT: Readonly<Record<LinkCi, "destructive" | "hollow" | "muted" | "none
 const MAX_CHIPS = 3;
 
 /**
- * A name cut out of its middle past `max` characters, its both ends kept: `les-sherpas/sherpas-front-static` reads
- * `les-sherpas/sh…tic`, never a stub of its first letters. Shorter names are whole.
- */
-function middleEllipsis(name: string, max: number): string {
-  if (name.length <= max) {
-    return name;
-  }
-  const head = Math.ceil((max - 1) / 2);
-  return `${name.slice(0, head)}…${name.slice(name.length - (max - 1 - head))}`;
-}
-
-/**
- * One link, as a chip that fits one line: its CI dot, its repository's short name and its number linked for the pointer
- * (out of the tab order: the row's one control is its panel, which lists the same links), then its merge slot as a
- * `MergeSlotTag` copied on click, inline, so the pull request's number and the slot's never read alike. `pr`: the link
- * has a pull request, so a screen reader hears "pull request" before it.
+ * One link, as a chip of whole tokens: its CI dot, its repository's short name, its number linked for the pointer (out
+ * of the tab order: the row's one control is its panel, which lists the same links), then its merge slot as a
+ * `MergeSlotTag` copied on click, so the pull request's number and the slot's never read alike. No token is ever cut:
+ * a chip too wide for its cell wraps between tokens, and in a cell narrower than 10rem (`@container/links`) the
+ * repository's name leaves (`#928 slot #1131`), still said on hover and to a screen reader (`chip.words`). `pr`: the
+ * link has a pull request, so a screen reader hears "pull request" before it.
  */
 function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
   // The space stays outside the hidden word: an accessible name trims each element's text.
@@ -56,11 +47,27 @@ function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground">
+          <span
+            className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 font-mono text-xs text-muted-foreground"
+            data-slot="link-chip"
+          >
             <StatusDot size="sm" tone={CI_DOT[chip.ci]} />
-            <span className="whitespace-nowrap">{middleEllipsis(chip.repo, 20)}</span>
+            <span
+              aria-hidden="true"
+              className="min-w-0 @max-[10rem]/links:hidden"
+              data-slot="link-repo"
+            >
+              {/* A name wider than the cell breaks after a `-` (`sherpas-` / `infrastructure`), never inside a word. */}
+              {chip.repo.split(/(?<=-)/u).map((part, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positions in one name, redrawn whole
+                <Fragment key={i}>
+                  {i === 0 ? null : <wbr />}
+                  <span className="whitespace-nowrap">{part}</span>
+                </Fragment>
+              ))}
+            </span>
             {chip.url === null ? (
-              <span className="min-w-0 truncate tabular-nums">
+              <span className="whitespace-nowrap tabular-nums">
                 {prWord}
                 {chip.label}
               </span>
@@ -83,11 +90,13 @@ function Chip({ chip, pr }: { readonly chip: LinkChip; readonly pr: boolean }) {
               </span>
             )}
             {chip.slot === null ? null : (
-              <CopyText
-                label="merge slot"
-                shown={<MergeSlotTag number={chip.slot} />}
-                text={chip.slot}
-              />
+              <span className="inline-flex shrink-0 whitespace-nowrap">
+                <CopyText
+                  label="merge slot"
+                  shown={<MergeSlotTag number={chip.slot} />}
+                  text={chip.slot}
+                />
+              </span>
             )}
             <span className="sr-only">{chip.words}</span>
           </span>
@@ -134,7 +143,10 @@ export function LinksCell({ links }: { readonly links: readonly TaskLink[] }) {
   const hidden = ordered.length - shown.length;
   const merged = links.length - kept.length;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+    // Its own container from `sm` (a table column of a definite width): a chip drops its repository's name by the
+    // cell's width, not the page's. On a phone the cell folds into a line of content-sized items, where a size container
+    // would collapse to nothing, so the name stays and wraps between its tokens.
+    <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 overflow-hidden sm:@container/links">
       {shown.map((link) => (
         <Chip chip={linkChip(link)} key={link.link} pr={link.pr !== null} />
       ))}
