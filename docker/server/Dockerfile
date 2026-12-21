@@ -81,9 +81,9 @@ ARG LIBDNS_ROUTE53_VERSION=1.6.0
 
 # Releases, fetched with gh by docker/server/fetch-vendor into vendor/ before the build (proxyd and omp are private).
 # Mimic's hub: proxyd-linux-<TARGETARCH> of Les-Sherpas/mimic's proxyd-v<version> release.
-ARG PROXYD_VERSION=1.17.1
-ARG PROXYD_SHA256_amd64=51c7ca4f387ae5755b84b78bc7acb69acae1ca7f7c7a86ff1a8ee9279adaeabb
-ARG PROXYD_SHA256_arm64=872c1562fee9b29d8190de4a40735084463d289c738c6d58dfecba088f94f584
+ARG PROXYD_VERSION=1.18.0
+ARG PROXYD_SHA256_amd64=5a4b6f227e4d11c134aba3ff01d244df4b35957e7d00c8070d8b6b5ab1bef4ef
+ARG PROXYD_SHA256_arm64=ae06e82733c657d60ab25a9e61e5546019122ae2785ce06b8132c5462f047c44
 # Vigie: vigie-<GNU_ARCH>-unknown-linux-gnu.tar.gz of the public Les-Sherpas/vigie's v<version> release.
 ARG VIGIE_VERSION=0.3.1
 ARG VIGIE_SHA256_amd64=931176fc57207985b1dbada0ad7e1855a2624178209d1753e17109650f9f93a2
