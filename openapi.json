@@ -27691,8 +27691,7 @@
           },
           "thinkingLevel": {
             "type": "string",
-            "description": "The OMP effort selector returned by the picker, forwarded to OMP unchanged.",
-            "minLength": 1
+            "description": "The OMP effort selector returned by the picker, forwarded to OMP unchanged."
           }
         }
       },

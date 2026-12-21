@@ -754,7 +754,7 @@ pub struct ModelBody {
         deserialize_with = "extract::opt_text::<_, 1, ANY>",
         rename = "thinkingLevel"
     )]
-    #[schema(min_length = 1, nullable = false)]
+    #[schema(nullable = false)]
     pub thinking_level: Option<String>,
 }
 
