@@ -27691,17 +27691,8 @@
           },
           "thinkingLevel": {
             "type": "string",
-            "enum": [
-              "inherit",
-              "off",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "auto"
-            ]
+            "description": "The OMP effort selector returned by the picker, forwarded to OMP unchanged.",
+            "minLength": 1
           }
         }
       },

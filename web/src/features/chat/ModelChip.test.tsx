@@ -26,7 +26,7 @@ const ROWS = [
       { role: "plan", label: "plan" },
       { role: "task", label: "task", auto: true },
     ],
-    thinking: ["medium", "high", "xhigh"],
+    thinking: ["medium", "high", "xhigh", "persistent"],
     thinkingLevel: "high",
   },
 ];
@@ -137,6 +137,30 @@ describe("the model picker", () => {
     expect(calls.find((call) => call.path.endsWith("/models"))?.query.limit).toBeUndefined();
   });
 
+  it("keeps GPT-6.2 Sol selectable alongside a model with OMP's persistent effort", async () => {
+    listModels = () => ({
+      recent: 0,
+      rows: [
+        { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai-codex" },
+        { ...ROWS[2], thinking: ["high", "persistent"], thinkingLevel: "persistent" },
+      ],
+      total: 2,
+    });
+    draw();
+    const user = userEvent.setup();
+    const sol = await screen.findByRole("option", { name: /^GPT-6\.2 Sol/u });
+    await user.click(screen.getByRole("option", { name: /^M3/u }));
+    expect(screen.getByRole("button", { name: "persistent", pressed: true })).toBeTruthy();
+    await user.click(sol);
+    await user.click(screen.getByRole("button", { name: "Switch model" }));
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "gpt-6.2-sol", provider: "openai-codex" },
+      ]),
+    );
+    await act(async () => land());
+  });
+
   it("stages an effort from the highlighted model and sends it only with the model switch", async () => {
     draw();
     const user = userEvent.setup();
@@ -152,7 +176,7 @@ describe("the model picker", () => {
       levels()
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["medium", "high", "extra high"]);
+    ).toEqual(["medium", "high", "extra high", "persistent"]);
     expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
     await user.click(levels().getByRole("button", { name: "extra high" }));
     expect(switches()).toEqual([]);
@@ -160,11 +184,11 @@ describe("the model picker", () => {
     expect(screen.queryByRole("group", { name: "Thinking level" })).toBeNull();
     await user.click(options[2] as HTMLElement);
     expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
-    await user.click(levels().getByRole("button", { name: "extra high" }));
+    await user.click(levels().getByRole("button", { name: "persistent" }));
     await user.dblClick(screen.getByRole("button", { name: "Switch model" }));
     await waitFor(() =>
       expect(switches().map(({ body }) => body)).toEqual([
-        { modelId: "m3", provider: "b", thinkingLevel: "xhigh" },
+        { modelId: "m3", provider: "b", thinkingLevel: "persistent" },
       ]),
     );
     await act(async () => land());

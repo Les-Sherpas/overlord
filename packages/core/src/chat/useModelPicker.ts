@@ -1,14 +1,10 @@
 import { sessionModelsQuery } from "@overlord/api/chat/query";
 import { useSwitchModel } from "@overlord/api/chat/writes";
 import type { GetApiSessionsByIdModelsResponse, ModelBody } from "@overlord/api/client/types.gen";
-import { zModelBody } from "@overlord/api/client/zod.gen";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 import { nextHighlight } from "./highlight";
-
-const zLevel = zModelBody.shape.thinkingLevel.unwrap();
-export type PickerThinkingLevel = z.infer<typeof zLevel>;
 
 /** An OMP `get_model_picker` row. A quick role has `role` and may have an explicit effort, but has no slider. */
 const zRows = z.array(
@@ -19,8 +15,8 @@ const zRows = z.array(
     roles: z
       .array(z.looseObject({ role: z.string(), label: z.string(), auto: z.boolean().optional() }))
       .optional(),
-    thinking: z.array(zLevel).optional(),
-    thinkingLevel: zLevel.optional(),
+    thinking: z.array(z.string()).optional(),
+    thinkingLevel: z.string().optional(),
     overContext: z.boolean().optional(),
     current: z.boolean().optional(),
     role: z.string().optional(),
@@ -33,7 +29,7 @@ function pickerRows(data: GetApiSessionsByIdModelsResponse) {
   return { ...data, rows: zRows.parse(data.rows) };
 }
 
-function bodyOf(row: ModelRow, chosenLevel: PickerThinkingLevel | undefined): ModelBody {
+function bodyOf(row: ModelRow, chosenLevel: string | undefined): ModelBody {
   // A regular row's level is a preview, not an instruction. Only a quick role's explicit effort or the user's
   // own choice goes back to OMP; otherwise its set_model decides the level.
   const level = chosenLevel ?? (row.role === undefined ? undefined : row.thinkingLevel);
@@ -59,7 +55,7 @@ export function useModelPicker(
   { disabled, open, onOpenChange, onQueryChange, query }: ModelPickerSettings,
 ) {
   const [highlight, setHighlight] = useState(0);
-  const [effort, setEffort] = useState<{ row: ModelRow; level: PickerThinkingLevel }>();
+  const [effort, setEffort] = useState<{ row: ModelRow; level: string }>();
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
@@ -99,7 +95,7 @@ export function useModelPicker(
     loaded: data !== undefined,
     switchError: switchModel.error,
     pending,
-    chooseLevel: (level: PickerThinkingLevel) => {
+    chooseLevel: (level: string) => {
       if (row !== undefined && !pending) {
         setEffort({ row, level });
       }

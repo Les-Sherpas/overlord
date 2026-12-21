@@ -748,13 +748,14 @@ pub struct ModelBody {
     #[serde(deserialize_with = "extract::opt_text::<_, 1, ANY>", default)]
     #[schema(min_length = 1, nullable = false)]
     pub role: Option<String>,
+    /// The OMP effort selector returned by the picker, forwarded to OMP unchanged.
     #[serde(
         default,
-        deserialize_with = "extract::present",
+        deserialize_with = "extract::opt_text::<_, 1, ANY>",
         rename = "thinkingLevel"
     )]
-    #[schema(inline, nullable = false)]
-    pub thinking_level: Option<ThinkingLevel>,
+    #[schema(min_length = 1, nullable = false)]
+    pub thinking_level: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
