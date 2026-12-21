@@ -173,7 +173,10 @@ export function useSwitchModel(session: string, project: string, onSwitched: () 
     },
     onSuccess: () => {
       const scope = { path: { id: session }, query: { project } };
-      void queryClient.invalidateQueries({ queryKey: sessionModelsQuery(scope).queryKey });
+      void queryClient.invalidateQueries({
+        queryKey: sessionModelsQuery(scope).queryKey,
+        refetchType: "none",
+      });
       void queryClient.invalidateQueries({ queryKey: sessionThinkingQuery(scope).queryKey });
       onSwitched();
     },

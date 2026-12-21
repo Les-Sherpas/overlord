@@ -213,6 +213,44 @@ describe("the model picker", () => {
     expect(switches()).toEqual([]);
   });
 
+  it("does not apply a cached quick role before OMP answers a reopened picker", async () => {
+    const user = userEvent.setup();
+    draw();
+    const before = await screen.findByRole("combobox");
+    await user.type(before, "@");
+    await screen.findByRole("option", { name: /^@smol/u });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    let resolveRefresh: () => void = () => undefined;
+    listModels = () =>
+      new Promise((resolve) => {
+        resolveRefresh = () =>
+          resolve({
+            recent: 0,
+            rows: [{ id: "m3", name: "M3", provider: "b", role: "smol" }],
+            total: 1,
+          });
+      });
+
+    await user.click(screen.getByRole("button", { name: /^Model: M1\./u }));
+    const reopened = await screen.findByRole("combobox");
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    await waitFor(() => expect(calls.filter(({ query }) => query.query === "@")).toHaveLength(2));
+    expect(switches()).toEqual([]);
+
+    await act(async () => resolveRefresh());
+    await screen.findByRole("option", { name: /^@smolb\/m3/u });
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "m3", provider: "b", role: "smol" },
+      ]),
+    );
+    await act(async () => land());
+  });
+
   describe("by keyboard", () => {
     async function search() {
       await screen.findAllByRole("option");

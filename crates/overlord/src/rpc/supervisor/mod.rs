@@ -1576,14 +1576,18 @@ impl Supervisor {
             )));
         };
         let id = self.ready_awake(session, "a model switch").await?;
-        let mut command = json!({ "type": "set_model", "provider": provider, "modelId": model_id });
+        let mut command = serde_json::Map::from_iter([
+            ("type".into(), "set_model".into()),
+            ("provider".into(), provider.into()),
+            ("modelId".into(), model_id.into()),
+        ]);
         if let Some(level) = thinking {
-            command["thinkingLevel"] = level.into();
+            command.insert("thinkingLevel".into(), level.into());
         }
         if let Some(role) = role {
-            command["role"] = role.into();
+            command.insert("role".into(), role.into());
         }
-        self.request(session, Some(id), command, COMMAND_TIMEOUT)
+        self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
             .await?;
         let mut state = self.lock();
         if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {

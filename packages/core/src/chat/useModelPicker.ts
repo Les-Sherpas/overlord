@@ -63,9 +63,12 @@ export function useModelPicker(
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
+    refetchOnWindowFocus: false,
     select: pickerRows,
   });
-  const rows = picker.data?.rows ?? [];
+  // A cached quick role can point to an old model or effort. Wait for this open/query's answer before allowing a pick.
+  const data = picker.isSuccess && picker.fetchStatus === "idle" ? picker.data : undefined;
+  const rows = data?.rows ?? [];
   const at = Math.min(highlight, Math.max(rows.length - 1, 0));
   const row = rows[at];
   const chosenLevel = effort !== undefined && effort.row === row ? effort.level : undefined;
@@ -93,7 +96,7 @@ export function useModelPicker(
     pickedLevel: chosenLevel ?? row?.thinkingLevel,
     levels: row?.thinking,
     listError: picker.error,
-    loaded: picker.data !== undefined,
+    loaded: data !== undefined,
     switchError: switchModel.error,
     pending,
     chooseLevel: (level: PickerThinkingLevel) => {
@@ -111,9 +114,9 @@ export function useModelPicker(
         query: { project },
       });
     },
-    recent: picker.data?.recent ?? 0,
+    recent: data?.recent ?? 0,
     rows,
-    total: picker.data?.total ?? 0,
+    total: data?.total ?? 0,
     highlightRow,
     moveHighlight: (step: 1 | -1) => highlightRow(nextHighlight(at, step, rows.length)),
     changeOpen: (next: boolean) => {
