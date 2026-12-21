@@ -247,13 +247,15 @@ async fn terminal_open(call: Call, Json(body): Json<TerminalOpenBody>) -> Result
     let title = command
         .as_ref()
         .map_or_else(|| place.title.clone(), |c| c.title(&place));
-    let spec = terminal::shell_spec(
-        &call.deps.env,
-        &place,
-        command.as_ref(),
-        body.cols,
-        body.rows,
-    );
+    let spec = terminal::shell_spec(&call.deps.env, &place, body.cols, body.rows);
+    let spec = if let Some(command) = command {
+        let env = call.deps.env.clone();
+        tokio::task::spawn_blocking(move || spec.with_omp(&env, command))
+            .await
+            .map_err(Error::internal)??
+    } else {
+        spec
+    };
     let opened = call.deps.terminals.open(&title, &spec)?;
     let detail = format!("{} in {}", opened.id, opened.cwd);
     Ok(ok(TerminalOpened {

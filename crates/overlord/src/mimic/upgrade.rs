@@ -52,7 +52,7 @@ async fn older_provider(env: &Env) -> Result<(String, String), Outcome> {
     let Ok(text) = std::fs::read_to_string(models_yml::file(env)) else {
         return Err(Outcome::Skipped("no models.yml"));
     };
-    if text.starts_with(models_yml::HEADER) {
+    if models_yml::generated(&text) {
         // overlordd's own file (mimic.url cleared by hand since): no older install to take from.
         return Err(Outcome::Skipped("models.yml is overlordd's own"));
     }

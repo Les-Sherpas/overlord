@@ -13,7 +13,7 @@ pub mod orphans;
 pub mod pty;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +27,7 @@ use tokio::sync::{Notify, broadcast, watch};
 
 use crate::audit::{AuditEntry, audit};
 use crate::locks::lock;
+use crate::omp;
 
 /// The output a socket that attaches gets first: what the shell printed last, so a reload or a reconnect shows the screen.
 pub const SCROLLBACK_MAX: usize = 256 * 1024;
@@ -121,23 +122,20 @@ impl ProviderId {
 }
 
 impl OmpCommand {
-    /// Its argv, `omp` first.
-    pub fn argv(&self) -> Vec<String> {
-        let mut argv = vec!["omp".to_owned()];
+    fn append_args(self, argv: &mut Vec<String>) {
         match self {
             OmpCommand::Login { provider } => {
                 argv.push("login".to_owned());
                 if let Some(ProviderId(id)) = provider {
-                    argv.push(id.clone());
+                    argv.push(id);
                 }
             }
             OmpCommand::Interactive => {}
             OmpCommand::Resume { session_file } => {
                 argv.push("-r".to_owned());
-                argv.push(session_file.clone());
+                argv.push(session_file);
             }
         }
-        argv
     }
 
     /// The tab's title for it at `place`.
@@ -150,36 +148,102 @@ impl OmpCommand {
     }
 }
 
-/// The login shell's arguments running `argv` first and then itself again: `argv` reaches the script as its positional
-/// parameters, never as text inside it. fish names them `$argv`, every POSIX shell `"$@"`.
-fn run_then_stay(program: &str, argv: &[String]) -> Vec<String> {
-    let fish = std::path::Path::new(program)
-        .file_name()
-        .is_some_and(|name| name == "fish");
-    let script = if fish {
-        "$argv; exec $SHELL -l"
-    } else {
-        "\"$@\"; exec \"$SHELL\" -l"
-    };
-    let mut words = vec!["-l".to_owned(), "-c".to_owned(), script.to_owned()];
-    // POSIX shells take the first word after the script as `$0`; fish takes every word as `$argv`.
-    if !fish {
-        words.push("overlord-terminal".to_owned());
+impl ShellSpec {
+    /// Runs omp in its own clean environment, then leaves the user's shell open.
+    /// The shell's environment is unchanged; configuration and command words are positional args.
+    pub(crate) fn with_omp(mut self, env: &Env, command: OmpCommand) -> Result<Self, Error> {
+        let launch = omp::ensure(env, &omp::overlord_exe(env), false)
+            .map_err(|e| Error::refused(format!("the terminal's omp setup failed: {e}")))?;
+        let [program, config, overlay]: [String; 3] = launch
+            .argv
+            .try_into()
+            .map_err(|_| Error::internal("expected omp and its config overlay"))?;
+        let program = terminal_omp_program(env, &self.cwd, &program)
+            .ok_or_else(|| Error::refused(omp::omp_not_found(&program)))?;
+
+        let fish = Path::new(&self.program)
+            .file_name()
+            .is_some_and(|name| name == "fish");
+        let (script, first) = if fish {
+            ("/usr/bin/env $argv; exec $SHELL -l", "--")
+        } else {
+            (
+                "/usr/bin/env \"$@\"; exec \"$SHELL\" -l",
+                "overlord-terminal",
+            )
+        };
+        // fish consumes `--` before its positional args; POSIX shells use the first word as `$0`.
+        self.args
+            .extend(["-c", script, first, "-i"].map(str::to_owned));
+        self.args.extend(
+            self.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .chain(
+                    launch
+                        .env
+                        .into_iter()
+                        .map(|(name, value)| format!("{name}={value}")),
+                ),
+        );
+        // Keep omp's native per-user directories, without copying arbitrary daemon or shell environment variables.
+        for name in [
+            "PI_CONFIG_DIR",
+            "PI_NATIVES_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            if let Some(value) = env.get(name) {
+                self.args.push(format!("{name}={value}"));
+            }
+        }
+
+        let inherited_overlays = env.get("PI_CONFIG_FILES");
+        let login = matches!(command, OmpCommand::Login { .. });
+        if login {
+            // `omp login` is a subcommand and does not accept the interactive launcher's `--config` option.
+            // PI_CONFIG_FILES loads the same overlays in order, followed by Overlord's.
+            let files = std::env::join_paths(
+                std::env::split_paths(inherited_overlays.unwrap_or_default())
+                    .filter(|file| !file.as_os_str().is_empty())
+                    .chain(std::iter::once(PathBuf::from(&overlay))),
+            )
+            .map_err(|e| {
+                Error::refused(format!("the terminal's omp config overlay {overlay}: {e}"))
+            })?;
+            self.args
+                .push(format!("PI_CONFIG_FILES={}", files.to_string_lossy()));
+        } else if let Some(files) = inherited_overlays {
+            self.args.push(format!("PI_CONFIG_FILES={files}"));
+        }
+        self.args.push(program);
+        if !login {
+            self.args.extend([config, overlay]);
+        }
+        command.append_args(&mut self.args);
+        Ok(self)
     }
-    words.extend(argv.iter().cloned());
-    words
+}
+
+/// Resolve against overlordd's PATH, not the login shell's potentially different `omp`.
+fn terminal_omp_program(env: &Env, cwd: &Path, program: &str) -> Option<String> {
+    let cwd = std::path::absolute(cwd).ok()?;
+    let executable = |path: PathBuf| crate::doctor::host::find_program(env, path.to_str()?);
+    let path = if program.contains('/') {
+        executable(cwd.join(program))
+    } else {
+        std::env::split_paths(env.get("PATH").unwrap_or("/usr/bin:/bin"))
+            .find_map(|dir| executable(cwd.join(dir).join(program)))
+    }?;
+    Some(path.into_os_string().to_string_lossy().into_owned())
 }
 
 /// The shell a terminal at `place` runs: the user's login shell (`-l`) in `place.cwd`, with the [`PASSED`] variables,
 /// an xterm's `TERM`, and `OVERLORD_WORKSPACE`, `OVERLORD_SESSION`, `OVERLORD_TICKET` and `OVERLORD_BRANCH` for what
-/// it was opened from. With a `command`, the shell runs it first and stays open after it.
-pub fn shell_spec(
-    env: &Env,
-    place: &Place,
-    command: Option<&OmpCommand>,
-    cols: u16,
-    rows: u16,
-) -> ShellSpec {
+/// it was opened from.
+pub fn shell_spec(env: &Env, place: &Place, cols: u16, rows: u16) -> ShellSpec {
     let program = login_shell(env);
     let mut vars: Vec<(String, String)> = PASSED
         .iter()
@@ -200,13 +264,9 @@ pub fn shell_spec(
             vars.push((name.to_owned(), value.clone()));
         }
     }
-    let args = match command {
-        Some(command) => run_then_stay(&program, &command.argv()),
-        None => vec!["-l".to_owned()],
-    };
     ShellSpec {
         program,
-        args,
+        args: vec!["-l".to_owned()],
         cwd: PathBuf::from(&place.cwd),
         env: vars,
         cols,

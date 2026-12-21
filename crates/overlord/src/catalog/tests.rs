@@ -1,8 +1,7 @@
 use super::*;
 use crate::model::thinking::ThinkingLevel::{
-    self, Auto, High, Inherit, Low, Max, Medium, Minimal, Off, Xhigh,
+    self, High, Inherit, Low, Max, Medium, Minimal, Xhigh,
 };
-use crate::models_file::ModelConfig;
 use overlord_core::exec::{FakeExec, Ran};
 
 /// The levels a reasoning model serves, as omp lists them.
@@ -133,24 +132,7 @@ fn an_empty_selector_is_the_first_model_of_the_first_provider() {
     );
 }
 
-#[test]
-fn clamp_keeps_a_served_level_else_the_nearest_below_else_the_lowest() {
-    let three = entry("p", "m", &[Low, High, Max]);
-    assert_eq!(clamp_to(&three.thinking, High), Some(High));
-    assert_eq!(clamp_to(&three.thinking, Medium), Some(Low));
-    assert_eq!(clamp_to(&three.thinking, Xhigh), Some(High));
-    assert_eq!(clamp_to(&three.thinking, Minimal), Some(Low));
-    for passing in [Off, Auto, Inherit] {
-        assert_eq!(clamp_to(&three.thinking, passing), Some(passing));
-    }
-    assert_eq!(clamp_to(&[], High), None);
-    assert_eq!(clamp_to(&[], Off), Some(Off));
-    let mimic = entry("mimic", "m", &REASONING);
-    assert_eq!(clamp_to(&mimic.thinking, Max), Some(Xhigh));
-}
-
-/// `omp models --json` as omp 19.4 prints it (verified fact 2): a built-in with `thinking` and `compat` null, and a
-/// `models.yml` provider's model.
+/// OMP JSON fixture: a native provider, a reasoning model, and a model without tool choice.
 const OMP_LISTING: &str = r#"{"models":[{"provider":"apple","kind":"chat","id":"on-device","selector":"apple/on-device","name":"Apple AFM 3 Core Advanced","contextWindow":8192,"maxTokens":8192,"reasoning":false,"thinking":null,"input":["text","image"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":null},{"provider":"fake","kind":"chat","id":"m","selector":"fake/m","name":"m","contextWindow":128000,"maxTokens":16384,"reasoning":true,"thinking":["off","minimal","low","medium","high","xhigh","auto"],"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":null},{"provider":"fake","kind":"chat","id":"plain","selector":"fake/plain","name":"plain","contextWindow":128000,"maxTokens":16384,"reasoning":false,"thinking":null,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":{"supportsToolChoice":false}}]}"#;
 
 #[test]
@@ -189,70 +171,8 @@ fn a_model_of_another_kind_or_malformed_is_skipped_and_garbage_refused() {
     );
 }
 
-fn provider(name: &str, declared: &[&str], discovery: bool) -> ProviderConfig {
-    ProviderConfig {
-        name: name.to_owned(),
-        base_url: "http://h".to_owned(),
-        api: "anthropic-messages".to_owned(),
-        api_key: None,
-        headers: Vec::new(),
-        models: declared
-            .iter()
-            .map(|id| ModelConfig {
-                id: (*id).to_owned(),
-                name: None,
-                reasoning: None,
-                input: None,
-                context_window: None,
-                max_tokens: None,
-                supports_tool_choice: true,
-            })
-            .collect(),
-        discovery,
-    }
-}
-
-#[test]
-fn scoping_keeps_declared_ids_or_a_discovered_providers_all_in_models_yml_order() {
-    let listed = vec![
-        CatalogEntry::new("apple", "on-device"),
-        CatalogEntry::new("anthropic", "claude-opus-5-5"),
-        CatalogEntry::new("anthropic", "claude-haiku-5-5"),
-        CatalogEntry::new("ollama", "llama"),
-        CatalogEntry::new("ollama", "qwen"),
-        CatalogEntry::new("bare", "x"),
-        CatalogEntry::new("mimic", "auto"),
-        CatalogEntry::new("mimic", "undeclared"),
-    ];
-    let providers = [
-        provider("mimic", &["auto", "gone"], false),
-        provider("anthropic", &["claude-haiku-5-5"], false),
-        provider("ollama", &[], true),
-        provider("bare", &[], false),
-    ];
-    let keys: Vec<String> = scoped(&listed, &providers)
-        .iter()
-        .map(CatalogEntry::key)
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            "mimic/auto",
-            "anthropic/claude-haiku-5-5",
-            "ollama/llama",
-            "ollama/qwen"
-        ]
-    );
-}
-
-/// A world with a `models.yml` declaring `fake/m` and `fake/plain`, and the omp it runs.
 fn omp_world() -> (tempfile::TempDir, Env) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("models.yml"),
-        "providers:\n  fake:\n    baseUrl: http://h\n    api: anthropic-messages\n    models:\n      - { id: m }\n      - { id: plain }\n",
-    )
-    .unwrap();
     let env = Env::empty()
         .with("OVERLORD_AGENT_DIR", dir.path().to_string_lossy())
         .with("TMPDIR", dir.path().to_string_lossy())
@@ -265,20 +185,31 @@ fn keys(catalog: &Catalog) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_catalog_is_what_omp_lists_of_the_providers_models_yml_names_run_contained() {
+async fn the_catalog_is_what_omp_lists_run_contained_even_without_models_yml() {
     let (dir, env) = omp_world();
     let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
-    let catalog = load_with(&env, &exec, &CatalogCache::new()).await.unwrap();
-    assert_eq!(keys(&catalog), ["fake/m", "fake/plain"]);
+    let catalog = load_with(&env, &exec).await.unwrap();
+    assert_eq!(keys(&catalog), ["apple/on-device", "fake/m", "fake/plain"]);
     assert_eq!(
-        catalog.entries[0].thinking,
-        REASONING.map(ThinkingLevel::name)
+        resolve(&catalog, "").unwrap().provider,
+        "apple",
+        "the empty selector uses OMP's first row"
     );
     let calls = exec.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].argv, ["/opt/omp", "models", "--json"]);
     assert_eq!(calls[0].timeout, Duration::from_secs(15));
     let cwd = calls[0].cwd.clone().unwrap();
+    assert_eq!(
+        calls[0].argv,
+        [
+            "/opt/omp",
+            "models",
+            "--json",
+            "--config",
+            &cwd.join("config.yml").to_string_lossy(),
+        ]
+    );
+    let cwd = std::path::Path::new(&cwd);
     assert_eq!(cwd.parent().unwrap(), dir.path());
     assert!(
         cwd.file_name()
@@ -288,40 +219,41 @@ async fn the_catalog_is_what_omp_lists_of_the_providers_models_yml_names_run_con
     );
     assert!(!cwd.exists(), "the directory goes with the run");
     let overlord_core::exec::CallEnv::Add(vars) = &calls[0].env;
-    assert!(vars.contains_key("PI_CODING_AGENT_DIR") && vars.contains_key("OMP_DAEMON_DIR"));
+    assert_eq!(vars["PI_CODING_AGENT_DIR"], dir.path().to_string_lossy());
+    assert_eq!(vars["TMPDIR"], dir.path().to_string_lossy());
+    assert!(vars.contains_key("OMP_DAEMON_DIR"));
     assert!(calls[0].unset.contains(&"OMP_PROFILE".to_owned()));
 }
 
 #[tokio::test]
-async fn omps_answer_is_kept_while_models_yml_stays_as_it_is_and_a_failure_is_not_kept() {
+async fn a_mimic_only_or_empty_models_file_does_not_limit_the_catalog() {
     let (dir, env) = omp_world();
-    let failing = FakeExec::new().on(
-        "models --json",
-        Ran::code(1).with_err("warming\nboom: 402\n"),
-    );
-    let cache = CatalogCache::new();
-    let err = load_with(&env, &failing, &cache).await.unwrap_err();
+    let fixture = r#"{"models":[{"provider":"mimic","id":"auto"},{"provider":"openai-codex","id":"gpt-5.5"}]}"#;
+    let exec = FakeExec::new().on("models --json", Ran::ok(fixture));
+    for contents in [
+        "providers:\n  mimic:\n    baseUrl: http://mimic.test\n    api: anthropic-messages\n    models:\n      - { id: auto }\n",
+        "providers: {}\n",
+    ] {
+        std::fs::write(dir.path().join("models.yml"), contents).unwrap();
+        let catalog = load_with(&env, &exec).await.unwrap();
+        assert_eq!(keys(&catalog), ["mimic/auto", "openai-codex/gpt-5.5"]);
+        assert_eq!(
+            resolve(&catalog, "openai-codex/gpt-5.5").unwrap().provider,
+            "openai-codex"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_listing_can_show_models_after_omp_reported_none() {
+    let (_dir, env) = omp_world();
+    let before = FakeExec::new().on("models --json", Ran::ok(r#"{"models":[]}"#));
+    assert!(load_with(&env, &before).await.unwrap().entries.is_empty());
+    let after = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
     assert_eq!(
-        err,
-        CatalogError::Unreadable("omp models --json: boom: 402".to_owned())
+        keys(&load_with(&env, &after).await.unwrap()),
+        ["apple/on-device", "fake/m", "fake/plain"]
     );
-    let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
-    let first = load_with(&env, &exec, &cache).await.unwrap();
-    let second = load_with(&env, &exec, &cache).await.unwrap();
-    assert_eq!(first, second);
-    assert_eq!(exec.calls().len(), 1, "the second read is the first answer");
-    // Another omp is another listing; so is another models.yml.
-    let other = env.clone().with("OVERLORD_OMP", "/opt/other-omp");
-    load_with(&other, &exec, &cache).await.unwrap();
-    assert_eq!(exec.calls().len(), 2);
-    std::fs::write(
-        dir.path().join("models.yml"),
-        "providers:\n  fake:\n    baseUrl: http://h\n    api: anthropic-messages\n    models:\n      - { id: m }\n",
-    )
-    .unwrap();
-    let narrowed = load_with(&env, &exec, &cache).await.unwrap();
-    assert_eq!(keys(&narrowed), ["fake/m"]);
-    assert_eq!(exec.calls().len(), 3);
 }
 
 #[tokio::test]
@@ -331,10 +263,7 @@ async fn an_omp_that_is_missing_slow_or_unreadable_is_an_error_saying_which() {
         let env = env.clone();
         async move {
             let exec = FakeExec::new().on("models --json", ran);
-            match load_with(&env, &exec, &CatalogCache::new())
-                .await
-                .unwrap_err()
-            {
+            match load_with(&env, &exec).await.unwrap_err() {
                 CatalogError::Unreadable(why) => why,
                 other => panic!("{other:?}"),
             }
@@ -359,6 +288,10 @@ async fn an_omp_that_is_missing_slow_or_unreadable_is_an_error_saying_which() {
         "omp models --json: omp did not answer within 15s"
     );
     assert_eq!(said(Ran::code(2)).await, "omp models --json: omp exited 2");
+    assert_eq!(
+        said(Ran::code(1).with_err("warming\nboom: 402\n")).await,
+        "omp models --json: boom: 402"
+    );
     assert_eq!(
         said(Ran::ok("not json")).await,
         format!("omp models --json: {}", parse("not json").unwrap_err())

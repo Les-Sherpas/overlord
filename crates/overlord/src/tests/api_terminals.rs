@@ -35,7 +35,12 @@ struct Api {
 
 /// The workspace's home and a ticket `fix-login` held by Ann in its own worktree; the web app on; a signed-in session.
 fn api() -> Api {
-    let f = Fixture::new();
+    api_with_omp("/bin/sh")
+}
+
+fn api_with_omp(program: &str) -> Api {
+    let mut f = Fixture::new();
+    f.env = f.env.with("OVERLORD_OMP", program);
     let home = tempfile::tempdir().unwrap();
     let worktree = tempfile::tempdir().unwrap();
     let db = f.open_db();
@@ -379,23 +384,12 @@ async fn closing_is_the_users_session_alone_and_ends_the_shell() {
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
 
-/// The shell's arguments for terminal `n`: the script and the argv it runs, after `-l -c`.
-fn shell_args(a: &Api, n: usize) -> Vec<String> {
-    a.pty.shell(n).spec.args.clone()
-}
-
-/// What a POSIX login shell is given to run `argv` and stay open: the argv as positional parameters, never as script text.
-fn runs(argv: &[&str]) -> Vec<String> {
-    let mut shell: Vec<String> = [
-        "-l",
-        "-c",
-        "\"$@\"; exec \"$SHELL\" -l",
-        "overlord-terminal",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    shell.extend(argv.iter().map(|w| (*w).to_owned()));
-    shell
+/// The command's executable and native CLI arguments, after the scoped environment assignments.
+fn omp_args(a: &Api, n: usize) -> Vec<String> {
+    let shell = a.pty.shell(n);
+    let args = &shell.spec.args;
+    let start = args.iter().position(|word| word == "/bin/false").unwrap();
+    args[start..].to_vec()
 }
 
 #[tokio::test]
@@ -425,13 +419,24 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
         "{}",
         login.text
     );
-    assert_eq!(shell_args(&a, 0), runs(&["omp", "login"]));
+    let overlay = crate::omp::omp_dir(&a.f.env).join("config.yml");
+    let shell = a.pty.shell(0);
+    assert!(
+        shell
+            .spec
+            .args
+            .contains(&format!("PI_CONFIG_FILES={}", overlay.display()))
+    );
+    assert_eq!(omp_args(&a, 0), ["/bin/sh", "login"]);
     assert!(a.last_audit().2.unwrap().ends_with(": omp login"));
-    // `/login anthropic`.
+    // Headless Codex login: the native CLI owns the device flow.
     let named = a
         .open(
             &a.me(),
-            &open(json!({ "kind": "login", "provider": "anthropic" }), None),
+            &open(
+                json!({ "kind": "login", "provider": "openai-codex-device" }),
+                None,
+            ),
         )
         .await;
     assert_eq!(named.status, StatusCode::OK, "{}", named.text);
@@ -439,19 +444,47 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
     // `/logout`: an interactive omp, where the user types `/logout`.
     let logout = a.open(&a.me(), &open(json!({ "kind": "omp" }), None)).await;
     assert_eq!(logout.status, StatusCode::OK, "{}", logout.text);
-    assert_eq!(shell_args(&a, 2), runs(&["omp"]));
+    let overlay = overlay.to_str().unwrap();
+    assert_eq!(omp_args(&a, 2), ["/bin/sh", "--config", overlay]);
     // Resume: the session's own recorded conversation, in its own place.
     let resume = a
         .open(&a.me(), &open(json!({ "kind": "resume" }), Some("Ann")))
         .await;
     assert_eq!(resume.status, StatusCode::OK, "{}", resume.text);
     assert_eq!(resume.json()["cwd"], a.worktree.path().to_str().unwrap());
-    assert_eq!(shell_args(&a, 3), runs(&["omp", "-r", "/s/ann.jsonl"]));
+    assert_eq!(
+        omp_args(&a, 3),
+        ["/bin/sh", "--config", overlay, "-r", "/s/ann.jsonl"]
+    );
     let main = a
         .open(&a.me(), &open(json!({ "kind": "resume" }), None))
         .await;
     assert_eq!(main.status, StatusCode::OK, "{}", main.text);
-    assert_eq!(shell_args(&a, 4), runs(&["omp", "-r", "/s/lead.jsonl"]));
+    assert_eq!(
+        omp_args(&a, 4),
+        ["/bin/sh", "--config", overlay, "-r", "/s/lead.jsonl"]
+    );
+    a.terminals.close_all().await;
+}
+
+#[tokio::test]
+async fn a_missing_omp_refuses_command_terminals_but_not_ordinary_shells() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no omp");
+    let a = api_with_omp(missing.to_str().unwrap());
+    let mut body = json!({
+        "project": KEY, "cols": 80, "rows": 24, "command": { "kind": "login" }
+    });
+
+    let res = a.open(&a.me(), &body).await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
+    assert!(res.error().contains(missing.to_str().unwrap()));
+    assert_eq!(a.pty.started(), 0);
+
+    body["command"] = Value::Null;
+    let res = a.open(&a.me(), &body).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(a.pty.shell(0).spec.args, ["-l"]);
     a.terminals.close_all().await;
 }
 

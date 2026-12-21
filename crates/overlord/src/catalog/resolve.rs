@@ -4,16 +4,6 @@
 use super::{Catalog, CatalogError};
 use crate::model::thinking::ThinkingLevel;
 
-/// The effort ladder, low to high: the levels a model may serve, in the order [`clamp_to`] ranks them.
-const LADDER: [ThinkingLevel; 6] = [
-    ThinkingLevel::Minimal,
-    ThinkingLevel::Low,
-    ThinkingLevel::Medium,
-    ThinkingLevel::High,
-    ThinkingLevel::Xhigh,
-    ThinkingLevel::Max,
-];
-
 /// The catalog model a selector names, and the level its suffix names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
@@ -138,7 +128,7 @@ fn find_key<'a>(
 }
 
 /// The catalog model `selector` names ([`resolve_key`]), and the level it names; an empty selector is the catalog's
-/// first model.
+/// first listed model.
 pub fn resolve(catalog: &Catalog, selector: &str) -> Result<Resolved, CatalogError> {
     let (entry, level) = if selector.trim().is_empty() {
         (catalog.entries.first().ok_or(CatalogError::NoModel)?, None)
@@ -163,20 +153,4 @@ pub fn resolve(catalog: &Catalog, selector: &str) -> Result<Resolved, CatalogErr
         id: entry.id.clone(),
         level: level.map(str::to_owned),
     })
-}
-
-/// Legacy CLI effort advisory: a requested ladder level runs at the nearest served tier at or below it, else
-/// the lowest served tier. Off, auto and inherit pass through; other OMP options aren't part of this ladder.
-pub fn clamp_to(served: &[String], level: ThinkingLevel) -> Option<ThinkingLevel> {
-    let Some(asked) = LADDER.iter().position(|l| *l == level) else {
-        return Some(level);
-    };
-    let supports = |l: &ThinkingLevel| served.iter().any(|name| name == l.name());
-    LADDER
-        .get(..=asked)?
-        .iter()
-        .rev()
-        .find(|l| supports(l))
-        .or_else(|| LADDER.iter().find(|l| supports(l)))
-        .copied()
 }

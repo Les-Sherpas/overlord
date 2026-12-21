@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::{Catalog, enabled_models, fetch_catalog, thinking_note, validate_model};
+use super::models::{Catalog, enabled_models, fetch_catalog, validate_model};
 use super::panes::session_dir;
 use super::restore::restore_one;
 use crate::future::BoxFuture;
@@ -66,17 +66,6 @@ impl CatalogSource for LiveCatalog {
             let all = fetch_catalog(&self.env).await?;
             Ok(enabled_models(&all))
         })
-    }
-}
-
-/// A catalog given whole: a test's, or one already read.
-#[derive(Debug, Clone)]
-pub struct FixedCatalog(pub Catalog);
-
-impl CatalogSource for FixedCatalog {
-    fn catalog(&self) -> BoxFuture<'_, Catalog> {
-        let catalog = self.0.clone();
-        Box::pin(async move { Ok(catalog) })
     }
 }
 
@@ -491,8 +480,7 @@ async fn relaunch_model(
     .await
 }
 
-/// `relaunch_model`, with the catalog read once for its check and for `thinking`: what the agent really runs when
-/// `model` names a thinking level the model does not serve, since the agent clamps it down rather than refusing it.
+/// Switch through OMP and clear a previously recorded temporary fallback on a manual switch.
 pub async fn set_model(
     s: &Swarm,
     key: &str,
@@ -500,26 +488,10 @@ pub async fn set_model(
     model: &str,
     options: &SetModelOptions,
 ) -> Result<Value, Error> {
-    let catalog = match (&options.catalog, model.is_empty()) {
-        (Some(source), false) => Some(source.catalog().await?),
-        _ => None,
-    };
-    let once = SetModelOptions {
-        catalog: catalog
-            .clone()
-            .map(|c| -> Arc<dyn CatalogSource> { Arc::new(FixedCatalog(c)) }),
-        ..options.clone()
-    };
-    let mut out = relaunch_model(s, key, name, model, &once).await?;
+    let out = relaunch_model(s, key, name, model, options).await?;
     // A model set by hand is permanent: the provider fallback's override is over, whatever it covered.
     if !options.temporary {
         drop_override(&s.db(), key, name)?;
-    }
-    if let Some(catalog) = &catalog
-        && let Some(thinking) = thinking_note(model, catalog)?
-        && let Value::Object(map) = &mut out
-    {
-        map.insert("thinking".to_owned(), Value::from(thinking));
     }
     Ok(out)
 }

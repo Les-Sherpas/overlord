@@ -9,9 +9,8 @@ use overlord_core::json::repr;
 use overlord_core::{Env, Error};
 use serde_json::Value;
 
-use crate::catalog::{self, CatalogEntry, CatalogError, clamp_to, resolve_key};
+use crate::catalog::{self, CatalogEntry, CatalogError, resolve_key};
 use crate::future::BoxFuture;
-use crate::model::thinking::ThinkingLevel;
 use crate::session_files::session::{SessionModel, record_model};
 
 /// The catalog keyed `provider/id`, each with the names of the thinking levels it serves.
@@ -68,36 +67,6 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
     catalog_key(model, enabled).map(|_| ())
 }
 
-/// What really runs when `model`'s thinking level is one the model does not serve, e.g. `medium → low (model serves
-/// low,high,max)`; `None` when it serves it, when no level is named, or for `off`, `inherit` and `auto`. The level is
-/// clamped rather than refused ([`clamp_to`]); a model that serves none runs without thinking.
-pub fn thinking_note(model: &str, enabled: &Catalog) -> Result<Option<String>, Error> {
-    let (key, level) = catalog_key(model, enabled)?;
-    let Some(asked) = level.and_then(ThinkingLevel::parse) else {
-        return Ok(None);
-    };
-    if matches!(
-        asked,
-        ThinkingLevel::Off | ThinkingLevel::Auto | ThinkingLevel::Inherit
-    ) {
-        return Ok(None);
-    }
-    let names = enabled.get(key).map_or(&[][..], Vec::as_slice);
-    if names.iter().any(|name| name == asked.name()) {
-        return Ok(None);
-    }
-    let runs = clamp_to(names, asked).map_or("off", ThinkingLevel::name);
-    let listing = if names.is_empty() {
-        "no thinking level".to_owned()
-    } else {
-        names.join(",")
-    };
-    Ok(Some(format!(
-        "{} → {runs} (model serves {listing})",
-        asked.name()
-    )))
-}
-
 /// What a swarm verb resolves a selector to and records in a session file; tests replace both.
 pub trait SessionModels: Send + Sync + std::fmt::Debug {
     /// The catalog model `selector` names and its level; refuses a selector the catalog cannot resolve.
@@ -120,23 +89,9 @@ impl SessionModels for CatalogModels {
             };
             let all = catalog::load(&self.env).await.map_err(|e| cannot(&e))?;
             let resolved = catalog::resolve(&all, selector).map_err(|e| cannot(&e))?;
-            let entry = all.entry(&resolved.provider, &resolved.id);
-            let thinking = resolved
-                .level
-                .filter(|level| level != "inherit")
-                .map(|name| {
-                    let Some(level) = ThinkingLevel::parse(&name) else {
-                        return name;
-                    };
-                    entry
-                        .map_or(Some(level), |e| clamp_to(&e.thinking, level))
-                        .unwrap_or(ThinkingLevel::Off)
-                        .name()
-                        .to_owned()
-                });
             Ok(SessionModel {
                 model: format!("{}/{}", resolved.provider, resolved.id),
-                thinking,
+                thinking: resolved.level.filter(|level| level != "inherit"),
             })
         })
     }

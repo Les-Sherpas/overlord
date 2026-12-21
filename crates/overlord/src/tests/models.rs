@@ -1,11 +1,9 @@
-//! The TS model catalog cases (every one) against `crate::catalog`, plus `fetch_catalog`'s sources: what `omp models
-//! --json` lists for the providers of `<agent dir>/models.yml`, and the override file.
+//! Swarm model resolution against OMP's catalog, including stored effort suffixes.
 
 use crate::catalog::CatalogEntry;
 use crate::session_files::session::SessionModel;
 use crate::swarm::models::{
-    Catalog, CatalogModels, SessionModels, enabled_models, fetch_catalog, thinking_note,
-    validate_model,
+    Catalog, CatalogModels, SessionModels, enabled_models, fetch_catalog, validate_model,
 };
 use overlord_core::{Env, Error};
 use tempfile::TempDir;
@@ -75,46 +73,6 @@ fn validate_names_an_ambiguous_tail() {
     );
 }
 
-#[test]
-fn thinking_note_says_nothing_when_served_or_for_off_inherit_and_auto() {
-    let enabled = enabled();
-    for model in [
-        "~deepseek/deepseek-flash-latest:max",
-        "anthropic/claude-opus-5-5:medium",
-        "anthropic/claude-opus-5-5:med",
-        "anthropic/claude-opus-5-5",
-        "openrouter/deepseek/deepseek-v4.1-flash-1017:off",
-        "openrouter/deepseek/deepseek-v4.1-flash-1017:inherit",
-        "openrouter/deepseek/deepseek-v4.1-flash-1017:auto",
-    ] {
-        assert_eq!(thinking_note(model, &enabled).unwrap(), None, "{model}");
-    }
-}
-
-#[test]
-fn thinking_note_names_the_tier_agent_clamps_an_unserved_level_to() {
-    let enabled = enabled();
-    let note = |model: &str| thinking_note(model, &enabled).unwrap().unwrap();
-    // The five scouts: medium on a model that serves low, high and max runs at low.
-    assert_eq!(
-        note("openrouter/deepseek/deepseek-v4.1-flash-1017:medium"),
-        "medium → low (model serves low,high,max)"
-    );
-    assert_eq!(
-        note("deepseek/deepseek-v4-pro-0813:xh"),
-        "xhigh → high (model serves low,high,max)"
-    );
-    // Below the lowest tier: the agent takes the lowest it serves.
-    assert_eq!(
-        note("deepseek/deepseek-v4-pro-0813:minimal"),
-        "minimal → low (model serves low,high,max)"
-    );
-    assert_eq!(
-        note("openrouter/mistralai/plain:high"),
-        "high → off (model serves no thinking level)"
-    );
-}
-
 fn env_of(dir: &TempDir) -> Env {
     Env::empty()
         .with("OVERLORD_AGENT_DIR", dir.path().to_string_lossy())
@@ -171,7 +129,7 @@ async fn fetch_catalog_refuses_a_bad_override_file() {
 }
 
 #[tokio::test]
-async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
+async fn catalog_models_preserve_effort_for_omp_and_drop_inherit() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("catalog.json");
     std::fs::write(
@@ -191,10 +149,10 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
         model: model.to_owned(),
         thinking: thinking.map(str::to_owned),
     };
-    // `max` runs as the top tier the model serves; a prefix names its level canonically.
+    // Overlord records the requested effort, not a local guess at what OMP will run.
     assert_eq!(
         models.resolve("mimic/opus:max").await.unwrap(),
-        run("mimic/opus", Some("xhigh"))
+        run("mimic/opus", Some("max"))
     );
     assert_eq!(
         models.resolve("mimic/opus:med").await.unwrap(),
@@ -202,7 +160,7 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
     );
     assert_eq!(
         models.resolve("mimic/plain:high").await.unwrap(),
-        run("mimic/plain", Some("off"))
+        run("mimic/plain", Some("high"))
     );
     let enabled = enabled_models(&fetch_catalog(&models.env).await.unwrap());
     for (selector, want) in [
@@ -217,7 +175,6 @@ async fn catalog_models_resolve_records_the_served_tier_and_drops_inherit() {
     ] {
         // Both provider fallback and dead-session restart must be able to restore the saved selector.
         validate_model(selector, &enabled).unwrap();
-        assert_eq!(thinking_note(selector, &enabled).unwrap(), None);
         assert_eq!(models.resolve(selector).await.unwrap(), want);
     }
     assert!(refused(validate_model("mimic/plain:persistent", &enabled)));
