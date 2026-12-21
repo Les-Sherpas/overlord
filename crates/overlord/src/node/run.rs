@@ -73,14 +73,11 @@ pub fn mimic_config(env: &Env, identity: &NodeIdentity) -> Result<MimicConfig, E
 /// state dir's `<state>/mimic-key` (a standalone overlordd sharing the agent dir, which rewrites the file from its own
 /// Mimic as the node rewrites it from the central's hub). A node needs an agent dir of its own as well as a state dir.
 pub fn check_agent_dir(env: &Env) -> Result<(), Error> {
-    let file = crate::mimic::models_yml::file(env);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(Error::internal(format!("{}: {e}", file.display()))),
+    let Some((file, text)) = crate::mimic::models_yml::read_active(env)? else {
+        return Ok(());
     };
     let own = crate::mimic::models_yml::key_command(&mimic_settings::key_file(env)?);
-    match crate::mimic::models_yml::legacy_mimic(&text) {
+    match crate::mimic::models_yml::legacy_mimic(&file, &text) {
         Some(other) if other.api_key.as_deref() != Some(own.as_str()) => {
             Err(Error::refused(format!(
                 "{} is another Overlord's: its Mimic provider ({}) reads another key than this state dir's, and both would rewrite it; run the node with an agent dir of its own (OVERLORD_AGENT_DIR) as well as a state dir of its own (OVERLORD_STATE_DIR)",

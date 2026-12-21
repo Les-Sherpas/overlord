@@ -103,8 +103,7 @@ async fn a_node_joins_through_the_centrals_enroll_route_and_a_bad_request_is_ref
 }
 
 #[tokio::test]
-async fn a_node_s_models_name_the_central_s_mimic_hub_alone_and_its_key_is_refused_after_revocation()
- {
+async fn a_nodes_mimic_provider_uses_the_central_hub_without_replacing_native_providers() {
     let (fixture, hub) = central();
     let origin = fake_origin();
     let _server = InProcessServer::serve(
@@ -115,7 +114,7 @@ async fn a_node_s_models_name_the_central_s_mimic_hub_alone_and_its_key_is_refus
     let code = issue(&fixture.open_db(), LAPTOP, T0).unwrap();
     let node_dir = tempfile::tempdir().unwrap();
     let node = node_env(&fixture.env, node_dir.path());
-    // Whatever this machine's own Mimic setting says, the node's models come from the central's hub.
+    // Whatever this machine's own Mimic setting says, its Mimic provider uses the central's hub.
     crate::config::daemon::DaemonFile::of(&node)
         .write(
             crate::mimic::config::URL_SETTING,
@@ -144,18 +143,16 @@ async fn a_node_s_models_name_the_central_s_mimic_hub_alone_and_its_key_is_refus
 
     let text = std::fs::read_to_string(node_dir.path().join("agent/models.yml")).unwrap();
     let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
-    let providers = doc["providers"].as_hash().unwrap();
-    assert_eq!(providers.len(), 1, "{text}");
+    assert_eq!(
+        doc["providers"]["anthropic"]["baseUrl"].as_str(),
+        Some("https://api.anthropic.com"),
+    );
     let mimic_provider = &doc["providers"]["mimic"];
     assert_eq!(mimic_provider["baseUrl"].as_str(), Some(hub.url().as_str()));
     let key_file = node_dir.path().join("state/mimic-key");
     assert_eq!(
         mimic_provider["apiKey"].as_str(),
         Some(format!("!cat {}", crate::shell::quote(key_file.to_str().unwrap())).as_str())
-    );
-    assert!(
-        !text.contains("api.anthropic.com"),
-        "no provider URL: {text}"
     );
     let models_call = hub
         .requests()

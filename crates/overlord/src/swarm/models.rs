@@ -67,6 +67,15 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
     catalog_key(model, enabled).map(|_| ())
 }
 
+/// Resolve once from the same OMP listing that validates the selector.
+pub(super) fn resolve_enabled(model: &str, enabled: &Catalog) -> Result<SessionModel, Error> {
+    let (key, level) = catalog_key(model, enabled)?;
+    Ok(SessionModel {
+        model: key.to_owned(),
+        thinking: level.filter(|level| *level != "inherit").map(str::to_owned),
+    })
+}
+
 /// What a swarm verb resolves a selector to and records in a session file; tests replace both.
 pub trait SessionModels: Send + Sync + std::fmt::Debug {
     /// The catalog model `selector` names and its level; refuses a selector the catalog cannot resolve.

@@ -574,7 +574,7 @@ mod identity {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node-identity.json");
         let env = node_env(dir.path());
-        let models = || dir.path().join("agent/models.yml");
+        let models = || dir.path().join("agent/models.yaml");
         std::fs::create_dir_all(dir.path().join("agent")).unwrap();
         let standalone = dir.path().join("standalone-state/mimic-key");
         std::fs::write(

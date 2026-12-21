@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use overlord_core::Env;
 use overlord_core::state::StateDir;
+use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
 use super::config::PROVIDER;
@@ -88,6 +89,28 @@ pub fn render(url: &str, key_file: &Path, models: &[ModelInfo]) -> String {
     out
 }
 
+/// The model file OMP will read: primary YAML, then alternate YAML, then its pre-migration JSONC.
+pub(crate) fn read_active(env: &Env) -> Result<Option<(PathBuf, String)>, MimicError> {
+    let primary = file(env);
+    for path in [
+        primary.clone(),
+        primary.with_extension("yaml"),
+        primary.with_extension("json"),
+    ] {
+        match std::fs::read_to_string(&path) {
+            Ok(current) => return Ok(Some((path, current))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(MimicError::Config(format!(
+                    "{} cannot be read: {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Update just `providers.mimic`; preserve all other provider and top-level settings. An empty list leaves the
 /// last configuration in place. The first update to a hand-written file backs up the original, including comments.
 pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Written, MimicError> {
@@ -100,28 +123,7 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
     let text = render(url, &key_file, models);
     let writing = writing();
     let primary = file(env);
-    // Follow OMP's precedence. An existing alternate YAML must not be hidden by a new models.yml.
-    let mut existing = None;
-    for path in [
-        primary.clone(),
-        primary.with_extension("yaml"),
-        primary.with_extension("json"),
-    ] {
-        match std::fs::read_to_string(&path) {
-            Ok(current) => {
-                existing = Some((path, current));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(MimicError::Config(format!(
-                    "{} cannot be read: {e}",
-                    path.display()
-                )));
-            }
-        }
-    }
-    let Some((source, current)) = existing else {
+    let Some((source, current)) = read_active(env)? else {
         writing.commit(&primary, &text).map_err(|e| {
             MimicError::Config(format!("{} cannot be written: {e}", primary.display()))
         })?;
@@ -134,38 +136,34 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
             source.display()
         ))
     };
-    let mut doc = mapping(&current).ok_or_else(invalid)?;
+    let legacy_json = is_json(&source);
+    let managed = generated(&current);
+    let mut doc = model_mapping(&source, &current).ok_or_else(invalid)?;
     let rendered = Yaml::Hash(mapping(&text).ok_or_else(invalid)?);
     let key = Yaml::String(PROVIDER.to_owned());
     let mimic = rendered["providers"][PROVIDER].clone();
     let providers = doc
         .entry(Yaml::String("providers".to_owned()))
-        .or_insert_with(|| Yaml::Hash(Default::default()));
+        .or_insert_with(|| Yaml::Hash(Hash::new()));
     let Yaml::Hash(providers) = providers else {
         return Err(invalid());
     };
-    if providers.get(&key) == Some(&mimic) {
+    if managed && providers.get(&key) == Some(&mimic) {
         return Ok(Written::Unchanged);
     }
     providers.insert(key, mimic);
 
-    let legacy_json = source.extension().is_some_and(|ext| ext == "json");
     let path = if legacy_json { &primary } else { &source };
     let failed = |what: &str, e: std::io::Error| {
         MimicError::Config(format!("{} {what}: {e}", path.display()))
     };
-    let managed = generated(&current);
     if !legacy_json && !managed {
         let backup = path.with_file_name(BACKUP);
         if !backup.exists() {
             std::fs::copy(path, &backup).map_err(|e| failed("cannot be backed up", e))?;
         }
     }
-    let mut output = String::new();
-    if managed {
-        output.push_str(HEADER);
-        output.push('\n');
-    }
+    let mut output = format!("{HEADER}\n");
     YamlEmitter::new(&mut output)
         .dump(&Yaml::Hash(doc))
         .map_err(|_| invalid())?;
@@ -176,10 +174,24 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
     Ok(Written::Written)
 }
 
-fn mapping(text: &str) -> Option<yaml_rust2::yaml::Hash> {
+fn is_json(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "json")
+}
+
+fn model_mapping(path: &Path, text: &str) -> Option<Hash> {
+    if is_json(path) {
+        let options = jsonc_parser::ParseOptions::default();
+        let doc = jsonc_parser::parse_to_serde_value::<serde_json::Value>(text, &options).ok()?;
+        mapping(&doc.to_string())
+    } else {
+        mapping(text)
+    }
+}
+
+fn mapping(text: &str) -> Option<Hash> {
     let mut docs = YamlLoader::load_from_str(text).ok()?.into_iter();
     match (docs.next(), docs.next()) {
-        (None | Some(Yaml::Null), None) => Some(Default::default()),
+        (None | Some(Yaml::Null), None) => Some(Hash::new()),
         (Some(Yaml::Hash(map)), None) => Some(map),
         _ => None,
     }
@@ -210,8 +222,8 @@ pub fn read_listed(env: &Env) -> Option<Vec<ModelInfo>> {
 
 /// The `mimic` provider of a `models.yml` text an earlier overlord wrote: its `baseUrl` (no trailing `/`) and `apiKey` as
 /// written. None when the text is not YAML or has no such provider.
-pub fn legacy_mimic(text: &str) -> Option<Legacy> {
-    let doc = YamlLoader::load_from_str(text).ok()?.into_iter().next()?;
+pub fn legacy_mimic(path: &Path, text: &str) -> Option<Legacy> {
+    let doc = Yaml::Hash(model_mapping(path, text)?);
     let provider = &doc["providers"][PROVIDER];
     let base_url = provider["baseUrl"]
         .as_str()?

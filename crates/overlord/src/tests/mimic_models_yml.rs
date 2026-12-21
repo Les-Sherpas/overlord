@@ -151,9 +151,13 @@ fn mimic_sync_leaves_other_providers_and_model_settings_in_the_active_omp_file()
         let env = env_in(&dir);
         let source = models_yml::file(&env).with_file_name(name);
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-        // JSON is also YAML, and exercises the legacy file OMP migrates only when no YAML is present.
-        let original = r#"{"providerIcons":{"other":"icon.svg"},"providers":{"other":{"baseUrl":"https://other.invalid","apiKey":"OTHER_API_KEY"}}}"#;
-        std::fs::write(&source, original).unwrap();
+        let yaml = r#"{"providerIcons":{"other":"icon.svg"},"providers":{"other":{"baseUrl":"https://other.invalid","apiKey":"OTHER_API_KEY"}}}"#;
+        let original = if name == "models.json" {
+            format!("// Local providers\n{yaml}")
+        } else {
+            yaml.to_owned()
+        };
+        std::fs::write(&source, &original).unwrap();
 
         models_yml::write_listed(&env, URL, &[info("mimic-a")]).unwrap();
         let active = if name == "models.json" {
@@ -206,12 +210,15 @@ fn an_invalid_native_config_is_not_overwritten() {
 #[test]
 fn an_older_mimic_provider_is_read_with_its_address_and_key_value_as_written() {
     let text = "providers:\n  mimic: # added by overlord's setup\n    baseUrl: http://127.0.0.1:8787/\n    api: anthropic-messages\n    apiKey: \"!cat '/Users/l/Library/Application Support/SherpasProxy/local-key'\"\n  other:\n    baseUrl: https://x\n";
-    let legacy = models_yml::legacy_mimic(text).unwrap();
+    let path = std::path::Path::new("models.yml");
+    let legacy = models_yml::legacy_mimic(path, text).unwrap();
     assert_eq!(legacy.base_url, "http://127.0.0.1:8787");
     assert_eq!(
         legacy.api_key.as_deref(),
         Some("!cat '/Users/l/Library/Application Support/SherpasProxy/local-key'")
     );
-    assert!(models_yml::legacy_mimic("providers:\n  other:\n    baseUrl: https://x\n").is_none());
-    assert!(models_yml::legacy_mimic("not: [yaml").is_none());
+    assert!(
+        models_yml::legacy_mimic(path, "providers:\n  other:\n    baseUrl: https://x\n").is_none()
+    );
+    assert!(models_yml::legacy_mimic(path, "not: [yaml").is_none());
 }

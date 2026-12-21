@@ -219,8 +219,11 @@ async fn the_catalog_is_what_omp_lists_run_contained_even_without_models_yml() {
     );
     assert!(!cwd.exists(), "the directory goes with the run");
     let overlord_core::exec::CallEnv::Add(vars) = &calls[0].env;
-    assert_eq!(vars["PI_CODING_AGENT_DIR"], dir.path().to_string_lossy());
-    assert_eq!(vars["TMPDIR"], dir.path().to_string_lossy());
+    assert_eq!(
+        std::path::Path::new(&vars["PI_CODING_AGENT_DIR"]),
+        dir.path()
+    );
+    assert_eq!(std::path::Path::new(&vars["TMPDIR"]), dir.path());
     assert!(vars.contains_key("OMP_DAEMON_DIR"));
     assert!(calls[0].unset.contains(&"OMP_PROFILE".to_owned()));
 }
@@ -248,7 +251,10 @@ async fn a_mimic_only_or_empty_models_file_does_not_limit_the_catalog() {
 async fn a_new_listing_can_show_models_after_omp_reported_none() {
     let (_dir, env) = omp_world();
     let before = FakeExec::new().on("models --json", Ran::ok(r#"{"models":[]}"#));
-    assert!(load_with(&env, &before).await.unwrap().entries.is_empty());
+    assert_eq!(
+        load_with(&env, &before).await.unwrap().entries,
+        Vec::<CatalogEntry>::new()
+    );
     let after = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
     assert_eq!(
         keys(&load_with(&env, &after).await.unwrap()),

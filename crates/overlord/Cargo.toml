@@ -86,6 +86,7 @@ url.workspace = true
 reqwest.workspace = true
 # `models.yml`, which setup writes and omp reads (`models_file`).
 yaml-rust2.workspace = true
+jsonc-parser = { version = "0.34.2", features = ["serde", "serde_json"] }
 # A plugin's manifest block, checked against its generated schema (`plugins::manifest`); tests/it/api_support checks every
 # 2xx JSON answer against the OpenAPI document's schema for it.
 jsonschema.workspace = true

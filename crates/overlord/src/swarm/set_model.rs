@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::{Catalog, enabled_models, fetch_catalog, validate_model};
+use super::models::{Catalog, enabled_models, fetch_catalog, resolve_enabled};
 use super::panes::session_dir;
 use super::restore::restore_one;
 use crate::future::BoxFuture;
@@ -249,6 +249,7 @@ enum Live {
         target: Target,
         pane_id: String,
         pane: SessionPane,
+        named: Option<SessionModel>,
     },
     Back(Value),
 }
@@ -273,11 +274,12 @@ async fn live_target(
         )));
     }
     let target = relaunch_target(&s.db(), key, name, s.now())?;
-    if !model.is_empty()
-        && let Some(catalog) = &options.catalog
-    {
-        validate_model(model, &catalog.catalog().await?)?;
-    }
+    let named = match &options.catalog {
+        Some(catalog) if !model.is_empty() => {
+            Some(resolve_enabled(model, &catalog.catalog().await?)?)
+        }
+        _ => None,
+    };
     let pane_id = target.pane.clone().filter(|p| !p.is_empty());
     if pane_id.is_some() && pane_id == main.pane {
         return Err(Error::refused(format!(
@@ -307,6 +309,7 @@ async fn live_target(
         target,
         pane_id,
         pane,
+        named,
     })
 }
 
@@ -417,14 +420,16 @@ async fn relaunch_model(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p) = match live_target(s, key, name, model, recording, options).await? {
-        Live::Back(result) => return Ok(result),
-        Live::Running {
-            target,
-            pane_id,
-            pane,
-        } => (target, pane_id, pane),
-    };
+    let (target, pane_id, p, named) =
+        match live_target(s, key, name, model, recording, options).await? {
+            Live::Back(result) => return Ok(result),
+            Live::Running {
+                target,
+                pane_id,
+                pane,
+                named,
+            } => (target, pane_id, pane, named),
+        };
     let session = p.env_session.as_ref().and_then(|s| s.value.clone());
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
@@ -463,7 +468,7 @@ async fn relaunch_model(
     } else {
         model.to_owned()
     };
-    let want = resolve_named(s, &launched).await?;
+    let want = resolve_named(s, &launched, named.filter(|_| launched == model)).await?;
     if !keep && let Some(want) = &want {
         return switch_in_place(s, &run, model, &launched, want, temporary).await;
     }
@@ -539,14 +544,15 @@ pub async fn restart_session(
     } else {
         Recording::Model
     };
-    let (target, pane_id, p) =
+    let (target, pane_id, p, named) =
         match live_target(s, key, name, model.unwrap_or(""), recording, options).await? {
             Live::Back(result) => return Ok(result),
             Live::Running {
                 target,
                 pane_id,
                 pane,
-            } => (target, pane_id, pane),
+                named,
+            } => (target, pane_id, pane, named),
         };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
@@ -589,7 +595,7 @@ pub async fn restart_session(
                 Ok,
             )?,
         };
-        let want = resolve_named(s, &launched).await?;
+        let want = resolve_named(s, &launched, named).await?;
         let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
         return stop_and_relaunch(
             s,
@@ -616,7 +622,7 @@ pub async fn restart_session(
         Some(m) => m.to_owned(),
         None => recorded_model(&s.db(), key, name, &target, s.now())?,
     };
-    let want = resolve_named(s, &launched).await?;
+    let want = resolve_named(s, &launched, named).await?;
     record_model(s, key, name, model)?;
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
     let seat = Seat {
@@ -646,10 +652,14 @@ pub async fn restart_session(
     }))
 }
 
-/// What `model` resolves to, before anything stops; none for no model.
-async fn resolve_named(s: &Swarm, model: &str) -> Result<Option<SessionModel>, Error> {
-    if model.is_empty() {
-        return Ok(None);
+/// Reuse the validated name, otherwise resolve an inherited or recorded selector before anything stops.
+async fn resolve_named(
+    s: &Swarm,
+    model: &str,
+    named: Option<SessionModel>,
+) -> Result<Option<SessionModel>, Error> {
+    if named.is_some() || model.is_empty() {
+        return Ok(named);
     }
     Ok(Some(s.models.resolve(model).await?))
 }

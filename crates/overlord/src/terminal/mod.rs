@@ -12,7 +12,7 @@
 pub mod orphans;
 pub mod pty;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -53,7 +53,7 @@ pub fn check_window(cols: u16, rows: u16) -> Result<(), Error> {
 const LAG_CHUNKS: usize = 1024;
 
 /// What a shell is started as: the program, its arguments, its directory, its whole environment and its window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ShellSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -61,6 +61,18 @@ pub struct ShellSpec {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+}
+
+impl std::fmt::Debug for ShellSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where a terminal opens and what it says about it: the tab's title and the context variables its shell gets.
@@ -149,8 +161,8 @@ impl OmpCommand {
 }
 
 impl ShellSpec {
-    /// Runs omp in its own clean environment, then leaves the user's shell open.
-    /// The shell's environment is unchanged; configuration and command words are positional args.
+    /// Run OMP in the daemon's contained provider environment, without Overlord's control credentials.
+    /// Then open the ordinary login shell without the OMP-only environment.
     pub(crate) fn with_omp(mut self, env: &Env, command: OmpCommand) -> Result<Self, Error> {
         let launch = omp::ensure(env, &omp::overlord_exe(env), false)
             .map_err(|e| Error::refused(format!("the terminal's omp setup failed: {e}")))?;
@@ -161,43 +173,28 @@ impl ShellSpec {
         let program = terminal_omp_program(env, &self.cwd, &program)
             .ok_or_else(|| Error::refused(omp::omp_not_found(&program)))?;
 
-        let fish = Path::new(&self.program)
-            .file_name()
-            .is_some_and(|name| name == "fish");
-        let (script, first) = if fish {
-            ("/usr/bin/env $argv; exec $SHELL -l", "--")
-        } else {
-            (
-                "/usr/bin/env \"$@\"; exec \"$SHELL\" -l",
-                "overlord-terminal",
-            )
-        };
-        // fish consumes `--` before its positional args; POSIX shells use the first word as `$0`.
-        self.args
-            .extend(["-c", script, first, "-i"].map(str::to_owned));
-        self.args.extend(
-            self.env
-                .iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .chain(
-                    launch
-                        .env
-                        .into_iter()
-                        .map(|(name, value)| format!("{name}={value}")),
-                ),
-        );
-        // Keep omp's native per-user directories, without copying arbitrary daemon or shell environment variables.
-        for name in [
-            "PI_CONFIG_DIR",
-            "PI_NATIVES_DIR",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_STATE_HOME",
-            "XDG_CACHE_HOME",
-        ] {
-            if let Some(value) = env.get(name) {
-                self.args.push(format!("{name}={value}"));
-            }
+        // `self.env` comes from shell_spec: its fixed, non-secret names are all the eventual shell gets before
+        // reading its own login profile. The OMP command and provider credentials travel separately, as argv and env.
+        let mut script = String::from("\"$@\"\nexec /usr/bin/env -i");
+        for (name, _) in &self.env {
+            script.push_str(" \"");
+            script.push_str(name);
+            script.push_str("=$");
+            script.push_str(name);
+            script.push('"');
+        }
+        script.push_str(" \"$SHELL\" -l");
+        self.program = "/bin/sh".to_owned();
+        self.args = vec!["-c".to_owned(), script, "overlord-terminal".to_owned()];
+        let mut child_env: BTreeMap<String, String> = env
+            .vars()
+            .filter(|(name, _)| !name.starts_with("OVERLORD_") && !name.starts_with("NTFY_"))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        child_env.extend(std::mem::take(&mut self.env));
+        child_env.extend(launch.env);
+        for name in launch.unset {
+            child_env.remove(&name);
         }
 
         let inherited_overlays = env.get("PI_CONFIG_FILES");
@@ -213,11 +210,12 @@ impl ShellSpec {
             .map_err(|e| {
                 Error::refused(format!("the terminal's omp config overlay {overlay}: {e}"))
             })?;
-            self.args
-                .push(format!("PI_CONFIG_FILES={}", files.to_string_lossy()));
-        } else if let Some(files) = inherited_overlays {
-            self.args.push(format!("PI_CONFIG_FILES={files}"));
+            child_env.insert(
+                "PI_CONFIG_FILES".to_owned(),
+                files.to_string_lossy().into_owned(),
+            );
         }
+        self.env = child_env.into_iter().collect();
         self.args.push(program);
         if !login {
             self.args.extend([config, overlay]);

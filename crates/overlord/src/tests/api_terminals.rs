@@ -21,7 +21,7 @@ use crate::api::ApiDeps;
 use crate::store::tickets::{self, NewTicket};
 use crate::store::tokens::{mint_session_token, mint_user_token};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
-use crate::terminal::Terminals;
+use crate::terminal::{ShellSpec, Terminals};
 
 struct Api {
     f: Fixture,
@@ -385,11 +385,9 @@ async fn closing_is_the_users_session_alone_and_ends_the_shell() {
 }
 
 /// The command's executable and native CLI arguments, after the scoped environment assignments.
-fn omp_args(a: &Api, n: usize) -> Vec<String> {
-    let shell = a.pty.shell(n);
-    let args = &shell.spec.args;
-    let start = args.iter().position(|word| word == "/bin/false").unwrap();
-    args[start..].to_vec()
+fn omp_args(spec: &ShellSpec) -> &[String] {
+    let start = spec.args.iter().position(|word| word == "/bin/sh").unwrap();
+    &spec.args[start..]
 }
 
 #[tokio::test]
@@ -421,13 +419,11 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
     );
     let overlay = crate::omp::omp_dir(&a.f.env).join("config.yml");
     let shell = a.pty.shell(0);
-    assert!(
-        shell
-            .spec
-            .args
-            .contains(&format!("PI_CONFIG_FILES={}", overlay.display()))
-    );
-    assert_eq!(omp_args(&a, 0), ["/bin/sh", "login"]);
+    assert!(shell.spec.env.contains(&(
+        "PI_CONFIG_FILES".to_owned(),
+        overlay.to_string_lossy().into_owned(),
+    )));
+    assert_eq!(omp_args(&shell.spec), ["/bin/sh", "login"]);
     assert!(a.last_audit().2.unwrap().ends_with(": omp login"));
     // Headless Codex login: the native CLI owns the device flow.
     let named = a
@@ -440,12 +436,18 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
         )
         .await;
     assert_eq!(named.status, StatusCode::OK, "{}", named.text);
-    assert_eq!(omp_args(&a, 1), ["/bin/sh", "login", "openai-codex-device"]);
+    assert_eq!(
+        omp_args(&a.pty.shell(1).spec),
+        ["/bin/sh", "login", "openai-codex-device"]
+    );
     // `/logout`: an interactive omp, where the user types `/logout`.
     let logout = a.open(&a.me(), &open(json!({ "kind": "omp" }), None)).await;
     assert_eq!(logout.status, StatusCode::OK, "{}", logout.text);
     let overlay = overlay.to_str().unwrap();
-    assert_eq!(omp_args(&a, 2), ["/bin/sh", "--config", overlay]);
+    assert_eq!(
+        omp_args(&a.pty.shell(2).spec),
+        ["/bin/sh", "--config", overlay]
+    );
     // Resume: the session's own recorded conversation, in its own place.
     let resume = a
         .open(&a.me(), &open(json!({ "kind": "resume" }), Some("Ann")))
@@ -453,7 +455,7 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
     assert_eq!(resume.status, StatusCode::OK, "{}", resume.text);
     assert_eq!(resume.json()["cwd"], a.worktree.path().to_str().unwrap());
     assert_eq!(
-        omp_args(&a, 3),
+        omp_args(&a.pty.shell(3).spec),
         ["/bin/sh", "--config", overlay, "-r", "/s/ann.jsonl"]
     );
     let main = a
@@ -461,7 +463,7 @@ async fn login_logout_and_resume_run_omp_in_the_places_shell_their_argv_built_by
         .await;
     assert_eq!(main.status, StatusCode::OK, "{}", main.text);
     assert_eq!(
-        omp_args(&a, 4),
+        omp_args(&a.pty.shell(4).spec),
         ["/bin/sh", "--config", overlay, "-r", "/s/lead.jsonl"]
     );
     a.terminals.close_all().await;

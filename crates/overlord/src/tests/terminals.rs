@@ -664,7 +664,7 @@ async fn a_resize_is_bounded_as_an_open_is() {
 }
 
 #[test]
-fn fish_receives_native_login_and_its_overlay_as_positional_arguments() {
+fn fish_is_the_login_shell_after_native_omp_with_its_overlays() {
     use crate::terminal::{OmpCommand, ProviderId};
 
     let dir = tempfile::tempdir().unwrap();
@@ -679,23 +679,15 @@ fn fish_receives_native_login_and_its_overlay_as_positional_arguments() {
     let fish = shell_spec(&env, &command_place(dir.path()), 80, 24)
         .with_omp(&env, login)
         .unwrap();
-    assert_eq!(
-        fish.args[..5],
-        ["-l", "-c", "/usr/bin/env $argv; exec $SHELL -l", "--", "-i"]
-    );
+    assert_eq!(fish.program, "/bin/sh");
+    assert_eq!(fish.args[3..], ["/bin/sh", "login", "openai-codex-device"]);
     let overlay = crate::omp::omp_dir(&env).join("config.yml");
-    assert!(
-        fish.args
-            .contains(&"XDG_CONFIG_HOME=/omp xdg config".to_owned())
-    );
+    let vars: std::collections::BTreeMap<_, _> = fish.env.into_iter().collect();
+    assert_eq!(vars["SHELL"], "/usr/bin/fish");
+    assert_eq!(vars["XDG_CONFIG_HOME"], "/omp xdg config");
     assert_eq!(
-        fish.args[fish.args.len() - 4..],
-        [
-            format!("PI_CONFIG_FILES=/prior overlay.yml:{}", overlay.display()),
-            "/bin/sh".to_owned(),
-            "login".to_owned(),
-            "openai-codex-device".to_owned(),
-        ]
+        vars["PI_CONFIG_FILES"],
+        format!("/prior overlay.yml:{}", overlay.display())
     );
     assert!(ProviderId::parse("$(id)").is_err());
 }
@@ -734,18 +726,14 @@ fn the_omp_child_reads_the_contained_credentials_but_the_shell_never_inherits_th
         (
             &shell,
             r#"#!/bin/sh
-if [ "$2" = "-c" ]; then
-    export OMP_PROFILE=personal
-    shift
-    exec /bin/sh "$@"
-fi
-printf 'shell <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OVERLORD_TOKEN"
+printf 'shell <%s> <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OVERLORD_TOKEN" "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_TOKEN"
 "#,
         ),
         (
             &omp,
             r#"#!/bin/sh
 printf 'omp <%s> <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OMP_AUTH_ENCRYPT" "$OMP_PROFILE" "$OVERLORD_TOKEN"
+printf 'auth <%s> <%s> <%s> <%s>\n' "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_URL" "$OMP_AUTH_BROKER_TOKEN" "$OP_SERVICE_ACCOUNT_TOKEN"
 printf 'arg <%s>\n' "$@"
 "#,
         ),
@@ -759,6 +747,10 @@ printf 'arg <%s>\n' "$@"
         .with("PATH", dir.path().to_string_lossy())
         .with("OVERLORD_OMP", "test omp")
         .with("OVERLORD_TOKEN", "daemon-secret")
+        .with("EXAMPLE_PROVIDER_API_KEY", "fixture-provider")
+        .with("OMP_AUTH_BROKER_URL", "https://broker.example.test")
+        .with("OMP_AUTH_BROKER_TOKEN", "fixture-broker")
+        .with("OP_SERVICE_ACCOUNT_TOKEN", "vault-secret")
         .with("OMP_PROFILE", "inherited-profile")
         .with("OMP_CREDENTIAL_KEY_FILE", "/not-the-managed-key");
     let session_file = "/a session/$(not a command); 'quoted'.jsonl";
@@ -770,7 +762,14 @@ printf 'arg <%s>\n' "$@"
             },
         )
         .unwrap();
-    assert!(!spec.args.iter().any(|arg| arg.contains("daemon-secret")));
+    for secret in [
+        "daemon-secret",
+        "fixture-provider",
+        "fixture-broker",
+        "vault-secret",
+    ] {
+        assert!(!format!("{spec:?}").contains(secret));
+    }
 
     let output = std::process::Command::new(&spec.program)
         .args(&spec.args)
@@ -784,7 +783,7 @@ printf 'arg <%s>\n' "$@"
     assert_eq!(
         std::str::from_utf8(&output.stdout).unwrap(),
         format!(
-            "omp <{}> <{}> <1> <> <>\narg <--config>\narg <{}>\narg <-r>\narg <{session_file}>\nshell <> <> <>\n",
+            "omp <{}> <{}> <1> <> <>\nauth <fixture-provider> <https://broker.example.test> <fixture-broker> <>\narg <--config>\narg <{}>\narg <-r>\narg <{session_file}>\nshell <> <> <> <> <>\n",
             overlord_core::version::agent_dir(&env).display(),
             crate::omp::credential_key_file(&env).display(),
             omp_dir.join("config.yml").display(),
