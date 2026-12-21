@@ -304,6 +304,8 @@ const CAPACITY_TO_BACKUP_ROWS: &[ById] = &[
     Stored(STALL_HUNG_SETTING),
     Stored(STALL_PROGRESS_SETTING),
     Stored(STALL_ESCALATE_SETTING),
+    Stored(super::stored::RELAUNCH_WINDOW_SETTING),
+    Stored(super::stored::UNDELIVERED_SETTING),
     Daemon(super::daemon::JOB_CONSUMERS),
     Daemon(super::daemon::PROCESSES_ENABLED),
     // The timeout policy's Capacity rows: the supervisor's own clocks (the stall, the nudge and the resume), the

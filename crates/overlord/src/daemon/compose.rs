@@ -230,6 +230,9 @@ pub fn parts(rt: &Runtime) -> Parts {
     let mut tables = job_tables();
     tables.push(crate::supervisor::handlers::supervisor_handlers(
         Arc::clone(&rt.rpc),
+        Arc::new(crate::supervisor::stalls::SwarmRelaunch(Arc::clone(
+            &rt.open_swarm,
+        ))),
     ));
     tables.push(crate::cron::dispatch::schedule_handlers(Arc::clone(
         &rt.open_swarm,

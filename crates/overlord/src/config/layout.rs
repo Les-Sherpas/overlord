@@ -112,6 +112,8 @@ pub const LAYOUT: [(Section, &[Slot]); Section::ALL.len()] = [
             adv("supervisor.stall.hung-minutes"),
             adv("supervisor.stall.progress-minutes"),
             adv("supervisor.stall.escalate-minutes"),
+            adv("supervisor.relaunch-window-minutes"),
+            adv("supervisor.undelivered-minutes"),
             adv("supervisor.no-turn-seconds"),
             adv("supervisor.no-turn-red-seconds"),
             adv("supervisor.incident-window-seconds"),

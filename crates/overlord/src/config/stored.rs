@@ -141,6 +141,14 @@ pub const STALL_PROGRESS_MINUTES: i64 = 15;
 /// Minutes after a stagnation's notice before the main session is told once more that it still holds.
 pub const STALL_ESCALATE_SETTING: &str = "supervisor.stall.escalate-minutes";
 pub const STALL_ESCALATE_MINUTES: i64 = 15;
+/// Minutes after the supervisor relaunched a ticket session whose agent died during which a second death stops the
+/// relaunches and opens a broken-agent card instead (`supervisor::stalls`).
+pub const RELAUNCH_WINDOW_SETTING: &str = "supervisor.relaunch-window-minutes";
+pub const RELAUNCH_WINDOW_MINUTES: i64 = 30;
+/// Minutes a ticket whose every pull request merged may stay open with a red push pipeline on its base before its
+/// session and the main session are told (`supervisor::stalls`).
+pub const UNDELIVERED_SETTING: &str = "supervisor.undelivered-minutes";
+pub const UNDELIVERED_MINUTES: i64 = 30;
 /// Placement of a ticket session on the central or a node (`overlord_core::placement`): minutes over which a task is
 /// long and stays on the central, and the free disk under which a node takes no work by locality, capability or load.
 pub const PLACEMENT_LONG_TASK_SETTING: &str = "nodes.placement.long-task-minutes";
@@ -669,6 +677,40 @@ pub const STORED: &[StoredSpec] = &[
             STALL_ESCALATE_SETTING,
             Section::Supervision,
             int(STALL_ESCALATE_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |v| {
+            format!(
+                "Dead {}: minutes a relaunch must hold",
+                word(v, TermId::Session, Say::ONE)
+            )
+        },
+        note: |v| {
+            format!(
+                "{} holding an open task whose agent process is gone is relaunched on its session file. Dead again within this long of that relaunch, it is not relaunched again: a broken-agent card says so.",
+                a_word(v, TermId::Session, true)
+            )
+        },
+        ..plain(
+            RELAUNCH_WINDOW_SETTING,
+            Section::Supervision,
+            int(RELAUNCH_WINDOW_MINUTES, 1),
+        )
+    },
+    StoredSpec {
+        label: |_| "Merged, not delivered: minutes before a red push pipeline is told".to_owned(),
+        note: |v| {
+            format!(
+                "A task whose every pull request merged, still open this long with a red push pipeline on its base, wakes its {} and the {}, naming the pipeline and its failed step.",
+                word(v, TermId::Session, Say::ONE),
+                word(v, TermId::MainSession, Say::ONE)
+            )
+        },
+        ..plain(
+            UNDELIVERED_SETTING,
+            Section::Supervision,
+            int(UNDELIVERED_MINUTES, 1),
         )
     },
     StoredSpec {

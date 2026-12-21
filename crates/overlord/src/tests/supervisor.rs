@@ -30,6 +30,7 @@ use crate::supervisor::pass::{
 };
 use crate::supervisor::push::{PushDeps, send_due};
 use crate::supervisor::show::show;
+use crate::supervisor::stalls::{DEAD_CONFIRM_SECONDS, DeadSeen, FakeRelaunch, StallSeams};
 use crate::supervisor::tickets::{LiveState, Observed, Ticket, tickets};
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::state::{iso, iso_millis, parse_ts};
@@ -117,6 +118,8 @@ struct Fixture {
     _dir: tempfile::TempDir,
     session: PathBuf,
     rpc: FakeHost,
+    relaunch: FakeRelaunch,
+    dead: DeadSeen,
 }
 
 impl Fixture {
@@ -150,6 +153,8 @@ impl Fixture {
             _dir: dir,
             session,
             rpc,
+            relaunch: FakeRelaunch::default(),
+            dead: DeadSeen::default(),
         }
     }
 
@@ -182,6 +187,10 @@ impl Fixture {
                 processes: None,
                 trees: &NoTrees,
                 exec: &FakeExec::new().otherwise(Ran::code(1)),
+            },
+            stalls: StallSeams {
+                relaunch: &self.relaunch,
+                dead: &self.dead,
             },
         })
         .await
@@ -1332,7 +1341,11 @@ async fn the_pass_job_answers_the_pass_with_its_settle_steps_and_a_settle_that_c
             clock: Arc::new(overlord_core::clock::FakeClock::new(t0())),
             rpc: Arc::new(FakeHost::down()),
         };
-        let (_, run) = supervisor_handlers(Arc::new(FakeHost::down())).remove(0);
+        let (_, run) = supervisor_handlers(
+            Arc::new(FakeHost::down()),
+            Arc::new(FakeRelaunch::default()),
+        )
+        .remove(0);
         let mut payload = crate::jobs::JobPayload::new();
         payload.insert("key".to_owned(), json!(KEY));
         let out = run(payload, deps).await.unwrap();

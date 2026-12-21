@@ -137,16 +137,17 @@ pub struct PushDeps<'a> {
 }
 
 /// What one push records.
-struct Record<'a> {
-    id: Option<&'a str>,
-    kind: &'a str,
-    slug: &'a str,
-    session: Option<&'a str>,
-    mark: &'a str,
-    text: String,
+pub(super) struct Record<'a> {
+    pub id: Option<&'a str>,
+    pub kind: &'a str,
+    pub slug: &'a str,
+    pub session: Option<&'a str>,
+    pub mark: &'a str,
+    pub text: String,
 }
 
-fn record(d: &PushDeps<'_>, push: Record<'_>, to: &str) -> Result<Push, Error> {
+/// Record a push sent to `to`: the `supervisor_pushes` row that makes it not due again.
+pub(super) fn record(d: &PushDeps<'_>, push: Record<'_>, to: &str) -> Result<Push, Error> {
     lock(d.db).conn().execute(
         "INSERT INTO supervisor_pushes (workspace, kind, slug, session, mark, text, ts)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
