@@ -85,7 +85,11 @@ const b64 = (s: string): string => Buffer.from(s).toString("base64");
 const unb64 = (s: string): string => Buffer.from(s, "base64").toString();
 
 /** One connection: the raw request bytes in, the three response lines out; `launcher` runs the wrapper (`taskset`). */
-function call(request: string, extra: Record<string, string> = {}, launcher: readonly string[] = []) {
+function call(
+  request: string,
+  extra: Record<string, string> = {},
+  launcher: readonly string[] = [],
+) {
   if (
     !(
       existsSync(join(home, ".config/overlord-mac-node/helper.token")) ||
@@ -94,7 +98,11 @@ function call(request: string, extra: Record<string, string> = {}, launcher: rea
   )
     writeToken();
   const [command, ...args] = [...launcher, "bash", WRAPPER];
-  const run = spawnSync(command ?? "bash", args, { env: env(extra), input: request, timeout: 20_000 });
+  const run = spawnSync(command ?? "bash", args, {
+    env: env(extra),
+    input: request,
+    timeout: 20_000,
+  });
   expect(run.status).toBe(0);
   const lines = run.stdout.toString().split("\n");
   expect(lines.length).toBe(4);
@@ -590,7 +598,12 @@ describe("overlord-mac-helper host-exec", () => {
       ]);
       for (let run = 0; run < 15; run++) {
         const r = hostExec(NEVER_ASK, argv, {}, VAULT_TOKEN, ["taskset", "-c", cpu]);
-        expect({ run, ...r.fields, stdout: r.stdout.length, stderr: r.commandStderr }).toMatchObject({
+        expect({
+          run,
+          ...r.fields,
+          stdout: r.stdout.length,
+          stderr: r.commandStderr,
+        }).toMatchObject({
           run,
           outcome: "ran",
           exit: "0",
