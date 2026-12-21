@@ -225,6 +225,38 @@ async fn a_review_whose_head_moved_while_it_ran_records_nothing() {
 }
 
 #[tokio::test]
+async fn a_review_recorded_by_hand_while_overlords_ran_stands() {
+    let fx = Fx::new();
+    queued(&fx).await;
+    let reviewer = Reviewer::answering(vec![Ok(with_findings())]);
+    *reviewer.then.lock().unwrap() = Some(Box::new(|s: &Swarm| {
+        let slot = crate::merge::slots::slot_of_no(&s.db(), KEY, 1)
+            .unwrap()
+            .unwrap();
+        crate::merge::slots::record_self_review(
+            &s.db(),
+            KEY,
+            &slot,
+            &crate::merge::slots::NewSelfReview {
+                sha: HEAD_A,
+                tool: crate::merge::slots::ReviewTool::OmpReview,
+                findings: 0,
+                summary: "reviewed by hand",
+                session: "Ann",
+            },
+            T0 + 100.0,
+        )
+        .unwrap();
+    }));
+    work(&fx, &reviewer, Duration::from_secs(600)).await;
+    assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Covered));
+    let slot = merge_slot_now(&fx);
+    let stands = self_review_on(&fx.db(), KEY, &slot).unwrap().unwrap();
+    assert_eq!((stands.session.as_str(), stands.findings), ("Ann", 0));
+    assert_eq!(told(&fx, "Ann", "overlord reviewed slot #1").len(), 0);
+}
+
+#[tokio::test]
 async fn a_review_with_findings_tells_the_holder_and_keeps_the_slot_preparing() {
     let fx = Fx::new();
     queued(&fx).await;

@@ -242,6 +242,19 @@ fn finish(
             )?;
             return Ok(None);
         };
+        // A review recorded on the head while this one ran (none was there when it started) is the holder's word on
+        // it, a dismissal included: it stands.
+        if self_review_on(&db, key, &slot)?.is_some() {
+            set_state(
+                &db,
+                id,
+                &[ReviewState::Running],
+                ReviewState::Covered,
+                None,
+                now,
+            )?;
+            return Ok(None);
+        }
         let blocking = i64::try_from(verdict.blocking().len()).map_err(Error::internal)?;
         record_self_review(
             &db,

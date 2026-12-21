@@ -241,7 +241,8 @@ pub fn reviewable(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
 }
 
 /// Supersede the live reviews of every other head of `slot`'s pull request, then make the row of its current head,
-/// `waiting` until `now` + [`DEBOUNCE_SECONDS`], unless it exists. One transaction.
+/// `waiting` until `now` + [`DEBOUNCE_SECONDS`], unless it exists; a row of that head superseded earlier (a force push
+/// back to it, a slot back to `preparing` on it, another slot on its pull request) waits again. One transaction.
 fn schedule(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<(), Error> {
     db.atomically(|| -> Result<(), Error> {
         let mut stmt = db.conn().prepare(
@@ -263,6 +264,21 @@ fn schedule(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<(), Er
                 short(&sha),
             )?;
         }
+        db.conn().execute(
+            "UPDATE merge_head_reviews
+                SET state='waiting', slot_no=?5, due_ts=?6, queued_ts=?7, job_id=NULL, error=NULL, started_ts=NULL,
+                    ended_ts=NULL
+              WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state='superseded'",
+            params![
+                key,
+                slot.repo,
+                pr,
+                slot.head_sha,
+                slot.slot_no,
+                now + DEBOUNCE_SECONDS,
+                now
+            ],
+        )?;
         db.conn().execute(
             "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
              VALUES (?1, lower(?2), ?3, ?4, ?5, 'waiting', ?6, ?7)

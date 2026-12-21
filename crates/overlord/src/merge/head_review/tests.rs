@@ -128,6 +128,23 @@ fn a_newer_head_supersedes_a_waiting_or_queued_review_of_the_older_one() {
 }
 
 #[test]
+fn a_head_pushed_back_to_after_a_newer_one_is_reviewed_again() {
+    let db = fixture(A);
+    ensure_head_review(&db, KEY, &slot(&db), T0).unwrap();
+    push(&db, B);
+    ensure_head_review(&db, KEY, &slot(&db), T0 + 30.0).unwrap();
+    assert_eq!(state_of(&db, A), Some(ReviewState::Superseded));
+    push(&db, A);
+    ensure_head_review(&db, KEY, &slot(&db), T0 + 60.0).unwrap();
+    assert_eq!(state_of(&db, A), Some(ReviewState::Waiting));
+    ensure_head_review(&db, KEY, &slot(&db), T0 + 60.0 + DEBOUNCE_SECONDS).unwrap();
+    assert_eq!(
+        [state_of(&db, A), state_of(&db, B)],
+        [Some(ReviewState::Queued), Some(ReviewState::Superseded)]
+    );
+}
+
+#[test]
 fn a_burst_of_pushes_inside_the_debounce_queues_only_the_last_head() {
     let db = fixture(A);
     ensure_head_review(&db, KEY, &slot(&db), T0).unwrap();
