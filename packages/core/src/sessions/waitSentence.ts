@@ -24,7 +24,7 @@ export type WaitSentence = {
   readonly actor: WaitActor;
   /** The wait in full, one sentence with no full stop. */
   readonly text: string;
-  /** Why it cannot end by itself, `will not fire: Bob is idle (idle 5h 34m)`; null while it can. */
+  /** Why it cannot end by itself, `will not fire: #30 was closed without merging`; null while it can. */
   readonly stuck: string | null;
   /** The ticket it waits behind, by slug: the sentence links to it. */
   readonly ticket: string | null;

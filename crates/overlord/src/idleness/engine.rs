@@ -542,6 +542,8 @@ async fn wake_migration_clears(s: &Swarm, key: &str, now: f64) -> Result<(), Err
     for card in cards {
         let detail = card.outcome.clone().unwrap_or_default();
         wake(s, key, &card, "removed", Some(&detail), now).await;
+        // `wake` marks it woken when the notice got through; mark it anyway so an unreachable holder (a gone session)
+        // is not retried on every pass.
         blockers::mark_woken(&s.db(), key, card.id, now)?;
     }
     Ok(())
