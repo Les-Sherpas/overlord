@@ -21,7 +21,7 @@ use super::cursor::ReadEntry;
 use super::entry::{Entry, IRC_INCOMING, object_of};
 use super::ticket_card::{Card, TICKET_CARD, card_line, card_of};
 use crate::date_parse::date_parse;
-use crate::lenses::rules::{LENS_SET, QUESTION, chat_lens_call};
+use crate::lenses::rules::{LENS_SET, chat_lens_call};
 
 /// The main session's `ask` tool: its HTML form, drawn as an answerable card.
 pub const ASK: &str = "ask";
@@ -575,11 +575,7 @@ fn shown_of(block: &Entry, base: &Base) -> Option<TranscriptEntry> {
         e.call = Some(call(call_id, ASK));
         return Some(e);
     }
-    if let Some(name) = LENS_SET
-        .into_iter()
-        .chain(QUESTION)
-        .find(|name| is_call(block, name))
-    {
+    if let Some(name) = LENS_SET.into_iter().find(|name| is_call(block, name)) {
         let (id, title) = chat_lens_call(name, &args_of(block)?)?;
         let mut e = base.entry(Role::Lens, title.clone());
         e.call = Some(call(call_id, name));

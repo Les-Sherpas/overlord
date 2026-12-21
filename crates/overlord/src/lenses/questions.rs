@@ -1,9 +1,9 @@
 //! Questions: the one way a session asks the user anything (`question`, [`crate::cli::question`]). A caller passes a
-//! template and its fields, never HTML; the question is a chat lens in the back (template [`LENS_TEMPLATE`], its body
-//! [`render_html`], a read-only render) and an ask of kind `question` holding the [`Question`] as JSON
-//! (`store::asks::raise_question`). The web draws the card natively from the [`Question`] in the chat and the Questions
-//! dock alike; the user's answer is checked against it ([`answer_text`]) before it settles, then reaches the asker as
-//! `[ask <id>]`.
+//! template and its fields, never HTML; the question is an ask of kind `question` holding the [`Question`] as JSON
+//! (`store::asks::raise_question`), drawn in the Questions panel only. A question asked before questions left the chat
+//! keeps its chat lens (template [`LENS_TEMPLATE`], its body [`render_html`], a read-only render). The web draws the card
+//! natively from the [`Question`]; the user's answer is checked against it ([`answer_text`]) before it settles, then
+//! reaches the asker as `[ask <id>]`.
 //!
 //! The templates: `go` (an irreversible action: what a yes sets going and how it is undone), `choice` (2 to 5 options,
 //! one recommended), `multi` (2 to 8 independent decisions), `value` (a text, number or date only the user has),
@@ -22,7 +22,8 @@ use utoipa::ToSchema;
 use super::rules::{MAX_NOTE, MAX_TITLE, is_lens_id, js_len};
 use super::templates::{escape, inline};
 
-/// The lens template a question's lens row carries; `lens set` refuses it, and an id a question holds.
+/// The lens template of a question's lens row kept from before questions left the chat; `lens set` refuses it as no
+/// template, and an id such a row holds.
 pub const LENS_TEMPLATE: &str = "question";
 
 const MAX_CONTEXT_LINES: usize = 6;

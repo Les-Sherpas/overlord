@@ -15,13 +15,14 @@ const LONG_CARD_HTML =
   '<section class="ov-section"><p>Three proposals for the <strong>tasks graph</strong>, recalled from <em>earlier tickets</em>; <code>B2</code> was chosen.</p><p>Each was scored on readability, motion and how well it scales past forty tasks on one screen.</p><ul class="ov-list"><li class="ov-row"><span class="ov-row-title ov-row-prose">B2 · Obsidian-style graph, 27/40, <strong>chosen and built</strong>: a live force simulation of dots, colour = state, size = open pull requests, edges = dependencies, hover shows the title and a click opens the ticket.</span></li><li class="ov-row"><span class="ov-row-title ov-row-prose">A1 · Swimlanes by repository, 22/40: <em>clear for few tasks</em>, crowded past twenty, and dependencies across lanes turn into long crossing lines.</span></li><li class="ov-row"><span class="ov-row-title ov-row-prose">C3 · Timeline with <code>depends</code> arrows, 19/40: honest about order but hides what runs in parallel.</span></li></ul><p class="ov-label">Recalled 2026-12-19</p></section>';
 
 /** An informational lens as `GET /api/lenses/{id}` answers it: HTML in the frame, no question. */
-function read(id: string, title: string, html: string) {
+function read(id: string, title: string, html: string, actions: readonly object[] = []) {
   return {
     "GET /api/lenses/release": {
       created_ts: 1,
       html,
       id,
       placement: "chat",
+      actions,
       question: null,
       script: null,
       session: "Ann",
@@ -104,6 +105,44 @@ export const Status: Story = {
 
 /** The same in the dark. */
 export const StatusDark: Story = { ...Status, globals: { theme: "dark" } };
+
+/** A histogram lens with its controls: a radio group, a select, a checkbox, a slider and two buttons under the frame. */
+export const Controls: Story = {
+  parameters: {
+    api: {
+      ...read("release", "Deploys per day", STATUS_HTML, [
+        {
+          id: "view",
+          kind: "radio",
+          label: "View",
+          options: [
+            { id: "bars", label: "Bars" },
+            { id: "line", label: "Line" },
+          ],
+          value: null,
+        },
+        {
+          id: "range",
+          kind: "select",
+          label: "Range",
+          options: [
+            { id: "7d", label: "7 days" },
+            { id: "30d", label: "30 days" },
+          ],
+          value: "30d",
+        },
+        { checked: false, id: "log", kind: "checkbox", label: "Log scale" },
+        { id: "bins", kind: "slider", label: "Bins", max: 50, min: 5, step: 5, value: 20 },
+        { default: true, id: "apply", kind: "button", label: "Apply" },
+        { danger: true, id: "reset", kind: "button", label: "Reset" },
+      ]),
+      "POST /api/lenses/release/act": { sent_to: "Ann" },
+    },
+  },
+};
+
+/** The same in the dark. */
+export const ControlsDark: Story = { ...Controls, globals: { theme: "dark" } };
 
 /** A card lens with long items: rows wrap to as many lines as they need, the frame is as tall as its content. */
 export const LongCard: Story = {

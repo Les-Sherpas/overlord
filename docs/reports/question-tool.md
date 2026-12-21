@@ -1,9 +1,10 @@
 # One templated question tool
 
-Every question a session puts to the user is one `question` call: a template and its fields, never HTML. It is a chat
-lens in the back (template `question`), drawn as the same native card in the chat and in the Questions dock, and its
-answer reaches the asker as `[ask <id>]`. Lenses only show; `lens_set` refuses `actions` and the `decision` template,
-and the free-HTML `ask` tool is gone (omp's own `ask` is off).
+Every question a session puts to the user is one `question` call: a template and its fields, never HTML. Its home is the
+Questions panel and dock only: it is not a chat lens, and its answer reaches the asker as `[ask <id>]`. A lens
+(`lens_set`) is the visual surface and may carry `actions` (buttons, radios, selects, checkboxes, sliders) for visual
+interaction, never to ask; the free-HTML `ask` tool is gone (omp's own `ask` is off). Questions asked before they left
+the chat keep their lens row and card in the chat.
 
 | Template | Asks for | Buttons |
 |---|---|---|

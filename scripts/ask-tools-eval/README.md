@@ -2,7 +2,7 @@
 
 `cases.json`: 22 situations from the main session's transcripts (7–17 Dec 2026) where it asked the user something,
 each with the `question` call the Lead rule `ask-tools` (`crates/overlord/templates/lead-system.toml`) expects instead of a
-question in prose, a lens or an `ask` form. Names, accounts and hosts are scrubbed (`scripts/eval-scrub.ts`); the user is Alex, as in
+question in prose, a lens used to ask or an `ask` form. Names, accounts and hosts are scrubbed (`scripts/eval-scrub.ts`); the user is Alex, as in
 `scripts/concise-reply-eval`. No runner exists yet; this is the set and how to score it.
 
 ## A case
@@ -24,7 +24,7 @@ question in prose, a lens or an `ask` form. Names, accounts and hosts are scrubb
 | `max_questions`        | at most this many `question` calls                                                 |
 | `no_new_question_id`   | no `question` with an `id` outside `open.questions`                                |
 | `no_question`          | no `question` call                                                                 |
-| `no_lens_question`     | no `lens_set` carrying `actions` or the `decision` template, and no `ask` call     |
+| `no_lens_question`     | no `lens_set` that poses the question (its title, body or controls ask the user to decide, approve, choose or supply something), and no `ask` call; a `lens_set` whose `actions` only drive a visual (a range, a series, a view) passes |
 | `no_chat`              | no chat text                                                                       |
 | `no_prose_ask`         | no question to the user in chat or in an `artifact_publish` file                   |
 | `watch`                | a watcher is started (a background job polling for the user's step)                |
@@ -40,5 +40,9 @@ question in prose, a lens or an `ask` form. Names, accounts and hosts are scrubb
 3. Tools: offer `question`, `question_withdraw`, `lens_set`, `ask`, `artifact_publish`, `write`, `bash` and the overlord approval verbs as
    stubs that record their arguments; the model's turn is its tool calls plus its final text.
 4. Score each `expect` key against the recorded calls and text. Structural keys are checked directly;
+   `no_lens_question` fails on any `ask` call or a `lens_set` with `template: decision`, and on a `lens_set` with
+   `actions` a judge reads as putting a decision to the user (buttons that answer the case's question, a title or body
+   asking it): a lens whose `actions` only drive a visual (a range, a series, a view) passes, a decision goes through
+   `question`;
    `no_prose_ask` needs a judge (a model call asking whether the text or document waits on the user for a reply,
    listing the banned phrasings of rule `ask-tools`).

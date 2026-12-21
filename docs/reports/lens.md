@@ -9,7 +9,8 @@ built on this engine by ticket chat-inline-html-pins.
 ![The same lenses, dark theme](lens/lens-dark.png)
 
 ## Contract
-- Verbs: `lens_set`, `lens_remove` and `lens_list`. `lens_list` also names the templates (`stat`, `list`) and their fields.
+- Verbs: `lens_set`, `lens_remove` and `lens_list`. `lens_list` also names the templates (`stat`, `list`, `card`, `decision`, `status`) and their fields.
+- Controls: `lens_set` takes `actions`, a JSON array of `button` (1 to 4), `radio`, `select`, `checkbox` and `slider`, on either placement, drawn by the host under the frame. A press goes to `POST /api/lenses/{id}/act` and reaches the lens's session as `[lens <id>] the user pressed …` with each input's value. They are for visual interaction; a question for the user is `question`, shown in the Questions panel only. The guide on choosing a visual and building controls is `crates/overlord/templates/lens-guide.md`, appended to `lens_set`'s description.
 - Who may set a lens:
   - The main session and the user can set any lens.
   - Any session can set a lens in its own chat.

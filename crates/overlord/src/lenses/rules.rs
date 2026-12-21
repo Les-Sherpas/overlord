@@ -1,5 +1,5 @@
 //! The rules every lens shares: its id, title and body lengths, and which tool calls the chat draws as a lens in place of
-//! their tool line ([`chat_lens_call`]): a chat `lens_set` and a `question`. The store refuses what they refuse
+//! their tool line ([`chat_lens_call`]): a chat `lens_set` only. The store refuses what they refuse
 //! ([`super::store::lens_problem`]); the web (`packages/core/src/chat/lens-call.ts`) holds its own copy of the latter.
 
 use std::sync::LazyLock;
@@ -30,12 +30,12 @@ pub fn is_lens_id(id: &str) -> bool {
     js_len(id) <= MAX_ID && KEBAB.as_ref().is_some_and(|re| re.is_match(id))
 }
 
-/// The tools whose call the chat draws as a lens: `lens_set` (a chat lens only) and `question`, MCP-named or bare.
+/// The tools whose call the chat draws as a lens: `lens_set` (a chat lens only), MCP-named or bare. A `question` is
+/// not one: it lives in the Questions panel.
 pub const LENS_SET: [&str; 2] = ["mcp__overlord_lens_set", "lens_set"];
-pub const QUESTION: [&str; 2] = ["mcp__overlord_question", "question"];
 
-/// The id and title of a call the chat draws in place of its tool line: a chat `lens_set` or any `question` (tool
-/// `name`) whose id and title pass the lens rule; `None` for any other call.
+/// The id and title of a call the chat draws in place of its tool line: a chat `lens_set` (tool `name`) whose id and
+/// title pass the lens rule; `None` for any other call, a `question` included.
 pub fn chat_lens_call(name: &str, args: &Map<String, Value>) -> Option<(String, String)> {
     let chat_lens =
         LENS_SET.contains(&name) && args.get("placement").and_then(Value::as_str) == Some("chat");
@@ -58,7 +58,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_chat_lens_or_a_question_with_a_good_id_and_title_is_drawn_in_the_chat() {
+    fn only_a_chat_lens_with_a_good_id_and_title_is_drawn_in_the_chat_and_a_question_never() {
         let drawn = |name: &str, v: Value| chat_lens_call(name, v.as_object().unwrap());
         assert_eq!(
             drawn(
@@ -76,7 +76,15 @@ mod tests {
                 "mcp__overlord_question",
                 json!({"id": "ship", "title": "Ship?"})
             ),
-            Some(("ship".to_owned(), "Ship?".to_owned()))
+            None,
+            "a question lives in the Questions panel"
+        );
+        assert_eq!(
+            drawn(
+                "question",
+                json!({"placement": "chat", "id": "ship", "title": "Ship?"})
+            ),
+            None
         );
         assert_eq!(
             drawn(
@@ -92,10 +100,8 @@ mod tests {
             ),
             None
         );
-        assert_eq!(drawn("question", json!({"id": "plan", "title": " "})), None);
-        assert_eq!(
-            drawn("question", json!({"id": "plan", "title": "a\nb"})),
-            None
-        );
+        let chat = |title: &str| json!({"placement": "chat", "id": "plan", "title": title});
+        assert_eq!(drawn("lens_set", chat(" ")), None);
+        assert_eq!(drawn("lens_set", chat("a\nb")), None);
     }
 }

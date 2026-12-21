@@ -8,6 +8,7 @@ import { cn } from "cn";
 import { memo, useRef, useState } from "react";
 import { useAgentationOn } from "@/features/agentation/useAgentationOn";
 import { EgressAccess } from "@/features/egress/EgressAccess";
+import { LensActions } from "@/features/lenses/LensActions";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { LensFullscreen, LensFullscreenButton } from "@/features/lenses/LensFullscreen";
 import { LensGone } from "@/features/lenses/LiveLensFrame";
@@ -55,9 +56,9 @@ function ChatQuestion({
 
 /**
  * A lens its session set in the chat (`lens_set`, placement chat), drawn in the flow with no card around it: its title as
- * a quiet line, its HTML in the frame on the chat's own theme and as tall as it is; a question (`lens.question`) is drawn natively as the
- * `QuestionCard` instead, no frame. The
- * lens is read live by id, so setting it again redraws it in place; an earlier entry of the same id (`revised`) keeps only
+ * a quiet line, its HTML in the frame on the chat's own theme and as tall as it is, then its controls (`LensActions`)
+ * when it has any; a question lens kept from before questions left the chat (`lens.question`) is drawn natively as the
+ * `QuestionCard` instead, no frame. The lens is read live by id, so setting it again redraws it in place; an earlier entry of the same id (`revised`) keeps only
  * its title and says it was replaced, the newest entry holding the lens. A lens removed since says so.
  */
 export const LensMessage = memo(function LensMessage({
@@ -119,6 +120,9 @@ export const LensMessage = memo(function LensMessage({
                 onOpen={() => setFull(true)}
                 project={project}
               />
+              {lens.actions.length === 0 ? null : (
+                <LensActions key={JSON.stringify(lens.actions)} lens={lens} project={project} />
+              )}
               <LensFullscreen
                 finalFocus={opener}
                 onOpenChange={setFull}

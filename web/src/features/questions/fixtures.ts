@@ -222,6 +222,7 @@ export function questionLens(
   { state = "open", answer = null, urgent = null }: QuestionLensState = {},
 ): Lens {
   return {
+    actions: [],
     created_ts: 1,
     html: `<p>${question.title}</p>`,
     id: question.id,

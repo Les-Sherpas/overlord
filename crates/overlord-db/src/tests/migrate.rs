@@ -5764,3 +5764,43 @@ fn step_135_turns_a_role_s_vault_flag_into_its_providers() {
         "vault is dropped"
     );
 }
+
+/// Step 139: `lenses.actions` is `[]` for every lens kept before it; a question row and its old question lens stay as
+/// they were, and the question still settles through its ask.
+#[test]
+fn step_139_adds_lens_actions_and_leaves_questions_as_they_were() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..138]).unwrap();
+    let question = r#"{"id":"ship","title":"Ship?","context":[],"recommendation":null,"template":"choice","options":[{"id":"go","label":"Go","why":null},{"id":"wait","label":"Wait","why":null}],"recommended":"go"}"#;
+    c.execute_batch(&format!(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO lenses (workspace, id, placement, session, title, template, body, set_by, set_ts, created_ts) VALUES
+           ('/w', 'ship', 'chat', 'Lead', 'Ship?', 'question', '<p>Ship?</p>', 'Lead', 1, 1),
+           ('/w', 'plan', 'chat', 'Lead', 'Plan', NULL, '<p>plan</p>', 'Lead', 1, 1);
+         INSERT INTO asks (id, session, pid, request, html, created_ts, state, kind) VALUES
+           (1, 'Lead', 0, 'ship', '{question}', 1, 'pending', 'question');"
+    ))
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..139]).unwrap();
+    assert_eq!(version(&c), 139);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ' ' || coalesce(template, '-') || ' ' || actions FROM lenses ORDER BY id"
+        ),
+        ["plan - []", "ship question []"]
+    );
+    assert_eq!(
+        rows_of(&c, "SELECT id || ' ' || kind || ' ' || state FROM asks"),
+        ["1 question pending"]
+    );
+    c.execute(
+        "UPDATE asks SET state = 'answered', answer = '{\"choice\":\"go\"}' WHERE id = 1 AND state = 'pending'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(&c, "SELECT state || ' ' || answer FROM asks"),
+        ["answered {\"choice\":\"go\"}"]
+    );
+}

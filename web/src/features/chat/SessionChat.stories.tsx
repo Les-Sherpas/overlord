@@ -859,6 +859,7 @@ export const HomeWithALensSetFromAShell: Story = (() => {
   const stored: Lens = {
     ...questionLens(APT_QUESTION, 4),
     created_ts: (START + 401_000) / 1000,
+    actions: [],
     question: null,
     template: null,
   };

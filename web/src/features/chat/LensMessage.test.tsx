@@ -40,6 +40,7 @@ const infoRead = () => ({
   html: "<p>Ready to ship</p>",
   id: "release",
   placement: "chat",
+  actions: [],
   question: null,
   script: null,
   session: "Ann",

@@ -327,24 +327,32 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
     );
 }
 
-/// A question is asked with `question` alone: a `lens_set` carrying `actions` is refused toward it, the main session's
-/// `question` shows a templated card in its chat (a chat lens holding the question), the same id revises that card in
-/// place, and a session holding no ticket is refused.
+/// A lens may carry controls (`lens_set` `actions`), one that breaks the rule is refused with the fix; a question is asked
+/// with `question` alone, kept as an ask for the Questions panel (no chat lens), the same id revises it in place, and a
+/// session holding no ticket is refused.
 #[tokio::test]
-async fn a_question_is_asked_with_question_and_a_lens_with_actions_is_refused() {
+async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
     let a = api();
     let main = a.session("Lead");
     let (texts, is_error) = a
         .call(
             &main,
             "lens_set",
-            json!({"id": "ship", "title": "Ship?", "placement": "chat", "body": "<p>Ship?</p>",
-                   "actions": "[{\"id\": \"go\", \"label\": \"Go\", \"default\": true}, {\"id\": \"no\", \"label\": \"No\"}]"}),
+            lens(
+                r#"[{"kind":"checkbox","id":"log","label":"Log scale"},{"kind":"button","id":"apply","label":"Apply","default":true}]"#,
+            ),
         )
         .await;
-    assert!(is_error, "{texts:?}");
+    assert!(!is_error, "{texts:?}");
+    let (texts, is_error) = a
+        .call(
+            &main,
+            "lens_set",
+            lens(r#"[{"kind":"checkbox","id":"log","label":"Log scale"}]"#),
+        )
+        .await;
     assert!(
-        texts[0].contains("a lens never asks the user: ask with `question`"),
+        is_error && texts[0].contains("1 to 4 buttons, not 0"),
         "{texts:?}"
     );
     let ask = json!({"id": "ship", "template": "go", "title": "Release 13.2.0?",
@@ -356,18 +364,10 @@ async fn a_question_is_asked_with_question_and_a_lens_with_actions_is_refused() 
     let (texts, is_error) = a.call(&main, "question", revised).await;
     assert!(!is_error, "{texts:?}");
     let db = a.f.open_db();
-    let lens = crate::lenses::store::lens(
-        &db,
-        KEY,
-        crate::lenses::store::get(&db, KEY, "ship")
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    let q = lens.question.unwrap();
     assert_eq!(
-        (q.question.title.as_str(), q.state),
-        ("Release 13.2.1?", crate::lenses::store::QuestionState::Open)
+        crate::lenses::store::get(&db, KEY, "ship").unwrap(),
+        None,
+        "a question is no chat lens"
     );
     let open: i64 = db
         .conn()
@@ -378,11 +378,6 @@ async fn a_question_is_asked_with_question_and_a_lens_with_actions_is_refused() 
         )
         .unwrap();
     assert_eq!(open, 1, "the same id revises its card, never a second one");
-    let (texts, is_error) = a.call(&a.session("Ann"), "question", ask.clone()).await;
-    assert!(
-        is_error && texts[0].contains("another session's question"),
-        "{texts:?}"
-    );
     let mut own = ask;
     own["id"] = json!("ann-ship");
     let (texts, is_error) = a.call(&a.session("Ann"), "question", own).await;

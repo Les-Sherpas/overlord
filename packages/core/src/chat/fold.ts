@@ -16,7 +16,7 @@ import type {
 import { z } from "zod";
 import { ASK, formProblem } from "./ask";
 import { type IrcSent, type IrcTo, ircSentOf } from "./irc";
-import { chatLensOf, LENS_SET_TOOLS, QUESTION_TOOLS, questionLensOf } from "./lens-call";
+import { chatLensOf, LENS_SET_TOOLS } from "./lens-call";
 import { type Card, cardLine, cardOf, TICKET_CARD } from "./ticket-card";
 
 /** Pictures as an entry carries them: base64 and their type. */
@@ -882,15 +882,12 @@ function ticketCardOf(block: AgentBlock): Card | null {
 }
 
 /**
- * The chat lens a `lens_set` call shows, or the one a `question` call asks; null for any other block, a dashboard lens,
- * a refused one, or one still streaming.
+ * The chat lens a `lens_set` call shows; null for any other block (a `question` call included: it lives in the Questions
+ * panel), a dashboard lens, a refused one, or one still streaming.
  */
 function chatLensOfBlock(block: AgentBlock) {
   if (block.type !== "toolCall" || block.name === undefined) {
     return null;
-  }
-  if (QUESTION_TOOLS.has(block.name)) {
-    return questionLensOf(argsOf(block.arguments));
   }
   return LENS_SET_TOOLS.has(block.name) ? chatLensOf(argsOf(block.arguments)) : null;
 }
@@ -932,8 +929,7 @@ function resultEntries(m: AgentMessage, base: Base): TranscriptEntry[] {
   if (
     (m.toolName === ASK ||
       m.toolName === TICKET_CARD ||
-      (m.toolName !== undefined &&
-        (LENS_SET_TOOLS.has(m.toolName) || QUESTION_TOOLS.has(m.toolName)))) &&
+      (m.toolName !== undefined && LENS_SET_TOOLS.has(m.toolName))) &&
     m.isError !== true
   ) {
     return [];

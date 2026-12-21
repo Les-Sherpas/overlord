@@ -10,6 +10,7 @@ import { webPlatform } from "@/platform";
 import { LensFrame } from "./LensFrame";
 
 const LENS: Lens = {
+  actions: [],
   question: null,
   html: "<p>hi</p>",
   id: "deploys",
