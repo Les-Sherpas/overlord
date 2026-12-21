@@ -582,8 +582,19 @@ final class ApprovalWindow: NSObject {
         }
         RunLoop.main.add(timer, forMode: .modalPanel)
         RunLoop.main.add(timer, forMode: .default)
+        // Return or Enter denies whichever view holds the focus: a plain Return goes to the first responder before the
+        // default button, and the selectable text view would take it (AskWindow's focused field does not).
+        let returnDenies = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window, !self.ended, event.keyCode == 36 || event.keyCode == 76,
+                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            else { return event }
+            self.deny(nil)
+            return nil
+        }
         bringToFront(app, window)
+        window.makeFirstResponder(nil)
         app.runModal(for: window)
+        if let returnDenies { NSEvent.removeMonitor(returnDenies) }
         timer.invalidate()
         window.orderOut(nil)
         return result

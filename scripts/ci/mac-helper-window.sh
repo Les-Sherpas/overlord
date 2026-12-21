@@ -84,6 +84,10 @@ finish() {
     fi
     sleep 0.25
   done
+  # Before the kill: the screen (is its window still up?), its threads and its stderr.
+  screencapture -x "$out/stuck.png" || true
+  sample "$pid" 1 -file "$out/stuck-sample.txt" >/dev/null 2>&1 || true
+  echo "stderr so far: $(cat "$work/stderr" 2>/dev/null)" >&2
   kill "$pid" 2>/dev/null || true
   fail "the helper did not exit within 10 s"
 }
