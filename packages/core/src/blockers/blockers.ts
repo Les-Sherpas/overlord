@@ -148,11 +148,14 @@ export function blockersLabel(count: number): string {
 }
 
 /**
- * Clears one entry as the user by its number (`B12`): a card and a task link share one sequence. A refusal throws, as
- * every call of the client does.
+ * Clears one entry as the user by its number (`B12`): a card and a task link share one sequence. A refusal throws.
  */
 export async function clearBlocker(project: string, b: Pick<BlockerJson, "id">): Promise<void> {
-  await postApiBlockersByIdClear({ path: { id: Number(b.id.slice(1)) }, query: { project } });
+  await postApiBlockersByIdClear({
+    path: { id: Number(b.id.slice(1)) },
+    query: { project },
+    throwOnError: true,
+  });
 }
 
 /** The Allow choices of a refused-call card, the split button's main one first. */

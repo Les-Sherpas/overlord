@@ -23,11 +23,10 @@ import {
   useState,
 } from "react";
 import { useListMotion } from "@/components/atoms/AnimatedList";
-import { Button } from "@/components/atoms/Button";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { useAnnouncer } from "@/lib/announce";
 import { useReducedMotion } from "@/lib/motion";
-import { resolveLocalHeldAnswer, useHeldIds, useLocalHeldAnswer } from "./heldAnswers";
+import { useHeldIds } from "./heldAnswers";
 import { ReaderHead, ReaderRegion } from "./ReaderBody";
 import { ReaderList, type ReaderListProps } from "./ReaderList";
 import type { ReaderControls, ReaderEntry, ReaderPushProps } from "./readerTypes";
@@ -157,31 +156,6 @@ function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
   const scrollRef = usePresentRef(props.scrollRef);
   const filterRef = usePresentRef(props.filterRef);
   return <ReaderList {...props} filterRef={filterRef} scrollRef={scrollRef} />;
-}
-
-/** Secondary answer actions, hosted outside the dock's tab panels while the main Undo slot is occupied. */
-export function HeldAnswerActions(): ReactNode {
-  const answer = useLocalHeldAnswer();
-  if (answer === null) {
-    return null;
-  }
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-border border-t bg-card px-3 py-2">
-      <p className="min-w-0 flex-1 wrap-anywhere text-muted-foreground text-xs" role="status">
-        Answer pending · {answer.label}
-      </p>
-      <Button
-        onClick={() => resolveLocalHeldAnswer(answer, "cancel")}
-        size="dense"
-        variant="outline"
-      >
-        Undo answer
-      </Button>
-      <Button onClick={() => resolveLocalHeldAnswer(answer, "accept")} size="dense" variant="ghost">
-        Send now
-      </Button>
-    </div>
-  );
 }
 
 function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly place: ReaderPlace }) {
