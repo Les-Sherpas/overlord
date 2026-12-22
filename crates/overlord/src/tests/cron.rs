@@ -683,7 +683,10 @@ async fn job(fx: &Fx, action: &'static str, result: Result<Value, &'static str>)
     let opts = WorkOpts {
         block: None,
         claim_idle: Duration::ZERO,
-        filter: ClaimFilter::default(),
+        filter: ClaimFilter {
+            batch: Some(1),
+            ..ClaimFilter::default()
+        },
     };
     work_once(&deps, &tables, "c1", &opts, &|| false)
         .await
@@ -746,6 +749,53 @@ async fn job_run_a_failed_job_is_an_error_with_the_handlers_words_until_a_later_
     assert_eq!(phase(&run), "error");
     mark_end(&fx.db(), KEY, JobName::Supervisor, T0 + 1.0).unwrap();
     assert_eq!(phase(&pass(&fx, T0 + 2.0)), "done");
+}
+
+#[tokio::test]
+async fn a_second_run_stays_queued_even_if_its_predecessor_failed_at_the_same_time() {
+    let fx = run_fx();
+    fire(&fx.db, KEY, "supervisor-pass", &fx.deps())
+        .await
+        .unwrap();
+    job(&fx, "supervisor.pass", Err("previous failure")).await;
+    assert_eq!(phase(&pass(&fx, T0)), "error");
+
+    fire(&fx.db, KEY, "supervisor-pass", &fx.deps())
+        .await
+        .unwrap();
+    assert_eq!(phase(&pass(&fx, T0)), "queued");
+
+    job(&fx, "supervisor.pass", Ok(json!({ "summary": "done" }))).await;
+    let run = pass(&fx, T0);
+    assert_eq!(phase(&run), "done");
+    assert_eq!(run["detail"], "done");
+}
+
+#[tokio::test]
+async fn an_older_delivery_cannot_answer_for_the_new_queued_run() {
+    let fx = run_fx();
+    for _ in 0..2 {
+        fire(&fx.db, KEY, "supervisor-pass", &fx.deps())
+            .await
+            .unwrap();
+    }
+    job(
+        &fx,
+        "supervisor.pass",
+        Ok(json!({ "summary": "older delivery" })),
+    )
+    .await;
+    assert_eq!(phase(&pass(&fx, T0)), "queued");
+
+    job(
+        &fx,
+        "supervisor.pass",
+        Ok(json!({ "summary": "new delivery" })),
+    )
+    .await;
+    let run = pass(&fx, T0);
+    assert_eq!(phase(&run), "done");
+    assert_eq!(run["detail"], "new delivery");
 }
 
 #[tokio::test]

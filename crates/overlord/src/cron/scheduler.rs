@@ -48,14 +48,14 @@ pub async fn fire(
     deps: &FireDeps,
 ) -> Result<Option<String>, Error> {
     let db = lock(db);
-    let now = deps.clock.now();
     // Consumers on other connections must never see a job before its cron row names it.
-    let (job, status) = db.tx(|conn| -> Result<_, Error> {
+    let (job, status, now) = db.tx(|conn| -> Result<_, Error> {
+        let now = deps.clock.now();
         let row = match find_row(&db, key, name)? {
             Some(row) if row.enabled => row,
             other => {
                 let why = if other.is_some() { "disabled" } else { "gone" };
-                return Ok((None, format!("skipped: {why}")));
+                return Ok((None, format!("skipped: {why}"), now));
             }
         };
         let (job, status) = match queue_row(&db, &row, now) {
@@ -66,10 +66,11 @@ pub async fn fire(
             Err(e) => (None, format!("enqueue failed: {}", e.message())),
         };
         conn.execute(
-            "UPDATE crons SET last_run_ts=?, last_status=? WHERE workspace=? AND name=?",
+            "UPDATE crons SET last_run_ts=?, last_status=?, last_result=NULL, last_result_ts=NULL
+             WHERE workspace=? AND name=?",
             rusqlite::params![now, slice_utf16(&status, STATUS_MAX), key, name],
         )?;
-        Ok((job, status))
+        Ok((job, status, now))
     })?;
     tracing::info!(
         at = now,

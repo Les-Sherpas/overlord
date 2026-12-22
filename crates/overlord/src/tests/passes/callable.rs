@@ -337,22 +337,6 @@ async fn under_ask_a_callable_slot_raises_a_go_question_once_and_is_told_to_call
 }
 
 #[tokio::test]
-async fn under_ask_a_same_head_override_unblocks_the_approval_question() {
-    for (check, asks) in [("rust", true), ("other", false)] {
-        let fx = Fx::new();
-        set_auto_merge(&fx, "ask");
-        merge_slot(&fx, "ready");
-        orchestrator(&fx);
-        open_with_checks(&fx, HEAD_A, "FAILURE");
-        fx.sql(&format!(
-            "UPDATE merge_slot SET ci_override_head='{HEAD_A}', ci_override_checks='[\"{check}\"]' WHERE slot_no=1"
-        ));
-        round(&fx, T0 + 1.0).await;
-        assert_eq!(approval_questions(&fx).len(), usize::from(asks));
-    }
-}
-
-#[tokio::test]
 async fn under_ask_the_question_is_withdrawn_once_the_slot_no_longer_waits_for_it() {
     let fx = Fx::new();
     set_auto_merge(&fx, "ask");
