@@ -50,6 +50,7 @@ type Seen = {
   readonly key: string;
   readonly state: string;
   readonly live: boolean;
+  readonly watchAfterReceipt?: boolean;
   readonly outcome: () => Omit<ApprovalOutcome, "key">;
 };
 
@@ -72,6 +73,8 @@ function seenOf(users: readonly UserApproval[], nodes: readonly NodeApproval[]):
     ...nodes.map((a) => ({
       key: `node:${a.node}/${a.request}`,
       live: NODE_LIVE[a.state],
+      // A receipt can be followed by a refusal once the node tries to obtain local confirmation.
+      watchAfterReceipt: a.state === "approved",
       outcome: () => {
         const card = cardView(a);
         return {
@@ -107,7 +110,9 @@ export function approvalOutcomes(
     }
   }
   return {
-    live: new Map(seen.filter((one) => one.live).map((one) => [one.key, one.state])),
+    live: new Map(
+      seen.filter((one) => one.live || one.watchAfterReceipt).map((one) => [one.key, one.state]),
+    ),
     outcomes,
   };
 }

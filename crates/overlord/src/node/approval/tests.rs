@@ -1477,6 +1477,90 @@ async fn a_node_that_refuses_the_approval_leaves_the_card_refused_never_approved
 }
 
 #[tokio::test]
+async fn an_approved_runs_late_failure_refuses_only_the_card_of_the_run_it_names() {
+    let (links, mut node_end, id, _) = linked_with_card().await;
+    let deciding = tokio::spawn({
+        let links = Arc::clone(&links);
+        let id = id.clone();
+        async move {
+            decide(
+                &links,
+                &id,
+                "ap_1",
+                Decision::Approve {
+                    command_sha256: command_sha256(INSTALL),
+                },
+                1_001.0,
+            )
+            .await
+        }
+    });
+    let mut seq = 1;
+    let mut approve = None;
+    let run = loop {
+        let got = node_end.rx.recv().await.unwrap();
+        let frame = decode(&got).unwrap();
+        if !matches!(&frame.body, Body::Approve(_) | Body::Op(_)) {
+            continue;
+        }
+        seq += 1;
+        let reply = Frame::new(
+            FrameId(format!("n{seq}")),
+            seq,
+            id.clone(),
+            Body::Ack(AckBody { through: frame.seq }),
+        );
+        node_end.send(serde_json::to_string(&reply).unwrap());
+        if matches!(frame.body, Body::Approve(_)) {
+            approve = Some(frame.id);
+        } else {
+            break frame.id;
+        }
+    };
+    assert_eq!(deciding.await.unwrap().unwrap().state, CardState::Approved);
+
+    let refusal = |node_end: &Wire, seq, of| {
+        let frame = Frame::new(
+            FrameId(format!("n{seq}")),
+            seq,
+            id.clone(),
+            Body::Error(ErrorBody {
+                code: ErrorCode::OpFailed,
+                of: Some(of),
+                majors: Vec::new(),
+                detail: "node has no local approver: nothing ran".to_owned(),
+            }),
+        );
+        node_end.send(serde_json::to_string(&frame).unwrap());
+    };
+    for of in [approve.unwrap(), FrameId("unrelated-snapshot".to_owned())] {
+        seq += 1;
+        refusal(&node_end, seq, of);
+        loop {
+            let frame = decode(&node_end.rx.recv().await.unwrap()).unwrap();
+            if matches!(frame.body, Body::Ack(AckBody { through }) if through == seq) {
+                break;
+            }
+        }
+        assert_eq!(
+            links.approvals.get(&id, "ap_1").unwrap().state,
+            CardState::Approved
+        );
+    }
+    refusal(&node_end, seq + 1, run);
+    until(
+        "the pre-execution refusal supersedes the run receipt",
+        || {
+            links
+                .approvals
+                .get(&id, "ap_1")
+                .is_some_and(|card| card.state == CardState::Refused)
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_card_whose_run_was_sent_is_never_denied_it_may_have_run() {
     let links = Links::on_testdb(Arc::new(FakeClock::new(0.0)));
     links

@@ -71,7 +71,7 @@ function outcome(state: NodeApprovalState, node: string): string | null {
     case "cancelled":
       return `It ran on ${node} and its password prompt there was cancelled: what needed the password did not run.`;
     case "refused":
-      return `${node} refused it: the request was not waiting there (it ran, the node restarted) or the command was not the one approved. It did not run on this answer.`;
+      return `${node} refused the run. It did not run on this answer.`;
   }
 }
 
