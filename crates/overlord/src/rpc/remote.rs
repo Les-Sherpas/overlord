@@ -406,11 +406,18 @@ impl RemoteBackend {
 }
 
 impl Backend for RemoteBackend {
-    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+    fn reassign_target<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async { Ok(ReassignTarget::Remote) })
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
         Box::pin(async move {
-            Ok(ReassignTarget::Remote(
-                self.foreground(session).await?.map(|process| process.pid),
-            ))
+            let placed = self.links.placed.get(session).ok_or_else(|| {
+                Error::refused(format!(
+                    "rpc {session}: the holder's remote placement disappeared"
+                ))
+            })?;
+            Ok(placed.status.filter(|s| s.running).and_then(|s| s.pid))
         })
     }
 
@@ -740,6 +747,17 @@ impl Routed {
 impl Backend for Routed {
     fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
         Box::pin(async move { self.of(session).await?.reassign_target(session).await })
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            if self.local.status(session).await?.known {
+                return Err(Error::refused(format!(
+                    "rpc {session}: the holder is no longer remote"
+                )));
+            }
+            self.remote.remote_reassign_pid(session).await
+        })
     }
 
     fn term_for_reassign<'a>(

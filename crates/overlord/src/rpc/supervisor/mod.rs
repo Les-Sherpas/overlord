@@ -23,7 +23,7 @@ pub mod tmpdir;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -243,8 +243,10 @@ struct ChildRef {
     protocol_interrupted: bool,
     /// Lines to its stdin, newline included.
     stdin: mpsc::UnboundedSender<String>,
-    /// True after exit handling if waiting returned this child's exit status; closed without true otherwise.
+    /// True after exit handling (legacy stop policy, even when waiting failed).
     exited: watch::Receiver<bool>,
+    /// Separate positive proof for reassign, published before notifying `exited`.
+    exit_proved: Arc<AtomicBool>,
     term: mpsc::Sender<ReassignTerm>,
 }
 
@@ -282,8 +284,11 @@ impl Drop for CancelTerm {
     }
 }
 
-async fn confirmed_child_exit(exited: &mut watch::Receiver<bool>) -> bool {
-    exited.wait_for(|confirmed| *confirmed).await.is_ok()
+async fn confirmed_child_exit(
+    exited: &mut watch::Receiver<bool>,
+    exit_proved: &AtomicBool,
+) -> bool {
+    exited.wait_for(|handled| *handled).await.is_ok() && exit_proved.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
@@ -291,7 +296,7 @@ async fn confirmed_child_exit(exited: &mut watch::Receiver<bool>) -> bool {
 async fn reassign_closed_exit_watch_is_not_exit_proof() {
     let (sender, mut exit) = watch::channel(false);
     drop(sender);
-    assert!(!confirmed_child_exit(&mut exit).await);
+    assert!(!confirmed_child_exit(&mut exit, &AtomicBool::new(false)).await);
 }
 
 /// One watcher of a child's events: it gets frames once its hello and replay are out (`live`).
@@ -1177,7 +1182,7 @@ impl Supervisor {
         let (answer, accepted) = oneshot::channel();
         let clock = &self.0.opts.clock;
         let deadline = clock.monotonic().saturating_add(timeout);
-        let (pid, mut exited) = {
+        let (pid, mut exited, exit_proved) = {
             let state = self.lock();
             let child = state
                 .entries
@@ -1194,7 +1199,11 @@ impl Supervisor {
                     deadline,
                 })
                 .map_err(|_| refused())?;
-            (child.pid, child.exited.clone())
+            (
+                child.pid,
+                child.exited.clone(),
+                Arc::clone(&child.exit_proved),
+            )
         };
         let proof = async {
             // Admission, not the one-shot (which can close on cancellation), says whether TERM was sent.
@@ -1202,7 +1211,7 @@ impl Supervisor {
             if !admission.cancel() {
                 return Err(refused());
             }
-            Ok(confirmed_child_exit(&mut exited).await)
+            Ok(confirmed_child_exit(&mut exited, &exit_proved).await)
         };
         let confirmed = tokio::select! {
             answer = proof => answer?,

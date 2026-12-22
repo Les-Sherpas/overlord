@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -176,6 +177,7 @@ struct ChildIo {
     stderr: Box<dyn AsyncRead + Send + Unpin>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     exited: watch::Sender<bool>,
+    exit_proved: Arc<AtomicBool>,
     terms: mpsc::Receiver<ReassignTerm>,
 }
 
@@ -494,6 +496,7 @@ impl Supervisor {
         } = spawned;
         let (lines, queued) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
+        let exit_proved = Arc::new(AtomicBool::new(false));
         let (term, terms) = mpsc::channel(1);
         let (ready_tx, ready) = oneshot::channel();
         let stderr_ring = Arc::new(Mutex::new(VecDeque::new()));
@@ -504,6 +507,7 @@ impl Supervisor {
             protocol_interrupted: false,
             stdin: lines,
             exited,
+            exit_proved: Arc::clone(&exit_proved),
             term,
         });
         entry.pid = Some(pid);
@@ -525,6 +529,7 @@ impl Supervisor {
             stderr,
             stderr_ring,
             exited: exited_tx,
+            exit_proved,
             terms,
         };
         (io, ready)
@@ -540,6 +545,7 @@ impl Supervisor {
             stderr,
             stderr_ring,
             exited,
+            exit_proved,
             terms,
         } = io;
         let log = Arc::clone(&self.0.opts.log);
@@ -556,7 +562,7 @@ impl Supervisor {
             ids,
             process,
             reader,
-            exited,
+            (exited, exit_proved),
             terms,
         ));
     }
@@ -602,7 +608,7 @@ impl Supervisor {
         ids: ChildIds,
         mut process: Exit,
         reader: tokio::task::JoinHandle<()>,
-        exited: watch::Sender<bool>,
+        (exited, exit_proved): (watch::Sender<bool>, Arc<AtomicBool>),
         mut terms: mpsc::Receiver<ReassignTerm>,
     ) {
         let ChildIds {
@@ -630,10 +636,8 @@ impl Supervisor {
         let _ = tokio::time::timeout(STDOUT_DRAIN, reader).await;
         self.exited(&name, entry_id, child_id, pid, &status);
         // After the state update: `stop()` returning means the entry is gone.
-        if status.is_ok() {
-            let _ = exited.send(true);
-        }
-        drop(exited);
+        exit_proved.store(status.is_ok(), Ordering::Release);
+        let _ = exited.send(true);
         if let Some(on_exit) = &self.0.opts.on_exit {
             on_exit(&name);
         }

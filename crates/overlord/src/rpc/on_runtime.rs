@@ -50,6 +50,10 @@ impl Backend for OnRuntime {
         self.inner.reassign_target(session)
     }
 
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        self.inner.remote_reassign_pid(session)
+    }
+
     fn term_for_reassign<'a>(
         &'a self,
         session: &'a str,

@@ -43,10 +43,7 @@ async fn stop_holder(
         return Ok(None);
     };
     let target = s.host.reassign_target(pane).await?;
-    if matches!(
-        target,
-        ReassignTarget::NoChild | ReassignTarget::Remote(None)
-    ) {
+    if target == ReassignTarget::NoChild {
         return Ok(None);
     }
     let Some(p) = s.host.status(pane).await? else {
@@ -81,7 +78,10 @@ async fn stop_holder(
                     other => other,
                 })
         }
-        ReassignTarget::Remote(Some(pid)) => {
+        ReassignTarget::Remote => {
+            let Some(pid) = s.host.remote_reassign_pid(pane).await? else {
+                return Ok(None);
+            };
             require_member()?;
             if !stop_and_wait(s, pane, pid, timeout.as_secs_f64(), stop).await? {
                 return Err(Error::refused(format!(
@@ -91,7 +91,7 @@ async fn stop_holder(
             }
             Ok(Some(pid))
         }
-        ReassignTarget::NoChild | ReassignTarget::Remote(None) => Ok(None),
+        ReassignTarget::NoChild => Ok(None),
     }
 }
 

@@ -1129,9 +1129,16 @@ async fn reassign_stops_the_exact_local_child_and_reports_its_pid() {
         reason: None,
     };
     let no_pid_fallback = |_| panic!("local stop must not signal a raw PID");
-    let out = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_pid_fallback)
-        .await
-        .unwrap();
+    let out = reassign_ticket(
+        &f.swarm,
+        KEY,
+        "s1",
+        to,
+        Duration::from_secs(1),
+        &no_pid_fallback,
+    )
+    .await
+    .unwrap();
     assert_eq!(out["stopped"], json!(pid));
     assert!(f.rpc.lock().unwrap().calls.contains(&"kill Ann".to_owned()));
     assert_eq!(holder(&f).as_deref(), Some("Bob"));
@@ -1142,17 +1149,27 @@ async fn reassign_local_unknown_does_not_move_the_ticket_even_if_the_child_exits
     let f = reassign_fixture();
     let pid = {
         let mut rpc = f.rpc.lock().unwrap();
-        rpc.unanswered_reassign_term = true;
-        rpc.sessions["Ann"].pid
+        let pid = rpc.sessions["Ann"].pid;
+        rpc.reassign_term_error = Some(Error::Unanswered(format!(
+            "no confirmed exit of child pid {pid} after SIGTERM"
+        )));
+        pid
     };
     let to = ReassignTo {
         session: "Bob",
         reason: None,
     };
     let no_pid_fallback = |_| panic!("local stop must not signal a raw PID");
-    let e = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_pid_fallback)
-        .await
-        .unwrap_err();
+    let e = reassign_ticket(
+        &f.swarm,
+        KEY,
+        "s1",
+        to,
+        Duration::from_secs(1),
+        &no_pid_fallback,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(e, Error::Unanswered(why) if why.contains("s1 not moved")));
     assert_eq!(holder(&f).as_deref(), Some("Ann"));
     {
@@ -1164,11 +1181,70 @@ async fn reassign_local_unknown_does_not_move_the_ticket_even_if_the_child_exits
 }
 
 #[tokio::test]
-async fn reassign_remote_retains_the_legacy_stop_adapter() {
+async fn reassign_local_refusal_does_not_retry_move_or_queue_a_start() {
     let f = reassign_fixture();
-    let pid = {
+    let error = Error::refused("SIGTERM was not sent to the selected child");
+    f.rpc.lock().unwrap().reassign_term_error = Some(error.clone());
+    let to = ReassignTo {
+        session: "Bob",
+        reason: None,
+    };
+    let no_pid_fallback = |_| panic!("local stop must not signal a raw PID");
+    assert_eq!(
+        reassign_ticket(
+            &f.swarm,
+            KEY,
+            "s1",
+            to,
+            Duration::from_secs(1),
+            &no_pid_fallback
+        )
+        .await,
+        Err(error)
+    );
+    assert_eq!(f.rpc.lock().unwrap().calls, ["term Ann"]);
+    assert_eq!(holder(&f).as_deref(), Some("Ann"));
+    assert!(pending(&f.swarm.db(), KEY, "s1").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn reassign_remote_child_gone_at_status_does_not_signal_its_old_pid() {
+    let f = reassign_fixture();
+    {
         let mut rpc = f.rpc.lock().unwrap();
         rpc.placed.insert("Ann".to_owned());
+        rpc.on_status = Some(("Ann", |rpc, name| {
+            rpc.sessions.get_mut(name).unwrap().running = false;
+        }));
+    }
+    let to = ReassignTo {
+        session: "Bob",
+        reason: None,
+    };
+    let no_pid_fallback = |_| panic!("an idle remote holder has no PID to signal");
+    let out = reassign_ticket(
+        &f.swarm,
+        KEY,
+        "s1",
+        to,
+        Duration::from_secs(1),
+        &no_pid_fallback,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["stopped"], Value::Null);
+    assert_eq!(holder(&f).as_deref(), Some("Bob"));
+}
+
+#[tokio::test]
+async fn reassign_remote_reads_the_pid_after_status_and_uses_the_legacy_stop_adapter() {
+    let f = reassign_fixture();
+    let old_pid = {
+        let mut rpc = f.rpc.lock().unwrap();
+        rpc.placed.insert("Ann".to_owned());
+        rpc.on_status = Some(("Ann", |rpc, name| {
+            rpc.child(name);
+        }));
         rpc.sessions["Ann"].pid
     };
     let to = ReassignTo {
@@ -1179,8 +1255,43 @@ async fn reassign_remote_retains_the_legacy_stop_adapter() {
     let out = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &stop)
         .await
         .unwrap();
-    assert_eq!(out["stopped"], json!(pid));
+    assert_ne!(out["stopped"], json!(old_pid));
+    assert_eq!(f.rpc.lock().unwrap().calls, ["kill Ann"]);
     assert_eq!(holder(&f).as_deref(), Some("Bob"));
+}
+
+#[tokio::test]
+async fn reassign_an_unproved_route_never_falls_through_to_stop_or_move() {
+    for placed in [false, true] {
+        let f = reassign_fixture();
+        {
+            let mut rpc = f.rpc.lock().unwrap();
+            if placed {
+                rpc.placed.insert("Ann".to_owned());
+            }
+            rpc.on_status = Some(("Ann", |rpc, name| {
+                if !rpc.placed.remove(name) {
+                    rpc.sessions.remove(name);
+                }
+            }));
+        }
+        let to = ReassignTo {
+            session: "Bob",
+            reason: None,
+        };
+        let no_pid_fallback = |_| panic!("unproved route must not signal a raw PID");
+        let e = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_pid_fallback)
+            .await
+            .unwrap_err();
+        let why = if placed {
+            "the holder is no longer remote"
+        } else {
+            "the selected local child is no longer available"
+        };
+        assert!(matches!(e, Error::Refused { .. }) && e.message().contains(why));
+        assert!(f.rpc.lock().unwrap().calls.is_empty());
+        assert_eq!(holder(&f).as_deref(), Some("Ann"));
+    }
 }
 
 #[tokio::test]

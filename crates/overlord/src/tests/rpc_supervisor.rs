@@ -561,6 +561,35 @@ async fn reassign_stale_generation_cannot_signal_the_replacement() {
 }
 
 #[tokio::test]
+async fn reassign_cannot_signal_a_restarted_child_of_the_same_entry() {
+    let fake = Fake::new();
+    let clock = clock();
+    let processes = Arc::new(ReassignProcesses::new(&fake));
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
+        .await
+        .unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let stale = selected_child(&sup).await;
+
+    let old_pid = pid_of(&sup).await;
+    fake.kill(old_pid, Signal::KILL);
+    assert_eq!(exits.next().await, SESSION);
+    clock.advance(ms(1000));
+    sup.tick().await;
+    let replacement = selected_child(&sup).await;
+    let pid = pid_of(&sup).await;
+    assert_ne!(pid, old_pid);
+    // `tick` restarts the backed-off entry rather than opening a new home.
+    assert_ne!(stale, replacement);
+
+    let result = sup.term_for_reassign(SESSION, stale, ms(1000)).await;
+    assert!(matches!(result, Err(Error::Refused { .. })));
+    assert!(processes.signals.lock().unwrap().is_empty());
+    assert_eq!(pid_of(&sup).await, pid);
+}
+
+#[tokio::test]
 async fn reassign_cannot_signal_a_reaped_child_while_stdout_still_drains() {
     let fake = Fake::new();
     let clock = clock();
@@ -576,11 +605,22 @@ async fn reassign_cannot_signal_a_reaped_child_while_stdout_still_drains() {
     fake.kill(pid_of(&sup).await, Signal::TERM);
     wait_returned.await.unwrap();
 
+    assert!(matches!(
+        sup.reassign_target(SESSION).await,
+        Err(Error::Refused { .. })
+    ));
+    let result = sup.term_for_reassign(SESSION, child, ms(1000)).await;
+    assert!(matches!(result, Err(Error::Refused { .. })));
+    drop(keep_stdout_open);
+    assert_eq!(exits.next().await, SESSION);
+    assert_eq!(
+        sup.reassign_target(SESSION).await,
+        Ok(ReassignTarget::NoChild)
+    );
+    // Fresh calls see no child; an in-flight call with the old selection still refuses.
     let result = sup.term_for_reassign(SESSION, child, ms(1000)).await;
     assert!(matches!(result, Err(Error::Refused { .. })));
     assert!(processes.signals.lock().unwrap().is_empty());
-    drop(keep_stdout_open);
-    assert_eq!(exits.next().await, SESSION);
 }
 
 #[tokio::test]
@@ -651,6 +691,22 @@ async fn reassign_canceling_or_expiring_while_queued_never_sends_late_term() {
     assert!(matches!(result, Err(Error::Refused { .. })));
     assert!(processes.signals.lock().unwrap().is_empty());
 
+    let mut expiring = sup.term_for_reassign(SESSION, child, ms(1000));
+    poll_fn(|cx| {
+        assert!(expiring.as_mut().poll(cx).is_pending());
+        assert!(sup.has_pending_reassign_term(SESSION));
+        clock.advance(ms(1000));
+        assert!(matches!(
+            expiring.as_mut().poll(cx),
+            std::task::Poll::Ready(Err(Error::Refused { .. }))
+        ));
+        assert!(sup.has_pending_reassign_term(SESSION));
+        std::task::Poll::Ready(())
+    })
+    .await;
+    consume_reassign_request(&sup).await;
+    assert!(processes.signals.lock().unwrap().is_empty());
+
     assert_eq!(
         sup.term_for_reassign(SESSION, child, ms(1000)).await,
         Ok(pid)
@@ -670,13 +726,22 @@ async fn reassign_admitted_then_timed_out_does_not_escalate_or_claim_a_late_exit
     let mut stopping = sup.term_for_reassign(SESSION, child, ms(1000));
     poll_fn(|cx| {
         assert!(stopping.as_mut().poll(cx).is_pending());
+        clock.advance(ms(600));
         std::task::Poll::Ready(())
     })
     .await;
     consume_reassign_request(&sup).await;
     assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
-    clock.advance(ms(1000));
-    assert!(matches!(stopping.await, Err(Error::Unanswered(_))));
+    poll_fn(|cx| {
+        assert!(stopping.as_mut().poll(cx).is_pending());
+        clock.advance(ms(400));
+        assert!(matches!(
+            stopping.as_mut().poll(cx),
+            std::task::Poll::Ready(Err(Error::Unanswered(_)))
+        ));
+        std::task::Poll::Ready(())
+    })
+    .await;
     assert_eq!(pid_of(&sup).await, pid);
     fake.kill(pid, Signal::KILL);
     assert_eq!(exits.next().await, SESSION);

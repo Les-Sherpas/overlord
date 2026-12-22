@@ -27,12 +27,12 @@ pub struct ReassignChild {
     pub(super) child_id: u64,
 }
 
-/// A holder's stop route. A remote PID is only for the existing remote reassignment path.
+/// A holder's stop route. A remote route has not yet looked up a PID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReassignTarget {
     NoChild,
     Local(ReassignChild),
-    Remote(Option<u32>),
+    Remote,
 }
 
 /// The session host's ops: the terminal-free half of `SessionHost`, and what overlordd's API does to a child beyond it.
@@ -55,6 +55,15 @@ pub trait Backend: Send + Sync + fmt::Debug {
         Box::pin(async move {
             Err(Error::refused(format!(
                 "rpc {session}: this backend cannot confirm the holder's stop target"
+            )))
+        })
+    }
+
+    /// The legacy remote PID lookup, after the main check. Must never fall through to a local PID.
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: cannot confirm that the holder is still remote"
             )))
         })
     }

@@ -165,6 +165,14 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
         })
     }
 
+    fn remote_reassign_pid<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: no proved remote stop target"
+            )))
+        })
+    }
+
     fn term_for_reassign<'a>(
         &'a self,
         pane: &'a str,
@@ -401,6 +409,10 @@ impl SessionHost for RpcHost {
 
     fn reassign_target<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ReassignTarget> {
         self.backend.reassign_target(pane)
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<u32>> {
+        self.backend.remote_reassign_pid(pane)
     }
 
     fn term_for_reassign<'a>(
