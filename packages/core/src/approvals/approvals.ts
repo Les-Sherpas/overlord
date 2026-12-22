@@ -110,6 +110,14 @@ export function userApprovalCardView(approval: UserApproval): UserApprovalCard {
       ? `Let ${approval.requester_kind} ${approval.requester} use a secret?`
       : `Run ${approval.verb} for you?`;
   }
+  // Use JSON quoting for display boundaries, not for interpolation into a shell.
+  const command = egress
+    ? approval.argv.join(" ")
+    : `overlord${approval.argv
+        .map(
+          (arg) => ` ${arg !== "" && !/[^a-zA-Z0-9_./:=@-]/.test(arg) ? arg : JSON.stringify(arg)}`,
+        )
+        .join("")}`;
   return {
     command,
     commandKind: egress ? "egress" : "cli",
