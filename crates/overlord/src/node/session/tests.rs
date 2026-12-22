@@ -9,10 +9,12 @@
 //! handed in and the node's frames to the central read back in order.
 
 use std::collections::BTreeMap;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Waker};
 use std::time::Duration;
 
-use overlord_core::Env;
+use overlord_core::{Env, Error};
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::http::HttpRoute;
@@ -713,6 +715,72 @@ fn kill(session: &str) -> StopBody {
     }
 }
 
+fn quiet(session: &str) -> StopBody {
+    StopBody {
+        session: session.to_owned(),
+        mode: StopMode::Quiet,
+        deadline_secs: 60,
+    }
+}
+
+fn assert_pending<T>(future: Pin<&mut impl Future<Output = T>>) {
+    assert!(future.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+}
+
+#[tokio::test]
+async fn kill_expedites_a_quiet_stop_without_stopping_a_reopened_child() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    let old_child = node.sent.last_status().pid;
+    node.rpc.lock().unwrap().sessions.get_mut("A").unwrap().settled = Some(false);
+    let mut waiting = pin!(node.sessions.stop(quiet("A")));
+    // Reservation happens at call time, before the stop future is polled.
+    node.sessions.handle(frame(2, spawn("A"))).await;
+    assert_eq!(node.rpc.lock().unwrap().calls, ["home A", "start A"]);
+    assert_pending(waiting.as_mut());
+    until(|| node.clock.sleepers() > 0).await;
+
+    let mut killed = pin!(node.sessions.stop(kill("A")));
+    let mut duplicate = pin!(node.sessions.stop(kill("A")));
+    assert_pending(killed.as_mut());
+    assert_pending(duplicate.as_mut());
+    node.sessions.handle(frame(3, spawn("A"))).await;
+    assert_eq!(node.rpc.lock().unwrap().calls, ["home A", "start A"]);
+
+    // No clock advance: Kill must wake the existing stop, not wait for Quiet's next poll.
+    until(|| !node.sent.last_status().running).await;
+    killed.await.unwrap();
+    duplicate.await.unwrap();
+    assert_eq!(node.rpc.lock().unwrap().calls, ["home A", "start A", "stop A"]);
+
+    node.sessions.handle(frame(4, spawn("A"))).await;
+    assert_ne!(node.sent.last_status().pid, old_child);
+    node.clock.advance(Duration::from_secs(60));
+    waiting.await.unwrap();
+    node.sessions.poll().await;
+    assert!(node.sent.last_status().running);
+    assert_eq!(
+        node.rpc.lock().unwrap().calls,
+        ["home A", "start A", "stop A", "home A", "start A"]
+    );
+}
+
+#[tokio::test]
+async fn kill_and_quiet_return_the_same_backend_stop_error() {
+    let node = node_with_host(FakeExec::new(), |_| FakeHost::down());
+    let mut waiting = pin!(node.sessions.stop(quiet("A")));
+    assert_pending(waiting.as_mut());
+    until(|| node.clock.sleepers() > 0).await;
+
+    let mut killed = pin!(node.sessions.stop(kill("A")));
+    assert_pending(killed.as_mut());
+    until(|| node.clock.sleepers() == 0).await;
+    let failure = Err(Error::Unavailable("no session host is running: stop".to_owned()));
+    assert_eq!(killed.await, failure);
+    assert_eq!(waiting.await, failure);
+    assert!(node.sent.events().is_empty());
+}
+
 #[tokio::test]
 async fn a_full_outbox_retries_a_terminal_status_even_after_the_home_is_gone() {
     let node = node();
@@ -780,6 +848,48 @@ async fn a_terminal_status_waits_for_the_last_transcript_piece_to_be_queued() {
 }
 
 #[tokio::test]
+async fn an_unreadable_terminal_tail_does_not_hold_back_the_stopped_status() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    let bucket = node.home.path().join(".sessions/bucket");
+    std::fs::create_dir_all(&bucket).unwrap();
+    let file = bucket.join("a.jsonl");
+    std::fs::write(&file, "first\n").unwrap();
+    node.sessions
+        .handle(frame(
+            2,
+            Body::Tail(overlord_node_proto::TailBody {
+                session: "A".to_owned(),
+                file: file.to_string_lossy().into_owned(),
+                from: 0,
+            }),
+        ))
+        .await;
+
+    std::fs::write(&file, "first\nmissing\n").unwrap();
+    let moved_bucket = bucket.with_extension("moved");
+    std::fs::rename(&bucket, &moved_bucket).unwrap();
+    // A non-directory ancestor makes transcript I/O fail even for a privileged test runner.
+    std::fs::write(&bucket, "").unwrap();
+
+    node.sessions.stop(kill("A")).await.unwrap();
+    assert!(!node.sent.last_status().running);
+    assert_eq!(transcript_sent(&node.sent), "first\n");
+
+    std::fs::remove_file(&bucket).unwrap();
+    std::fs::rename(&moved_bucket, &bucket).unwrap();
+    node.sessions.poll().await;
+    assert_eq!(
+        node.sent.events(),
+        [
+            ("A".to_owned(), 1, "status"),
+            ("A".to_owned(), 2, "transcript"),
+            ("A".to_owned(), 3, "status"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_new_start_supersedes_a_pending_stop_even_if_its_running_status_must_retry() {
     let node = node();
     node.sessions.handle(frame(1, spawn("A"))).await;
@@ -808,7 +918,10 @@ async fn a_new_start_supersedes_a_pending_stop_even_if_its_running_status_must_r
 #[tokio::test]
 async fn an_unavailable_status_probe_does_not_confirm_a_stop() {
     let node = node_with_host(FakeExec::new(), |_| FakeHost::down());
-    assert!(node.sessions.stop(kill("A")).await.is_err());
+    assert_eq!(
+        node.sessions.stop(kill("A")).await,
+        Err(Error::Unavailable("no session host is running: stop".to_owned()))
+    );
     node.sessions.poll().await;
     assert_eq!(node.sent.events(), Vec::<(String, u64, &str)>::new());
 }

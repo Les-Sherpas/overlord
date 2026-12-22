@@ -102,35 +102,28 @@ impl NodeTails {
             .iter_mut()
             .filter(|(name, _)| session.is_none_or(|s| s == name.as_str()))
         {
-            Self::push_one(name, tail, backlog, emit);
+            if let Err(e) = tail.push(name, backlog, emit) {
+                tracing::warn!("node: the transcript tail of {name}: {}", e.message());
+            }
         }
     }
 
-    /// Whether all available bytes of the stopped session's tail have been queued.
+    /// `Ok(false)` means outbox pressure; an I/O failure ends the terminal tail without retrying it.
     pub(super) fn flush(
         &self,
         session: &str,
         backlog: &dyn Fn() -> usize,
         emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
-    ) -> bool {
-        self.tails()
-            .get_mut(session)
-            .is_none_or(|tail| Self::push_one(session, tail, backlog, emit))
-    }
-
-    fn push_one(
-        session: &str,
-        tail: &mut Tail,
-        backlog: &dyn Fn() -> usize,
-        emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
-    ) -> bool {
-        match tail.push(session, backlog, emit) {
-            Ok(drained) => drained,
-            Err(e) => {
-                tracing::warn!("node: the transcript tail of {session}: {}", e.message());
-                false
-            }
+    ) -> Result<bool, Error> {
+        let mut tails = self.tails();
+        let Some(tail) = tails.get_mut(session) else {
+            return Ok(true);
+        };
+        let drained = tail.push(session, backlog, emit);
+        if drained.is_err() {
+            tails.remove(session);
         }
+        drained
     }
 }
 

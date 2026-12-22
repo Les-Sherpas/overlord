@@ -49,6 +49,7 @@ use overlord_node_proto::{
     Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
     SessionEvent, SpawnBody, StopBody, StopMode,
 };
+use tokio::sync::watch;
 
 use super::approval::NodeApprovals;
 use super::follow::Follow;
@@ -102,10 +103,16 @@ impl Sends for UplinkSends {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum Operation {
     Spawn,
-    Stop,
+    Stop(watch::Sender<StopProgress>),
+}
+
+#[derive(Debug)]
+struct StopProgress {
+    kill: bool,
+    outcome: Option<Result<(), Error>>,
 }
 
 #[derive(Debug, Default)]
@@ -304,7 +311,7 @@ impl NodeSessions {
         self.tails
             .push(name, &|| self.uplink.backlog_bytes(), &mut |name, event| {
                 state.sessions.get_mut(name).is_some_and(|session| {
-                    session.operation != Some(Operation::Spawn)
+                    !matches!(session.operation, Some(Operation::Spawn))
                         && session.terminal.is_none()
                         && (!session.needs_status || session.reported.is_some())
                         && self.enqueue(name, session, event)
@@ -552,10 +559,10 @@ impl NodeSessions {
         let revision = {
             let mut state = self.state();
             let session = state.sessions.entry(name.clone()).or_default();
-            if let Some(operation) = session.operation {
+            if let Some(operation) = &session.operation {
                 let doing = match operation {
                     Operation::Spawn => "starting",
-                    Operation::Stop => "stopping",
+                    Operation::Stop(_) => "stopping",
                 };
                 return Err(Error::refused(format!(
                     "{name} is already {doing} on this node"
@@ -638,76 +645,130 @@ impl NodeSessions {
     }
 
     /// Reserve the stop before dispatching it: the frame loop must not admit another start while it is under way.
+    /// A kill skips any remaining quiet wait; all callers await the same operation's outcome.
     pub fn stop(
         self: &Arc<Self>,
         stop: StopBody,
     ) -> impl Future<Output = Result<(), Error>> + 'static {
-        let revision = {
+        let progress = {
             let mut state = self.state();
             let session = state.sessions.entry(stop.session.clone()).or_default();
-            match session.operation {
+            let kill = stop.mode == StopMode::Kill;
+            match &session.operation {
                 Some(Operation::Spawn) => Err(Error::refused(format!(
                     "{} is still starting on this node",
                     stop.session
                 ))),
-                Some(Operation::Stop) => Ok(None),
-                None => Ok(Some(session.begin(Operation::Stop))),
+                Some(Operation::Stop(progress)) => {
+                    if kill {
+                        progress.send_if_modified(|progress| {
+                            let changed = !progress.kill;
+                            progress.kill = true;
+                            changed
+                        });
+                    }
+                    Ok(progress.subscribe())
+                }
+                None => {
+                    let (progress, outcome) = watch::channel(StopProgress {
+                        kill,
+                        outcome: None,
+                    });
+                    let revision = session.begin(Operation::Stop(progress.clone()));
+                    let this = Arc::clone(self);
+                    // The stop belongs to the node, not to whichever caller awaits its result.
+                    tokio::spawn(async move { this.stop_child(stop, revision, progress).await });
+                    Ok(outcome)
+                }
             }
         };
-        let this = Arc::clone(self);
         async move {
-            if let Some(revision) = revision? {
-                this.stop_child(stop, revision).await?;
-            }
-            Ok(())
+            let mut progress = progress?;
+            progress
+                .wait_for(|progress| progress.outcome.is_some())
+                .await
+                .ok()
+                .and_then(|progress| progress.outcome.clone())
+                .unwrap_or_else(|| Err(Error::internal("the node's stop task ended without an outcome")))
         }
     }
 
-    async fn stop_child(self: &Arc<Self>, stop: StopBody, revision: u64) -> Result<(), Error> {
+    async fn wait_quiet(&self, name: &str, deadline_secs: u32) {
+        let deadline = self.clock.monotonic() + Duration::from_secs(u64::from(deadline_secs));
+        loop {
+            let quiet = self.backend.status(name).await.is_ok_and(|reply| {
+                !reply.known
+                    || reply
+                        .status
+                        .is_some_and(|s| !s.running || (s.settled == Some(true) && !s.asking))
+            });
+            if quiet || self.clock.monotonic() >= deadline {
+                return;
+            }
+            self.clock.sleep(QUIET_POLL).await;
+        }
+    }
+
+    async fn stop_child(
+        self: &Arc<Self>,
+        stop: StopBody,
+        revision: u64,
+        progress: watch::Sender<StopProgress>,
+    ) {
         let name = stop.session;
         if stop.mode == StopMode::Quiet {
-            let deadline =
-                self.clock.monotonic() + Duration::from_secs(u64::from(stop.deadline_secs));
-            loop {
-                let quiet = self.backend.status(&name).await.is_ok_and(|reply| {
-                    !reply.known
-                        || reply
-                            .status
-                            .is_some_and(|s| !s.running || (s.settled == Some(true) && !s.asking))
-                });
-                if quiet || self.clock.monotonic() >= deadline {
-                    break;
-                }
-                self.clock.sleep(QUIET_POLL).await;
+            let mut expedite = progress.subscribe();
+            tokio::select! {
+                biased;
+                _ = expedite.wait_for(|progress| progress.kill) => {},
+                () = self.wait_quiet(&name, stop.deadline_secs) => {},
             }
         }
-        let stopped = self.backend.stop(&name).await;
-        let reported = self.report(&name, revision).await;
-        match stopped? {
-            None => reported,
+        let stopped = self.backend.stop(&name).await.and_then(|why| match why {
+            None => Ok(()),
             Some(why) => Err(Error::refused(format!("{name} did not exit: {why}"))),
+        });
+        let reply = self.backend.status(&name).await;
+        let watch = {
+            let mut state = self.state();
+            let (reported, watch) = match self.publish_report(&mut state, &name, revision, reply) {
+                Ok(watch) => (Ok(()), watch),
+                Err(e) => (Err(e), None),
+            };
+            progress.send_modify(|progress| progress.outcome = Some(stopped.and(reported)));
+            watch
+        };
+        if let Some(watch) = watch {
+            self.forward(&name, watch).await;
         }
     }
 
-    /// A probe can only publish while it is still the newest read of this session.
     async fn report(self: &Arc<Self>, name: &str, revision: u64) -> Result<(), Error> {
         let reply = self.backend.status(name).await;
-        let watch = {
-            let mut state = self.state();
-            let Some(session) = state
-                .sessions
-                .get_mut(name)
-                .filter(|s| s.revision == revision)
-            else {
-                return Ok(());
-            };
-            session.operation = None;
-            self.observe(name, session, reply?)
-        };
+        let watch = self.publish_report(&mut self.state(), name, revision, reply)?;
         if let Some(watch) = watch {
             self.forward(name, watch).await;
         }
         Ok(())
+    }
+
+    /// A probe can only publish while it is still the newest read of this session.
+    fn publish_report(
+        &self,
+        state: &mut State,
+        name: &str,
+        revision: u64,
+        reply: Result<StatusReply, Error>,
+    ) -> Result<Option<Arc<()>>, Error> {
+        let Some(session) = state
+            .sessions
+            .get_mut(name)
+            .filter(|s| s.revision == revision)
+        else {
+            return Ok(None);
+        };
+        session.operation = None;
+        Ok(self.observe(name, session, reply?))
     }
 
     fn observe(&self, name: &str, session: &mut Session, reply: StatusReply) -> Option<Arc<()>> {
@@ -768,22 +829,30 @@ impl NodeSessions {
 
     fn finish_status(&self, name: &str, session: &mut Session, status: SessionStatus) {
         session.watch = None;
-        // The central may discard the placement after the terminal frame. Keep the tail until every byte and
-        // that frame are accepted by the outbox, in that order.
-        let drained =
-            self.tails
-                .flush(name, &|| self.uplink.backlog_bytes(), &mut |name, event| {
-                    self.enqueue(name, session, event)
-                });
-        if drained
-            && self.enqueue(
-                name,
-                session,
-                SessionEvent::Status {
-                    status: status.clone(),
-                },
-            )
-        {
+        // Queue remaining transcript bytes before the stopped status. Outbox pressure can clear later;
+        // a stopped child cannot repair an unreadable tail.
+        match self
+            .tails
+            .flush(name, &|| self.uplink.backlog_bytes(), &mut |name, event| {
+                self.enqueue(name, session, event)
+            }) {
+            Ok(true) => {}
+            Ok(false) => {
+                session.terminal = Some(status);
+                return;
+            }
+            Err(e) => tracing::warn!(
+                "node: stopped {name} with an incomplete transcript tail: {}",
+                e.message()
+            ),
+        }
+        if self.enqueue(
+            name,
+            session,
+            SessionEvent::Status {
+                status: status.clone(),
+            },
+        ) {
             self.tails.forget(name);
             session.terminal = None;
             session.reported = Some(status);
@@ -825,7 +894,7 @@ impl NodeSessions {
                         else {
                             break;
                         };
-                        if session.operation == Some(Operation::Spawn) {
+                        if matches!(session.operation, Some(Operation::Spawn)) {
                             continue;
                         }
                         this.enqueue(&name, session, SessionEvent::Agent { pid, event });
