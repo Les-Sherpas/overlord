@@ -103,6 +103,35 @@ describe("Settings → Integrations → Marketplaces", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add marketplace" }));
     expect(await screen.findByText("omp already has this marketplace, as overlord.")).toBeTruthy();
     expect(screen.queryByText("Not done")).toBeNull();
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Marketplace to add" }).value,
+    ).toBe("");
+  });
+
+  it("keeps the next source typed while an add is in flight", async () => {
+    let acknowledge!: (outcome: PluginActionOutcome) => void;
+    const pending = new Promise<PluginActionOutcome>((resolve) => {
+      acknowledge = resolve;
+    });
+    const calls = renderPane(MARKETPLACES_VIEW, {
+      "POST /api/plugins/marketplaces": () => pending,
+    });
+    const source = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Marketplace to add",
+    });
+    const add = screen.getByRole<HTMLButtonElement>("button", { name: "Add marketplace" });
+    await userEvent.type(source, "acme/first");
+    await userEvent.click(add);
+    await waitFor(() =>
+      expect(posted(calls, "/marketplaces")?.body).toEqual({ source: "acme/first" }),
+    );
+    await userEvent.clear(source);
+    await userEvent.type(source, "acme/next");
+    acknowledge({ kind: "marketplace_added", name: "first", source: "acme/first" });
+
+    expect(await screen.findByText("Added the marketplace acme/first.")).toBeTruthy();
+    expect(source.value).toBe("acme/next");
+    expect(add.disabled).toBe(false);
   });
 });
 

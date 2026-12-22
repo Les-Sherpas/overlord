@@ -408,9 +408,24 @@ describe("the MCP servers section", () => {
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Add server" }));
     expect(within(dialog).getByText("Name the server.")).toBeTruthy();
-    await userEvent.type(within(dialog).getByLabelText("Name"), "docs");
-    await userEvent.type(within(dialog).getByLabelText("Command"), "npx");
-    await userEvent.type(within(dialog).getByLabelText("Arguments"), "-y pkg");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "discarded");
+    await userEvent.click(within(dialog).getByRole("button", { name: "URL" }));
+    await userEvent.type(within(dialog).getByLabelText("Token"), "example only");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Add server" }));
+    const reopened = await screen.findByRole("dialog");
+    expect(within(reopened).getByLabelText<HTMLInputElement>("Name").value).toBe("");
+    expect(within(reopened).queryByText("Name the server.")).toBeNull();
+    expect(
+      within(reopened).getByRole("button", { name: "Command" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await userEvent.click(within(reopened).getByRole("button", { name: "URL" }));
+    expect(within(reopened).getByLabelText<HTMLInputElement>("Token").value).toBe("");
+    await userEvent.click(within(reopened).getByRole("button", { name: "Command" }));
+    await userEvent.type(within(reopened).getByLabelText("Name"), "docs");
+    await userEvent.type(within(reopened).getByLabelText("Command"), "npx");
+    await userEvent.type(within(reopened).getByLabelText("Arguments"), "-y pkg");
     refusal = "mcp.json already has a server named “docs”";
     await userEvent.click(within(reopened).getByRole("button", { name: "Add server" }));
     expect(await within(reopened).findByText(/already has a server/u)).toBeTruthy();

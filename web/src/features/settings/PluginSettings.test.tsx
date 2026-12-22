@@ -1,8 +1,4 @@
-import type {
-  PluginGithubTokenView,
-  PluginsView,
-  SettingDecl,
-} from "@overlord/api/plugins/query";
+import type { PluginGithubTokenView, PluginsView, SettingDecl } from "@overlord/api/plugins/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW, REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import { pluginSettingsAnchor } from "@overlord/core/plugins/githubProblem";
@@ -47,15 +43,35 @@ const BOARD: SettingDecl = {
   type: "text",
 };
 
-describe("Settings → Plugins' settings of each plugin", () => {
-  it("offers the readable projects, narrows them as the user types and saves the picked owner/number", async () => {
-    const settings: SettingDecl[] = [
-      {
-        key: "board",
-        pattern: "^$|^[^/]+/[1-9][0-9]*$",
-        suggest: "github-projects",
-        title: "Board",
-        type: "text",
+function settingPlugin(settings: SettingDecl[], github = false): PluginsView {
+  return {
+    ...REFERENCE_VIEW,
+    plugins: REFERENCE_VIEW.plugins.map((plugin) => ({
+      ...plugin,
+      permissions: github ? [{ kind: "github.read", owners: ["acme"] }] : plugin.permissions,
+      settings,
+    })),
+  };
+}
+
+afterEach(() => cleanup());
+
+describe("plugin settings", () => {
+  it("lets the daemon validate a Rust pattern and retains a refused label for correction", async () => {
+    let saved = "Note before";
+    const calls = renderPane(settingPlugin([LABEL]), {
+      "GET /api/plugins/:id/settings": () => ({ values: { label: saved } }),
+      "PUT /api/plugins/:id/settings/label": ({ body }) => {
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "value" in body &&
+          body.value === "NOTE draft"
+        ) {
+          saved = body.value;
+          return { values: { label: saved } };
+        }
+        return Response.json({ error: "The label must start with 'note'." }, { status: 400 });
       },
     });
     const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Label" });
@@ -92,18 +108,24 @@ describe("Settings → Plugins' settings of each plugin", () => {
         saved = "Note submitted";
         return { values: { label: saved } };
       },
-    ];
-    const calls = serve(routes(settings, { board: null }));
-    mount();
-    const board = await screen.findByRole("combobox", { name: "Board" });
-    await waitFor(() => expect((board as HTMLInputElement).disabled).toBe(false));
-    await userEvent.type(board, "other/7");
-    await userEvent.tab();
-    await userEvent.tab();
-    expect((board as HTMLInputElement).value).toBe("other/7");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]).toMatchObject({ body: { value: "other/7" } });
+    });
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Label" });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await waitFor(() => expect(input.value).toBe("Note before"));
+    await userEvent.clear(input);
+    await userEvent.type(input, "Note submitted");
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ value: "Note submitted" }),
+    );
+    expect(input.value).toBe("Note submitted");
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(input);
+    await userEvent.type(input, "Note next");
+    acknowledge();
+
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(input.value).toBe("Note next");
   });
 
   it("keeps a picked board as a retryable draft when its write is refused", async () => {
