@@ -429,19 +429,22 @@ async fn a_legacy_refusal_needs_a_turn_from_the_original_session() {
     }
     exec(
         &fx,
-        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
-         VALUES (?, 'a', 'broken-agent', 'provider-refusal', ?, 'overlord', ?)",
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, detail, raised_by, raised_ts)
+         VALUES (?, 'a', 'broken-agent', 'provider-refusal', ?, ?, 'overlord', ?),
+                (?, 'a', 'broken-agent', 'provider-refusal', ?, ?, 'overlord', ?)",
         &[
             &KEY,
-            &"AgentA ended its turn on a provider refusal (perso/main): provider returned error",
+            &"AgentA ended its turn on a provider refusal (perso/main): provider ended its turn on a provider refusal (example)",
+            &"provider ended its turn on a provider refusal (example)",
+            &(t0 + 2.0),
+            &KEY,
+            &"AgentA ended its turn on a provider refusal (old) ended its turn on a provider refusal (perso/main): provider returned error",
+            &"provider returned error",
             &(t0 + 2.0),
         ],
     );
     fx.pass(t0 + 5.0).await;
-    assert_eq!(
-        cards_of_a(&fx),
-        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
-    );
+    assert_eq!(cards_of_a(&fx).len(), 2);
     {
         let db = fx.db.lock().unwrap();
         let card = crate::idleness::json::blockers_json(&db, KEY, t0 + 5.0)
@@ -453,7 +456,12 @@ async fn a_legacy_refusal_needs_a_turn_from_the_original_session() {
         crate::store::tickets::assign(&db, KEY, "a", "AgentA", t0 + 6.0).unwrap();
     }
     fx.pass(t0 + 7.0).await;
-    assert!(cards_of_a(&fx).is_empty());
+    let db = fx.db.lock().unwrap();
+    let remaining = crate::idleness::json::blockers_json(&db, KEY, t0 + 7.0).unwrap();
+    assert_eq!(remaining.len(), 1);
+    let ambiguous = remaining.first().unwrap();
+    assert!(ambiguous.prose.contains("(old)"));
+    assert_eq!(ambiguous.clears.kind, "declared");
 }
 
 #[tokio::test]

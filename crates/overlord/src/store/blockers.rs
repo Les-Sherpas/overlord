@@ -139,10 +139,21 @@ pub(crate) fn provider_refusal_origin(
         let turn: RefusalTurn<'_> = serde_json::from_str(target)?;
         return Ok(Some((turn.session, turn.since)));
     }
-    Ok(row
-        .prose
-        .split_once(PROVIDER_REFUSAL_PROSE)
-        .map(|(session, _)| (session.into(), row.raised_ts)))
+    // The full first error line is also stored separately. Ignore markers inside that text, but never guess
+    // which marker ends the session name when the header itself has more than one.
+    let header = row
+        .detail
+        .as_deref()
+        .and_then(|detail| row.prose.strip_suffix(detail)?.strip_suffix("): "));
+    let Some((session, model)) =
+        header.and_then(|header| header.split_once(PROVIDER_REFUSAL_PROSE))
+    else {
+        return Ok(None);
+    };
+    Ok(
+        (!session.is_empty() && !model.contains(PROVIDER_REFUSAL_PROSE))
+            .then_some((session.into(), row.raised_ts)),
+    )
 }
 
 /// Record a refused turn only once, even after its card or ticket is gone. A legacy card can be bound when its exact
