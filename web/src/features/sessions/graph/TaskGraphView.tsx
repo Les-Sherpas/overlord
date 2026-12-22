@@ -47,7 +47,7 @@ import {
   type View,
   zoomAbout,
 } from "./graphLayout";
-import { EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf, RING_STROKE } from "./graphLook";
+import { ATTENTION_RINGS, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
 import { clearPositions, readPositions, writePositions } from "./graphStore";
 
 /** Pixel width of one character of a label, where the browser cannot measure SVG text (a test's jsdom). */
@@ -139,7 +139,7 @@ export function TaskGraphView({
   const [hover, setHover] = useState<string | null>(null);
   const [cardAt, setCardAt] = useState<{ x: number; y: number } | null>(null);
   const [epoch, setEpoch] = useState(0);
-  const [litIndex, setLitIndex] = useState(0);
+  const litCursor = useRef<string | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const world = useRef<SVGGElement>(null);
   const hullLayer = useRef<SVGGElement>(null);
@@ -164,7 +164,7 @@ export function TaskGraphView({
   const widths = useRef(new Map<string, number>());
 
   const clusters = useMemo(() => clustersOf(graph, group), [graph, group]);
-  const signature = graphSignature(graph, clusters);
+  const signature = useMemo(() => graphSignature(graph, clusters), [graph, clusters]);
   const tasks = useMemo(
     () => graph.nodes.filter((n): n is TaskGraphTask => n.kind === "task"),
     [graph],
@@ -184,6 +184,7 @@ export function TaskGraphView({
     () => (lit === null ? [] : tasks.filter((t) => t.pulse.includes(lit)).map((t) => t.id)),
     [lit, tasks],
   );
+  const litMembership = useMemo(() => JSON.stringify(litIds.toSorted()), [litIds]);
   const litSet = useMemo<Set<string> | null>(() => {
     if (lit !== null) {
       return new Set(litIds);
@@ -510,20 +511,21 @@ export function TaskGraphView({
     }
   }, [pinned, phone]);
 
-  // Lighting a class fits the view to it.
+  // Lighting a class fits the view to it; a poll with the same members leaves the reader's camera alone.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `litMembership` tracks membership independently of array order and identity.
   useEffect(() => {
+    litCursor.current = null;
     const layout = layoutRef.current;
     if (lit === null || layout === null || size === null || phone) {
       return;
     }
-    const members = layout.nodes.filter((n) => litIds.includes(n.id));
+    const members = layout.nodes.filter((n) => litSet?.has(n.id) === true);
     if (members.length > 0) {
       viewRef.current = fitView(members, size, false);
       applyView();
       paintRef.current();
     }
-    setLitIndex(0);
-  }, [lit, litIds, size, phone, applyView]);
+  }, [lit, litMembership, size, phone, applyView]);
 
   const focusOn = (id: string) => {
     const layout = layoutRef.current;
@@ -554,6 +556,7 @@ export function TaskGraphView({
         setLitIndex(next);
         const id = litIds[next];
         if (id !== undefined) {
+          litCursor.current = id;
           focusOn(id);
         }
       }
@@ -883,8 +886,8 @@ export function TaskGraphView({
                         <circle
                           fill="none"
                           r={r + 3}
-                          stroke={RING_STROKE[ring]}
-                          strokeDasharray={ring === "info" ? "3 2" : undefined}
+                          stroke={ATTENTION_RINGS[ring].stroke}
+                          strokeDasharray={ATTENTION_RINGS[ring].strokeDasharray}
                           strokeWidth={1.5}
                         />
                       )}
@@ -902,7 +905,7 @@ export function TaskGraphView({
                 >
                   {c.label} {c.members.length}
                   {c.loud > 0 && c.worst !== undefined ? (
-                    <tspan style={{ fill: RING_STROKE[c.worst] }}>
+                    <tspan style={{ fill: ATTENTION_RINGS[c.worst].stroke }}>
                       {` · ${c.loud} need${c.loud === 1 ? "s" : ""} a look`}
                     </tspan>
                   ) : null}

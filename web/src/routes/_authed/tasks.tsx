@@ -34,7 +34,7 @@ function Tasks() {
     writeMode(project, next);
     void navigate({
       replace: true,
-      search: (prev) => ({ ...prev, view: next === "graph" ? "graph" : undefined }),
+      search: (prev) => ({ ...prev, view: next }),
       to: ".",
     });
   };

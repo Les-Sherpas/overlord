@@ -8,7 +8,7 @@ const meta = {
     held: false,
     summary: "Route and handler read; the guard test is written, `just test` runs.",
   },
-  decorators: [(Story) => <div className="w-96">{Story()}</div>],
+  decorators: [(Story) => <div className="w-[min(24rem,calc(100vw-2rem))]">{Story()}</div>],
 } satisfies Meta<typeof NowLine>;
 
 export default meta;

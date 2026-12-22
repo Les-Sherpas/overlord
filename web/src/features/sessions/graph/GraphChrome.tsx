@@ -1,4 +1,5 @@
 import type { Vocab } from "@overlord/api/vocab";
+import { ATTENTIONS } from "@overlord/core/sessions/attention";
 import {
   GRAPH_GROUPS,
   type GraphGroup,
@@ -107,26 +108,24 @@ export function GraphLegend({ vocab }: { readonly vocab: Vocab }) {
                 {d.label}
               </li>
             ))}
-            <li className="flex items-center gap-1.5">
-              <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="-8 -8 16 16">
-                <circle r="5" style={dotStyle("hollow")} />
-                <circle fill="none" r="7" stroke="var(--destructive)" strokeWidth="1.5" />
-              </svg>
-              down · stuck
-            </li>
-            <li className="flex items-center gap-1.5">
-              <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="-8 -8 16 16">
-                <circle r="5" style={dotStyle("hollow")} />
-                <circle
-                  fill="none"
-                  r="7"
-                  stroke="var(--warn)"
-                  strokeDasharray="2 2"
-                  strokeWidth="1.5"
-                />
-              </svg>
-              asking you
-            </li>
+            {ATTENTIONS.map((tone) => {
+              const { label, stroke, strokeDasharray } = ATTENTION_RINGS[tone];
+              return (
+                <li className="flex items-center gap-1.5" key={tone}>
+                  <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="-8 -8 16 16">
+                    <circle r="5" style={dotStyle("hollow")} />
+                    <circle
+                      fill="none"
+                      r="7"
+                      stroke={stroke}
+                      strokeDasharray={strokeDasharray}
+                      strokeWidth="1.5"
+                    />
+                  </svg>
+                  {label}
+                </li>
+              );
+            })}
             <li>size = {word(vocab, "ticket", { many: true })} it holds up</li>
           </ul>
           <ul className="flex flex-col gap-1 border-t pt-2">

@@ -1,4 +1,5 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
+import { useMemo } from "react";
 import { useLiveChanges } from "../table/liveChanges";
 import { readAlerts } from "../workspace/alerts";
 import { type PanelRow, panelRows, subjectRow } from "./rows";
@@ -12,25 +13,29 @@ import { taskStatusKeyOf } from "./taskStatus";
 export function useTicketsPage(snapshot: Snapshot, shown: string | null, now: number) {
   const vocab = snapshot.vocab;
   const main = snapshot.table.workspace.main ?? null;
-  const fresh = panelRows(snapshot);
+  const fresh = useMemo(() => panelRows(snapshot), [snapshot]);
   const changes = useLiveChanges(
     fresh,
     (r) => r.subject.slug,
     taskStatusKeyOf,
     (a, b) => a === b,
   );
-  const rows: PanelRow[] =
-    changes.size === 0
-      ? fresh
-      : fresh.map((r) => {
-          const from = changes.get(r.subject.slug);
-          return from === undefined ? r : { ...r, from };
-        });
+  const rows = useMemo<PanelRow[]>(
+    () =>
+      changes.size === 0
+        ? fresh
+        : fresh.map((r) => {
+            const from = changes.get(r.subject.slug);
+            return from === undefined ? r : { ...r, from };
+          }),
+    [changes, fresh],
+  );
   const openSubject =
     shown === null ? null : (snapshot.table.subjects.find((s) => s.slug === shown) ?? null);
   return {
     alerts: readAlerts(snapshot, now),
     asks: snapshot.asks,
+    fresh,
     main,
     openRow:
       openSubject === null ? null : subjectRow(openSubject, ticketFacts(snapshot), snapshot.asks),

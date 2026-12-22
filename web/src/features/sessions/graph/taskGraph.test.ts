@@ -144,8 +144,37 @@ describe("clustersOf", () => {
   it("groups by repository, the repository of a task's pull request first", () => {
     const g = graphOf(30);
     const { clusters, clusterOf } = clustersOf(g, "repo");
-    expect(clusters.find((c) => c.key === "overlord")?.members).toContain("slot-claims-api");
-    expect(clusterOf.get("parole-transcription")).toBe("parole");
+    expect(clusters.find((c) => c.key === "les-sherpas/overlord")?.members).toContain(
+      "slot-claims-api",
+    );
+    expect(clusterOf.get("parole-transcription")).toBe("/home/loup/code/parole");
+  });
+
+  it("keeps same-named repositories and local checkouts in separate clusters", () => {
+    const base = graphSnapshot(10);
+    const snapshot = {
+      ...base,
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((s) => {
+          switch (s.slug) {
+            case "slot-claims-api":
+              return { ...s, links: s.links.map((link) => ({ ...link, repo: "one/service" })) };
+            case "ticket-follows-column":
+              return { ...s, links: s.links.map((link) => ({ ...link, repo: "two/service" })) };
+            case "blocker-history":
+              return { ...s, links: [], repo: "/local/service/" };
+            default:
+              return s;
+          }
+        }),
+      },
+    };
+    const { clusters } = clustersOf(taskGraphOf(snapshot, panelRows(snapshot)), "repo");
+    const services = clusters.filter((c) => c.label === "service");
+    expect(services.map((c) => c.members)).toEqual(
+      expect.arrayContaining([["slot-claims-api"], ["ticket-follows-column"], ["blocker-history"]]),
+    );
   });
 
   it("groups by shared file: the migrations.rs chain together, a task sharing nothing ungrouped", () => {

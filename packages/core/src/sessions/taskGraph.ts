@@ -42,7 +42,7 @@ export type TaskGraphTask = {
   readonly pulse: readonly PulseClass[];
   /** How many tasks wait downstream of it, through depends, merges and continues edges. */
   readonly holds: number;
-  /** The repository's short name (`overlord`), from its pull request's `owner/name` or its local path; null for none. */
+  /** Its pull request's `owner/name` or its local checkout path; null for none. */
   readonly repo: string | null;
   /** The paths its merge slots declare (`SlotRow.areas`). */
   readonly areas: readonly string[];
@@ -75,10 +75,7 @@ function fileName(path: string): string {
 /** The repository of a ticket: its first pull request's `owner/name`, else its local checkout. */
 function repoOf(row: SubjectRow): string | null {
   const linked = row.subject.links.find((l) => l.repo !== "")?.repo;
-  if (linked !== undefined) {
-    return repoName(linked);
-  }
-  return row.subject.repo === null ? null : repoName(row.subject.repo);
+  return (linked ?? row.subject.repo)?.replace(/\/+$/u, "") ?? null;
 }
 
 /** The merge edges of a repository's queues, deduplicated by their pair. */
@@ -226,14 +223,18 @@ export function taskGraphOf(snapshot: Snapshot, rows: readonly SubjectRow[]): Ta
     };
   });
   const nodes: TaskGraphNode[] = tasks;
-  const titles = snapshot.projects;
   return {
     byId: new Map(nodes.map((n) => [n.id, n])),
     edges: [...edges.values()],
     hasProjects,
     nodes,
-    projectTitles: new Map(titles.map((p) => [p.key, p.title])),
+    projectTitles: projectTitlesOf(snapshot.projects),
   };
+}
+
+/** The names the table and graph display in place of project keys. */
+export function projectTitlesOf(projects: Snapshot["projects"]): ReadonlyMap<string, string> {
+  return new Map(projects.map((p) => [p.key, p.title]));
 }
 
 export const GRAPH_GROUPS = ["project", "repo", "files"] as const;
@@ -245,7 +246,7 @@ export function graphGroupOf(v: unknown): GraphGroup | null {
 }
 
 export type GraphCluster = {
-  /** The key's value (a repository name, a path, a project key). */
+  /** The key's value (a repository identity, a path, a project key). */
   readonly key: string;
   readonly label: string;
   /** Its tasks, by id. */
@@ -295,7 +296,7 @@ export function clustersOf(graph: TaskGraph, group: GraphGroup): GraphClusters {
   const labelOf = (key: string): string => {
     switch (group) {
       case "repo":
-        return key;
+        return repoName(key);
       case "project":
         return graph.projectTitles.get(key) ?? key;
       case "files":

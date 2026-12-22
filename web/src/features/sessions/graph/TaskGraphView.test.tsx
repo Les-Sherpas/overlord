@@ -150,6 +150,35 @@ describe("the Graph view", () => {
     expect(props.onLit).toHaveBeenCalledWith(null);
   });
 
+  it("keeps the spotlight camera and keyboard position across an equivalent graph refresh", () => {
+    const { props, rerender } = view({ lit: "working" });
+    const shell = screen.getByLabelText(/^Graph of/u).closest('[data-slot="task-graph"]');
+    if (shell === null) {
+      throw new Error("Missing graph");
+    }
+    const svg = screen.getByLabelText(/^Graph of/u);
+    const camera = () => svg.firstElementChild?.getAttribute("transform");
+
+    fireEvent.keyDown(shell, { key: "ArrowRight" });
+    const first = camera();
+    fireEvent.keyDown(shell, { key: "ArrowRight" });
+    const second = camera();
+    expect(second).not.toBe(first);
+
+    const start = { clientX: 40, clientY: 100, pointerId: 1, pointerType: "mouse" };
+    const finish = { ...start, clientX: 125, clientY: 145 };
+    fireEvent.pointerDown(svg, start);
+    fireEvent.pointerMove(svg, finish);
+    fireEvent.pointerUp(svg, finish);
+    const panned = camera();
+    expect(panned).not.toBe(second);
+
+    rerender(<TaskGraphView {...props} graph={graphOf()} />);
+    expect(camera()).toBe(panned);
+    fireEvent.keyDown(shell, { key: "ArrowLeft" });
+    expect(camera()).toBe(first);
+  });
+
   it("lists what needs a look with its reason, loudest first, and pins from the list", () => {
     const { props } = view();
     const list = screen.getByRole("region", { name: "Needs a look" });

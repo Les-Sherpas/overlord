@@ -3,7 +3,7 @@ import { shown as flagOn } from "@overlord/api/snapshot";
 import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
 import { attentionOf, type PulseClass, pulseOf } from "@overlord/core/sessions/attention";
 import type { PanelRow } from "@overlord/core/sessions/rows";
-import { type GraphGroup, taskGraphOf } from "@overlord/core/sessions/taskGraph";
+import { type GraphGroup, projectTitlesOf, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import { waitContextOf } from "@overlord/core/sessions/waitSentence";
@@ -82,7 +82,7 @@ export function TicketsPage({
   /** Switches the view; absent where the page has no Graph view to offer. */
   readonly onMode?: (mode: TasksMode) => void;
 }) {
-  const { alerts, asks, main, openRow, rows, vocab } = useTicketsPage(snapshot, shown, now);
+  const { alerts, asks, fresh, main, openRow, rows, vocab } = useTicketsPage(snapshot, shown, now);
   const chatLink = (name: string) => {
     const link = sessionLink(name, project);
     return { follow: () => open(link), href: hrefOf(link) };
@@ -106,24 +106,33 @@ export function TicketsPage({
   const graphOn = flagOn(snapshot, "graph", false);
   const phone = useIsMobile();
   const reduced = useReducedMotion();
-  const graph = useMemo(() => taskGraphOf(snapshot, rows), [snapshot, rows]);
+  const graphShown = graphOn && mode === "graph" && rows.length > 0;
+  // Table flashes and the wall clock do not change the graph.
+  const graph = useMemo(
+    () => (graphShown ? taskGraphOf(snapshot, fresh) : null),
+    [graphShown, snapshot, fresh],
+  );
+  const projectTitles = useMemo(
+    () => graph?.projectTitles ?? projectTitlesOf(snapshot.projects),
+    [graph, snapshot.projects],
+  );
   const [storedGroup, setStoredGroup] = useState<GraphGroup | null>(() => readGroup(project));
   // Project is the default once the API serves it; Repository until then.
+  const hasProjects = graph?.hasProjects === true;
   const group: GraphGroup =
-    storedGroup !== null && (storedGroup !== "project" || graph.hasProjects)
+    storedGroup !== null && (storedGroup !== "project" || hasProjects)
       ? storedGroup
-      : graph.hasProjects
+      : hasProjects
         ? "project"
         : "repo";
   const [lit, setLit] = useState<PulseClass | null>(null);
-  const graphShown = graphOn && mode === "graph" && rows.length > 0;
   const waits = waitContextOf(rows, vocab, now);
   const list = useDataTable<PanelRow>({
     columns: panelColumns({
       asks,
       now,
       progress,
-      projectTitles: graph.projectTitles,
+      projectTitles,
       ticketLink,
       vocab,
       waits,
@@ -222,7 +231,7 @@ export function TicketsPage({
           }
           headingRef={heading}
           title={title}
-          toolbar={list.toolbar}
+          toolbar={graphShown ? undefined : list.toolbar}
         />
         <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
         {rows.length === 0 ? null : (
@@ -233,7 +242,7 @@ export function TicketsPage({
               graphShown ? (
                 <GraphGroupBy
                   group={group}
-                  hasProjects={graph.hasProjects}
+                  hasProjects={hasProjects}
                   onGroup={(g) => {
                     writeGroup(project, g);
                     setStoredGroup(g);
@@ -241,12 +250,12 @@ export function TicketsPage({
                 />
               ) : undefined
             }
-            onLight={graphShown ? (c) => setLit(lit === c ? null : c) : undefined}
+            onLight={graphShown ? (c) => setLit((was) => (was === c ? null : c)) : undefined}
             pulse={pulseOf(rows)}
             vocab={vocab}
           />
         )}
-        {graphShown ? (
+        {graph !== null ? (
           <TaskGraphView
             graph={graph}
             group={group}
