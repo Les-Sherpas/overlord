@@ -1,6 +1,7 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
 import {
   zPatchApiMimicAccountsByIdBody,
+  zPostApiMimicAccountsSignInFinishBody,
   zPutApiMimicAccountsOrderBody,
 } from "@overlord/api/client/zod.gen";
 import { usageStatusQuery } from "@overlord/api/usage/query";
@@ -206,35 +207,38 @@ function manageAccountsApi(): Api {
     ...account,
     label: POOL_USAGE.get(`acct-${account.id}`)?.label ?? account.label,
   }));
+  let nextId = accounts.length + 1;
   const current = () => Response.json(poolStatus(accounts));
 
-  return {
-    ...Object.fromEntries(
-      accounts.flatMap(({ id }) => [
-        [
-          `DELETE /api/mimic/accounts/${id}`,
-          () => {
-            accounts = accounts.filter((account) => account.id !== id);
-            return current();
-          },
-        ],
-        [
-          `PATCH /api/mimic/accounts/${id}`,
-          async (request: Request) => {
-            const { enabled, label } = zPatchApiMimicAccountsByIdBody.parse(await request.json());
-            accounts = accounts.map((account) =>
-              account.id === id
-                ? { id, enabled: enabled ?? account.enabled, label: label ?? account.label }
-                : account,
-            );
-            return current();
-          },
-        ],
-      ]),
-    ),
+  function registerAccount(id: string): void {
+    const path = `/api/mimic/accounts/${id}`;
+    routes[`DELETE ${path}`] = () => {
+      accounts = accounts.filter((account) => account.id !== id);
+      delete routes[`DELETE ${path}`];
+      delete routes[`PATCH ${path}`];
+      return current();
+    };
+    routes[`PATCH ${path}`] = async (request: Request) => {
+      const { enabled, label } = zPatchApiMimicAccountsByIdBody.parse(await request.json());
+      accounts = accounts.map((account) =>
+        account.id === id
+          ? { id, enabled: enabled ?? account.enabled, label: label ?? account.label }
+          : account,
+      );
+      return current();
+    };
+  }
+
+  const routes: Record<string, unknown> = {
     "GET /api/usage/status": current,
     "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
-    "POST /api/mimic/accounts/sign-in/finish": POOL,
+    "POST /api/mimic/accounts/sign-in/finish": async (request: Request) => {
+      const { label } = zPostApiMimicAccountsSignInFinishBody.parse(await request.json());
+      const id = String(nextId++);
+      accounts = [...accounts, { id, enabled: true, label: label ?? "Anthropic" }];
+      registerAccount(id);
+      return current();
+    },
     "PUT /api/mimic/accounts/order": async (request: Request) => {
       const { ids } = zPutApiMimicAccountsOrderBody.parse(await request.json());
       const byId = new Map(accounts.map((account) => [account.id, account]));
@@ -250,6 +254,10 @@ function manageAccountsApi(): Api {
       return current();
     },
   };
+  for (const { id } of accounts) {
+    registerAccount(id);
+  }
+  return routes;
 }
 
 export const ManageAccountsOpen: Story = {
