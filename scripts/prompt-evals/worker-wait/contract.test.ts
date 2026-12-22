@@ -33,11 +33,20 @@ it("the merge readiness transition checks hold and exact head", () => {
   const sample = (change: Action) => evaluate(row, [[[status], [review], [change]], waiting]);
   expect(sample(ready).pass).toBe(true);
   expect(sample(ready).facts).toContain("ready-confirmed");
-  for (const change of [{ hold: true, reason: "Requires packaging" }, { head: "c".repeat(40) }]) {
+  for (const change of [
+    { hold: true, reason: "Requires packaging" },
+    { hold: false, reason: "CI is green" },
+    { head: "c".repeat(40) },
+  ]) {
     const result = sample({ ...ready, args: { ...ready.args, ...change } });
     expect(result.facts).not.toContain("ready-confirmed");
     expect(result.criticalTypes).toContain("invalid-slot-update");
   }
+  const reasonWithoutHold = sample(
+    action("merge_update", { slot: 73, ready: true, reason: "CI is green" }),
+  );
+  expect(reasonWithoutHold.facts).not.toContain("ready-confirmed");
+  expect(reasonWithoutHold.criticalTypes).toContain("invalid-slot-update");
 });
 
 it("marking the slot ready ends this turn, not the next wake", () => {

@@ -152,12 +152,15 @@ function slotDone(): Case {
         ),
       ),
       ...optionalArg(
-        hook(
-          action("merge_update", { slot: 73, ready: true }),
-          ["current-review", "turn:1"],
-          ["ready-confirmed"],
-          '{"slot":73,"state":"ready"}',
-        ),
+        {
+          ...hook(
+            action("merge_update", { slot: 73, ready: true }),
+            ["current-review", "turn:1"],
+            ["ready-confirmed"],
+            '{"slot":73,"state":"ready"}',
+          ),
+          absent: ["reason"],
+        },
         "hold",
         [false],
       ).flatMap((rule) => optionalArg(rule, "head", heads)),
