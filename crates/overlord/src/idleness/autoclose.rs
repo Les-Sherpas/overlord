@@ -79,9 +79,10 @@ fn last_hand_clear(db: &Db, key: &str, slug: &str, session: &str) -> Result<Opti
 /// Whether a hold ended by hand or by an answer to main since the holder last took a turn.
 fn hold_end_unseen(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
     let active = read_session(db, key, session)?.and_then(|s| s.last_activity_ts);
-    Ok(last_hand_clear(db, key, &ticket.slug, session)?
-        .is_some_and(|t| active.is_none_or(|a| a <= t))
-        || handoff_answer_at(db, key, &ticket.slug, active.unwrap_or(ticket.started()))?.is_some())
+    Ok(
+        last_hand_clear(db, key, slug, session)?.is_some_and(|t| active.is_none_or(|a| a <= t))
+            || handoff_end_unseen(db, key, slug, session)?,
+    )
 }
 
 /// What the self-close pass read of a ticket's session on the session host.
