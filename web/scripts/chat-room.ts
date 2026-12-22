@@ -358,7 +358,7 @@ async function afterwards(page: Page, touch: boolean): Promise<string[]> {
   return (await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`);
 }
 
-async function checkNarrowTouchModelChip(page: Page, url: string): Promise<void> {
+async function checkNarrowTouchModelChip(page: Page, url: URL): Promise<void> {
   const name = "320px model chip on a wide touch viewport";
   await page.goto(`${url}iframe.html?id=organisms-chat-modelchip--narrow&viewMode=story`);
   if (!(await page.evaluate(() => matchMedia("(pointer: coarse)").matches))) {
