@@ -1195,6 +1195,14 @@ async fn a_session_write_names_its_workspace_with_project_without_it_a_shared_na
 #[tokio::test]
 async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallback() {
     let f = Fixture::new();
+    f.rpc.0.lock().unwrap().commands.insert(
+        "get_model_picker".to_owned(),
+        json!({
+            "rows": [{"provider": "fake", "id": "one", "thinking": ["high"]}],
+            "recent": 0,
+            "total": 1
+        }),
+    );
     let db = f.open_db();
     worker(&db, KEY, "Ann");
     put_override(
@@ -1205,6 +1213,7 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
             slug: Some("s1".to_owned()),
             configured: Some("fake/own".to_owned()),
             back: "fake/own".to_owned(),
+            back_effort: None,
             model: "fake/fallback".to_owned(),
             reason: "refusal: blocked".to_owned(),
             since: T0,
@@ -1225,12 +1234,19 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
     );
     assert_eq!(
         session_load(&db, KEY, "Ann", T0).unwrap().model.as_deref(),
-        Some("fake/one:high")
+        Some("fake/one")
+    );
+    assert_eq!(
+        session_load(&db, KEY, "Ann", T0)
+            .unwrap()
+            .model_effort
+            .as_deref(),
+        Some("high")
     );
     assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
     assert_eq!(
-        f.rpc.calls(),
-        vec![json!(["set_model", "Ann", "fake/one", "high", null])]
+        f.rpc.calls().last(),
+        Some(&json!(["set_model", "Ann", "fake/one", "high", null]))
     );
 }
 

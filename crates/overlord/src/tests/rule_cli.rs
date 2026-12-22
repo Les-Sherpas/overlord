@@ -330,11 +330,17 @@ async fn a_refused_notice_leaves_that_session_owed_and_never_stops_the_next_one(
 #[tokio::test]
 async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_says_so() {
     let f = Fixture::new();
+    let selector = "openai-codex/gpt-6.2-sol:high";
+    crate::role_models::write_lead_selector(&f.swarm.db(), KEY, selector, T0).unwrap();
     stale(&session(&f, "Ann", true, true));
     let out = rebrief_held(&f.swarm, KEY, true).await.unwrap();
     assert_eq!(out.started, ["Ann"], "{out:?}");
     assert!(out.pending.is_empty());
-    assert!(f.rpc.lock().unwrap().calls.iter().any(|c| c == "start Ann"));
+    let rpc = f.rpc.lock().unwrap();
+    assert!(rpc.calls.iter().any(|c| c == "start Ann"));
+    assert_eq!(rpc.specs[0]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(rpc.specs[0]["thinking"], "high");
+    drop(rpc);
     assert!(f.notice("Ann").is_none());
 }
 

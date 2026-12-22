@@ -10,8 +10,10 @@ import { useRoleModelWrite } from "@overlord/api/prompts/roles";
 import { useQuery } from "@tanstack/react-query";
 import { groupModels, levelOf, type ModelGroup, modelName } from "../models";
 
-/** omp's effort levels, as its `--thinking` names them, in its order. */
-export const EFFORTS: readonly EffortV1[] = [
+const PERSISTENT = "persistent";
+
+/** The legacy role effort choices. Newer values are offered only when the model advertises them. */
+const EFFORTS: readonly EffortV1[] = [
   "off",
   "minimal",
   "low",
@@ -65,13 +67,16 @@ export function roleModelView({
   const same = role.role === "lead" ? "Not set" : `Same as the ${main}`;
   const unlisted = own.model !== null && !listed.includes(own.model);
   const groups = groupModels(listed);
-  const starts = splitSelector(own.startsOn ?? "");
+  const starts =
+    own.startsOnModel == null
+      ? splitSelector(own.startsOn ?? "")
+      : { effort: own.startsOnEffort ?? "", model: own.startsOnModel };
   const on =
     starts.model === ""
       ? "the agent's default model"
       : `${modelName(starts.model)}${starts.effort === "" ? "" : ` at ${starts.effort} effort`}`;
   return {
-    effort: own.effort ?? SAME,
+    effort: own.effort ?? own.configuredEffort ?? SAME,
     groups:
       unlisted && own.model !== null ? [{ items: [own.model], label: "" }, ...groups] : groups,
     model: own.model ?? SAME,
@@ -101,18 +106,42 @@ export function useRoleModel({
   const shown =
     pending === undefined
       ? role
-      : { ...role, model: { ...role.model, effort: pending.effort, model: pending.model } };
+      : {
+          ...role,
+          model: {
+            ...role.model,
+            configuredEffort: pending.configuredEffort ?? null,
+            effort: pending.effort,
+            model: pending.model,
+          },
+        };
   const view = roleModelView({ listed: models.data?.models ?? [], main, role: shown });
   const stored = shown.model;
-  const save = (model: string | null, effort: EffortV1 | null) =>
-    write.mutate({ effort, model, role: role.role });
+  const save = (model: string | null, effort: EffortV1 | null, configuredEffort?: string | null) =>
+    write.mutate({
+      ...(configuredEffort == null ? {} : { configuredEffort }),
+      effort,
+      model,
+      role: role.role,
+    });
+  const effective = stored.model ?? stored.startsOnModel;
+  const allowPersistent =
+    view.effort === PERSISTENT ||
+    (effective != null && models.data?.thinking?.[effective]?.includes(PERSISTENT) === true);
   return {
     ...view,
+    efforts: allowPersistent ? [...EFFORTS, PERSISTENT] : EFFORTS,
     error: write.isError ? messageOf(write.error) : null,
     modelsError: models.isError ? messageOf(models.error) : null,
-    pickEffort: (next: string) =>
-      save(stored.model, next === SAME ? null : (EFFORTS.find((e) => e === next) ?? null)),
-    pickModel: (next: string) => save(next === SAME ? null : next, stored.effort),
+    pickEffort: (next: string) => {
+      if (next === PERSISTENT && allowPersistent) {
+        save(stored.model, null, PERSISTENT);
+      } else {
+        save(stored.model, EFFORTS.find((effort) => effort === next) ?? null);
+      }
+    },
+    pickModel: (next: string) =>
+      save(next === SAME ? null : next, stored.effort, stored.configuredEffort),
     saving: write.isPending,
   };
 }

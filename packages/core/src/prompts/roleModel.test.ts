@@ -24,6 +24,29 @@ describe("roleModelView", () => {
     );
   });
 
+  it("distinguishes configured persistent effort from inherited persistent effort", () => {
+    const model = {
+      effort: null,
+      model: "mimic/claude-opus-5-5",
+      startsOn: "mimic/claude-opus-5-5:persistent",
+    };
+    const inherited = roleModelView({
+      listed: LISTED,
+      main: "main session",
+      role: role("worker", model),
+    });
+    const configured = roleModelView({
+      listed: LISTED,
+      main: "main session",
+      role: role("worker", { ...model, configuredEffort: "persistent" }),
+    });
+    expect(inherited.effort).toBe(SAME);
+    expect(configured.effort).toBe("persistent");
+    expect(configured.startsOn).toBe(
+      "A new worker starts on Claude Opus 5.5 at persistent effort; a live one keeps the model it runs.",
+    );
+  });
+
   it("says the main session's own are not set, and an agent default when nothing names a model", () => {
     const lead = role("lead", { effort: null, model: null, startsOn: null });
     const view = roleModelView({ listed: LISTED, main: "regent", role: lead });

@@ -34,12 +34,12 @@ import {
 import type {
   BlastRadiusV1,
   ConfirmV1,
-  EffortV1,
   PartChangeV1,
   PartKindV1,
   PartWrittenV1,
   PositionV1,
   Profile,
+  RoleModelBodyV1,
   RoleModelV1,
   RolesV1,
   StackIncludeBodyV1,
@@ -374,12 +374,8 @@ export function useCreatePart(project: string) {
   });
 }
 
-/** A role's model and effort as a write sets them; null follows the main session's. */
-export type RoleModelChange = {
-  readonly role: Profile;
-  readonly model: string | null;
-  readonly effort: EffortV1 | null;
-};
+/** A role's model and effort as a write sets them, including any effort outside the legacy v1 enum. */
+export type RoleModelChange = Readonly<RoleModelBodyV1> & { readonly role: Profile };
 
 /**
  * Sets a role's model and effort: new sessions of the role start on them, live ones keep theirs. It changes no prompt,
@@ -391,10 +387,10 @@ export function useRoleModelWrite(project: string) {
   const queryKey = getApiRolesQueryKey({ query: { project } });
   return useMutation({
     mutationKey: queryKey,
-    mutationFn: async ({ role, model, effort }: RoleModelChange): Promise<RoleModelV1> =>
+    mutationFn: async ({ role, ...body }: RoleModelChange): Promise<RoleModelV1> =>
       (
         await putApiRolesByRoleModel({
-          body: { effort, model },
+          body,
           path: { role },
           query: { project },
           throwOnError: true,

@@ -15,19 +15,23 @@ use utoipa::ToSchema;
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
+use super::models::check_launch_selector;
 use super::names::pick_name;
 use super::panes::{close_home, kebab};
 use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
 use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
+use crate::role_models::RoleModel;
+use crate::session_files::session::SessionModel;
 use crate::session_host::Home;
 use crate::store::sessions::{
     ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
     refuse_retiring_main, retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
-    Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
+    Workspace, WorkspaceFields, check_name, init_workspace_with_model, list_workspaces,
+    workspace_label,
 };
 
 /// Seconds `wait-joined` waits by default.
@@ -75,9 +79,12 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
-/// default.
+/// `model` when given, else the role's (`role_models::launch_model`). With neither, OMP's default runs.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
+    let model = model.map(|model| SessionModel {
+        model: model.to_owned(),
+        thinking: None,
+    });
     spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
 }
 
@@ -89,7 +96,7 @@ pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<
 pub async fn spawn_ticket_session(
     s: &Swarm,
     key: &str,
-    model: Option<&str>,
+    model: Option<SessionModel>,
     profile: Profile,
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
@@ -110,7 +117,7 @@ pub async fn spawn_ticket_session(
         }
     };
     let node = on_node.as_ref().map(|on| on.node.clone());
-    let chosen = model.map_or_else(|| workspace.model.clone(), str::to_owned);
+    let chosen = model.or(workspace.model);
     let Named { name, launched } = name_and_launch(
         s,
         |name| LaunchOptions {
@@ -132,7 +139,7 @@ pub async fn spawn_ticket_session(
                     )
                 },
             ),
-            model: Some(chosen.clone()),
+            model: chosen.clone(),
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
             node: on_node,
@@ -148,7 +155,8 @@ pub async fn spawn_ticket_session(
                     pane: Some(&home.pane),
                     home: Some(&home.home),
                     brief: Some(brief),
-                    model: Some(&chosen),
+                    model: chosen.as_ref().map(|m| m.model.as_str()),
+                    model_effort: chosen.as_ref().and_then(|m| m.thinking.as_deref()),
                     ..NewSession::default()
                 },
                 s.now(),
@@ -241,7 +249,7 @@ pub(super) struct MainLaunch<'a> {
     pub cwd: &'a str,
     /// The main session's name.
     pub session: &'a str,
-    pub model: &'a str,
+    pub model: Option<&'a SessionModel>,
     /// The workspace name its home's label shows.
     pub label: Option<&'a str>,
     /// The workspace's name to record; `None` keeps the recorded one.
@@ -261,24 +269,46 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         name,
         restore,
     } = m;
+    let default = if restore.is_none() {
+        model
+            .map(|model| {
+                let effort = model
+                    .thinking
+                    .as_deref()
+                    .map(|level| {
+                        crate::model::thinking::ThinkingLevel::parse(level).ok_or_else(|| {
+                            Error::refused(format!("unsupported role effort {level}"))
+                        })
+                    })
+                    .transpose()?;
+                Ok::<_, Error>(RoleModel {
+                    model: Some(model.model.clone()),
+                    effort,
+                })
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let home = s
         .host
         .open_home(cwd, &main_label(label), main_session)
         .await?;
     // No train can end here: a rename ends one only when the new main name already declares a train, and `check_main`
     // refuses a name another session holds.
-    let _ = init_workspace(
+    let _ = init_workspace_with_model(
         &s.db(),
         key,
         main_session,
         s.now(),
         &WorkspaceFields {
             pane: Some(&home.pane),
-            model: Some(model),
+            model: None,
             home: Some(&home.home),
             cwd: Some(cwd),
             name,
         },
+        default.as_ref(),
     )?;
     let launch = launch_for(
         s,
@@ -287,7 +317,8 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
             name: main_session,
             profile: Some(Profile::Lead),
             main: true,
-            model: Some(model.to_owned()).filter(|m| !m.is_empty()),
+            model: model.map(|m| m.model.clone()),
+            thinking: model.and_then(|m| m.thinking.clone()),
             cwd: Some(cwd.to_owned()),
             restore: restore.map(str::to_owned),
             ..Starting::default()
@@ -332,6 +363,11 @@ pub async fn create(
         }
         check_name(&db, key, spec.name)?;
     }
+    let model = if spec.model.is_empty() {
+        None
+    } else {
+        Some(check_launch_selector(&s.env, spec.model).await?)
+    };
     let cwd = match spec.repo {
         None => workspace_cwd(key, None, state.path())?,
         Some(repo) => clone_of(exec, &s.env, repo)?,
@@ -343,7 +379,7 @@ pub async fn create(
         MainLaunch {
             cwd: &cwd,
             session: &main_session,
-            model: spec.model,
+            model: model.as_ref(),
             label: spec.name,
             name: spec.name,
             restore: None,

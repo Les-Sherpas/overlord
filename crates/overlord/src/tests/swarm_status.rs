@@ -557,7 +557,12 @@ async fn close_home_never_closes_the_mains_and_says_what_happened() {
 /// (never the stop of a close), and starts it again on the same session file.
 #[tokio::test]
 async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good() {
-    let f = Fixture::new(|_| {});
+    let original = "anthropic/claude-opus-5.5:low";
+    let live = "openai-codex/gpt-6.2-sol:persistent";
+    let f = Fixture::new(|db| {
+        crate::role_models::write_lead_selector(db, KEY, original, T0).unwrap();
+        crate::swarm::set_model::persist_model(db, KEY, "Lead", live).unwrap();
+    });
     let file = f.world.root().join("lead-session.jsonl");
     std::fs::write(&file, "{}\n").unwrap();
     let file = file.to_string_lossy().into_owned();
@@ -568,7 +573,17 @@ async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good(
     let stops: Vec<&String> = rpc.calls.iter().filter(|c| c.starts_with("stop")).collect();
     assert_eq!(stops, ["stopForRelaunch Lead"]);
     assert_eq!(rpc.calls.last().map(String::as_str), Some("start Lead"));
-    assert_eq!(rpc.specs.last().unwrap()["restore"], file);
+    let spec = rpc.specs.last().unwrap();
+    assert_eq!(spec["restore"], file);
+    assert_eq!(spec["model"], live);
+    drop(rpc);
+    assert_eq!(
+        crate::role_models::lead_selector(&f.swarm.db(), KEY)
+            .unwrap()
+            .as_deref(),
+        Some(original),
+        "resuming with a live override does not change the workspace's Lead default",
+    );
 }
 
 /// The `jobs` section: a `supervisor-pass` row prints `{cron, last_end, run}` (with `incidents`, since the supervisor

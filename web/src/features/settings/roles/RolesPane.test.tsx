@@ -121,6 +121,7 @@ let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let rolesAnswer: Handler;
+let listedModels: string[];
 let queryClient: QueryClient;
 let parts: readonly PartSummaryV1[];
 let texts: Readonly<Record<string, PartV1 | undefined>>;
@@ -254,22 +255,27 @@ beforeEach(() => {
     role: params.role,
   });
   modelWritten = ({ body, params }) => {
-    const sent = body as { model: string | null; effort: RoleV1["model"]["effort"] };
+    const sent = body as Omit<RoleV1["model"], "startsOn">;
     const model = {
       ...sent,
-      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.effort ?? "medium"}`,
+      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.configuredEffort ?? sent.effort ?? "medium"}`,
     };
     roles = roles.map((r) => (r.role === params.role ? { ...r, model } : r));
     return model;
   };
   roles = ROLES.roles;
   rolesAnswer = () => ({ roles });
+  listedModels = ["mimic/one", "mimic/two"];
   parts = PARTS;
   texts = PART_TEXTS;
   calls = serve({
     "DELETE /api/parts/:id": (r) => written(r),
     "DELETE /api/parts/:id/rules/:rule": (r) => written(r),
-    "GET /api/models": () => ({ models: ["mimic/one", "mimic/two"], no_tool_choice: [] }),
+    "GET /api/models": () => ({
+      models: listedModels,
+      no_tool_choice: [],
+      thinking: { "mimic/two": ["persistent"] },
+    }),
     "GET /api/parts": () => ({ parts }),
     "GET /api/parts/:id": ({ params }) => texts[params.id ?? ""],
     // A saved part reads its history to tell which rules have one; PartHistory.test.tsx covers it.
@@ -1344,6 +1350,98 @@ describe("Settings → Roles", () => {
         expect(modelWrites().at(-1)?.body).toEqual({ effort: "xhigh", model: null }),
       );
     });
+
+    it("only offers new persistent effort for a model that advertises it", async () => {
+      const worker = await modelTab("Worker");
+      await userEvent.click(within(worker).getByRole("combobox", { name: "Effort" }));
+      await screen.findByRole("option", { name: "auto" });
+      expect(screen.queryByRole("option", { name: "persistent" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+
+      await pick(worker, "Model", /^Two/u);
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await pick(worker, "Effort", /^persistent$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({
+          configuredEffort: "persistent",
+          effort: null,
+          model: "mimic/two",
+        }),
+      );
+    });
+
+    it("uses the effective model, not an identically spelled literal ID, for inherited effort", async () => {
+      listedModels.push("mimic/two:auto");
+      roles = ROLES.roles.map((r) =>
+        r.role === "worker"
+          ? {
+              ...r,
+              model: {
+                effort: null,
+                model: null,
+                startsOn: "mimic/two:auto",
+                startsOnModel: "mimic/two",
+                startsOnEffort: "auto",
+              },
+            }
+          : r,
+      );
+      const worker = await modelTab("Worker");
+      await pick(worker, "Effort", /^persistent$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({
+          configuredEffort: "persistent",
+          effort: null,
+          model: null,
+        }),
+      );
+    });
+
+    it.each([
+      { effort: null, label: "Same as the main session" },
+      { effort: "high", label: "high" },
+    ])(
+      "keeps persistent on a model-only write, then allows choosing $label",
+      async ({ effort, label }) => {
+        roles = ROLES.roles.map((r) =>
+          r.role === "worker"
+            ? {
+                ...r,
+                model: {
+                  configuredEffort: "persistent",
+                  effort: null,
+                  model: "mimic/claude-opus-5-5",
+                  startsOn: "mimic/claude-opus-5-5:persistent",
+                },
+              }
+            : r,
+        );
+        const worker = await modelTab("Worker");
+        expect(shown(worker, "Effort")).toBe("persistent");
+
+        await pick(worker, "Model", /^Two/u);
+        await vi.waitFor(() =>
+          expect(modelWrites()).toEqual([
+            {
+              body: { configuredEffort: "persistent", effort: null, model: "mimic/two" },
+              path: "/api/roles/worker/model",
+            },
+          ]),
+        );
+        await within(worker).findByText(
+          "A new worker starts on Two at persistent effort; a live one keeps the model it runs.",
+        );
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(shown(worker, "Effort")).toBe("persistent");
+
+        await pick(worker, "Effort", label === "high" ? /^high$/u : /^Same as the main session$/u);
+        await vi.waitFor(() =>
+          expect(modelWrites().at(-1)?.body).toEqual({ effort, model: "mimic/two" }),
+        );
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(shown(worker, "Effort")).toBe(label);
+      },
+    );
 
     it("leaves another workspace's cached roles alone when a model write lands", async () => {
       const key = getApiRolesQueryKey({ query: { project: "/test/other" } });

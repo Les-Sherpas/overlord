@@ -17,6 +17,8 @@ use super::launch::{
 };
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::profile::Profile;
+use crate::role_models::launch_choice;
+use crate::session_files::session::SessionModel;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{
     ListOptions, ListScope, Session, list_sessions, main_session, sessions, set_brief,
@@ -41,6 +43,7 @@ struct RebriefTarget {
     main: bool,
     pane: Option<String>,
     model: Option<String>,
+    thinking: Option<String>,
     brief: String,
     /// A session's own directory, where its agent starts; none for a special role, which stays in the workspace's.
     cwd: Option<String>,
@@ -148,6 +151,7 @@ fn rewrite_session_brief(
         brief,
         cwd: Some(path_string(&session_dir(&worker.name, state.path())?)),
         model: worker.model.clone(),
+        thinking: worker.model_effort.clone(),
         pane: worker.pane.clone(),
     })
 }
@@ -197,6 +201,7 @@ fn rewrite_special_brief(
         session: agent.name.clone(),
         brief,
         model: agent.model.clone(),
+        thinking: agent.model_effort.clone(),
         pane: agent.pane.clone(),
         profile,
         main: false,
@@ -248,6 +253,7 @@ fn rewrite_main_prompt(
         main: true,
         pane: main_session.pane.clone(),
         model: main_session.model.clone(),
+        thinking: main_session.model_effort.clone(),
         brief: lead,
         cwd: None,
     }))
@@ -357,6 +363,13 @@ async fn start_in_shell(
     target: &RebriefTarget,
     pane: &str,
 ) -> Result<(), Error> {
+    let model = match &target.model {
+        Some(model) => Some(SessionModel {
+            model: model.clone(),
+            thinking: target.thinking.clone(),
+        }),
+        None => launch_choice(&s.db(), key, target.profile)?,
+    };
     let launch = launch_for(
         s,
         key,
@@ -365,7 +378,8 @@ async fn start_in_shell(
             profile: Some(target.profile),
             main: target.main,
             brief: Some(&target.brief),
-            model: target.model.clone(),
+            model: model.as_ref().map(|m| m.model.clone()),
+            thinking: model.and_then(|m| m.thinking),
             cwd: target.cwd.clone(),
             restore: None,
         },

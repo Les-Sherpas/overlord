@@ -1,7 +1,6 @@
 //! A role's model and effort: what a new session of the role starts on (`role_models`, one row per role a workspace
 //! set). The model is a `provider/id`, the effort one of omp's thinking levels; either one unset follows the main
-//! session's. The two reach omp as one `--model provider/id:effort` selector, the form omp's `--model` takes a
-//! thinking level in, so the session file a resume reads records both. A row changes what new sessions of its role
+//! session's. Model and effort reach OMP as separate arguments. A row changes what new sessions of its role
 //! start on; a live session keeps its own (`sessions.model`) until `session set-model` moves it.
 
 use overlord_core::json::js_trim;
@@ -11,6 +10,7 @@ use rusqlite::OptionalExtension as _;
 
 use crate::model::thinking::ThinkingLevel;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::main_model;
 
 /// A role's setting: its `provider/id` and its effort, each `None` for the main session's (the main session's own
@@ -155,6 +155,16 @@ pub fn write_lead_selector(db: &Db, key: &str, model: &str, now: f64) -> Result<
     )
 }
 
+/// Store a Lead default that was already resolved against OMP's catalog, without splitting literal model IDs.
+pub(crate) fn write_lead_model(
+    db: &Db,
+    key: &str,
+    model: &RoleModel,
+    now: f64,
+) -> Result<(), Error> {
+    store(db, key, Profile::Lead, model, now)
+}
+
 /// The main session's own setting as a selector: none when it names no model.
 pub fn lead_selector(db: &Db, key: &str) -> Result<Option<String>, Error> {
     let lead = read_role_model(db, key, Profile::Lead)?;
@@ -165,9 +175,28 @@ pub fn lead_selector(db: &Db, key: &str) -> Result<Option<String>, Error> {
 /// from the model its own row records. Every other role's: its setting, each unset part the main session's. None when
 /// no model results (the agent's default runs, its effort with it).
 pub fn launch_model(db: &Db, key: &str, role: Profile) -> Result<Option<String>, Error> {
+    Ok(launch_choice(db, key, role)?
+        .as_ref()
+        .map(SessionModel::label))
+}
+
+pub(crate) fn launch_choice(
+    db: &Db,
+    key: &str,
+    role: Profile,
+) -> Result<Option<SessionModel>, Error> {
     let lead = read_role_model(db, key, Profile::Lead)?;
     let recorded = if lead.model.is_none() || lead.effort.is_none() {
-        main_model(db, key)?.map(|m| split_selector(&m))
+        main_model(db, key)?.map(|(m, exact)| {
+            if exact {
+                (
+                    m.model,
+                    m.thinking.as_deref().and_then(ThinkingLevel::parse),
+                )
+            } else {
+                split_selector(&m.model)
+            }
+        })
     } else {
         None
     };
@@ -180,9 +209,10 @@ pub fn launch_model(db: &Db, key: &str, role: Profile) -> Result<Option<String>,
         let own = read_role_model(db, key, role)?;
         (own.model.or(lead_model), own.effort.or(lead_effort))
     };
-    Ok(model
-        .filter(|m| !m.is_empty())
-        .map(|m| selector(&m, effort)))
+    Ok(model.filter(|m| !m.is_empty()).map(|model| SessionModel {
+        model,
+        thinking: effort.map(|effort| effort.name().to_owned()),
+    }))
 }
 
 #[cfg(test)]
@@ -240,6 +270,28 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_can_inherit_a_literal_lead_model_and_set_its_own_effort() {
+        let db = testdb();
+        let model = "openrouter/z-ai/glm-4.7:max";
+        crate::store::workspaces::init_workspace_with_model(
+            &db,
+            KEY,
+            "Lead",
+            1.0,
+            &WorkspaceFields::default(),
+            Some(&RoleModel {
+                model: Some(model.to_owned()),
+                effort: None,
+            }),
+        )
+        .unwrap();
+        set(&db, Profile::Worker, None, Some(ThinkingLevel::High));
+        let launch = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(launch.model, model);
+        assert_eq!(launch.thinking.as_deref(), Some("high"));
+    }
+
+    #[test]
     fn same_as_main_follows_the_main_session_s_model_and_effort_each_apart() {
         let db = workspace(Some("mimic/claude-opus-5-5:medium"));
         assert_eq!(
@@ -291,6 +343,21 @@ mod tests {
             launch_model(&db, KEY, Profile::Lead).unwrap().as_deref(),
             Some("mimic/claude-opus-5-5:max")
         );
+    }
+
+    #[test]
+    fn a_live_exact_lead_id_with_no_effort_is_not_a_legacy_selector() {
+        let db = workspace(None);
+        let id = "openrouter/other/model:high";
+        crate::store::sessions::write_model(&db, KEY, "Lead", Some(id), None).unwrap();
+        let inherited = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(inherited.model, id);
+        assert_eq!(inherited.thinking, None);
+
+        crate::store::sessions::set_model(&db, KEY, "Lead", Some(id)).unwrap();
+        let legacy = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(legacy.model, "openrouter/other/model");
+        assert_eq!(legacy.thinking.as_deref(), Some("high"));
     }
 
     #[test]

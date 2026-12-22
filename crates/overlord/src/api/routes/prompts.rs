@@ -29,7 +29,8 @@ use crate::cli::tools::{Tool, for_role, tools};
 use crate::model::thinking::ThinkingLevel;
 use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
-use crate::role_models::{RoleModel, launch_model, read_role_model, write_role_model};
+use crate::role_models::{RoleModel, launch_choice, read_role_model, write_role_model};
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::assembly::{
@@ -629,8 +630,8 @@ fn role_v1(
     })
 }
 
-fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
-    Ok(match level {
+fn effort_v1(level: ThinkingLevel) -> Result<Option<schema::EffortV1>, Error> {
+    Ok(Some(match level {
         ThinkingLevel::Off => schema::EffortV1::Off,
         ThinkingLevel::Minimal => schema::EffortV1::Minimal,
         ThinkingLevel::Low => schema::EffortV1::Low,
@@ -638,13 +639,14 @@ fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
         ThinkingLevel::High => schema::EffortV1::High,
         ThinkingLevel::Xhigh => schema::EffortV1::Xhigh,
         ThinkingLevel::Max => schema::EffortV1::Max,
+        ThinkingLevel::Persistent => return Ok(None),
         ThinkingLevel::Auto => schema::EffortV1::Auto,
         ThinkingLevel::Inherit => {
             return Err(Error::internal(
                 "a stored effort is inherit, which is no level",
             ));
         }
-    })
+    }))
 }
 
 const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
@@ -666,10 +668,20 @@ fn role_model_v1(
     role: Profile,
     setting: &RoleModel,
 ) -> Result<schema::RoleModelV1, Error> {
+    let choice = launch_choice(db, key, role)?;
+    let starts_on = choice.as_ref().map(SessionModel::label);
+    let (starts_on_model, starts_on_effort) =
+        choice.map_or((None, None), |choice| (Some(choice.model), choice.thinking));
     Ok(schema::RoleModelV1 {
         model: setting.model.clone(),
-        effort: setting.effort.map(effort_v1).transpose()?,
-        starts_on: launch_model(db, key, role)?,
+        effort: setting.effort.map(effort_v1).transpose()?.flatten(),
+        configured_effort: setting
+            .effort
+            .filter(|level| *level == ThinkingLevel::Persistent)
+            .map(|level| level.name().to_owned()),
+        starts_on,
+        starts_on_effort,
+        starts_on_model,
     })
 }
 
@@ -1083,6 +1095,15 @@ async fn role_model_set(
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
     call.user_only(MODEL_WRITE)?;
+    let effort = match (body.effort, body.configured_effort.as_deref()) {
+        (legacy, None) => legacy.map(effort_level),
+        (None, Some("persistent")) => Some(ThinkingLevel::Persistent),
+        _ => {
+            return Err(
+                Error::refused("set effort or a supported configuredEffort, not both").into(),
+            );
+        }
+    };
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
     let setting = write_role_model(
@@ -1091,7 +1112,7 @@ async fn role_model_set(
         role,
         &RoleModel {
             model: body.model,
-            effort: body.effort.map(effort_level),
+            effort,
         },
         call.now(),
     )?;

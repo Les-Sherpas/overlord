@@ -160,7 +160,17 @@ impl Fx {
     }
 
     fn add(&self, name: &str, who: &Author) -> user::UserSchedule {
-        user::add(&self.db, self.repos(), KEY, &draft(name), who, T0).unwrap()
+        // This fixture does not set a model, so admission is synchronous.
+        futures_util::FutureExt::now_or_never(user::add(
+            &self.db,
+            self.repos(),
+            KEY,
+            &draft(name),
+            who,
+            T0,
+        ))
+        .unwrap()
+        .unwrap()
     }
 
     fn deps() -> FireDeps {
@@ -279,7 +289,8 @@ async fn a_cron_expression_is_kept_as_is_and_no_model_is_asked() {
 #[tokio::test]
 async fn english_words_are_read_by_the_workspace_s_schedules_model_and_previewed_in_paris_time() {
     let fx = Fx::new();
-    store_value(&fx.db(), KEY, SCHEDULES_MODEL, "mimic/test-model", T0).unwrap();
+    let selector = "openai-codex/gpt-6.2-sol:persistent";
+    store_value(&fx.db(), KEY, SCHEDULES_MODEL, selector, T0).unwrap();
     let model = FakeModel::answering("```json\n{\"cron\": \"0 9 * * 1-5\"}\n```");
     let out = explain(
         &fx.db,
@@ -298,7 +309,7 @@ async fn english_words_are_read_by_the_workspace_s_schedules_model_and_previewed
     assert_eq!(out.next, WEEKDAYS_AT_NINE);
     let asked = model.asked();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].0, "mimic/test-model");
+    assert_eq!(asked[0].0, selector);
     assert!(
         asked[0].1.contains("every weekday at 9am"),
         "{}",
@@ -415,6 +426,7 @@ async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
         &agent(),
         T0 + 2.0,
     )
+    .await
     .unwrap();
     assert_eq!(
         (
@@ -438,8 +450,8 @@ async fn an_agent_s_schedule_waits_paused_for_the_user_who_alone_enables_it() {
     assert!(find_row(&fx.db(), KEY, "digest").unwrap().is_none());
 }
 
-#[test]
-fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed() {
+#[tokio::test]
+async fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed() {
     let fx = Fx::new();
     let added = user::add(
         &fx.db,
@@ -453,6 +465,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         &Author::User,
         T0,
     )
+    .await
     .unwrap();
     assert_eq!(
         (added.name.as_str(), added.enabled, added.proposed_by),
@@ -470,6 +483,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(
         clash
@@ -489,6 +503,7 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(bad.message().contains("schedule"), "{}", bad.message());
     let paused = user::add(
@@ -502,14 +517,15 @@ fn the_user_s_schedule_is_enabled_as_asked_and_named_from_its_title_when_unnamed
         &Author::User,
         T0,
     )
+    .await
     .unwrap();
     assert_eq!((paused.enabled, paused.proposed_by), (false, None));
 }
 
 // repository
 
-#[test]
-fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path() {
+#[tokio::test]
+async fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path() {
     let fx = Fx::new();
     let app = fx.app.to_string_lossy().into_owned();
     let site = fx.site.to_string_lossy().into_owned();
@@ -527,6 +543,7 @@ fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path
             &Author::User,
             T0,
         )
+        .await
         .unwrap();
         assert_eq!(added.repo.as_ref(), Some(clone), "{name}: {given}");
         assert_eq!(
@@ -546,6 +563,7 @@ fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path
         &Author::User,
         T0,
     )
+    .await
     .unwrap();
     assert_eq!(
         documentalist.repo, None,
@@ -553,8 +571,8 @@ fn a_schedule_s_repo_is_read_as_dispatch_reads_it_and_stored_as_its_clone_s_path
     );
 }
 
-#[test]
-fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
+#[tokio::test]
+async fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
     let fx = Fx::new();
     for (given, says) in [
         ("nothing", "--repo nothing: no clone matches under"),
@@ -569,6 +587,7 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
             &Author::User,
             T0,
         )
+        .await
         .unwrap_err();
         assert!(refused.message().contains(says), "{given}: {refused}");
         assert!(
@@ -587,6 +606,7 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(
         refused.message().contains("no clone matches"),
@@ -594,8 +614,9 @@ fn an_unknown_repo_is_refused_in_dispatch_s_words_and_nothing_is_saved() {
     );
 }
 
-#[test]
-fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_add_and_edit() {
+#[tokio::test]
+async fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_add_and_edit()
+{
     let fx = Fx::new();
     let refused = user::add(
         &fx.db,
@@ -605,6 +626,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert_eq!(
         refused,
@@ -627,6 +649,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(
         to_worker.message().contains("names no repository"),
@@ -645,6 +668,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         &Author::User,
         T0,
     )
+    .await
     .unwrap();
     assert_eq!(
         (edited.profile.as_str(), edited.repo.as_deref()),
@@ -662,6 +686,7 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(
         cleared.message().contains("names no repository"),
@@ -674,18 +699,29 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
     );
 }
 
-#[test]
-fn an_edit_resolving_a_repo_cannot_overwrite_a_recreated_schedule() {
+#[tokio::test]
+async fn an_edit_resolving_a_repo_cannot_overwrite_a_recreated_schedule() {
     let fx = Fx::new();
     let original = worker("fixes", Some("app"));
-    let added = user::add(&fx.db, fx.repos(), KEY, &original, &Author::User, T0).unwrap();
+    let added = user::add(&fx.db, fx.repos(), KEY, &original, &Author::User, T0)
+        .await
+        .unwrap();
     // Use another connection, as a sibling CLI process would; same name, clock, repo, and role.
     let other =
         Mutex::new(Db::open(&overlord_db::path_in(&fx.world.state_dir()), &fx.world.env).unwrap());
     let repos = fx.repos();
     let exec = OnExec::new(RealExec::new(fx.world.env.clone()), || {
         user::remove(&other.lock().unwrap(), KEY, "fixes").unwrap();
-        user::add(&other, repos, KEY, &original, &Author::User, T0).unwrap();
+        futures_util::FutureExt::now_or_never(user::add(
+            &other,
+            repos,
+            KEY,
+            &original,
+            &Author::User,
+            T0,
+        ))
+        .unwrap()
+        .unwrap();
     });
     let refused = user::edit(
         &fx.db,
@@ -702,6 +738,7 @@ fn an_edit_resolving_a_repo_cannot_overwrite_a_recreated_schedule() {
         &Author::User,
         T0,
     )
+    .await
     .unwrap_err();
     assert!(
         refused
@@ -734,6 +771,7 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
             &Author::User,
             T0,
         )
+        .await
         .unwrap_err(),
     );
     refusals.push(user::remove(&fx.db(), KEY, "backup").unwrap_err());
@@ -746,8 +784,9 @@ async fn the_schedule_verbs_refuse_a_system_row_and_leave_it_as_it_was() {
     for refused in refusals {
         assert_eq!(refused, Error::refused(system));
     }
-    let clash =
-        user::add(&fx.db, fx.repos(), KEY, &draft("backup"), &Author::User, T0).unwrap_err();
+    let clash = user::add(&fx.db, fx.repos(), KEY, &draft("backup"), &Author::User, T0)
+        .await
+        .unwrap_err();
     assert!(
         clash.message().contains("a system schedule named backup"),
         "{}",

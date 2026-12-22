@@ -716,20 +716,27 @@ async fn resumes_a_session_on_the_model_it_was_switched_to_not_the_one_it_starte
     first.model = Some("anthropic/claude-opus-5-5".to_owned());
     host.rpc.start(&first).await.unwrap();
     host.rpc
-        .set_model(SESSION, "openai/gpt-6", Some("high"), None)
+        .set_model(SESSION, "anthropic/claude-opus-5-5", Some("auto"), None)
+        .await
+        .unwrap();
+    host.rpc
+        .set_model(SESSION, "openai/gpt-6:high", None, None)
         .await
         .unwrap();
     host.close().await;
     drop(host);
+    let saved = stored(&fake);
     assert_eq!(
-        stored(&fake)[SESSION].spec.model.as_deref(),
+        saved[SESSION].spec.model.as_deref(),
         Some("openai/gpt-6:high")
     );
+    assert_eq!(saved[SESSION].spec.thinking.as_deref(), Some("auto"));
     let (host, _) = boot(&fake, &clock).await;
     until_ready(host.rpc.as_ref(), SESSION).await;
     let resumed = host.rpc.status(SESSION).await.unwrap().status.unwrap();
     assert!(resumed.ready);
     assert_eq!(after(&resumed.argv, "--model"), Some("openai/gpt-6:high"));
+    assert_eq!(after(&resumed.argv, "--thinking"), Some("auto"));
     host.close().await;
 }
 

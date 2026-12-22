@@ -389,7 +389,8 @@ async fn while_vigie_is_off_the_page_is_overlord_s_alone_and_a_write_to_vigie_s_
 #[tokio::test]
 async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer_is_the_route_s() {
     let w = world().await;
-    let mut written = vigie_row("scout.model", "mimic/next");
+    let model = "openai-codex/gpt-6.1-terra:high";
+    let mut written = vigie_row("scout.model", model);
     written["set"] = json!(["config", "set", "--id", "scout.model", "--value", "VALUE"]);
     w.fake.push(
         "PUT",
@@ -401,13 +402,13 @@ async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer
             Method::PUT,
             "scout.model",
             &w.session,
-            Some(&json!({"value": "mimic/next"})),
+            Some(&json!({"value": model})),
         )
         .await;
     assert_eq!(put.status, StatusCode::OK, "{}", put.text);
     // The row as the page draws it: its editor names the workspace.
     let row = put.json();
-    assert_eq!(row["value"], "mimic/next");
+    assert_eq!(row["value"], model);
     assert_eq!(
         row["set"],
         json!([
@@ -423,7 +424,7 @@ async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer
     );
     let sent = w.fake.requests_to("PUT", "/v1/settings/scout.model");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].json(), json!({"value": "mimic/next"}));
+    assert_eq!(sent[0].json(), json!({"value": model}));
     assert_eq!(sent[0].header("content-type"), Some("application/json"));
     assert_eq!(sent[0].header("vigie-caller"), Some(VIGIE_USER_CALLER));
     assert_eq!(
@@ -438,7 +439,7 @@ async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer
     assert_eq!((verb.as_str(), outcome.as_str()), ("setting.set", "ok"));
     assert_eq!(
         (target.as_deref(), detail.as_deref()),
-        (Some("scout.model"), Some("mimic/next"))
+        (Some("scout.model"), Some(model))
     );
 
     // A prompt records its length, not its words; an allowlist, that one was added or removed.

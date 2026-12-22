@@ -31,7 +31,8 @@ use super::sessions_life::{main_label, session_label};
 use crate::daemon::boot::{Restore, RestoreOutcome};
 use crate::future::BoxFuture;
 use crate::profile::{Profile, profile_mark};
-use crate::role_models::launch_model;
+use crate::role_models::launch_choice;
+use crate::session_files::session::SessionModel;
 use crate::session_host::{Launch, SessionPane};
 use crate::store::sessions::{
     ListOptions, ListScope, main_session, node_sessions, sessions, set_session_file,
@@ -147,7 +148,7 @@ struct Session {
     /// The profile it launches with: none for a bare session, which reads the common prompt alone.
     profile: Option<Profile>,
     name: String,
-    model: Option<String>,
+    model: Option<SessionModel>,
     pane: Option<String>,
     home: Option<String>,
     brief: Option<String>,
@@ -465,7 +466,8 @@ async fn restore_session(
             profile: agent.profile,
             main: agent.role == Profile::Lead,
             brief: brief.as_deref(),
-            model: agent.model.clone(),
+            model: agent.model.as_ref().map(|m| m.model.clone()),
+            thinking: agent.model.as_ref().and_then(|m| m.thinking.clone()),
             cwd: Some(home.clone()),
             restore: session.clone(),
         },
@@ -491,7 +493,10 @@ async fn restore_session(
 /// here too would run it twice and retire the token its node's child holds.
 fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Session), Error> {
     let on_nodes = node_sessions(db, key)?;
-    let role_model = |role: Profile| launch_model(db, key, role);
+    let role_model = |role: Profile, model: Option<String>, thinking: Option<String>| match model {
+        Some(model) => Ok(Some(SessionModel { model, thinking })),
+        None => launch_choice(db, key, role),
+    };
     let main = main_session(db, key)?;
     let plain = ListOptions {
         scope: ListScope::Every,
@@ -507,10 +512,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: w.profile,
                 session: w.session_file,
-                model: match w.model {
-                    Some(model) => Some(model),
-                    None => role_model(role)?,
-                },
+                model: role_model(role, w.model, w.model_effort)?,
                 pane: w.pane,
                 home: w.home,
                 brief: w.brief,
@@ -526,10 +528,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: Some(role),
                 name: a.name,
-                model: match a.model {
-                    Some(model) => Some(model),
-                    None => role_model(role)?,
-                },
+                model: role_model(role, a.model, a.model_effort)?,
                 pane: a.pane,
                 home: a.home,
                 brief: a.brief,
@@ -542,7 +541,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
         profile: Some(Profile::Lead),
         session: main.session_file,
         name: main.name,
-        model: role_model(Profile::Lead)?,
+        model: role_model(Profile::Lead, main.model, main.model_effort)?,
         pane: main.pane,
         home: main.home,
         brief: None,

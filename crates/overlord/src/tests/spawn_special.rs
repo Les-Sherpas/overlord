@@ -341,6 +341,7 @@ impl Fx {
                     "session": s["session"],
                     "appendSystemPrompt": s["appendSystemPrompt"],
                     "model": s["model"],
+                    "thinking": s["thinking"],
                     "restore": s["restore"],
                 })
             })

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::api::Shared;
 use crate::api::stream::ChangeHub;
-use crate::config::stored::TITLES_ENABLED;
+use crate::config::stored::{TITLES_ENABLED, TITLES_MODEL};
 use crate::model::{OneShot, model_failed};
 use crate::rpc::BoxFuture;
 use crate::store::sessions::retire_worker;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 /// A model that records each prompt and answers `stdout`, or fails when `fails`.
 #[derive(Debug)]
 struct FakeModel {
-    prompts: Mutex<Vec<String>>,
+    calls: Mutex<Vec<(String, String)>>,
     fails: bool,
     stdout: String,
 }
@@ -29,12 +29,15 @@ struct FakeModel {
 impl OneShot for FakeModel {
     fn complete<'a>(
         &'a self,
-        _model: &'a str,
+        model: &'a str,
         prompt: &'a str,
         _timeout: Duration,
         _env: &'a Env,
     ) -> BoxFuture<'a, String> {
-        self.prompts.lock().unwrap().push(prompt.to_owned());
+        self.calls
+            .lock()
+            .unwrap()
+            .push((model.to_owned(), prompt.to_owned()));
         let answer = if self.fails {
             Err(model_failed("429 slow down".to_owned()))
         } else {
@@ -81,7 +84,7 @@ struct Api {
 
 fn api(f: &Fixture, fails: bool, stdout: &str) -> Api {
     let model = Arc::new(FakeModel {
-        prompts: Mutex::new(Vec::new()),
+        calls: Mutex::new(Vec::new()),
         fails,
         stdout: stdout.to_owned(),
     });
@@ -117,7 +120,13 @@ impl Api {
     }
 
     fn prompts(&self) -> Vec<String> {
-        self.model.prompts.lock().unwrap().clone()
+        self.model
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, prompt)| prompt.clone())
+            .collect()
     }
 }
 
@@ -125,6 +134,8 @@ impl Api {
 async fn missing_titles_are_written_once_in_the_background_then_read_from_the_table() {
     let f = Fixture::new();
     session(&f);
+    let selector = "openai-codex/gpt-6.2-sol:persistent";
+    store_value(&f.open_db(), KEY, TITLES_MODEL, selector, T0).unwrap();
     let a = api(
         &f,
         false,
@@ -139,6 +150,7 @@ async fn missing_titles_are_written_once_in_the_background_then_read_from_the_ta
     a.settle().await;
     let prompts = a.prompts();
     assert_eq!(prompts.len(), 1, "one call for the batch");
+    assert_eq!(a.model.calls.lock().unwrap()[0].0, selector);
     assert!(prompts[0].contains(
         r#"{"id":"1","who":"user","text":"Can we have a table of contents of the chat?"}"#
     ));

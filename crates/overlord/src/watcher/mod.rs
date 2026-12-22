@@ -12,4 +12,4 @@ pub mod run;
 pub mod state;
 pub mod store;
 
-pub(crate) use native::is_effort as is_native_effort;
+pub(crate) use crate::model::gateway::is_exact_effort as is_native_effort;

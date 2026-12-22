@@ -87,6 +87,7 @@ services:
       TZ: ${TZ:-UTC}
       # The server Chrome's CDP socket (the `chrome` profile); empty: overlordd has no server browser.
       OVERLORD_BROWSER_SOCKET: ${OVERLORD_BROWSER_SOCKET:-}
+      OVERLORD_VIGIE_OMP_SOCKET: /var/lib/overlord/.local/state/overlord/vigie-inference/omp.sock
     depends_on:
       setup: { condition: service_completed_successfully }
       mimic: { condition: service_started }
@@ -122,11 +123,14 @@ services:
       VIGIE_LISTEN: ${VIGIE_LISTEN:-127.0.0.1:8790}
       VIGIE_WEBHOOK_URL: http://127.0.0.1:7380/api/vigie/events
       VIGIE_MIMIC_URL: http://127.0.0.1:8080
+      VIGIE_OMP_SOCKET: /var/lib/overlord/.local/state/overlord/vigie-inference/omp.sock
     depends_on:
       overlord: { condition: service_started }
     volumes:
       - /var/lib/overlord/.local/state/vigie:/var/lib/overlord/.local/state/vigie
       - /var/lib/overlord/.config/vigie:/var/lib/overlord/.config/vigie
+      # Inference only: Vigie never mounts Overlord's provider configuration or credential store.
+      - /var/lib/overlord/.local/state/overlord/vigie-inference:/var/lib/overlord/.local/state/overlord/vigie-inference:ro
       # sops (Vigie's `!sops -d` MCP headers) reads overlordd's age identity.
       - /var/lib/overlord/.config/sops/age:/var/lib/overlord/.config/sops/age:ro
       - /var/lib/overlord-tmp:/tmp
