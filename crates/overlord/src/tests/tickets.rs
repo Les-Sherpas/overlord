@@ -688,19 +688,21 @@ fn retire_refuses_a_worker_assigned_a_ticket_while_it_checks() {
     );
 }
 
+fn retire_ann_in(db: &Db) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 1.0, KEY],
+    )?;
+    Ok(())
+}
+
 #[test]
 fn assign_refuses_a_session_retired_while_it_checks() {
     let (_world, a, b) = two_handles();
     let result = interleaved(
         b,
         || tickets::assign(&a, KEY, "s1", "Ann", T0 + 1.0),
-        |b| {
-            b.conn().execute(
-                "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Ann'",
-                rusqlite::params![T0 + 1.0, KEY],
-            )?;
-            Ok(())
-        },
+        retire_ann_in,
     );
     assert_eq!(refusal(result), "session 'Ann' is retired");
     assert_eq!(record_of(&a, KEY, "s1").unwrap().session, None);
@@ -724,7 +726,7 @@ fn add_refuses_a_session_retired_before_the_insert_can_take_its_write_lock() {
                 T0 + 2.0,
             )
         },
-        |b| retire_worker(b, KEY, "Ann", T0 + 1.0, false),
+        retire_ann_in,
     );
     assert_eq!(refusal(result), "session 'Ann' is retired");
     assert!(matches!(record_of(&a, KEY, "s2"), Err(Error::NotFound(_))));

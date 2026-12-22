@@ -635,7 +635,6 @@ mod node_send_reply {
     use super::*;
     use crate::api::verbs::{ChildVerbs, Verbs};
     use crate::notice::RecordingNotify;
-    use crate::rpc::on_runtime::OnRuntime;
     use crate::rpc::remote::reply::{Delivery, REPLY_MAX_BYTES, reply_target, send, send_waiting};
 
     /// `N` placed on the node with a running child (its status is event 1; agent events follow from 2).
@@ -716,10 +715,7 @@ mod node_send_reply {
         let rig = rig().await;
         running_session(&rig).await;
         let world = World::new();
-        let host = Arc::new(OnRuntime::new(
-            Arc::new(rig.routed.clone()),
-            Handle::current(),
-        ));
+        let host = Arc::new(rig.routed.clone());
         let verbs = ChildVerbs::with_exec(&world.env, Arc::new(FakeExec::new()), host);
         let sent = tokio::task::spawn_blocking(move || {
             let argv = ["node", "send", "N", "which tables?", "--reply-to", "A"].map(str::to_owned);

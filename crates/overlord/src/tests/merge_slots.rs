@@ -1100,9 +1100,15 @@ fn a_slot_holds_one_pull_request_and_a_pull_request_rides_one_slot() {
         "{}",
         taken.out
     );
-    // A cancelled slot frees its pull request.
+    // A claim created only by the cancelled slot now follows the new slot; the original ticket no longer owns it.
     assert_eq!(s.cancel(first).code, 0);
-    assert_eq!(s.attach(second, 10).code, 0);
+    let attached = s.attach(second, 10);
+    assert_eq!(attached.code, 0, "{}\n{}", attached.out, attached.err);
+    let db = s.db();
+    let owner = crate::store::task_links::owner(&db, KEY, REPO, 10).unwrap();
+    assert_eq!(owner.as_deref(), Some("fix-two"));
+    let links = crate::store::task_links::links_of(&db, KEY, "fix-two").unwrap();
+    assert_eq!(links.first().and_then(|link| link.slot_no), Some(second));
 }
 
 #[test]

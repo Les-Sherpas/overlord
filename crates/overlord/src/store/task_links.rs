@@ -428,11 +428,28 @@ pub fn drop_pending(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
 }
 
 /// Record that merge slot `slot_no` carries `row`'s pull request: the slot's pending link gives way to it.
-/// Refused when another ticket or an earlier repository of this name already owns the link. Joins the caller's
-/// transaction.
+/// An earlier repository or another ticket's claim blocks the attach, except a claim made only by a cancelled slot.
+/// Joins the caller's transaction.
 pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) -> Result<(), Error> {
     db.atomically(|| {
         drop_pending(db, key, slot_no)?;
+        db.conn().execute(
+            "DELETE FROM task_links AS l
+             WHERE l.workspace=?1 AND l.repo=lower(?2) AND l.pr=?3 AND l.slug<>?4 AND l.how=?5
+               AND (l.repo_id IS NULL OR ?6 IS NULL OR l.repo_id=?6)
+               AND EXISTS (SELECT 1 FROM merge_slot s
+                   WHERE s.workspace=l.workspace AND s.slot_no=l.slot_no AND s.slug=l.slug
+                     AND lower(s.repo)=l.repo AND s.pr=l.pr AND s.state=?7)",
+            params![
+                key,
+                row.repo,
+                row.pr,
+                row.slug,
+                How::MergeSlot.as_str(),
+                row.repo_id,
+                crate::merge::slots::SlotState::Cancelled.as_str(),
+            ],
+        )?;
         if upsert_in(
             db,
             key,
