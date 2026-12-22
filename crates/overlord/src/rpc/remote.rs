@@ -33,7 +33,9 @@ use overlord_node_proto::{
 use serde_json::Value;
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
+use super::backend::{
+    Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
+};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
@@ -404,6 +406,21 @@ impl RemoteBackend {
 }
 
 impl Backend for RemoteBackend {
+    fn reassign_target<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async { Ok(ReassignTarget::Remote) })
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            let placed = self.links.placed.get(session).ok_or_else(|| {
+                Error::refused(format!(
+                    "rpc {session}: the holder's remote placement disappeared"
+                ))
+            })?;
+            Ok(placed.status.filter(|s| s.running).and_then(|s| s.pid))
+        })
+    }
+
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.links.placed.home(session, cwd, label) {
@@ -728,6 +745,31 @@ impl Routed {
 }
 
 impl Backend for Routed {
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async move { self.of(session).await?.reassign_target(session).await })
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            if self.local.status(session).await?.known {
+                return Err(Error::refused(format!(
+                    "rpc {session}: the holder is no longer remote"
+                )));
+            }
+            self.remote.remote_reassign_pid(session).await
+        })
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        // Only the local supervisor can issue this token or act on it. Do not select a new route or child.
+        self.local.term_for_reassign(session, target, timeout)
+    }
+
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.of(session).await?.home(session, cwd, label).await })
     }

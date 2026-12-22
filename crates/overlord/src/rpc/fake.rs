@@ -13,7 +13,9 @@ use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
+use super::backend::{
+    Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
+};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{Queue, WatchCursor, WatchFrame};
@@ -67,6 +69,8 @@ fn not_running(session: &str) -> Error {
     Error::refused(format!("rpc {session} is not running"))
 }
 
+type StatusChange = fn(&mut FakeRpc, &str);
+
 /// What the fake holds.
 #[allow(
     clippy::struct_excessive_bools,
@@ -98,6 +102,10 @@ pub struct FakeRpc {
     pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
     /// The sessions `node_of` reports on a node, as sessions placed there are.
     pub placed: BTreeSet<String>,
+    /// Failure of exact TERM or of confirming exit.
+    pub reassign_term_error: Option<Error>,
+    /// One change to the host before the next status snapshot of the named session.
+    pub on_status: Option<(&'static str, StatusChange)>,
     pids: u32,
 }
 
@@ -123,6 +131,8 @@ impl FakeRpc {
             prompt_error: None,
             watchers: BTreeMap::new(),
             placed: BTreeSet::new(),
+            reassign_term_error: None,
+            on_status: None,
             pids: 500,
         }
     }
@@ -451,6 +461,63 @@ impl FakeHost {
 }
 
 impl Backend for FakeHost {
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        self.reply("reassign target", |r| {
+            if r.placed.contains(session) {
+                return Ok(ReassignTarget::Remote);
+            }
+            Ok(r.sessions
+                .get(session)
+                .filter(|child| child.running)
+                .map_or(ReassignTarget::NoChild, |child| {
+                    ReassignTarget::Local(ReassignChild {
+                        entry_id: 0,
+                        child_id: u64::from(child.pid),
+                    })
+                }))
+        })
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        self.reply("remote reassign pid", |r| {
+            if !r.placed.contains(session) {
+                return Err(Error::refused(format!(
+                    "rpc {session}: the holder is no longer remote"
+                )));
+            }
+            Ok(r.sessions
+                .get(session)
+                .filter(|child| child.running)
+                .map(|child| child.pid))
+        })
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        self.reply("reassign TERM", |r| {
+            if timeout.is_zero() {
+                return Err(Error::refused(
+                    "SIGTERM was not sent: no time for admission",
+                ));
+            }
+            let pid = r
+                .sessions
+                .get(session)
+                .filter(|child| child.running && u64::from(child.pid) == target.child_id)
+                .map(|child| child.pid)
+                .ok_or_else(|| Error::refused("SIGTERM was not sent to the selected child"))?;
+            if let Some(error) = &r.reassign_term_error {
+                r.calls.push(format!("term {session}"));
+                return Err(error.clone());
+            }
+            r.kill(pid).map_err(Error::refused)?;
+            Ok(pid)
+        })
+    }
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         self.reply("home", |r| {
             r.home(session, cwd, label);
@@ -501,6 +568,9 @@ impl Backend for FakeHost {
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         self.reply("status", |r| {
             r.status_reads += 1;
+            if let Some((_, change)) = r.on_status.take_if(|(name, _)| *name == session) {
+                change(r, session);
+            }
             Ok(r.status(session))
         })
     }

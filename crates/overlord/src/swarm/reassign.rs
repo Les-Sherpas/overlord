@@ -14,7 +14,7 @@ use super::Swarm;
 use super::set_model::stop_agent::{StopFn, stop_and_wait};
 use super::start::{clear_starting, mark_starting, set_pending, start_prompt};
 use crate::merge::slots::{MovedSlot, tell_slots_moved};
-use crate::session_host::agent_pid;
+use crate::rpc::backend::ReassignTarget;
 use crate::store::sessions::{is_member, main_session, session_load};
 use crate::store::tickets::{self, TicketRecord, record_of};
 use crate::vocab::{Say, TermId, vocabulary, word};
@@ -42,28 +42,57 @@ async fn stop_holder(
     let Some(pane) = pane.filter(|p| !p.is_empty() && Some(*p) != main_pane.as_deref()) else {
         return Ok(None);
     };
+    let target = s.host.reassign_target(pane).await?;
+    if target == ReassignTarget::NoChild {
+        return Ok(None);
+    }
     let Some(p) = s.host.status(pane).await? else {
+        if matches!(target, ReassignTarget::Local(_)) {
+            return Err(Error::refused(format!(
+                "{pane}: the selected local child is no longer available; nothing stopped or moved"
+            )));
+        }
         return Ok(None);
     };
     if s.host.is_main(&p).await? {
         return Ok(None);
     }
-    let Some(running) = agent_pid(s.host.as_ref(), pane).await? else {
-        return Ok(None);
+    let require_member = || {
+        if is_member(&s.db(), key, from)? {
+            Ok(())
+        } else {
+            Err(Error::refused(format!(
+                "{from} is not a session of {key}: its agent is not {from}'s; nothing stopped or moved"
+            )))
+        }
     };
-    if !is_member(&s.db(), key, from)? {
-        return Err(Error::refused(format!(
-            "{from} is not a session of {key}: its agent is not {from}'s; nothing stopped or moved"
-        )));
+    match target {
+        ReassignTarget::Local(child) => {
+            require_member()?;
+            s.host
+                .term_for_reassign(pane, child, timeout)
+                .await
+                .map(Some)
+                .map_err(|error| match error {
+                    Error::Unanswered(why) => Error::Unanswered(format!("{why}; {slug} not moved")),
+                    other => other,
+                })
+        }
+        ReassignTarget::Remote => {
+            let Some(pid) = s.host.remote_reassign_pid(pane).await? else {
+                return Ok(None);
+            };
+            require_member()?;
+            if !stop_and_wait(s, pane, pid, timeout.as_secs_f64(), stop).await? {
+                return Err(Error::refused(format!(
+                    "{from}'s agent pid {pid} in {pane} did not exit within {}s after SIGTERM; {slug} not moved, and it may still be running",
+                    timeout.as_secs()
+                )));
+            }
+            Ok(Some(pid))
+        }
+        ReassignTarget::NoChild => Ok(None),
     }
-    if !stop_and_wait(s, pane, running.pid, timeout.as_secs_f64(), stop).await? {
-        return Err(Error::refused(format!(
-            "{from}'s agent pid {} in {pane} did not exit within {}s after SIGTERM; {slug} not moved, and it may still be running",
-            running.pid,
-            timeout.as_secs()
-        )));
-    }
-    Ok(Some(running.pid))
 }
 
 /// The new session's start prompt ([`start_prompt`]), stored for the supervisor's pass to type once the session is
@@ -126,8 +155,9 @@ fn slots_note(moved: &[MovedSlot]) -> String {
     )
 }
 
-/// Stop the agent of the session holding `slug` (SIGTERM, then wait until the host reports no session in its home),
-/// then give the ticket to `to`, whose start prompt names its worktree. The old session is not relaunched.
+/// Stop the agent of the session holding `slug`, then give the ticket to `to`, whose start prompt names its worktree.
+/// For a local holder, SIGTERM targets the selected child and only its confirmed exit allows the move. Remote holders
+/// still use the legacy stop adapter. This does not reserve the ticket against other assignment writers.
 /// Refused before any kill when the ticket is closed or unassigned, when `to` already holds it or is retired, or when
 /// its holder is no longer a session of the workspace: killing its pane's agent would stop someone else.
 pub async fn reassign_ticket(

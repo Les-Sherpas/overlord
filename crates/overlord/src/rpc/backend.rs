@@ -20,8 +20,22 @@ use super::watch::{WatchCursor, WatchFrame};
 
 pub use crate::future::BoxFuture;
 
-/// The session host's ops (TS `RpcBackend` + `ChildControl`): the terminal-free half of `SessionHost`, and what overlordd's
-/// API does to a child beyond it.
+/// The local supervisor generation selected before a ticket reassignment stops its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReassignChild {
+    pub(super) entry_id: u64,
+    pub(super) child_id: u64,
+}
+
+/// A holder's stop route. A remote route has not yet looked up a PID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReassignTarget {
+    NoChild,
+    Local(ReassignChild),
+    Remote,
+}
+
+/// The session host's ops: the terminal-free half of `SessionHost`, and what overlordd's API does to a child beyond it.
 pub trait Backend: Send + Sync + fmt::Debug {
     /// Record `agent`'s home (`cwd`) and label before its first start.
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()>;
@@ -37,6 +51,37 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// conversation that resumes.
     fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply>;
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: this backend cannot confirm the holder's stop target"
+            )))
+        })
+    }
+
+    /// The legacy remote PID lookup, after the main check. Must never fall through to a local PID.
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: cannot confirm that the holder is still remote"
+            )))
+        })
+    }
+
+    /// Sends only TERM to the selected local child. Success proves that child's exit.
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        _target: ReassignChild,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {session}: this backend cannot stop the selected local child"
+            )))
+        })
+    }
+
     /// Whether this machine owns a home, even if its child has not started. A routed backend checks only its local host.
     fn local_home_known<'a>(&'a self, session: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move { Ok(self.status(session).await?.known) })

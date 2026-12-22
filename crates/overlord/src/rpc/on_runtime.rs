@@ -1,4 +1,4 @@
-//! A [`Backend`] whose every op runs on one tokio runtime, overlordd's. Each async verb runs on a runtime of its own
+//! A [`Backend`] that runs child IO on overlordd's Tokio runtime. Each async verb runs on a runtime of its own
 //! that ends with the verb (`cli::Handler::Async`): a child the supervisor spawned from there would have its pipes on
 //! that runtime's driver and its reader tasks on its workers, both gone once the verb returns.
 
@@ -11,13 +11,15 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
+use super::backend::{
+    Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
+};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
 use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
 
-/// `inner`, each op spawned on `handle`'s runtime.
+/// `inner`, with child IO operations spawned on `handle`'s runtime.
 #[derive(Debug, Clone)]
 pub struct OnRuntime {
     inner: Arc<dyn Backend>,
@@ -44,6 +46,24 @@ impl OnRuntime {
 }
 
 impl Backend for OnRuntime {
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        self.inner.reassign_target(session)
+    }
+
+    fn remote_reassign_pid<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<u32>> {
+        self.inner.remote_reassign_pid(session)
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        // This only queues to and awaits the existing child-owning task on its runtime.
+        self.inner.term_for_reassign(session, target, timeout)
+    }
+
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         let (inner, session, cwd, label) = (
             self.inner(),
