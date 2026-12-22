@@ -1011,6 +1011,13 @@ fn a_footprint_model_is_any_model() {
         }
     );
     assert_eq!(
+        ws.row("schedules.model").control,
+        Control::Model {
+            off: None,
+            enforce: None,
+        }
+    );
+    assert_eq!(
         ws.row("model.fallback").control,
         Control::Model {
             off: Some("off".to_owned()),

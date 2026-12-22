@@ -255,7 +255,7 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
     );
     make_generic(&fx);
     add(&fx, "free-disk", "generic");
-    let roles = user::roles(&fx.db(), KEY).unwrap();
+    let roles = user::roles(&fx.swarm.env, &fx.swarm.db, KEY).await.unwrap();
     let generic = roles.iter().find(|r| r.id == "generic").unwrap();
     assert_eq!(generic.about, "runs a task: no repository, no pull request");
     let payload = run_now(&fx, "free-disk").await;

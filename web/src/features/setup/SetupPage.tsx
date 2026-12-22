@@ -7,7 +7,8 @@
 import type { Preflight, WorkspaceListing } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { modelName } from "@overlord/core/models";
+import { levelWord } from "@overlord/core/chat/thinking";
+import { modelName, splitModelSelection } from "@overlord/core/models";
 import { useSetupForm } from "@overlord/core/setup/form";
 import { MIMIC_AUTO } from "@overlord/core/setup/model";
 import { useSetupPage } from "@overlord/core/setup/page";
@@ -76,22 +77,25 @@ function Summary({
   blocker,
   name,
   model,
+  listed,
 }: {
   readonly blocker: string | null;
   readonly name: string;
   readonly model: string | null;
+  readonly listed: readonly string[] | undefined;
 }) {
   if (blocker !== null || model === null) {
     return <>{blocker ?? "Choose an AI model to continue."}</>;
   }
+  const { model: base, effort } = splitModelSelection(model, listed);
   return (
     <>
       Creates <strong className="font-semibold text-foreground">{name.trim()}</strong> and starts
       its {word(NO_VOCAB, "main-session")} on{" "}
       <strong className="font-semibold text-foreground">
-        {model === MIMIC_AUTO ? "Mimic" : modelName(model)}
+        {base === MIMIC_AUTO ? "Mimic" : modelName(base)}
       </strong>
-      .
+      {effort === null ? "" : ` at ${levelWord(effort)} effort`}.
     </>
   );
 }
@@ -146,7 +150,9 @@ function SetupForm({
       >
         <ModelPart
           model={model}
+          modelError={form.modelError}
           models={form.models}
+          onDraftChange={form.setModelPending}
           onModel={form.setPicked}
           project={project}
           query={check}
@@ -225,7 +231,12 @@ function SetupForm({
               </>
             ) : (
               <span>
-                <Summary blocker={blocker} model={model} name={name} />
+                <Summary
+                  blocker={blocker}
+                  listed={form.models.data?.models}
+                  model={model}
+                  name={name}
+                />
               </span>
             )}
           </p>

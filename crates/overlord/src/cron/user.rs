@@ -26,6 +26,7 @@ use super::scheduler::FireDeps;
 use super::trigger::trigger;
 use crate::locks::lock;
 use crate::profile::Profile;
+use crate::role_models::{RoleCatalog, RoleLaunch};
 use crate::store::workspaces::{assert_workspace, read_workspace};
 use crate::swarm::dispatch::ticket_repo;
 
@@ -547,27 +548,42 @@ fn builtin_label_about(p: Profile) -> (String, String) {
 
 /// The roles a schedule can dispatch to (the built-in ticket profiles, then the workspace's custom roles), each with
 /// the model a schedule without its own runs on now.
-pub fn roles(db: &Db, key: &str) -> Result<Vec<ScheduleRole>, Error> {
-    crate::roles::ticket_role_names(db, key)?
-        .into_iter()
-        .map(|name| {
-            let role = crate::roles::ticket_role(db, key, &name)?;
-            let (label, about) = match &role.custom {
-                Some(c) => (c.name.clone(), c.description.clone()),
-                None => builtin_label_about(role.profile),
-            };
-            let default_model = match role.model() {
-                Some(model) => Some(model.to_owned()),
-                None => crate::role_models::launch_model(db, key, role.profile)?,
-            };
-            Ok(ScheduleRole {
-                id: name,
-                label,
-                about,
-                default_model: default_model.unwrap_or_else(|| "the agent's default".to_owned()),
+pub(crate) async fn roles(
+    env: &Env,
+    db: &Mutex<Db>,
+    key: &str,
+) -> Result<Vec<ScheduleRole>, Error> {
+    let drafts = {
+        let db = lock(db);
+        crate::roles::ticket_role_names(&db, key)?
+            .into_iter()
+            .map(|name| {
+                let role = crate::roles::ticket_role(&db, key, &name)?;
+                let (label, about) = match &role.custom {
+                    Some(c) => (c.name.clone(), c.description.clone()),
+                    None => builtin_label_about(role.profile),
+                };
+                let (model, launch) = match role.model() {
+                    Some(model) => (Some(model.to_owned()), None),
+                    None => (None, Some(RoleLaunch::read(&db, key, role.profile)?)),
+                };
+                Ok::<_, Error>((name, label, about, model, launch))
             })
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let catalog =
+        RoleCatalog::for_launches(env, drafts.iter().filter_map(|draft| draft.4.as_ref())).await;
+    Ok(drafts
+        .into_iter()
+        .map(|(id, label, about, model, launch)| ScheduleRole {
+            id,
+            label,
+            about,
+            default_model: model
+                .or_else(|| launch.and_then(|launch| launch.selector(&catalog)))
+                .unwrap_or_else(|| "the agent's default".to_owned()),
         })
-        .collect()
+        .collect())
 }
 
 /// `(enabled, proposed_by)` a write by `who` leaves: the user's choice, else paused and proposed by the session.

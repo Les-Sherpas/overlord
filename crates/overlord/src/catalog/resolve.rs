@@ -81,10 +81,10 @@ pub fn resolve_key<'a, 's>(
 }
 
 fn effort<'s>(suffix: &'s str, levels: &[String]) -> Option<&'s str> {
-    match ThinkingLevel::parse(suffix) {
-        Some(level) => Some(level.name()),
-        None => levels.iter().any(|name| name == suffix).then_some(suffix),
+    if levels.iter().any(|name| name == suffix) {
+        return Some(suffix);
     }
+    ThinkingLevel::parse(suffix).map(ThinkingLevel::name)
 }
 
 fn qualified(selector: &str) -> bool {

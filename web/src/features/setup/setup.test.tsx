@@ -1,5 +1,6 @@
 import type { WorkspaceListing } from "@overlord/api/client/types.gen";
 import { zPostApiWorkspacesBody } from "@overlord/api/client/zod.gen";
+import { modelsQuery } from "@overlord/api/models";
 import { workspacesQuery } from "@overlord/api/shell/query";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
@@ -24,6 +25,7 @@ let mimic: "unconfigured" | "unreachable" | "refused" | "connected" = "connected
 let mimicUrl: string | undefined;
 /** What `GET /api/models` lists. */
 let models: string[] = [];
+const EFFORTS = { "mimic/claude-opus-5-5": ["steady", "deliberate"] };
 /** The administrator link the host sets, if any. */
 let contact: string | undefined;
 let created: unknown[] = [];
@@ -69,7 +71,7 @@ function preflight() {
 /** overlordd as the funnel sees it: its workspaces, the host checks, and a create that adds one. */
 function fakeOverlordd(): void {
   serve({
-    "GET /api/models": () => ({ models, no_tool_choice: [] }),
+    "GET /api/models": () => ({ efforts: EFFORTS, models, no_tool_choice: [] }),
     "GET /api/setup/preflight": () =>
       preflightDown
         ? Response.json({ error: "overlordd is restarting" }, { status: 503 })
@@ -337,6 +339,42 @@ describe("the setup form", () => {
     await user.click(screen.getByRole("button", { name: "Create and start" }));
     await chatOpened(GARDEN);
     expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5", project: GARDEN }]);
+  });
+
+  it("keeps a removed effort visible, then creates on the replacement effort", async () => {
+    const user = userEvent.setup();
+    const client = renderSetup(GARDEN);
+    await user.click(await screen.findByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /mimic\/claude-opus-5-5/u }));
+    await user.click(screen.getByRole("combobox", { name: "Effort" }));
+    await user.click(await screen.findByRole("option", { name: "steady" }));
+    await waitFor(() => expect(summaryText()).toContain("at steady effort"));
+    const create = screen.getByRole("button", { name: "Create and start" });
+
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /mimic\/auto/u }));
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    await user.type(screen.getByLabelText("Name"), "{Enter}");
+    expect(created).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Cancel model change" }));
+
+    act(() => {
+      client.setQueryData(modelsQuery.queryKey, {
+        efforts: { "mimic/claude-opus-5-5": ["deliberate"] },
+        models,
+        no_tool_choice: [],
+      });
+    });
+    expect(await screen.findByText("Effort “steady” is unavailable for this model.")).toBeTruthy();
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    await user.type(screen.getByLabelText("Name"), "{Enter}");
+    expect(created).toEqual([]);
+
+    await user.click(screen.getByRole("combobox", { name: "Effort" }));
+    await user.click(await screen.findByRole("option", { name: "deliberate" }));
+    await user.click(create);
+    await chatOpened(GARDEN);
+    expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5:deliberate", project: GARDEN }]);
   });
 
   it("names the workspace for the owner, who can pick another or type one", async () => {

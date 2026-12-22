@@ -21,13 +21,15 @@ use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
 use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
+use crate::role_models::RoleCatalog;
 use crate::session_host::Home;
 use crate::store::sessions::{
     ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
     refuse_retiring_main, retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
-    Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
+    Workspace, WorkspaceFields, check_name, init_workspace_with_model, list_workspaces,
+    workspace_label,
 };
 
 /// Seconds `wait-joined` waits by default.
@@ -75,7 +77,7 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
+/// `model` when given, else the role's: a session never inherits the agent's configured
 /// default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
     spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
@@ -94,7 +96,7 @@ pub async fn spawn_ticket_session(
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    let workspace = spawnable(s, key, profile)?;
+    let workspace = spawnable(s, key, profile, model).await?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
         None => None,
@@ -110,7 +112,7 @@ pub async fn spawn_ticket_session(
         }
     };
     let node = on_node.as_ref().map(|on| on.node.clone());
-    let chosen = model.map_or_else(|| workspace.model.clone(), str::to_owned);
+    let chosen = workspace.model;
     let Named { name, launched } = name_and_launch(
         s,
         |name| LaunchOptions {
@@ -261,24 +263,31 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         name,
         restore,
     } = m;
+    let setting = if restore.is_none() && !overlord_core::json::js_trim(model).is_empty() {
+        let catalog = RoleCatalog::for_selector(&s.env, model).await;
+        Some(catalog.legacy_setting(model))
+    } else {
+        None
+    };
     let home = s
         .host
         .open_home(cwd, &main_label(label), main_session)
         .await?;
     // No train can end here: a rename ends one only when the new main name already declares a train, and `check_main`
     // refuses a name another session holds.
-    let _ = init_workspace(
+    let _ = init_workspace_with_model(
         &s.db(),
         key,
         main_session,
         s.now(),
         &WorkspaceFields {
             pane: Some(&home.pane),
-            model: Some(model),
             home: Some(&home.home),
             cwd: Some(cwd),
             name,
+            ..WorkspaceFields::default()
         },
+        setting.as_ref(),
     )?;
     let launch = launch_for(
         s,

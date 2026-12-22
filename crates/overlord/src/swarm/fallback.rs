@@ -24,8 +24,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use overlord_core::Error;
 use overlord_core::state::iso;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -39,7 +39,7 @@ use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::launch_model;
+use crate::role_models::RoleLaunch;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, object_of, tail_lines};
 use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
@@ -485,6 +485,7 @@ fn moved_episode(
 /// One pass's shared inputs.
 struct Run<'a> {
     db: &'a Mutex<Db>,
+    env: &'a Env,
     key: &'a str,
     now: f64,
     notify: &'a dyn Notify,
@@ -534,12 +535,14 @@ impl Run<'_> {
         }
         // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
         // and what the main session's command names.
-        let back = {
-            let db = lock(self.db);
-            match agent.model.clone() {
-                Some(m) => m,
-                None => launch_model(&db, key, agent.profile)?.unwrap_or_else(|| r.model.clone()),
-            }
+        let back = if let Some(model) = &agent.model {
+            model.clone()
+        } else {
+            let launch = RoleLaunch::read(&lock(self.db), key, agent.profile)?;
+            launch
+                .launch(self.env)
+                .await?
+                .unwrap_or_else(|| r.model.clone())
         };
         let thread = if agent.profile.is_ticket_session() {
             thread_of(&lock(self.db), key, &agent.name)?
@@ -774,6 +777,7 @@ impl Run<'_> {
 /// One pass over one workspace. A session whose handling fails is logged and skipped: the pass never fails on one.
 pub async fn fallback_idle(
     db: &Mutex<Db>,
+    env: &Env,
     key: &str,
     now: f64,
     notify: &dyn Notify,
@@ -788,6 +792,7 @@ pub async fn fallback_idle(
     };
     let run = Run {
         db,
+        env,
         key,
         now,
         notify,
@@ -804,6 +809,7 @@ pub async fn fallback_idle(
 /// Every workspace's turn, in `hung_all`'s order: overlordd runs it right after the hung-session pass.
 pub async fn fallback_all(
     db: &Mutex<Db>,
+    env: &Env,
     now: &(dyn Fn() -> f64 + Send + Sync),
     notify: &dyn Notify,
     ops: &dyn FallbackOps,
@@ -812,7 +818,7 @@ pub async fn fallback_all(
     let mut all = FallbackOutcome::default();
     let keys = workspace_keys(&lock(db))?;
     for key in keys {
-        let out = fallback_idle(db, &key, now(), notify, ops, episodes).await?;
+        let out = fallback_idle(db, env, &key, now(), notify, ops, episodes).await?;
         all.moved
             .extend(out.moved.iter().map(|n| format!("{key}:{n}")));
         all.told
@@ -870,7 +876,15 @@ impl Pass for FallbackPass {
         Box::pin(async move {
             let now = || s.now();
             let ops = SwarmFallback { swarm: s };
-            fallback_all(&s.db, &now, s.notify.as_ref(), &ops, &mut self.episodes).await?;
+            fallback_all(
+                &s.db,
+                &s.env,
+                &now,
+                s.notify.as_ref(),
+                &ops,
+                &mut self.episodes,
+            )
+            .await?;
             Ok(())
         })
     }

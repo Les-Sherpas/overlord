@@ -4,6 +4,12 @@ import { settingRow } from "../../../../.storybook/settings";
 import { ModelControl } from "./ModelControl";
 
 const MODELS = {
+  efforts: {
+    "anthropic/claude-opus-5": ["auto", "off", "medium", "high"],
+    "mimic/claude-opus-5-5": ["auto", "off", "medium", "high", "xhigh"],
+    "mimic/claude-sonnet-5-5": ["auto", "off", "low", "high"],
+    "mimic/claude-haiku-5-5": [],
+  },
   models: [
     "anthropic/claude-opus-5",
     "mimic/claude-opus-5-5",
@@ -43,15 +49,15 @@ export const Chosen: Story = {};
 /** Nothing stored: the field shows the model it falls back to. */
 export const Unset: Story = { args: { row: { ...meta.args.row, value: null } } };
 
-/** The list open, grouped by provider; a pick keeps the `:level`. */
+/** The list open, grouped by provider. */
 export const Open: Story = {
   play: async ({ canvasElement }) => {
-    await userEvent.click(within(canvasElement).getByRole("combobox"));
+    await userEvent.click(within(canvasElement).getByRole("combobox", { name: "Worker model" }));
     await expect(await within(document.body).findByRole("listbox")).toBeTruthy();
   },
 };
 
-/** An id the catalog does not hold, typed in full: said before Save. */
+/** A saved model removed from the catalog is visible, but cannot be selected again. */
 export const Unlisted: Story = {
   args: { row: { ...meta.args.row, value: "openrouter/some-model:low" } },
 };

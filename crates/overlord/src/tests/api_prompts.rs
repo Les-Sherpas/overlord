@@ -17,7 +17,10 @@ struct Api {
 
 /// The fixture's workspace, Ann (pane p1) holding a ticket and Bob (p2) holding none, both workers running the agent.
 fn api() -> Api {
-    let f = Fixture::new();
+    api_with(Fixture::new())
+}
+
+fn api_with(f: Fixture) -> Api {
     for (pane, name) in [("p1", "Ann"), ("p2", "Bob")] {
         f.rpc
             .0
@@ -1607,29 +1610,51 @@ fn role_of<'v>(roles: &'v Value, role: &str) -> &'v Value {
 /// following the main session's picks up a change of the main session's, and a refused model saves nothing.
 #[tokio::test]
 async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
-    let a = api();
+    let mut f = Fixture::new();
+    let catalog = f.world.state_dir().join("role-catalog.json");
+    std::fs::write(
+        &catalog,
+        json!({
+            "models": [
+                {"provider": "p", "id": "main"},
+                {"provider": "p", "id": "main:high"},
+                {"provider": "p", "id": "none"}
+            ],
+            "efforts": {
+                "p/main": ["medium", "xhigh", "high"],
+                "p/main:high": ["super-fast"],
+                "p/none": []
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
+    let a = api_with(f);
     a.ok(
         Method::PUT,
         "/roles/lead/model",
-        Some(json!({ "model": "mimic/claude-opus-5-5", "effort": "medium" })),
+        Some(json!({ "model": "p/main", "effort": "medium" })),
     )
     .await;
     let roles = a.get("/roles").await;
     assert_eq!(
         role_of(&roles, "worker")["model"],
-        json!({ "model": null, "effort": null, "startsOn": "mimic/claude-opus-5-5:medium" })
+        json!({ "model": null, "effort": null, "startsOn": "p/main:medium" })
     );
 
     let set = a
         .ok(
             Method::PUT,
             "/roles/orchestrator/model",
-            Some(json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto" })),
+            Some(json!({ "model": "p/main:high", "effort": "super-fast" })),
         )
         .await;
     assert_eq!(
         set,
-        json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto", "startsOn": "mimic/claude-sonnet-5-5:auto" })
+        json!({ "model": "p/main:high", "effort": "super-fast", "startsOn": "p/main:high:super-fast" })
     );
     let (_, verb, target, _, _) = audit_rows(&a.f.open_db()).remove(0);
     assert_eq!(
@@ -1643,40 +1668,52 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
         Some(json!({ "model": null, "effort": "xhigh" })),
     )
     .await;
+
+    for (role, model, effort) in [
+        ("worker", None, Some("super-fast")),
+        ("worker", None, Some("high")),
+        ("orchestrator", Some("p/main:medium"), None),
+        ("orchestrator", Some("p/main:high"), Some("medium")),
+        ("orchestrator", Some("p/main:high"), Some("inherit")),
+        ("documentalist", Some("p/removed"), None),
+    ] {
+        let refused = a
+            .call(
+                Method::PUT,
+                &format!("/roles/{role}/model"),
+                Some(json!({ "model": model, "effort": effort })),
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+
+    a.ok(
+        Method::PUT,
+        "/roles/documentalist/model",
+        Some(json!({ "model": "p/none", "effort": null })),
+    )
+    .await;
+    let roles = a.get("/roles").await;
+    assert_eq!(role_of(&roles, "orchestrator")["model"], set);
+    assert_eq!(
+        role_of(&roles, "worker")["model"]["startsOn"],
+        "p/main:xhigh"
+    );
+    assert_eq!(
+        role_of(&roles, "documentalist")["model"]["startsOn"],
+        "p/none"
+    );
+
     a.ok(
         Method::PUT,
         "/roles/lead/model",
-        Some(json!({ "model": "mimic/claude-fable-5-2", "effort": "low" })),
+        Some(json!({ "model": "p/none", "effort": null })),
     )
     .await;
     let roles = a.get("/roles").await;
     assert_eq!(
-        role_of(&roles, "worker")["model"]["startsOn"],
-        json!("mimic/claude-fable-5-2:xhigh")
+        role_of(&roles, "worker")["model"],
+        json!({ "model": null, "effort": "xhigh", "startsOn": "p/none:xhigh" }),
+        "changing the inherited model must not silently rewrite an existing explicit effort"
     );
-    assert_eq!(
-        role_of(&roles, "orchestrator")["model"]["startsOn"],
-        json!("mimic/claude-sonnet-5-5:auto")
-    );
-
-    let refused = a
-        .call(
-            Method::PUT,
-            "/roles/orchestrator/model",
-            Some(json!({ "model": "mimic/claude-sonnet-5-5:high", "effort": null })),
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
-    assert_eq!(
-        role_of(&a.get("/roles").await, "orchestrator")["model"]["effort"],
-        json!("auto")
-    );
-    let bad = a
-        .call(
-            Method::PUT,
-            "/roles/orchestrator/model",
-            Some(json!({ "model": "mimic/x", "effort": "inherit" })),
-        )
-        .await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.text);
 }

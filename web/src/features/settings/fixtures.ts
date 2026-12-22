@@ -228,7 +228,16 @@ export const SETTINGS_API = {
   "GET /api/mimic": MIMIC_RUNNING,
   "GET /api/mcp-servers": { servers: MCP_SERVERS },
   "GET /api/models": {
+    efforts: {
+      "anthropic/claude-opus-5": ["auto", "off", "low", "high"],
+      "anthropic/claude-sonnet-5": ["auto", "off", "low", "high"],
+      "mimic/claude-opus-5-5": ["auto", "off", "medium", "high", "xhigh"],
+      "mimic/claude-sonnet-5-5": ["auto", "off", "low", "high"],
+      "mimic/claude-haiku-5-5": [],
+      "openai-codex/gpt-6.1-terra": ["auto", "off", "low", "medium", "high", "xhigh", "max"],
+    },
     models: [
+      "openai-codex/gpt-6.1-terra",
       "anthropic/claude-opus-5",
       "anthropic/claude-sonnet-5",
       "mimic/claude-opus-5-5",

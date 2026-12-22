@@ -34,7 +34,7 @@ const QUICK_ROLES = {
   recent: 0,
   rows: [
     { ...ROWS[1], role: "smol", thinkingLevel: "minimal" },
-    { ...ROWS[1], role: "task", current: true },
+    { ...ROWS[1], role: "task", current: true, thinking: ["off", "low"] },
   ],
   total: 2,
 };
@@ -119,6 +119,7 @@ function draw(
 }
 
 const switches = () => calls.filter((call) => call.method === "POST");
+const effort = () => screen.getByRole("combobox", { name: "Effort" });
 
 describe("the model picker", () => {
   it("preserves OMP's row order, Recent boundary, total and annotations", async () => {
@@ -126,12 +127,12 @@ describe("the model picker", () => {
     await screen.findAllByRole("option");
     const recent = within(screen.getByRole("group", { name: "Recent" }));
     expect(recent.getAllByRole("option").map((row) => row.textContent)).toEqual([
-      "M1a/m1currentthinking low",
-      "M2a/m2",
+      "M1 a/m1 currentthinking low",
+      "M2 a/m2 ",
     ]);
     const all = within(screen.getByRole("group", { name: "All models" }));
     expect(all.getByRole("option").textContent).toBe(
-      "M3b/m3plantask (auto)thinking hightoo small for this conversation",
+      "M3 b/m3 plantask (auto)thinking hightoo small for this conversation",
     );
     expect(screen.getByText(/^Showing 3 of 4/u)).toBeTruthy();
     expect(calls.find((call) => call.path.endsWith("/models"))?.query.limit).toBeUndefined();
@@ -150,8 +151,10 @@ describe("the model picker", () => {
     const user = userEvent.setup();
     const sol = await screen.findByRole("option", { name: /^GPT-6\.2 Sol/u });
     await user.click(screen.getByRole("option", { name: /^M3/u }));
-    expect(screen.getByRole("button", { name: "persistent", pressed: true })).toBeTruthy();
+    expect(within(effort()).getByText("persistent")).toBeTruthy();
     await user.click(sol);
+    expect(screen.getByText("Not supported by this model")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Switch model" }));
     await waitFor(() =>
       expect(switches().map(({ body }) => body)).toEqual([
@@ -165,26 +168,33 @@ describe("the model picker", () => {
     draw();
     const user = userEvent.setup();
     const options = await screen.findAllByRole("option");
-    const levels = () => within(screen.getByRole("group", { name: "Thinking level" }));
+    expect(within(effort()).getByText("low")).toBeTruthy();
+    await user.click(effort());
     expect(
-      levels()
-        .getAllByRole("button")
-        .map((button) => button.textContent),
+      within(await screen.findByRole("listbox", { name: "" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
     ).toEqual(["off", "low"]);
+    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("option", { name: /^M3/u }));
-    expect(
-      levels()
-        .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["medium", "high", "extra high", "persistent"]);
-    expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
-    await user.click(levels().getByRole("button", { name: "extra high" }));
+    expect(within(effort()).getByText("high")).toBeTruthy();
+    await user.click(effort());
+    const levels = within(await screen.findByRole("listbox", { name: "" }));
+    expect(levels.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "medium",
+      "high",
+      "xhigh",
+      "persistent",
+    ]);
+    await user.click(levels.getByRole("option", { name: "xhigh" }));
+    expect(within(effort()).getByText("xhigh")).toBeTruthy();
     expect(switches()).toEqual([]);
     await user.click(options[1] as HTMLElement);
-    expect(screen.queryByRole("group", { name: "Thinking level" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
     await user.click(options[2] as HTMLElement);
-    expect(levels().getByRole("button", { name: "high", pressed: true })).toBeTruthy();
-    await user.click(levels().getByRole("button", { name: "persistent" }));
+    expect(within(effort()).getByText("high")).toBeTruthy();
+    await user.click(effort());
+    await user.click(await screen.findByRole("option", { name: "persistent" }));
     await user.dblClick(screen.getByRole("button", { name: "Switch model" }));
     await waitFor(() =>
       expect(switches().map(({ body }) => body)).toEqual([
@@ -195,6 +205,33 @@ describe("the model picker", () => {
     expect(switches()).toHaveLength(1);
   });
 
+  it("does not turn a stale model preview or a different model's effort draft into an override", async () => {
+    listModels = (call) =>
+      call.query.query === "other"
+        ? {
+            recent: 0,
+            rows: [{ ...ROWS[2], thinking: ["off", "low"], thinkingLevel: "high" }],
+            total: 1,
+          }
+        : listing(call);
+    draw();
+    const user = userEvent.setup();
+    await screen.findByRole("option", { name: /^M1/u });
+    await user.click(effort());
+    await user.click(await screen.findByRole("option", { name: "off" }));
+    expect(within(effort()).getByText("off")).toBeTruthy();
+
+    await user.type(screen.getByRole("combobox", { name: "Search models" }), "other");
+    await screen.findByRole("option", { name: /^M3/u });
+    expect(within(effort()).getByText("Choose effort")).toBeTruthy();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([{ modelId: "m3", provider: "b" }]),
+    );
+    await act(async () => land());
+  });
+
   it.each([
     ["smol", { role: "smol", thinkingLevel: "minimal" }],
     ["task", { role: "task" }],
@@ -203,10 +240,10 @@ describe("the model picker", () => {
     async (role, payload) => {
       draw();
       const user = userEvent.setup();
-      const box = await screen.findByRole("combobox");
+      const box = await screen.findByRole("combobox", { name: "Search models" });
       await user.type(box, "@");
       await user.click(await screen.findByRole("option", { name: new RegExp(`^@${role}`, "u") }));
-      expect(screen.queryByRole("group", { name: "Thinking level" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
       await user.click(screen.getByRole("button", { name: "Switch model" }));
       await waitFor(() =>
         expect(switches().map(({ body }) => body)).toEqual([
@@ -227,7 +264,7 @@ describe("the model picker", () => {
         : listing(call);
     draw();
     await screen.findAllByRole("option");
-    const box = screen.getByRole("combobox");
+    const box = screen.getByRole("combobox", { name: "Search models" });
     fireEvent.change(box, { target: { value: "new" } });
     expect(screen.queryByRole("option")).toBeNull();
     fireEvent.keyDown(box, { key: "Enter" });
@@ -240,7 +277,7 @@ describe("the model picker", () => {
   it("does not apply a cached quick role before OMP answers a reopened picker", async () => {
     const user = userEvent.setup();
     draw();
-    const before = await screen.findByRole("combobox");
+    const before = await screen.findByRole("combobox", { name: "Search models" });
     await user.type(before, "@");
     await screen.findByRole("option", { name: /^@smol/u });
     await user.keyboard("{Escape}");
@@ -258,14 +295,14 @@ describe("the model picker", () => {
       });
 
     await user.click(screen.getByRole("button", { name: /^Model: M1\./u }));
-    const reopened = await screen.findByRole("combobox");
+    const reopened = await screen.findByRole("combobox", { name: "Search models" });
     expect(screen.queryByRole("option")).toBeNull();
     fireEvent.keyDown(reopened, { key: "Enter" });
     await waitFor(() => expect(calls.filter(({ query }) => query.query === "@")).toHaveLength(2));
     expect(switches()).toEqual([]);
 
     await act(async () => resolveRefresh());
-    await screen.findByRole("option", { name: /^@smolb\/m3/u });
+    await screen.findByRole("option", { name: /^@smol\s*b\/m3/u });
     fireEvent.keyDown(reopened, { key: "Enter" });
     await waitFor(() =>
       expect(switches().map(({ body }) => body)).toEqual([
@@ -291,6 +328,7 @@ describe("the model picker", () => {
         "false",
         "true",
       ]);
+      expect(box.getAttribute("aria-activedescendant")).toBe(options[2]?.id);
       fireEvent.keyDown(box, { key: "Enter" });
       await waitFor(() => expect(switches()).toHaveLength(1));
       expect(switches()[0]?.body).toEqual({ modelId: "m3", provider: "b" });

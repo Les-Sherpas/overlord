@@ -3,22 +3,22 @@ import { messageOf } from "@overlord/api/errors";
 import type { ChipServed } from "@overlord/core/chat/served";
 import { levelWord } from "@overlord/core/chat/thinking";
 import { type ModelRow, useModelPicker } from "@overlord/core/chat/useModelPicker";
-import { cn } from "cn";
 import { CpuIcon, SearchIcon } from "lucide-react";
-import {
-  type ComponentProps,
-  type KeyboardEvent,
-  type RefObject,
-  useEffect,
-  useId,
-  useRef,
-} from "react";
+import { type ComponentProps, type RefObject, useEffect, useId, useRef } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { Button } from "@/components/atoms/Button";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
 import { Kbd } from "@/components/atoms/Kbd";
-import { SectionHeading } from "@/components/atoms/SectionHeading";
-import { Tip } from "@/components/atoms/Tooltip";
+import { InputGroupAddon } from "@/components/molecules/InputGroup";
+import {
+  Combobox,
+  ComboboxGroup,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxLabel,
+  ComboboxList,
+} from "@/components/organisms/Combobox";
+import { EffortPicker, ModelOptionText } from "@/components/organisms/ModelPicker";
 import { ALT, ALT_NAME } from "./keys";
 import { ChipChevron, type ChipTone, ChipValue, MetaChip } from "./MetaChip";
 import { PopoverHeading, PopoverSurface } from "./PopoverSurface";
@@ -133,62 +133,28 @@ function ModelThinkingChip({
 }
 
 /** One model row: its name, its ref, `current` on the live one, its roles' facts. */
-function Row({
-  at,
-  id,
-  onPick,
-  pending,
-  row,
-}: {
-  readonly at: boolean;
-  readonly id: string;
-  readonly onPick: () => void;
-  readonly pending: boolean;
-  readonly row: ModelRow;
-}) {
+function Row({ index, row }: { readonly index: number; readonly row: ModelRow }) {
   const ref = `${row.provider}/${row.id}`;
   const title = row.role === undefined ? row.name : `@${row.role}`;
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: the combobox keeps focus and highlights these options with its arrow keys.
-    <div
-      aria-disabled={pending}
-      aria-selected={at}
-      className={cn(
-        "flex cursor-pointer flex-wrap items-baseline gap-x-1.75 rounded-md px-2 py-1.25 text-(length:--text-sm)",
-        "pointer-coarse:min-h-11 pointer-coarse:py-3",
-        at && "bg-accent text-accent-foreground",
-      )}
-      id={id}
-      onClick={onPick}
-      onMouseDown={(event) => event.preventDefault()}
-      role="option"
-      tabIndex={-1}
+    <ComboboxItem
+      className="cursor-pointer aria-selected:bg-accent aria-selected:text-accent-foreground aria-selected:**:text-accent-foreground"
+      index={index}
+      value={row}
     >
-      <Tip text={title}>
-        <span className="max-w-full min-w-0 truncate">{title}</span>
-      </Tip>
-      <span className="min-w-0 truncate font-mono text-(length:--text-2xs) text-muted-foreground">
-        {ref}
-      </span>
-      {row.current === true ? (
-        <span className="ml-auto text-(length:--text-2xs) text-muted-foreground">current</span>
-      ) : null}
-      {row.roles?.map(({ role, label, auto }) => (
-        <span className="text-(length:--text-2xs) text-muted-foreground" key={role}>
-          {auto === true ? `${label} (auto)` : label}
+      <ModelOptionText id={ref} label={title}>
+        <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground empty:hidden">
+          {row.current === true ? <span>current</span> : null}
+          {row.roles?.map(({ role, label, auto }) => (
+            <span key={role}>{auto === true ? `${label} (auto)` : label}</span>
+          ))}
+          {row.thinkingLevel === undefined ? null : (
+            <span>thinking {levelWord(row.thinkingLevel)}</span>
+          )}
+          {row.overContext === true ? <span>too small for this conversation</span> : null}
         </span>
-      ))}
-      {row.thinkingLevel === undefined ? null : (
-        <span className="text-(length:--text-2xs) text-muted-foreground">
-          thinking {levelWord(row.thinkingLevel)}
-        </span>
-      )}
-      {row.overContext === true ? (
-        <span className="text-(length:--text-2xs) text-muted-foreground">
-          too small for this conversation
-        </span>
-      ) : null}
-    </div>
+      </ModelOptionText>
+    </ComboboxItem>
   );
 }
 
@@ -199,42 +165,15 @@ function PickerFooter({
   pickHighlighted,
   pickedLevel,
 }: {
-  readonly chooseLevel: (level: string) => void;
+  readonly chooseLevel: (level: string | null) => void;
   readonly levels: readonly string[] | undefined;
   readonly pending: boolean;
   readonly pickHighlighted: () => void;
-  readonly pickedLevel: string | undefined;
+  readonly pickedLevel: string | null;
 }) {
   return (
     <div className="flex shrink-0 flex-col gap-1.25 border-t border-border-faint px-2 py-1.5 text-xs">
-      {levels === undefined || levels.length === 0 ? null : (
-        <fieldset className="min-w-0">
-          <legend className="mb-1.25">Thinking level</legend>
-          <div className="flex w-full flex-wrap gap-px rounded-md bg-muted p-0.5">
-            {levels.map((level) => {
-              const checked = level === pickedLevel;
-              return (
-                <Button
-                  aria-pressed={checked}
-                  className={cn(
-                    "h-6 flex-auto rounded-sm px-1.5 text-(length:--text-2xs) font-medium pointer-coarse:h-11",
-                    checked
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:bg-transparent hover:text-foreground",
-                  )}
-                  disabled={pending}
-                  key={level}
-                  onClick={() => chooseLevel(level)}
-                  size="inline"
-                  variant="ghost"
-                >
-                  {levelWord(level)}
-                </Button>
-              );
-            })}
-          </div>
-        </fieldset>
-      )}
+      <EffortPicker disabled={pending} levels={levels} onPick={chooseLevel} value={pickedLevel} />
       <Button
         className="self-end"
         disabled={pending}
@@ -301,7 +240,7 @@ export function ModelChip({
     open,
     query,
   });
-  const { at, pending, recent, rows, total } = models;
+  const { at, pending, recent, row, rows, total } = models;
   const list = useId();
   const active = rows.length === 0 ? undefined : `${list}-${at}`;
   const search = useRef<HTMLInputElement>(null);
@@ -322,7 +261,9 @@ export function ModelChip({
     "alt+p",
     (event) => {
       event.preventDefault();
-      onOpen();
+      if (!open) {
+        models.changeOpen(true);
+      }
     },
     {
       enableOnFormTags: ["textarea"],
@@ -332,42 +273,45 @@ export function ModelChip({
     },
   );
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  const onKeyDown: ComponentProps<typeof ComboboxInput>["onKeyDown"] = (event) => {
     if (event.nativeEvent.isComposing) {
+      event.preventBaseUIHandler();
       return;
     }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      models.moveHighlight(event.key === "ArrowDown" ? 1 : -1);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      models.pickHighlighted();
-    } else if (event.key === "Escape") {
-      // The search field's Escape is the picker's alone: nothing else on the page closes on it.
-      event.preventDefault();
-      event.stopPropagation();
-      dismiss();
+    // This combobox stages a model and its effort. The arrows move the draft even after a
+    // pointer pick (not just Base UI's virtual focus), and Enter applies that draft.
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+        event.preventBaseUIHandler();
+        event.preventDefault();
+        models.moveHighlight(event.key === "ArrowDown" ? 1 : -1);
+        break;
+      case "Enter":
+        event.preventBaseUIHandler();
+        event.preventDefault();
+        models.pickHighlighted();
+        break;
+      case "Escape":
+        // The search field's Escape is the picker's alone: nothing else on the page closes on it.
+        event.preventBaseUIHandler();
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+        break;
     }
   };
   const group = (label: string, shown: readonly ModelRow[], offset: number, heading: boolean) => (
-    // biome-ignore lint/a11y/useSemanticElements: a listbox groups its options with role group; a fieldset groups form fields.
-    <div aria-label={label} role="group">
-      {heading ? (
-        <SectionHeading aria-hidden="true" as="div" className="px-2 pt-1" size="2xs">
-          {label}
-        </SectionHeading>
-      ) : null}
-      {shown.map((row, index) => (
+    <ComboboxGroup aria-label={heading ? undefined : label}>
+      {heading ? <ComboboxLabel>{label}</ComboboxLabel> : null}
+      {shown.map((item, index) => (
         <Row
-          at={offset + index === at}
-          id={`${list}-${offset + index}`}
-          key={JSON.stringify([row.provider, row.id, row.role])}
-          onPick={() => models.highlightRow(offset + index)}
-          pending={pending}
-          row={row}
+          index={offset + index}
+          key={JSON.stringify([item.provider, item.id, item.role])}
+          row={item}
         />
       ))}
-    </div>
+    </ComboboxGroup>
   );
   return (
     <Popover.Root
@@ -415,41 +359,58 @@ export function ModelChip({
             >
               Model and thinking
             </PopoverHeading>
-            <div className="mx-1 mb-1.25 flex h-7 shrink-0 items-center gap-1.75 rounded-md px-2 text-xs text-subtle-foreground ring-1 ring-border ring-inset pointer-coarse:h-11">
-              <SearchIcon aria-hidden="true" className="size-3.25 shrink-0" />
-              <input
+            <Combobox<ModelRow>
+              // The enclosing popover owns dismissal and focus. OMP owns filtering and ordering.
+              filter={null}
+              highlightItemOnHover={false}
+              id={list}
+              inline
+              inputValue={query}
+              items={rows}
+              open={open && !disabled}
+              readOnly={pending}
+              value={row ?? null}
+              onInputValueChange={(next, details) => {
+                if (details.reason === "input-change") {
+                  models.changeQuery(next);
+                }
+              }}
+              onValueChange={(next, details) => {
+                if (next !== null) {
+                  models.stage(next);
+                }
+                // A model pick updates the draft, not the live model or the query.
+                details.cancel();
+              }}
+            >
+              <ComboboxInput
                 aria-activedescendant={active}
-                aria-autocomplete="list"
-                aria-controls={list}
-                aria-expanded={rows.length > 0}
-                aria-haspopup="listbox"
                 aria-label="Search models"
-                className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-subtle-foreground"
-                onChange={(event) => models.changeQuery(event.target.value)}
+                className="mx-1 mb-1 w-auto shrink-0"
                 onKeyDown={onKeyDown}
                 placeholder="Search models or @ roles"
-                readOnly={pending}
                 ref={search}
-                role="combobox"
-                value={query}
-              />
-            </div>
-            <div
-              aria-label="Models"
-              className="max-h-72 min-h-16 overflow-y-auto overscroll-contain"
-              id={list}
-              role="listbox"
-            >
-              {recent > 0 ? group("Recent", rows.slice(0, recent), 0, true) : null}
-              {rows.length > recent
-                ? group(
-                    query.trim() === "" ? "All models" : "Matches",
-                    rows.slice(recent),
-                    recent,
-                    recent > 0,
-                  )
-                : null}
-            </div>
+                showTrigger={false}
+              >
+                <InputGroupAddon>
+                  <SearchIcon aria-hidden="true" />
+                </InputGroupAddon>
+              </ComboboxInput>
+              <ComboboxList
+                aria-label="Models"
+                className="max-h-72 min-h-16 overflow-y-auto overscroll-contain"
+              >
+                {recent > 0 ? group("Recent", rows.slice(0, recent), 0, true) : null}
+                {rows.length > recent
+                  ? group(
+                      query.trim() === "" ? "All models" : "Matches",
+                      rows.slice(recent),
+                      recent,
+                      recent > 0,
+                    )
+                  : null}
+              </ComboboxList>
+            </Combobox>
             {models.listError === null ? null : (
               <ErrorLine className="shrink-0 px-2 py-1" size="xs">
                 {messageOf(models.listError)}

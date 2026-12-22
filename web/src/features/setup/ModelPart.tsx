@@ -128,19 +128,29 @@ function MimicForm({ data }: { readonly data: Preflight }) {
 function ModelField({
   models,
   model,
+  modelError,
+  onDraftChange,
   onModel,
 }: {
   readonly models: UseQueryResult<Models>;
   readonly model: string | null;
+  readonly modelError: string | null;
+  readonly onDraftChange: (pending: boolean) => void;
   readonly onModel: (model: string) => void;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Field hint="What the sessions run on. You can change it later in Settings." label="Model">
+      <Field
+        error={modelError}
+        hint="What the sessions run on. You can change it later in Settings."
+        label="Model"
+      >
         {(attrs) => (
           <ModelPicker
             attrs={attrs}
+            efforts={models.data?.efforts}
             listed={models.data?.models}
+            onDraftChange={onDraftChange}
             onPick={onModel}
             pending={models.isPending}
             value={model}
@@ -220,12 +230,16 @@ export function ModelPart({
   query,
   models,
   model,
+  modelError,
+  onDraftChange,
   onModel,
 }: {
   readonly project: string;
   readonly query: UseQueryResult<Preflight>;
   readonly models: UseQueryResult<Models>;
   readonly model: string | null;
+  readonly modelError: string | null;
+  readonly onDraftChange: (pending: boolean) => void;
   readonly onModel: (model: string) => void;
 }) {
   const [rechecking, setRechecking] = useState(false);
@@ -272,7 +286,15 @@ export function ModelPart({
       ) : (
         <MimicForm data={data} />
       )}
-      {modelsOk ? <ModelField model={model} models={models} onModel={onModel} /> : null}
+      {modelsOk ? (
+        <ModelField
+          model={model}
+          modelError={modelError}
+          models={models}
+          onDraftChange={onDraftChange}
+          onModel={onModel}
+        />
+      ) : null}
     </div>
   );
 }

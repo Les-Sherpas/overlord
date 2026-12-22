@@ -125,8 +125,8 @@ export function ScheduleForm({
   readonly onCancel: () => void;
 }) {
   const editor = use(ScheduleEditorContext);
-  const form = useScheduleForm({ editor, onSaved, project, schedule });
   const models = useQuery(modelsQuery);
+  const form = useScheduleForm({ editor, models: models.data, onSaved, project, schedule });
   const enabledId = useId();
   const hint = useId();
   const { draft } = form;
@@ -182,12 +182,14 @@ export function ScheduleForm({
             />
           )}
         </Field>
-        <Field label="Model" optional>
+        <Field error={form.modelError} label="Model" optional>
           {(attrs) => (
             <ModelPicker
               attrs={attrs}
+              efforts={models.data?.efforts}
               fallback={`Default model (${role?.default_model ?? "role default"})`}
               listed={models.data?.models}
+              onDraftChange={form.setModelPending}
               onPick={(model) => form.set({ model })}
               pending={models.isPending}
               value={draft.model}

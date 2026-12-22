@@ -191,6 +191,11 @@ export const UploadsAnSvgAsAPng: Story = {
 };
 
 const MODELS = {
+  efforts: {
+    "mimic/claude-opus-5-5": ["auto", "off", "medium", "high"],
+    "mimic/claude-sonnet-5-5": ["auto", "off", "low", "high"],
+    "mimic/claude-haiku-5-5": [],
+  },
   models: ["mimic/claude-opus-5-5", "mimic/claude-sonnet-5-5", "mimic/claude-haiku-5-5"],
   no_tool_choice: [],
 };

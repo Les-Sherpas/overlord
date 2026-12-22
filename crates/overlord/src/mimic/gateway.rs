@@ -92,6 +92,36 @@ impl Gateway {
     /// Every model `GET /v1/models` lists, page after page (`limit=1000&after_id=…` while `has_more`), each page within
     /// [`MODELS_TIMEOUT`]. Mimic's own list is one page of `{id, object, created, owned_by}`: no name, no limit.
     pub async fn models(&self) -> Result<Vec<ModelInfo>, MimicError> {
+        self.list_models(|id, model| {
+            Some(ModelInfo {
+                id: id.to_owned(),
+                display_name: model
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                max_input_tokens: model.get("max_input_tokens").and_then(Value::as_u64),
+                max_tokens: model.get("max_tokens").and_then(Value::as_u64),
+            })
+        })
+        .await
+    }
+
+    /// The exact IDs Mimic advertises with positive embedding dimensions.
+    pub(crate) async fn embedding_models(&self) -> Result<Vec<String>, MimicError> {
+        self.list_models(|id, model| {
+            model
+                .get("dimensions")
+                .and_then(Value::as_u64)
+                .filter(|&dimensions| dimensions > 0)
+                .map(|_| id.to_owned())
+        })
+        .await
+    }
+
+    async fn list_models<T>(
+        &self,
+        select: impl Fn(&str, &Value) -> Option<T>,
+    ) -> Result<Vec<T>, MimicError> {
         let mut out = Vec::new();
         let mut after: Option<String> = None;
         loop {
@@ -107,16 +137,10 @@ impl Gateway {
                 .into_iter()
                 .flatten()
             {
-                if let Some(id) = model.get("id").and_then(Value::as_str) {
-                    out.push(ModelInfo {
-                        id: id.to_owned(),
-                        display_name: model
-                            .get("display_name")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        max_input_tokens: model.get("max_input_tokens").and_then(Value::as_u64),
-                        max_tokens: model.get("max_tokens").and_then(Value::as_u64),
-                    });
+                if let Some(id) = model.get("id").and_then(Value::as_str)
+                    && let Some(entry) = select(id, model)
+                {
+                    out.push(entry);
                 }
             }
             let more = page.get("has_more").and_then(Value::as_bool) == Some(true);

@@ -34,7 +34,6 @@ import {
 import type {
   BlastRadiusV1,
   ConfirmV1,
-  EffortV1,
   PartChangeV1,
   PartKindV1,
   PartWrittenV1,
@@ -378,7 +377,7 @@ export function useCreatePart(project: string) {
 export type RoleModelChange = {
   readonly role: Profile;
   readonly model: string | null;
-  readonly effort: EffortV1 | null;
+  readonly effort: RoleModelV1["effort"];
 };
 
 /**

@@ -34,12 +34,13 @@ use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
+use crate::role_models::RoleLaunch;
 use crate::rpc::backend::Backend;
 use crate::rpc::remote::RemoteBackend;
 use crate::rpc::remote::reply::{Delivery, reply_target, send};
 use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::{
-    add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
+    Session, add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
     set_session_node,
 };
 use crate::store::tokens::{issue_session_token, retire_session_tokens};
@@ -266,14 +267,15 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
         .str("replica")
         .map_or_else(|| format!("folders/{session}"), str::to_owned);
     let rpc = ctx.rpc()?;
-    let (spec, token) = node_session_spec(
-        ctx.db()?,
-        key,
-        node,
-        session,
-        ctx.args.str("model"),
-        ctx.now,
-    )?;
+    let inherited;
+    let model = if let Some(model) = ctx.args.str("model") {
+        Some(model)
+    } else {
+        let launch = RoleLaunch::read(ctx.db()?, key, Profile::Worker)?;
+        inherited = launch.launch(&ctx.env).await?;
+        inherited.as_deref()
+    };
+    let (spec, token) = node_session_spec(ctx.db()?, key, node, session, model, ctx.now)?;
     // The error, whether this call placed the session, and whether its child surely never started: a placement or home
     // refused, or the node's refusal of the `spawn` (any other start failure leaves the spawn possibly under way:
     // `RemoteBackend::start`).
@@ -335,7 +337,7 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
 /// with its checks, so a name another workspace holds, a case variant of it, or a live session of `key` is refused
 /// before anything is placed) and reserve its name for good (`swarm::names`), then build the spec its start sends,
 /// with the token issued for that start (the session's earlier tokens stop proving it once it started on this one, as
-/// a local session's do): its label, its model (`model`, else the worker role's, `role_models::launch_model`) and its
+/// a local session's do): its label, its chosen model and its
 /// session layer (`bind::session_layer`), which the node completes
 /// with the central's URL. The token proves the session only while its row is live (`store::tokens::token_owner`);
 /// the row's `node` keeps restore from starting it on this machine.
@@ -347,11 +349,6 @@ fn node_session_spec(
     model: Option<&str>,
     now: f64,
 ) -> Result<(SpawnSpec, String), Error> {
-    let model = match model {
-        Some(model) => Some(model.to_owned()),
-        None => crate::role_models::launch_model(db, key, Profile::Worker)?,
-    };
-    let model = model.as_deref();
     add_node_session(db, key, session, node, model, now)?;
     reserve(db, session)?;
     let token = issue_session_token(db, key, session, now)?;
@@ -488,12 +485,19 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
         )
     })?;
     let db = ctx.take_db()?;
-    movable(&db, &key, &session)?;
+    let row = movable(&db, &key, &session)?;
+    let inherited_model = if row.model.is_none() {
+        let launch = RoleLaunch::read(&db, &key, row.profile.unwrap_or(Profile::Worker))?;
+        launch.launch(&ctx.env).await?
+    } else {
+        None
+    };
     let launches = Arc::new(RowLaunches {
         db: Mutex::new(db),
         key: key.clone(),
         env: ctx.env.clone(),
         now: ctx.now,
+        inherited_model,
         tokens: Mutex::new(Vec::new()),
     });
     let launching: Arc<dyn Launches> = launches.clone();
@@ -544,12 +548,12 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
 
 /// Refused unless `session` is a live session of `key` other than its main one: the main session drives the workspace
 /// from this machine, and a retired session has no child to move.
-fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
+fn movable(db: &Db, key: &str, session: &str) -> Result<Session, Error> {
     match read_session(db, key, session)? {
         Some(row) if row.retired_ts.is_none() && row.main => Err(Error::refused(format!(
             "{session} is the main session of {key}: it drives the workspace from this machine and does not move"
         ))),
-        Some(row) if row.retired_ts.is_none() => Ok(()),
+        Some(row) if row.retired_ts.is_none() => Ok(row),
         _ => Err(Error::refused(format!(
             "{session} is no live session of {key}: `overlord session list`"
         ))),
@@ -566,6 +570,7 @@ struct RowLaunches {
     /// overlordd's environment, which names the URL a session on this machine reaches it at.
     env: Env,
     now: f64,
+    inherited_model: Option<String>,
     /// Every token issued, the last the one the session runs on.
     tokens: Mutex<Vec<String>>,
 }
@@ -577,10 +582,7 @@ impl Launches for RowLaunches {
             .filter(|row| row.retired_ts.is_none() && !row.main)
             .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
         let profile = row.profile.unwrap_or(Profile::Worker);
-        let model = match row.model {
-            Some(model) => Some(model),
-            None => crate::role_models::launch_model(&db, &self.key, profile)?,
-        };
+        let model = row.model.or_else(|| self.inherited_model.clone());
         let token = issue_session_token(&db, &self.key, session, self.now)?;
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
@@ -746,7 +748,7 @@ mod tests {
     use overlord_core::exec::FakeExec;
     use overlord_db::testdb;
 
-    use super::{RowLaunches, movable, node_session_spec, stop_verb};
+    use super::{RoleLaunch, RowLaunches, movable, node_session_spec, stop_verb};
     use crate::cli::{Ctx, Inputs, LeafKind};
     use crate::node::link::Links;
     use crate::node::r#move::{Launches, Place};
@@ -882,12 +884,15 @@ mod tests {
             Profile::Worker,
             &crate::role_models::RoleModel {
                 model: Some("p/w".to_owned()),
-                effort: Some(crate::model::thinking::ThinkingLevel::Low),
+                effort: Some("low".to_owned()),
             },
             4.0,
         )
         .unwrap();
-        let (again, next) = node_session_spec(&db, KEY, LAPTOP, "Remote", None, 4.0).unwrap();
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let model = launch.selector(&crate::role_models::RoleCatalog::default());
+        let (again, next) =
+            node_session_spec(&db, KEY, LAPTOP, "Remote", model.as_deref(), 4.0).unwrap();
         assert_eq!(again.model.as_deref(), Some("p/w:low"));
         retire_session_tokens(&db, KEY, "Remote", &next, 4.0).unwrap();
         assert_eq!(token_owner(&db, &token).unwrap(), None);
@@ -939,6 +944,7 @@ mod tests {
             key: KEY.to_owned(),
             env: Env::empty(),
             now: 5.0,
+            inherited_model: None,
             tokens: Mutex::new(Vec::new()),
         };
 
@@ -991,6 +997,7 @@ mod tests {
             key: KEY.to_owned(),
             env: Env::empty(),
             now: 2.0,
+            inherited_model: None,
             tokens: Mutex::new(Vec::new()),
         };
         let here = "/agent/sessions/--w--/a.jsonl";
@@ -1071,6 +1078,7 @@ mod tests {
             key: KEY.to_owned(),
             env: Env::empty().with("OVERLORD_URL", "http://127.0.0.1:7380"),
             now: 2.0,
+            inherited_model: None,
             tokens: Mutex::new(Vec::new()),
         };
 

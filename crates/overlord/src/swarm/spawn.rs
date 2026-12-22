@@ -17,7 +17,7 @@ use super::names::pick_name;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
-use crate::role_models::launch_model;
+use crate::role_models::RoleLaunch;
 use crate::session_host::{Home, PROGRAM};
 use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
@@ -171,7 +171,7 @@ pub async fn launch_session(
 }
 
 /// A workspace that can spawn a session of a role: its row, its directory (checked before anything spawns), and the
-/// model a new session of the role starts on (`role_models::launch_model`).
+/// model a new session of the role starts on.
 #[derive(Debug, Clone)]
 pub struct Spawnable {
     pub workspace: Workspace,
@@ -183,12 +183,26 @@ pub struct Spawnable {
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
 /// start there, while a session starts in its own directory, never in a checkout.
-pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Error> {
+pub async fn spawnable(
+    s: &Swarm,
+    key: &str,
+    profile: Profile,
+    model: Option<&str>,
+) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
-    let db = s.db();
-    let r = read_workspace(&db, key)?;
-    let main = main_session(&db, key)?;
-    let model = launch_model(&db, key, profile)?;
+    let (r, main, launch) = {
+        let db = s.db();
+        let launch = if model.is_none() {
+            Some(RoleLaunch::read(&db, key, profile)?)
+        } else {
+            None
+        };
+        (read_workspace(&db, key)?, main_session(&db, key)?, launch)
+    };
+    let model = match launch {
+        Some(launch) => launch.launch(&s.env).await?,
+        None => model.map(str::to_owned),
+    };
     let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
         return Err(Error::refused(format!(
             "workspace {key} has no model/home recorded: run `overlord create` or `overlord restart`"
@@ -258,7 +272,7 @@ pub async fn spawn_special(
     spec: &SpecialSpawn<'_>,
 ) -> Result<SpawnedSpecial, Error> {
     let profile = spec.profile;
-    let r = spawnable(s, key, profile)?;
+    let r = spawnable(s, key, profile, spec.model).await?;
     let old = live_standing(&s.db(), key, profile)?;
     let who = profile.name();
     if let Some(old) = &old
@@ -270,7 +284,7 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec.model.map_or_else(|| r.model.clone(), str::to_owned);
+    let model = r.model;
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),

@@ -1408,12 +1408,29 @@ describe("Composer", () => {
     expect(prompt).not.toHaveBeenCalled();
   });
 
+  it("opens /model with its query and returns to the composer after Enter switches", async () => {
+    const { input, prompt, user } = setup({ busy: false });
+    await user.type(input, "/model M1{Enter}");
+
+    const search = await screen.findByRole<HTMLInputElement>("combobox", { name: "Search models" });
+    expect(search.value).toBe("M1");
+    await screen.findByRole("option", { name: /^M1/u });
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Model and thinking" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(input);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
   it("says why OMP refused a model switch", async () => {
     liveModel = { name: "Other", ref: "mimic/other" };
     switchRefusal = "model not found";
     const { user } = setup({ busy: false });
     await user.click(await screen.findByRole("button", { name: /^Model: Other\./u }));
-    await user.click(await screen.findByRole("button", { name: "high" }));
+    await user.click(await screen.findByRole("combobox", { name: "Effort" }));
+    await user.click(await screen.findByRole("option", { name: "high" }));
     await user.click(screen.getByRole("button", { name: "Switch model" }));
     expect(await screen.findByText("model not found")).toBeTruthy();
   });
@@ -1424,7 +1441,7 @@ describe("Composer", () => {
     await user.click(chip);
     const search = await screen.findByRole("combobox", { name: "Search models" });
     expect(screen.getByRole("dialog", { name: "Model and thinking" })).toBeTruthy();
-    expect(await screen.findByRole("group", { name: "Thinking level" })).toBeTruthy();
+    expect(await screen.findByRole("combobox", { name: "Effort" })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(search));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

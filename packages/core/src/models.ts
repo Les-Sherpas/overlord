@@ -5,10 +5,40 @@ function modelParts(id: string): { readonly provider: string; readonly name: str
   return { name, provider: parts.map((p) => p.replace(/^~/u, "")).join("/") };
 }
 
-/** The `:level` suffix of a model id (`:high`), kept when another model is picked; empty when it has none. */
+/** The `:level` suffix of a model selector (`:high`), empty when it has none. Check literal catalog ids first. */
 export function levelOf(model: string): string {
   const colon = model.lastIndexOf(":");
   return colon > model.lastIndexOf("/") ? model.slice(colon) : "";
+}
+
+export type ModelEfforts = Readonly<Record<string, readonly string[]>>;
+
+/** Exact catalog ids (including IDs with colons) take precedence over a suffix. */
+export function splitModelSelection(
+  selector: string,
+  listed: readonly string[] | undefined,
+): { readonly model: string; readonly effort: string | null } {
+  const suffix = listed?.includes(selector) === true ? "" : levelOf(selector);
+  return suffix === ""
+    ? { model: selector, effort: null }
+    : { model: selector.slice(0, -suffix.length), effort: suffix.slice(1) };
+}
+
+export function modelSelection(model: string, effort: string | null): string {
+  return effort === null ? model : `${model}:${effort}`;
+}
+
+/** A new choice must still resolve to the listed model and, if explicit, an effort OMP accepts for it. */
+export function isModelSelectionAvailable(
+  selector: string,
+  listed: readonly string[] | undefined,
+  efforts: ModelEfforts | undefined,
+): boolean {
+  const { model, effort } = splitModelSelection(selector, listed);
+  return (
+    listed?.includes(model) === true &&
+    (effort === null || efforts?.[model]?.includes(effort) === true)
+  );
 }
 
 /** A short version number's part (`4`, `4.5`): the next short number joins it with a dot. */

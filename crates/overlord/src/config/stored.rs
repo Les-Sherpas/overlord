@@ -1008,7 +1008,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Memory: API embedding model".to_owned(),
         note: |_| {
-            "The model id asked of Mimic's /v1/embeddings; empty uses Mimic's bundled model. Changing it embeds the workspace's records again at the next index pass.".to_owned()
+            "A raw Mimic embedding ID or a provider-qualified native embedding ID. Changing it embeds the workspace's records again at the next index pass.".to_owned()
         },
         when: Some((MEMORY_EMBEDDER, "api")),
         ..plain(
@@ -1704,7 +1704,7 @@ fn stored_control(spec: &StoredSpec) -> Control {
                 enforce: None,
             };
         }
-        FOOTPRINT_MODEL | TITLES_MODEL => {
+        FOOTPRINT_MODEL | TITLES_MODEL | SCHEDULES_MODEL | MEMORY_API_MODEL => {
             return Control::Model {
                 off: None,
                 enforce: None,

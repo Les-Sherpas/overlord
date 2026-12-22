@@ -171,6 +171,104 @@ fn a_model_of_another_kind_or_malformed_is_skipped_and_garbage_refused() {
     );
 }
 
+#[test]
+fn an_exact_advertised_effort_wins_over_a_legacy_abbreviation() {
+    let catalog = Catalog {
+        entries: parse(
+            r#"{"models":[{"provider":"synthetic","id":"one","thinking":["hi","xhigh"]}]}"#,
+        )
+        .unwrap(),
+    };
+    assert_eq!(
+        resolve(&catalog, "synthetic/one:hi").unwrap().level,
+        Some("hi".to_owned())
+    );
+    assert_eq!(
+        resolve(&catalog, "synthetic/one:xh").unwrap().level,
+        Some("xhigh".to_owned())
+    );
+}
+
+fn picker_listing(total: usize) -> String {
+    let reply = serde_json::json!({
+        "id": "overlord-catalog",
+        "type": "response",
+        "command": "get_model_picker",
+        "success": true,
+        "data": {
+            "total": total,
+            "rows": [
+                {"provider": "synthetic", "id": "plain"},
+                {"provider": "synthetic", "id": "lab/model:batch", "thinking": ["off", "hi", "auto", "future-effort"]},
+                {"provider": "another", "id": "lab/model:batch", "thinking": ["different"]},
+            ],
+        },
+    });
+    format!("{{\"type\":\"session_start\"}}\n{reply}\n")
+}
+
+#[tokio::test]
+async fn the_picker_keeps_the_exact_ladder_and_distinguishes_frozen_from_missing() {
+    let (_dir, env) = omp_world();
+    let exec = FakeExec::new().on("--mode rpc", Ran::ok(picker_listing(3)));
+    let exact = "synthetic/lab/model:batch".to_owned();
+    let plain = "synthetic/plain".to_owned();
+    let efforts = load_picker_efforts_with(&env, &[exact.clone(), plain.clone()], &exec)
+        .await
+        .unwrap();
+    assert_eq!(efforts[&exact], ["off", "hi", "auto", "future-effort"]);
+    assert_eq!(efforts[&plain], Vec::<String>::new());
+    assert!(!efforts.contains_key("another/lab/model:batch"));
+
+    let missing = load_picker_efforts_with(&env, &["synthetic/missing".to_owned()], &exec)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing,
+        CatalogError::Unreadable(
+            "omp get_model_picker: no model picker row for 'synthetic/missing'".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_unfiltered_picker_keeps_both_providers_with_the_same_model_id() {
+    let (_dir, env) = omp_world();
+    let exec = FakeExec::new().on("--mode rpc", Ran::ok(picker_listing(3)));
+    let efforts = load_picker_catalog_with(&env, &exec).await.unwrap();
+    assert_eq!(
+        efforts["synthetic/lab/model:batch"],
+        ["off", "hi", "auto", "future-effort"]
+    );
+    assert_eq!(efforts["another/lab/model:batch"], ["different"]);
+    assert_eq!(efforts["synthetic/plain"], Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn gateway_tool_support_is_distinct_from_tool_choice() {
+    let (_dir, env) = omp_world();
+    let reply = concat!(
+        "{\"ready\":true}\n",
+        "{\"id\":1,\"status\":200,\"body\":{\"models\":[",
+        "{\"provider\":\"native\",\"id\":\"text-only\",\"supportsTools\":false},",
+        "{\"provider\":\"native\",\"id\":\"tool-capable\",\"compat\":{\"supportsToolChoice\":false}}",
+        "]}}\n",
+    );
+    let exec = FakeExec::new().on("auth-gateway stdio", Ran::ok(reply));
+    assert_eq!(
+        gateway_no_tools(&env, &exec).await.unwrap(),
+        BTreeSet::from(["native/text-only".to_owned()])
+    );
+}
+
+#[test]
+fn a_truncated_omp_picker_is_not_used_even_if_one_requested_row_is_present() {
+    assert_eq!(
+        decode_picker(&picker_listing(205)),
+        Err("model picker returned 3 of 205 rows".to_owned())
+    );
+}
+
 fn omp_world() -> (tempfile::TempDir, Env) {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::empty()

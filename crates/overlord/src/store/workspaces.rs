@@ -11,7 +11,8 @@ use super::sessions::{main_session, write_main};
 use crate::hindsight::bank::bank_id;
 use crate::merge::slots::Slot;
 use crate::merge::train::Train;
-use crate::role_models::{lead_selector, write_lead_selector};
+use crate::profile::Profile;
+use crate::role_models::{RoleCatalog, RoleModel, lead_selector, write_role_model};
 
 /// A workspace as the CLI prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -159,6 +160,21 @@ pub fn init_workspace(
     now: f64,
     fields: &WorkspaceFields<'_>,
 ) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
+    let model = fields
+        .model
+        .filter(|model| !js_trim(model).is_empty())
+        .map(|model| RoleCatalog::default().legacy_setting(model));
+    init_workspace_with_model(db, key, main, now, fields, model.as_ref())
+}
+
+pub(crate) fn init_workspace_with_model(
+    db: &Db,
+    key: &str,
+    main: &str,
+    now: f64,
+    fields: &WorkspaceFields<'_>,
+    model: Option<&RoleModel>,
+) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
     check_name(db, key, fields.name)?;
     check_bank(db, key)?;
     db.tx(|conn| {
@@ -170,8 +186,8 @@ pub fn init_workspace(
                updated_ts=excluded.updated_ts, stopped_ts=NULL",
             rusqlite::params![key, fields.cwd, fields.name, now, now],
         )?;
-        if let Some(model) = fields.model.filter(|m| !js_trim(m).is_empty()) {
-            write_lead_selector(db, key, model, now)?;
+        if let Some(model) = model {
+            write_role_model(db, key, Profile::Lead, model, now)?;
         }
         write_main(db, key, main, fields.pane, fields.home, now)
     })

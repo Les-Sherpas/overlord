@@ -15,7 +15,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::config::prompt_rows::TASK_PROMPTS_PART;
-use crate::config::row::{Section, SettingRow};
+use crate::config::row::{Control, Section, SettingRow};
 
 use super::client::{Caller, Request};
 use super::forward::forward;
@@ -104,6 +104,14 @@ pub fn merge(
         let (section, part) = place(&row.row.id);
         row.row.section = section;
         row.row.part = part.map(str::to_owned);
+        if MODEL_ROWS.contains(&row.row.id.as_str())
+            && matches!(row.row.control, Control::Text { .. })
+        {
+            row.row.control = Control::Model {
+                off: None,
+                enforce: None,
+            };
+        }
         out.push(row);
     }
     out
@@ -136,6 +144,14 @@ async fn read(env: &Env, path: &str) -> Option<Value> {
             None
         }
     }
+}
+
+/// Old sidecars have no witness because their model calls accept only the direct Messages route.
+pub(crate) async fn omp_model_selectors(env: &Env) -> bool {
+    read(env, "/health")
+        .await
+        .and_then(|health| health.get("omp_model_selectors").and_then(Value::as_bool))
+        == Some(true)
 }
 
 /// One source Vigie scouts, switched on, as `status.scouts` lists it.

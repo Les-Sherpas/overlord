@@ -21,7 +21,7 @@ use super::restore::restore_one;
 use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
-use crate::role_models::launch_model;
+use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model};
 use crate::store::overrides::drop_override;
@@ -466,7 +466,9 @@ async fn relaunch_model(
             .unwrap_or_else(|| model.to_owned())
     } else if model.is_empty() {
         // No model of its own: it runs on the one it inherits, not on the agent's default.
-        inherited_model(&s.db(), key, name, &run.target)?.unwrap_or_default()
+        inherited_model(s, key, name, &run.target)
+            .await?
+            .unwrap_or_default()
     } else {
         model.to_owned()
     };
@@ -503,27 +505,39 @@ pub async fn set_model(
     Ok(out)
 }
 
-/// The model a row with none of its own runs on: its role's (`role_models::launch_model`). A plain session's role is
-/// the one its row records, a worker's when it records none.
-fn inherited_model(db: &Db, key: &str, name: &str, t: &Target) -> Result<Option<String>, Error> {
-    let role = match t.profile {
-        Some(profile) => profile,
-        None => read_session(db, key, name)?
-            .and_then(|a| a.profile)
-            .unwrap_or(Profile::Worker),
+/// The model a row with none of its own runs on. A plain session's role is the one its row records, a worker's when
+/// it records none.
+async fn inherited_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    t: &Target,
+) -> Result<Option<String>, Error> {
+    let launch = {
+        let db = s.db();
+        let role = match t.profile {
+            Some(profile) => profile,
+            None => read_session(&db, key, name)?
+                .and_then(|a| a.profile)
+                .unwrap_or(Profile::Worker),
+        };
+        RoleLaunch::read(&db, key, role)?
     };
-    launch_model(db, key, role)
+    launch.launch(&s.env).await
 }
 
 /// The model `restore` would start `name` on: its own row's, else the one it inherits.
-fn recorded_model(db: &Db, key: &str, name: &str, t: &Target, now: f64) -> Result<String, Error> {
-    let mine = match t.profile {
-        None => session_load(db, key, name, now)?.session.model,
-        Some(_) => read_session(db, key, name)?.and_then(|a| a.model),
+async fn recorded_model(s: &Swarm, key: &str, name: &str, t: &Target) -> Result<String, Error> {
+    let mine = {
+        let db = s.db();
+        match t.profile {
+            None => session_load(&db, key, name, s.now())?.session.model,
+            Some(_) => read_session(&db, key, name)?.and_then(|a| a.model),
+        }
     };
     Ok(match mine {
         Some(mine) => mine,
-        None => inherited_model(db, key, name, t)?.unwrap_or_default(),
+        None => inherited_model(s, key, name, t).await?.unwrap_or_default(),
     })
 }
 
@@ -585,12 +599,14 @@ pub async fn restart_session(
         };
         // A model of none relaunches it on the one it runs now, recording nothing.
         let launched = match model {
-            Some("") => inherited_model(&s.db(), key, name, &run.target)?.unwrap_or_default(),
+            Some("") => inherited_model(s, key, name, &run.target)
+                .await?
+                .unwrap_or_default(),
             Some(m) => m.to_owned(),
-            None => argv_model(&running.argv).map_or_else(
-                || recorded_model(&s.db(), key, name, &run.target, s.now()),
-                Ok,
-            )?,
+            None => match argv_model(&running.argv) {
+                Some(model) => model,
+                None => recorded_model(s, key, name, &run.target).await?,
+            },
         };
         let want = resolve_named(s, &launched, named).await?;
         let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
@@ -615,9 +631,11 @@ pub async fn restart_session(
         )));
     };
     let launched = match model {
-        Some("") => inherited_model(&s.db(), key, name, &target)?.unwrap_or_default(),
+        Some("") => inherited_model(s, key, name, &target)
+            .await?
+            .unwrap_or_default(),
         Some(m) => m.to_owned(),
-        None => recorded_model(&s.db(), key, name, &target, s.now())?,
+        None => recorded_model(s, key, name, &target).await?,
     };
     let want = resolve_named(s, &launched, named).await?;
     record_model(s, key, name, model)?;

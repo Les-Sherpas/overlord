@@ -9765,7 +9765,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The catalog's models (`overlord config models`), `provider/id`, read at most once a minute",
+            "description": "Chat and embedding models, with ordered effort choices. `kind=vigie` respects the connected sidecar's capabilities",
             "content": {
               "application/json": {
                 "schema": {
@@ -9794,7 +9794,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`embedding` lists embedding IDs, `vigie` lists chat models the connected Vigie can execute, else all chat models.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/settings/allowlists/{source}": {
@@ -19205,7 +19216,7 @@
             }
           },
           "409": {
-            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
+            "description": "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose a catalog model without an appended effort and an effort supported by that model (including an inherited model). A combined selector cannot name a different catalog model",
             "content": {
               "application/json": {
                 "schema": {
@@ -24110,20 +24121,6 @@
           }
         }
       },
-      "EffortV1": {
-        "type": "string",
-        "description": "An omp effort (thinking) level, as omp's `--thinking` names it",
-        "enum": [
-          "off",
-          "minimal",
-          "low",
-          "medium",
-          "high",
-          "xhigh",
-          "max",
-          "auto"
-        ]
-      },
       "EgressAccess": {
         "type": "object",
         "description": "What an owner reached out to and holds: the panel's Network list.",
@@ -27890,7 +27887,8 @@
         "type": "object",
         "required": [
           "models",
-          "no_tool_choice"
+          "no_tool_choice",
+          "efforts"
         ],
         "properties": {
           "models": {
@@ -27906,15 +27904,49 @@
             },
             "description": "The enabled models whose provider cannot force a tool call; still offered, marked \"validated after the call\""
           },
-          "thinking": {
+          "no_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Models the OMP gateway marks as unable to call tools."
+          },
+          "efforts": {
             "type": "object",
-            "description": "Watcher effort suffixes, by exact model ID. An absent key advertises no supported effort.",
+            "description": "OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.",
             "additionalProperties": {
               "type": "array",
               "items": {
                 "type": "string"
               }
             }
+          },
+          "thinking": {
+            "type": "object",
+            "description": "OMP picker levels accepted by Watchers and Vigie: direct Messages for Mimic, exact Responses otherwise.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "command_efforts": {
+            "type": "object",
+            "description": "OMP picker levels accepted by Navigator, Footprint and cron: full Mimic ladder, exact Responses otherwise.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the connected runtime cannot offer all of the otherwise available models."
           }
         }
       },
@@ -32777,19 +32809,15 @@
               "string",
               "null"
             ],
-            "description": "A `provider/id` with no `:effort` suffix; null: the main session's",
+            "description": "A catalog `provider/id`, without an appended effort; null: the main session's model",
             "minLength": 1
           },
           "effort": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/EffortV1",
-                "description": "Null: the main session's"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An exact OMP picker value supported by the selected or inherited model; null: follow the main session's effort\nif supported, otherwise use the model's default"
           }
         },
         "additionalProperties": false
@@ -32811,22 +32839,18 @@
             "description": "A `provider/id`; null: the main session's (for the main session: the model its own session records, else the\nagent's default)"
           },
           "effort": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/EffortV1",
-                "description": "The effort; null: the main session's (for the main session: the one its own session records, else omp's\ndefault)"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model's exact OMP effort value; null: follow the main session's effort if supported, otherwise use the\nmodel's default"
           },
           "startsOn": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+            "description": "The model selector a new session of the role starts on, with `:effort` when applicable; null: the agent's\ndefault model"
           }
         }
       },

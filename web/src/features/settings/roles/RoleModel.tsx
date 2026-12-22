@@ -1,95 +1,54 @@
-/**
- * A role's Model tab: the model and the effort a new session of the role starts on, each a picker written at once,
- * then one line saying what that is and that a live session keeps its own.
- */
 import type { RoleV1 } from "@overlord/api/client/types.gen";
-import { EFFORTS, SAME, useRoleModel } from "@overlord/core/prompts/roleModel";
+import { splitModelSelection } from "@overlord/core/models";
+import { useRoleModel } from "@overlord/core/prompts/roleModel";
 import { MainModel } from "@overlord/core/settings/control";
 import { word } from "@overlord/core/vocab";
-import { type ReactNode, useContext, useId } from "react";
+import { useContext, useId } from "react";
 import { ErrorLine } from "@/components/atoms/ErrorLine";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/atoms/Select";
 import { ModelPicker } from "@/components/organisms/ModelPicker";
 import { ROW_COLUMNS, ROW_LIST } from "../Row";
 
-/** One picker's row, laid out as the settings rows are: its name, and its control in the fixed column beside it. */
-function PickerRow({
-  label,
-  labelId,
-  children,
+export function RoleModel({
+  leadSelector,
+  project,
+  role,
 }: {
-  readonly label: string;
-  readonly labelId: string;
-  readonly children: ReactNode;
+  readonly leadSelector: string | null;
+  readonly project: string;
+  readonly role: RoleV1;
 }) {
-  return (
-    <li className="@container px-4 py-3.5">
-      <div className={`flex flex-col gap-x-4 gap-y-2 @2xl:items-center ${ROW_COLUMNS}`}>
-        <span className="font-semibold" id={labelId}>
-          {label}
-        </span>
-        {children}
-      </div>
-    </li>
-  );
-}
-
-export function RoleModel({ project, role }: { readonly project: string; readonly role: RoleV1 }) {
   const { vocab } = useContext(MainModel);
-  const form = useRoleModel({ main: word(vocab, "main-session"), project, role });
+  const main = word(vocab, "main-session");
+  const form = useRoleModel(project, role, leadSelector);
   const modelId = useId();
-  const effortId = useId();
-  const effortItems = [
-    { label: form.sameEffort, value: SAME },
-    ...EFFORTS.map((e) => ({ label: e, value: e })),
-  ];
+  const isLead = role.role === "lead";
   return (
     <div className="flex flex-col gap-2">
-      <ul className={ROW_LIST}>
-        <PickerRow label="Model" labelId={modelId}>
+      <div className={`${ROW_LIST} @container px-4 py-3.5`}>
+        <div className={`flex flex-col gap-x-4 gap-y-2 @2xl:items-start ${ROW_COLUMNS}`}>
+          <span className="font-semibold" id={modelId}>
+            Model
+          </span>
           <ModelPicker
             attrs={{ "aria-labelledby": modelId }}
-            className="w-full"
             disabled={form.saving}
-            fallback={form.sameModel}
-            listed={form.groups.flatMap((g) => g.items)}
-            onPick={(next) => {
-              if ((next ?? SAME) !== form.model) {
-                form.pickModel(next ?? SAME);
+            efforts={form.efforts}
+            effortUnsetLabel={isLead ? "Not set" : "Inherited when supported"}
+            fallback={isLead ? "Not set" : `Same as the ${main}`}
+            inherited={{ model: form.inheritedModel, onPick: (effort) => form.save(null, effort) }}
+            listed={form.listed}
+            onPick={(next: string | null) => {
+              if (next !== null) {
+                const { model, effort } = splitModelSelection(next, form.listed);
+                form.save(model, effort);
               }
             }}
-            value={form.model === SAME ? null : form.model}
+            pending={form.pending}
+            value={form.model}
+            explicitEffort={form.effort}
           />
-        </PickerRow>
-        <PickerRow label="Effort" labelId={effortId}>
-          <Select
-            items={effortItems}
-            onValueChange={(next) => {
-              if (typeof next === "string" && next !== form.effort) {
-                form.pickEffort(next);
-              }
-            }}
-            value={form.effort}
-          >
-            <SelectTrigger aria-labelledby={effortId} className="w-full" disabled={form.saving}>
-              <SelectValue className="min-w-0 truncate" />
-            </SelectTrigger>
-            <SelectContent>
-              {effortItems.map((e) => (
-                <SelectItem key={e.value} value={e.value}>
-                  {e.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </PickerRow>
-      </ul>
+        </div>
+      </div>
       <p className="max-w-measure text-pretty text-muted-foreground text-sm">{form.startsOn}</p>
       {form.modelsError === null ? null : (
         <p className="text-muted-foreground text-sm">Models not read: {form.modelsError}</p>

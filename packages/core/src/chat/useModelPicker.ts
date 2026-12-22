@@ -24,6 +24,9 @@ const zRows = z.array(
 );
 export type ModelRow = z.infer<typeof zRows>[number];
 
+const NO_ROWS: readonly ModelRow[] = [];
+const NO_LEVELS: readonly string[] = [];
+
 /** Validate as one list so malformed rows cannot shift the Recent boundary. */
 function pickerRows(data: GetApiSessionsByIdModelsResponse) {
   return { ...data, rows: zRows.parse(data.rows) };
@@ -54,8 +57,7 @@ export function useModelPicker(
   project: string,
   { disabled, open, onOpenChange, onQueryChange, query }: ModelPickerSettings,
 ) {
-  const [highlight, setHighlight] = useState(0);
-  const [effort, setEffort] = useState<{ row: ModelRow; level: string }>();
+  const [draft, setDraft] = useState<{ at: number; row: ModelRow; level?: string }>();
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
@@ -63,41 +65,46 @@ export function useModelPicker(
     select: pickerRows,
   });
   // A cached quick role can point to an old model or effort. Wait for this open/query's answer before allowing a pick.
-  const data = picker.isSuccess && picker.fetchStatus === "idle" ? picker.data : undefined;
-  const rows = data?.rows ?? [];
-  const at = Math.min(highlight, Math.max(rows.length - 1, 0));
+  const data =
+    open && !disabled && picker.isSuccess && picker.fetchStatus === "idle"
+      ? picker.data
+      : undefined;
+  const rows = data?.rows ?? NO_ROWS;
+  // A new server result can replace the model or effort at the same position.
+  const currentDraft = draft !== undefined && rows[draft.at] === draft.row ? draft : undefined;
+  const at = currentDraft?.at ?? 0;
   const row = rows[at];
-  const chosenLevel = effort !== undefined && effort.row === row ? effort.level : undefined;
-  const clearSelection = () => {
-    setHighlight(0);
-    setEffort(undefined);
-  };
+  const levels = row && (row.role === undefined ? (row.thinking ?? NO_LEVELS) : NO_LEVELS);
+  const chosenLevel = currentDraft?.level;
+  const preview = row?.thinkingLevel;
   const switchModel = useSwitchModel(session, project, () => {
-    clearSelection();
+    setDraft(undefined);
     if (open) {
       onOpenChange(false);
     }
   });
   const pending = switchModel.isPending;
 
-  const highlightRow = (next: number) => {
-    if (!pending && next !== at) {
-      setHighlight(next);
-      setEffort(undefined);
+  const stageAt = (index: number) => {
+    const next = rows[index];
+    if (!pending && index !== at && next !== undefined) {
+      setDraft({ at: index, row: next });
     }
   };
 
   return {
     at,
-    pickedLevel: chosenLevel ?? row?.thinkingLevel,
-    levels: row?.thinking,
+    row,
+    pickedLevel:
+      chosenLevel ?? (preview !== undefined && levels?.includes(preview) ? preview : null),
+    levels,
     listError: picker.error,
     loaded: data !== undefined,
     switchError: switchModel.error,
     pending,
-    chooseLevel: (level: string) => {
-      if (row !== undefined && !pending) {
-        setEffort({ row, level });
+    chooseLevel: (level: string | null) => {
+      if (row !== undefined && !pending && level !== null && levels?.includes(level)) {
+        setDraft({ at, row, level });
       }
     },
     pickHighlighted: () => {
@@ -113,20 +120,20 @@ export function useModelPicker(
     recent: data?.recent ?? 0,
     rows,
     total: data?.total ?? 0,
-    highlightRow,
-    moveHighlight: (step: 1 | -1) => highlightRow(nextHighlight(at, step, rows.length)),
+    stage: (next: ModelRow) => stageAt(rows.indexOf(next)),
+    moveHighlight: (step: 1 | -1) => stageAt(nextHighlight(at, step, rows.length)),
     changeOpen: (next: boolean) => {
       if (next && !pending) {
         switchModel.reset();
       }
-      clearSelection();
+      setDraft(undefined);
       onOpenChange(next);
     },
     changeQuery: (next: string) => {
       if (pending) {
         return;
       }
-      clearSelection();
+      setDraft(undefined);
       switchModel.reset();
       onQueryChange(next);
     },

@@ -1,12 +1,19 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, userEvent, within } from "storybook/test";
 import { roleOf, SETTINGS_API } from "../fixtures";
 import { RoleModel } from "./RoleModel";
 
 const meta = {
   title: "Organisms/Settings/RoleModel",
   component: RoleModel,
-  args: { project: "/test/workspace", role: roleOf("worker") },
-  decorators: [(Story) => <div className="@container w-[min(52rem,95vw)]">{Story()}</div>],
+  args: {
+    leadSelector: roleOf("lead").model.startsOn,
+    project: "/test/workspace",
+    role: roleOf("worker"),
+  },
+  decorators: [
+    (Story) => <div className="@container w-[min(52rem,calc(100vw-2rem))]">{Story()}</div>,
+  ],
   parameters: { api: SETTINGS_API },
 } satisfies Meta<typeof RoleModel>;
 
@@ -18,6 +25,29 @@ export const SameAsMain: Story = {};
 
 /** A role with its own model and effort. */
 export const OwnModel: Story = { args: { role: roleOf("orchestrator") } };
+
+/** The Main session with a direct OMP provider and its per-model effort ladder. */
+export const MainSession: Story = {
+  args: {
+    role: {
+      ...roleOf("lead"),
+      model: {
+        model: "openai-codex/gpt-6.1-terra",
+        effort: "high",
+        startsOn: "openai-codex/gpt-6.1-terra:high",
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole("combobox", { name: "Effort" }));
+    await expect(await within(document.body).findByRole("option", { name: "xhigh" })).toBeTruthy();
+  },
+};
+
+export const MainSessionOnAPhone: Story = {
+  ...MainSession,
+  globals: { viewport: { value: "mobile1" } },
+};
 
 /** On a phone: the pickers under their names. */
 export const OnAPhone: Story = { globals: { viewport: { value: "mobile1" } } };

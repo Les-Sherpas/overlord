@@ -3,11 +3,13 @@
 
 mod resolve;
 
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
 use overlord_core::json::repr;
 use overlord_core::{Env, RealExec};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::model::failure_reason;
@@ -19,8 +21,10 @@ pub use resolve::{resolve, resolve_key, split};
 /// omp's. Tests and the web e2e stack set it.
 pub const CATALOG_ENV: &str = "OVERLORD_MODEL_CATALOG";
 
-/// How long `omp models --json` may take.
+/// How long a contained OMP catalog subprocess may take.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const PICKER_ID: &str = "overlord-catalog";
+const PICKER_COMMAND: &str = "get_model_picker";
 
 /// One model a provider serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,27 +131,54 @@ async fn load_with(env: &Env, exec: &dyn Exec) -> Result<Catalog, CatalogError> 
 
 /// `omp models --json`'s stdout, run contained and outside any workspace, within [`LOAD_TIMEOUT`].
 async fn list(env: &Env, exec: &dyn Exec, program: &str) -> Result<String, String> {
+    let (call, _cwd) = catalog_call(env, program, &["models", "--json"], Some(OVERLAY))?;
+    catalog_stdout(exec, &call, program).await
+}
+
+/// Runs a catalog command outside any workspace with the same contained auth and model configuration.
+fn catalog_call(
+    env: &Env,
+    program: &str,
+    args: &[&str],
+    config: Option<&str>,
+) -> Result<(Call, tempfile::TempDir), String> {
     let tmp = std::path::absolute(env.tmpdir()).map_err(|e| format!("temp root for omp: {e}"))?;
     let cwd = tempfile::Builder::new()
         .prefix("overlord-models-")
         .tempdir_in(&tmp)
         .map_err(|e| format!("a temp dir for omp: {e}"))?;
-    let overlay = cwd.path().join("config.yml");
-    std::fs::write(&overlay, OVERLAY).map_err(|e| format!("a config overlay for omp: {e}"))?;
-    let overlay = overlay.to_string_lossy();
+    let overlay = config
+        .map(|config| {
+            let path = cwd.path().join("config.yml");
+            std::fs::write(&path, config).map_err(|e| format!("a config overlay for omp: {e}"))?;
+            Ok::<_, String>(path)
+        })
+        .transpose()?;
+    let overlay = overlay.as_deref().map(std::path::Path::to_string_lossy);
     let Contained { env: vars, unset } = contained(env);
     // OMP stops project discovery at os.tmpdir(); give it the same absolute root.
-    let mut call = Call::new([program, "models", "--json", "--config", overlay.as_ref()])
-        .cwd(cwd.path())
-        .env_add("TMPDIR", tmp.to_string_lossy())
-        .timeout(LOAD_TIMEOUT);
+    let mut call = Call::new(
+        [program].into_iter().chain(args.iter().copied()).chain(
+            overlay
+                .as_deref()
+                .into_iter()
+                .flat_map(|path| ["--config", path]),
+        ),
+    )
+    .cwd(cwd.path())
+    .env_add("TMPDIR", tmp.to_string_lossy())
+    .timeout(LOAD_TIMEOUT);
     for (name, value) in vars {
         call = call.env_add(&name, value);
     }
     for name in unset {
         call = call.env_remove(name);
     }
-    let ran = exec.run_async(&call).await;
+    Ok((call, cwd))
+}
+
+async fn catalog_stdout(exec: &dyn Exec, call: &Call, program: &str) -> Result<String, String> {
+    let ran = exec.run_async(call).await;
     if ran.timed_out {
         return Err(format!("omp did not answer within {LOAD_TIMEOUT:?}"));
     }
@@ -158,6 +189,286 @@ async fn list(env: &Env, exec: &dyn Exec, program: &str) -> Result<String, Strin
         return Ok(ran.out);
     }
     Err(failure_reason(&ran.err, ran.code))
+}
+
+/// Reads the ordered OMP picker choices for each exact model key; a frozen picker row has no choices.
+///
+/// No running Overlord session is involved. A missing row is an error, not an empty list of choices.
+/// For the catalog override, choices must be supplied in its separate `efforts` map.
+pub(crate) async fn load_picker_efforts(
+    env: &Env,
+    model_keys: &[String],
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    load_picker_efforts_with(env, model_keys, &RealExec::new(env.clone())).await
+}
+
+async fn load_picker_efforts_with(
+    env: &Env,
+    model_keys: &[String],
+    exec: &dyn Exec,
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    if model_keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let efforts = load_picker_catalog_with(env, exec).await?;
+    select_efforts(efforts, model_keys).map_err(|why| picker_error(env, why))
+}
+
+/// Reads all exact OMP picker models and their ordered choices in one subprocess.
+/// Frozen rows have an empty list. With a catalog override, reads its `efforts` map instead.
+pub(crate) async fn load_picker_catalog(
+    env: &Env,
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    load_picker_catalog_with(env, &RealExec::new(env.clone())).await
+}
+
+async fn load_picker_catalog_with(
+    env: &Env,
+    exec: &dyn Exec,
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    let efforts = if let Some(path) = env.get(CATALOG_ENV) {
+        override_efforts(path)
+    } else {
+        picker_efforts(env, exec).await
+    };
+    efforts.map_err(|why| picker_error(env, why))
+}
+
+fn picker_error(env: &Env, why: String) -> CatalogError {
+    if let Some(path) = env.get(CATALOG_ENV) {
+        CatalogError::Override {
+            path: path.to_owned(),
+            why,
+        }
+    } else {
+        CatalogError::Unreadable(format!("omp {PICKER_COMMAND}: {why}"))
+    }
+}
+
+async fn picker_efforts(
+    env: &Env,
+    exec: &dyn Exec,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let program = omp_program(env);
+    // `enabledModels` is a session cycling scope, not a catalog restriction.
+    let config = format!("{OVERLAY}\nenabledModels: []\n");
+    // OMP's picker is the authority for control values as well as efforts. Keep extension discovery
+    // because extensions can supply models, but don't open or persist a user's session.
+    let (call, _cwd) = catalog_call(
+        env,
+        &program,
+        &[
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-ui",
+            "--no-lsp",
+            "--no-skills",
+            "--no-rules",
+            "--no-context-files",
+        ],
+        Some(&config),
+    )?;
+    // OMP's default limit is 100; this limit requests the full picker in one RPC round trip.
+    let request = serde_json::json!({"id": PICKER_ID, "type": PICKER_COMMAND, "limit": i32::MAX});
+    let stdout = catalog_stdout(exec, &call.stdin(format!("{request}\n")), &program).await?;
+    decode_picker(&stdout)
+}
+
+#[derive(Deserialize)]
+struct PickerResult {
+    total: usize,
+    rows: Vec<PickerRow>,
+}
+
+#[derive(Deserialize)]
+struct PickerRow {
+    provider: String,
+    id: String,
+    #[serde(default)]
+    thinking: Vec<String>,
+}
+
+fn decode_picker(stdout: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut response = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| {
+            frame.get("type").and_then(Value::as_str) == Some("response")
+                && frame.get("id").and_then(Value::as_str) == Some(PICKER_ID)
+                && frame.get("command").and_then(Value::as_str) == Some(PICKER_COMMAND)
+        })
+        .ok_or_else(|| "no model picker response".to_owned())?;
+    if response.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err(response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("model picker refused the request")
+            .to_owned());
+    }
+    let data = response.get_mut("data").ok_or("no model picker data")?;
+    let PickerResult { total, rows } =
+        serde_json::from_value(Value::take(data)).map_err(|e| e.to_string())?;
+    if rows.len() != total {
+        return Err(format!(
+            "model picker returned {} of {total} rows",
+            rows.len()
+        ));
+    }
+    let mut efforts = BTreeMap::new();
+    for row in rows {
+        let key = format!("{}/{}", row.provider, row.id);
+        match efforts.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(row.thinking);
+            }
+            Entry::Occupied(slot) if slot.get() != &row.thinking => {
+                return Err(format!(
+                    "conflicting model picker rows for {}",
+                    repr(slot.key())
+                ));
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    Ok(efforts)
+}
+
+/// Model specs from the same gateway that runs tool-using background requests. The CLI
+/// list omits `supportsTools`; `supportsToolChoice` is a different capability.
+pub(crate) async fn load_gateway_no_tools(
+    env: &Env,
+    model_keys: &[String],
+) -> Result<Vec<String>, CatalogError> {
+    if model_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let no_tools = if let Some(path) = env.get(CATALOG_ENV) {
+        let read = || -> Result<BTreeSet<String>, String> {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let fixture: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            Ok(fixture
+                .get("no_tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect())
+        };
+        read().map_err(|why| CatalogError::Override {
+            path: path.to_owned(),
+            why,
+        })?
+    } else {
+        gateway_no_tools(env, &RealExec::new(env.clone()))
+            .await
+            .map_err(|why| CatalogError::Unreadable(format!("omp /v1/pi/models: {why}")))?
+    };
+    Ok(model_keys
+        .iter()
+        .filter(|key| no_tools.contains(*key))
+        .cloned()
+        .collect())
+}
+
+async fn gateway_no_tools(env: &Env, exec: &dyn Exec) -> Result<BTreeSet<String>, String> {
+    gateway_model_keys(env, exec, |model| {
+        model.get("supportsTools").and_then(Value::as_bool) == Some(false)
+    })
+    .await
+}
+
+/// Native embedding models available to the exact OMP gateway under Overlord's auth.
+pub(crate) async fn load_native_embedding_models(
+    env: &Env,
+) -> Result<BTreeSet<String>, CatalogError> {
+    let embedding = |model: &Value| model.get("kind").and_then(Value::as_str) == Some("embedding");
+    if let Some(path) = env.get(CATALOG_ENV) {
+        let read = || -> Result<BTreeSet<String>, String> {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let fixture: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let models = fixture
+                .get("models")
+                .and_then(Value::as_array)
+                .ok_or("no models array")?;
+            Ok(select_model_keys(models, embedding))
+        };
+        return read().map_err(|why| CatalogError::Override {
+            path: path.to_owned(),
+            why,
+        });
+    }
+    gateway_model_keys(env, &RealExec::new(env.clone()), embedding)
+        .await
+        .map_err(|why| CatalogError::Unreadable(format!("omp /v1/pi/models: {why}")))
+}
+
+async fn gateway_model_keys(
+    env: &Env,
+    exec: &dyn Exec,
+    select: impl Fn(&Value) -> bool,
+) -> Result<BTreeSet<String>, String> {
+    let program = omp_program(env);
+    let (call, _cwd) = catalog_call(
+        env,
+        &program,
+        &["auth-gateway", "stdio", "--exact-model"],
+        None,
+    )?;
+    let request = serde_json::json!({"id": 1, "path": "/v1/pi/models", "method": "GET"});
+    let stdout = catalog_stdout(exec, &call.stdin(format!("{request}\n")), &program).await?;
+    let frame = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| frame.get("id").and_then(Value::as_u64) == Some(1))
+        .ok_or("no model specs response")?;
+    let models = frame
+        .get("status")
+        .filter(|status| **status == 200)
+        .and_then(|_| frame.pointer("/body/models"))
+        .and_then(Value::as_array)
+        .ok_or("no model specs in OMP response")?;
+    Ok(select_model_keys(models, select))
+}
+
+fn select_model_keys(models: &[Value], select: impl Fn(&Value) -> bool) -> BTreeSet<String> {
+    models
+        .iter()
+        .filter(|model| select(model))
+        .filter_map(|m| {
+            let provider = m.get("provider")?.as_str()?;
+            let id = m.get("id")?.as_str()?;
+            Some(format!("{provider}/{id}"))
+        })
+        .collect()
+}
+
+fn override_efforts(path: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    #[derive(Deserialize)]
+    struct Override {
+        efforts: BTreeMap<String, Vec<String>>,
+    }
+
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let Override { efforts } = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(efforts)
+}
+
+fn select_efforts(
+    mut available: BTreeMap<String, Vec<String>>,
+    model_keys: &[String],
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut selected = BTreeMap::new();
+    for key in model_keys {
+        if let Some((key, levels)) = available.remove_entry(key) {
+            selected.insert(key, levels);
+        } else if !selected.contains_key(key) {
+            return Err(format!("no model picker row for {}", repr(key)));
+        }
+    }
+    Ok(selected)
 }
 
 /// The override file's entries, or the refusal naming the file and what is wrong with it.

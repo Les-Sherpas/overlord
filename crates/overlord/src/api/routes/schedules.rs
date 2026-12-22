@@ -130,13 +130,9 @@ async fn schedules_list(
     Query(Project { project: key }): Query<Project>,
 ) -> Result<Reply, ApiError> {
     workspace(&call, &key)?;
-    let db = call.deps.db();
-    let list = SchedulesList {
-        schedules: user::list(&db, &key)?,
-        roles: user::roles(&db, &key)?,
-    };
-    drop(db);
-    ok(list)
+    let schedules = user::list(&call.deps.db(), &key)?;
+    let roles = user::roles(&call.deps.env, &call.deps.db, &key).await?;
+    ok(SchedulesList { schedules, roles })
 }
 
 #[utoipa::path(

@@ -269,7 +269,21 @@ beforeEach(() => {
   calls = serve({
     "DELETE /api/parts/:id": (r) => written(r),
     "DELETE /api/parts/:id/rules/:rule": (r) => written(r),
-    "GET /api/models": () => ({ models: ["mimic/one", "mimic/two"], no_tool_choice: [] }),
+    "GET /api/models": () => ({
+      models: [
+        "mimic/claude-opus-5-5",
+        "mimic/claude-sonnet-5-5",
+        "mimic/two",
+        "openai-codex/gpt-6.1-terra",
+      ],
+      no_tool_choice: [],
+      efforts: {
+        "mimic/claude-opus-5-5": ["auto", "off", "medium", "xhigh"],
+        "mimic/claude-sonnet-5-5": ["low", "high"],
+        "mimic/two": ["xhigh"],
+        "openai-codex/gpt-6.1-terra": ["auto", "high", "persistent"],
+      },
+    }),
     "GET /api/parts": () => ({ parts }),
     "GET /api/parts/:id": ({ params }) => texts[params.id ?? ""],
     // A saved part reads its history to tell which rules have one; PartHistory.test.tsx covers it.
@@ -1295,7 +1309,7 @@ describe("Settings → Roles", () => {
     it("shows a role following the main session's, and what a new session of it starts on", async () => {
       const worker = await modelTab("Worker");
       expect(shown(worker, "Model")).toBe("Same as the main session");
-      expect(shown(worker, "Effort")).toBe("Same as the main session");
+      expect(shown(worker, "Effort")).toBe("Inherited when supported");
       expect(
         within(worker).getByText(
           "A new worker starts on Claude Opus 5.5 at medium effort; a live one keeps the model it runs.",
@@ -1315,7 +1329,8 @@ describe("Settings → Roles", () => {
       );
       const lead = await modelTab("Main session");
       expect(shown(lead, "Model")).toBe("Not set");
-      expect(shown(lead, "Effort")).toBe("Not set");
+      expect(within(lead).queryByRole("combobox", { name: "Effort" })).toBeNull();
+      expect(within(lead).getByText("Unavailable")).toBeTruthy();
       expect(
         within(lead).getByText(
           "A new main session starts on the agent's default model; a live one keeps the model it runs.",
@@ -1343,6 +1358,41 @@ describe("Settings → Roles", () => {
       await vi.waitFor(() =>
         expect(modelWrites().at(-1)?.body).toEqual({ effort: "xhigh", model: null }),
       );
+    });
+
+    it("searches a direct provider in the Main session tab and round-trips its OMP effort", async () => {
+      roles = ROLES.roles.map((r) =>
+        r.role === "lead" ? { ...r, model: { effort: null, model: null, startsOn: null } } : r,
+      );
+      const lead = await modelTab("Main session");
+      const model = within(lead).getByRole("combobox", { name: "Model" });
+      await userEvent.click(model);
+      await userEvent.clear(model);
+      await userEvent.type(model, "codex");
+      await userEvent.click(await screen.findByRole("option", { name: /gpt-6\.1-terra/u }));
+      await vi.waitFor(() =>
+        expect(modelWrites()).toEqual([
+          {
+            body: { effort: null, model: "openai-codex/gpt-6.1-terra" },
+            path: "/api/roles/lead/model",
+          },
+        ]),
+      );
+      await userEvent.click(await within(lead).findByRole("combobox", { name: "Effort" }));
+      expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+        "auto",
+        "high",
+        "persistent",
+        "Not set",
+      ]);
+      await userEvent.click(screen.getByRole("option", { name: "persistent" }));
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({
+          effort: "persistent",
+          model: "openai-codex/gpt-6.1-terra",
+        }),
+      );
+      await vi.waitFor(() => expect(shown(lead, "Effort")).toBe("persistent"));
     });
 
     it("leaves another workspace's cached roles alone when a model write lands", async () => {

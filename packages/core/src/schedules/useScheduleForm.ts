@@ -1,7 +1,10 @@
-import type { UserSchedule } from "@overlord/api/client/types.gen";
+import type { Models, UserSchedule } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
+import { modelsQuery } from "@overlord/api/models";
 import { useCronExplain, useScheduleSave } from "@overlord/api/schedules";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { isModelSelectionAvailable } from "../models";
 import { checkSchedule } from "./cron";
 import {
   draftOf,
@@ -32,6 +35,9 @@ export type ScheduleFormState = {
   readonly explain: () => void;
   /** Why Save is off; null when it is on. */
   readonly blocker: string | null;
+  /** A changed model choice that cannot be saved from the current catalog. */
+  readonly modelError: string | null;
+  readonly setModelPending: (pending: boolean) => void;
   readonly save: () => void;
   readonly saving: boolean;
   /** overlordd's refusal of the last save; null otherwise. */
@@ -143,6 +149,17 @@ function useScheduleReading(project: string, editor: ScheduleEditor, key: string
   return read;
 }
 
+/** Keep an unchanged stored override when editing another field, even if it is no longer listed. */
+function modelProblem({ draft, schedule }: EditorState, models: Models | undefined): string | null {
+  const { model } = draft;
+  if (model === null || model === schedule?.model) {
+    return null;
+  }
+  return isModelSelectionAvailable(model, models?.models, models?.efforts)
+    ? null
+    : "Choose an available model and effort, or use the role's default.";
+}
+
 /**
  * The When text is read by overlordd: on demand for words, and on its own once a crontab expression rests in the field.
  * Save uses a matching preview and leaves the form open if the draft changed in flight.
@@ -151,35 +168,47 @@ export function useScheduleForm({
   project,
   schedule,
   editor: suppliedEditor,
+  models,
   onSaved,
 }: {
   readonly project: string;
   readonly schedule: UserSchedule | null;
   readonly editor: ScheduleEditor | undefined;
+  readonly models: Models | undefined;
   readonly onSaved: (saved: UserSchedule) => void;
 }): ScheduleFormState {
+  const queryClient = useQueryClient();
   const [editor] = useState(() => suppliedEditor ?? createScheduleEditor(schedule));
-  const { draft, preview, reading, refusal, saveError, saving } = useSyncExternalStore(
-    editor.subscribe,
-    editor.read,
-  );
+  const [modelPending, setModelPending] = useState(false);
+  const current = useSyncExternalStore(editor.subscribe, editor.read);
+  const { draft, preview, reading, refusal, saveError, saving } = current;
+  const modelError = modelProblem(current, models);
+  const modelBlocker = modelPending
+    ? "Finish choosing the model and effort."
+    : modelError === null
+      ? null
+      : "Fix the model choice to save.";
   const key = whenKey(draft.when);
   const read = useScheduleReading(project, editor, key);
   // Adopt the returned identity before the invalidated list can make the row editable.
   const save = useScheduleSave(project, editor.acknowledge);
   return {
-    blocker: saveBlocker(draft, preview),
+    blocker: saveBlocker(draft, preview) ?? modelBlocker,
     draft,
     explain: () => read(key),
     explainError: refusal !== null && refusal.text === key ? refusal.error : null,
     explaining: reading !== null,
+    modelError,
     preview,
     save: () => {
       const current = editor.read();
       if (
         current.saving ||
+        modelPending ||
         !previewFresh(current.preview, current.draft.when) ||
-        saveBlocker(current.draft, current.preview) !== null
+        saveBlocker(current.draft, current.preview) !== null ||
+        // A catalog response can land before React commits the new disabled state.
+        modelProblem(current, queryClient.getQueryData(modelsQuery.queryKey)) !== null
       ) {
         return;
       }
@@ -207,6 +236,7 @@ export function useScheduleForm({
         enabledTouched: current.enabledTouched || change.enabled !== undefined,
       });
     },
+    setModelPending,
     stale: preview !== null && !previewFresh(preview, draft.when),
   };
 }
