@@ -27905,6 +27905,16 @@
               "type": "string"
             },
             "description": "The enabled models whose provider cannot force a tool call; still offered, marked \"validated after the call\""
+          },
+          "thinking": {
+            "type": "object",
+            "description": "Watcher effort suffixes, by exact model ID. An absent key advertises no supported effort.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         }
       },

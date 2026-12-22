@@ -156,6 +156,13 @@ const SETTINGS: Settings = {
 
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };
 
+const MODEL_LIST = {
+  models: ["mimic/one", "mimic/two", "openrouter/three"],
+  no_tool_choice: ["mimic/two"],
+};
+let servedModels: typeof MODEL_LIST & {
+  thinking?: Record<string, string[]>;
+} = MODEL_LIST;
 let calls: Call[] = [];
 /** What overlordd answers a write: the row as given back, or this refusal. */
 let refusal: string | null = null;
@@ -171,10 +178,7 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   calls.push({ body, method: request.method, path: url.pathname });
   if (request.method === "GET") {
     if (url.pathname === "/api/models") {
-      return Response.json({
-        models: ["mimic/one", "mimic/two", "openrouter/three"],
-        no_tool_choice: ["mimic/two"],
-      });
+      return Response.json(servedModels);
     }
     if (url.pathname === "/api/sources/icons") {
       return Response.json({ icons: [] });
@@ -270,6 +274,7 @@ beforeEach(() => {
   readDown = null;
   refusal = null;
   served = SETTINGS;
+  servedModels = MODEL_LIST;
   client.setConfig({ baseUrl: "http://workspace.test", fetch: fakeOverlordd });
   mount();
 });
@@ -772,6 +777,99 @@ describe("the settings page", () => {
     await userEvent.click(ann);
     const other = await screen.findAllByRole("listbox");
     expect(other.map((l) => l.textContent).join("")).not.toContain("validated after the call");
+  });
+
+  const terra = "openai-codex/gpt-6.1-terra";
+  const alpha = "openrouter/alpha";
+  const batch = `${alpha}:batch`;
+  const mimic = "mimic/one";
+  const levels = { [alpha]: ["high"], [mimic]: ["high"], "mimic/two": ["high"] };
+  it.each([
+    { from: batch, next: terra, expected: terra, thinking: { ...levels, [terra]: ["high"] } },
+    {
+      from: `${alpha}:high`,
+      literal: `${alpha}:high`,
+      next: terra,
+      expected: terra,
+      thinking: { ...levels, [terra]: ["high"] },
+    },
+    {
+      from: `${alpha}:high`,
+      next: terra,
+      expected: `${terra}:high`,
+      thinking: { ...levels, [terra]: ["high"] },
+    },
+    {
+      from: `${alpha}:high`,
+      next: terra,
+      expected: terra,
+      thinking: { ...levels, [terra]: ["low"] },
+    },
+    { from: `${alpha}:high`, next: terra, expected: terra, thinking: { ...levels, [terra]: [] } },
+    { from: `${alpha}:high`, next: terra, expected: terra, thinking: levels },
+    { from: `${alpha}:high`, next: terra, expected: terra },
+    {
+      from: `${alpha}:high`,
+      literal: `${terra}:high`,
+      next: terra,
+      expected: terra,
+      thinking: { ...levels, [terra]: ["high"] },
+    },
+    { from: `${alpha}:high`, next: mimic, expected: `${mimic}:high`, thinking: levels },
+    { from: "mimic/two:high", next: mimic, expected: `${mimic}:high`, thinking: levels },
+    { from: "", next: mimic, expected: mimic, thinking: levels },
+  ])("picks $next from '$from' and sends only '$expected'", async (scenario) => {
+    served = {
+      ...SETTINGS,
+      rows: SETTINGS.rows.map((r) =>
+        r.id === "watchers.model" ? { ...r, default: "mimic/two", value: scenario.from } : r,
+      ),
+    };
+    servedModels = {
+      ...MODEL_LIST,
+      models: [
+        ...MODEL_LIST.models,
+        alpha,
+        batch,
+        terra,
+        ...(scenario.literal === undefined ? [] : [scenario.literal]),
+      ],
+      ...(scenario.thinking === undefined ? {} : { thinking: scenario.thinking }),
+    };
+    await open(/^Panel/u);
+    const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Watchers: model" });
+    if (scenario.from === "") {
+      expect(field.value).toBe("");
+      expect(field.placeholder).toBe("Default: Two");
+    }
+    await userEvent.click(field);
+    const list = await screen.findByRole("listbox");
+    await userEvent.click(await within(list).findByText(scenario.next));
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        { body: { value: scenario.expected }, method: "PUT", path: "/api/settings/watchers.model" },
+      ]),
+    );
+  });
+
+  it("resets a cleared custom watcher model to its own backend default", async () => {
+    served = {
+      ...SETTINGS,
+      rows: SETTINGS.rows.map((r) =>
+        r.id === "watchers.model" ? { ...r, default: "mimic/two", value: terra } : r,
+      ),
+    };
+    await open(/^Panel/u);
+    const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Watchers: model" });
+    expect(field.value).toBe(terra);
+    await userEvent.clear(field);
+    expect(field.placeholder).toBe("Default: Two");
+    await userEvent.type(field, "{Enter}");
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        { body: null, method: "DELETE", path: "/api/settings/watchers.model" },
+      ]),
+    );
   });
 
   it("names a model row's model beside its id, and an inheriting row the main session's model it runs on", async () => {

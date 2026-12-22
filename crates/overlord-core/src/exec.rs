@@ -105,6 +105,8 @@ pub struct Call {
     pub unset: Vec<String>,
     /// Keep stdout as bytes in [`Ran::raw`] instead of lossy text in [`Ran::out`].
     pub raw_out: bool,
+    /// Retain at most this many bytes per output stream, while draining both pipes to completion.
+    pub output_limit: Option<usize>,
     pub timeout: Duration,
     /// Stops the child when it fires: a run whose answer nobody wants any more.
     pub abort: Option<Abort>,
@@ -125,6 +127,7 @@ impl Call {
             env: CallEnv::Add(BTreeMap::new()),
             unset: Vec::new(),
             raw_out: false,
+            output_limit: None,
             timeout: RUN_TIMEOUT,
             abort: None,
         }
@@ -171,6 +174,13 @@ impl Call {
         self
     }
 
+    /// Limits retained bytes separately for stdout and stderr. Check [`Ran::output_exceeded`] before using the output.
+    #[must_use]
+    pub fn output_limit(mut self, bytes: usize) -> Call {
+        self.output_limit = Some(bytes);
+        self
+    }
+
     #[must_use]
     pub fn timeout(mut self, d: Duration) -> Call {
         self.timeout = d;
@@ -192,6 +202,8 @@ pub struct Ran {
     pub err: String,
     /// Stdout as it came, when the call asked [`Call::raw_out`] (then `out` is empty); empty otherwise.
     pub raw: Vec<u8>,
+    /// More than the requested byte limit was read from at least one output stream.
+    pub output_exceeded: bool,
     /// True when the timeout stopped the run (the child, or a descendant still holding its output): its `code` is then
     /// whatever the stop left, not the command's answer.
     pub timed_out: bool,
@@ -365,8 +377,32 @@ fn nonblocking<T: AsFd>(pipe: Option<T>) -> Option<T> {
     pipe.filter(|fd| rustix::io::ioctl_fionbio(fd, true).is_ok())
 }
 
+struct Capture {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl Capture {
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit: limit.unwrap_or(usize::MAX),
+            exceeded: false,
+        }
+    }
+
+    fn extend(&mut self, chunk: &[u8]) {
+        let kept = chunk.len().min(self.limit - self.bytes.len());
+        self.exceeded |= kept < chunk.len();
+        if let Some(prefix) = chunk.get(..kept) {
+            self.bytes.extend_from_slice(prefix);
+        }
+    }
+}
+
 /// Read a bounded batch so a busy pipe cannot starve the other streams or the stop sequence.
-fn read_pipe(pipe: &mut Option<impl Read>, chunk: &mut [u8], bytes: &mut Vec<u8>) -> bool {
+fn read_pipe(pipe: &mut Option<impl Read>, chunk: &mut [u8], capture: &mut Capture) -> bool {
     let Some(reader) = pipe.as_mut() else {
         return false;
     };
@@ -374,7 +410,7 @@ fn read_pipe(pipe: &mut Option<impl Read>, chunk: &mut [u8], bytes: &mut Vec<u8>
     for _ in 0..16 {
         match reader.read(chunk) {
             Ok(n @ 1..) => {
-                bytes.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                capture.extend(chunk.get(..n).unwrap_or_default());
                 progress = true;
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
@@ -526,30 +562,35 @@ fn aborted(call: &Call) -> bool {
     call.abort.as_ref().is_some_and(Abort::is_aborted)
 }
 
+fn lossy_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned())
+}
+
 /// The run's answer, from how it ended. `aborted` is the signal's state at the end. `out` is text, or
 /// bytes when the call asked [`Call::raw_out`].
-fn ran(status: ExitStatus, stop: Stop, call: &Call, out: Vec<u8>, err: &[u8]) -> Ran {
+fn ran(status: ExitStatus, stop: Stop, call: &Call, out: Capture, err: Capture) -> Ran {
     let aborted = aborted(call);
-    let (out, raw) = if call.raw_out {
-        (String::new(), out)
+    let (text, raw) = if call.raw_out {
+        (String::new(), out.bytes)
     } else {
-        (String::from_utf8_lossy(&out).into_owned(), Vec::new())
+        (lossy_text(out.bytes), Vec::new())
     };
     Ran {
         code: exit_code(status),
-        out,
-        err: String::from_utf8_lossy(err).into_owned(),
+        out: text,
+        err: lossy_text(err.bytes),
         raw,
+        output_exceeded: out.exceeded || err.exceeded,
         timed_out: !aborted && stop == Stop::TimedOut,
         aborted,
     }
 }
 
-#[derive(Default)]
 struct Captured {
     status: Option<ExitStatus>,
-    out: Vec<u8>,
-    err: Vec<u8>,
+    out: Capture,
+    err: Capture,
 }
 
 /// Own all three pipe ends here so every return, including the end of the drain grace, closes them.
@@ -564,7 +605,11 @@ fn collect(
     let mut stdin = nonblocking(stdin).zip(call.stdin.as_deref().filter(|bytes| !bytes.is_empty()));
     let mut stdout = nonblocking(stdout);
     let mut stderr = nonblocking(stderr);
-    let mut captured = Captured::default();
+    let mut captured = Captured {
+        status: None,
+        out: Capture::new(call.output_limit),
+        err: Capture::new(call.output_limit),
+    };
     let mut chunk = [0_u8; 8192];
     let mut pause = Duration::from_millis(1);
     loop {
@@ -618,7 +663,7 @@ impl Exec for RealExec {
             Err(e) => return wait_failed(&e),
         };
         stopping.settled = true;
-        ran(status, stopping.stop(), call, out, &err)
+        ran(status, stopping.stop(), call, out, err)
     }
 
     #[cfg(feature = "rt")]
@@ -639,7 +684,8 @@ impl Exec for RealExec {
             let stdin = child.stdin.take();
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
-            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut out = Capture::new(call.output_limit);
+            let mut err = Capture::new(call.output_limit);
             let mut status = None;
             let answered = tokio::sync::Notify::new();
             {
@@ -686,19 +732,19 @@ impl Exec for RealExec {
             };
             stopping.settled = true;
             match status {
-                Ok(status) => ran(status, stopping.stop(), call, out, &err),
+                Ok(status) => ran(status, stopping.stop(), call, out, err),
                 Err(e) => wait_failed(&e),
             }
         })
     }
 }
 
-/// Appends a pipe's bytes to `bytes` until it closes; a read error ends the capture. Dropped early, it leaves what it
-/// read so far. With `until`, `answered` is told once the bytes so far hold the child's answer.
+/// Drains a pipe to EOF, retaining the captured prefix. With `until`, release stdin when it holds the answer or
+/// the capture fills and can no longer collect the answer.
 #[cfg(feature = "rt")]
 async fn read_into(
     pipe: Option<impl tokio::io::AsyncRead + Unpin>,
-    bytes: &mut Vec<u8>,
+    capture: &mut Capture,
     until: Option<&StdinUntil>,
     answered: &tokio::sync::Notify,
 ) {
@@ -709,8 +755,8 @@ async fn read_into(
     let mut chunk = [0_u8; 8192];
     let mut told = false;
     while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
-        bytes.extend_from_slice(chunk.get(..n).unwrap_or_default());
-        if !told && until.is_some_and(|until| (until.0)(bytes)) {
+        capture.extend(chunk.get(..n).unwrap_or_default());
+        if !told && until.is_some_and(|until| capture.exceeded || (until.0)(&capture.bytes)) {
             told = true;
             answered.notify_one();
         }
@@ -875,7 +921,7 @@ mod tests {
                 stopping.stop(),
                 &call,
                 captured.out,
-                &captured.err,
+                captured.err,
             ))
         });
 
@@ -894,6 +940,45 @@ mod tests {
         let mut input = Vec::new();
         held_stdin.read_to_end(&mut input).unwrap();
         assert!(!input.is_empty() && input.iter().all(|&byte| byte == b'x'));
+    }
+
+    #[test]
+    fn a_capture_at_its_limit_keeps_both_complete_streams() {
+        let call = Call::new(["sh", "-c", "printf abcd; printf efgh >&2"])
+            .output_limit(4)
+            .raw_out();
+        for ran in both(&call) {
+            assert_eq!(ran.code, 0);
+            assert!(!ran.output_exceeded);
+            assert_eq!(ran.raw, b"abcd");
+            assert_eq!(ran.err, "efgh");
+        }
+    }
+
+    #[test]
+    fn a_capture_overflow_keeps_the_prefix_and_drains_each_pipe() {
+        for stream in ["out", "err", "both"] {
+            // Each noisy pipe writes more than a pipe buffer; wait makes truncation of the writer visible.
+            let script = r#"
+                set -e
+                printf abcd; printf efgh >&2
+                if [ "$1" != err ]; then dd if=/dev/zero bs=16384 count=16 2>/dev/null & out=$!; fi
+                if [ "$1" != out ]; then dd if=/dev/zero bs=16384 count=16 >&2 2>/dev/null & err=$!; fi
+                if [ "$1" != err ]; then wait "$out"; fi
+                if [ "$1" != out ]; then wait "$err"; fi
+            "#;
+            let call = Call::new(["sh", "-c", script, "capture", stream])
+                .output_limit(4)
+                .raw_out()
+                .timeout(Duration::from_secs(3));
+            for ran in both(&call) {
+                assert_eq!(ran.code, 0, "{stream}");
+                assert!(!ran.timed_out, "{stream}");
+                assert!(ran.output_exceeded, "{stream}");
+                assert_eq!(ran.raw, b"abcd", "{stream}");
+                assert_eq!(ran.err, "efgh", "{stream}");
+            }
+        }
     }
 
     #[test]

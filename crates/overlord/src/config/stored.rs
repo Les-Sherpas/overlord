@@ -895,7 +895,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Watchers: model".to_owned(),
         note: |_| {
-            "The model every ticket's watcher reads with, through Mimic; empty uses the default. It must support tool calls.".to_owned()
+            "The model every ticket's watcher reads with. It must support tool calls. Empty uses the default Mimic model.".to_owned()
         },
         ..plain(
             WATCHERS_MODEL,

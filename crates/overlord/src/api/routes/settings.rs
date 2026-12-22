@@ -37,6 +37,7 @@ use crate::vigie::client::{Request, Timeout};
 use crate::vigie::config;
 use crate::vigie::forward;
 use crate::vigie::merge::{health, health_row, in_workspace_row, merge};
+use crate::watcher::{call as watcher_call, is_native_effort};
 
 /// How long one catalog read answers `GET /models`, in seconds.
 const MODELS_TTL: f64 = 60.0;
@@ -246,7 +247,7 @@ type Memo<T> = Arc<tokio::sync::Mutex<Option<(f64, T)>>>;
 
 /// The catalog's models, read at most once a [`MODELS_TTL`].
 #[derive(Clone, Default)]
-struct Models(Memo<(Vec<String>, Vec<String>)>);
+struct Models(Memo<schema::Models>);
 
 /// A setting's path.
 #[derive(Debug, serde::Deserialize)]
@@ -362,24 +363,35 @@ async fn models(
     let at = call.now();
     // Held across the read: a request arriving meanwhile waits for it rather than reading the catalog again.
     let mut memo = models.lock().await;
-    if let Some((read_at, (list, strict))) = memo.as_ref()
+    if let Some((read_at, answer)) = memo.as_ref()
         && at - read_at < MODELS_TTL
     {
-        return ok(schema::Models {
-            models: list.clone(),
-            no_tool_choice: strict.clone(),
-        });
+        return ok(answer.clone());
     }
     // A failed read is not remembered: the next request reads the catalog again.
     let seam = call.deps.seams.settings.fetch_catalog.as_ref();
     let catalog = read_catalog(&call.deps.env, seam).await?;
-    let list = model_keys(&catalog);
-    let strict = no_tool_choice(&catalog);
-    *memo = Some((at, (list.clone(), strict.clone())));
-    ok(schema::Models {
-        models: list,
-        no_tool_choice: strict,
-    })
+    let answer = schema::Models {
+        models: model_keys(&catalog),
+        no_tool_choice: no_tool_choice(&catalog),
+        thinking: catalog
+            .into_iter()
+            .filter_map(|entry| {
+                let key = entry.key();
+                let levels = if key.starts_with(watcher_call::PREFIX) {
+                    // The watcher uses Mimic's Messages route, not this model's OMP adapter.
+                    watcher_call::EFFORTS.map(str::to_owned).into()
+                } else {
+                    let mut levels = entry.thinking;
+                    levels.retain(|level| is_native_effort(level));
+                    levels
+                };
+                (!levels.is_empty()).then_some((key, levels))
+            })
+            .collect(),
+    };
+    *memo = Some((at, answer.clone()));
+    ok(answer)
 }
 
 #[utoipa::path(

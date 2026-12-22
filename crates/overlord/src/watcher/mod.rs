@@ -6,7 +6,10 @@ pub mod calibration;
 pub mod call;
 pub mod eval;
 pub mod loop_;
+mod native;
 pub mod progress;
 pub mod run;
 pub mod state;
 pub mod store;
+
+pub(crate) use native::is_effort as is_native_effort;

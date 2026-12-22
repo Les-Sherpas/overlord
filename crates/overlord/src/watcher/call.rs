@@ -1,11 +1,8 @@
-//! The watcher's one model call, straight from overlordd over HTTP and with a tool's `strict` flag kept, so a schema sent
-//! is enforced. One route: Mimic at `mimic.url`, `POST {mimic.url}/v1/messages` with `Authorization: Bearer <key>`; the model
-//! is `mimic/<model>[:<effort>]`. Mimic forwards `strict` to Anthropic.
+//! The watcher's direct Mimic Messages route, or a call to the exact native model through OMP's inference gateway.
 //!
-//! One request shape for every model: the `ticket_state` tool with `strict: true` and `tool_choice: auto`. Claude Sonnet 5.5
-//! and Opus 5.5 refuse a forced tool (`tool_choice` `tool`/`any` answers 400), and strict tool use guarantees a schema-valid
-//! input whenever the tool is called; the prompt asks for the call. A reply without it is a failure naming its `stop_reason`.
-//! One request, its body built here, through the [`Transport`] seam: no retry, the watcher's backoff is the retry.
+//! Both routes offer only `ticket_state` with `strict: true` and automatic tool choice: Claude Sonnet 5.5
+//! and Opus 5.5 reject forced tool choice. Only validated tool input updates the state.
+//! No model fallback; the watcher's backoff follows a failed request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +52,7 @@ impl Transport for HttpClient {
 pub const STATE_TOOL: &str = "ticket_state";
 /// Room for the state and the thinking that counts toward it (Sonnet 5.5 thinks by default).
 pub const MAX_TOKENS: u64 = 4096;
-/// The provider a watcher can call.
+/// Selects Mimic's HTTP route rather than the native OMP gateway.
 pub const PREFIX: &str = "mimic/";
 /// The `:level` suffixes that map to `output_config.effort`.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -76,7 +73,7 @@ pub fn target(model: &str) -> Result<Target, Error> {
     };
     let Some(id) = base.strip_prefix(PREFIX) else {
         return Err(Error::refused(format!(
-            "{WATCHERS_MODEL} is {model:?}: the ticket watcher calls its model through Mimic over HTTP, so only {PREFIX} models are callable"
+            "{WATCHERS_MODEL} is {model:?}: the Mimic Messages route requires a {PREFIX} model"
         )));
     };
     if id.is_empty() {
@@ -100,9 +97,39 @@ pub fn target(model: &str) -> Result<Target, Error> {
     })
 }
 
-/// The `watchers.model` setting's check: refuse what [`target`] could not call.
+/// The `watchers.model` setting names Mimic's model or a literal native OMP provider and model.
 pub fn check_model(model: &str) -> Result<(), Error> {
-    target(model).map(|_| ())
+    if model.starts_with(PREFIX) {
+        return target(model).map(|_| ());
+    }
+    if model.split_once('/').is_some_and(|(provider, id)| {
+        !provider.is_empty()
+            && provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && !id.is_empty()
+            && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+    }) {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "{WATCHERS_MODEL} is {model:?}: choose an OMP model as provider/model"
+    )))
+}
+
+pub(super) async fn complete(
+    model: &str,
+    prompt: &str,
+    schema: &Value,
+    http: &Arc<dyn Transport>,
+    env: &Env,
+    timeout: Duration,
+) -> Result<Value, Error> {
+    if model.starts_with(PREFIX) {
+        return call(&target(model)?, prompt, schema, http, env, timeout).await;
+    }
+    check_model(model)?;
+    super::native::call(model, prompt, schema, env, timeout).await
 }
 
 /// One Messages request's body: the target's model, [`MAX_TOKENS`], the prompt as the one user message, the strict
@@ -222,11 +249,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn another_provider_or_level_is_refused_naming_the_setting() {
+    fn the_mimic_adapter_rejects_another_provider_or_unsupported_effort() {
         for other in ["openai/gpt-5", "anthropic/claude-sonnet-5-5:low"] {
             let err = target(other).unwrap_err();
             assert!(err.message().contains("watchers.model"), "{err:?}");
-            assert!(err.message().contains("only mimic/ models"), "{err:?}");
+            assert!(err.message().contains("requires a mimic/ model"), "{err:?}");
         }
         let err = target("mimic/claude-haiku-5-5:minimal").unwrap_err();
         assert!(
