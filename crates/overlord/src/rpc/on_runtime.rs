@@ -114,7 +114,14 @@ impl Backend for OnRuntime {
             text.to_owned(),
             images.to_vec(),
         );
-        self.on(async move { inner.prompt(&session, &text, behavior, &images).await })
+        let task = self
+            .handle
+            .spawn(async move { inner.prompt(&session, &text, behavior, &images).await });
+        // A lost task can already have sent the prompt. Only the inner backend can prove it was not sent.
+        Box::pin(async move {
+            task.await
+                .map_err(|e| Error::Unanswered(format!("prompt reply from session runtime: {e}")))?
+        })
     }
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         let (inner, session, text) = (self.inner(), session.to_owned(), text.to_owned());

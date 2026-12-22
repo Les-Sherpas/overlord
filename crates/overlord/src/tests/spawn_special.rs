@@ -482,6 +482,49 @@ async fn a_documentalist_ticket_has_a_scratch_directory_and_no_repository_worktr
 }
 
 #[tokio::test]
+async fn prompt_ack_dispatch_does_not_rearm_after_the_child_reads_the_ticket_then_exits() {
+    use crate::rpc::on_runtime::OnRuntime;
+    use crate::tests::rpc_support::{Fake, T0, recorded, supervisor};
+
+    const SLUG: &str = "audit-guard";
+    let fake = Fake::new().with("FAKE_AGENT_EXIT_PROMPT", "[audit-guard]");
+    let clock = overlord_core::FakeClock::new(T0);
+    let (supervisor, _, _) = supervisor(&fake, &clock, |_| {});
+    let fx = Fx::over(Arc::new(Mutex::new(testdb())), move |_| {
+        Arc::new(OnRuntime::new(
+            Arc::new(supervisor),
+            tokio::runtime::Handle::current(),
+        ))
+    });
+    let out = dispatch(
+        &fx.swarm,
+        &overlord_core::exec::FakeExec::new(),
+        KEY,
+        &documentalist_dispatch(SLUG, None),
+    )
+    .await
+    .unwrap();
+    let prompts = recorded(&fake)
+        .into_iter()
+        .filter(|e| {
+            e["type"] == "prompt"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("[audit-guard]"))
+        })
+        .count();
+    assert_eq!(
+        prompts, 1,
+        "the assigned child read the ticket brief exactly once"
+    );
+    assert_eq!(out["started"], false, "acknowledgment was lost");
+    let db = fx.db();
+    let ticket = crate::store::tickets::record_of(&db, KEY, SLUG).unwrap();
+    assert_eq!(ticket.session.as_deref(), out["session"].as_str());
+    assert_eq!(crate::swarm::start::pending(&db, KEY, SLUG).unwrap(), None);
+}
+
+#[tokio::test]
 async fn a_dispatch_records_follows_and_inherits_the_followed_tickets_project_unless_it_names_one()
 {
     let fx = Fx::new();
