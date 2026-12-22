@@ -1203,25 +1203,59 @@ impl Supervisor {
     }
 
     /// One of overlordd's notices: over omp's IRC to the child's pid when the supervisor has a mesh, else, and when IRC
-    /// cannot carry it (logged), as a follow-up prompt. A child that is not ready refuses it either way.
+    /// cannot carry it (logged), as a follow-up prompt to that same child.
     pub async fn notify(&self, session: &str, text: &str) -> Result<(), Error> {
-        self.ready_awake(session, "a notice").await?;
-        let pid = self
-            .lock()
-            .entries
-            .get(session)
-            .and_then(|e| e.pid.filter(|_| e.child.is_some()));
-        if let (Some(irc), Some(pid)) = (&self.0.opts.irc, pid) {
+        self.awake(session, "a notice").await?;
+        let (child_id, pid) = {
+            let state = self.lock();
+            let child = ready_entry(&state, session)?
+                .child
+                .as_ref()
+                .filter(|child| !child.reaped)
+                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+            (child.child_id, child.pid)
+        };
+        let irc_error = if let Some(irc) = &self.0.opts.irc {
             match irc.tell(pid, text).await {
                 Ok(()) => return Ok(()),
-                Err(e) => self.log(&format!(
-                    "notice to {session} by prompt, not IRC: {}",
-                    e.message()
-                )),
+                Err(e) => Some(e),
             }
+        } else {
+            None
+        };
+        let command = prompt_command(text, Some(StreamingBehavior::FollowUp), &[]);
+        let pending = {
+            // A crash restart keeps the entry id. Compare the child under the same lock that queues its stdin.
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .get_mut(session)
+                .filter(|entry| {
+                    entry.ready
+                        && matches!(entry.nap, Nap::Awake | Nap::Checking)
+                        && entry
+                            .child
+                            .as_ref()
+                            .is_some_and(|child| child.child_id == child_id && !child.reaped)
+                })
+                .ok_or_else(|| {
+                    Error::refused(format!(
+                        "rpc {session}: the notice's child is no longer ready for a follow-up"
+                    ))
+                })?;
+            let pending = self.begin(entry, session, command)?;
+            entry.nap = Nap::Awake;
+            entry.idle_since = self.0.opts.clock.now();
+            pending
+        };
+        if let Some(e) = irc_error {
+            self.log(&format!(
+                "notice to {session} by prompt, not IRC: {}",
+                e.message()
+            ));
         }
-        self.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
-            .await
+        self.finish(session, pending, BRIEF_PROMPT_TIMEOUT).await?;
+        Ok(())
     }
 
     /// Steer the agent: an idle child starts a turn on `text`, a busy one takes it at its next step boundary.

@@ -33,7 +33,7 @@ use crate::tests::fake_agent::FakeProcesses;
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
-use overlord_node_proto::session::{AskReply, SpawnSpec};
+use overlord_node_proto::session::{AskReply, SpawnSpec, StreamingBehavior};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
@@ -1060,6 +1060,78 @@ async fn a_notice_irc_refuses_comes_as_a_logged_follow_up_prompt() {
         )),
         "{:?}",
         logs.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_notice_never_falls_back_to_a_replacement_child_in_the_same_session() {
+    use tokio::sync::{mpsc, oneshot};
+
+    #[derive(Debug)]
+    struct DelayedRefusal(mpsc::UnboundedSender<(u32, oneshot::Sender<()>)>);
+
+    impl Irc for DelayedRefusal {
+        fn tell<'a>(&'a self, pid: u32, _: &'a str) -> crate::rpc::backend::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let (refuse, refused) = oneshot::channel();
+                self.0.send((pid, refuse)).unwrap();
+                refused.await.unwrap();
+                Err(Error::refused("the old child left IRC"))
+            })
+        }
+
+        fn subagents(&self) -> crate::rpc::backend::BoxFuture<'_, HashMap<u32, usize>> {
+            Box::pin(async { Ok(HashMap::new()) })
+        }
+    }
+
+    let fake = Fake::new();
+    let clock = clock();
+    let (attempted, mut irc) = mpsc::unbounded_channel();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |o| {
+        o.irc = Some(Arc::new(DelayedRefusal(attempted)));
+    });
+    let bound = Duration::from_secs(10);
+    sup.start(&spec(&fake)).await.unwrap();
+    let old = pid_of(&sup).await;
+
+    let notice = "[nudge] for the original child";
+    let telling = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.notify(SESSION, notice).await }
+    });
+    let (target, refuse) = tokio::time::timeout(bound, irc.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target, old);
+
+    fake.kill(old, Signal::KILL);
+    assert_eq!(
+        tokio::time::timeout(bound, exits.next()).await.unwrap(),
+        SESSION
+    );
+    clock.advance(ms(1000));
+    // Tick restarts the existing entry after a crash, rather than deleting it and starting a new entry.
+    tokio::time::timeout(bound, sup.tick()).await.unwrap();
+    assert_ne!(pid_of(&sup).await, old);
+
+    refuse.send(()).unwrap();
+    let delivered = tokio::time::timeout(bound, telling).await.unwrap().unwrap();
+    let fresh = "the replacement answers its own prompt";
+    sup.prompt(SESSION, fresh, Some(StreamingBehavior::FollowUp), &[])
+        .await
+        .unwrap();
+    sup.stop(SESSION).await.unwrap();
+
+    assert_eq!(prompted(&fake, fresh).len(), 1);
+    assert!(
+        prompted(&fake, notice).is_empty(),
+        "the old notice was queued on the replacement child"
+    );
+    assert!(
+        matches!(delivered, Err(Error::Refused { .. })),
+        "{delivered:?}"
     );
 }
 
