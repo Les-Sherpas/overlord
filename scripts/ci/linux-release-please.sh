@@ -9,9 +9,9 @@
 # github-release leaves the release it cuts a GitHub prerelease, which no overlordd offers or installs
 # (crates/overlord/src/upgrade/release.rs skips prereleases): its debs, apt packages and server images do not exist yet.
 # release.yml's promote job makes it a full release once every one of them is published. The tag it cut goes to
-# $GITHUB_OUTPUT as `tag=vX.Y.Z` only on a push that cut it, not when it already existed or on a main-ref recovery.
-# It is read by tag, never off the release list, which GitHub serves seconds stale. The cut adapter accepts only
-# $RELEASE_PR at this push's $GITHUB_SHA, or the exact historical commit, tag and notes authorized by the recovery.
+# $GITHUB_OUTPUT as `tag=vX.Y.Z`, empty when it cut none: the manifest's version on main (the merged release pull
+# request's), when its release did not exist before the run and does after. It is read by tag, never off the release
+# list, which GitHub serves seconds stale. The cut adapter accepts only $RELEASE_PR at this push's $GITHUB_SHA.
 #
 # github-release is idempotent: a release cut by hand before this pipeline ran makes release-please fail with
 # DuplicateReleaseError (after it already relabelled the pull request `autorelease: tagged`). It succeeds only if
@@ -54,15 +54,9 @@ check_tag_commit() {
   response=$(curl -sS -w $'\n%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
     -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$CI_REPO/git/ref/tags/$tag")
   code=${response##*$'\n'}
-  if [ "$code" = 404 ]; then
-    case $1 in optional | absent) return 0 ;; esac
-  fi
-  if [ "$1" = absent ]; then
-    echo "FATAL: recovery requires no tag $tag (tag ref HTTP $code)" >&2
-    return 1
-  fi
+  if [ "$code" = 404 ] && [ "$1" = optional ]; then return 0; fi
   if [ "$code" = 200 ] &&
-    target=$(jq -er --arg ref "refs/tags/$tag" --arg sha "$release_sha" '
+    target=$(jq -er --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" '
       select(.ref == $ref) | .object |
       if .type == "commit" and .sha == $sha then "match"
       elif .type == "tag" then "annotated"
@@ -71,35 +65,25 @@ check_tag_commit() {
     case $target in
       match) return 0 ;;
       annotated)
-        if commit=$(api "https://api.github.com/repos/$CI_REPO/commits/refs/tags/$tag" | jq -er '.sha') &&
-          [ "$commit" = "$release_sha" ]; then return 0; fi ;;
+        if response=$(api -w $'\n%{http_code}' "https://api.github.com/repos/$CI_REPO/commits/refs/tags/$tag") &&
+          [ "${response##*$'\n'}" = 200 ] &&
+          commit=$(jq -er '.sha' <<<"${response%$'\n'*}") &&
+          [ "$commit" = "$GITHUB_SHA" ]; then return 0; fi ;;
     esac
   fi
-  echo "FATAL: $tag does not resolve to the release commit $release_sha (tag ref HTTP $code)" >&2
+  echo "FATAL: $tag does not resolve to this push's $GITHUB_SHA (tag ref HTTP $code)" >&2
   return 1
 }
 
-release_sha=${RECOVERY_SHA:-$GITHUB_SHA}
-if [ -n "${RECOVERY_SHA:-}" ]; then
-  tag=${RECOVERY_TAG:?recovery requires the authorized tag}
-  : "${RECOVERY_NOTES_SHA256:?recovery requires the authorized release notes}"
-  check_tag_commit absent
-else
-  tag=v$(jq -er '."."' .release-please-manifest.json)
-  check_tag_commit optional
-fi
+tag=v$(jq -er '."."' .release-please-manifest.json)
+check_tag_commit optional
 existed=$(release_code "$tag")
 case $existed in
-  200)
-    if [ -n "${RECOVERY_SHA:-}" ]; then
-      echo "FATAL: recovery requires no GitHub release for $tag" >&2
-      exit 1
-    fi ;;
-  404) ;;
+  200 | 404) ;;
   *) echo "FATAL: GitHub answered $existed for the release of $tag: cannot tell whether this run cuts it" >&2; exit 1 ;;
 esac
 status=0
-GH_TOKEN="$GH_TOKEN" GITHUB_SHA="$release_sha" node scripts/ci/release-please/cut.cjs "$tag" "${dry[@]}" || status=$?
+GH_TOKEN="$GH_TOKEN" node scripts/ci/release-please/cut.cjs "$tag" "${dry[@]}" || status=$?
 if [ "$status" -eq 0 ]; then
   if [ "$existed" = 200 ] || [ ${#dry[@]} -gt 0 ]; then
     echo "$tag: no release cut by this run"
@@ -119,18 +103,13 @@ if [ "$status" -eq 0 ]; then
     exit 1
   }
   check_tag_commit required
-  if [ -n "${RECOVERY_SHA:-}" ]; then
-    echo "$tag is a prerelease; dispatch its immutable tag to ship it"
-    output "tag="
-  else
-    echo "$tag is a prerelease until promote publishes it"
-    output "tag=$tag"
-  fi
+  echo "$tag is a prerelease until promote publishes it"
+  output "tag=$tag"
   exit 0
 fi
 output "tag="
 
-[ "$status" -eq 3 ] && [ -z "${RECOVERY_SHA:-}" ] || exit "$status"
+[ "$status" -eq 3 ] || exit "$status"
 code=$(release_code "$tag")
 if [ "$code" != 200 ]; then
   echo "tag $tag exists but its GitHub release does not (HTTP $code): failing" >&2

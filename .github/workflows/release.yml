@@ -16,8 +16,6 @@
 # builds and checks. To publish from a manual run, the selected tag must already contain this guarded workflow;
 # the apt oracle signs for the commit the run's token names. Never dispatch an older workflow from its tag ref:
 # GitHub loads the YAML at that ref, and this policy and lock do not apply to it.
-# The one-shot recover_17_9_0 dispatch on main can only cut #452's prerelease. It cannot ship it; dispatch again
-# without that input from the new immutable tag so provenance and apt signing refer to the original commit.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only
 # (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut and
@@ -41,11 +39,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: Build and check (or validate the one-shot recovery), publish nothing
-        type: boolean
-        default: false
-      recover_17_9_0:
-        description: Cut only the failed v17.9.0 prerelease for merged PR #452, on main
+        description: Build and check, publish nothing
         type: boolean
         default: false
 
@@ -72,11 +66,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      cut: ${{ steps.pending.outputs.cut || steps.recovery.outputs.cut }}
-      release_pr: ${{ steps.pending.outputs.release_pr || steps.recovery.outputs.release_pr }}
-      recovery_sha: ${{ steps.recovery.outputs.sha }}
-      recovery_tag: ${{ steps.recovery.outputs.tag }}
-      recovery_notes_sha256: ${{ steps.recovery.outputs.notes_sha256 }}
+      cut: ${{ steps.pending.outputs.cut }}
+      release_pr: ${{ steps.pending.outputs.release_pr }}
       tag: ${{ steps.tag.outputs.tag }}
       retry: ${{ steps.tag.outputs.retry }}
     steps:
@@ -98,47 +89,11 @@ jobs:
             *[!0-9]*) echo "FATAL: several pending release PRs for $GITHUB_SHA" >&2; exit 1 ;;
             *) printf 'cut=true\nrelease_pr=%s\n' "$pending" >>"$GITHUB_OUTPUT" ;;
           esac
-      - id: recovery
-        name: authorize the one-shot v17.9.0 prerelease cut
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_17_9_0 }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag }}
-          DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
-        run: |
-          set -euo pipefail
-          fail() { echo "FATAL: v17.9.0 recovery: $*" >&2; exit 1; }
-          [ "$GITHUB_REF" = refs/heads/main ] && [ "$TAG" = v17.9.0 ] || fail "dispatch on main with tag=v17.9.0"
-          sha=8560d4f2479853fc961c616bbdc483e66868f618
-          tree=b86111b5f0c7ad3ed75a89d799d0a6576f9cfbca
-          notes=b519879215acc987b3536d66f983c35fd76e587c9a01f71c630ff01e14b6c5e0
-          gh api "repos/$CI_REPO/pulls/452" | jq -e --arg sha "$sha" '
-            .number == 452 and .user.id == 369241850 and .user.login == "les-sherpas-release[bot]" and
-            .user.type == "Bot" and .base.ref == "main" and .merged == true and .merge_commit_sha == $sha and
-            any(.labels[]; .name == "autorelease: pending")
-          ' >/dev/null || fail "PR #452 is not the expected pending release App merge"
-          gh api "repos/$CI_REPO/compare/$sha...$GITHUB_SHA" | jq -e --arg sha "$sha" '
-            (.status == "ahead" or .status == "identical") and .merge_base_commit.sha == $sha
-          ' >/dev/null || fail "the release commit is not on this main revision"
-          gh api "repos/$CI_REPO/git/commits/$sha" | jq -e --arg sha "$sha" --arg tree "$tree" '
-            .sha == $sha and .tree.sha == $tree
-          ' >/dev/null || fail "the release tree does not match"
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$CI_REPO/contents/.release-please-manifest.json?ref=$sha" |
-            jq -e '."." == "17.9.0"' >/dev/null || fail "the release manifest does not match"
-          for path in git/ref/tags/v17.9.0 releases/tags/v17.9.0; do
-            code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$CI_REPO/$path")
-            [ "$code" = 404 ] || fail "$path must be absent (HTTP $code)"
-          done
-          if [ -n "$DRY_RUN" ]; then echo "would authorize the prerelease cut at $sha"; exit 0; fi
-          printf 'cut=true\nrelease_pr=452\nsha=%s\ntag=v17.9.0\nnotes_sha256=%s\n' "$sha" "$notes" >>"$GITHUB_OUTPUT"
       # The input names an existing protected tag. Dispatching on main uses this revision's policy and cannot
       # mint provenance or sign apt for another commit. A guarded tag dispatch can build and publish its own tag.
       - id: tag
         name: the tag to ship
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.recover_17_9_0 }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
@@ -196,14 +151,12 @@ jobs:
             "$t/bun-linux-x64/bun" gh-app-token.ts --repo "$CI_REPO" --permission contents=write \
             --permission pull_requests=write --permission issues=write \
             --out "$CI_WORKSPACE/.ci-tokens/release-please-github-release"
-      # The script writes `tag` only for a newly cut prerelease on a push, never for a main-ref recovery.
+      # The script writes `tag`, the prerelease this run cut: empty when it cut none (the release existed already),
+      # and then no downstream job runs.
       - id: release
         name: release the merged release pull request
         env:
           RELEASE_PR: ${{ needs.please.outputs.release_pr }}
-          RECOVERY_SHA: ${{ needs.please.outputs.recovery_sha }}
-          RECOVERY_TAG: ${{ needs.please.outputs.recovery_tag }}
-          RECOVERY_NOTES_SHA256: ${{ needs.please.outputs.recovery_notes_sha256 }}
         run: bash scripts/ci/linux-release-please.sh github-release
 
   # Opens or updates the next release pull request once cut is done or had nothing to do, as the release GitHub App:
