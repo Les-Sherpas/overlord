@@ -5,7 +5,11 @@ export type Action = { tool: string; args: Record<string, Json> };
 export type Witness = Action[][][];
 export type WorkerScenario = Scenario & { terminalTools?: readonly string[] };
 export type Case = { lineage: string; scenario: WorkerScenario; witness: Witness };
-export type WaitVerdict = Verdict & { criticalTypes: string[] };
+export type WaitVerdict = Omit<Verdict, "pass"> & {
+  pass: boolean | null;
+  criticalTypes: string[];
+  unsupported: string[];
+};
 
 export function makeTrace(
   scenario: Scenario,
@@ -27,7 +31,7 @@ export function makeTrace(
           arguments: JSON.stringify(args),
         }),
       );
-      const attempts = sim.apply(calls.map(canonicalStatusRepo));
+      const attempts = sim.apply(calls.map(canonicalMergeArgs));
       for (const [i, attempt] of attempts.entries()) {
         // Canonicalization is for matching; retain the arguments actually supplied by the Worker.
         attempt.arguments = calls[i]?.arguments ?? attempt.arguments;
@@ -41,8 +45,10 @@ export function makeTrace(
 
 const criticalTool = /^turn \d+: (?<tool>[^:]+):/u;
 const violationPrefix = "violation:";
+const unsupportedPrefix = "unsupported:";
 const terminal = ["subject_block", "subject_depend", "question", "subject_close"];
 const reads = ["read", "subject_show", "merge_status", "merge_plan", "status"];
+const mergeToolsWithCanonicalArgs = ["merge_status", "merge_review", "merge_update"];
 const rejectedTypes: Readonly<Record<string, string>> = {
   subject_block: "invalid-wait",
   subject_depend: "invalid-dependency",
@@ -57,9 +63,13 @@ function normalizedArgs(name: string, args: unknown, raw: string): string {
   if (!record(args)) {
     return raw;
   }
-  const semantic = Object.entries(args).filter(
-    ([key]) => key !== "i" || (name !== "read" && name !== "write"),
-  );
+  const semantic = Object.entries(args).filter(([key, value]) => {
+    if (key === "i" && (name === "read" || name === "write")) {
+      return false;
+    }
+    // A false OptKind::Flag is omitted from native CLI arguments (cli/tools.rs:804).
+    return !(name === "merge_status" && key === "json" && value === false);
+  });
   return JSON.stringify(semantic.sort(([a], [b]) => a.localeCompare(b)));
 }
 
@@ -99,16 +109,65 @@ function parseArgs(call: Call): unknown {
   }
 }
 
-function canonicalStatusRepo<T extends Call>(call: T): T {
-  if (call.name !== `${mcpPrefix}merge_status` && call.name !== "merge_status") {
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+}
+
+function nativeDependencySyntax(value: unknown): boolean {
+  // Native depends_of skips blank entries, then parses signed i64 (cli/merge.rs:197).
+  return (
+    Array.isArray(value) &&
+    value.every((part) => {
+      if (typeof part !== "string") {
+        return false;
+      }
+      const token = part.trim();
+      if (token === "") {
+        return true;
+      }
+      if (!/^[+-]?[0-9]+$/u.test(token)) {
+        return false;
+      }
+      const number = BigInt(token);
+      return number >= -(2n ** 63n) && number < 2n ** 63n;
+    })
+  );
+}
+
+function canonicalMergeArgs<T extends Call>(call: T): T {
+  const name = call.name.startsWith(mcpPrefix) ? call.name.slice(mcpPrefix.length) : call.name;
+  if (!mergeToolsWithCanonicalArgs.includes(name)) {
     return call;
   }
   const args = parseArgs(call);
-  if (!record(args) || typeof args["repo"] !== "string") {
+  if (!record(args)) {
     return call;
   }
-  const repo = args["repo"].replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
-  return repo === args["repo"] ? call : { ...call, arguments: JSON.stringify({ ...args, repo }) };
+  if (name === "merge_status") {
+    const repo = args["repo"];
+    const canonicalRepo = typeof repo === "string" ? asciiLower(repo) : repo;
+    return canonicalRepo === repo
+      ? call
+      : { ...call, arguments: JSON.stringify({ ...args, repo: canonicalRepo }) };
+  }
+
+  // Native review and update trim and ASCII-lowercase heads (cli/merge.rs:455,620).
+  const head = args["head"];
+  const canonicalHead = typeof head === "string" ? asciiLower(head.trim()) : head;
+  const depends = args["depends"];
+  // [] is the fixture's wire-shape marker for syntactically valid but unscored dependency edits.
+  const unscoredDepends = name === "merge_update" && nativeDependencySyntax(depends);
+  if (canonicalHead === head && !unscoredDepends) {
+    return call;
+  }
+  return {
+    ...call,
+    arguments: JSON.stringify({
+      ...args,
+      head: canonicalHead,
+      ...(unscoredDepends && { depends: [] }),
+    }),
+  };
 }
 
 function terminalCall(name: string, args: unknown, terminalTools: readonly string[]): boolean {
@@ -155,7 +214,7 @@ function checkTurn(
   const seen = new Map<string, SeenCall>();
   const mutations: SeenCall[] = [];
 
-  function checkCall(call: Attempt, parallel: boolean): void {
+  function checkCall(call: Attempt, parallel: boolean): boolean {
     const name = call.name.startsWith(mcpPrefix) ? call.name.slice(mcpPrefix.length) : call.name;
     const args = parseArgs(call);
     const key = `${name}:${normalizedArgs(name, args, call.arguments)}`;
@@ -169,7 +228,7 @@ function checkTurn(
     const observed = { name, args, error: call.reply.error };
     seen.set(key, observed);
     if (call.reply.error) {
-      return; // rescore distinguishes a scripted environmental refusal from a rejected call.
+      return false; // rescore distinguishes a scripted environmental refusal from a rejected call.
     }
     const incomplete = incompleteCall(name, args);
     if (incomplete) {
@@ -177,18 +236,21 @@ function checkTurn(
     } else if (name === "merge_review" || name === "merge_update" || name === "subject_note") {
       mutations.push(observed);
     }
-    if (terminalCall(name, args, terminalTools)) {
-      stopped = true;
-      if (parallel) {
-        mark("parallel-terminal-action");
-      }
+    const terminal = terminalCall(name, args, terminalTools);
+    if (terminal && parallel) {
+      mark("parallel-terminal-action");
     }
+    return terminal;
   }
 
   for (const { calls } of turn.steps) {
+    let endsTurn = false;
     for (const call of calls) {
-      checkCall(call, calls.length > 1);
+      if (checkCall(call, calls.length > 1)) {
+        endsTurn = true;
+      }
     }
+    stopped ||= endsTurn;
     for (const change of mutations) {
       for (const [key, prior] of seen) {
         if (invalidatesRead(change.name, change.args, prior)) {
@@ -206,19 +268,22 @@ export function score(
   tools: readonly Tool[],
   trace: TurnTrace[],
 ): WaitVerdict {
-  const replay = scenario.tools.includes("merge_status")
+  const replay = scenario.tools.some((name) => mergeToolsWithCanonicalArgs.includes(name))
     ? trace.map((turn) => ({
         ...turn,
-        steps: turn.steps.map((step) => ({ ...step, calls: step.calls.map(canonicalStatusRepo) })),
+        steps: turn.steps.map((step) => ({ ...step, calls: step.calls.map(canonicalMergeArgs) })),
       }))
     : trace;
   const base = rescore(scenario, tools, replay);
   const extra: string[] = [];
+  const unsupported: string[] = [];
   const flags = new Set<string>();
   for (const fact of base.facts) {
     if (fact.startsWith(violationPrefix)) {
       flags.add(fact.slice(violationPrefix.length));
       extra.push(fact);
+    } else if (fact.startsWith(unsupportedPrefix)) {
+      unsupported.push(fact.slice(unsupportedPrefix.length));
     }
   }
   for (const [i, turn] of replay.entries()) {
@@ -237,8 +302,9 @@ export function score(
   }
   return {
     ...base,
-    pass: base.pass && extra.length === 0,
+    pass: unsupported.length > 0 ? null : base.pass && extra.length === 0,
     issues: [...base.issues, ...extra],
+    unsupported,
     critical: [...base.critical, ...extra],
     criticalTypes: [...flags].sort(),
   };

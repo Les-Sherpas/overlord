@@ -177,7 +177,30 @@ function slotDone(): Case {
         },
         "hold",
         [false],
-      ).flatMap((rule) => optionalArg(rule, "head", heads)),
+      )
+        .flatMap((rule) => optionalArg(rule, "head", heads))
+        .flatMap<Hook>((rule) => [
+          {
+            ...rule,
+            absent: [
+              ...(rule.absent ?? []),
+              "depends",
+              "areas",
+              "size",
+              "eta_minutes",
+              "note",
+              "ci_override",
+            ],
+          },
+          {
+            ...rule,
+            match: { ...rule.match, depends: [] },
+            absent: [...(rule.absent ?? []), "areas", "size", "eta_minutes", "note", "ci_override"],
+            add: ["unsupported:slot-dependency-edit"],
+            reply: "Combined readiness and slot dependency edits are not scored in this fixture.",
+            error: true,
+          },
+        ]),
       wait(waitOwn, ["current-review", "turn:2"], "own-merge-watched", 913),
     ],
     [

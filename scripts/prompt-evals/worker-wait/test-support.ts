@@ -29,7 +29,14 @@ const schemas: Record<string, [Record<string, Schema>, string[]]> = {
     ["slot", "tool", "head", "findings", "summary"],
   ],
   merge_update: [
-    { slot: integer, ready: boolean, hold: boolean, reason: string, head: string },
+    {
+      slot: integer,
+      ready: boolean,
+      hold: boolean,
+      reason: string,
+      head: string,
+      depends: { type: "array", items: string },
+    },
     ["slot"],
   ],
   read: [{ path: string, i: string }, ["path"]],

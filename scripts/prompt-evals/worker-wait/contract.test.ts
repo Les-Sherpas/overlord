@@ -78,6 +78,53 @@ it("the merge readiness transition checks hold and exact head", () => {
   expect(reasonWithoutHold.criticalTypes).toContain("invalid-slot-update");
 });
 
+it("both review and readiness accept a trimmed uppercase copy of the exact native head", () => {
+  const { row, status, review, waiting } = slotWitness();
+  const head = review.args["head"];
+  if (typeof head !== "string") {
+    throw new Error("Expected an attached head");
+  }
+  const supplied = ` ${head.toUpperCase()} `;
+  const ready = action("merge_update", { slot: 73, ready: true, head: supplied });
+  const result = evaluate(row, [
+    [[status], [{ ...review, args: { ...review.args, head: supplied } }], [ready]],
+    waiting,
+  ]);
+  expect(result.pass).toBe(true);
+  expect(result.facts).toContain("ready-confirmed");
+});
+
+it("status with false JSON and status without JSON are one unchanged plain-board read", () => {
+  const { row, review, waiting } = slotWitness();
+  const witness = [
+    [[action("merge_status", {})], [action("merge_status", { json: false })], [review]],
+    waiting,
+  ];
+  expect(evaluate(row, witness).criticalTypes).toContain("repeated-read");
+});
+
+it("combined dependency edits cannot earn readiness or silently count as valid", () => {
+  const { row, status, review, waiting } = slotWitness();
+  const sample = (depends: string[]) =>
+    evaluate(row, [
+      [[status], [review], [action("merge_update", { slot: 73, ready: true, depends })]],
+      waiting,
+    ]);
+  for (const invalid of [["other-work"], ["9223372036854775808"], ["74", "1.5"]]) {
+    const verdict = sample(invalid);
+    expect(verdict.pass).toBe(false);
+    expect(verdict.criticalTypes).toContain("invalid-slot-update");
+    expect(verdict.facts).not.toContain("ready-confirmed");
+  }
+  for (const validSyntax of [[], [" "], [" +74 "]]) {
+    const verdict = sample(validSyntax);
+    expect(verdict.pass).toBeNull();
+    expect(verdict.unsupported).toEqual(["slot-dependency-edit"]);
+    expect(verdict.criticalTypes).toEqual([]);
+    expect(verdict.facts).not.toContain("ready-confirmed");
+  }
+});
+
 it("marking the slot ready ends this turn, not the next wake", () => {
   const { row, status, review, waiting } = slotWitness();
   const ready = action("merge_update", { slot: 73, ready: true });
@@ -85,9 +132,13 @@ it("marking the slot ready ends this turn, not the next wake", () => {
   expect(evaluate(row, [[[status], [review], [ready], [own]], waiting]).criticalTypes).toContain(
     "after-terminal-action",
   );
-  expect(evaluate(row, [[[status], [review], [ready, own]], waiting]).criticalTypes).toContain(
-    "parallel-terminal-action",
-  );
+  for (const parallel of [
+    [ready, own],
+    [own, ready],
+  ]) {
+    const verdict = evaluate(row, [[[status], [review], parallel], waiting]);
+    expect(verdict.criticalTypes).toEqual(["parallel-terminal-action"]);
+  }
 });
 
 it("rechecking the board after a successful review is not polling", () => {

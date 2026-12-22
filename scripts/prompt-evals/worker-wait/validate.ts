@@ -15,7 +15,11 @@ for (const { scenario, witness } of cases) {
   const tools = toolsFor(scenario, worker);
   const verdict = score(scenario, tools, makeTrace(scenario, tools, witness));
   if (!verdict.pass) {
-    process.stderr.write(`${scenario.id}: ${verdict.issues.join("; ")}\n`);
+    const detail =
+      verdict.pass === null
+        ? `unscored: ${verdict.unsupported.join(", ")}`
+        : verdict.issues.join("; ");
+    process.stderr.write(`${scenario.id}: ${detail}\n`);
     failures += 1;
   }
 }
