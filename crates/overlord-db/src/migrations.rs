@@ -1602,8 +1602,8 @@ END;",
     &memory_file_identities,
 ];
 
-/// Keep the existing cursors and ref labels. A basename shared by several paths does not identify
-/// the old chunks' owner; the index will reread those paths independently before retiring the legacy rows.
+/// Keep cursor SQL compatible with the installed predecessor, which writes only `size, mtime` and
+/// deletes by `(workspace, path)`. A basename shared by paths does not identify its chunks' owner.
 fn memory_file_identities(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(
         "CREATE TABLE new_memory_files (
@@ -1612,53 +1612,110 @@ fn memory_file_identities(c: &Connection) -> rusqlite::Result<()> {
             path TEXT NOT NULL,
             size INTEGER NOT NULL,
             mtime REAL NOT NULL,
-            legacy_name TEXT,
+            qualified INTEGER NOT NULL DEFAULT 0 CHECK (qualified IN (0, 1)),
             UNIQUE (workspace, path)
          );
          INSERT INTO new_memory_files (workspace, path, size, mtime)
            SELECT workspace, path, size, mtime FROM memory_files ORDER BY workspace, path;
          DROP TABLE memory_files;
          ALTER TABLE new_memory_files RENAME TO memory_files;
-         CREATE INDEX memory_files_by_legacy_name ON memory_files (workspace, legacy_name)
-           WHERE legacy_name IS NOT NULL;",
+         CREATE TRIGGER memory_files_stamp_changed AFTER UPDATE OF size, mtime ON memory_files
+           WHEN NEW.qualified = 1 BEGIN
+             UPDATE memory_files SET qualified=0 WHERE id=NEW.id;
+           END;
+         CREATE TRIGGER memory_files_removed AFTER DELETE ON memory_files BEGIN
+           DELETE FROM memory_docs WHERE workspace=OLD.workspace AND source='session'
+             AND ref>=('@' || OLD.id || '/') AND ref<('@' || OLD.id || '0');
+         END;
+         CREATE INDEX memory_docs_legacy_candidates ON memory_docs (workspace, ref)
+           WHERE source='session' AND instr(ref, '/')=0;
+         CREATE VIEW memory_legacy_session_docs AS
+           WITH labels AS (
+             SELECT id, workspace, ref, rtrim(ref, '0123456789#') AS prefix
+             FROM memory_docs WHERE source='session' AND instr(ref, '/')=0
+           ), suffixes AS (
+             SELECT id, workspace, ref, substr(prefix, 1, length(prefix)-1) AS name,
+                    substr(ref, length(prefix)+1) AS suffix
+             FROM labels WHERE length(prefix)>1 AND substr(prefix, -1)=':'
+           ), parts AS (
+             SELECT id, workspace, ref, name, substr(suffix, 1, instr(suffix, '#')-1) AS line,
+                    substr(suffix, instr(suffix, '#')+1) AS chunk
+             FROM suffixes WHERE instr(suffix, '#')>0
+           )
+           SELECT id, workspace, ref, name FROM parts
+           WHERE line GLOB '[1-9]*' AND line NOT GLOB '*[^0-9]*'
+             AND (chunk='0' OR (chunk GLOB '[1-9]*' AND chunk NOT GLOB '*[^0-9]*'));",
     )?;
-    let mut groups = BTreeMap::<(String, String), Vec<i64>>::new();
-    let mut stmt = c.prepare("SELECT id, workspace, path FROM memory_files")?;
+
+    // The old first read wrote docs before its cursor. Include registered paths even when
+    // there's no cursor, without opening files or guessing from their basename alone.
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut stmt = c.prepare(
+        "SELECT workspace, path, id FROM memory_files
+         UNION ALL
+         SELECT s.workspace, s.session_file, NULL FROM sessions s
+         WHERE s.session_file IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM memory_files f WHERE f.workspace=s.workspace AND f.path=s.session_file
+         ) GROUP BY s.workspace, s.session_file",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok((
-            r.get::<_, i64>(0)?,
+            r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
+            r.get::<_, Option<i64>>(2)?,
         ))
     })?;
     for row in rows {
-        let (id, workspace, path) = row?;
-        let name = std::path::Path::new(&path)
+        let (workspace, path, id) = row?;
+        if let Some(name) = std::path::Path::new(&path)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        groups
-            .entry((workspace, name.to_owned()))
-            .or_default()
-            .push(id);
+        {
+            groups
+                .entry((workspace, name.to_owned()))
+                .or_default()
+                .push((path, id));
+        }
     }
-    let mut qualify = c.prepare(
-        "UPDATE memory_docs SET ref='@' || ?1 || '/' || ref
-         WHERE workspace=?2 AND source='session' AND ref>=?3 AND ref<?4
-           AND instr(substr(ref, length(?3) + 1), ':')=0",
+
+    let mut legacy = BTreeMap::<_, Vec<_>>::new();
+    let mut stmt = c.prepare("SELECT workspace, name, id FROM memory_legacy_session_docs")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (group, id) = row?;
+        legacy.entry(group).or_default().push(id);
+    }
+
+    let mut reserve = c.prepare(
+        "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, 0, 0) RETURNING id",
     )?;
-    let mut mark = c.prepare("UPDATE memory_files SET legacy_name=? WHERE id=?")?;
-    for ((workspace, name), ids) in groups {
-        if let [id] = ids.as_slice() {
-            qualify.execute(rusqlite::params![
-                id,
-                workspace,
-                format!("{name}:"),
-                format!("{name};")
-            ])?;
-        } else {
-            for id in ids {
-                mark.execute(rusqlite::params![name, id])?;
+    let mut qualify = c.prepare("UPDATE memory_docs SET ref='@' || ?1 || '/' || ref WHERE id=?2")?;
+    let mut mark = c.prepare("UPDATE memory_files SET qualified=1 WHERE id=?")?;
+    for (group, paths) in groups {
+        let docs = legacy.remove(&group);
+        let (workspace, _) = group;
+        if let [(path, id)] = paths.as_slice() {
+            let id = match id {
+                Some(id) => {
+                    mark.execute([id])?;
+                    *id
+                }
+                None if docs.is_some() => reserve.query_row([&workspace, path], |r| r.get(0))?,
+                None => continue,
+            };
+            for doc in docs.into_iter().flatten() {
+                qualify.execute([id, doc])?;
+            }
+        } else if docs.is_some() {
+            for (path, id) in paths {
+                if id.is_none() {
+                    reserve.query_row([&workspace, &path], |r| r.get::<_, i64>(0))?;
+                }
             }
         }
     }
@@ -6007,7 +6064,7 @@ mod tests {
         crate::migrate(&conn, super::MIGRATIONS).unwrap();
         let (file_id, size, needs_read): (i64, i64, bool) = conn
             .query_row(
-                "SELECT id, size, legacy_name IS NOT NULL FROM memory_files
+                "SELECT id, size, qualified=0 FROM memory_files
                  WHERE path='/synthetic/absent/chat%.jsonl'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -6041,7 +6098,7 @@ mod tests {
         );
         let legacy: i64 = conn
             .query_row(
-                "SELECT count(*) FROM memory_files WHERE legacy_name='chat%.jsonl:extra'",
+                "SELECT count(*) FROM memory_files WHERE qualified=0",
                 [],
                 |r| r.get(0),
             )

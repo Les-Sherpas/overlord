@@ -3,6 +3,7 @@
 //! that has no vector by the embedder's model yet. It runs from `overlord memory init`, as the `memory.index` job a
 //! closed ticket queues, and never fails a close: a missing embedder only leaves docs for keyword search.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -94,20 +95,43 @@ pub fn sync_corpus(db: &Db, key: &str, sessions: bool) -> Result<(SyncCount, usi
     }
     let mut read = 0;
     let mut unvisited = store::files(db, key)?;
+    let legacy = store::legacy_aliases(db, key)?;
+    let alias = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| legacy.get_key_value(name))
+    };
+    let mut candidates = HashSet::new();
+    let mut unreadable = HashSet::new();
+    let mut gone = Vec::new();
     for file in session_files(db, key)? {
         let seen = unvisited.remove(&file);
         let path = Path::new(&file);
+        let aliases = alias(path);
+        if let Some((name, _)) = aliases {
+            candidates.insert(name);
+        }
+        let mut defer_aliases = |file: &str| -> Result<(), Error> {
+            if let Some((name, _)) = aliases {
+                unreadable.insert(name);
+                if seen.is_none() {
+                    store::remember_unreadable(db, key, file)?;
+                }
+            }
+            Ok(())
+        };
         let meta = match std::fs::metadata(path) {
             Ok(meta) if meta.is_file() => meta,
             Err(error)
                 if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
                 tracing::debug!(%error, "memory: transcript metadata unavailable");
+                defer_aliases(&file)?;
                 continue;
             }
             _ => {
                 if seen.is_some() {
-                    count.add(store::forget_file(db, key, &file)?);
+                    gone.push(file);
                 }
                 continue;
             }
@@ -123,15 +147,32 @@ pub fn sync_corpus(db: &Db, key: &str, sessions: bool) -> Result<(SyncCount, usi
             Ok(docs) => docs,
             Err(error) => {
                 tracing::debug!(%error, "memory: transcript read failed");
+                defer_aliases(&file)?;
                 continue;
             }
         };
-        count.add(store::sync_file(db, key, &file, stamp, docs)?);
+        count.add(store::sync_file(
+            db,
+            key,
+            &file,
+            stamp,
+            docs,
+            aliases.map_or(&[], |(_, refs)| refs.as_slice()),
+        )?);
         read += 1;
     }
-    for gone in unvisited.keys() {
-        count.add(store::forget_file(db, key, gone)?);
+    for path in unvisited.into_keys() {
+        if let Some((name, _)) = alias(Path::new(&path)) {
+            candidates.insert(name);
+        }
+        gone.push(path);
     }
+    let retired = candidates
+        .difference(&unreadable)
+        .filter_map(|name| legacy.get(*name))
+        .flatten()
+        .map(String::as_str);
+    count.add(store::retire_files(db, key, &gone, retired)?);
     Ok((count, read))
 }
 
@@ -319,14 +360,102 @@ mod tests {
         assert_eq!(store::files(&db, &key).unwrap().len(), 0);
     }
 
-    fn register_transcript(db: &Db, key: &str, name: &str, path: &Path) {
-        db.conn()
-            .execute(
-                "INSERT INTO sessions (workspace, name, profile, session_file, created_ts)
-                 VALUES (?, ?, 'worker', ?, 1)",
-                rusqlite::params![key, name, path.to_str().unwrap()],
+    const OLD_KEY: &str = "/legacy";
+    const OLD_STEPS: usize = 141;
+
+    fn register_transcript(conn: &rusqlite::Connection, key: &str, name: &str, path: &Path) {
+        conn.execute(
+            "INSERT INTO sessions (workspace, name, profile, session_file, created_ts)
+             VALUES (?, ?, 'worker', ?, 1)",
+            rusqlite::params![key, name, path.to_str().unwrap()],
+        )
+        .unwrap();
+    }
+
+    fn old_schema(root: &Path) -> (std::path::PathBuf, rusqlite::Connection) {
+        let path = root.join("legacy.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        overlord_db::migrate(&conn, &overlord_db::MIGRATIONS[..OLD_STEPS]).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES (?, 1, 1)",
+            [OLD_KEY],
+        )
+        .unwrap();
+        (path, conn)
+    }
+
+    fn upgrade(path: &Path, old: rusqlite::Connection) -> Db {
+        drop(old);
+        Db::open(path, &Env::empty().with("OVERLORD_UNDER_TEST", "1")).unwrap()
+    }
+
+    // The predecessor committed this INSERT and the cursor upsert separately.
+    fn old_document(conn: &rusqlite::Connection, doc: &Doc, vector: [f32; 2]) -> i64 {
+        conn.execute(
+            "INSERT INTO memory_docs (workspace, source, ref, text, tags, ts) VALUES (?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                OLD_KEY,
+                doc.source.as_str(),
+                doc.reference,
+                doc.text,
+                serde_json::to_string(&doc.tags).unwrap(),
+                doc.ts
+            ],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        let bytes: Vec<_> = vector.into_iter().flat_map(f32::to_le_bytes).collect();
+        conn.execute(
+            "UPDATE memory_docs SET embedding=?, embedding_model='fake' WHERE id=? AND text=?",
+            rusqlite::params![bytes, id, doc.text],
+        )
+        .unwrap();
+        id
+    }
+
+    fn old_cursor(conn: &rusqlite::Connection, file: &Path) {
+        let meta = std::fs::metadata(file).unwrap();
+        conn.execute(
+            "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, ?, ?)
+             ON CONFLICT (workspace, path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime",
+            rusqlite::params![
+                OLD_KEY,
+                file.to_str().unwrap(),
+                i64::try_from(meta.len()).unwrap(),
+                mtime_of(&meta)
+            ],
+        )
+        .unwrap();
+    }
+
+    fn old_sync_empty(conn: &rusqlite::Connection, prefix: &str) {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM memory_docs
+                 WHERE workspace=?1 AND source=?2 AND substr(ref, 1, length(?3)) = ?3",
             )
             .unwrap();
+        let ids = stmt
+            .query_map(rusqlite::params![OLD_KEY, "session", prefix], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for id in ids {
+            conn.execute("DELETE FROM memory_docs WHERE id=?", [id])
+                .unwrap();
+        }
+    }
+
+    fn old_forget(conn: &rusqlite::Connection, file: &Path) {
+        old_sync_empty(conn, "chat.jsonl:");
+        conn.execute(
+            "DELETE FROM memory_files WHERE workspace=? AND path=?",
+            rusqlite::params![OLD_KEY, file.to_str().unwrap()],
+        )
+        .unwrap();
     }
 
     fn message(body: &str) -> String {
@@ -350,7 +479,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("chat.jsonl");
         let path = file.to_str().unwrap();
-        register_transcript(&db, &key, "Ann", &file);
+        register_transcript(db.conn(), &key, "Ann", &file);
         let old = message(&"saffron ".repeat(20));
         let new = message(&"paprika ".repeat(20));
         write_at(&file, old.as_bytes(), 100);
@@ -397,66 +526,232 @@ mod tests {
         );
     }
 
+    fn hits(db: &Db, word: &str) -> Vec<i64> {
+        store::lexical(db, OLD_KEY, word, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    #[test]
+    fn interrupted_old_first_index_preserves_attributable_rows_and_retires_them_with_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, old) = old_schema(root.path());
+        let file = root.path().join("chat%_.jsonl");
+        register_transcript(&old, OLD_KEY, "Ann", &file);
+        write_at(&file, message(&"cinnamon ".repeat(12)).as_bytes(), 100);
+        let doc = session_docs(&file).unwrap().pop().unwrap();
+        let id = old_document(&old, &doc, [1.0, 0.0]); // No cursor: interrupted after the docs committed.
+        old.execute_batch(
+            "INSERT INTO memory_docs (workspace, source, ref, text, ts) VALUES
+               ('/legacy', 'session', 'chat%_.jsonl:2#0', 'stale vanilla', 1),
+               ('/legacy', 'session', 'chat%_.jsonl:1#00', 'malformed pumpkin', 1),
+               ('/legacy', 'session', 'chat%_.jsonl:extra:1#0', 'unregistered nutmeg', 1),
+               ('/legacy', 'session', 'elsewhere/chat%_.jsonl:1#0', 'unqualified cumin', 1);",
+        )
+        .unwrap();
+
+        let db = upgrade(&state, old);
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
+        assert_eq!(
+            (count.inserted, count.updated, count.deleted, reads),
+            (0, 0, 1, 1)
+        );
+        assert_eq!(hits(&db, "cinnamon"), [id]);
+        assert!(hits(&db, "vanilla").is_empty());
+        assert_eq!(
+            store::vectors(&db, OLD_KEY, "fake").unwrap(),
+            [(id, vec![1.0, 0.0])]
+        );
+        assert_eq!(
+            sync_corpus(&db, OLD_KEY, true).unwrap(),
+            (SyncCount::default(), 0)
+        );
+
+        std::fs::remove_file(&file).unwrap();
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
+        assert_eq!((count.deleted, reads), (1, 0));
+        assert!(hits(&db, "cinnamon").is_empty());
+        assert_eq!(hits(&db, "pumpkin OR nutmeg OR cumin").len(), 3);
+    }
+
+    #[test]
+    fn rollback_cursor_write_refreshes_qualified_rows_and_reuses_the_matching_vector() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, old) = old_schema(root.path());
+        let file = root.path().join("chat.jsonl");
+        register_transcript(&old, OLD_KEY, "Ann", &file);
+        write_at(&file, message(&"cinnamon ".repeat(12)).as_bytes(), 100);
+        let doc = session_docs(&file).unwrap().pop().unwrap();
+        let id = old_document(&old, &doc, [1.0, 0.0]);
+        old_cursor(&old, &file);
+        let db = upgrade(&state, old);
+        assert_eq!(
+            sync_corpus(&db, OLD_KEY, true).unwrap(),
+            (SyncCount::default(), 0),
+            "an attributable qualified cursor reuses its unchanged transcript"
+        );
+        let before = store::doc(&db, OLD_KEY, id).unwrap().unwrap();
+
+        write_at(&file, message(&"lavender ".repeat(12)).as_bytes(), 200);
+        let replacement = session_docs(&file).unwrap().pop().unwrap();
+        let alias = old_document(db.conn(), &replacement, [0.0, 1.0]);
+        old_cursor(db.conn(), &file);
+        assert_ne!(id, alias);
+        assert_eq!(hits(&db, "lavender"), [alias]);
+        assert_eq!(hits(&db, "cinnamon"), [id]);
+
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
+        assert_eq!(
+            (count.inserted, count.updated, count.deleted, reads),
+            (0, 1, 1, 1)
+        );
+        assert_eq!(hits(&db, "lavender"), [id]);
+        assert!(hits(&db, "cinnamon").is_empty());
+        assert_eq!(
+            store::doc(&db, OLD_KEY, id).unwrap().unwrap().reference,
+            before.reference
+        );
+        assert_eq!(
+            store::vectors(&db, OLD_KEY, "fake").unwrap(),
+            [(id, vec![0.0, 1.0])]
+        );
+        assert_eq!(
+            sync_corpus(&db, OLD_KEY, true).unwrap(),
+            (SyncCount::default(), 0)
+        );
+
+        // An empty old read writes a cursor but no unqualified docs to discover.
+        write_at(&file, b"", 300);
+        old_cursor(db.conn(), &file);
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
+        assert_eq!((count.deleted, reads), (1, 1));
+        assert!(hits(&db, "lavender").is_empty());
+    }
+
+    #[test]
+    fn interrupted_rollback_first_read_reconciles_aliases_without_a_cursor() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, old) = old_schema(root.path());
+        let db = upgrade(&state, old);
+        let file = root.path().join("chat.jsonl:extra");
+        register_transcript(db.conn(), OLD_KEY, "Ann", &file);
+        write_at(&file, message(&"saffron ".repeat(12)).as_bytes(), 100);
+        let doc = session_docs(&file).unwrap().pop().unwrap();
+        let alias = old_document(db.conn(), &doc, [1.0, 0.0]);
+        assert_eq!(hits(&db, "saffron"), [alias]);
+        assert!(store::files(&db, OLD_KEY).unwrap().is_empty());
+
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
+        assert_eq!((count.inserted, count.deleted, reads), (1, 1, 1));
+        let qualified = hits(&db, "saffron");
+        assert_eq!(qualified.len(), 1);
+        assert_ne!(qualified[0], alias);
+        assert_eq!(
+            store::vectors(&db, OLD_KEY, "fake").unwrap(),
+            [(qualified[0], vec![1.0, 0.0])]
+        );
+    }
+
     #[test]
     fn ambiguous_legacy_chunks_survive_until_the_last_candidate_transcript_is_read() {
-        let (db, key) = test_db();
         let root = tempfile::tempdir().unwrap();
+        let (state, old) = old_schema(root.path());
         let name = "chat%_.jsonl";
         let paths = ["first", "second"].map(|dir| {
             let folder = root.path().join(dir);
             std::fs::create_dir(&folder).unwrap();
             let path = folder.join(name);
-            register_transcript(&db, &key, dir, &path);
-            db.conn()
-                .execute(
-                    "INSERT INTO memory_files (workspace, path, size, mtime, legacy_name)
-                     VALUES (?, ?, 1, 100, ?)",
-                    rusqlite::params![key, path.to_str().unwrap(), name],
-                )
-                .unwrap();
+            register_transcript(&old, OLD_KEY, dir, &path);
             path
         });
-        db.conn()
-            .execute(
-                "INSERT INTO memory_docs (workspace, source, ref, text, ts)
-                 VALUES (?, 'session', 'chat%_.jsonl:1#0', 'old chamomile', 1)",
-                [&key],
-            )
-            .unwrap();
-        write_at(
-            &paths[0],
-            message(&"lemongrass ".repeat(12)).as_bytes(),
-            100,
-        );
+        write_at(&paths[1], message(&"chamomile ".repeat(12)).as_bytes(), 90);
+        let doc = session_docs(&paths[1]).unwrap().pop().unwrap();
+        let alias = old_document(&old, &doc, [1.0, 0.0]); // Second path lost its first cursor.
         write_at(&paths[1], &[0xff], 100);
-        let (count, reads) = sync_corpus(&db, &key, true).unwrap();
+        write_at(&paths[0], message(&"lemongrass ".repeat(12)).as_bytes(), 100);
+        old_cursor(&old, &paths[0]); // A cursor alone is not proof of ownership.
+        let db = upgrade(&state, old);
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
         assert_eq!((count.inserted, count.deleted, reads), (1, 0, 1));
+        assert_eq!(hits(&db, "chamomile"), [alias]);
+        let first = store::doc(&db, OLD_KEY, hits(&db, "lemongrass")[0])
+            .unwrap()
+            .unwrap();
+        assert_ne!(first.id, alias);
         assert_eq!(
-            store::lexical(&db, &key, "\"chamomile\"", 10)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            store::files(&db, &key)
-                .unwrap()
-                .get(paths[1].to_str().unwrap()),
-            Some(&None)
+            sync_corpus(&db, OLD_KEY, true).unwrap(),
+            (SyncCount::default(), 0),
+            "retry the unreadable file without rereading the independently qualified path"
         );
 
         write_at(&paths[1], message(&"spearmint ".repeat(12)).as_bytes(), 100);
-        let (count, reads) = sync_corpus(&db, &key, true).unwrap();
+        let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
         assert_eq!((count.inserted, count.deleted, reads), (1, 1, 1));
+        assert!(hits(&db, "chamomile").is_empty());
+        let second = store::doc(&db, OLD_KEY, hits(&db, "spearmint")[0])
+            .unwrap()
+            .unwrap();
+        assert_ne!(first.reference, second.reference);
+        assert_ne!(first.id, second.id);
+        assert!(store::vectors(&db, OLD_KEY, "fake").unwrap().is_empty());
+    }
+
+    #[test]
+    fn predecessor_forget_and_clear_remove_qualified_docs_without_crossing_paths_or_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, old) = old_schema(root.path());
+        let paths = ["cinnamon", "lavender"].map(|word| {
+            let folder = root.path().join(word);
+            std::fs::create_dir(&folder).unwrap();
+            let path = folder.join("chat.jsonl");
+            register_transcript(&old, OLD_KEY, word, &path);
+            write_at(
+                &path,
+                message(&format!("{word} ").repeat(12)).as_bytes(),
+                100,
+            );
+            path
+        });
+        let db = upgrade(&state, old);
+        assert_eq!(sync_corpus(&db, OLD_KEY, true).unwrap().1, 2);
+        let survivor = store::doc(&db, OLD_KEY, hits(&db, "lavender")[0])
+            .unwrap()
+            .unwrap();
+        db.conn()
+            .execute(
+                "DELETE FROM sessions WHERE workspace=? AND name='cinnamon'",
+                [OLD_KEY],
+            )
+            .unwrap();
+
+        old_forget(db.conn(), &paths[0]);
+        assert!(hits(&db, "cinnamon").is_empty());
+        assert_eq!(hits(&db, "lavender"), [survivor.id]);
         assert_eq!(
-            store::lexical(&db, &key, "\"chamomile\"", 10).unwrap(),
-            Vec::<(i64, f64)>::new()
+            sync_corpus(&db, OLD_KEY, true).unwrap(),
+            (SyncCount::default(), 0)
         );
-        assert_eq!(
-            store::lexical(&db, &key, "\"lemongrass\" OR \"spearmint\"", 10)
-                .unwrap()
-                .len(),
-            2
-        );
+
+        db.conn()
+            .execute(
+                "INSERT INTO memory_docs (workspace, source, ref, text, ts)
+                 VALUES (?, 'retain', 'pin#0', 'reviewed', 1)",
+                [OLD_KEY],
+            )
+            .unwrap();
+        // Predecessor's disabled branch forgets every cursor, then clears the source.
+        old_forget(db.conn(), &paths[1]);
+        old_sync_empty(db.conn(), "");
+        assert!(hits(&db, "lavender").is_empty());
+        assert_eq!(hits(&db, "reviewed").len(), 1);
+        assert!(store::files(&db, OLD_KEY).unwrap().is_empty());
+        assert_eq!(sync_corpus(&db, OLD_KEY, true).unwrap().1, 1);
+        let reindexed = store::doc(&db, OLD_KEY, hits(&db, "lavender")[0])
+            .unwrap()
+            .unwrap();
+        assert_ne!(reindexed.reference, survivor.reference);
     }
 
     /// Every session that recorded a transcript is in the corpus: the index never refuses one on a count, or a long

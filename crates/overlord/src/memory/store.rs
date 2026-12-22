@@ -328,11 +328,11 @@ pub fn counts(
 /// The latest successfully indexed size and mtime.
 pub(super) type FileStamp = (i64, f64);
 
-/// The indexed paths; a legacy cursor with ambiguous ownership requires a fresh read even if unchanged.
+/// The indexed paths; only a stamp for qualified docs can skip a read.
 pub(super) fn files(db: &Db, key: &str) -> Result<HashMap<String, Option<FileStamp>>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT path, size, mtime, legacy_name IS NULL FROM memory_files WHERE workspace=?",
-    )?;
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT path, size, mtime, qualified FROM memory_files WHERE workspace=?")?;
     let rows = stmt.query_map([key], |r| {
         let stamp = if r.get(3)? {
             Some((r.get(1)?, r.get(2)?))
@@ -342,6 +342,30 @@ pub(super) fn files(db: &Db, key: &str) -> Result<HashMap<String, Option<FileSta
         Ok((r.get(0)?, stamp))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Old-format refs can be left by migration or by a rolled-back writer, even before its cursor.
+pub(super) fn legacy_aliases(db: &Db, key: &str) -> Result<HashMap<String, Vec<String>>, Error> {
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT name, ref FROM memory_legacy_session_docs WHERE workspace=?")?;
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    let rows = stmt.query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    for row in rows {
+        let (name, reference) = row?;
+        groups.entry(name).or_default().push(reference);
+    }
+    Ok(groups)
+}
+
+/// Remember a possibly shared alias's unreadable path even if the old writer left no cursor.
+pub(super) fn remember_unreadable(db: &Db, key: &str, path: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, 0, 0)
+         ON CONFLICT (workspace, path) DO NOTHING",
+        params![key, path],
+    )?;
+    Ok(())
 }
 
 fn file_prefix(id: i64) -> String {
@@ -356,77 +380,93 @@ pub(super) fn sync_file(
     path: &str,
     (size, mtime): FileStamp,
     mut docs: Vec<Doc>,
+    aliases: &[String],
 ) -> Result<SyncCount, Error> {
     db.tx(|conn| {
-        let existing: Option<(i64, Option<String>)> = conn
+        let existing = conn
             .query_row(
-                "UPDATE memory_files SET size=?3, mtime=?4 WHERE workspace=?1 AND path=?2
-                 RETURNING id, legacy_name",
+                "UPDATE memory_files SET size=?3, mtime=?4, qualified=0 WHERE workspace=?1 AND path=?2
+                 RETURNING id",
                 params![key, path, size, mtime],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?;
-        let (id, legacy) = if let Some(existing) = existing {
-            existing
-        } else {
-            let id = conn.query_row(
+        let id = match existing {
+            Some(id) => id,
+            None => conn.query_row(
                 "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, ?, ?)
                  RETURNING id",
                 params![key, path, size, mtime],
                 |r| r.get(0),
-            )?;
-            (id, None)
+            )?,
         };
         let prefix = file_prefix(id);
         for doc in &mut docs {
             doc.reference.insert_str(0, &prefix);
         }
-        let mut count = sync_slice(conn, key, Source::Session, &prefix, &docs)?;
-        if let Some(name) = legacy {
-            conn.execute("UPDATE memory_files SET legacy_name=NULL WHERE id=?", [id])?;
-            count.deleted += clear_legacy(conn, key, &name)?;
+        let count = sync_slice(conn, key, Source::Session, &prefix, &docs)?;
+        if !docs.is_empty() && !aliases.is_empty() {
+            // An embedding of identical text is reusable even if the old row's path was ambiguous.
+            let mut reuse = conn.prepare(
+                "UPDATE memory_docs AS current SET embedding=legacy.embedding, embedding_model=legacy.embedding_model
+                 FROM memory_docs AS legacy
+                 WHERE legacy.workspace=?1 AND legacy.source='session' AND legacy.ref=?2
+                   AND current.workspace=?1 AND current.source='session' AND current.ref=?3 || ?2
+                   AND current.text=legacy.text AND current.embedding IS NULL AND legacy.embedding IS NOT NULL",
+            )?;
+            for reference in aliases {
+                reuse.execute(params![key, reference, prefix])?;
+            }
         }
+        conn.execute("UPDATE memory_files SET qualified=1 WHERE id=?", [id])?;
         Ok(count)
     })
 }
 
-/// Remove the cursor and only the rows belonging to its exact path.
-pub(super) fn forget_file(db: &Db, key: &str, path: &str) -> Result<SyncCount, Error> {
+/// Retire removed paths together with the legacy rows for which no candidate is unreadable.
+pub(super) fn retire_files<'a>(
+    db: &Db,
+    key: &str,
+    gone: &[String],
+    aliases: impl Iterator<Item = &'a str>,
+) -> Result<SyncCount, Error> {
+    let mut aliases = aliases.peekable();
+    if gone.is_empty() && aliases.peek().is_none() {
+        return Ok(SyncCount::default());
+    }
     db.tx(|conn| {
-        let file: Option<(i64, Option<String>)> = conn
-            .query_row(
-                "DELETE FROM memory_files WHERE workspace=? AND path=? RETURNING id, legacy_name",
-                params![key, path],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((id, legacy)) = file else {
-            return Ok(SyncCount::default());
-        };
-        let mut count = sync_slice(conn, key, Source::Session, &file_prefix(id), &[])?;
-        if let Some(name) = legacy {
-            count.deleted += clear_legacy(conn, key, &name)?;
+        let mut count = SyncCount::default();
+        for path in gone {
+            let id = conn
+                .query_row(
+                    "SELECT id FROM memory_files WHERE workspace=? AND path=?",
+                    params![key, path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = id {
+                // Delete explicitly to count docs; predecessor deletes get the same scope via the trigger.
+                count.add(sync_slice(conn, key, Source::Session, &file_prefix(id), &[])?);
+                conn.execute("DELETE FROM memory_files WHERE id=?", [id])?;
+            }
+        }
+        if aliases.peek().is_some() {
+            let mut delete = conn.prepare(
+                "DELETE FROM memory_docs WHERE workspace=? AND source='session' AND ref=?",
+            )?;
+            for reference in aliases {
+                count.deleted += delete.execute(params![key, reference])?;
+            }
         }
         Ok(count)
     })
-}
-
-/// Pre-upgrade chunks from a shared basename have no provable owner. Keep them until every
-/// candidate path was successfully read or removed. A longer basename containing `:` is not a match.
-fn clear_legacy(conn: &Connection, key: &str, name: &str) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM memory_docs
-         WHERE workspace=?1 AND source='session' AND ref>=?2 AND ref<?3
-           AND instr(substr(ref, length(?2) + 1), ':')=0
-           AND NOT EXISTS (SELECT 1 FROM memory_files WHERE workspace=?1 AND legacy_name=?4)",
-        params![key, format!("{name}:"), format!("{name};"), name],
-    )
 }
 
 pub(super) fn clear_files(db: &Db, key: &str) -> Result<SyncCount, Error> {
     db.tx(|conn| {
+        let count = sync_slice(conn, key, Source::Session, "", &[])?;
         conn.execute("DELETE FROM memory_files WHERE workspace=?", [key])?;
-        sync_slice(conn, key, Source::Session, "", &[])
+        Ok(count)
     })
 }
 
@@ -693,11 +733,11 @@ mod tests {
             )
             .unwrap();
         let path = "/s/1.jsonl";
-        sync_file(&db, &key, path, (10, 2.5), vec![]).unwrap();
-        sync_file(&db, "/v", path, (15, 2.5), vec![]).unwrap();
-        sync_file(&db, &key, path, (20, 3.5), vec![]).unwrap();
+        sync_file(&db, &key, path, (10, 2.5), vec![], &[]).unwrap();
+        sync_file(&db, "/v", path, (15, 2.5), vec![], &[]).unwrap();
+        sync_file(&db, &key, path, (20, 3.5), vec![], &[]).unwrap();
         assert_eq!(files(&db, &key).unwrap().get(path), Some(&Some((20, 3.5))));
-        forget_file(&db, &key, path).unwrap();
+        retire_files(&db, &key, &[path.to_owned()], std::iter::empty()).unwrap();
         assert!(files(&db, &key).unwrap().is_empty());
         assert_eq!(files(&db, "/v").unwrap().get(path), Some(&Some((15, 2.5))));
     }
