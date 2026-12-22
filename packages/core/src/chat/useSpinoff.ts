@@ -16,13 +16,48 @@ export const SPINOFF_PING_MS = 30_000;
 
 type Action =
   | { readonly type: "frame"; readonly frame: SessionEventFrame; readonly at: number }
-  | { readonly type: "sent"; readonly text: string; readonly at: number };
+  | { readonly type: "submit"; readonly at: number }
+  | { readonly type: "settled"; readonly admitted: boolean }
+  | { readonly type: "reset" };
 
-function reduce(state: ChatState, action: Action): ChatState {
-  if (action.type === "frame") {
-    return fold(state, action.frame, action.at);
+type ForkTurn = {
+  readonly chat: ChatState;
+  readonly submitting: boolean;
+  readonly optimisticStart: number | null;
+};
+
+function initialTurn(): ForkTurn {
+  return { chat: initial([]), optimisticStart: null, submitting: false };
+}
+
+function reduce(state: ForkTurn, action: Action): ForkTurn {
+  switch (action.type) {
+    case "frame": {
+      const { at, frame } = action;
+      const chat = fold(state.chat, frame, at);
+      // An idle hello can belong to the initial connection just before the prompt arrived.
+      const turnReported =
+        (frame.event === "agent" &&
+          (frame.data?.type === "agent_start" || frame.data?.type === "agent_end")) ||
+        (frame.event === "overlord" &&
+          frame.data.type === "hello" &&
+          (frame.data.busy || !state.submitting));
+      const optimisticStart = turnReported ? null : state.optimisticStart;
+      return chat === state.chat && optimisticStart === state.optimisticStart
+        ? state
+        : { ...state, chat, optimisticStart };
+    }
+    case "submit":
+      return { ...state, optimisticStart: action.at, submitting: true };
+    case "settled":
+      return {
+        ...state,
+        optimisticStart: action.admitted ? state.optimisticStart : null,
+        submitting: false,
+      };
+    case "reset":
+      return initialTurn();
   }
-  return { ...state, busy: true, startedAt: action.at };
 }
 
 /** What `useSpinoff` hands the window. */
@@ -31,6 +66,8 @@ export type SpinoffChat = {
   readonly chat: ChatState;
   /** The fork is running and listening: a message can be sent. */
   readonly ready: boolean;
+  /** A submitted prompt is still awaiting admission. */
+  readonly submitting: boolean;
   /** Why the fork could not open, or the last send failed; null otherwise. */
   readonly error: string | null;
   readonly send: (message: string) => Promise<boolean>;
@@ -51,7 +88,6 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const id = useRef<string | null>(null);
-  const closed = useRef(false);
 
   useEffect(() => {
     // One fork per run of this effect; `attempt` makes a retry a new run.
@@ -61,6 +97,7 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
     let stopPinging = (): void => undefined;
     setError(null);
     setReady(false);
+    dispatch({ type: "reset" });
     openSpinoff(project, session).then(
       (opened) => {
         if (!live) {
@@ -70,8 +107,16 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
         id.current = opened;
         stream = joinSpinoffStream(opened, {
           onError: () => undefined,
-          onFrame: (frame) => dispatch({ at: Date.now(), frame, type: "frame" }),
-          onOpen: () => setReady(true),
+          onFrame: (frame) => {
+            if (id.current === opened) {
+              dispatch({ at: Date.now(), frame, type: "frame" });
+            }
+          },
+          onOpen: () => {
+            if (id.current === opened) {
+              setReady(true);
+            }
+          },
         });
         const timer = globalThis.setInterval(() => {
           void pingSpinoff(opened).catch(() => undefined);
@@ -90,7 +135,7 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
       stopPinging();
       const opened = id.current;
       id.current = null;
-      if (opened !== null && !closed.current) {
+      if (opened !== null) {
         void closeSpinoff(opened).catch(() => undefined);
       }
     };
@@ -102,12 +147,18 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
       return false;
     }
     setError(null);
-    dispatch({ at: Date.now(), text: message, type: "sent" });
+    dispatch({ at: Date.now(), type: "submit" });
     try {
       await promptSpinoff(opened, message);
+      if (id.current === opened) {
+        dispatch({ admitted: true, type: "settled" });
+      }
       return true;
     } catch (thrown) {
-      setError(messageOf(thrown));
+      if (id.current === opened) {
+        dispatch({ admitted: false, type: "settled" });
+        setError(messageOf(thrown));
+      }
       return false;
     }
   }, []);
@@ -120,7 +171,6 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
   }, []);
 
   const close = useCallback(async () => {
-    closed.current = true;
     const opened = id.current;
     id.current = null;
     if (opened !== null) {
@@ -130,5 +180,17 @@ export function useSpinoff(project: string, session: string): SpinoffChat {
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  return { chat, close, error, ready, retry, send, stop };
+  return {
+    chat:
+      optimisticStart === null || chat.busy
+        ? chat
+        : { ...chat, busy: true, startedAt: optimisticStart },
+    close,
+    error,
+    ready,
+    retry,
+    send,
+    stop,
+    submitting,
+  };
 }

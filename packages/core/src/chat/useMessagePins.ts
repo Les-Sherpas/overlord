@@ -13,8 +13,8 @@ export function useMessagePins(project: string): readonly MessagePin[] | null {
 }
 
 /**
- * Pins and unpins one workspace's messages. The list shows the change at once and reads again when the request settles;
- * a refused request puts the list back as it was.
+ * Pins and unpins one workspace's messages. Only confirmed pins enter the list: their IDs are needed to unpin them.
+ * An unpin disappears at once; a refused request puts the list back as it was.
  */
 export function usePinMessage(project: string) {
   const queryClient = useQueryClient();
@@ -23,24 +23,13 @@ export function usePinMessage(project: string) {
   const settle = () => queryClient.invalidateQueries({ queryKey: key });
   const pinning = useMutation({
     mutationFn: async (body: PinBody) => (await pinMessage(project, body)).data,
-    onError: (_error, _body, before) => queryClient.setQueryData(key, before),
-    onMutate: async (body) => {
+    onSuccess: async (saved) => {
       await queryClient.cancelQueries({ queryKey: key });
-      const before = queryClient.getQueryData<readonly MessagePin[]>(key);
-      const optimistic: MessagePin = {
-        author: body.author,
-        entry_key: body.entry_key,
-        id: `pending:${body.session}:${body.entry_key}`,
-        lens_id: body.lens_id ?? null,
-        pinned_ts: Date.now() / 1000,
-        said_ts: body.said_ts ?? null,
-        session: body.session,
-        text: body.text,
-      };
-      queryClient.setQueryData<readonly MessagePin[]>(key, [optimistic, ...(before ?? [])]);
-      return before;
+      queryClient.setQueryData<readonly MessagePin[]>(key, (before) =>
+        before?.some((pin) => pin.id === saved.id) ? before : [saved, ...(before ?? [])],
+      );
     },
-    onSettled: settle,
+    onSettled: () => void settle(),
   });
   const unpinning = useMutation({
     mutationFn: async (id: string) => (await unpinMessage(project, id)).data,
@@ -60,6 +49,7 @@ export function usePinMessage(project: string) {
     isPinned: (session: string, entryKey: string) => pinOf(pins, session, entryKey) !== undefined,
     pinOf: (session: string, entryKey: string) => pinOf(pins, session, entryKey),
     pin: (body: PinBody) => pinning.mutate(body),
+    isPinning: pinning.isPending,
     unpin: (id: string) => unpinning.mutate(id),
   };
 }

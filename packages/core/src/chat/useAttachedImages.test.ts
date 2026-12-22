@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ImageContent } from "@overlord/api/client/types.gen";
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Images from "./images";
 import { type Previews, useAttachedImages } from "./useAttachedImages";
@@ -45,6 +46,23 @@ beforeEach(() => {
 });
 
 describe("the images a prompt carries", () => {
+  it("keeps a restored draft image usable through StrictMode's effect replay", async () => {
+    const { previews, revoked } = fakePreviews();
+    const file = png("kept");
+    const { result, unmount } = renderHook(
+      () => useAttachedImages(vi.fn(), canvas, previews, [file]),
+      { wrapper: StrictMode },
+    );
+    await act(async () => encodings.at(-1)?.resolve(content("kept")));
+    const preview = result.current.images[0]?.preview;
+    expect(result.current.images).toMatchObject([{ content: content("kept") }]);
+    expect(result.current.blobs()).toEqual([file]);
+    expect(revoked).not.toContain(preview);
+
+    await act(async () => unmount());
+    expect(revoked).toContain(preview);
+  });
+
   it("shows a pasted image with its local preview at once, preparing, then ready", async () => {
     const { previews } = fakePreviews();
     const { result } = renderHook(() => useAttachedImages(vi.fn(), canvas, previews));

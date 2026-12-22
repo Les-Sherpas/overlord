@@ -45,6 +45,9 @@ export function useAttachedImages(
   initial: readonly Blob[] = [],
 ): AttachedImages {
   const [images, setImages] = useState<readonly AttachedImage[]>([]);
+  // The platform owns a preview for its whole lifetime, including effect replay.
+  const [previewOwner] = useState(() => previews);
+  const active = useRef(false);
   // As the last change left them, ahead of the render: work that settles later reads what the others did meanwhile.
   const latest = useRef<readonly AttachedImage[]>([]);
   const nextId = useRef(0);
@@ -54,11 +57,11 @@ export function useAttachedImages(
     latest.current = next;
     setImages(next);
   };
-  const present = (id: number) => latest.current.some((image) => image.id === id);
+  const present = (id: number) => active.current && latest.current.some((image) => image.id === id);
   const take = (ids: ReadonlySet<number>) => {
     for (const image of latest.current) {
       if (ids.has(image.id)) {
-        previews.revoke(image.preview);
+        previewOwner.revoke(image.preview);
         sources.current.delete(image.id);
         digests.current.delete(image.id);
       }
@@ -143,6 +146,25 @@ export function useAttachedImages(
     [],
   );
 
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      const released = latest.current;
+      if (released.length === 0) {
+        return;
+      }
+      // StrictMode cleans up and immediately sets up again without releasing the draft or its preview URLs.
+      queueMicrotask(() => {
+        if (!active.current) {
+          for (const image of released) {
+            previewOwner.revoke(image.preview);
+          }
+        }
+      });
+    };
+  }, [previewOwner]);
+
   // Once, on mount: the draft's images are the ones this mount starts with, never attached again on a later render.
   const restored = useRef(false);
   useEffect(() => {
@@ -151,15 +173,6 @@ export function useAttachedImages(
       attach(initial);
     }
   });
-
-  useEffect(
-    () => () => {
-      for (const image of latest.current) {
-        previews.revoke(image.preview);
-      }
-    },
-    [previews],
-  );
 
   return {
     attach,
