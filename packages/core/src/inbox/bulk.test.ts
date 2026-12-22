@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { zTodo } from "@overlord/api/client/zod.gen";
+import { serve } from "@overlord/api/testing/fakeOverlordd";
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
+import type { Act } from "../panel/actions";
 import { Ctx } from "../panel/context";
 import { useBulkTodoActions } from "./bulk";
 import { INBOX_VIEW } from "./view";
@@ -37,10 +41,22 @@ it("does not dispatch or clear for a matching action whose selection was revoked
   const { setState } = result.current;
   authorized = false;
   setState("done");
+  await pending;
+  expect(calls).toEqual([]);
   expect(dispatch).not.toHaveBeenCalled();
   expect(clear).not.toHaveBeenCalled();
+
   authorized = true;
   setState("done");
+  await pending;
+  expect(calls).toEqual([
+    expect.objectContaining({ method: "GET", path: "/api/todos/ids" }),
+    expect.objectContaining({
+      body: { action: "state", ids: [id], state: "done" },
+      method: "POST",
+      path: "/api/todos/bulk",
+    }),
+  ]);
   expect(dispatch).toHaveBeenCalledOnce();
   expect(clear).toHaveBeenCalledOnce();
 });

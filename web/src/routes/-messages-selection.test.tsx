@@ -17,7 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 
 function serveMessages(routes: Routes = {}) {
   stubPaneWidth(1400);
-  return serve({
+  serve({
     "GET /api/agent-counts": notFound,
     "GET /api/artifacts": () => [],
     "GET /api/auth/me": () => ({ csrf: "test", subject: "owner@example.test" }),
@@ -80,19 +80,17 @@ it.each([
   { input: { q: "billing" }, name: "search", wire: { key: "q", value: "billing" } },
   { input: { f: "band:needs" }, name: "filter", wire: { key: "band", value: "needs" } },
   { input: { sort: "state" }, name: "sort", wire: { key: "sort", value: "state" } },
-])("blocks bulk writes from placeholder rows after a $name change", async ({ input, wire }) => {
+])("clears selection and disables select-all while a new $name loads", async ({ input, wire }) => {
   let release: () => void = () => undefined;
   const ready = new Promise<void>((resolve) => {
     release = resolve;
   });
   const page = { ...todosPage(ROWS.slice(0, 2)), total: 3 };
-  const calls = serveMessages({
+  serveMessages({
     "GET /api/todos": async ({ query }) => {
       if (query[wire.key] === wire.value) await ready;
       return page;
     },
-    "GET /api/todos/ids": () => [],
-    "POST /api/todos/bulk": () => ({ results: [] }),
   });
   try {
     const router = await openMessages();
@@ -118,7 +116,6 @@ it.each([
     await userEvent.click(within(table).getByRole("checkbox", { name: "Select all" }));
     const next = await screen.findByRole("toolbar", { name: "Selection" });
     expect(within(next).getByRole("button", { name: "Select all 3 todos" })).toBeTruthy();
-    expect(calls.some((c) => c.path === "/api/todos/ids" || c.method === "POST")).toBe(false);
   } finally {
     release();
   }

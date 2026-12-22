@@ -42,6 +42,21 @@ const BOARD: SettingDecl = {
   title: "Board",
   type: "text",
 };
+const PROJECTS = [
+  { detail: "acme/4", label: "Product board", value: "acme/4" },
+  { detail: "acme/12", label: "Platform board", value: "acme/12" },
+  { detail: "acme/14", label: "Roadmap", value: "acme/14" },
+];
+const UNSET_TOKEN: PluginGithubTokenView = {
+  classic: false,
+  hint: null,
+  login: null,
+  missing: [],
+  problem: null,
+  scopes: [],
+  secret: "perso/PLUGIN_EXAMPLE",
+  set: false,
+};
 
 function settingPlugin(settings: SettingDecl[], github = false): PluginsView {
   return {
@@ -52,6 +67,35 @@ function settingPlugin(settings: SettingDecl[], github = false): PluginsView {
       settings,
     })),
   };
+}
+
+function renderBoard(saved: string) {
+  return renderPane(settingPlugin([BOARD]), {
+    "GET /api/plugins/:id/settings": () => ({ values: { board: null } }),
+    "GET /api/plugins/:id/settings/board/suggestions": () => ({
+      notes: [],
+      problems: [],
+      suggestions: PROJECTS,
+    }),
+    "PUT /api/plugins/:id/settings/board": () => ({ values: { board: saved } }),
+  });
+}
+
+async function expectAcknowledged(
+  input: HTMLInputElement,
+  save: HTMLButtonElement,
+  saved: string,
+  edit: string,
+) {
+  expect(input.value).toBe(saved);
+  // An unchanged draft and a pending write both disable Save. A fresh edit lets it
+  // re-enable only after settlement, and returning to the saved value makes it clean.
+  await userEvent.clear(input);
+  await userEvent.type(input, edit);
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await userEvent.clear(input);
+  await userEvent.type(input, saved);
+  expect(save.disabled).toBe(true);
 }
 
 afterEach(() => cleanup());
@@ -86,13 +130,14 @@ describe("plugin settings", () => {
 
     await userEvent.type(input, "NOTE ", { initialSelectionEnd: 0, initialSelectionStart: 0 });
     await userEvent.click(save);
-    await waitFor(() => expect(screen.queryByText(/The label must start/u)).toBeNull());
-    await waitFor(() => expect(save.disabled).toBe(true));
-    expect(input.value).toBe("NOTE draft");
-    expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
-      { value: "draft" },
-      { value: "NOTE draft" },
-    ]);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+        { value: "draft" },
+        { value: "NOTE draft" },
+      ]),
+    );
+    await expectAcknowledged(input, save, "NOTE draft", "Note another");
+    expect(screen.queryByText(/The label must start/u)).toBeNull();
   });
 
   it("keeps the submitted label visible while saving and does not erase subsequent typing", async () => {
@@ -128,6 +173,46 @@ describe("plugin settings", () => {
     expect(input.value).toBe("Note next");
   });
 
+  it("narrows the board suggestions as the user types and saves the keyboard pick", async () => {
+    const calls = renderBoard("acme/14");
+    const board = await screen.findByRole<HTMLInputElement>("combobox", { name: "Board" });
+    await waitFor(() => expect(board.disabled).toBe(false));
+    await userEvent.click(board);
+    expect(await screen.findAllByRole("option")).toHaveLength(3);
+    await userEvent.type(board, "roadmap");
+    const options = screen.getAllByRole("option");
+    expect(options).toEqual([screen.getByRole("option", { name: /Roadmap/u })]);
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: { value: "acme/14" },
+          path: "/api/plugins/reference%40overlord/settings/board",
+          query: { project: PROJECT },
+        }),
+      ]),
+    );
+  });
+
+  it("saves a typed owner and board number that no suggestion lists", async () => {
+    const calls = renderBoard("other/7");
+    const board = await screen.findByRole<HTMLInputElement>("combobox", { name: "Board" });
+    await waitFor(() => expect(board.disabled).toBe(false));
+    await userEvent.type(board, "other/7");
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(board.value).toBe("other/7");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: { value: "other/7" },
+          path: "/api/plugins/reference%40overlord/settings/board",
+        }),
+      ]),
+    );
+  });
+
   it("keeps a picked board as a retryable draft when its write is refused", async () => {
     let saved = "acme/4";
     let refuse = true;
@@ -157,26 +242,18 @@ describe("plugin settings", () => {
 
     refuse = false;
     await userEvent.click(save);
-    await waitFor(() => expect(screen.queryByText(/Board not available/u)).toBeNull());
-    await waitFor(() => expect(save.disabled).toBe(true));
-    expect(input.value).toBe("acme/12");
-    expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
-      { value: "acme/12" },
-      { value: "acme/12" },
-    ]);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+        { value: "acme/12" },
+        { value: "acme/12" },
+      ]),
+    );
+    await expectAcknowledged(input, save, "acme/12", "acme/13");
+    expect(screen.queryByText(/Board not available/u)).toBeNull();
   });
 
   it("opens a blank GitHub token field after Cancel and after a successful save", async () => {
-    let token: PluginGithubTokenView = {
-      classic: false,
-      hint: null,
-      login: null,
-      missing: [],
-      problem: null,
-      scopes: [],
-      secret: "perso/PLUGIN_EXAMPLE",
-      set: false,
-    };
+    let token = UNSET_TOKEN;
     renderPane(settingPlugin([], true), {
       "GET /api/plugins/:id/settings": () => ({ values: {} }),
       "GET /api/plugins/:id/github-token": () => token,
@@ -189,7 +266,9 @@ describe("plugin settings", () => {
     await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
     await userEvent.click(open);
     const first = within(await screen.findByRole("dialog"));
-    await userEvent.type(first.getByLabelText("Token"), "example only");
+    const field = first.getByLabelText<HTMLInputElement>("Token");
+    expect(field.type).toBe("password");
+    await userEvent.type(field, "example only");
     await userEvent.click(first.getByRole("button", { name: "Cancel" }));
 
     await userEvent.click(screen.getByRole("button", { name: "Set token" }));
@@ -206,6 +285,35 @@ describe("plugin settings", () => {
     const third = within(await screen.findByRole("dialog"));
     expect(third.getByLabelText<HTMLInputElement>("Token").value).toBe("");
     expect(third.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(true);
+  });
+
+  it("removes a set token only after confirming removal", async () => {
+    let token: PluginGithubTokenView = {
+      ...UNSET_TOKEN,
+      classic: true,
+      hint: "only",
+      login: "example-reader",
+      missing: ["read:project"],
+      scopes: ["repo"],
+      set: true,
+    };
+    const calls = renderPane(settingPlugin([], true), {
+      "GET /api/plugins/:id/settings": () => ({ values: {} }),
+      "GET /api/plugins/:id/github-token": () => token,
+      "DELETE /api/plugins/:id/github-token": () => {
+        token = UNSET_TOKEN;
+        return token;
+      },
+    });
+    expect(await screen.findByText(/This token lacks read:project/u)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    await userEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([
+      expect.objectContaining({ path: "/api/plugins/reference%40overlord/github-token" }),
+    ]);
   });
 
   it.each([
