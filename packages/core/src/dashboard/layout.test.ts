@@ -16,7 +16,7 @@ const TALL_TWO = () => ({ h: 2, w: 1 });
 
 describe("repair", () => {
   it("puts new cards in the first free cell, left to right then down", () => {
-    const layout = repair({}, ["tasks", "week", "merge"], TALL_TWO);
+    const { visible: layout } = repair({}, ["tasks", "week", "merge"], TALL_TWO);
     expect(layout.tasks).toEqual({ col: 0, h: 2, row: 0, w: 1 });
     expect(layout.week).toEqual({ col: 1, h: 2, row: 0, w: 1 });
     expect(layout.merge).toEqual({ col: 0, h: 2, row: 2, w: 1 });
@@ -27,7 +27,7 @@ describe("repair", () => {
       gone: { col: 0, h: 2, row: 0, w: 1 },
       week: { col: 1, h: 1, row: 4, w: 1 },
     };
-    const layout = repair(stored, ["week", "tasks"], TALL_TWO);
+    const { visible: layout } = repair(stored, ["week", "tasks"], TALL_TWO);
     expect(layout.week).toEqual({ col: 1, h: 1, row: 4, w: 1 });
     expect(layout.tasks).toEqual({ col: 0, h: 2, row: 0, w: 1 });
     expect(layout.gone).toBeUndefined();
@@ -36,9 +36,22 @@ describe("repair", () => {
   it("places new and overlapping visible cards around a reserved rectangle", () => {
     const reserved = [{ col: 0, h: 2, row: 0, w: 1 }];
     const stored = { week: { col: 0, h: 1, row: 1, w: 1 } };
-    expect(repair(stored, ["week", "merge"], TALL_TWO, reserved)).toEqual({
+    expect(repair(stored, ["week", "merge"], TALL_TWO, reserved).visible).toEqual({
       merge: { col: 0, h: 2, row: 2, w: 1 },
       week: { col: 1, h: 2, row: 0, w: 1 },
+    });
+  });
+
+  it("can start a card at row 999, but reports a card that would have to start below it", () => {
+    const reserved = Array.from({ length: 42 }, (_, index) => ({
+      col: 0,
+      h: index === 41 ? 15 : 24,
+      row: 24 * index,
+      w: 2,
+    }));
+    expect(repair({}, ["a", "b"], () => ({ h: 2, w: 2 }), reserved)).toEqual({
+      unplaced: ["b"],
+      visible: { a: { col: 0, h: 2, row: 999, w: 2 } },
     });
   });
 
@@ -47,13 +60,13 @@ describe("repair", () => {
       a: { col: 0, h: 2, row: 0, w: 2 },
       b: { col: 1, h: 1, row: 1, w: 1 },
     };
-    const layout = repair(stored, ["a", "b"], () => ({ h: 1, w: 1 }));
+    const { visible: layout } = repair(stored, ["a", "b"], () => ({ h: 1, w: 1 }));
     expect(layout.a).toEqual(stored.a);
     expect(overlaps(layout.a as never, layout.b as never)).toBe(false);
   });
 
   it("forces an out-of-grid stored cell back into two columns", () => {
-    const layout = repair({ a: { col: 1, h: 1, row: 0, w: 2 } }, ["a"], TALL_TWO);
+    const { visible: layout } = repair({ a: { col: 1, h: 1, row: 0, w: 2 } }, ["a"], TALL_TWO);
     expect(layout.a).toEqual({ col: 0, h: 1, row: 0, w: 2 });
   });
 });

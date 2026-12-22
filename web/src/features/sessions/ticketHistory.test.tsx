@@ -513,6 +513,65 @@ describe("the ticket's history", () => {
     expect(within(list).getByText("Queued the build.")).toBeTruthy();
   });
 
+  it("keeps focused controls and expansion as an older page and a live refresh extend a run", async () => {
+    const routine = (id: number, text: string) => entry({ id, text, tier: "routine" });
+    let head = 3;
+    let newest = [
+      { ...routine(3, "Prepared the build."), detail: "Checked the inputs." },
+      routine(2, "Queued."),
+    ];
+    serve({
+      "GET /api/tickets/:slug/history": ({ query }) => ({
+        entries: query.before === undefined ? newest : [routine(1, "Received.")],
+        head,
+        next_before: query.before === undefined ? "1" : null,
+      }),
+    });
+    const { moveHead } = drawPanel(head);
+    const list = await screen.findByRole("region", { name: /History/u });
+    const fold = await within(list).findByRole("button", { name: /^2 routine events/u });
+    await userEvent.click(fold);
+    fireEvent.scroll(list);
+    expect(await within(list).findByRole("button", { name: /^3 routine events/u })).toBe(fold);
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getByText("Received.")).toBeTruthy();
+
+    const details = within(list).getByRole("button", { name: "More" });
+    await userEvent.click(details);
+    head = 4;
+    newest = [routine(4, "Started."), ...newest];
+    moveHead(head);
+    expect(await within(list).findByRole("button", { name: /^4 routine events/u })).toBe(fold);
+    expect(document.activeElement).toBe(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getByText("Checked the inputs.")).toBeTruthy();
+    expect(within(list).getByText("Started.")).toBeTruthy();
+  });
+
+  it("keeps a focused fold open when a newer page clips its oldest member", async () => {
+    const routine = (id: number, text: string) => entry({ id, text, tier: "routine" });
+    const surviving = routine(2, "Prepared the build.");
+    let entries = [surviving, routine(1, "Queued.")];
+    serve({
+      "GET /api/tickets/:slug/history": () => ({
+        entries,
+        head: entries[0]?.id,
+        next_before: "1",
+      }),
+    });
+    const { moveHead } = drawPanel(2);
+    const list = await screen.findByRole("region", { name: /History/u });
+    const fold = await within(list).findByRole("button", { name: /^2 routine events/u });
+    await userEvent.click(fold);
+    entries = [routine(3, "Started."), surviving];
+    moveHead(3);
+    expect(await within(list).findByText("Started.")).toBeTruthy();
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).queryByText("Queued.")).toBeNull();
+  });
+
   it("goes back to the newest entry with Home from the list", async () => {
     openPanel([[entry({ id: 1, text: "Only entry." })]], 1);
     const panel = screen.getByRole("region", { name: "Fix the login redirect" });

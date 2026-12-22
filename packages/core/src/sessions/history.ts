@@ -117,7 +117,8 @@ export type HistoryRow =
       /** What the run holds, oldest first (`Started, Merge ticket`). */
       readonly kinds: string;
       readonly span: string;
-      readonly key: string;
+      /** The ID of a current or former member anchoring this run. */
+      readonly key: number;
     };
 
 /** One calendar day of the history (`2026-12-08`) and its rows, newest first. */
@@ -203,11 +204,55 @@ function blockOn(e: HistoryEntry): string {
   return match?.[1] ?? "";
 }
 
+function runKeys(
+  entries: readonly HistoryEntry[],
+  previous: readonly HistoryDay[],
+): (run: readonly HistoryEntry[], fallback: number) => number {
+  let present: Set<number> | undefined;
+  const anchors = new Set<number>();
+  const detached = new Map<number, number>();
+  for (const day of previous) {
+    for (const row of day.rows) {
+      if (row.kind !== "run") {
+        continue;
+      }
+      present ??= new Set(entries.map(({ id }) => id));
+      if (present.has(row.key)) {
+        anchors.add(row.key);
+      } else {
+        for (const { id } of row.entries) {
+          detached.set(id, row.key);
+        }
+      }
+    }
+  }
+  const inherited = new Set<number>();
+  return (run, fallback) => {
+    const anchor = run.find(({ id }) => anchors.has(id));
+    if (anchor !== undefined) {
+      return anchor.id;
+    }
+    for (const { id } of run) {
+      const key = detached.get(id);
+      // A detached key can be claimed once. It cannot collide with a fallback, which is always in the new entries.
+      if (key !== undefined && !inherited.has(key)) {
+        inherited.add(key);
+        return key;
+      }
+    }
+    return fallback;
+  };
+}
+
 /**
- * The loaded entries by day, newest first: within a day, a run of two or more routine entries folds into one row (its
- * key uses its oldest entry so a live prepend doesn't remount the row); a milestone or lone routine entry stands alone.
+ * The loaded entries by day, newest first. A routine run keeps its key as pages extend it or a refresh clips
+ * its oldest members. If a run splits, at most one part inherits the key.
  */
-export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryDay[] {
+export function historyDays(
+  entries: readonly HistoryEntry[],
+  previous: readonly HistoryDay[] = [],
+): readonly HistoryDay[] {
+  const keyOf = runKeys(entries, previous);
   const days: { day: string; key: string; rows: HistoryRow[] }[] = [];
   let run: [HistoryEntry, ...HistoryEntry[]] | undefined;
   const flush = () => {
@@ -220,7 +265,7 @@ export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryD
         const oldest = run.at(-1) ?? newest;
         rows.push({
           entries: run,
-          key: `run:${oldest.id}`,
+          key: keyOf(run, oldest.id),
           kind: "run",
           kinds: [...new Set(run.map((r) => kindLabel(r.kind)).reverse())].join(", "),
           span: `${clockOf(oldest.at)}–${clockOf(newest.at)}`,

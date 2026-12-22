@@ -48,10 +48,10 @@ function isFree(cell: Cell, taken: readonly Cell[]): boolean {
   return taken.every((other) => !overlaps(cell, other));
 }
 
-/** The first cell, scanning rows then columns, where a `w`×`h` card fits among `taken`. */
-export function firstFree(size: Size, taken: readonly Cell[]): Cell {
+/** The first saveable cell, scanning rows then columns, or null when none fits. */
+function firstFree(size: Size, taken: readonly Cell[]): Cell | null {
   const w = clamp(size.w, 1, COLUMNS);
-  for (let row = 0; ; row++) {
+  for (let row = 0; row <= MAX_ROW; row++) {
     for (let col = 0; col + w <= COLUMNS; col++) {
       const cell = { col, h: size.h, row, w };
       if (isFree(cell, taken)) {
@@ -59,6 +59,7 @@ export function firstFree(size: Size, taken: readonly Cell[]): Cell {
       }
     }
   }
+  return null;
 }
 
 const byPlace = (a: Cell, b: Cell) => a.row - b.row || a.col - b.col;
@@ -66,16 +67,18 @@ const byPlace = (a: Cell, b: Cell) => a.row - b.row || a.col - b.col;
 /**
  * The layout to draw for `refs` (the cards now, in their default order) given what was `stored`: a stored card keeps
  * its cell unless an earlier one (by row, then column) already holds it; every other card (new, or pushed out by an
- * overlap) lands in the first free cell at its `defaults` size. Reserved cells are occupied without being drawn.
+ * overlap) lands in the first free saveable cell at its `defaults` size, or is reported as unplaced. Reserved cells
+ * are occupied without being drawn.
  */
 export function repair(
   stored: Layout,
   refs: readonly string[],
   defaults: (ref: string) => Size,
   reserved: readonly Cell[] = [],
-): Layout {
+): { readonly visible: Layout; readonly unplaced: readonly string[] } {
   const live = new Set(refs);
-  const kept: Record<string, Cell> = {};
+  const visible: Record<string, Cell> = {};
+  const unplaced: string[] = [];
   const taken = [...reserved];
   const known = Object.entries(stored)
     .filter(([ref]) => live.has(ref))
@@ -83,18 +86,22 @@ export function repair(
     .sort(([, a], [, b]) => byPlace(a, b));
   for (const [ref, cell] of known) {
     if (isFree(cell, taken)) {
-      kept[ref] = cell;
+      visible[ref] = cell;
       taken.push(cell);
     }
   }
   for (const ref of refs) {
-    if (kept[ref] === undefined) {
+    if (visible[ref] === undefined) {
       const cell = firstFree(defaults(ref), taken);
-      kept[ref] = cell;
-      taken.push(cell);
+      if (cell === null) {
+        unplaced.push(ref);
+      } else {
+        visible[ref] = cell;
+        taken.push(cell);
+      }
     }
   }
-  return kept;
+  return { unplaced, visible };
 }
 
 /**

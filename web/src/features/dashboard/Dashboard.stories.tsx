@@ -4,6 +4,7 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { useDock } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
@@ -133,6 +134,7 @@ const meta = {
       "GET /api/plugins": PLUGINS_OFF,
       "GET /api/snapshot": BUSY,
     },
+    docs: { story: { inline: false } },
     layout: "fullscreen",
   },
   title: "Organisms/Dashboard/Dashboard",
@@ -290,22 +292,42 @@ export const Width1440Dark: Story = { ...Width1440, globals: { theme: "dark" } }
 function LayoutRefreshDashboard() {
   const { project } = useDock();
   const client = useQueryClient();
+  const [refresh, setRefresh] = useState<"idle" | "armed" | "sent">("idle");
+  useEffect(() => {
+    if (refresh !== "armed") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRefresh("sent");
+      void client.invalidateQueries(dashboardLayoutQuery(project));
+    }, 3_000);
+    return () => window.clearTimeout(timer);
+  }, [client, project, refresh]);
   return (
     <div className="flex h-[52rem] w-96 flex-col bg-card">
-      <Button
-        className="self-start"
-        onClick={() => void client.invalidateQueries(dashboardLayoutQuery(project))}
-        size="dense"
-        variant="outline"
-      >
-        Refresh saved layout
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button
+          disabled={refresh !== "idle"}
+          onClick={() => setRefresh("armed")}
+          size="dense"
+          variant="outline"
+        >
+          Refresh in 3 seconds
+        </Button>
+        <p aria-live="polite" className="text-muted-foreground text-xs">
+          {refresh === "armed"
+            ? "Drag Tasks now and keep holding."
+            : refresh === "sent"
+              ? "Refresh requested."
+              : ""}
+        </p>
+      </div>
       <Dashboard />
     </div>
   );
 }
 
-/** Refresh the saved layout while dragging Tasks to see the other card move without losing the draft. */
+/** Arm the refresh, then drag Tasks and hold until This week moves. Release to save against the refreshed layout. */
 export const LayoutRefreshDuringDrag: Story = {
   parameters: {
     api: () => {

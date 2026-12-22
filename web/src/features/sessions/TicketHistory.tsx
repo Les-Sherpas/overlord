@@ -50,7 +50,6 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -344,15 +343,15 @@ function Line({
   readonly onToggle: (key: DisclosureKey) => void;
 }) {
   if (row.kind === "run") {
-    // Older pages can extend the run at its other end. Keep the expansion attached to a member, not the row key.
-    const anchor = row.entries.find(({ id }) => opened.has(id));
+    // The run key can outlast the first entry that gave it to the run.
+    const anchor = opened.has(row.key) ? row.key : row.entries.find(({ id }) => opened.has(id))?.id;
     const open = anchor !== undefined;
     return (
       <>
         <Run
           count={row.entries.length}
           kinds={row.kinds}
-          onToggle={() => onToggle(anchor?.id ?? row.entries[0].id)}
+          onToggle={() => onToggle(anchor ?? row.key)}
           open={open}
           span={row.span}
         />
@@ -571,6 +570,12 @@ export function TicketHistory({
   const [pill, setPill] = useState(0);
   const [jumping, setJumping] = useState(false);
   const { atStart, entries, error, older } = history;
+  const [grouping, setGrouping] = useState(() => ({ days: historyDays(entries), entries }));
+  let days = grouping.days;
+  if (grouping.entries !== entries) {
+    days = historyDays(entries, grouping.days);
+    setGrouping({ days, entries });
+  }
   const phone = useIsMobile();
   const split = useSummarySplit();
   const scroller = useRef<HTMLElement | null>(null);
@@ -657,7 +662,6 @@ export function TicketHistory({
       older();
     }
   };
-  const days = useMemo(() => historyDays(entries), [entries]);
   const first = entries.at(-1);
   return (
     <div

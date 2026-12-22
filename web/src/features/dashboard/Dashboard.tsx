@@ -389,7 +389,7 @@ function Invite({
  */
 export function Dashboard() {
   const { active, main, mode, project } = useDock();
-  const cards = useDashboardCards(project);
+  const { cards, dashboardLenses } = useDashboardCards(project);
   const vocab = useQuery({ ...snapshotQuery(project), select: (s) => s.vocab }).data ?? NO_VOCAB;
   const layoutQuery = dashboardLayoutQuery(project);
   const stored = useQuery(layoutQuery);
@@ -402,6 +402,10 @@ export function Dashboard() {
 
   const byRef = useMemo(() => new Map(cards.map((card) => [card.item.ref, card])), [cards]);
   const refs = useMemo(() => cards.map((card) => card.item.ref), [cards]);
+  const lensRefs = useMemo(
+    () => dashboardLenses && new Set(dashboardLenses.map((lens) => `lens:${lens.id}`)),
+    [dashboardLenses],
+  );
   const placeCards = useCallback(
     (cells: readonly DashboardCell[] | undefined) => {
       const placed: Record<string, Layout[string]> = {};
@@ -413,8 +417,13 @@ export function Dashboard() {
           // A hidden card is not drawn, but its saved rectangle still belongs to it.
           reserved.push(cell.col + cell.w > COLUMNS ? { ref: cell.ref, ...inGrid(cell) } : cell);
         }
+        // Hidden cards keep their cells; a lens missing from a successful inventory no longer owns one.
+        if (cell.ref.startsWith("lens:") && lensRefs?.has(cell.ref) === false) {
+          continue;
+        }
+        reserved.push(cell.col + cell.w > COLUMNS ? { ref: cell.ref, ...inGrid(cell) } : cell);
       }
-      const visible = repair(
+      const repaired = repair(
         placed,
         refs,
         (ref) => {
@@ -423,16 +432,21 @@ export function Dashboard() {
         },
         reserved,
       );
-      return { reserved, visible };
+      const unplacedSaved = repaired.unplaced.flatMap((ref) => {
+        const cell = placed[ref];
+        return cell === undefined ? [] : [{ ref, ...inGrid(cell) }];
+      });
+      return { ...repaired, reserved, unplacedSaved };
     },
-    [refs, byRef],
+    [refs, byRef, lensRefs],
   );
   const layout = useMemo(() => placeCards(stored.data?.cards), [placeCards, stored.data]);
 
   const { chromeOf, end, move, shown } = useGridGestures({
-    commit: (next, reserved) => {
+    commit: (next, { reserved, unplacedSaved }) => {
       const cells = Object.entries(next).map(([ref, cell]) => ({ ref, ...cell }));
-      cells.push(...reserved);
+      // An unplaced card with a saved position keeps it; only new positions must fit the current grid.
+      cells.push(...reserved, ...unplacedSaved);
       write.mutate(cells);
     },
     enabled: !narrow,
@@ -458,7 +472,14 @@ export function Dashboard() {
   const travels = active === "dashboard";
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
-      {ready && cards.length > 0 ? (
+      {ready && layout.unplaced.length > 0 ? (
+        <p aria-live="polite" className="px-1 text-muted-foreground text-xs">
+          The dashboard has no room for {layout.unplaced.length}{" "}
+          {layout.unplaced.length === 1 ? "card" : "cards"}. Make space by moving or resizing cards
+          in the dock, or by removing a lens.
+        </p>
+      ) : null}
+      {ready && order.length > 0 ? (
         <div
           className="grid min-w-0"
           onLostPointerCapture={end}
@@ -513,7 +534,7 @@ export function Dashboard() {
       <p aria-live="polite" className="sr-only" role="status">
         {said}
       </p>
-      {ready && !cards.some((card) => card.kind === "plugin") ? (
+      {ready && layout.unplaced.length === 0 && !cards.some((card) => card.kind === "plugin") ? (
         <Invite
           alone={cards.length === 0}
           mainWord={mainWord}

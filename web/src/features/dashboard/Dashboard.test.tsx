@@ -203,6 +203,28 @@ describe("the dashboard grid", () => {
     expect(placement(chantiers).row).toBe("6 / span 1");
   });
 
+  it("keeps valid edits saveable when no new card fits within the saved grid", async () => {
+    const reserved = Array.from({ length: 41 }, (_, index) => ({
+      col: 0,
+      h: 24,
+      ref: `plugin-${index}/card`,
+      row: 24 * index,
+      w: 2,
+    }));
+    const tasks = { col: 0, h: 24, ref: "tasks", row: 984, w: 2 };
+    const { calls } = await renderDashboard([...reserved, tasks]);
+    const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
+    expect(screen.getByText(/dashboard has no room/u)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "This week" })).toBeNull();
+
+    grip.focus();
+    await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
+    await waitFor(() => {
+      const cards = calls.find((call) => call.method === "PUT")?.body;
+      expect(cards).toEqual({ cards: [{ ...tasks, h: 23 }, ...reserved] });
+    });
+  });
+
   it("shows a newer move while the earlier PUT is held, and persists the newer move last", async () => {
     const first = responseGate();
     const firstReceived = responseGate();
@@ -522,15 +544,49 @@ describe("an agent's lens", () => {
     );
   });
 
-  it("is removed through the DELETE route once the user confirms", async () => {
-    let items = [DEPLOYS];
-    const { calls } = await renderDashboard([], {
-      "DELETE /api/lenses/:id": ({ params }) => {
-        items = items.filter((i) => i.id !== params.id);
-        return { removed: params.id };
+  it("keeps a lens's saved cell while its inventory has not loaded", async () => {
+    const inventory = responseGate();
+    const lensCell = { col: 0, h: 1, ref: "lens:deploys", row: 0, w: 1 };
+    const { calls } = await renderDashboard(
+      [lensCell, { col: 0, h: 2, ref: "tasks", row: 0, w: 1 }],
+      {
+        "GET /api/lenses": async () => {
+          await inventory.wait;
+          return { lenses: [DEPLOYS] };
+        },
       },
-      "GET /api/lenses": () => ({ lenses: items }),
-    });
+    );
+    try {
+      const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
+      grip.focus();
+      await userEvent.keyboard("{ArrowDown}");
+      await waitFor(() =>
+        expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+          cards: expect.arrayContaining([lensCell]),
+        }),
+      );
+    } finally {
+      inventory.open();
+    }
+    const lens = await screen.findByRole("region", { name: "Deploys this week" });
+    expect(placement(lens)).toEqual({ column: "1 / span 1", row: "1 / span 1" });
+  });
+
+  it("frees a deleted lens's saved cell for the next layout edit", async () => {
+    let items = [DEPLOYS];
+    const { calls } = await renderDashboard(
+      [
+        { col: 0, h: 2, ref: "tasks", row: 1, w: 1 },
+        { col: 0, h: 1, ref: "lens:deploys", row: 0, w: 1 },
+      ],
+      {
+        "DELETE /api/lenses/:id": ({ params }) => {
+          items = items.filter((i) => i.id !== params.id);
+          return { removed: params.id };
+        },
+        "GET /api/lenses": () => ({ lenses: items }),
+      },
+    );
     await userEvent.click(await screen.findByRole("button", { name: "Remove Deploys this week" }));
     await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
     await waitFor(() =>
@@ -544,5 +600,16 @@ describe("an agent's lens", () => {
         query: { project: "/w" },
       },
     ]);
+    const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
+    grip.focus();
+    await userEvent.keyboard("{ArrowUp}");
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        cards: expect.arrayContaining([{ col: 0, h: 2, ref: "tasks", row: 0, w: 1 }]),
+      }),
+    );
+    expect(calls.find((call) => call.method === "PUT")?.body).not.toMatchObject({
+      cards: expect.arrayContaining([expect.objectContaining({ ref: "lens:deploys" })]),
+    });
   });
 });

@@ -43,6 +43,7 @@ export function useChrome(): CardChrome | null {
 type GridLayout = {
   readonly visible: Layout;
   readonly reserved: readonly DashboardCell[];
+  readonly unplacedSaved: readonly DashboardCell[];
 };
 
 type Offset = { readonly x: number; readonly y: number };
@@ -101,7 +102,7 @@ export function useGridGestures({
   readonly getLayout: () => GridLayout;
   readonly gridRef: RefObject<HTMLElement | null>;
   readonly layout: GridLayout;
-  readonly commit: (next: Layout, reserved: readonly DashboardCell[]) => void;
+  readonly commit: (next: Layout, current: GridLayout) => void;
   readonly enabled: boolean;
   readonly say: (message: string) => void;
 }) {
@@ -186,7 +187,7 @@ export function useGridGestures({
         const current = getLayout();
         const next = placeGesture(current, g, g.offset);
         if (next !== current.visible) {
-          commit(next, current.reserved);
+          commit(next, current);
         }
       }
     },
@@ -199,11 +200,12 @@ export function useGridGestures({
         return;
       }
       e.preventDefault();
-      const { visible, reserved } = getLayout();
+      const current = getLayout();
+      const { visible, reserved } = current;
       const next = keyCard(visible, ref, e.key, { reserved, resize: e.shiftKey });
       const cell = next[ref];
       if (next !== visible && cell !== undefined) {
-        commit(next, reserved);
+        commit(next, current);
         say(`column ${cell.col + 1}, row ${cell.row + 1}, ${cell.w} by ${cell.h} cells`);
       }
     },
