@@ -39,7 +39,7 @@ use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::launch_model;
+use crate::role_models::RoleLaunch;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
