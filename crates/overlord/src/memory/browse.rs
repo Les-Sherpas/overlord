@@ -46,6 +46,7 @@ pub fn undeletable(source: &str) -> Option<&'static str> {
 }
 
 /// A page's rows, its match count before pagination, and the workspace's indexed row count.
+#[derive(Debug)]
 pub struct Page {
     pub rows: Vec<StoredDoc>,
     pub total: usize,
@@ -264,7 +265,7 @@ mod tests {
             assert_eq!(doc.tags, ["subject:my-ticket", "session:Ann"]);
         }
         let empty = list(&db, &key, &filter, 2, 3).unwrap();
-        assert!(empty.rows.is_empty());
+        assert_eq!(empty.rows.first().map(|row| row.id), None);
         assert_eq!(empty.total, 3);
     }
 

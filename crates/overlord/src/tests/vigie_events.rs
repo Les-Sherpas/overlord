@@ -992,7 +992,7 @@ async fn reconcile_preserves_unaccepted_close_ids_and_retry_state() {
     // Deleting the recorded closed ticket does not turn its existing close into a different event either.
     tickets::remove(&db, WS, "m1").unwrap();
     assert_eq!(reconcile(&f.swarm(now + 0.5)).await, Ok(0));
-    assert!(outbox::due(conn, now + 0.75).unwrap().is_empty());
+    assert_eq!(outbox::due(conn, now + 0.75).unwrap(), []);
     assert_eq!(
         outbox::due(conn, now + 1.0).unwrap(),
         [outbox::Due {
