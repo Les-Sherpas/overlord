@@ -33,7 +33,7 @@ fn shape(expr: &str) -> Option<String> {
                 return Some("every minute".to_owned());
             }
             if let Some(n) = step(minute) {
-                if n >= 60 || 60 % n == 0 {
+                if n >= 60 || 60_u32.is_multiple_of(n) {
                     return Some(format!("every {n} minutes"));
                 }
                 let marks: Vec<String> = (0..60)

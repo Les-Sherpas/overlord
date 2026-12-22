@@ -126,4 +126,13 @@ describe("formatRun", () => {
   it("puts an instant after Paris midnight on the next day even while UTC is still on this one", () => {
     expect(formatRun(Date.parse("2026-12-08T23:30:00Z"), NOW)).toBe("tomorrow 00:30");
   });
+
+  it.each([
+    ["2026-03-28T22:30:00Z", "2026-03-29T21:30:00Z", "tomorrow 23:30"],
+    ["2026-03-28T22:30:00Z", "2026-03-29T22:30:00Z", "Mon 30 Mar, 00:30"],
+    ["2026-10-24T22:30:00Z", "2026-10-25T23:30:00Z", "tomorrow 00:30"],
+    ["2026-12-31T23:00:00+01:00", "2027-01-01T04:17:00+01:00", "tomorrow 04:17"],
+  ])("labels %s to %s by the Paris calendar", (now, run, label) => {
+    expect(formatRun(Date.parse(run), Date.parse(now))).toBe(label);
+  });
 });
