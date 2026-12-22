@@ -297,6 +297,10 @@ impl NodeVault {
     /// and the Mac's floor is not `off`) and the open windows. No secret in any.
     pub fn facts(&self) -> NodeVaultFacts {
         let state = self.state();
+        let advertised = state
+            .advertised_during_contention
+            .as_ref()
+            .unwrap_or(&state.probed);
         let mut capabilities: Vec<String> = Provider::ALL
             .into_iter()
             .filter(|p| advertised.window_account(*p).is_some())
@@ -327,8 +331,16 @@ impl NodeVault {
     pub async fn probe(&self) {
         let (unlockable, host_exec, create) = match self.authenticate {
             Authenticate::Biometric => match self.platform.capabilities().await {
-                Some(caps) => (true, Some(caps.host_exec), caps.create),
-                None => (false, None, false),
+                Ok(Some(caps)) => (true, Some(caps.host_exec), caps.create),
+                Ok(None) => (false, None, false),
+                Err(_) => {
+                    let mut state = self.state();
+                    if state.advertised_during_contention.is_none() {
+                        state.advertised_during_contention =
+                            Some(std::mem::take(&mut state.probed));
+                    }
+                    return;
+                }
             },
             Authenticate::Ssh => (true, None, false),
         };
@@ -425,7 +437,13 @@ impl NodeVault {
             mode: None,
             detail,
         };
-        let floor = self.state().probed.host_exec;
+        let (floor, probing) = {
+            let state = self.state();
+            (
+                state.probed.host_exec,
+                state.advertised_during_contention.is_some(),
+            )
+        };
         match call {
             HostExecCall::Lock { .. } => self.platform.host_exec_lock().await,
             HostExecCall::Run {
@@ -445,6 +463,15 @@ impl NodeVault {
                     );
                 }
                 match floor {
+                    None if probing => {
+                        return refused(
+                            HostExecRefusal::Unavailable,
+                            format!(
+                                "{}'s Mac vault is busy; retry after its capability probe",
+                                self.node
+                            ),
+                        );
+                    }
                     None => {
                         return refused(
                             HostExecRefusal::Unavailable,

@@ -721,6 +721,12 @@ describe("Settings → Roles", () => {
       {
         advance: false,
         conflict: false,
+        edit: "padded-local",
+        scenario: "reopened with whitespace",
+      },
+      {
+        advance: false,
+        conflict: false,
         edit: "padded-agreement",
         scenario: "reopened with the same change plus whitespace",
       },
@@ -802,6 +808,18 @@ describe("Settings → Roles", () => {
       const submittedText = "Decide reversible choices and record them.";
       fireEvent.change(pass(), { target: { value: submittedPass } });
       fireEvent.change(text(), { target: { value: submittedText } });
+      const addFail = () =>
+        userEvent.click(screen.getByRole("button", { name: "Add a fail example" }));
+      const removeFail = () =>
+        userEvent.click(screen.getByRole("button", { name: "Remove the fail example 2" }));
+      if (edit === "replace-submitted") {
+        await removeFail();
+        await addFail();
+        fireEvent.change(fail(), { target: { value: originalFail } });
+      }
+      if (edit === "blank-appended" || edit === "replace-submitted") {
+        await addFail();
+      }
       if (advance) {
         const worker = texts.worker as PartV1;
         texts = {

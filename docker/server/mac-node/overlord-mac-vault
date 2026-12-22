@@ -100,7 +100,7 @@ lock_provider() {
   try_lock_provider || status=$?
   case $status in
     0) ;;
-    75) die 6 "failed: another vault operation for $p is running" ;;
+    75) die "${1:-6}" "failed: another vault operation for $p is running" ;;
     *) die 6 "failed: cannot lock the vault for $p" ;;
   esac
 }
@@ -194,7 +194,7 @@ host_exec_floor() {
 provider_capabilities() (
   local p=$1 state=$2 identity=false sealed=false rekey=false
   if [ -e "$dir" ] || [ -L "$dir" ]; then
-    lock_provider
+    lock_provider 75
     recover_keygen || exit 6
     [ -s "$dir/$p.identity" ] && identity=true
     [ -s "$dir/$p.age" ] && sealed=true

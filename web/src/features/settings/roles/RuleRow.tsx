@@ -51,9 +51,12 @@ function reconcileReopenedExamples(
     return { conflicted: false, examples: acknowledged };
   }
   if (
-    current.examplesReshaped ||
-    submitted.examplesReshaped ||
-    acknowledged.length !== base.examples.length
+    current.exampleShape !== null ||
+    current.examples.length !== beforeExamples.length ||
+    acknowledged.length !== beforeExamples.length ||
+    (submitted.exampleShape !== null && submitted.exampleShape !== submitted.base) ||
+    // Only trailing blank appends can disappear from the payload without shifting the original rows.
+    submitted.examples.some(({ text }, i) => (text.trim() === "") !== i >= beforeExamples.length)
   ) {
     return { conflicted: true, examples: current.examples };
   }

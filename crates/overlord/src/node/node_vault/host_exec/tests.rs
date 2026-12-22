@@ -282,6 +282,74 @@ async fn the_vault_node_advertises_host_exec_only_when_its_mac_s_floor_is_not_of
 }
 
 #[tokio::test]
+async fn a_busy_probe_retries_without_advertising_unknown_or_authorizing_cached_capabilities() {
+    use std::time::Duration;
+
+    use crate::node::node_vault::{PROBE_BUSY_RETRY, PROBE_EVERY};
+
+    async fn sleeps_until(world: &FakeVaultWorld, deadline: Duration) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while world.clock.deadlines() != [deadline] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the capability probe must schedule its next read");
+    }
+
+    let world = FakeVaultWorld::new();
+    floor(&world, Some(HostExecMode::Ask));
+    world.platform.set_probe_busy(true);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let vault = world.vault_node(Authenticate::Biometric, Arc::new(Sent(tx)));
+    let probes = tokio::spawn(Arc::clone(&vault).run_probes());
+
+    sleeps_until(&world, PROBE_BUSY_RETRY).await;
+    assert_eq!(vault.facts().capabilities, Vec::<String>::new());
+
+    world.platform.set_probe_busy(false);
+    world.clock.advance(PROBE_BUSY_RETRY);
+    let busy_at = PROBE_BUSY_RETRY + PROBE_EVERY;
+    sleeps_until(&world, busy_at).await;
+    let verified = vault.facts().capabilities;
+    assert!(verified.iter().any(|c| c == CAPABILITY_HOST_EXEC));
+    assert!(verified.iter().any(|c| c == "vault:bitwarden"));
+
+    world.platform.set_probe_busy(true);
+    world.clock.advance(PROBE_EVERY);
+    sleeps_until(&world, busy_at + PROBE_BUSY_RETRY).await;
+    assert_eq!(vault.facts().capabilities, verified);
+    assert!(matches!(
+        vault.host_exec(&run_call(HostExecMode::Ask)).await,
+        HostExecAnswer::Refused { code: HostExecRefusal::Unavailable, detail, .. }
+            if detail.contains("busy")
+    ));
+    assert!(
+        !world
+            .platform
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("host-exec"))
+    );
+
+    world.platform.set_probe_busy(false);
+    floor(&world, Some(HostExecMode::Off));
+    world.clock.advance(PROBE_BUSY_RETRY);
+    let absence_at = busy_at + PROBE_BUSY_RETRY + PROBE_EVERY;
+    sleeps_until(&world, absence_at).await;
+    let recovered = vault.facts().capabilities;
+    assert!(!recovered.iter().any(|c| c == CAPABILITY_HOST_EXEC));
+    assert!(recovered.iter().any(|c| c == "vault:bitwarden"));
+
+    floor(&world, None);
+    world.clock.advance(PROBE_EVERY);
+    sleeps_until(&world, absence_at + PROBE_EVERY).await;
+    assert_eq!(vault.facts().capabilities, Vec::<String>::new());
+    probes.abort();
+    assert!(probes.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
 async fn the_vault_node_asks_its_helper_with_the_central_s_mode_and_answers_on_the_uplink() {
     let world = FakeVaultWorld::new();
     floor(&world, Some(HostExecMode::NeverAsk));

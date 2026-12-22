@@ -227,7 +227,7 @@ exit 1`,
   const failed = vault(["seal", "1password", "--from-stdin"], { VAULT_UNDER_TEST: VAULT }, "pw");
   expect(failed.code).toBe(6);
   expect(failed.stderr).toContain("synthetic seal failure");
-  expect(lines("caps.status")).toEqual(["6"]);
+  expect(lines("caps.status")).toEqual(["75"]);
   expect(readFileSync(join(home, "caps.out"), "utf8")).toBe("");
   expect(lines("caps.err")).toContain("failed: another vault operation for 1password is running");
 

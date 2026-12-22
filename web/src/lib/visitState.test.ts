@@ -105,11 +105,17 @@ it("restores valid old ask drafts even when the previous composer carry is malfo
   expect(peekAskDraft("test", 2)).toBeUndefined();
 });
 
-it("recovers attachments an older page stored even if the later ask handoff was refused", () => {
-  tabStore.write(RELOADED_FOR_KEY, "earlier");
-  composerDrafts.save(CHAT, DRAFT);
-  tabStore.write(COMPOSER_CARRY_KEY, JSON.stringify([{ cited: [EXCERPT], images: [], key: CHAT }]));
-  composerDrafts.clearVisit();
+it.each([null, "{not json"])(
+  "does not resurrect a discarded citation after an incomplete legacy handoff (ask key: %s)",
+  (asks) => {
+    tabStore.write(RELOADED_FOR_KEY, "earlier");
+    composerDrafts.save(CHAT, DRAFT);
+    tabStore.write(
+      COMPOSER_CARRY_KEY,
+      JSON.stringify([{ cited: [EXCERPT], images: [], key: CHAT }]),
+    );
+    tabStore.write(ASK_CARRY_KEY, asks);
+    composerDrafts.clearAll(); // Clearing the draft does not touch the old tab snapshot.
 
     restoreAfterReload();
 
