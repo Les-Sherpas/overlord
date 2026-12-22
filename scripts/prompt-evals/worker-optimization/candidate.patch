@@ -1,0 +1,19 @@
+diff --git a/crates/overlord/templates/worker.toml b/crates/overlord/templates/worker.toml
+--- a/crates/overlord/templates/worker.toml
++++ b/crates/overlord/templates/worker.toml
+@@ -24,9 +24,15 @@
+ Note each milestone with `subject_note`. Do all the work you can; then every stop leaves exactly one record and ends
+ your turn: `question` (only {{ USER }} can act), `subject_depend` (another {{ t_ticket }} must finish first),
+ `subject_block` (anything overlord can watch; never poll, `sleep` or loop) or `subject_close` (every done-criterion met,
+ as your last act). A platform or model-provider failure (a refused request, a quota, a dead or hung tool, a grant a node
+ lost) is overlord's to record, never a wait or a `question`: do not retry or work around it; keep working.
++
++Before recording a wait, ask what useful work on this {{ t_ticket }} can advance without the pending result. Do that
++work first. If none remains and the next step needs an observable result, record that exact condition and end your turn.
++While checks run on the pull request linked to this {{ t_ticket }}, finish an outstanding caller review that doesn't need their result.
++If checks on the linked pull request are still running, their result is needed and no useful independent work remains,
++record `subject_block` with `case: pr-checks-done` and the linked pull request's URL as `target`, then end your turn.
+ '''
+
+ [[rule]]
+ id = "agent-native-code"
