@@ -131,9 +131,15 @@ pub(super) async fn attempt_jobs(
 }
 
 impl AttemptJobs {
-    fn matching(&self, repo: &str, check: &Check) -> Option<&JobJson> {
+    fn matching(&self, repo: &str, check: &Check, allow_run_only: bool) -> Option<&JobJson> {
         let (link_repo, linked, job_id) = actions_link(&check.url)?;
         if !repo.eq_ignore_ascii_case(link_repo) || linked.run_id != self.run.run_id {
+            return None;
+        }
+        if job_id.is_none()
+            && linked.attempt != self.run.attempt
+            && !(allow_run_only && linked.attempt == 0)
+        {
             return None;
         }
         let mut jobs = self.pages.iter().flat_map(|page| &page.jobs).filter(|row| {
@@ -141,12 +147,11 @@ impl AttemptJobs {
             if let Some(id) = job_id {
                 job.id == id
             } else {
-                linked.attempt == self.run.attempt
-                    && (job.name == check.name
-                        || check
-                            .name
-                            .split_once(" / ")
-                            .is_some_and(|(_, name)| job.name == name))
+                job.name == check.name
+                    || check
+                        .name
+                        .split_once(" / ")
+                        .is_some_and(|(_, name)| job.name == name)
             }
         });
         let row = jobs.next()?;
@@ -164,8 +169,14 @@ impl AttemptJobs {
         Some(&row.job)
     }
 
+    /// The first verified attempt can identify a run-only check by name. That same URL cannot show
+    /// that a later rollup belongs to a newer attempt, so reconciliation uses `job_id` instead.
+    pub(super) fn baseline_job_id(&self, repo: &str, check: &Check) -> Option<u64> {
+        self.matching(repo, check, true).map(|job| job.id)
+    }
+
     pub(super) fn job_id(&self, repo: &str, check: &Check) -> Option<u64> {
-        self.matching(repo, check).map(|job| job.id)
+        self.matching(repo, check, false).map(|job| job.id)
     }
 
     pub(super) async fn log(
@@ -176,7 +187,7 @@ impl AttemptJobs {
         check: &Check,
         lines: usize,
     ) -> (Option<String>, String) {
-        match self.matching(repo, check) {
+        match self.matching(repo, check, false) {
             Some(job) => job_log(exec, env, repo, job, lines).await,
             None => (
                 None,

@@ -633,6 +633,15 @@ async fn job_urls_prove_a_rerun_that_completes_between_polls() {
         let stale = attempted(2, "completed", conclusion, 5201, &old);
         assert_eq!(w.pass(&host, &stale).await.unwrap(), CiOutcome::Idle);
         assert_eq!(reruns(&stale), 0);
+        if conclusion == "FAILURE" {
+            let mut run_only = old.clone();
+            run_only["statusCheckRollup"]["contexts"]["nodes"][0]["detailsUrl"] =
+                json!("https://github.com/o/r/actions/runs/9");
+            let run_only = attempted(2, "completed", "FAILURE", 5201, &run_only);
+            assert_eq!(w.pass(&host, &run_only).await.unwrap(), CiOutcome::Idle);
+            assert!(host.dispatched.lock().unwrap().is_empty());
+        }
+
         let carried = attempted(2, "completed", "FAILURE", 4201, &old);
         assert_eq!(w.pass(&host, &carried).await.unwrap(), CiOutcome::Idle);
 
@@ -765,6 +774,70 @@ async fn a_rerun_baseline_must_match_the_repository_head_and_failed_job() {
         assert_eq!(reruns(&exec), 0);
     }
     assert!(host.dispatched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_run_only_gate_requires_a_unique_completed_job_on_the_verified_attempt() {
+    let head = sha(7);
+    let job = |id, name| attempt_job(&head, 9, 2, id, name, "FAILURE");
+    let mut running = job(4201, "rust");
+    running["status"] = json!("in_progress");
+    for (suffix, jobs, outcome) in [
+        ("", vec![job(4201, "rust")], CiOutcome::Restarted(9)),
+        ("", vec![job(4201, "main / rust")], CiOutcome::Restarted(9)),
+        (
+            "",
+            vec![job(4201, "rust"), job(4202, "main / rust")],
+            CiOutcome::Idle,
+        ),
+        ("", vec![running], CiOutcome::Idle),
+        ("", vec![job(4201, "web")], CiOutcome::Idle),
+        (
+            "",
+            vec![attempt_job(&sha(6), 9, 2, 4201, "rust", "FAILURE")],
+            CiOutcome::Idle,
+        ),
+        (
+            "",
+            vec![attempt_job(&head, 10, 2, 4201, "rust", "FAILURE")],
+            CiOutcome::Idle,
+        ),
+        (
+            "",
+            vec![attempt_job(&head, 9, 1, 4201, "rust", "FAILURE")],
+            CiOutcome::Idle,
+        ),
+        (
+            "",
+            vec![attempt_job(&head, 9, 2, 4201, "rust", "SUCCESS")],
+            CiOutcome::Idle,
+        ),
+        ("/attempts/1", vec![job(4201, "rust")], CiOutcome::Idle),
+    ] {
+        let w = world();
+        let host = w.host();
+        let red = [commit(7, "fix: gates", &[json!({
+            "name": "main / rust", "status": "COMPLETED", "conclusion": "FAILURE",
+            "detailsUrl": format!("https://github.com/o/r/actions/runs/9{suffix}"),
+        })])];
+        let exec = FakeExec::new()
+            .on("/actions/runs/9/attempts/2/jobs", job_page(&jobs))
+            .on(
+                "/actions/runs/9",
+                run_metadata(REPO, &head, 9, 2, "completed", "failure"),
+            )
+            .on("graphql", history_ran(&red))
+            .on("run rerun", Ran::ok(""));
+        assert_eq!(
+            w.pass(&host, &exec).await.unwrap(),
+            outcome,
+            "{suffix}: {jobs:?}"
+        );
+        assert_eq!(
+            reruns(&exec),
+            usize::from(matches!(outcome, CiOutcome::Restarted(9)))
+        );
+    }
 }
 
 #[tokio::test]

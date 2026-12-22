@@ -235,21 +235,26 @@ fn upsert_in(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<bool, Error>
         return Ok(false);
     }
     if !known {
-        crate::store::history::append(
-            db.conn(),
-            key,
-            row.slug,
-            &overlord_core::ticket_history::NewEntry::new(
-                now,
-                overlord_core::ticket_history::Kind::PrOpened,
-                overlord_core::ticket_history::Tier::Milestone,
-                &format!("{} #{} opened.", row.repo, row.pr),
-                format!("pr_opened:{}:{}", row.repo.to_lowercase(), row.pr),
-            )
-            .data(serde_json::json!({ "repo": row.repo, "pr": row.pr })),
-        )?;
+        record_pr_opened(db, key, row, now)?;
     }
     Ok(true)
+}
+
+fn record_pr_opened(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> {
+    crate::store::history::append(
+        db.conn(),
+        key,
+        row.slug,
+        &overlord_core::ticket_history::NewEntry::new(
+            now,
+            overlord_core::ticket_history::Kind::PrOpened,
+            overlord_core::ticket_history::Tier::Milestone,
+            &format!("{} #{} opened.", row.repo, row.pr),
+            format!("pr_opened:{}:{}", row.repo.to_lowercase(), row.pr),
+        )
+        .data(serde_json::json!({ "repo": row.repo, "pr": row.pr })),
+    )?;
+    Ok(())
 }
 
 /// One recorded pull request of a ticket.
@@ -433,8 +438,12 @@ pub fn drop_pending(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
 pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) -> Result<(), Error> {
     db.atomically(|| {
         drop_pending(db, key, slot_no)?;
-        db.conn().execute(
-            "DELETE FROM task_links AS l
+        // Both PR and trunk checks belong to the link ID, not to the slot that last held it.
+        let transferred = db.conn().execute(
+            "UPDATE task_links AS l
+                SET slug=?4, slot_no=?8, state=?9, seen_ts=?10, how=?11, base='',
+                    branch=CASE WHEN ?12<>'' THEN ?12 ELSE l.branch END,
+                    repo_id=COALESCE(?6, l.repo_id)
              WHERE l.workspace=?1 AND l.repo=lower(?2) AND l.pr=?3 AND l.slug<>?4 AND l.how=?5
                AND (l.repo_id IS NULL OR ?6 IS NULL OR l.repo_id=?6)
                AND EXISTS (SELECT 1 FROM merge_slot s
@@ -448,8 +457,16 @@ pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) ->
                 How::MergeSlot.as_str(),
                 row.repo_id,
                 crate::merge::slots::SlotState::Cancelled.as_str(),
+                slot_no,
+                LinkState::from(row.state).as_str(),
+                now,
+                row.how.as_str(),
+                row.head,
             ],
         )?;
+        if transferred != 0 {
+            return record_pr_opened(db, key, row, now);
+        }
         if upsert_in(
             db,
             key,

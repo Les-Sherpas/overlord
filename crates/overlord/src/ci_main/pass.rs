@@ -536,7 +536,7 @@ async fn restart_once(
         .red_checks()
         .filter(|check| check.run.run_id == run.run_id)
     {
-        let Some(id) = jobs.job_id(repo, check) else {
+        let Some(id) = jobs.baseline_job_id(repo, check) else {
             return Ok(CiOutcome::Idle);
         };
         baseline_jobs.push(id);
