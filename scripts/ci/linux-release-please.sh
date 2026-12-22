@@ -49,15 +49,29 @@ release_code() {
 output() { if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1" >>"$GITHUB_OUTPUT"; else echo "$1"; fi; }
 
 check_tag_commit() {
-  local response code commit
+  local response code target commit
+  # The commit resolver can return 422 for a missing tag. Only an exact ref's 404 means absence.
   response=$(curl -sS -w $'\n%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
-    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$CI_REPO/commits/$tag")
+    -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$CI_REPO/git/ref/tags/$tag")
   code=${response##*$'\n'}
   if [ "$code" = 404 ] && [ "$1" = optional ]; then return 0; fi
   if [ "$code" = 200 ] &&
-    commit=$(jq -er '.sha' <<<"${response%$'\n'*}") &&
-    [ "$commit" = "$GITHUB_SHA" ]; then return 0; fi
-  echo "FATAL: $tag does not resolve to this push's $GITHUB_SHA (HTTP $code)" >&2
+    target=$(jq -er --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" '
+      select(.ref == $ref) | .object |
+      if .type == "commit" and .sha == $sha then "match"
+      elif .type == "tag" then "annotated"
+      else empty end
+    ' <<<"${response%$'\n'*}"); then
+    case $target in
+      match) return 0 ;;
+      annotated)
+        if response=$(api -w $'\n%{http_code}' "https://api.github.com/repos/$CI_REPO/commits/refs/tags/$tag") &&
+          [ "${response##*$'\n'}" = 200 ] &&
+          commit=$(jq -er '.sha' <<<"${response%$'\n'*}") &&
+          [ "$commit" = "$GITHUB_SHA" ]; then return 0; fi ;;
+    esac
+  fi
+  echo "FATAL: $tag does not resolve to this push's $GITHUB_SHA (tag ref HTTP $code)" >&2
   return 1
 }
 
