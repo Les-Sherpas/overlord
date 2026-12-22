@@ -104,8 +104,12 @@ function useSettingsSearch({
     reveal(target.section, target.row);
   }, [target, current, searching, reveal]);
   const openAt = (section: string, row: string) => {
-    clearQuery();
-    onSection(section);
+    if (typed !== "") {
+      clearQuery();
+    }
+    if (searching || current !== section) {
+      onSection(section);
+    }
     setTarget({ row, section });
   };
   const onSearchKey = (e: SearchKeyEvent) => {

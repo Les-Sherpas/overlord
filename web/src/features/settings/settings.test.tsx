@@ -301,6 +301,40 @@ describe("the Integrations section", () => {
     }
   });
 
+  it.each([
+    ["Plugins", "desktop"],
+    ["Plugins", "phone"],
+    ["Skills", "desktop"],
+    ["Skills", "phone"],
+  ] as const)(
+    "reveals Marketplaces from %s without leaving Integrations on %s",
+    async (origin, layout) => {
+      if (layout === "phone") {
+        cleanup();
+        stubMatchMedia(true);
+        mount();
+      }
+      await open(/^Integrations/u);
+      const pane = within(await screen.findByRole("region", { name: "Integrations and plugins" }));
+      const skills = pane.getByRole("region", { name: "Skills" });
+      const manage = pane
+        .getAllByRole("button", { name: "Manage marketplaces" })
+        .find((button) => skills.contains(button) === (origin === "Skills"));
+      if (manage === undefined) {
+        throw new Error(`Missing ${origin}' Manage marketplaces button`);
+      }
+      const target = pane.getByRole("heading", { name: "Marketplaces" });
+      const scroll = vi.fn();
+      Object.defineProperty(target, "scrollIntoView", { value: scroll });
+
+      await userEvent.click(manage);
+
+      expect(document.activeElement).toBe(target);
+      expect(scroll).toHaveBeenCalledWith({ block: "center" });
+      expect(target.closest("[hidden]")).toBeNull();
+    },
+  );
+
   it("keeps the section and its Vigie switch while Vigie is off, with no Scouts heading", async () => {
     cleanup();
     served = {

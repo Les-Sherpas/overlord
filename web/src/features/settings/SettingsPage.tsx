@@ -91,9 +91,10 @@ function openRow(section: string, row: string): (() => void) | undefined {
     flushSync(() => fold.click());
   }
   // The row's own control box, the first in it: a lane's rows follow its own, and its name is a button too.
-  el.querySelector("[data-control]")
-    ?.querySelector<HTMLElement>(FOCUSABLE)
-    ?.focus({ preventScroll: true });
+  const focus = el.matches('[tabindex="-1"]')
+    ? el
+    : el.querySelector("[data-control]")?.querySelector<HTMLElement>(FOCUSABLE);
+  focus?.focus({ preventScroll: true });
   const panel = el.closest<HTMLElement>('[data-slot="collapsible-content"]');
   const scroll = () => {
     if (!pane.hidden) {
@@ -391,7 +392,13 @@ function Panes({
       ) : null}
       {sections.map((s) => (
         <section aria-label={s.title} hidden={!shown(s.id)} id={`settings-pane-${s.id}`} key={s.id}>
-          <SectionPane group={s.group} onSection={onSection} project={project} reveal={reveal} />
+          <SectionPane
+            group={s.group}
+            onOpenAt={onOpenAt}
+            onSection={onSection}
+            project={project}
+            reveal={reveal}
+          />
         </section>
       ))}
       {/* Mounted only while shown: it reads the vault every 15 s. */}

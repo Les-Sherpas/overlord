@@ -105,11 +105,27 @@ function holdsMimic(part: Part): boolean {
   return part.shown.some(({ row }) => row.id === MIMIC_URL);
 }
 
+const MARKETPLACES = "marketplaces";
+
 /** A subsection the page draws itself inside a section, under a small heading like a part's. */
-function Drawn({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+function Drawn({
+  title,
+  children,
+  revealId,
+}: {
+  readonly title: string;
+  readonly children: ReactNode;
+  readonly revealId?: string;
+}) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <SectionHeading marker size="2xs" tracking="wide">
+      <SectionHeading
+        data-setting={revealId}
+        marker
+        size="2xs"
+        tabIndex={revealId === undefined ? undefined : -1}
+        tracking="wide"
+      >
         {title}
       </SectionHeading>
       {children}
@@ -120,16 +136,19 @@ function Drawn({ title, children }: { readonly title: string; readonly children:
 export function SectionPane({
   group,
   project,
+  onOpenAt,
   onSection,
   reveal,
 }: {
   readonly group: Group;
   readonly project: string;
+  readonly onOpenAt: (section: string, row: string) => void;
   /** Opens another section of the page, by id: a pane's link to the section that manages what it lists. */
   readonly onSection: (id: string) => void;
   /** The last row a search opened, for a pane that draws rows behind its own tabs (Roles). */
   readonly reveal: Reveal | null;
 }) {
+  const openMarketplaces = (section: string) => onOpenAt(section, MARKETPLACES);
   // The roles' own rows (access, overrides to fix) are RolesPane's; the other titled parts are plain lists.
   const parts =
     group.section === ROLES_SECTION
@@ -157,10 +176,10 @@ export function SectionPane({
             <McpServers />
           </Drawn>
           <Drawn title="Skills">
-            <Skills onSection={onSection} />
+            <Skills onSection={openMarketplaces} />
           </Drawn>
-          <PluginsPane onSection={onSection} project={project} />
-          <Drawn title="Marketplaces">
+          <PluginsPane onSection={openMarketplaces} project={project} />
+          <Drawn revealId={MARKETPLACES} title="Marketplaces">
             <MarketplacesPane project={project} />
           </Drawn>
         </>
