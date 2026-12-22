@@ -75,7 +75,11 @@ const BY_EXT: Readonly<Record<string, Lang>> = {
 export function langOfPath(path: string): Lang | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
-  return dot > 0 ? (BY_EXT[name.slice(dot + 1).toLowerCase()] ?? null) : null;
+  if (dot <= 0) {
+    return null;
+  }
+  const ext = name.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(BY_EXT, ext) ? (BY_EXT[ext] ?? null) : null;
 }
 
 /** The language a Markdown fence's info string names: an extension `langOfPath` knows, a `LANGS` id, or `shell`. */
@@ -84,5 +88,8 @@ export function langOfFence(info: string): Lang | null {
   if (word === "shell") {
     return "shellscript";
   }
-  return BY_EXT[word] ?? LANGS.find((lang) => lang === word) ?? null;
+  if (Object.hasOwn(BY_EXT, word)) {
+    return BY_EXT[word] ?? null;
+  }
+  return LANGS.find((lang) => lang === word) ?? null;
 }

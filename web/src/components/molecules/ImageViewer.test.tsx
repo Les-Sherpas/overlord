@@ -7,11 +7,11 @@ import { ViewableImage } from "./ImageViewer";
 
 const SRC = "data:image/png;base64,c2hvdA==";
 
-function renderViewer() {
+function renderViewer(src = SRC, name = "Image 1 of 2") {
   const user = userEvent.setup();
   render(
-    <ViewableImage name="Image 1 of 2" src={SRC}>
-      <img alt="" src={SRC} />
+    <ViewableImage name={name} src={src}>
+      <img alt="" src={src} />
     </ViewableImage>,
   );
   return { user };
@@ -72,7 +72,7 @@ describe("the image viewer", () => {
     Reflect.deleteProperty(document, "fullscreenElement");
   });
 
-  it("downloads a data URI's bytes under the image's name, without a fetch the panel's CSP would refuse", async () => {
+  it("downloads a data URI's typed bytes without a fetch the panel's CSP would refuse", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const made: Blob[] = [];
     vi.stubGlobal(
@@ -91,13 +91,62 @@ describe("the image viewer", () => {
     ) {
       clicked.push(this.download);
     });
-    const { user } = renderViewer();
+    const { user } = renderViewer(SRC.replace(";base64", ";charset=utf-8;base64"));
     await user.click(screen.getByRole("button", { name: "Open image 1 of 2 full size" }));
     await user.click(await screen.findByRole("button", { name: "Download Image 1 of 2" }));
     await vi.waitFor(() => expect(clicked).toEqual(["Image 1 of 2.png"]));
     expect(fetch).not.toHaveBeenCalled();
     expect(await made[0]?.text()).toBe("shot");
-    expect(made[0]?.type).toBe("image/png");
+    expect(made[0]?.type).toBe("image/png;charset=utf-8");
+  });
+
+  it("opens a new tab directly on click and uses an inert SVG only as an image", async () => {
+    const src = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E";
+    const blankTab = document.createElement("iframe");
+    document.body.append(blankTab);
+    const original = blankTab.contentWindow;
+    if (original === null) {
+      throw new Error("the test could not create a blank tab");
+    }
+    try {
+      original.opener = window;
+      const open = vi.spyOn(window, "open").mockReturnValue(original);
+      const { user } = renderViewer(src, "Diagram");
+      await user.click(screen.getByRole("button", { name: "Open diagram full size" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open Diagram in a new tab" }));
+      expect(open.mock.calls[0]?.[0]).toBe("about:blank");
+      expect(original.opener).toBeNull();
+      expect(original.document.body.querySelector("img")?.getAttribute("src")).toBe(src);
+      expect(original.location.href).toBe("about:blank");
+    } finally {
+      blankTab.remove();
+    }
+  });
+
+  it("reports when opening a new tab is blocked", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { user } = renderViewer();
+    await user.click(screen.getByRole("button", { name: "Open image 1 of 2 full size" }));
+    await user.click(await screen.findByRole("button", { name: "Open Image 1 of 2 in a new tab" }));
+    expect(lastNotice()).toMatchObject({ kind: "error", title: "Couldn't open a new tab" });
+  });
+
+  it("downloads the original blob so the browser can name it from its MIME type", async () => {
+    const src = URL.createObjectURL(new Blob(["<svg/>"], { type: "image/svg+xml" }));
+    const { user } = renderViewer(src, "Project diagram");
+    let download: { href: string; name: string } | undefined;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      download = { href: this.href, name: this.download };
+    });
+    try {
+      await user.click(screen.getByRole("button", { name: "Open project diagram full size" }));
+      await user.click(await screen.findByRole("button", { name: "Download Project diagram" }));
+      expect(download).toEqual({ href: src, name: "Project diagram" });
+    } finally {
+      URL.revokeObjectURL(src);
+    }
   });
 
   it("says it couldn't read an image overlordd refuses, and saves nothing", async () => {

@@ -15,10 +15,9 @@ import {
   type ReactNode,
   use,
   useMemo,
-  useRef,
 } from "react";
 import remarkGfm from "remark-gfm";
-import { type Components, Streamdown } from "streamdown";
+import { type Components, type ExtraProps, Streamdown } from "streamdown";
 import { FileLink, FileOpener, useFileLinks } from "@/components/atoms/FileLink";
 import { InlineCode } from "@/components/atoms/InlineCode";
 import { Tokens } from "@/components/atoms/Tokens";
@@ -203,25 +202,25 @@ const HEADING =
  * finger's 44 px wide and as tall as the block, so it never sits over the code as it scrolls under it.
  */
 function CodeBlock({
-  node: _,
+  node,
   wrap = false,
   ...props
-}: ComponentProps<"pre"> & { node?: unknown; wrap?: boolean }) {
-  const pre = useRef<HTMLPreElement>(null);
+}: ComponentProps<"pre"> & ExtraProps & { wrap?: boolean }) {
+  const code = node?.children[0];
+  const source = code?.type === "element" && code.tagName === "code" ? code.children[0] : undefined;
   return (
     <div className="group/code relative my-(--chat-para) max-w-(--measure) pointer-coarse:flex">
       {/* Focusable: a block wider than its room scrolls under the arrow keys too (WCAG 2.1.1). */}
       <pre
         className={`${wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "overflow-x-auto"} rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring border border-border-faint bg-prose-code px-4 py-3 font-mono text-[0.875em] leading-[1.6] pointer-coarse:min-w-0 pointer-coarse:flex-1 pointer-coarse:rounded-r-none pointer-coarse:border-r-0 [&_code]:rounded-none [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-[1em]`}
         data-slot="code-block"
-        ref={pre}
         tabIndex={wrap ? undefined : 0}
         {...props}
       />
       <CopyButton
         className="absolute top-1.5 right-1.5 bg-card text-muted-foreground opacity-0 shadow-xs group-focus-within/code:opacity-100 group-hover/code:opacity-100 pointer-coarse:static pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:w-11 pointer-coarse:items-start pointer-coarse:rounded-l-none pointer-coarse:border-border-faint pointer-coarse:bg-prose-code pointer-coarse:pt-3 pointer-coarse:opacity-100 pointer-coarse:shadow-none"
         label="code"
-        text={() => (pre.current?.textContent ?? "").replace(/\n$/u, "")}
+        text={() => (source?.type === "text" ? source.value.replace(/\n$/u, "") : "")}
       />
     </div>
   );
@@ -370,7 +369,7 @@ function Fence({
   children,
   ...props
 }: ComponentProps<"code"> & { node?: unknown }) {
-  const text = typeof children === "string" ? children.replace(/\n$/u, "") : "";
+  const text = typeof children === "string" ? children : "";
   const blocks = useHighlight(
     text,
     langOfFence(/language-(\S+)/u.exec(className ?? "")?.[1] ?? ""),
@@ -397,6 +396,7 @@ function Fence({
           </Fragment>
         );
       })}
+      {text.endsWith("\n") ? "\n" : null}
     </code>
   );
 }
@@ -411,7 +411,8 @@ const REHYPE: [] = [];
 const REHYPE_DOC = [() => markHeadings];
 
 /**
- * Rendered in blocks, memoised on its props: only the streaming reply re-parses, and of it only its last block.
+ * Replies are rendered in blocks so streaming only re-parses the last one. A file is parsed in one pass so heading
+ * slugs stay unique across the document.
  * `streaming` closes what the reply has not closed yet (`**bold`, a link without its URL) so it draws as it will once
  * done; a settled text is drawn as written. `highlight` colours fenced blocks and `fit` keeps every block within the
  * column's width (`FIT_COMPONENTS`): the file panel's, never the chat's. `dir` is the folder of the Markdown file being
@@ -447,6 +448,7 @@ export const Markdown = memo(function MarkdownView({
   const rendered = (
     <Streamdown
       components={components}
+      mode={doc === null ? "streaming" : "static"}
       parseIncompleteMarkdown={streaming}
       rehypePlugins={doc === null ? REHYPE : REHYPE_DOC}
       remarkPlugins={breaks ? REMARK_BREAKS : REMARK}

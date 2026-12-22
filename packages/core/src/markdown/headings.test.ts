@@ -24,4 +24,22 @@ describe("markHeadings", () => {
     expect(heading.properties).toEqual({ dataAnchor: "hello-world" });
     expect(paragraph.properties).toBeUndefined();
   });
+
+  it("assigns unique slugs in document order without overwriting numeric suffixes", () => {
+    const headings = ["Part", "Part-1", "Part", "Part-2", "Part"].map(
+      (value): HastNode => ({
+        children: [{ type: "text", value }],
+        tagName: "h2",
+        type: "element",
+      }),
+    );
+    markHeadings({ children: headings, type: "root" });
+    expect(headings.map((heading) => heading.properties?.dataAnchor)).toEqual([
+      "part",
+      "part-1",
+      "part-2",
+      "part-2-1",
+      "part-3",
+    ]);
+  });
 });

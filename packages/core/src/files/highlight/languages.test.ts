@@ -16,12 +16,18 @@ describe("langOfPath", () => {
     expect(langOfPath(path)).toBe(lang);
   });
 
-  it.each(["/w/notes.md", "/w/out.log", "/w/Makefile", "/w/a.csv", "/w/.ts", "/w.ts/README"])(
-    "%s is plain",
-    (path) => {
-      expect(langOfPath(path)).toBeNull();
-    },
-  );
+  it.each([
+    "/w/notes.md",
+    "/w/out.log",
+    "/w/Makefile",
+    "/w/a.csv",
+    "/w/.ts",
+    "/w.ts/README",
+    "/w/example.constructor",
+    "/w/example.__proto__",
+  ])("%s is plain", (path) => {
+    expect(langOfPath(path)).toBeNull();
+  });
 });
 
 describe("langOfFence", () => {
@@ -36,7 +42,7 @@ describe("langOfFence", () => {
     expect(langOfFence(info)).toBe(lang);
   });
 
-  it.each(["", "text", "mermaid", "diff"])("%s is plain", (info) => {
+  it.each(["", "text", "mermaid", "diff", "constructor", "__proto__"])("%s is plain", (info) => {
     expect(langOfFence(info)).toBeNull();
   });
 });

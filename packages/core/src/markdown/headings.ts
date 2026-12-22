@@ -23,11 +23,23 @@ export function slugOf(words: string): string {
     .replace(/\s/gu, "-");
 }
 
-/** Marks each heading of a hast tree with its slug (`ANCHOR_ATTR`), in place. */
-export function markHeadings(node: HastNode): void {
-  if (node.type === "element" && /^h[1-6]$/u.test(node.tagName ?? "")) {
-    node.properties = { ...node.properties, dataAnchor: slugOf(textOf(node)) };
-    return;
-  }
-  node.children?.forEach(markHeadings);
+/** Marks each heading of a hast tree with a slug unique within that document, in place. */
+export function markHeadings(root: HastNode): void {
+  const used = new Map<string, number>();
+  const visit = (node: HastNode): void => {
+    if (node.type === "element" && /^h[1-6]$/u.test(node.tagName ?? "")) {
+      const base = slugOf(textOf(node));
+      let slug = base;
+      let suffix = used.get(base) ?? 0;
+      while (used.has(slug)) {
+        slug = `${base}-${++suffix}`;
+      }
+      used.set(base, suffix);
+      used.set(slug, 0);
+      node.properties = { ...node.properties, dataAnchor: slug };
+      return;
+    }
+    node.children?.forEach(visit);
+  };
+  visit(root);
 }

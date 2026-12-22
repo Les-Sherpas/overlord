@@ -107,6 +107,21 @@ describe("encodeImage", () => {
     expect(draws[0]).toMatchObject({ height: 1568, width: 392 });
   });
 
+  it.each([
+    [
+      { height: 1, width: 4000 },
+      { height: 1, width: 1568 },
+    ],
+    [
+      { height: 4000, width: 1 },
+      { height: 1568, width: 1 },
+    ],
+  ])("keeps both canvas dimensions nonzero when scaling %j", async (size, expected) => {
+    const { canvas, draws } = fakeCanvas(size, { jpeg: [1] });
+    await encodeImage(new Blob([], { type: "image/png" }), canvas);
+    expect(draws).toMatchObject([expected, expected]);
+  });
+
   it("keeps a PNG that needs no scaling when it is smaller than its JPEG", async () => {
     const { canvas } = fakeCanvas({ height: 100, width: 100 }, { jpeg: [1, 2, 3, 4, 5, 6] });
     const encoded = await encodeImage(
