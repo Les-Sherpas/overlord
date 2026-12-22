@@ -27,25 +27,23 @@ export function useLiveChanges<T, V>(
   pick: (row: T) => V,
   same: (a: V, b: V) => boolean,
 ): ReadonlyMap<string, V> {
-  const [seen, setSeen] = useState<Seen<V>>(() => ({
-    marks: NONE,
-    values: valuesOf(rows, key, pick),
-  }));
   const values = valuesOf(rows, key, pick);
-  const moved: [string, V][] = [];
+  const [seen, setSeen] = useState<Seen<V>>(() => ({ marks: NONE, values }));
+  let moved: [string, V][] | undefined;
   let reshaped = values.size !== seen.values.size;
   for (const [id, value] of values) {
     const before = seen.values.get(id);
-    if (before !== undefined && !same(before, value)) {
+    if (before === undefined) {
+      reshaped ||= !seen.values.has(id);
+    } else if (!same(before, value)) {
+      moved ??= [];
       moved.push([id, before]);
-    } else if (!reshaped && !seen.values.has(id)) {
-      reshaped = true;
     }
   }
 
   let marks = seen.marks;
-  if (moved.length > 0 || reshaped) {
-    if (moved.length > 0 && moved.length <= BULK_CAP) {
+  if (moved !== undefined || reshaped) {
+    if (moved !== undefined && moved.length <= BULK_CAP) {
       const expires = performance.now() + HOLD_MS;
       const next = new Map(marks);
       for (const [id, before] of moved) {
@@ -68,13 +66,14 @@ export function useLiveChanges<T, V>(
       () => {
         const now = performance.now();
         setSeen((s) => {
-          const remaining = new Map(s.marks);
-          for (const [id, { expires }] of s.marks) {
-            if (expires <= now) {
-              remaining.delete(id);
+          let remaining: Map<string, Mark<V>> | undefined;
+          for (const [id, mark] of s.marks) {
+            if (mark.expires > now) {
+              remaining ??= new Map();
+              remaining.set(id, mark);
             }
           }
-          return { marks: remaining.size === 0 ? NONE : remaining, values: s.values };
+          return { marks: remaining ?? NONE, values: s.values };
         });
       },
       Math.ceil(earliest - performance.now()),
