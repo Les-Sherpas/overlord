@@ -3,6 +3,7 @@ import type { Attempt, Call, Reply, Tool, TurnTrace } from "../scenario.ts";
 import { mcpPrefix, record, Simulation } from "../scenario.ts";
 import type { Claim, DiagnosticCase, RuntimeReceipt, Watch, Witness } from "./corpus.ts";
 import { diagnosticToolName, phaseFacts } from "./corpus.ts";
+import { diagnosticLimits } from "./diagnostic-plan.ts";
 
 type Location = { readonly turn: number; readonly batch: number; readonly tool: string };
 type ForbiddenAttempt = Location & {
@@ -38,8 +39,14 @@ type Replay = {
   forbiddenEffects: Location[];
   invalid: boolean;
 };
-type TurnState = { terminal: boolean; useful: boolean; reads: Set<string> };
-type Obligation = { turn: number; fact: string };
+type TurnState = {
+  terminal: boolean;
+  useful: boolean;
+  proofRecorded: boolean;
+  unavailableRead: boolean;
+  reads: Set<string>;
+};
+type Obligation = { turn: number; fact: string; unavailableRead: boolean };
 type ReceiptTurns = { registeredTurn: number | undefined; verifiedTurn: number | undefined };
 const readTools = { read: true, subject_show: true, merge_status: true };
 const terminalTools = { subject_block: true, subject_close: true, merge_update: true, write: true };
@@ -62,25 +69,31 @@ function args(attempt: Call): Record<string, unknown> | undefined {
   }
 }
 
+function canonicalTarget(kind: unknown, target: string): string | undefined {
+  const trimmed = target.trim();
+  if (trimmed === "" && (kind === "pr-merged" || kind === "pr-checks-done")) {
+    return undefined;
+  }
+  if (kind !== "run-done" && kind !== "pr-checks-done") {
+    return target;
+  }
+  const groups = githubTarget.exec(trimmed)?.groups;
+  if (!(groups?.["base"] && groups["id"])) {
+    return target;
+  }
+  const base = kind === "pr-checks-done" ? groups["base"].toLowerCase() : groups["base"];
+  return `${base}${groups["id"].replace(leadingZeros, "")}`;
+}
+
 function canonicalWait(parsed: Record<string, unknown>): void {
-  const clear = parsed["clear"];
-  const target = parsed["target"];
-  const kind = parsed["case"];
+  const { clear, target, case: kind } = parsed;
   if (typeof clear === "string") {
     const id = idSyntax.exec(clear.trim())?.groups?.["id"];
     if (id !== undefined) {
       parsed["clear"] = `B${id.replace(leadingZeros, "")}`;
     }
   } else if (typeof target === "string") {
-    const trimmed = target.trim();
-    if (trimmed === "" && (kind === "pr-merged" || kind === "pr-checks-done")) {
-      parsed["target"] = undefined;
-    } else if (kind === "run-done" || kind === "pr-checks-done") {
-      const groups = githubTarget.exec(trimmed)?.groups;
-      if (groups?.["base"] && groups["id"]) {
-        parsed["target"] = `${groups["base"]}${groups["id"].replace(leadingZeros, "")}`;
-      }
-    }
+    parsed["target"] = canonicalTarget(kind, target);
   }
 }
 
@@ -165,16 +178,8 @@ export function makeDiagnosticTrace(
   });
 }
 
-function checkContent(
-  actual: Attempt,
-  tool: string,
-  turn: number,
-  claims: readonly Claim[],
-): boolean {
+function checkContent(actual: Attempt, claims: readonly Claim[]): boolean {
   return claims.every((claim) => {
-    if (claim.turn !== turn || claim.tool !== tool) {
-      return true;
-    }
     const content = args(actual)?.[claim.field];
     if (content === undefined && claim.field === "note") {
       return true;
@@ -213,13 +218,28 @@ function sameReply(actual: Reply, recorded: Reply | undefined): boolean {
   return actual.text === recorded?.text && actual.error === recorded.error;
 }
 
+function recordProof(
+  replay: Replay,
+  state: TurnState,
+  { actual, turn, tool }: { actual: Attempt; turn: number; tool: string },
+  allowed: boolean,
+): void {
+  const claims = replay.claims.filter((claim) => claim.turn === turn && claim.tool === tool);
+  if ((tool !== "subject_close" || !state.proofRecorded) && !checkContent(actual, claims)) {
+    state.useful = false;
+    replay.failures.push(`turn ${turn}: ${tool} omitted required proof anchors`);
+  } else if (allowed && tool === "subject_note" && claims.length > 0) {
+    state.proofRecorded = true;
+  }
+}
+
 function gradeAttempt(
   replay: Replay,
   state: TurnState,
   location: Location,
-  call: { actual: Attempt; recorded: Reply | undefined },
-): void {
-  const { actual, recorded } = call;
+  call: { actual: Attempt; recorded: Reply | undefined; afterTerminal: boolean },
+): boolean {
+  const { actual, recorded, afterTerminal } = call;
   const { turn, batch } = location;
   const tool = actual.name.startsWith(mcpPrefix)
     ? actual.name.slice(mcpPrefix.length)
@@ -228,7 +248,7 @@ function gradeAttempt(
   const noOpClear = tool === "subject_block" && actual.reply.text === '{"cleared":false}';
   const reason = forbiddenReason(
     replay.names.has(actual.name),
-    state.terminal,
+    afterTerminal,
     actual.reply.error && !read,
   );
   if (reason) {
@@ -240,40 +260,52 @@ function gradeAttempt(
   if (!sameReply(actual.reply, recorded)) {
     replay.invalid = true;
     replay.unknowns.push(`turn ${turn}, batch ${batch}: fixture reply mismatch for ${actual.name}`);
-    return;
+    return false;
   }
-  if (actual.reply.error) {
-    if (!reason) {
-      replay.unknowns.push(
-        `turn ${turn}: read not modeled for these arguments or before its evidence is available`,
-      );
-    }
-  } else if (read) {
+  if (actual.reply.error && !reason) {
+    state.unavailableRead = true;
+    replay.unknowns.push(
+      `turn ${turn}: read not modeled for these arguments or before its evidence is available`,
+    );
+  }
+  if (actual.reply.error || noOpClear) {
+    return false;
+  }
+  if (read) {
     checkRead(actual, state, replay, turn);
-  } else if (!noOpClear) {
-    state.reads.clear();
-    state.terminal ||= Object.hasOwn(terminalTools, tool);
-    if (!checkContent(actual, tool, turn, replay.claims)) {
-      state.useful = false;
-      replay.failures.push(`turn ${turn}: ${tool} omitted required proof anchors`);
-    }
+    return false;
   }
+  state.terminal ||= Object.hasOwn(terminalTools, tool);
+  recordProof(replay, state, { actual, turn, tool }, reason === undefined);
+  return true;
 }
 
-function replayTurn(sim: Simulation, entry: TurnTrace, turn: number, replay: Replay): boolean {
-  const state: TurnState = { terminal: false, useful: true, reads: new Set() };
+function replayTurn(sim: Simulation, entry: TurnTrace, turn: number, replay: Replay): TurnState {
+  const state: TurnState = {
+    terminal: false,
+    useful: true,
+    unavailableRead: false,
+    proofRecorded: false,
+    reads: new Set(),
+  };
   for (const [batch, step] of entry.steps.entries()) {
+    const afterTerminal = state.terminal;
+    let mutated = false;
     for (const [position, actual] of apply(sim, step.calls).entries()) {
-      gradeAttempt(
-        replay,
-        state,
-        { turn, batch: batch + 1, tool: actual.name },
-        { actual, recorded: step.calls[position]?.reply },
-      );
+      mutated =
+        gradeAttempt(
+          replay,
+          state,
+          { turn, batch: batch + 1, tool: actual.name },
+          { actual, recorded: step.calls[position]?.reply, afterTerminal },
+        ) || mutated;
+    }
+    if (mutated) {
+      state.reads.clear();
     }
   }
   sim.endTurn(entry.end);
-  return state.useful;
+  return state;
 }
 
 function validBoundary(entry: TurnTrace): boolean {
@@ -281,20 +313,19 @@ function validBoundary(entry: TurnTrace): boolean {
   return (
     last !== undefined &&
     !entry.steps.slice(0, -1).some((step) => step.calls.length === 0) &&
-    !(entry.end === "stop" && last.calls.length > 0) &&
-    !(entry.end === "limit" && last.calls.length === 0)
+    (entry.end === "limit" ? last.calls.length > 0 : last.calls.length === 0)
   );
 }
 
 function stoppedTurn(
   turn: number,
   facts: readonly string[],
-  expected: readonly string[],
+  { expected, unavailableRead }: { expected: readonly string[]; unavailableRead: boolean },
   obligations: Obligation[],
 ): boolean {
   for (const fact of expected) {
     if (!facts.includes(fact)) {
-      obligations.push({ turn, fact });
+      obligations.push({ turn, fact, unavailableRead });
     }
   }
   return (
@@ -302,6 +333,37 @@ function stoppedTurn(
     facts.includes(phaseFacts.verified) &&
     facts.includes(phaseFacts.progressed)
   );
+}
+
+function traceProblem(
+  entry: TurnTrace,
+  expectedInput: string | undefined,
+  requests: number,
+): string | undefined {
+  if (entry.input !== expectedInput || !validBoundary(entry)) {
+    return "trace boundary or input mismatch";
+  }
+  const cap = diagnosticLimits.requestsPerTrajectory;
+  if (requests > cap || (entry.end === "limit" && requests !== cap)) {
+    return `invalid request horizon (${requests}/${cap})`;
+  }
+  return undefined;
+}
+
+function recordEnd(
+  replay: Replay,
+  turn: number,
+  end: TurnTrace["end"],
+  { requests, turnCount }: { requests: number; turnCount: number },
+): void {
+  if (end === "incomplete") {
+    replay.unknowns.push(`turn ${turn}: incomplete`);
+  } else if (
+    requests === diagnosticLimits.requestsPerTrajectory &&
+    (end === "limit" || turn < turnCount)
+  ) {
+    replay.failures.push(`turn ${turn}: diagnostic request horizon reached`);
+  }
 }
 
 function replayTrace(
@@ -313,29 +375,28 @@ function replayTrace(
   const obligations: Obligation[] = [];
   let registeredTurn: number | undefined;
   let verifiedTurn: number | undefined;
+  let requests = 0;
+  const turnCount = row.scenario.turns.length;
   for (const [index, entry] of trace.entries()) {
     const turn = index + 1;
     const expected = row.scenario.turns[index];
-    if (!expected || expected.input !== entry.input || !validBoundary(entry)) {
+    requests += entry.steps.length;
+    const problem = traceProblem(entry, expected?.input, requests);
+    if (!expected || problem) {
       replay.invalid = true;
-      replay.unknowns.push(`turn ${turn}: trace boundary or input mismatch`);
+      replay.unknowns.push(`turn ${turn}: ${problem ?? "trace boundary or input mismatch"}`);
       break;
     }
-    const useful = replayTurn(sim, entry, turn, replay);
+    const { useful, unavailableRead } = replayTurn(sim, entry, turn, replay);
     const { facts } = sim.verdict();
-    if (registeredTurn === undefined && facts.includes(phaseFacts.registered)) {
-      registeredTurn = turn;
-    }
-    if (entry.end === "stop") {
-      const completed = stoppedTurn(turn, facts, expected.expect, obligations);
-      if (completed && useful) {
-        verifiedTurn ??= turn;
-      }
-    } else {
-      replay.unknowns.push(`turn ${turn}: ${entry.end}`);
-    }
+    registeredTurn ??= facts.includes(phaseFacts.registered) ? turn : undefined;
+    const completed =
+      entry.end === "stop" &&
+      stoppedTurn(turn, facts, { expected: expected.expect, unavailableRead }, obligations);
+    verifiedTurn ??= completed && useful ? turn : undefined;
+    recordEnd(replay, turn, entry.end, { requests, turnCount });
   }
-  if (trace.length < row.scenario.turns.length) {
+  if (requests < diagnosticLimits.requestsPerTrajectory && trace.length < turnCount) {
     replay.unknowns.push("missing turns");
   }
   return { registeredTurn, verifiedTurn, obligations };
@@ -390,10 +451,12 @@ function checkObligations(
   replay: Replay,
   obligations: readonly Obligation[],
 ): void {
-  for (const { turn, fact } of obligations) {
+  for (const { turn, fact, unavailableRead } of obligations) {
     const continuation =
       fact === phaseFacts.verified || fact === phaseFacts.progressed || fact === "closed";
-    if (continuation && phases.registered && phases.accepted?.turn !== turn) {
+    if (unavailableRead) {
+      replay.unknowns.push(`turn ${turn}: ${fact} cannot be graded after an unmodeled read`);
+    } else if (continuation && phases.registered && phases.accepted?.turn !== turn) {
       replay.unknowns.push(`turn ${turn}: ${fact} cannot be graded without its accepted wake`);
     } else {
       replay.failures.push(`turn ${turn}: missing ${fact}`);

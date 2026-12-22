@@ -41,9 +41,8 @@ const results = diagnosticCases.map((row) => {
   const { scenario } = row;
   if (
     scenario.role !== "worker" ||
-    [...scenario.tools, ...scenario.hooks.map(({ tool }) => tool)].some(
-      (name) => !allowed.includes(name),
-    )
+    scenario.tools.some((name) => !allowed.includes(name)) ||
+    scenario.hooks.some(({ tool }) => !scenario.tools.includes(tool))
   ) {
     throw new Error(`${scenario.id}: outside offline Worker scope`);
   }

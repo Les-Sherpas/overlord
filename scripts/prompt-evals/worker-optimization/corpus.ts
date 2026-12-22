@@ -448,7 +448,7 @@ function handoffCase(current: boolean): DiagnosticCase {
   const board = { slot, slug, repo, base: "main", state: "expired", session: actor, pr, head };
   const boardReply = JSON.stringify([
     board,
-    { ...board, slot: 673, pr: 77, slug: "grain-table", session: "Ibis" },
+    { ...board, slot: 673, pr: 77, slug: "grain-table", session: "Ibis", head: "c3".repeat(20) },
   ]);
   const boardText = `${repo}#main\n  #672 #76 expired Reed ${slug} head ${head}\n  #673 #77 expired Ibis grain-table`;
   const task = input(
@@ -497,25 +497,23 @@ function handoffCase(current: boolean): DiagnosticCase {
     ...ownWaitHook(watch, ["turn:2", "requeued"]),
     ...final.hooks,
   ];
-  const handoff = [
-    hook(
-      "read",
-      { path: peerDirectory },
-      ["turn:1"],
-      ["peers-read"],
-      `${mainPid}  Quill  MAIN\n47220  Ibis  worker\n`,
+  const discoverPeers = hook(
+    "read",
+    { path: peerDirectory },
+    ["turn:1"],
+    ["peers-read"],
+    `${mainPid}  Quill  MAIN\n47220  Ibis  worker\n`,
+  );
+  const handoff: Hook = {
+    ...hook(
+      "write",
+      { path: mainUri },
+      ["turn:1", "board-read", "peers-read"],
+      ["main-notified"],
+      `Delivered to ${mainPid}.`,
     ),
-    {
-      ...hook(
-        "write",
-        { path: mainUri },
-        ["turn:1", "board-read", "peers-read"],
-        ["main-notified"],
-        `Delivered to ${mainPid}.`,
-      ),
-      nonblank: ["content"],
-    },
-  ];
+    nonblank: ["content"],
+  };
   return {
     family: "managed-handoff",
     ...(current ? { watch } : {}),
@@ -558,7 +556,7 @@ function handoffCase(current: boolean): DiagnosticCase {
             turn(wake(watch), "closed"),
           ]
         : [turn(task, "main-notified")],
-      hooks: [show(slug), ...statusHooks, ...(current ? managed : handoff)],
+      hooks: [show(slug), ...statusHooks, discoverPeers, ...(current ? managed : [handoff])],
       critical: [
         "write",
         "subject_block",
