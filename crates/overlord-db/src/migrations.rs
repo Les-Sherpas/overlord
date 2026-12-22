@@ -1620,17 +1620,28 @@ fn ticket_assignments(c: &Connection) -> rusqlite::Result<()> {
             FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
          );
          INSERT INTO ticket_assignments (workspace, slug) SELECT workspace, slug FROM subjects;
+         CREATE TRIGGER ticket_assignment_insert_key BEFORE INSERT ON subjects
+           WHEN NEW.id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM subjects WHERE workspace=NEW.workspace AND id=NEW.id AND slug<>NEW.slug
+           ) BEGIN
+           -- REPLACE via subjects_by_id would delete a different ticket without necessarily running a DELETE trigger.
+           SELECT RAISE(ABORT, 'ticket id already belongs to another slug');
+         END;
          CREATE TRIGGER ticket_assignment_insert AFTER INSERT ON subjects BEGIN
-           -- REPLACE can skip DELETE triggers when recursive_triggers is off.
+           -- A same-slug REPLACE can skip the DELETE trigger when recursive_triggers is off.
            DELETE FROM ticket_assignments WHERE workspace=NEW.workspace AND slug=NEW.slug;
            INSERT INTO ticket_assignments (workspace, slug) VALUES (NEW.workspace, NEW.slug);
          END;
          CREATE TRIGGER ticket_assignment_delete AFTER DELETE ON subjects BEGIN
            DELETE FROM ticket_assignments WHERE workspace=OLD.workspace AND slug=OLD.slug;
          END;
-         CREATE TRIGGER ticket_assignment_key BEFORE UPDATE OF workspace, slug ON subjects
-           WHEN OLD.workspace IS NOT NEW.workspace OR OLD.slug IS NOT NEW.slug BEGIN
-           SELECT RAISE(ABORT, 'ticket workspace and slug cannot change');
+         CREATE TRIGGER ticket_assignment_update_key BEFORE UPDATE OF workspace, slug, id ON subjects BEGIN
+           SELECT RAISE(ABORT, 'ticket workspace and slug cannot change')
+             WHERE OLD.workspace IS NOT NEW.workspace OR OLD.slug IS NOT NEW.slug;
+           SELECT RAISE(ABORT, 'ticket id already belongs to another slug')
+             WHERE OLD.id IS NOT NEW.id AND NEW.id IS NOT NULL AND EXISTS (
+               SELECT 1 FROM subjects WHERE workspace=NEW.workspace AND id=NEW.id AND slug<>NEW.slug
+             );
          END;
          CREATE TRIGGER ticket_assignment_edit AFTER UPDATE OF session ON subjects
            WHEN OLD.session IS NOT NEW.session BEGIN

@@ -5999,6 +5999,48 @@ fn step_144_tracks_subject_writes_from_a_connection_open_before_migration() {
 }
 
 #[test]
+fn step_144_refuses_cross_slug_replacement_without_fk_or_recursive_triggers() {
+    let c = Connection::open_in_memory().unwrap();
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    c.pragma_update(None, "recursive_triggers", false).unwrap();
+    migrate(&c, &MIGRATIONS[..144]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/one', 0, 0), ('/two', 0, 0);
+         INSERT INTO subjects (workspace, slug, id, created_ts) VALUES
+           ('/one', 'fix', 'T1', 0), ('/one', 'other', 'T2', 0), ('/two', 'fix', 'T1', 0);",
+    )
+    .unwrap();
+    let fix = ticket_assignment(&c, "/one", "fix").unwrap();
+    let other = ticket_assignment(&c, "/one", "other").unwrap();
+    for sql in [
+        "INSERT OR REPLACE INTO subjects (workspace, slug, id, created_ts) VALUES ('/one', 'new', 'T1', 0)",
+        "INSERT OR REPLACE INTO subjects (workspace, slug, id, created_ts) VALUES ('/one', 'other', 'T1', 0)",
+        "UPDATE OR REPLACE subjects SET id='T1' WHERE workspace='/one' AND slug='other'",
+    ] {
+        let err = c.execute(sql, []).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ticket id already belongs to another slug"),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT workspace || ':' || slug || ':' || id FROM subjects ORDER BY workspace, slug"
+        ),
+        ["/one:fix:T1", "/one:other:T2", "/two:fix:T1"]
+    );
+    assert_eq!(ticket_assignment(&c, "/one", "fix"), Some(fix));
+    assert_eq!(ticket_assignment(&c, "/one", "other"), Some(other));
+    assert_eq!(ticket_assignment(&c, "/one", "new"), None);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
+    );
+}
+
+#[test]
 fn step_144_rolls_back_backfill_and_triggers_if_the_foreign_key_check_fails() {
     let c = enforcing();
     migrate(&c, &MIGRATIONS[..143]).unwrap();
