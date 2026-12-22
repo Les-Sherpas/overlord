@@ -8,7 +8,7 @@ import {
   useSetMimicAccountEnabled,
   useStartMimicSignIn,
 } from "@overlord/api/usage/accounts";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type LoginTarget, webPage } from "../settings/mcpServers";
 import type { UsageAccount } from "./useUsage";
 
@@ -154,24 +154,42 @@ export interface MimicSignInFlow {
 export function useMimicSignIn(project: string, openTarget: () => LoginTarget): MimicSignInFlow {
   const [signIn, setSignIn] = useState<SignInStep>({ step: "closed" });
   const [signInFailure, setSignInFailure] = useState<string | null>(null);
-  const start = useStartMimicSignIn<LoginTarget>({
-    onFailed: (e, target) => {
-      target.cancel();
-      setSignInFailure(messageOf(e));
+  const pending = useRef<{ readonly target: LoginTarget } | null>(null);
+  const cancelPending = useCallback(() => {
+    const current = pending.current;
+    pending.current = null;
+    current?.target.cancel();
+  }, []);
+  useEffect(() => cancelPending, [cancelPending]);
+
+  const start = useStartMimicSignIn<{ readonly target: LoginTarget }>({
+    onFailed: (e, started) => {
+      if (pending.current === started) {
+        cancelPending();
+        setSignInFailure(messageOf(e));
+      }
     },
-    onStarted: ({ url }, target) => {
+    onStarted: ({ url }, started) => {
+      if (pending.current !== started) {
+        return;
+      }
       if (!webPage(url)) {
-        target.cancel();
+        cancelPending();
         setSignInFailure(`Mimic's sign-in page is no web address: ${url}`);
         return;
       }
-      target.show(url);
+      pending.current = null;
+      started.target.show(url);
       setSignIn({ step: "code", url });
     },
   });
   const finish = useFinishMimicSignIn(project);
   return {
     closeSignIn: () => {
+      cancelPending();
+      // Detach local callbacks from both mutations. An accepted finish still updates the shared usage cache.
+      start.reset();
+      finish.reset();
       setSignIn({ step: "closed" });
       setSignInFailure(null);
     },
@@ -196,8 +214,13 @@ export function useMimicSignIn(project: string, openTarget: () => LoginTarget): 
     signIn,
     signInFailure,
     startSignIn: () => {
+      if (pending.current !== null) {
+        return;
+      }
+      const starting = { target: openTarget() };
+      pending.current = starting;
       setSignInFailure(null);
-      start.mutate(openTarget());
+      start.mutate(starting);
     },
     starting: start.isPending,
   };
@@ -225,16 +248,58 @@ export interface MimicAccounts extends MimicSignInFlow {
   readonly reorder: (ids: readonly string[]) => void;
 }
 
+function useAccountRenames(project: string, setFailure: (failure: string | null) => void) {
+  interface Rename {
+    readonly id: string;
+    readonly label: string;
+  }
+  const renaming = useRenameMimicAccount(project);
+  const [labels, setLabels] = useState<ReadonlyMap<string, string>>(new Map());
+  const pending = useRef(new Map<string, Rename>());
+  const settle = (edit: Rename) => {
+    if (pending.current.get(edit.id) !== edit) {
+      return false;
+    }
+    pending.current.delete(edit.id);
+    setLabels((now) => {
+      const left = new Map(now);
+      left.delete(edit.id);
+      return left;
+    });
+    return true;
+  };
+  return {
+    labels,
+    rename: (id: string, from: string, to: string) => {
+      const label = to.trim();
+      if (label === "" || label === from) {
+        return;
+      }
+      const edit = { id, label };
+      pending.current.set(id, edit);
+      setFailure(null);
+      setLabels((now) => new Map(now).set(id, label));
+      renaming.mutateAsync(edit).then(
+        () => settle(edit),
+        (e: unknown) => {
+          if (settle(edit)) {
+            setFailure(messageOf(e));
+          }
+        },
+      );
+    },
+  };
+}
+
 export function useMimicAccounts(project: string, openTarget: () => LoginTarget): MimicAccounts {
   const flow = useMimicSignIn(project, openTarget);
   const [failure, setFailure] = useState<string | null>(null);
   const enable = useSetMimicAccountEnabled(project);
   const remove = useRemoveMimicAccount(project);
-  const renaming = useRenameMimicAccount(project);
+  const renames = useAccountRenames(project, setFailure);
   const reordering = useReorderMimicAccounts(project);
-  const [labels, setLabels] = useState<ReadonlyMap<string, string>>(new Map());
   const [order, setOrder] = useState<readonly string[] | null>(null);
-  // One order on its way to Mimic at a time, so two cannot land out of turn; the latest asked meanwhile waits here.
+  // Coalesce moves while an order is saving: only the latest requested order waits here.
   const saving = useRef(false);
   const queued = useRef<readonly string[] | null>(null);
   const saveOrder = (ids: readonly string[]) => {
@@ -258,39 +323,15 @@ export function useMimicAccounts(project: string, openTarget: () => LoginTarget)
       },
     );
   };
-  const settleLabel = (id: string, label: string) =>
-    setLabels((now) => {
-      if (now.get(id) !== label) {
-        return now;
-      }
-      const left = new Map(now);
-      left.delete(id);
-      return left;
-    });
   return {
     ...flow,
+    ...renames,
     busy: enable.isPending || remove.isPending,
     failure,
-    labels,
     order,
     remove: (id: string) => {
       setFailure(null);
       remove.mutate(id, { onError: (e) => setFailure(messageOf(e)) });
-    },
-    rename: (id: string, from: string, to: string) => {
-      const label = to.trim();
-      if (label === "" || label === from) {
-        return;
-      }
-      setFailure(null);
-      setLabels((now) => new Map(now).set(id, label));
-      renaming.mutateAsync({ id, label }).then(
-        () => settleLabel(id, label),
-        (e: unknown) => {
-          settleLabel(id, label);
-          setFailure(messageOf(e));
-        },
-      );
     },
     reorder: (ids: readonly string[]) => {
       setFailure(null);
