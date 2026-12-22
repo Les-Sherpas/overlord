@@ -7,7 +7,8 @@
  *
  * The marker is a sidecar next to the file, `<file>.synthetic`, holding at least one non-blank line that says how the
  * data was made. Per file, so every capture a pull request adds shows its own marker in the diff; beside the file, so it
- * moves and is deleted with it. A sidecar left behind by a deleted or renamed file also fails.
+ * moves and is deleted with it. Changing or removing a marker rechecks its subject; a sidecar left behind by a deleted
+ * or renamed file also fails.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -123,38 +124,46 @@ export function markerCommand(sidecar: string): string {
 /** The text markerCommand prints for the author to replace; a marker still holding it attests nothing. */
 export const MARKER_PLACEHOLDER = "<how it was made: generator, seed, invented names>";
 
+function markerProblem(
+  { path, status }: DiffEntry,
+  tree: HeadTree,
+  checked: Set<string>,
+): string | undefined {
+  const isMarker = path.endsWith(SIDECAR_SUFFIX);
+  const subject = isMarker ? path.slice(0, -SIDECAR_SUFFIX.length) : path;
+  const sidecar = isMarker ? path : path + SIDECAR_SUFFIX;
+  if (isMarker && !tree.exists(subject)) {
+    return status === "changed"
+      ? `${sidecar}: marks ${subject}, which is not in the tree; delete the marker or move it with its file`
+      : undefined;
+  }
+  if (!isMarker && status === "deleted") {
+    return tree.exists(sidecar)
+      ? `${sidecar}: ${subject} was deleted; delete its marker too`
+      : undefined;
+  }
+  if (checked.has(subject) || !needsSyntheticMarker(subject)) {
+    return undefined;
+  }
+  checked.add(subject);
+  const marker = tree.readText(sidecar);
+  if (marker === null) {
+    return `${subject}: an image or fixture without ${sidecar}; replace real data with synthetic data, then, once you confirmed it is synthetic, add the marker saying how it was made: ${markerCommand(sidecar)}`;
+  }
+  if (marker.trim() === "" || marker.includes(MARKER_PLACEHOLDER)) {
+    return `${sidecar}: empty or still the placeholder; write how ${subject} was made (seed, generator, invented names)`;
+  }
+  return undefined;
+}
+
 /** One line per problem, each naming the file and the fix; empty when the pull request passes. */
 export function syntheticMarkerProblems(entries: readonly DiffEntry[], tree: HeadTree): string[] {
   const problems: string[] = [];
-  for (const { path, status } of entries) {
-    if (path.endsWith(SIDECAR_SUFFIX)) {
-      const subject = path.slice(0, -SIDECAR_SUFFIX.length);
-      if (status === "changed" && !tree.exists(subject)) {
-        problems.push(
-          `${path}: marks ${subject}, which is not in the tree; delete the marker or move it with its file`,
-        );
-      }
-      continue;
-    }
-    const sidecar = path + SIDECAR_SUFFIX;
-    if (status === "deleted") {
-      if (tree.exists(sidecar)) {
-        problems.push(`${sidecar}: ${path} was deleted; delete its marker too`);
-      }
-      continue;
-    }
-    if (!needsSyntheticMarker(path)) {
-      continue;
-    }
-    const marker = tree.readText(sidecar);
-    if (marker === null) {
-      problems.push(
-        `${path}: an image or fixture without ${sidecar}; replace real data with synthetic data, then, once you confirmed it is synthetic, add the marker saying how it was made: ${markerCommand(sidecar)}`,
-      );
-    } else if (marker.trim() === "" || marker.includes(MARKER_PLACEHOLDER)) {
-      problems.push(
-        `${sidecar}: empty or still the placeholder; write how ${path} was made (seed, generator, invented names)`,
-      );
+  const checked = new Set<string>();
+  for (const entry of entries) {
+    const problem = markerProblem(entry, tree, checked);
+    if (problem !== undefined) {
+      problems.push(problem);
     }
   }
   return problems;

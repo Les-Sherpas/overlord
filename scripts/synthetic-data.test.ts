@@ -120,7 +120,9 @@ describe("syntheticMarkerProblems", () => {
       ),
     ).toEqual([]);
   });
+});
 
+describe("invalid markers", () => {
   it("fails a blank marker: it must say how the data was made", () => {
     const shot = "docs/pr/x/a.png";
     expect(
@@ -142,7 +144,41 @@ describe("syntheticMarkerProblems", () => {
       ),
     ).toHaveLength(1);
   });
+});
 
+describe("marker-only diffs", () => {
+  it("rejects deletion of the marker alone when its required subject survives", () => {
+    const subject = "tests/fixtures/example.json";
+    const sidecar = `${subject}.synthetic`;
+    expect(syntheticMarkerProblems([deleted(sidecar)], tree({ [subject]: "[]" }))).toEqual([
+      expect.stringContaining(`${subject}: an image or fixture without ${sidecar}`),
+    ]);
+  });
+
+  it.each([" \n", MARKER_PLACEHOLDER])("rejects an invalid marker-only edit (%j)", (marker) => {
+    const subject = "tests/fixtures/example.json";
+    const sidecar = `${subject}.synthetic`;
+    expect(
+      syntheticMarkerProblems([changed(sidecar)], tree({ [subject]: "[]", [sidecar]: marker })),
+    ).toEqual([
+      `${sidecar}: empty or still the placeholder; write how ${subject} was made (seed, generator, invented names)`,
+    ]);
+  });
+
+  it("allows valid marker-only edits and removal of both the subject and marker", () => {
+    const subject = "tests/fixtures/example.json";
+    const sidecar = `${subject}.synthetic`;
+    expect(
+      syntheticMarkerProblems(
+        [changed(sidecar)],
+        tree({ [subject]: "[]", [sidecar]: "Invented empty list." }),
+      ),
+    ).toEqual([]);
+    expect(syntheticMarkerProblems([deleted(sidecar), deleted(subject)], tree({}))).toEqual([]);
+  });
+});
+
+describe("deleted and exempt subjects", () => {
   it("fails a marker left behind by a deleted or renamed file", () => {
     expect(
       syntheticMarkerProblems(

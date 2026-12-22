@@ -1,16 +1,11 @@
-/**
- * `bun scripts/contract-breaking.ts <base-root> <head-root>`: the breaking-change check of the versioned contracts, the
- * plugin contract (docs/design/plugin-system/README.md section 8) and the node protocol
- * (docs/design/distributed-overlord/README.md section 4). It compares each `contract/<name>/v1/*.schema.json` of the base
- * branch with the pull request's and fails on a removed property, a newly required one, a removed enum value or
- * `oneOf`/`anyOf` variant, a changed `type`, a changed `const` or `pattern`, or a narrowed bound. A breaking change is
- * major 2: it passes only when the head also holds `contract/<name>/v2/`.
- */
+/** `bun scripts/contract-breaking.ts <base-root> <head-root>` checks each `contract/<name>/v1` schema.
+ * Breaking changes (removed properties or variants, narrower types or bounds, etc.) require `contract/<name>/v2/`. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
 type Json = Record<string, unknown>;
+type Schema = Json | boolean;
 
 const isObject = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -19,56 +14,71 @@ const LOWER_BOUNDS: readonly string[] = ["minimum", "minLength", "minItems", "ex
 const UPPER_BOUNDS: readonly string[] = ["maximum", "maxLength", "maxItems", "exclusiveMaximum"];
 
 /** The schema `$ref` names in `root`, as `#/$defs/<name>`; anything else is left as it is. */
-function resolve(root: Json, schema: unknown): unknown {
+function resolve(root: Schema, schema: unknown): unknown {
   if (!isObject(schema) || typeof schema["$ref"] !== "string") {
     return schema;
   }
   const ref = schema["$ref"];
   const name = ref.startsWith("#/$defs/") ? ref.slice("#/$defs/".length) : null;
-  const defs = root["$defs"];
+  const defs = isObject(root) ? root["$defs"] : undefined;
   return name !== null && isObject(defs) && name in defs ? defs[name] : schema;
 }
 
-const typesOf = (schema: Json): readonly string[] | null => {
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function typesOf(schema: Json): readonly string[] | null {
   const type = schema["type"];
   if (typeof type === "string") {
     return [type];
   }
-  return Array.isArray(type) ? type.filter((t): t is string => typeof t === "string") : null;
-};
+  return Array.isArray(type) ? type.filter(isString) : null;
+}
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 class Walk {
-  readonly #base: Json;
-  readonly #head: Json;
-  readonly #seen = new Set<string>();
+  readonly #base: Schema;
+  readonly #head: Schema;
+  readonly #active = new WeakMap<Json, WeakSet<Json>>();
 
-  constructor(base: Json, head: Json) {
+  constructor(base: Schema, head: Schema) {
     this.#base = base;
     this.#head = head;
   }
 
   /** What `head` no longer accepts or promises of `base`, as one line per change, each starting with its JSON pointer. */
   compare(base: unknown, head: unknown, at: string): string[] {
-    const pair = [base, head].map((s) => (isObject(s) ? String(s["$ref"] ?? "") : ""));
-    if (pair.some((ref) => ref !== "")) {
-      const key = pair.join("|");
-      if (this.#seen.has(key)) {
-        return [];
-      }
-      this.#seen.add(key);
-    }
     const b = resolve(this.#base, base);
     const h = resolve(this.#head, head);
     if (!isObject(b)) {
-      return b === true && h !== true
+      return b === true && (h === false || (isObject(h) && Object.keys(h).length > 0))
         ? [`${at}: a schema that accepted anything now does not`]
         : [];
     }
     if (!isObject(h)) {
       return h === false ? [`${at}: the schema now accepts nothing`] : [];
     }
+    // Only resolving a reference can revisit an object in a parsed schema. A pair
+    // on the current stack closes that cycle, not a later attempt to match a variant.
+    if (b === base && h === head) {
+      return this.#compareObjects(b, h, at);
+    }
+    const heads = this.#active.get(b) ?? new WeakSet<Json>();
+    if (heads.has(h)) {
+      return [];
+    }
+    heads.add(h);
+    this.#active.set(b, heads);
+    try {
+      return this.#compareObjects(b, h, at);
+    } finally {
+      heads.delete(h);
+    }
+  }
+
+  #compareObjects(b: Json, h: Json, at: string): string[] {
     return [
       ...this.#kinds(b, h, at),
       ...this.#values(b, h, at),
@@ -91,13 +101,11 @@ class Walk {
     const lost = before.filter(
       (t) => !(after.includes(t) || (t === "integer" && after.includes("number"))),
     );
-    return lost.length === 0
-      ? []
-      : [`${at}: type ${before.join("|")} changed to ${after.join("|")}`];
+    return lost.length > 0 ? [`${at}: type ${before.join("|")} changed to ${after.join("|")}`] : [];
   }
 
   /** The types `schema` accepts: its own `type`, else the union of its variants' types; null when it does not say. */
-  #acceptedTypes(schema: Json, root: Json): readonly string[] | null {
+  #acceptedTypes(schema: Json, root: Schema): readonly string[] | null {
     const own = typesOf(schema);
     if (own !== null) {
       return own;
@@ -182,9 +190,7 @@ class Walk {
       }
     }
     const required = (schema: Json): string[] =>
-      Array.isArray(schema["required"])
-        ? schema["required"].filter((r): r is string => typeof r === "string")
-        : [];
+      Array.isArray(schema["required"]) ? schema["required"].filter(isString) : [];
     const was = new Set(required(b));
     for (const name of required(h)) {
       if (!was.has(name)) {
@@ -222,7 +228,7 @@ class Walk {
 }
 
 /** The breaking changes from schema `base` to schema `head`, each a line naming where. Empty: the change is additive. */
-export function breakingChanges(base: Json, head: Json): string[] {
+export function breakingChanges(base: Schema, head: Schema): string[] {
   return new Walk(base, head).compare(base, head, "");
 }
 
@@ -232,6 +238,14 @@ const CONTRACTS: readonly { readonly name: string; readonly major2: string }[] =
   { major2: "overlord-node/2, a new protocol major", name: "node" },
   { major2: "task-link notice version 2", name: "task-link" },
 ];
+
+function readSchema(file: string): Schema {
+  const schema: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof schema === "boolean" || isObject(schema)) {
+    return schema;
+  }
+  throw new TypeError(`${file}: expected a JSON Schema object or boolean`);
+}
 
 /** Every schema file of `contract/<name>/v1` in the base, compared with the head's; a file the head dropped is itself breaking. */
 export function breakingInRoots(baseRoot: string, headRoot: string, name: string): string[] {
@@ -249,11 +263,9 @@ export function breakingInRoots(baseRoot: string, headRoot: string, name: string
       found.push(`${schemas}/${file}: the schema was removed`);
       continue;
     }
-    const base: unknown = JSON.parse(readFileSync(join(baseDir, file), "utf8"));
-    const head: unknown = JSON.parse(readFileSync(headFile, "utf8"));
-    if (isObject(base) && isObject(head)) {
-      found.push(...breakingChanges(base, head).map((line) => `${schemas}/${file}${line}`));
-    }
+    const base = readSchema(join(baseDir, file));
+    const head = readSchema(headFile);
+    found.push(...breakingChanges(base, head).map((line) => `${schemas}/${file}${line}`));
   }
   return found;
 }

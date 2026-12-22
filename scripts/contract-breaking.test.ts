@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { breakingChanges, check } from "./contract-breaking.ts";
@@ -55,7 +55,9 @@ describe("breakingChanges", () => {
     expect(found.join("\n")).toContain("const");
     expect(found.join("\n")).toContain("bound narrowed to 5");
   });
+});
 
+describe("compound schemas", () => {
   it("a oneOf variant may be added but not removed", () => {
     const a = object({ kind: { const: "a", type: "string" } }, ["kind"]);
     const b = object({ kind: { const: "b", type: "string" } }, ["kind"]);
@@ -90,25 +92,68 @@ describe("breakingChanges", () => {
   });
 });
 
-describe("check", () => {
-  const roots = (base: unknown, head: unknown, v2: boolean, contract = "plugin") => {
-    const dir = mkdtempSync(join(tmpdir(), "contract-"));
-    for (const [name, schema] of [
-      ["base", base],
-      ["head", head],
-    ] as const) {
-      mkdirSync(join(dir, name, `contract/${contract}/v1`), { recursive: true });
-      writeFileSync(
-        join(dir, name, `contract/${contract}/v1/x.schema.json`),
-        JSON.stringify(schema),
-      );
-    }
-    if (v2) {
-      mkdirSync(join(dir, `head/contract/${contract}/v2`), { recursive: true });
-    }
-    return [join(dir, "base"), join(dir, "head")] as const;
-  };
+describe("referenced variants", () => {
+  it("compares a referenced variant against each inline alternative", () => {
+    const before = {
+      ["$defs"]: { labels: { enum: ["alpha", "beta"] } },
+      anyOf: [{ ["$ref"]: "#/$defs/labels" }],
+    };
+    const other = { enum: ["gamma"] };
+    const breaking = { anyOf: [other, { enum: ["alpha"] }] };
+    expect(breakingChanges(before, breaking)).toEqual([
+      '/anyOf/0: variant removed or changed (nearest: /anyOf/1: enum value "beta" was removed)',
+    ]);
 
+    const compatible = { anyOf: [other, { enum: ["alpha", "beta", "delta"] }] };
+    expect(breakingChanges(before, compatible)).toEqual([]);
+  });
+
+  it("rechecks a shared reference after an unsuccessful variant comparison", () => {
+    function root(kinds: string[], labels: string[]) {
+      return {
+        ["$defs"]: { payload: { enum: labels } },
+        anyOf: kinds.map((kind) =>
+          object({ kind: { const: kind }, payload: { ["$ref"]: "#/$defs/payload" } }, [
+            "kind",
+            "payload",
+          ]),
+        ),
+      };
+    }
+    const before = root(["wanted"], ["alpha", "beta"]);
+    const narrowed = root(["other", "wanted"], ["alpha"]);
+    expect(breakingChanges(before, narrowed)).toEqual([
+      '/anyOf/0: variant removed or changed (nearest: /anyOf/1/properties/payload: enum value "beta" was removed)',
+    ]);
+
+    expect(breakingChanges(before, root(["other", "wanted"], ["alpha", "beta"]))).toEqual([]);
+  });
+});
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+function roots(base: unknown, head: unknown, v2: boolean, contract = "plugin") {
+  const dir = mkdtempSync(join(tmpdir(), "contract-"));
+  tempDirs.push(dir);
+  for (const [name, schema] of [
+    ["base", base],
+    ["head", head],
+  ] as const) {
+    mkdirSync(join(dir, name, `contract/${contract}/v1`), { recursive: true });
+    writeFileSync(join(dir, name, `contract/${contract}/v1/x.schema.json`), JSON.stringify(schema));
+  }
+  if (v2) {
+    mkdirSync(join(dir, `head/contract/${contract}/v2`), { recursive: true });
+  }
+  return [join(dir, "base"), join(dir, "head")] as const;
+}
+
+describe("check", () => {
   it("an additive change passes, a breaking one fails unless contract/plugin/v2 is added", () => {
     const base = object({ a: { type: "string" } }, ["a"]);
     const additive = object({ a: { type: "string" }, b: { type: "string" } }, ["a"]);
@@ -121,7 +166,37 @@ describe("check", () => {
     );
     expect(check(...roots(base, breaking, true)).code).toBe(0);
   });
+});
 
+describe("boolean schema files", () => {
+  it("rejects narrowing a boolean root or changing an object root to false", () => {
+    const restricted = { type: "string" };
+    const rejected = check(...roots(restricted, false, false));
+    expect(rejected.code).toBe(1);
+    expect(rejected.lines).toContain(
+      "contract/plugin/v1/x.schema.json: the schema now accepts nothing",
+    );
+    expect(check(...roots(restricted, false, true)).code).toBe(0);
+    expect(check(...roots(true, restricted, false)).code).toBe(1);
+  });
+
+  it("allows widening from false and to true, and accepts unchanged boolean roots", () => {
+    const restricted = { type: "string" };
+    expect(check(...roots(false, restricted, false)).code).toBe(0);
+    expect(check(...roots(restricted, true, false)).code).toBe(0);
+    expect(check(...roots(true, {}, false)).code).toBe(0);
+    expect(check(...roots(false, false, false)).code).toBe(0);
+    expect(check(...roots(true, true, false)).code).toBe(0);
+  });
+
+  it("diagnoses a non-schema file root rather than treating it as compatible", () => {
+    expect(() => check(...roots(true, [], true))).toThrow(
+      "/head/contract/plugin/v1/x.schema.json: expected a JSON Schema object or boolean",
+    );
+  });
+});
+
+describe("other contracts", () => {
   it("holds the node protocol's v1 the same way, naming its contract", () => {
     const base = object({ t: { type: "string" } }, ["t"]);
     const failed = check(...roots(base, object({}), false, "node"));
