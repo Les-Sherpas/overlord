@@ -252,7 +252,11 @@ pub(super) async fn restart(
     let context = format!("gh api rerun-failed-jobs {run_id} ({repo})");
     // Exec can retain partial output on timeout/abort, and the resulting exit code need not be gh's.
     if ran.timed_out || ran.aborted {
-        let reason = if ran.timed_out { "timed out" } else { "aborted" };
+        let reason = if ran.timed_out {
+            "timed out"
+        } else {
+            "aborted"
+        };
         return RestartSubmission::Uncertain(Error::internal(format!("{context}: {reason}")));
     }
     // gh --include prints headers before reading the body. Require GitHub's request ID and a complete

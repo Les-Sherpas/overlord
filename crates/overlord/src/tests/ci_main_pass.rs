@@ -547,7 +547,9 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
         .collect();
     assert_eq!(
         rerun,
-        ["gh api --hostname github.com --method POST --include repos/o/r/actions/runs/9/rerun-failed-jobs"],
+        [
+            "gh api --hostname github.com --method POST --include repos/o/r/actions/runs/9/rerun-failed-jobs"
+        ],
     );
     assert!(host.dispatched.lock().unwrap().is_empty());
 

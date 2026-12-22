@@ -226,7 +226,14 @@ pub fn upload(exec: &dyn Exec, local: &Path, target: &str) -> Result<(), Failure
     let expected = sha256(local)?;
     if let Some(host) = host {
         let path = resolve_remote_path(exec, &host, &path)?;
-        upload_remote(exec, local, &host, Path::new(path.as_ref()), name, &expected)
+        upload_remote(
+            exec,
+            local,
+            &host,
+            Path::new(path.as_ref()),
+            name,
+            &expected,
+        )
     } else {
         upload_local(local, Path::new(&path), name, &expected)
     }
