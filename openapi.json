@@ -24121,6 +24121,10 @@
           }
         }
       },
+      "EffortV1": {
+        "type": "string",
+        "description": "An exact effort value advertised by OMP for the selected or inherited model."
+      },
       "EgressAccess": {
         "type": "object",
         "description": "What an owner reached out to and holds: the panel's Network list.",
@@ -32813,11 +32817,15 @@
             "minLength": 1
           },
           "effort": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An exact OMP picker value supported by the selected or inherited model; null: follow the main session's effort\nif supported, otherwise use the model's default"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "Null: follow the main session's effort if supported, otherwise use the model's default"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false

@@ -1058,7 +1058,7 @@ async fn role_model_set(
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
     call.user_only(MODEL_WRITE)?;
-    let setting = RoleModel::from_fields(body.model, body.effort)?;
+    let setting = RoleModel::from_fields(body.model, body.effort.map(|effort| effort.0))?;
     let proposed = {
         let db = call.deps.db();
         assert_workspace(&db, &project)?;
