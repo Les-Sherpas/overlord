@@ -308,8 +308,19 @@ pub async fn answer_ask(
             return Err(e.into());
         }
         if let Some(dispatch) = dispatch.as_mut() {
-            let sent = handoff_answer_sent(&deps.db(), ask.id, deps.now())?;
-            if sent && let Err(e) = wake_handoff_holder(deps, ask.id, state).await {
+            let holder = {
+                let db = deps.db();
+                db.atomically(|| -> Result<_, Error> {
+                    if handoff_answer_sent(&db, ask.id, deps.now())? {
+                        handoff_holder(&db, ask.id)
+                    } else {
+                        Ok(None)
+                    }
+                })?
+            };
+            if let Some((slug, holder)) = holder
+                && let Err(e) = wake_handoff_holder(deps, ask.id, state, &slug, &holder).await
+            {
                 tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
             }
             finish_handoff_dispatch(&deps.db(), ask.id, deps.now())?;
@@ -358,11 +369,13 @@ impl Drop for HandoffDispatch<'_> {
     }
 }
 
-async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result<(), Error> {
-    let handoff = handoff_holder(&deps.db(), id)?;
-    let Some((slug, holder)) = handoff else {
-        return Ok(());
-    };
+async fn wake_handoff_holder(
+    deps: &ApiDeps,
+    id: i64,
+    state: AskState,
+    slug: &str,
+    holder: &str,
+) -> Result<(), Error> {
     let action = if state == AskState::Answered {
         "answered"
     } else {
@@ -371,12 +384,12 @@ async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result
     // Only the main session receives the user's words or authorization.
     tell(
         deps.swarm.notify.as_ref(),
-        &holder,
+        holder,
         &Notice {
-            tag: &slug,
+            tag: slug,
             subject: &format!("Main session's question Q{id} {action}"),
             from: OVERLORD,
-            body: "The linked wait ended. The main session received the result and will relay any details you need.",
+            body: "The linked wait ended. The main session received the result and will relay any details you need. When the ticket is done, close it with `subject_close`; it won't close automatically.",
         },
     )
     .await

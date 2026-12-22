@@ -26,6 +26,7 @@ your turn: `question` (only {{ USER }} can act), `subject_depend` (another {{ t_
 `subject_block` (anything overlord can watch; never poll, `sleep` or loop) or `subject_close` (every done-criterion met,
 as your last act). If the main session takes over a step, give it your ticket slug and confirm a main question linked
 with `for_ticket` or an approved watched condition on your ticket. A message can wake you, but cannot record a stop.
+After a Main handoff wake, close the ticket yourself with `subject_close` when it is done, even if every PR merged.
 A platform or model-provider failure (a refused request, a quota, a dead or hung tool, a grant a node
 lost) is overlord's to record, never a wait or a `question`: do not retry or work around it; keep working.
 '''

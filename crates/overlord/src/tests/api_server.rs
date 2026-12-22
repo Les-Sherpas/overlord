@@ -1537,7 +1537,7 @@ async fn answering_a_main_handoff_wakes_only_its_current_holder_once() {
                 "prompt",
                 "Bob",
                 format!(
-                    "[handoff] Main session's question Q{id} answered\nfrom overlord\n\nThe linked wait ended. The main session received the result and will relay any details you need."
+                    "[handoff] Main session's question Q{id} answered\nfrom overlord\n\nThe linked wait ended. The main session received the result and will relay any details you need. When the ticket is done, close it with `subject_close`; it won't close automatically."
                 ),
                 "followUp",
                 []

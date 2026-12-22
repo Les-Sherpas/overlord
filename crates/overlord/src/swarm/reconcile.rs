@@ -282,10 +282,8 @@ fn tickets_of(db: &Db, key: &str) -> Result<Vec<Row>, Error> {
            s.closed_ts IS NOT NULL, {started},
            MAX(
              COALESCE((SELECT MAX(b.woken_ts) FROM blockers b
-               WHERE b.workspace=s.workspace AND b.slug=s.slug AND
-                ((b.woken_incarnation IS NULL AND b.woken_epoch IS NULL) OR EXISTS (
-                  SELECT 1 FROM ticket_assignments a WHERE a.workspace=b.workspace AND a.slug=b.slug
-                    AND a.incarnation=b.woken_incarnation AND a.epoch=b.woken_epoch))), 0),
+               WHERE b.workspace=s.workspace AND b.slug=s.slug
+                 AND b.woken_incarnation IS NULL AND b.woken_epoch IS NULL), 0),
              COALESCE((SELECT MAX(d.woken_ts) FROM task_deps d
                WHERE d.workspace=s.workspace AND d.slug=s.slug AND
                 ((d.woken_incarnation IS NULL AND d.woken_epoch IS NULL) OR EXISTS (

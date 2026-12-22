@@ -30,7 +30,7 @@ use crate::idleness::cases::{Case, parse_datetime, parse_window};
 use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::{covered, open_broken};
+use crate::idleness::records::{ProbeEnd, covered, end_probe_for_wake, open_broken};
 use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
@@ -1224,6 +1224,37 @@ pub async fn wake(
     }
 }
 
+async fn end_probe(
+    s: &Swarm,
+    key: &str,
+    card: &BlockerRow,
+    outcome: &str,
+    detail: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let case = Case::parse(&card.name)?.slug();
+    let subject = format!("B{} {case} ended: {outcome}", card.id);
+    let body = format!(
+        "When the ticket is done, close it with `subject_close`; it won't close automatically.\n\n{UNTRUSTED_NOTE}\n{}",
+        untrusted("blocker", detail),
+    );
+    let notice = Notice {
+        tag: &card.slug,
+        subject: &subject,
+        from: OVERLORD,
+        body: &body,
+    };
+    let end = end_probe_for_wake(&s.db(), key, card, outcome, &notice, s.clock.as_ref(), now)?;
+    match end {
+        ProbeEnd::AlreadyEnded | ProbeEnd::Handoff(None) => {}
+        ProbeEnd::Ordinary => wake(s, key, card, outcome, Some(detail), now).await,
+        ProbeEnd::Handoff(Some(claim)) => {
+            wake::deliver(&s.db, s.clock.as_ref(), s.notify.as_ref(), claim).await?;
+        }
+    }
+    Ok(())
+}
+
 /// A card watching a custom condition waits for the main session's verdict while its `next_ts` is null: an accepted
 /// condition makes it due now, a rejected one ends it with the main session's reasons, and every pending condition the
 /// main session was not asked about yet is told to it once (`conditions::review`).
@@ -1259,14 +1290,11 @@ async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
         }
     }
     for (card, why) in ended {
-        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", "rejected", now)?;
-        if cleared {
-            let detail = format!(
-                "the main session rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
-                card.name.trim_start_matches("probe:")
-            );
-            wake(s, key, &card, "rejected", Some(&detail), now).await;
-        }
+        let detail = format!(
+            "the main session rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
+            card.name.trim_start_matches("probe:")
+        );
+        end_probe(s, key, &card, "rejected", &detail, now).await?;
     }
     Ok(())
 }
@@ -1389,18 +1417,15 @@ async fn run_probes(
                 continue;
             }
         };
-        let cleared = blockers::clear(&s.db(), key, card.id, "overlord", outcome, now)?;
-        if cleared {
-            let detail = match outcome {
-                "held" => out,
-                "missing" => format!(
-                    "{} names something that does not exist: {out}",
-                    condition.name
-                ),
-                _ => format!("{} can no longer hold: {out}", condition.name),
-            };
-            wake(s, key, card, outcome, Some(&detail), now).await;
-        }
+        let detail = match outcome {
+            "held" => out,
+            "missing" => format!(
+                "{} names something that does not exist: {out}",
+                condition.name
+            ),
+            _ => format!("{} can no longer hold: {out}", condition.name),
+        };
+        end_probe(s, key, card, outcome, &detail, now).await?;
     }
     Ok(())
 }
@@ -2652,6 +2677,8 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "Ann");
         assert!(sent[0].1.contains("synthetic result recorded"));
+        assert!(sent[0].1.contains("close it with `subject_close`"));
+        assert!(tickets::needs_handoff_close(&fx.db(), KEY, "a").unwrap());
     }
 
     #[tokio::test]

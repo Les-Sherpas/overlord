@@ -95,6 +95,7 @@ pub(crate) fn documentalist_candidates(
             && !wake::held(db, key, &slug, &recipient, now)?
             && !pending_handoff(db, key, &slug)?
             && !handoff_end_unseen(db, key, &slug, &recipient.session)?
+            && !tickets::needs_handoff_close(db, key, &slug)?
         {
             out.push((slug, recipient));
         }
@@ -115,6 +116,7 @@ pub(crate) fn close_documentalist(
             || wake::held(db, key, slug, recipient, now)?
             || pending_handoff(db, key, slug)?
             || handoff_end_unseen(db, key, slug, &recipient.session)?
+            || tickets::needs_handoff_close(db, key, slug)?
         {
             return Ok(None);
         }

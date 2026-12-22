@@ -461,11 +461,21 @@ pub(crate) fn claim_user_answer(
 
 /// Main received the answer. Record when the worker wake starts without ending the hold while dispatch is in flight.
 pub(crate) fn handoff_answer_sent(db: &Db, id: i64, now: f64) -> Result<bool, Error> {
-    Ok(db.conn().execute(
-        "UPDATE asks SET handoff_sent_ts=?2 WHERE id=?1 AND handoff_incarnation IS NOT NULL
-           AND state IN ('answered', 'cancelled') AND answered_ts IS NULL",
-        (id, now),
-    )? == 1)
+    db.atomically(|| {
+        let confirmed = db.conn().execute(
+            "UPDATE asks SET handoff_sent_ts=?2 WHERE id=?1 AND handoff_incarnation IS NOT NULL
+               AND state IN ('answered', 'cancelled') AND answered_ts IS NULL",
+            (id, now),
+        )? == 1;
+        if confirmed {
+            db.conn().execute(
+                "UPDATE ticket_assignments SET handoff_close_epoch=epoch
+                  WHERE incarnation=(SELECT handoff_incarnation FROM asks WHERE id=?1)",
+                [id],
+            )?;
+        }
+        Ok(confirmed)
+    })
 }
 
 /// Release the hold, keeping a confirmed answer to main even if the worker wake was not accepted.
@@ -636,7 +646,7 @@ pub(crate) fn handoff_end_since(
         .optional()?)
 }
 
-/// Whether the last handoff ended without a subsequent turn by the holder.
+/// Whether a handoff without a confirmed answer ended since the holder last took a turn.
 pub(crate) fn handoff_end_unseen(
     db: &Db,
     key: &str,
@@ -648,7 +658,7 @@ pub(crate) fn handoff_end_unseen(
         Some(last) => last,
         None => record_of(db, key, slug)?.started(),
     };
-    Ok(handoff_end_since(db, key, slug, since)?.is_some())
+    Ok(handoff_end_since(db, key, slug, since)?.is_some_and(|end| !end.answered))
 }
 
 /// The current holder to wake after a main question settles. An ordinary worker question wakes its own asker.
