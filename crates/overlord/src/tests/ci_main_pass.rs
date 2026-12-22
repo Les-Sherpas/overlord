@@ -131,7 +131,7 @@ fn ran(n: u64, state: &str, run: u64) -> Value {
     )
 }
 
-/// Commit `n`, the rust gate in `state` on the restart's attempt 2 of run `run` (`gh run rerun` keeps the run id),
+/// Commit `n`, the rust gate in `state` on the restart's attempt 2 of run `run` (a rerun keeps the run id),
 /// the web gate green where it was.
 fn reran(n: u64, state: &str, run: u64) -> Value {
     let web = if state == "FAILURE" { "SUCCESS" } else { state };
@@ -216,7 +216,15 @@ fn reads(history: &[Value]) -> FakeExec {
     reads_with(FakeExec::new(), history)
 }
 
-fn reads_with(mut exec: FakeExec, history: &[Value]) -> FakeExec {
+const RERUN_ENDPOINT: &str = "/rerun-failed-jobs";
+
+fn accepted_rerun() -> Ran {
+    Ran::ok("HTTP/2.0 201 Created\nX-Github-Request-Id: test\r\n\r\n")
+}
+
+fn reads_with(exec: FakeExec, history: &[Value]) -> FakeExec {
+    // Match the POST before the shorter run metadata paths.
+    let mut exec = exec.on(RERUN_ENDPOINT, accepted_rerun());
     let mut runs: BTreeMap<u64, BTreeMap<u64, Vec<Value>>> = BTreeMap::new();
     if let Some(head) = history.first() {
         let hash = head["oid"].as_str().unwrap();
@@ -266,7 +274,6 @@ fn reads_with(mut exec: FakeExec, history: &[Value]) -> FakeExec {
         }
     }
     exec.on("graphql", history_ran(history))
-        .on("run rerun", Ran::ok(""))
         .on("actions/jobs/5201/logs", rust_log())
 }
 
@@ -275,8 +282,8 @@ fn reruns(exec: &FakeExec) -> usize {
         .iter()
         .filter(|call| {
             call.argv
-                .get(1..3)
-                .is_some_and(|args| args == ["run", "rerun"])
+                .last()
+                .is_some_and(|path| path.ends_with(RERUN_ENDPOINT))
         })
         .count()
 }
@@ -536,9 +543,12 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
         .calls()
         .iter()
         .map(|c| c.argv.join(" "))
-        .filter(|argv| argv.contains("run rerun"))
+        .filter(|argv| argv.ends_with(RERUN_ENDPOINT))
         .collect();
-    assert_eq!(rerun, ["gh run rerun 9 --failed --repo o/r"], "{rerun:?}");
+    assert_eq!(
+        rerun,
+        ["gh api --hostname github.com --method POST --include repos/o/r/actions/runs/9/rerun-failed-jobs"],
+    );
     assert!(host.dispatched.lock().unwrap().is_empty());
 
     assert_eq!(
@@ -599,7 +609,7 @@ async fn job_urls_prove_a_rerun_that_completes_between_polls() {
         let attempted = |attempt, status: &str, reported: &str, job, rollup: &Value| {
             FakeExec::new()
                 .on("graphql", history_ran(std::slice::from_ref(rollup)))
-                .on("run rerun", Ran::ok(""))
+                .on(RERUN_ENDPOINT, accepted_rerun())
                 .on(
                     &format!("/actions/runs/9/attempts/{attempt}/jobs"),
                     job_page(&[attempt_job(&head, 9, attempt, job, "rust", reported)]),
@@ -825,13 +835,13 @@ async fn a_run_only_gate_requires_a_unique_completed_job_on_the_verified_attempt
             })],
         )];
         let exec = FakeExec::new()
+            .on(RERUN_ENDPOINT, accepted_rerun())
             .on("/actions/runs/9/attempts/2/jobs", job_page(&jobs))
             .on(
                 "/actions/runs/9",
                 run_metadata(REPO, &head, 9, 2, "completed", "failure"),
             )
-            .on("graphql", history_ran(&red))
-            .on("run rerun", Ran::ok(""));
+            .on("graphql", history_ran(&red));
         assert_eq!(
             w.pass(&host, &exec).await.unwrap(),
             outcome,
@@ -999,25 +1009,81 @@ async fn a_github_error_is_the_rounds_and_changes_nothing() {
     assert!(!w.state_file().exists());
 }
 
+fn forbidden_rerun() -> Ran {
+    Ran {
+        out: concat!(
+            "HTTP/2.0 403 Forbidden\n",
+            "Content-Type: application/json; charset=utf-8\r\n",
+            "X-Github-Request-Id: test\r\n\r\n",
+            r#"{"message":"Resource not accessible by integration"}"#,
+        )
+        .to_owned(),
+        ..Ran::code(1).with_err("gh: Resource not accessible by integration (HTTP 403)")
+    }
+}
+
 #[tokio::test]
-async fn an_uncertain_rerun_submission_is_not_replayed() {
+async fn an_origin_rejection_allows_a_later_rerun_once_permissions_are_repaired() {
     let w = world();
     let host = w.host();
     let red = [ran(7, "FAILURE", 9)];
-    let exec = reads_with(
-        FakeExec::new().on("run rerun", Ran::code(1).with_err("connection reset")),
-        &red,
-    );
-    let err = w.pass(&host, &exec).await.unwrap_err();
+    let rejected = reads_with(FakeExec::new().on(RERUN_ENDPOINT, forbidden_rerun()), &red);
+    let err = w.pass(&host, &rejected).await.unwrap_err();
     assert!(
-        err.message().contains("gh run rerun 9"),
+        err.message()
+            .contains("HTTP 403: Resource not accessible by integration"),
         "{}",
         err.message()
     );
-    let next = reads(&red);
-    assert_eq!(w.pass(&host, &next).await.unwrap(), CiOutcome::Idle);
-    assert_eq!(reruns(&exec), 1);
-    assert_eq!(reruns(&next), 0);
+    assert_eq!(reruns(&rejected), 1);
+
+    let repaired = reads(&red);
+    assert_eq!(
+        w.pass(&host, &repaired).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+    assert_eq!(w.pass(&host, &repaired).await.unwrap(), CiOutcome::Idle);
+    assert_eq!(reruns(&repaired), 1);
+}
+
+#[tokio::test]
+async fn an_uncertain_rerun_submission_is_not_replayed() {
+    let red = [ran(7, "FAILURE", 9)];
+    for reply in [
+        Ran::code(1).with_err("connection reset (HTTP 403)"),
+        Ran {
+            timed_out: true,
+            ..forbidden_rerun()
+        },
+        Ran {
+            out: "HTTP/2.0 403 Forbidden\nX-Github-Request-Id: test\r\n\r\n".to_owned(),
+            ..Ran::code(1).with_err("unexpected EOF")
+        },
+        Ran {
+            out: "HTTP/2.0 403 Forbidden\n\r\n{\"message\":\"Denied\"}".to_owned(),
+            ..Ran::code(1)
+        },
+        Ran {
+            out: forbidden_rerun()
+                .out
+                .replacen("403 Forbidden", "502 Bad Gateway", 1),
+            ..Ran::code(1)
+        },
+    ] {
+        let w = world();
+        let host = w.host();
+        let exec = reads_with(FakeExec::new().on(RERUN_ENDPOINT, reply), &red);
+        let err = w.pass(&host, &exec).await.unwrap_err();
+        assert!(
+            err.message().contains("rerun-failed-jobs 9"),
+            "{}",
+            err.message()
+        );
+        let next = reads(&red);
+        assert_eq!(w.pass(&host, &next).await.unwrap(), CiOutcome::Idle);
+        assert_eq!(reruns(&exec), 1);
+        assert_eq!(reruns(&next), 0);
+    }
 }
 
 /// Release commit `n` (`chore(main): release 9.0.1`), the gates green on run `gate` and the release workflow in
@@ -1494,6 +1560,7 @@ async fn same_sha_in_another_repository_has_its_own_rerun() {
     }
     let other = reads_with(
         FakeExec::new()
+            .on(RERUN_ENDPOINT, accepted_rerun())
             .on(
                 "/actions/runs/19/attempts/1/jobs",
                 job_page(&[attempt_job(&sha(7), 19, 1, 6201, "rust", "FAILURE")]),

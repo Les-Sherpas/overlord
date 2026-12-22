@@ -260,6 +260,19 @@ impl<'a> State<'a> {
         heads.insert(sha.to_owned(), RerunNote { written, restarted });
     }
 
+    /// Clear only the exact reservation GitHub rejected; legacy and delivery history are independent.
+    pub(super) fn clear_rejected_restart(&mut self, sha: &str, run_id: u64, attempt: u64) -> bool {
+        if let Some(heads) = self.records.reruns.get_mut(&self.repo)
+            && heads.get(sha).is_some_and(|note| {
+                note.restarted.run_id == run_id && note.restarted.attempt == attempt
+            })
+        {
+            heads.remove(sha);
+            return true;
+        }
+        false
+    }
+
     pub fn set_acted(&mut self, sha: &str, run_id: u64, acted: Acted) {
         let flaky = match self.rerun(sha) {
             Rerun::Tracked(restarted) if acted == Acted::Flaky => Some(restarted.clone()),

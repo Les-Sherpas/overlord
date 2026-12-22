@@ -553,8 +553,16 @@ async fn restart_once(
         },
     );
     state.save(deps.state_file)?;
-    actions::restart(deps.exec, deps.gh_env, repo, run.run_id).await?;
-    Ok(CiOutcome::Restarted(run.run_id))
+    match actions::restart(deps.exec, deps.gh_env, repo, run.run_id).await {
+        actions::RestartSubmission::Accepted => Ok(CiOutcome::Restarted(run.run_id)),
+        actions::RestartSubmission::Rejected(error) => {
+            if state.clear_rejected_restart(&run.sha, run.run_id, current.attempt.attempt) {
+                state.save(deps.state_file)?;
+            }
+            Err(error)
+        }
+        actions::RestartSubmission::Uncertain(error) => Err(error),
+    }
 }
 
 struct VerifiedRerun {

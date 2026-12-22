@@ -8,7 +8,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use super::body::excerpt;
 use super::github::{Check, CheckState, RunRef, actions_link};
-use crate::merge::gh::call_with;
+use crate::merge::gh::{call_with, http_reply};
 
 /// A run's jobs, as `gh api repos/<repo>/actions/runs/<id>/jobs` answers.
 #[derive(Deserialize)]
@@ -214,30 +214,72 @@ fn job_name(check_name: &str) -> &str {
     }
 }
 
-/// Restart the failed jobs of the run `run_id` of `repo`: a rerun keeps the run id and posts a higher attempt.
-pub async fn restart(
+pub(super) enum RestartSubmission {
+    Accepted,
+    Rejected(Error),
+    Uncertain(Error),
+}
+
+#[derive(Deserialize)]
+struct GitHubRejection {
+    message: String,
+}
+
+/// Restart only failed jobs and their dependents: a rerun keeps the run id and posts a higher attempt.
+pub(super) async fn restart(
     exec: &dyn Exec,
     env: &[(String, String)],
     repo: &str,
     run_id: u64,
-) -> Result<(), Error> {
+) -> RestartSubmission {
+    let path = format!("repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs");
     let argv = [
         "gh",
-        "run",
-        "rerun",
-        &run_id.to_string(),
-        "--failed",
-        "--repo",
-        repo,
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "POST",
+        "--include",
+        &path,
     ];
     let ran = exec.run_async(&call_with(&argv, env)).await;
-    if ran.code != 0 {
-        return Err(Error::internal(format!(
-            "gh run rerun {run_id} ({repo}): {}",
-            js_trim(&ran.err)
+    let reply = http_reply(&ran.out);
+    let status = reply.as_ref().map(|reply| reply.status);
+    if !ran.timed_out && !ran.aborted && ran.code == 0 && status == Some(201) {
+        return RestartSubmission::Accepted;
+    }
+    let context = format!("gh api rerun-failed-jobs {run_id} ({repo})");
+    // Exec can retain partial output on timeout/abort, and the resulting exit code need not be gh's.
+    if ran.timed_out || ran.aborted {
+        let reason = if ran.timed_out { "timed out" } else { "aborted" };
+        return RestartSubmission::Uncertain(Error::internal(format!("{context}: {reason}")));
+    }
+    // gh --include prints headers before reading the body. Require GitHub's request ID and a complete
+    // JSON error response: a proxy's bare 403 or a disconnect after headers is not proof of rejection.
+    if ran.code == 1
+        && let Some(reply) = reply
+        && reply.status == 403
+        && reply
+            .header("x-github-request-id")
+            .is_some_and(|id| !id.is_empty())
+        && let Ok(rejection) = serde_json::from_str::<GitHubRejection>(reply.body)
+        && !rejection.message.is_empty()
+    {
+        return RestartSubmission::Rejected(Error::internal(format!(
+            "{context}: HTTP 403: {}",
+            rejection.message
         )));
     }
-    Ok(())
+    let status = status.map_or_else(
+        || "no HTTP response".to_owned(),
+        |code| format!("HTTP {code}"),
+    );
+    RestartSubmission::Uncertain(Error::internal(format!(
+        "{context}: {status} (exit {}): {}",
+        ran.code,
+        js_trim(&ran.err)
+    )))
 }
 
 /// The failed job of `check_name` in the run `run_id` of `repo` and at most `lines` lines of its failed step's log
