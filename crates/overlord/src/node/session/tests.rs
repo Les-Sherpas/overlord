@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use overlord_core::{Env, Error};
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::{FakeExec, Ran};
 use overlord_core::http::HttpRoute;
+use overlord_core::{Env, Error};
 use overlord_node_proto::replica::{GeneratedEntry, GeneratedKind, Manifest};
 use overlord_node_proto::session::SpawnSpec;
 use overlord_node_proto::{
@@ -724,7 +724,11 @@ fn quiet(session: &str) -> StopBody {
 }
 
 fn assert_pending<T>(future: Pin<&mut impl Future<Output = T>>) {
-    assert!(future.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    assert!(
+        future
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
 }
 
 #[tokio::test]
@@ -732,7 +736,13 @@ async fn kill_expedites_a_quiet_stop_without_stopping_a_reopened_child() {
     let node = node();
     node.sessions.handle(frame(1, spawn("A"))).await;
     let old_child = node.sent.last_status().pid;
-    node.rpc.lock().unwrap().sessions.get_mut("A").unwrap().settled = Some(false);
+    node.rpc
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut("A")
+        .unwrap()
+        .settled = Some(false);
     let mut waiting = pin!(node.sessions.stop(quiet("A")));
     // Reservation happens at call time, before the stop future is polled.
     node.sessions.handle(frame(2, spawn("A"))).await;
@@ -751,7 +761,10 @@ async fn kill_expedites_a_quiet_stop_without_stopping_a_reopened_child() {
     until(|| !node.sent.last_status().running).await;
     killed.await.unwrap();
     duplicate.await.unwrap();
-    assert_eq!(node.rpc.lock().unwrap().calls, ["home A", "start A", "stop A"]);
+    assert_eq!(
+        node.rpc.lock().unwrap().calls,
+        ["home A", "start A", "stop A"]
+    );
 
     node.sessions.handle(frame(4, spawn("A"))).await;
     assert_ne!(node.sent.last_status().pid, old_child);
@@ -775,7 +788,9 @@ async fn kill_and_quiet_return_the_same_backend_stop_error() {
     let mut killed = pin!(node.sessions.stop(kill("A")));
     assert_pending(killed.as_mut());
     until(|| node.clock.sleepers() == 0).await;
-    let failure = Err(Error::Unavailable("no session host is running: stop".to_owned()));
+    let failure = Err(Error::Unavailable(
+        "no session host is running: stop".to_owned(),
+    ));
     assert_eq!(killed.await, failure);
     assert_eq!(waiting.await, failure);
     assert!(node.sent.events().is_empty());
@@ -920,7 +935,9 @@ async fn an_unavailable_status_probe_does_not_confirm_a_stop() {
     let node = node_with_host(FakeExec::new(), |_| FakeHost::down());
     assert_eq!(
         node.sessions.stop(kill("A")).await,
-        Err(Error::Unavailable("no session host is running: stop".to_owned()))
+        Err(Error::Unavailable(
+            "no session host is running: stop".to_owned()
+        ))
     );
     node.sessions.poll().await;
     assert_eq!(node.sent.events(), Vec::<(String, u64, &str)>::new());

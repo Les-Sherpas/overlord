@@ -49,7 +49,9 @@ fn a_full_outbox_holds_the_tail_and_a_dropped_piece_is_sent_again() {
     assert_eq!(pushed(&tails, TAIL_BACKLOG_MAX), [], "the outbox is full");
     assert!(
         !tails
-            .flush("A", &|| TAIL_BACKLOG_MAX, &mut |_, _| panic!("outbox is full"))
+            .flush("A", &|| TAIL_BACKLOG_MAX, &mut |_, _| panic!(
+                "outbox is full"
+            ))
             .unwrap()
     );
     let dropped = Cell::new(0);
@@ -87,14 +89,18 @@ fn an_io_error_retries_a_running_tail_but_ends_a_terminal_tail() {
     std::fs::rename(bucket, &moved_bucket).unwrap();
     std::fs::write(bucket, b"not a directory").unwrap();
     let failure = tails
-        .flush("A", &|| 0, &mut |_, _| panic!("unreadable tail queued a piece"))
+        .flush("A", &|| 0, &mut |_, _| {
+            panic!("unreadable tail queued a piece")
+        })
         .unwrap_err();
     assert!(matches!(failure, Error::Internal(_)));
     std::fs::remove_file(bucket).unwrap();
     std::fs::rename(&moved_bucket, bucket).unwrap();
     assert!(
         tails
-            .flush("A", &|| 0, &mut |_, _| panic!("unreadable tail was retried"))
+            .flush("A", &|| 0, &mut |_, _| panic!(
+                "unreadable tail was retried"
+            ))
             .unwrap()
     );
 }

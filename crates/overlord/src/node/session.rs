@@ -689,7 +689,11 @@ impl NodeSessions {
                 .await
                 .ok()
                 .and_then(|progress| progress.outcome.clone())
-                .unwrap_or_else(|| Err(Error::internal("the node's stop task ended without an outcome")))
+                .unwrap_or_else(|| {
+                    Err(Error::internal(
+                        "the node's stop task ended without an outcome",
+                    ))
+                })
         }
     }
 

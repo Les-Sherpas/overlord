@@ -816,10 +816,14 @@ async fn a_run_only_gate_requires_a_unique_completed_job_on_the_verified_attempt
     ] {
         let w = world();
         let host = w.host();
-        let red = [commit(7, "fix: gates", &[json!({
-            "name": "main / rust", "status": "COMPLETED", "conclusion": "FAILURE",
-            "detailsUrl": format!("https://github.com/o/r/actions/runs/9{suffix}"),
-        })])];
+        let red = [commit(
+            7,
+            "fix: gates",
+            &[json!({
+                "name": "main / rust", "status": "COMPLETED", "conclusion": "FAILURE",
+                "detailsUrl": format!("https://github.com/o/r/actions/runs/9{suffix}"),
+            })],
+        )];
         let exec = FakeExec::new()
             .on("/actions/runs/9/attempts/2/jobs", job_page(&jobs))
             .on(

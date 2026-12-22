@@ -1694,7 +1694,8 @@ fn memory_file_identities(c: &Connection) -> rusqlite::Result<()> {
     let mut reserve = c.prepare(
         "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, 0, 0) RETURNING id",
     )?;
-    let mut qualify = c.prepare("UPDATE memory_docs SET ref='@' || ?1 || '/' || ref WHERE id=?2")?;
+    let mut qualify =
+        c.prepare("UPDATE memory_docs SET ref='@' || ?1 || '/' || ref WHERE id=?2")?;
     let mut mark = c.prepare("UPDATE memory_files SET qualified=1 WHERE id=?")?;
     for (group, paths) in groups {
         let docs = legacy.remove(&group);

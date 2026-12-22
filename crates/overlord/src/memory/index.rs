@@ -670,7 +670,11 @@ mod tests {
         let doc = session_docs(&paths[1]).unwrap().pop().unwrap();
         let alias = old_document(&old, &doc, [1.0, 0.0]); // Second path lost its first cursor.
         write_at(&paths[1], &[0xff], 100);
-        write_at(&paths[0], message(&"lemongrass ".repeat(12)).as_bytes(), 100);
+        write_at(
+            &paths[0],
+            message(&"lemongrass ".repeat(12)).as_bytes(),
+            100,
+        );
         old_cursor(&old, &paths[0]); // A cursor alone is not proof of ownership.
         let db = upgrade(&state, old);
         let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();

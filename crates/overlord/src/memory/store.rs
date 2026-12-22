@@ -446,7 +446,13 @@ pub(super) fn retire_files<'a>(
                 .optional()?;
             if let Some(id) = id {
                 // Delete explicitly to count docs; predecessor deletes get the same scope via the trigger.
-                count.add(sync_slice(conn, key, Source::Session, &file_prefix(id), &[])?);
+                count.add(sync_slice(
+                    conn,
+                    key,
+                    Source::Session,
+                    &file_prefix(id),
+                    &[],
+                )?);
                 conn.execute("DELETE FROM memory_files WHERE id=?", [id])?;
             }
         }
