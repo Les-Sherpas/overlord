@@ -1,5 +1,5 @@
 import type { HistoryEntry } from "@overlord/api/history/api";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blockSpan,
   clockOf,
@@ -16,6 +16,10 @@ import {
 } from "./history";
 
 const NOW = Date.parse("2026-12-08T17:00:00Z");
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function entry(partial: Partial<HistoryEntry> & Pick<HistoryEntry, "id">): HistoryEntry {
   return {
@@ -181,6 +185,32 @@ describe("what an entry says about itself", () => {
     expect(dayLabel(dayOf(new Date(NOW).toISOString()), NOW)).toMatch(/^Today, /u);
     expect(dayLabel("2026-12-07", NOW)).toMatch(/^Yesterday, /u);
     expect(dayLabel("2026-12-06", NOW)).not.toMatch(/^(Today|Yesterday)/u);
+  });
+
+  it.each([
+    {
+      change: "forward",
+      now: "2027-03-15T00:30:00-04:00",
+      labels: [
+        ["2027-03-15", "Today, Mon, Mar 15"],
+        ["2027-03-14", "Yesterday, Sun, Mar 14"],
+        ["2027-03-13", "Sat, Mar 13"],
+      ],
+    },
+    {
+      change: "back",
+      now: "2027-11-07T23:30:00-05:00",
+      labels: [
+        ["2027-11-07", "Today, Sun, Nov 7"],
+        ["2027-11-06", "Yesterday, Sat, Nov 6"],
+        ["2027-11-05", "Fri, Nov 5"],
+      ],
+    },
+  ] as const)("names the previous date when clocks go $change", ({ now, labels }) => {
+    vi.stubEnv("TZ", "America/New_York");
+    expect(labels.map(([day]) => dayLabel(day, Date.parse(now)))).toEqual(
+      labels.map(([, label]) => label),
+    );
   });
 
   it("counts the milestones it was given", () => {

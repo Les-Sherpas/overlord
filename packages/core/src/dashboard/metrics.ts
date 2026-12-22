@@ -53,31 +53,30 @@ export function openCount(mix: TaskMix): number {
 /** One day of the week behind `now`: its local midnight and how many tasks closed and opened that day. */
 export type Day = { readonly start: number; readonly closed: number; readonly opened: number };
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /** The last seven local days, the oldest first and today last: tasks closed and opened each day. */
 export function lastSevenDays(snapshot: Snapshot, now: number): Day[] {
-  const today = new Date(now);
-  today.setHours(0, 0, 0, 0);
-  const first = today.getTime() - 6 * DAY_MS;
-  const days = Array.from({ length: 7 }, (_, i) => ({
-    closed: 0,
-    opened: 0,
-    start: first + i * DAY_MS,
-  }));
-  const dayOf = (iso: string | null): number => {
+  const date = new Date(now);
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  const firstDay = date.getDate() - 6;
+  date.setHours(0, 0, 0, 0);
+  const days = Array.from({ length: 7 }, (_, i) => {
+    date.setFullYear(year, month, firstDay + i);
+    return { closed: 0, opened: 0, start: date.setHours(0, 0, 0, 0) };
+  });
+  const bucketOf = (iso: string | null) => {
     if (iso === null) {
-      return -1;
+      return undefined;
     }
     const at = Date.parse(iso);
-    return Number.isNaN(at) || at < first || at > now ? -1 : Math.floor((at - first) / DAY_MS);
+    return at <= now ? days.findLast((day) => day.start <= at) : undefined;
   };
   for (const s of snapshot.table.subjects ?? []) {
-    const closed = days[dayOf(s.closed)];
+    const closed = bucketOf(s.closed);
     if (closed !== undefined) {
       closed.closed += 1;
     }
-    const opened = days[dayOf(s.created)];
+    const opened = bucketOf(s.created);
     if (opened !== undefined) {
       opened.opened += 1;
     }

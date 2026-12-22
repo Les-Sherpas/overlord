@@ -1,11 +1,15 @@
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type CardSources, dashboardCards } from "./cards";
 import { inQueue, lastSevenDays, mergeMix, openCount, taskMix } from "./metrics";
 
 const NOW = Date.parse("2027-01-15T12:00:00");
 const SNAPSHOT = snapshotOf(fixture);
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function withSubjects(subjects: { created: string | null; closed: string | null }[]) {
   const base = SNAPSHOT.table.subjects[0];
@@ -38,6 +42,61 @@ describe("the dashboard's numbers", () => {
     expect(days).toHaveLength(7);
     expect(days.map((d) => d.closed)).toEqual([0, 0, 0, 0, 0, 0, 2]);
     expect(days.map((d) => d.opened)).toEqual([1, 0, 0, 0, 0, 1, 0]);
+  });
+
+  it.each([
+    {
+      change: "forward",
+      now: "2027-03-15T00:30:00-04:00",
+      starts: [
+        "2027-03-09T00:00:00-05:00",
+        "2027-03-10T00:00:00-05:00",
+        "2027-03-11T00:00:00-05:00",
+        "2027-03-12T00:00:00-05:00",
+        "2027-03-13T00:00:00-05:00",
+        "2027-03-14T00:00:00-05:00",
+        "2027-03-15T00:00:00-04:00",
+      ],
+    },
+    {
+      change: "back",
+      now: "2027-11-08T00:30:00-05:00",
+      starts: [
+        "2027-11-02T00:00:00-04:00",
+        "2027-11-03T00:00:00-04:00",
+        "2027-11-04T00:00:00-04:00",
+        "2027-11-05T00:00:00-04:00",
+        "2027-11-06T00:00:00-04:00",
+        "2027-11-07T00:00:00-04:00",
+        "2027-11-08T00:00:00-05:00",
+      ],
+    },
+  ] as const)("uses half-open local days when clocks go $change", ({ now, starts }) => {
+    vi.stubEnv("TZ", "America/New_York");
+    const [first, , , , , transition, today] = starts;
+    const offset = (at: string, ms: number) => new Date(Date.parse(at) + ms).toISOString();
+    const snapshot = withSubjects([
+      { closed: first, created: offset(first, -1) },
+      { closed: offset(transition, -1), created: first },
+      { closed: offset(today, -1), created: transition },
+      { closed: now, created: today },
+      { closed: null, created: offset(now, 1) },
+    ]);
+
+    const days = lastSevenDays(snapshot, Date.parse(now));
+    expect(days.map((day) => day.start)).toEqual(starts.map((start) => Date.parse(start)));
+    const weekday = new Intl.DateTimeFormat("en", { weekday: "long" });
+    expect(days.map((day) => weekday.format(day.start))).toEqual([
+      "Tuesday",
+      "Wednesday",
+      "Thursday",
+      "Friday",
+      "Saturday",
+      "Sunday",
+      "Monday",
+    ]);
+    expect(days.map((day) => day.closed)).toEqual([1, 0, 0, 0, 1, 1, 1]);
+    expect(days.map((day) => day.opened)).toEqual([1, 0, 0, 0, 0, 1, 1]);
   });
 
   it("counts merge slots by where they stand and ignores cancelled and expired ones", () => {

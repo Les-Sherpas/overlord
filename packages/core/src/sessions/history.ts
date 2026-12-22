@@ -127,10 +127,14 @@ export type HistoryDay = {
   readonly rows: readonly HistoryRow[];
 };
 
+function dayKey(date: Date): string {
+  return date.toLocaleDateString("en-CA");
+}
+
 /** The calendar day an instant falls on in the reader's zone, `2026-12-08`. */
 export function dayOf(at: string): string {
   const ms = instant(at);
-  return ms === null ? "" : new Date(ms).toLocaleDateString("en-CA");
+  return ms === null ? "" : dayKey(new Date(ms));
 }
 
 /** A day's header: `Today, Tue 8 Dec`, `Yesterday, Sun 6 Dec`, `Fri 7 Dec 2027`. */
@@ -140,16 +144,19 @@ export function dayLabel(day: string, now: number): string {
     return day;
   }
   const date = new Date(ms);
+  const today = new Date(now);
   const words = date.toLocaleDateString(LOCALE, {
     day: "numeric",
     month: "short",
     weekday: "short",
-    ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
+    ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
   });
-  if (day === dayOf(new Date(now).toISOString())) {
+  if (day === dayKey(today)) {
     return `Today, ${words}`;
   }
-  return day === dayOf(new Date(now - 86_400_000).toISOString()) ? `Yesterday, ${words}` : words;
+  today.setHours(12, 0, 0, 0);
+  today.setDate(today.getDate() - 1);
+  return day === dayKey(today) ? `Yesterday, ${words}` : words;
 }
 
 /** A time of day as the reader's zone writes it, `16:30`. */
