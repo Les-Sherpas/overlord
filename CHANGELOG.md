@@ -2,6 +2,16 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.9.2](https://github.com/Les-Sherpas/overlord/compare/v17.9.1...v17.9.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **blockers:** poll GitHub for unlinked pr-checks-done waits and catch unchecked waits ([#441](https://github.com/Les-Sherpas/overlord/issues/441)) ([b725961](https://github.com/Les-Sherpas/overlord/commit/b725961299aaf80f90d792bc6b9fcb4a30603800))
+* **reassign:** bind local TERM to the selected child ([#476](https://github.com/Les-Sherpas/overlord/issues/476)) ([d9fcfe3](https://github.com/Les-Sherpas/overlord/commit/d9fcfe3e033fdb0620d953f26f8a335aa6829597))
+* **rpc:** prevent replay after an ambiguous prompt reply ([#481](https://github.com/Les-Sherpas/overlord/issues/481)) ([d61f5c3](https://github.com/Les-Sherpas/overlord/commit/d61f5c30d366a80d6412c8378a1c3148b9e41679))
+* **scheduler:** claim the exact pending ticket start ([#478](https://github.com/Les-Sherpas/overlord/issues/478)) ([1a1d06a](https://github.com/Les-Sherpas/overlord/commit/1a1d06adda69bc1f27ce8a261810286d3764af46))
+
 ## [17.9.1](https://github.com/Les-Sherpas/overlord/compare/v17.8.2...v17.9.1) (2026-12-22)
 
 

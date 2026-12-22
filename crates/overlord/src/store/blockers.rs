@@ -117,6 +117,102 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     })
 }
 
+pub(crate) const PROVIDER_REFUSAL: &str = "provider-refusal";
+pub(crate) const PROVIDER_REFUSAL_PROSE: &str = " ended its turn on a provider refusal (";
+
+/// Provenance of one failed assistant turn, stored as a broken-agent card's internal `target`.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RefusalTurn<'a> {
+    #[serde(borrow)]
+    pub session: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    pub entry: std::borrow::Cow<'a, str>,
+    pub since: f64,
+}
+
+/// The session that actually failed and the earliest time its transcript can prove recovery. Old rows lack a turn
+/// identity but name the original session in the supervisor's fixed sentence. An unrecognizable row proves neither.
+pub(crate) fn provider_refusal_origin(
+    row: &BlockerRow,
+) -> Result<Option<(std::borrow::Cow<'_, str>, f64)>, Error> {
+    if let Some(target) = row.target.as_deref() {
+        let turn: RefusalTurn<'_> = serde_json::from_str(target)?;
+        return Ok(Some((turn.session, turn.since)));
+    }
+    // The full first error line is also stored separately. Ignore markers inside that text, but never guess
+    // which marker ends the session name when the header itself has more than one.
+    let header = row
+        .detail
+        .as_deref()
+        .and_then(|detail| row.prose.strip_suffix(detail)?.strip_suffix("): "));
+    let Some((session, model)) =
+        header.and_then(|header| header.split_once(PROVIDER_REFUSAL_PROSE))
+    else {
+        return Ok(None);
+    };
+    Ok(
+        (!session.is_empty() && !model.contains(PROVIDER_REFUSAL_PROSE))
+            .then_some((session.into(), row.raised_ts)),
+    )
+}
+
+/// Record a refused turn only once, even after its card or ticket is gone. A legacy card can be bound when its exact
+/// sentence matches and it was raised no earlier than the turn.
+pub(crate) fn raise_provider_refusal(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    turn: &RefusalTurn<'_>,
+    prose: &str,
+    detail: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let target = serde_json::to_string(turn)?;
+    let fresh = db.tx(|conn| -> Result<bool, Error> {
+        let new_turn = conn.execute(
+            "INSERT INTO provider_refusal_turns (workspace, session, entry, occurred_ts) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
+            params![key, turn.session.as_ref(), turn.entry.as_ref(), turn.since],
+        )?;
+        if new_turn == 0 {
+            return Ok(false);
+        }
+        let legacy = conn.execute(
+            "UPDATE blockers SET target=?1 WHERE id=(
+                SELECT id FROM blockers WHERE workspace=?2 AND slug=?3 AND kind='broken-agent'
+                  AND name=?4 AND target IS NULL AND prose=?5 AND raised_ts>=?6
+                ORDER BY cleared_ts IS NOT NULL, raised_ts, id LIMIT 1
+            )",
+            params![target, key, slug, PROVIDER_REFUSAL, prose, turn.since],
+        )?;
+        if legacy > 0 {
+            return Ok(false);
+        }
+        insert(
+            conn,
+            key,
+            &NewBlocker {
+                slug,
+                kind: BlockerKind::BrokenAgent,
+                name: PROVIDER_REFUSAL,
+                target: Some(&target),
+                prose,
+                detail: Some(detail),
+                owner: None,
+                raised_by: "overlord",
+                next_ts: None,
+                every_s: None,
+            },
+            now,
+        )?;
+        Ok(true)
+    })?;
+    if fresh {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
+
 /// Raise a card. Idempotent on an open `(slug, kind, name, target)`: the open card's id comes back with `false`.
 pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, bool), Error> {
     let (id, fresh) = db.tx(|conn| -> Result<(i64, bool), Error> {
@@ -137,31 +233,40 @@ pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, b
         {
             super::task_deps::check_watched_ticket(conn, key, b.slug, &target)?;
         }
-        conn.execute(
-            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
-                                   next_ts, every_s)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                key,
-                b.slug,
-                b.kind.as_str(),
-                b.name,
-                b.target,
-                b.prose,
-                b.detail,
-                b.owner,
-                b.raised_by,
-                now,
-                b.next_ts,
-                b.every_s
-            ],
-        )?;
-        Ok((conn.last_insert_rowid(), true))
+        Ok((insert(conn, key, b, now)?, true))
     })?;
     if fresh {
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok((id, fresh))
+}
+
+fn insert(
+    conn: &rusqlite::Connection,
+    key: &str,
+    b: &NewBlocker<'_>,
+    now: f64,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
+                               next_ts, every_s)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            key,
+            b.slug,
+            b.kind.as_str(),
+            b.name,
+            b.target,
+            b.prose,
+            b.detail,
+            b.owner,
+            b.raised_by,
+            now,
+            b.next_ts,
+            b.every_s
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
 
 /// The next `B<n>`, taken from the `blockers` id sequence for a row of another table (a task link): AUTOINCREMENT hands

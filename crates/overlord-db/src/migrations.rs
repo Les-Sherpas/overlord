@@ -1604,7 +1604,66 @@ END;",
     &merge_slot_numbers,
     // 144: distinguish a ticket's incarnation and each successive holder assignment.
     &ticket_assignments,
+    // 145: distinguish consecutive pending-start checkpoints even when their brief and timestamp repeat.
+    &ticket_start_revision,
+    // 146: record new manual task-link wake decisions; old terminal links were not queued.
+    &task_link_wakes,
+    // 147: provider-refusal turns already shown or dismissed, even if the original ticket is deleted.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE provider_refusal_turns (
+                workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+                session TEXT NOT NULL,
+                entry TEXT NOT NULL,
+                occurred_ts REAL NOT NULL,
+                PRIMARY KEY (workspace, session, entry, occurred_ts)
+             ) WITHOUT ROWID;",
+        )
+    },
 ];
+
+fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
+    // NULL generation is the historic/automatic wake timestamp. Manual stamps outlive the compact outbox receipt.
+    c.execute_batch(
+        "ALTER TABLE task_deps ADD COLUMN woken_incarnation INTEGER;
+         ALTER TABLE task_deps ADD COLUMN woken_epoch INTEGER;
+         CREATE TABLE task_link_wakes (
+            card_id INTEGER PRIMARY KEY,
+            workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+            slug TEXT NOT NULL,
+            incarnation INTEGER NOT NULL,
+            epoch INTEGER NOT NULL,
+            session TEXT NOT NULL,
+            state TEXT NOT NULL,
+            deadline REAL,
+            text TEXT,
+            terminal_ts REAL,
+            CHECK ((state IN ('pending', 'claimed') AND deadline IS NOT NULL AND text IS NOT NULL
+                      AND terminal_ts IS NULL)
+                   OR (state IN ('accepted', 'unconfirmed', 'ineligible', 'expired') AND deadline IS NULL
+                      AND text IS NULL AND terminal_ts IS NOT NULL))
+         );
+         CREATE INDEX task_link_wakes_pending ON task_link_wakes(card_id) WHERE state='pending';
+         CREATE INDEX task_link_wakes_deadline ON task_link_wakes(deadline) WHERE deadline IS NOT NULL;
+         CREATE INDEX task_link_wakes_terminal ON task_link_wakes(terminal_ts) WHERE terminal_ts IS NOT NULL;
+         CREATE INDEX task_link_wakes_hold ON task_link_wakes(workspace, slug) WHERE deadline IS NOT NULL;",
+    )
+}
+
+/// Count checkpoint writes, not just value changes: a writer with the same brief or clock value still replaces the
+/// checkpoint. The existing assignment row's incarnation distinguishes new or replaced subjects.
+fn ticket_start_revision(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE ticket_assignments ADD COLUMN start_revision INTEGER NOT NULL DEFAULT 0
+            CHECK (typeof(start_revision) = 'integer' AND start_revision >= 0);
+         CREATE TRIGGER ticket_start_revision AFTER UPDATE OF pending_brief, started_ts ON subjects BEGIN
+           UPDATE ticket_assignments
+           SET start_revision=CASE WHEN start_revision=9223372036854775807
+                     THEN RAISE(ABORT, 'ticket start revision exhausted') ELSE start_revision+1 END
+           WHERE workspace=NEW.workspace AND slug=NEW.slug;
+         END;",
+    )
+}
 
 /// Keep the token beside the ticket, but maintain it at the subject write boundary so an already-open predecessor
 /// connection also changes it. An epoch is an invalidation token, not a count of reassign commands: one command

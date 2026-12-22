@@ -1,9 +1,10 @@
 //! The Blockers list in the snapshot and the user's routes that end a card or a link.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::http::{Method, StatusCode};
+use overlord_core::state::iso_millis;
 use overlord_db::Db;
 use serde_json::{Value, json};
 
@@ -11,9 +12,13 @@ use super::api_support::{
     self, As, Fixture, KEY, Session, T0, TOKEN, app, get, post, send, sign_in,
 };
 use crate::api::ApiDeps;
+use crate::processes::tree::NoTrees;
 use crate::store::blockers::{self, BlockerKind, NewBlocker};
+use crate::store::sessions::set_session_file;
 use crate::store::task_deps;
 use crate::store::tickets::{self, NewTicket};
+use crate::supervisor::pass::{INCIDENT_WINDOW, PassDeps, StagnationSeams, pass_workspace};
+use crate::supervisor::stalls::{DeadSeen, FakeRelaunch, StallSeams};
 
 const P: &str = "project=%2Ftest%2Fworkspace";
 const NOW: f64 = T0 + 10.0;
@@ -22,6 +27,7 @@ struct T {
     app: Router,
     db: Db,
     session: Session,
+    fixture: Fixture,
 }
 
 impl T {
@@ -51,6 +57,7 @@ impl T {
             app: app(deps),
             db,
             session,
+            fixture: f,
         }
     }
 
@@ -69,6 +76,29 @@ impl T {
             Some(&body.to_string()),
         )
         .await
+    }
+
+    async fn pass(&self, now: f64) {
+        let db = Mutex::new(self.fixture.open_db());
+        pass_workspace(&PassDeps {
+            db: &db,
+            key: KEY,
+            now,
+            notify: &crate::tests::notice_support::Told::default(),
+            window: INCIDENT_WINDOW,
+            rpc: &self.fixture.rpc,
+            stagnation: StagnationSeams {
+                processes: None,
+                trees: &NoTrees,
+                exec: &overlord_core::FakeExec::new(),
+            },
+            stalls: StallSeams {
+                relaunch: &FakeRelaunch::default(),
+                dead: &DeadSeen::default(),
+            },
+        })
+        .await
+        .unwrap();
     }
 
     fn card(&self, kind: BlockerKind, name: &str, raised_by: &str) -> i64 {
@@ -167,6 +197,164 @@ async fn the_user_clears_a_card_once_and_a_bearer_or_unknown_card_is_refused() {
         .as_user(&format!("/blockers/99/clear?{P}"), &json!({}))
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text);
+}
+
+#[tokio::test]
+async fn panel_clear_ends_only_the_exact_refusal_across_supervisor_passes() {
+    let t = T::new();
+    let transcript = t.fixture.world.state_dir().join("refusal.jsonl");
+    set_session_file(&t.db, KEY, "Bob", transcript.to_str()).unwrap();
+    tickets::add(
+        &t.db,
+        KEY,
+        &NewTicket {
+            slug: "refused",
+            session: Some("Bob"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let wait = blockers::raise(
+        &t.db,
+        KEY,
+        &NewBlocker {
+            slug: "s1",
+            kind: BlockerKind::Wait,
+            name: "node-online",
+            target: Some("synthetic-node"),
+            prose: "Waits for the test node.",
+            detail: None,
+            owner: None,
+            raised_by: "Bob",
+            next_ts: None,
+            every_s: None,
+        },
+        T0,
+    )
+    .unwrap()
+    .0;
+    let refusal = |id, ts| {
+        json!({
+            "type": "message", "id": id, "timestamp": iso_millis(ts).unwrap(),
+            "message": {
+                "role": "assistant", "provider": "synthetic", "model": "example",
+                "stopReason": "error", "errorMessage": "Refusal (synthetic)"
+            }
+        })
+    };
+    let first = refusal("refusal-1", T0 + 1.0);
+    std::fs::write(&transcript, format!("{first}\n")).unwrap();
+    t.pass(T0 + 2.0).await;
+
+    let open_refusal = |snapshot: Value| {
+        snapshot["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["name"] == "provider-refusal")
+            .cloned()
+    };
+    let card = open_refusal(t.snapshot().await).expect("a broken-agent card");
+    assert_eq!(card["kind"], "broken-agent");
+    let id = card["id"].as_str().unwrap()[1..].parse::<i64>().unwrap();
+    let path = format!("/api/blockers/{id}/clear?{P}");
+
+    for (who, status) in [
+        (As::Nobody, StatusCode::UNAUTHORIZED),
+        (As::Bearer, StatusCode::CONFLICT),
+        (
+            As::Session(Session {
+                csrf: String::new(),
+                ..t.session.clone()
+            }),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        assert_eq!(
+            send(&t.app, Method::POST, &path, &who, None).await.status,
+            status
+        );
+    }
+    assert!(
+        blockers::get(&t.db, KEY, id)
+            .unwrap()
+            .unwrap()
+            .cleared_ts
+            .is_none()
+    );
+
+    let signed_in = As::Session(t.session.clone());
+    let cleared = send(&t.app, Method::POST, &path, &signed_in, None).await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.text);
+    assert_eq!(cleared.json(), json!({ "id": card["id"], "cleared": true }));
+    assert_eq!(
+        blockers::get(&t.db, KEY, id).unwrap().unwrap().cleared_ts,
+        Some(NOW)
+    );
+    assert!(open_refusal(t.snapshot().await).is_none());
+    t.pass(T0 + 11.0).await;
+    let reloaded = send(
+        &t.app,
+        Method::GET,
+        &format!("/api/snapshot?{P}"),
+        &signed_in,
+        None,
+    )
+    .await;
+    assert!(
+        open_refusal(reloaded.json()).is_none(),
+        "the supervisor recreated the exact refusal after a successful panel Clear"
+    );
+
+    let model_change = json!({"type": "model_change", "timestamp": iso_millis(T0 + 12.0).unwrap()});
+    let success = json!({
+        "type": "message", "timestamp": iso_millis(T0 + 13.0).unwrap(),
+        "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Resumed."}]}
+    });
+    let later = refusal("refusal-2", T0 + 14.0);
+    let wake = json!({"type": "custom_message", "timestamp": iso_millis(T0 + 14.5).unwrap()});
+    std::fs::write(
+        &transcript,
+        format!("{first}\n{model_change}\n{success}\n{later}\n{wake}\n"),
+    )
+    .unwrap();
+    t.pass(T0 + 15.0).await;
+    let next = open_refusal(t.snapshot().await).expect("the later refusal is still open");
+    assert_ne!(next["id"], card["id"]);
+
+    tickets::add(
+        &t.db,
+        KEY,
+        &NewTicket {
+            slug: "queued",
+            session: Some("Bob"),
+            ..NewTicket::default()
+        },
+        T0 + 16.0,
+    )
+    .unwrap();
+    let next_id = next["id"].as_str().unwrap()[1..].parse::<i64>().unwrap();
+    let next_path = format!("/api/blockers/{next_id}/clear?{P}");
+    assert_eq!(
+        send(&t.app, Method::POST, &next_path, &signed_in, None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    tickets::remove_deallocating(&t.db, KEY, "refused", T0 + 17.0).unwrap();
+    t.pass(T0 + 18.0).await;
+    assert!(
+        open_refusal(t.snapshot().await).is_none(),
+        "deleting an ended refusal's ticket does not resurrect it on the next ticket"
+    );
+    assert!(
+        blockers::get(&t.db, KEY, wait)
+            .unwrap()
+            .unwrap()
+            .cleared_ts
+            .is_none()
+    );
 }
 
 #[tokio::test]

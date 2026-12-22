@@ -39,8 +39,8 @@ use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::RoleLaunch;
-use crate::session_files::entry::{Entry, as_entry, entry_ts, object_of, tail_lines};
+use crate::role_models::launch_model;
+use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
 use crate::store::sessions;
@@ -167,12 +167,12 @@ fn str_of(v: Option<&Value>) -> Option<&str> {
 /// or wake delivery means the session went on. Every other entry (reminders, `provider_refusal` records, side-job
 /// `model_usage` such as title generation) is stepped over.
 pub fn refusal_at(path: &Path, now: f64) -> Option<Refusal> {
-    let entries: Vec<Entry> = tail_lines(path)
-        .iter()
-        .filter_map(|l| as_entry(l))
-        .collect();
     let mut moved = false;
-    for e in entries.iter().rev() {
+    for e in tail_lines(path)
+        .iter()
+        .rev()
+        .filter_map(|line| as_entry(line))
+    {
         let kind = e.get("type").and_then(Value::as_str);
         if kind == Some("model_change") {
             moved = true;
@@ -184,41 +184,71 @@ pub fn refusal_at(path: &Path, now: f64) -> Option<Refusal> {
             }
             continue;
         }
-        let empty = Map::new();
-        let msg = e.get("message").and_then(object_of).unwrap_or(&empty);
-        if msg.get("role").and_then(Value::as_str) != Some("assistant")
-            || msg.get("stopReason").and_then(Value::as_str) != Some("error")
-        {
-            return None;
-        }
-        let text = str_of(msg.get("errorMessage")).unwrap_or("");
-        let found = TRIGGERS
-            .iter()
-            .find(|(_, re)| re.is_match(text))
-            .map(|(k, _)| *k)?;
-        let since = entry_ts(e)?;
-        if now - since > FRESH_SECONDS {
-            return None;
-        }
-        let provider = str_of(msg.get("provider"));
-        let model = str_of(msg.get("model"));
-        return Some(Refusal {
-            entry: str_of(e.get("id")).map_or_else(|| js_string(e.get("timestamp")), str::to_owned),
-            kind: found,
-            message: slice_utf16(
-                text.split('\n').next().unwrap_or(""),
-                FALLBACK_MESSAGE_UTF16,
-            )
-            .to_owned(),
-            model: match (provider, model) {
-                (Some(p), Some(m)) => format!("{p}/{m}"),
-                _ => model.or(provider).unwrap_or("unknown").to_owned(),
-            },
-            moved,
-            since,
-        });
+        return refusal_entry(&e, now, moved);
     }
     None
+}
+
+fn refusal_entry(entry: &Entry, now: f64, moved: bool) -> Option<Refusal> {
+    let msg = message_of(entry);
+    if msg.get("role").and_then(Value::as_str) != Some("assistant")
+        || msg.get("stopReason").and_then(Value::as_str) != Some("error")
+    {
+        return None;
+    }
+    let text = str_of(msg.get("errorMessage"))?;
+    let kind = TRIGGERS
+        .iter()
+        .find(|(_, re)| re.is_match(text))
+        .map(|(kind, _)| *kind)?;
+    let since = entry_ts(entry)?;
+    if now - since > FRESH_SECONDS {
+        return None;
+    }
+    let provider = str_of(msg.get("provider"));
+    let model = str_of(msg.get("model"));
+    Some(Refusal {
+        entry: str_of(entry.get("id"))
+            .map_or_else(|| js_string(entry.get("timestamp")), str::to_owned),
+        kind,
+        message: slice_utf16(
+            text.split('\n').next().unwrap_or(""),
+            FALLBACK_MESSAGE_UTF16,
+        )
+        .to_owned(),
+        model: match (provider, model) {
+            (Some(p), Some(m)) => format!("{p}/{m}"),
+            _ => model.or(provider).unwrap_or("unknown").to_owned(),
+        },
+        moved,
+        since,
+    })
+}
+
+/// Card evidence is not a fallback trigger: a newer wake, prompt, model switch or aborted stream does not end a
+/// provider refusal. Read the outstanding refusal and the latest proven success from the same transcript tail.
+pub(crate) fn refusal_card_evidence(path: &Path, now: f64) -> (Option<Refusal>, Option<f64>) {
+    let mut refusal = None;
+    for entry in tail_lines(path)
+        .iter()
+        .rev()
+        .filter_map(|line| as_entry(line))
+    {
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let msg = message_of(&entry);
+        if msg.get("role").and_then(Value::as_str) == Some("assistant")
+            && msg.get("stopReason").and_then(Value::as_str) == Some("stop")
+            && let Some(since) = entry_ts(&entry)
+        {
+            return (refusal, Some(since));
+        }
+        if refusal.is_none() {
+            refusal = refusal_entry(&entry, now, false);
+        }
+    }
+    (refusal, None)
 }
 
 /// Whether the session shows a turn the session finished after `since`: its newest assistant entry is not an error. What

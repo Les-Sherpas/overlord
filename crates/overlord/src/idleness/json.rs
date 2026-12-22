@@ -14,7 +14,9 @@ use super::engine::pr_label;
 use crate::conditions::watch::{args_of, lookup};
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::guard::rule_grants::{self, RuleGrant, switch_id, switched_on};
-use crate::store::blockers::{self, BlockerKind, BlockerRow};
+use crate::store::blockers::{
+    self, BlockerKind, BlockerRow, PROVIDER_REFUSAL, provider_refusal_origin,
+};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links::primary_pr;
@@ -123,8 +125,7 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
 /// fact no longer stands. A cause no pass clears is the main session's or the user's to end.
 fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
     let kind = match cause {
-        super::gate::UNDECLARED_STOP => "declared-or-works",
-        "provider-refusal" => "declared",
+        super::gate::UNDECLARED_STOP | PROVIDER_REFUSAL => "declared-or-works",
         "stalled" | "lost-wake" | "no-turn" => "moves",
         "hung" | "pane-gone" | "host-failed" => "recovers",
         "provider-incident" => "provider",
@@ -161,6 +162,16 @@ fn card_clears(
             wait_clears(case, row.target.as_deref(), primary)
         }
         (BlockerKind::Rule, _) => ClearsJson::new("moved-on", Some(row.raised_by.clone())),
+        (BlockerKind::BrokenAgent, _) if row.name == PROVIDER_REFUSAL => {
+            let origin = provider_refusal_origin(row)?;
+            match session {
+                None => ClearsJson::new("hand", None),
+                Some(holder) if origin.as_ref().is_some_and(|(name, _)| name == holder) => {
+                    broken_clears(&row.name, session)
+                }
+                Some(holder) => ClearsJson::new("declared", Some(holder.to_owned())),
+            }
+        }
         (BlockerKind::BrokenInfra | BlockerKind::BrokenAgent, _) => {
             broken_clears(&row.name, session)
         }
@@ -279,8 +290,12 @@ fn card_json(
         tone: tone(row.kind, stuck).to_owned(),
         slug: row.slug,
         session,
+        target: if row.kind == BlockerKind::BrokenAgent && name == PROVIDER_REFUSAL {
+            None
+        } else {
+            row.target
+        },
         name,
-        target: row.target,
         prose: row.prose,
         detail: row.detail,
         owner,
@@ -388,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             broken_clears("provider-refusal", ann),
-            clears("declared", ann)
+            clears("declared-or-works", ann)
         );
         assert_eq!(broken_clears("stalled", ann), clears("moves", ann));
         assert_eq!(broken_clears("hung", ann), clears("recovers", ann));
