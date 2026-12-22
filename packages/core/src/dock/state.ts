@@ -212,6 +212,8 @@ export type DockAction =
   | { readonly type: "open-item"; readonly item: DockItem; readonly mode: DockMode }
   /** Refreshes an open item's title and icons; shows nothing. */
   | { readonly type: "sync-item"; readonly item: DockItem }
+  /** Gives an open item its saved identity without changing dock visibility or taking focus. */
+  | { readonly type: "replace-item"; readonly key: ItemTab; readonly item: DockItem }
   | { readonly type: "close-item"; readonly key: ItemTab }
   /** The page that opened items of `kind` is gone: its tabs go with it. */
   | { readonly type: "drop-items"; readonly kind: ItemKind }
@@ -530,6 +532,29 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
         ...state,
         items: state.items.map((item) => (item.key === action.item.key ? action.item : item)),
       };
+    case "replace-item": {
+      const { item, key } = action;
+      if (!state.items.some((open) => open.key === key)) {
+        return state;
+      }
+      const items: DockItem[] = [];
+      for (const open of state.items) {
+        if (open.key === key) {
+          items.push(item);
+        } else if (open.key !== item.key) {
+          items.push(open);
+        }
+      }
+      return {
+        ...state,
+        active: state.active === key ? item.key : state.active,
+        items,
+        readerReturn:
+          state.readerReturn?.active === key
+            ? { ...state.readerReturn, active: item.key }
+            : state.readerReturn,
+      };
+    }
     case "close-item":
       return {
         ...state,

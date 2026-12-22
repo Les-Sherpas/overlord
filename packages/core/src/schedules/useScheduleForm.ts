@@ -43,30 +43,41 @@ type EditorState = {
   readonly preview: Preview | null;
   readonly reading: { readonly text: string } | null;
   readonly refusal: { readonly text: string; readonly error: string } | null;
-  readonly name: string | null;
+  readonly schedule: UserSchedule | null;
   readonly saving: boolean;
   readonly saveError: string | null;
 };
 
 /** One form's state, held by its open item when moving the view would otherwise unmount it. */
 export type ScheduleEditor = {
+  readonly acknowledge: (saved: UserSchedule) => void;
   readonly read: () => EditorState;
   readonly update: (change: Partial<EditorState>) => void;
   readonly subscribe: (listener: () => void) => () => void;
 };
 
-export function createScheduleEditor(schedule: UserSchedule | null): ScheduleEditor {
+export function createScheduleEditor(
+  schedule: UserSchedule | null,
+  onCreated?: (saved: UserSchedule, editor: ScheduleEditor) => void,
+): ScheduleEditor {
   let state: EditorState = {
     draft: draftOf(schedule),
-    name: schedule?.name ?? null,
     preview: null,
     reading: null,
     refusal: null,
     saveError: null,
     saving: false,
+    schedule,
   };
   const listeners = new Set<() => void>();
-  return {
+  const editor: ScheduleEditor = {
+    acknowledge: (saved) => {
+      const created = state.schedule === null;
+      editor.update({ schedule: saved });
+      if (created) {
+        onCreated?.(saved, editor);
+      }
+    },
     read: () => state,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -79,6 +90,7 @@ export function createScheduleEditor(schedule: UserSchedule | null): ScheduleEdi
       }
     },
   };
+  return editor;
 }
 
 /** Only the newest reading updates the preview, including if its view unmounts while waiting. */
@@ -139,7 +151,8 @@ export function useScheduleForm({
   );
   const key = whenKey(draft.when);
   const read = useScheduleReading(project, editor, key);
-  const { mutateAsync: save } = useScheduleSave(project);
+  // Adopt the returned identity before the invalidated list can make the row editable.
+  const { mutateAsync: save } = useScheduleSave(project, editor.acknowledge);
   return {
     blocker: saveBlocker(draft, preview),
     draft,
@@ -157,10 +170,12 @@ export function useScheduleForm({
         return;
       }
       editor.update({ saveError: null, saving: true });
-      void save({ input: inputOf(current.draft, current.preview), name: current.name }).then(
+      void save({
+        input: inputOf(current.draft, current.preview),
+        name: current.schedule?.name ?? null,
+      }).then(
         (saved) => {
-          // A first save turns a new draft into an edit even when newer typing keeps its form open.
-          editor.update({ name: saved.name, saving: false });
+          editor.update({ saving: false });
           if (editor.read().draft === current.draft) {
             onSaved(saved);
           }

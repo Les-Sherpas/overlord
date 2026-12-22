@@ -143,6 +143,10 @@ export function useDockController({
   // Stable, so a page's effect that registers its items does not run again when the dock's state changes.
   const dropItems = useCallback((kind: ItemKind) => dispatch({ kind, type: "drop-items" }), []);
   const syncItem = useCallback((item: DockItem) => dispatch({ item, type: "sync-item" }), []);
+  const replaceItem = useCallback(
+    (key: ItemTab, item: DockItem) => dispatch({ item, key, type: "replace-item" }),
+    [],
+  );
   const closeItem = useCallback((key: ItemTab) => dispatch({ key, type: "close-item" }), []);
   const registerCiteChannel = useCallback((session: string, channel: CiteChannel) => {
     setCiteChannels((was) => new Map(was).set(session, channel));
@@ -341,6 +345,7 @@ export function useDockController({
           measured
             ? dispatch({ item, mode, type: "open-item" })
             : setItemOpensWaiting((w) => [...w, item]),
+        replace: replaceItem,
         sync: syncItem,
       },
       browsers: {
@@ -408,6 +413,7 @@ export function useDockController({
       readers,
       registerCiteChannel,
       registry,
+      replaceItem,
       requestFocus,
       show,
       state,

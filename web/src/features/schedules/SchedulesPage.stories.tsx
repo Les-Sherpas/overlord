@@ -1,10 +1,18 @@
 import type { UserSchedule } from "@overlord/api/client/types.gen";
+import { schedulesQuery } from "@overlord/api/schedules";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
-import { SCHEDULE_ROLES, scheduleRun, userSchedule } from "@overlord/api/testing/schedules";
+import {
+  explained,
+  SCHEDULE_ROLES,
+  scheduleRun,
+  schedulesList,
+  userSchedule,
+} from "@overlord/api/testing/schedules";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useQuery } from "@tanstack/react-query";
 import { type ComponentProps, useState } from "react";
-import { fn } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { BLOCKERS } from "@/features/blockers/fixtures";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
@@ -115,6 +123,11 @@ function Held(props: Props) {
       view={view}
     />
   );
+}
+
+function WithScheduleQuery(props: Props) {
+  const { data } = useQuery(schedulesQuery(props.project));
+  return <Held {...props} mine={data ? { ...props.mine, ...data } : props.mine} />;
 }
 
 /** The user's own schedules, as the route reads them, or the error it got. */
@@ -232,4 +245,55 @@ export const WithHeaderEdgeDark: Story = { ...WithHeaderEdge, globals: { theme: 
 export const NewOpen: Story = {
   args: { panel: panelAt("new") },
   decorators: [withDockFrame, withDock],
+};
+
+const FINISH_CREATION = "story:schedule-creation";
+
+/** The first save gives an open draft its permanent tab while its unsaved text stays intact. */
+export const EditedDuringCreation: Story = {
+  ...NewOpen,
+  parameters: {
+    api: () => {
+      const created = userSchedule({ name: "new-digest", title: "New digest" });
+      let listed = MINE;
+      return {
+        "GET /api/models": { models: ["mimic/claude-haiku-5-5"], no_tool_choice: [] },
+        "GET /api/schedules": () => Response.json(schedulesList(listed)),
+        "POST /api/schedules": async (request: Request) => {
+          // The story lib predates Promise.withResolvers.
+          await new Promise<void>((resolve) => {
+            window.addEventListener(FINISH_CREATION, () => resolve(), {
+              once: true,
+              signal: request.signal,
+            });
+          });
+          listed = [...listed, created];
+          return Response.json(created);
+        },
+        "POST /api/schedules/explain": explained("0 9 * * 1-5", "at 09:00, Monday to Friday"),
+      };
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const draft = within(await canvas.findByRole("tabpanel", { name: "New schedule" }));
+    await userEvent.type(draft.getByLabelText("Title"), "New digest");
+    await userEvent.type(draft.getByLabelText("Prompt"), "Summarise the merges.");
+    await userEvent.type(draft.getByLabelText("When"), "weekdays at 9");
+    await userEvent.click(draft.getByRole("button", { name: "Explain" }));
+    const save = draft.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await draft.findByRole("button", { name: "Saving…" });
+    await userEvent.type(draft.getByLabelText("Title"), " revised");
+    window.dispatchEvent(new Event(FINISH_CREATION));
+
+    await userEvent.click(await canvas.findByRole("button", { name: "Actions for New digest" }));
+    const page = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await page.findByRole("menuitem", { name: "Edit…" }));
+    const editing = within(await canvas.findByRole("tabpanel", { name: "New digest" }));
+    await expect(editing.getByLabelText("Title")).toHaveValue("New digest revised");
+    await expect(canvas.queryByRole("tab", { name: "New schedule" })).not.toBeInTheDocument();
+  },
+  render: (args) => <WithScheduleQuery {...args} />,
 };

@@ -1,4 +1,5 @@
-import type { Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import type { SchedulesList, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import { schedulesQuery } from "@overlord/api/schedules";
 import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
@@ -10,7 +11,7 @@ import {
 } from "@overlord/api/testing/schedules";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { View } from "@overlord/core/table/view";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -25,9 +26,10 @@ import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { DockFrame } from "@/features/dock/Dock";
 import { DockProvider, useDock } from "@/features/dock/DockProvider";
+import { usePanelSearch } from "@/features/table/panelRoute";
 import { closeOfTab } from "@/test/dockTabs";
 import { stubPaneWidth } from "@/test/paneWidth";
-import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
+import { SCHEDULES_VIEW, type SchedulePanelRoute, SchedulesPage } from "./SchedulesPage";
 
 afterEach(() => {
   cleanup();
@@ -99,6 +101,7 @@ function snapshotWith(crons: readonly object[] | null): Snapshot {
 
 type Setup = {
   readonly schedules?: readonly UserSchedule[];
+  readonly live?: boolean;
   readonly error?: string | null;
   readonly shown?: string | null;
   readonly crons?: readonly object[] | null;
@@ -106,9 +109,18 @@ type Setup = {
 };
 
 /** The page with its view and its open row held in state, as the route holds them in the URL. */
-function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
+function Harness({
+  crons,
+  schedules,
+  live,
+  error,
+  shown: open,
+  initial,
+  routePanel,
+}: Setup & { readonly routePanel?: SchedulePanelRoute }) {
   const [view, setView] = useState(initial ?? SCHEDULES_VIEW);
   const [shown, show] = useState<string | null>(open ?? null);
+  const mine = useQuery({ ...schedulesQuery(PROJECT), enabled: live === true });
   return (
     <SchedulesPage
       hrefOf={() => "#"}
@@ -116,12 +128,12 @@ function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
         error: error ?? null,
         retry: vi.fn(),
         roles: schedulesList([]).roles,
-        schedules: schedules ?? [],
+        schedules: mine.data?.schedules ?? schedules ?? [],
       }}
       now={NOW}
       onView={setView}
       open={vi.fn()}
-      panel={{ hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
+      panel={routePanel ?? { hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
       project={PROJECT}
       snapshot={snapshotWith(crons === undefined ? SYSTEM : crons)}
       view={view}
@@ -162,7 +174,8 @@ function renderSchedules(setup: Setup = {}, routes?: Routes): Call[] {
 }
 
 function MeasuredPage(props: Setup) {
-  return useDock().frameWidth === null ? null : <Harness {...props} />;
+  const panel = usePanelSearch("schedule");
+  return useDock().frameWidth === null ? null : <Harness {...props} routePanel={panel} />;
 }
 
 async function renderDockedSchedules(setup: Setup, routes?: Routes) {
@@ -173,7 +186,9 @@ async function renderDockedSchedules(setup: Setup, routes?: Routes) {
     ...routes,
   });
   const router = createRouter({
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({
+      initialEntries: [setup.shown ? `/?schedule=${encodeURIComponent(setup.shown)}` : "/"],
+    }),
     routeTree: createRootRoute({
       component: () => (
         <DockProvider main={null} project={PROJECT}>
@@ -195,7 +210,7 @@ async function renderDockedSchedules(setup: Setup, routes?: Routes) {
       </TooltipProvider>
     </QueryClientProvider>,
   );
-  return { calls, client };
+  return { calls, client, router };
 }
 
 function table(): HTMLElement {
@@ -211,12 +226,12 @@ function row(name: string): HTMLElement {
   return found;
 }
 
-function holdSave() {
-  let finish: (saved: UserSchedule) => void = () => {
-    throw new Error("Save response was not deferred");
+function holdResponse<T = UserSchedule>() {
+  let finish: (value: T) => void = () => {
+    throw new Error("Response was not deferred");
   };
   // The test lib predates Promise.withResolvers.
-  const pending = new Promise<UserSchedule>((resolve) => {
+  const pending = new Promise<T>((resolve) => {
     finish = resolve;
   });
   return { finish, pending };
@@ -344,7 +359,7 @@ describe("a user schedule's panel", () => {
 
   it("keeps a newer edit when an older save succeeds", async () => {
     const user = userEvent.setup();
-    const { finish, pending } = holdSave();
+    const { finish, pending } = holdResponse();
     const calls = renderSchedules(
       { schedules: [DIGEST], shown: "user:morning-digest" },
       { "PUT /api/schedules/:name": () => pending },
@@ -372,7 +387,7 @@ describe("a user schedule's panel", () => {
 
   it("does not interrupt the active editor when another tab finishes saving", async () => {
     const user = userEvent.setup();
-    const { finish, pending } = holdSave();
+    const { finish, pending } = holdResponse();
     const { calls, client } = await renderDockedSchedules(
       { schedules: [DIGEST, PAUSED], shown: "user:morning-digest" },
       { "PUT /api/schedules/:name": () => pending },
@@ -513,7 +528,7 @@ describe("the new schedule form", () => {
 
   it("updates the newly created schedule instead of creating it again after more typing", async () => {
     const user = userEvent.setup();
-    const { finish, pending } = holdSave();
+    const { finish, pending } = holdResponse();
     const created = userSchedule({ name: "new-one", title: "Digest" });
     const calls = renderSchedules(
       { shown: "new" },
@@ -538,6 +553,116 @@ describe("the new schedule form", () => {
         path: "/api/schedules/new-one",
       }),
     );
+  });
+
+  it.each(["active", "background", "folded"])(
+    "adopts a created schedule without losing its newer draft (%s dock tab)",
+    async (place) => {
+      const user = userEvent.setup();
+      const { finish, pending } = holdResponse();
+      const created = userSchedule({ name: "new-one", title: "Digest" });
+      const refresh = holdResponse<SchedulesList>();
+      let saved = false;
+      const { calls, router } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => (saved ? refresh.pending : schedulesList([PAUSED])),
+          "POST /api/schedules": () => pending,
+          "PUT /api/schedules/:name": () => ({ ...created, title: "Digest revised" }),
+        },
+      );
+      await screen.findByRole("tabpanel", { name: "New schedule" });
+      await fill(user);
+      await user.click(screen.getByRole("button", { name: "Explain" }));
+      const save = screen.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+      await user.click(save);
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === "POST" && call.path === "/api/schedules")).toBe(
+          true,
+        ),
+      );
+      await user.type(screen.getByLabelText("Title"), " revised");
+      if (place === "folded") {
+        await user.click(screen.getByRole("button", { name: "Hide panel" }));
+      }
+      if (place === "background") {
+        await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+        await screen.findByRole("tabpanel", { name: PAUSED.title });
+      }
+
+      saved = true;
+      finish(created);
+      if (place === "background") {
+        await screen.findByRole("tab", { name: created.title });
+        expect(screen.getByRole("tab", { name: PAUSED.title }).getAttribute("aria-selected")).toBe(
+          "true",
+        );
+        expect(router.state.location.search).toMatchObject({ schedule: "user:weekly" });
+      } else {
+        await waitFor(() =>
+          expect(router.state.location.search).toMatchObject({ schedule: "user:new-one" }),
+        );
+        if (place === "active") {
+          expect(await screen.findByRole("tabpanel", { name: created.title })).toBeTruthy();
+        } else {
+          expect(screen.queryByRole("complementary", { name: "Side panel" })).toBeNull();
+        }
+      }
+      refresh.finish(schedulesList([PAUSED, created]));
+      await waitFor(() => expect(row(created.title)).toBeTruthy());
+
+      await user.click(
+        within(row(created.title)).getByRole("button", { name: `Actions for ${created.title}` }),
+      );
+      await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      expect(within(panel).getByLabelText("Title")).toHaveProperty("value", "Digest revised");
+      expect(screen.queryByRole("tab", { name: "New schedule" })).toBeNull();
+
+      await user.click(within(panel).getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+          body: { title: "Digest revised" },
+          path: "/api/schedules/new-one",
+        }),
+      );
+    },
+  );
+
+  it("does not replace a fresh new editor when a discarded one's creation succeeds", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    let listed = [PAUSED];
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => schedulesList(listed),
+        "POST /api/schedules": () => pending,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "POST" && call.path === "/api/schedules")).toBe(
+        true,
+      ),
+    );
+    await waitFor(() => expect(row(PAUSED.title)).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Add schedule" }));
+    await user.type(await screen.findByLabelText("Title"), "Unrelated new schedule");
+
+    listed = [PAUSED, created];
+    finish(created);
+    await waitFor(() => expect(row(created.title)).toBeTruthy());
+    expect(screen.getByLabelText("Title")).toHaveProperty("value", "Unrelated new schedule");
+    expect(screen.queryByRole("tab", { name: created.title })).toBeNull();
   });
 
   it("reads a crontab expression on its own once typing rests, without Explain", async () => {

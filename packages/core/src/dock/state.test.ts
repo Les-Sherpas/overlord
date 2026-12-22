@@ -192,6 +192,19 @@ describe("the tabs", () => {
     expect(run([{ item: TODO_1, type: "sync-item" }]).items).toEqual([]);
   });
 
+  it("returns from a reader to the same item after it gets its saved identity", () => {
+    const saved = { ...TODO_1, id: "saved", key: "todo:saved" } satisfies DockItem;
+    const state = run([
+      openItem(TODO_1),
+      { foldSidebar: false, item: null, mode: "column", tab: "questions", type: "open-reader" },
+      { item: saved, key: TODO_1.key, type: "replace-item" },
+    ]);
+    expect(state.active).toBe("questions");
+    expect(state.items).toEqual([saved]);
+    const closedReader = run([{ tab: "questions", type: "close-reader" }], state);
+    expect(closedReader.active).toBe(saved.key);
+  });
+
   it("closing the shown item tab shows the Dashboard; closing another leaves the shown one", () => {
     const both = run([openItem(TODO_1), openItem(TODO_2)]);
     const shown = run([{ key: "todo:t2", type: "close-item" }], both);

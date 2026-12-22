@@ -1,4 +1,5 @@
 import type { ScheduleRole, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import { type DockItem, itemTabOf } from "@overlord/core/dock/state";
 import { type PanelLink, ticketLink } from "@overlord/core/panel/context";
 import {
   NEW_SCHEDULE_ID,
@@ -6,6 +7,7 @@ import {
   scheduleAttention,
   scheduleId,
   scheduleRows,
+  userRow,
 } from "@overlord/core/schedules/rows";
 import {
   createScheduleEditor,
@@ -13,12 +15,12 @@ import {
 } from "@overlord/core/schedules/useScheduleForm";
 import type { View } from "@overlord/core/table/view";
 import { CalendarClockIcon, PlusIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { DropdownMenuItem } from "@/components/atoms/DropdownMenu";
 import { Callout } from "@/components/molecules/Callout";
 import { PageHeader } from "@/components/organisms/PageHeader";
-import { useDockOrNull } from "@/features/dock/DockProvider";
+import { type DockApi, useDockOrNull } from "@/features/dock/DockProvider";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { HeaderToolButton } from "@/features/table/HeaderToolButton";
@@ -40,6 +42,10 @@ export const SCHEDULES_VIEW: View = {
     { desc: false, id: "name" },
   ],
 };
+
+function scheduleTab(id: string, title: string): DockItem {
+  return { channels: [], id, key: itemTabOf("schedule", id), kind: "schedule", title };
+}
 
 /** What the page knows of `GET /api/schedules`: the user's schedules and the roles, or why they could not be read. */
 export type UserSchedules = {
@@ -118,28 +124,64 @@ export function SchedulesPage({
   readonly panel: SchedulePanelRoute;
 }) {
   const { shown, show } = panel;
-  const rows = scheduleRows(snapshot.crons, mine.schedules);
-  const none = mine.schedules.length === 0 && mine.error === null && rows.length > 0;
-  const openRow = shown === null ? null : (rows.find((r) => r.id === shown) ?? null);
-  const adding = shown === NEW_SCHEDULE_ID;
-  const selected = adding ? NEW_SCHEDULE_ID : (openRow?.id ?? null);
-  const dockItems = useDockOrNull()?.state.items;
-  const [editors, setEditors] = useState<ReadonlyMap<string, ScheduleEditor>>(() =>
-    adding ? new Map([[NEW_SCHEDULE_ID, createScheduleEditor(null)]]) : new Map(),
-  );
-  const editor = selected === null ? undefined : editors.get(selected);
-  // A save can finish after its form moved out of the selected tab or after its editor was replaced.
+  const dock = useDockOrNull();
+  const dockItems = dock?.state.items;
   const current = useRef<{
-    editors: typeof editors;
-    selected: typeof selected;
+    dock: DockApi | null;
+    editors: ReadonlyMap<string, ScheduleEditor>;
+    selected: string | null;
     show: typeof show;
   } | null>(null);
+  // Bridge the render between the dock changing identities and the route committing the new URL.
+  const [promoted, setPromoted] = useState<string | null>(null);
+  const adopt = useCallback((saved: UserSchedule, editor: ScheduleEditor) => {
+    const active = current.current;
+    const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
+    if (
+      active?.editors.get(NEW_SCHEDULE_ID) !== editor ||
+      (active.dock !== null && !active.dock.state.items.some((item) => item.key === key))
+    ) {
+      return;
+    }
+    const id = scheduleId("user", saved.name);
+    setEditors((was) => {
+      if (was.get(NEW_SCHEDULE_ID) !== editor) {
+        return was;
+      }
+      const next = new Map(was);
+      next.delete(NEW_SCHEDULE_ID);
+      return next.set(id, editor);
+    });
+    active.dock?.items.replace(key, scheduleTab(id, saved.title));
+    if (active.selected === NEW_SCHEDULE_ID) {
+      setPromoted(id);
+      active.show(id);
+    }
+  }, []);
+  const [editors, setEditors] = useState<ReadonlyMap<string, ScheduleEditor>>(() =>
+    shown === NEW_SCHEDULE_ID
+      ? new Map([[NEW_SCHEDULE_ID, createScheduleEditor(null, adopt)]])
+      : new Map(),
+  );
+  const rows = scheduleRows(snapshot.crons, mine.schedules);
+  const none = mine.schedules.length === 0 && mine.error === null && rows.length > 0;
+  const id = shown === NEW_SCHEDULE_ID ? (promoted ?? shown) : shown;
+  const editor = id === null ? undefined : editors.get(id);
+  const saved = editor?.read().schedule;
+  const openRow = rows.find((row) => row.id === id) ?? (saved ? userRow(saved) : null);
+  const adding = id === NEW_SCHEDULE_ID;
+  const selected = adding ? NEW_SCHEDULE_ID : (openRow?.id ?? null);
   useLayoutEffect(() => {
-    current.current = { editors, selected, show };
+    current.current = { dock, editors, selected, show };
     return () => {
       current.current = null;
     };
-  }, [editors, selected, show]);
+  }, [dock, editors, selected, show]);
+  useLayoutEffect(() => {
+    if (shown !== NEW_SCHEDULE_ID) {
+      setPromoted(null);
+    }
+  }, [shown]);
   useLayoutEffect(() => {
     setEditors((was) => {
       let next: Map<string, ScheduleEditor> | undefined;
@@ -154,11 +196,11 @@ export function SchedulesPage({
       }
       if (selected === NEW_SCHEDULE_ID && !was.has(NEW_SCHEDULE_ID)) {
         next ??= new Map(was);
-        next.set(NEW_SCHEDULE_ID, createScheduleEditor(null));
+        next.set(NEW_SCHEDULE_ID, createScheduleEditor(null, adopt));
       }
       return next ?? was;
     });
-  }, [dockItems, selected]);
+  }, [adopt, dockItems, selected]);
   const heading = useRef<HTMLHeadingElement>(null);
   const peek = usePanelFocus({
     drawn: openRow !== null || adding,
@@ -168,19 +210,29 @@ export function SchedulesPage({
     shown,
   });
   const openEditor = (id: string, schedule: UserSchedule | null) => {
-    setEditors((was) => (was.has(id) ? was : new Map(was).set(id, createScheduleEditor(schedule))));
-    show(id);
+    setEditors((was) =>
+      was.has(id) ? was : new Map(was).set(id, createScheduleEditor(schedule, adopt)),
+    );
+    if (id === selected) {
+      // The URL already names this row; explicitly reveal it if the dock is folded or another tool shows.
+      dock?.items.open(scheduleTab(id, schedule?.title ?? "New schedule"));
+    } else {
+      show(id);
+    }
   };
-  const add = () => openEditor(NEW_SCHEDULE_ID, null);
+  const add = () => {
+    setPromoted(null);
+    openEditor(NEW_SCHEDULE_ID, null);
+  };
   const edit = (id: string) => {
     const row = rows.find((r) => r.id === id);
     if (row?.kind === "user") {
       openEditor(id, row.schedule);
     }
   };
-  const discard = (id: string) => {
+  const discard = (id: string, expected = editors.get(id)) => {
     setEditors((was) => {
-      if (!was.has(id)) {
+      if (expected === undefined || was.get(id) !== expected) {
         return was;
       }
       const next = new Map(was);
@@ -241,6 +293,7 @@ export function SchedulesPage({
         <ItemSlot
           close={close}
           kind="schedule"
+          replaces={promoted !== null && promoted === selected ? NEW_SCHEDULE_ID : undefined}
           select={show}
           selected={selected}
           title={adding ? "New schedule" : (openRow?.label ?? "")}
@@ -254,17 +307,7 @@ export function SchedulesPage({
                 onClose={close}
                 onEdit={() => edit(selected)}
                 onLeaveEdit={() => discard(selected)}
-                onSaved={(saved) => {
-                  const active = current.current;
-                  if (editor === undefined || active?.editors.get(selected) !== editor) {
-                    return;
-                  }
-                  discard(selected);
-                  const savedId = scheduleId("user", saved.name);
-                  if (active.selected === selected && savedId !== selected) {
-                    active.show(savedId);
-                  }
-                }}
+                onSaved={(saved) => discard(scheduleId("user", saved.name), editor)}
                 ref={peek}
                 roles={mine.roles}
                 row={openRow}

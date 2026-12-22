@@ -143,6 +143,8 @@ export type DockApi = {
     readonly open: (item: DockItem) => void;
     /** Refreshes an open item's title and icons. */
     readonly sync: (item: DockItem) => void;
+    /** Replaces an open item's identity without revealing the dock or showing a background tab. */
+    readonly replace: (key: ItemTab, item: DockItem) => void;
     /** Closes the item's tab, and tells the page that opened it when it is the one it shows. */
     readonly close: (key: ItemTab) => void;
     /** Closes every tab of `kind`: its page is gone. */
