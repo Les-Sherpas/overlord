@@ -129,6 +129,7 @@ fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "admission.lock")
         .collect();
     names.sort();
     names
@@ -172,6 +173,36 @@ fn an_abort_cancels_a_queued_request_with_an_answer_and_removes_its_files() {
     assert_eq!(
         lines.last().unwrap(),
         &json!({ "text": "cancelled before admission", "is_error": true })
+    );
+    assert_eq!(names_in(&dir), ["daemon.json"]);
+}
+
+#[test]
+fn the_remote_runner_claims_dispatch_if_the_queue_turns_off() {
+    use crate::processes::files::{Heartbeat, write_heartbeat};
+
+    let world = world();
+    fresh_heartbeat(&world);
+    let dir = processes(&world);
+    let runner = Runner::new(&world);
+    let running = runner.start(&json!({ "id": ID, "command": "echo claimed" }));
+    wait_for_request(&dir);
+    assert_eq!(recorded_request(&world)["claim_dispatch"], true);
+    write_heartbeat(
+        &dir,
+        &Heartbeat {
+            enabled: false,
+            sessions: 1.0,
+            at_ms: NOW.parse::<f64>().unwrap() * 1000.0,
+            host: crate::processes::measure::HostLoad::Unsampled,
+        },
+    )
+    .unwrap();
+    let (result, lines) = runner.finish(running);
+    result.unwrap();
+    assert_eq!(
+        lines.last().unwrap(),
+        &json!({ "text": "claimed\nexit code: 0", "is_error": false })
     );
     assert_eq!(names_in(&dir), ["daemon.json"]);
 }

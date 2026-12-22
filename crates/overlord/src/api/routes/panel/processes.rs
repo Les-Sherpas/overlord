@@ -7,7 +7,7 @@ use axum::Extension;
 use overlord_core::clock::to_ms;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::{Error, RealExec};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::state_dir;
 use crate::api::ApiDeps;
@@ -16,8 +16,8 @@ use crate::api::http::{ApiError, Call, Reply, ok};
 use crate::api::schema::{self, Project};
 use crate::footprint::ranked_for::{DoorOptions, FootprintDoor, git_root_of};
 use crate::processes::files::{
-    Admit, Untrack, processes_dir, queueing, read_heartbeat, write_admit, write_cancel,
-    write_untrack,
+    Admit, QueuedRemoval, Untrack, processes_dir, queueing, read_heartbeat, remove_queued,
+    write_admit, write_cancel, write_untrack,
 };
 use crate::processes::host::{alive, known_session};
 use crate::processes::load::Ranked;
@@ -254,6 +254,11 @@ pub(super) async fn process_cancel(
     ok(state.entry_view(&call.deps, entry, None))
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(super) struct RemovedQueuedProcess {
+    ok: bool,
+}
+
 #[utoipa::path(
     post,
     path = "/processes/{id}/untrack",
@@ -344,7 +349,9 @@ pub(super) async fn process_force(
         }),
         load: entry.load,
     };
-    write_admit(&dir, &id, &admit).map_err(Error::internal)?;
+    if !write_admit(&dir, &id, &admit).map_err(Error::internal)? {
+        return Err(Error::refused(format!("{id} is no longer waiting")).into());
+    }
     ok(state.entry_view(
         &call.deps,
         ProcessEntry {

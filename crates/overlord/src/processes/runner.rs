@@ -16,8 +16,8 @@ use rustix::process::{Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::time::{Instant, interval_at, timeout_at};
 
-use super::files::{MAX_COMMAND, Request, command_too_long, ms_to_s};
-use super::queue::{Queue, QueueState};
+use super::files::{Dispatch, MAX_COMMAND, Request, command_too_long, ms_to_s};
+use super::queue::{Availability, Queue, QueueState};
 use crate::locks::lock;
 
 /// Lines of each stream kept: the tail a session reads.
@@ -405,6 +405,7 @@ fn run_service(deps: &RunnerDeps, params: &Params) -> Outcome {
             ticket: params.ticket.clone(),
             workspace: deps.workspace.clone(),
             on_move: params.on_move.clone(),
+            claim_dispatch: false,
         },
     );
     if !recorded {
@@ -421,9 +422,8 @@ fn run_service(deps: &RunnerDeps, params: &Params) -> Outcome {
     }
 }
 
-/// One `run_process` call: run at once while no overlordd admits ([`QueueState::queueing`] false); else queue, wait for
-/// the admit (queue wait `timeout_s`, default [`QUEUED_S`], at most [`MAX_S`]), run, mark done. The request's files go
-/// whatever the outcome: a request never outlives the call that made it.
+/// Run at once if no queue is enabled at the outset; otherwise enroll, wait for the admit (`timeout_s`, default
+/// [`QUEUED_S`], at most [`MAX_S`]), run, mark done. Attempt to remove the request on every enrolled path.
 pub async fn run_process(
     deps: &RunnerDeps,
     params: &Params,
@@ -436,14 +436,15 @@ pub async fn run_process(
     if params.service {
         return run_service(deps, params);
     }
-    if !deps.queue.queueing() {
+    let availability = deps.queue.availability();
+    if availability == Availability::Off {
         return run_now(deps, params, abort, on_update).await;
     }
     let queued_s = params
         .timeout_s
         .unwrap_or(deps.clocks.queued_s)
         .min(deps.clocks.max_s);
-    let outcome = queued(deps, params, abort, on_update, queued_s).await;
+    let outcome = queued(deps, params, abort, on_update, queued_s, availability).await;
     deps.queue.remove(&deps.id);
     outcome
 }
@@ -470,12 +471,14 @@ async fn run_now(
 /// How a queued call's wait for its admit ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Admission {
-    /// Admitted, or no overlordd admits any more (the queue went off): run now, watched by the queue.
+    /// Admitted or otherwise authorized to dispatch: run now, watched by the queue.
     Admitted,
     /// No request was recorded, so none can be admitted: waiting would wait for nobody, so run now, as with no queue.
     Unrecorded,
     /// Aborted, past `queued_s`, or cancelled before the admit: never run.
     Cancelled,
+    /// An opted-in runner could not confirm enrollment or claim dispatch: never start on an unknown answer.
+    Unconfirmed,
 }
 
 async fn queued(
@@ -484,9 +487,13 @@ async fn queued(
     abort: Option<&Abort>,
     on_update: Option<Update<'_>>,
     queued_s: f64,
+    availability: Availability,
 ) -> Outcome {
-    match wait_admission(deps, params, abort, on_update, queued_s).await {
+    match wait_admission(deps, params, abort, on_update, queued_s, availability).await {
         Admission::Cancelled => Outcome::Refused("cancelled before admission".to_owned()),
+        Admission::Unconfirmed => Outcome::Refused(
+            "the queue could not confirm admission: command not started".to_owned(),
+        ),
         Admission::Unrecorded => run_now(deps, params, abort, on_update).await,
         Admission::Admitted => run_admitted(deps, params, abort, on_update).await,
     }
@@ -499,7 +506,9 @@ async fn wait_admission(
     abort: Option<&Abort>,
     on_update: Option<Update<'_>>,
     queued_s: f64,
+    availability: Availability,
 ) -> Admission {
+    let claim_dispatch = availability == Availability::ClaimDispatch;
     let recorded = deps.queue.request(
         &deps.id,
         &Request {
@@ -513,10 +522,15 @@ async fn wait_admission(
             ticket: None,
             workspace: deps.workspace.clone(),
             on_move: None,
+            claim_dispatch,
         },
     );
     if !recorded {
-        return Admission::Unrecorded;
+        return if claim_dispatch {
+            Admission::Unconfirmed
+        } else {
+            Admission::Unrecorded
+        };
     }
     let since = (deps.now)();
     loop {
@@ -527,15 +541,32 @@ async fn wait_admission(
         let Some(state) = settled_or_tick(deps, abort).await else {
             return Admission::Cancelled;
         };
-        if state.admitted {
-            return Admission::Admitted;
-        }
         if state.cancelled {
             return Admission::Cancelled;
         }
-        if !state.queueing {
-            // No overlordd admits any more, or the queue went off: run now rather than wait for nobody.
+        if state.admitted {
             return Admission::Admitted;
+        }
+        if !state.queueing {
+            if !claim_dispatch {
+                // Older daemons cannot remove queued-only; preserve their direct fallback.
+                return Admission::Admitted;
+            }
+            let (queue, id) = (Arc::clone(&deps.queue), deps.id.clone());
+            let dispatch = tokio::task::spawn_blocking(move || queue.claim_dispatch(&id))
+                .await
+                .ok()
+                .flatten();
+            if abort.is_some_and(Abort::is_aborted) {
+                return Admission::Cancelled;
+            }
+            match dispatch {
+                Some(Dispatch::Admitted) => return Admission::Admitted,
+                Some(Dispatch::Cancelled) => return Admission::Cancelled,
+                // The queue recovered; its next pass can admit this request normally.
+                Some(Dispatch::Waiting) => {}
+                Some(Dispatch::Gone) | None => return Admission::Unconfirmed,
+            }
         }
         if let Some(update) = on_update {
             update(&format!("queued, {}s", waited.round()));
@@ -757,7 +788,7 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&s.dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n != "daemon.json")
+            .filter(|n| n != "daemon.json" && n != "admission.lock")
             .collect();
         names.sort();
         names
@@ -796,6 +827,83 @@ mod tests {
         assert_eq!(leftover(&s), Vec::<String>::new());
     }
 
+    /// The enabled daemon's enrollment/state answers were lost. A positive legacy handshake is deliberately distinct
+    /// from a dispatch-capable queue with this same ambiguous transport.
+    #[derive(Debug)]
+    struct UncertainQueue {
+        availability: super::Availability,
+        recorded: bool,
+    }
+
+    impl crate::processes::queue::Queue for UncertainQueue {
+        fn availability(&self) -> super::Availability {
+            self.availability
+        }
+        fn request(&self, _: &str, request: &super::Request) -> bool {
+            assert_eq!(
+                request.claim_dispatch,
+                self.availability == super::Availability::ClaimDispatch
+            );
+            self.recorded
+        }
+        fn state(&self, _: &str, _: Duration) -> super::QueueState {
+            super::QueueState::default()
+        }
+        fn claim_dispatch(&self, _: &str) -> Option<super::Dispatch> {
+            None
+        }
+        fn done(&self, _: &str, _: i32) {}
+        fn cancel(&self, _: &str) {}
+        fn remove(&self, _: &str) {}
+        fn output(&self, _: &str, _: &[String]) {}
+    }
+
+    #[tokio::test]
+    async fn an_opted_in_runner_never_starts_on_ambiguous_enrollment_or_dispatch() {
+        let s = setup();
+        let base = deps(&s, "e.uncertain");
+        let params = Params {
+            command: "touch ran".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: None,
+            service: false,
+            port: None,
+            ticket: None,
+            on_move: None,
+        };
+        let ran = Path::new(&s.cwd).join("ran");
+
+        for recorded in [false, true] {
+            let deps = RunnerDeps {
+                queue: Arc::new(UncertainQueue {
+                    availability: super::Availability::ClaimDispatch,
+                    recorded,
+                }),
+                ..base.clone()
+            };
+            let out = run_process(&deps, &params, None, None).await;
+            assert_eq!(
+                out,
+                Outcome::Refused(
+                    "the queue could not confirm admission: command not started".to_owned()
+                )
+            );
+            assert!(!ran.exists());
+        }
+        let legacy = RunnerDeps {
+            queue: Arc::new(UncertainQueue {
+                availability: super::Availability::Legacy,
+                recorded: true,
+            }),
+            ..base
+        };
+        assert!(matches!(
+            run_process(&legacy, &params, None, None).await,
+            Outcome::Ran { code: 0, .. }
+        ));
+        assert!(ran.exists());
+    }
+
     /// Admits at once, but each `state` takes `slow` (a slow round trip to overlordd); records the calls it gets.
     #[derive(Debug)]
     struct SlowQueue {
@@ -815,8 +923,11 @@ mod tests {
                 queueing: true,
             }
         }
-        fn queueing(&self) -> bool {
-            true
+        fn availability(&self) -> super::Availability {
+            super::Availability::Legacy
+        }
+        fn claim_dispatch(&self, _: &str) -> Option<super::Dispatch> {
+            None
         }
         fn done(&self, _: &str, _: i32) {
             self.calls.lock().unwrap().push("done");

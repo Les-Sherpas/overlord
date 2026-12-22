@@ -11,9 +11,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::files::{
-    Output, Request, is_admitted, is_cancelled, queueing, remove_request, write_cancel, write_done,
-    write_output, write_request,
+    Dispatch, Output, Request, claim_dispatch, is_admitted, is_cancelled, queueing, remove_request,
+    write_cancel, write_done, write_output, write_request,
 };
+
+/// An enabled queue may promise to arbitrate dispatch and queued-only removal, or speak the legacy protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Off,
+    Legacy,
+    ClaimDispatch,
+}
 
 /// Where one request stands, and whether anyone admits at all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,8 +44,10 @@ pub trait Queue: Send + Sync + std::fmt::Debug {
     fn request(&self, id: &str, request: &Request) -> bool;
     /// Where `id` stands, at once when `wait` is zero, else once it settles or `wait` passed.
     fn state(&self, id: &str, wait: Duration) -> QueueState;
-    /// Whether runners queue at all: overlordd's heartbeat is fresh and the queue on.
-    fn queueing(&self) -> bool;
+    /// The capability of a reachable enabled queue. No acknowledgement before enrollment means the caller runs direct.
+    fn availability(&self) -> Availability;
+    /// Compare dispatch with queued-only removal when an opted-in runner no longer sees a healthy queue.
+    fn claim_dispatch(&self, id: &str) -> Option<Dispatch>;
     fn done(&self, id: &str, code: i32);
     fn cancel(&self, id: &str);
     fn remove(&self, id: &str);
@@ -89,8 +99,22 @@ impl Queue for FileQueue {
         }
     }
 
-    fn queueing(&self) -> bool {
-        queueing(&self.dir, (self.now_ms)())
+    fn availability(&self) -> Availability {
+        if queueing(&self.dir, (self.now_ms)()) {
+            Availability::ClaimDispatch
+        } else {
+            Availability::Off
+        }
+    }
+
+    fn claim_dispatch(&self, id: &str) -> Option<Dispatch> {
+        match claim_dispatch(&self.dir, id, (self.now_ms)()) {
+            Ok(dispatch) => Some(dispatch),
+            Err(e) => {
+                tracing::info!("processes: dispatch of {id} not claimed: {e}");
+                None
+            }
+        }
     }
 
     fn done(&self, id: &str, code: i32) {
@@ -116,8 +140,8 @@ impl Queue for FileQueue {
     }
 }
 
-/// The queue through overlordd, in workspace `key`. An overlordd it cannot reach reads as no queue: the runner runs
-/// at once, as it does with no heartbeat.
+/// The queue through overlordd, in workspace `key`. No response before enrollment reads as no queue; after
+/// enrollment into a dispatch-capable queue, transport uncertainty cannot authorize dispatch.
 #[derive(Debug, Clone)]
 pub struct RemoteQueue {
     pub env: Env,
@@ -165,8 +189,12 @@ impl Queue for RemoteQueue {
         if let Some(on_move) = &request.on_move {
             more.extend(["--on-move".to_owned(), on_move.clone()]);
         }
+        if request.claim_dispatch {
+            more.push("--claim-dispatch".to_owned());
+        }
         self.run("queue-request", Some(id), &more, Duration::ZERO)
-            .is_some()
+            .and_then(|v| v.get("ok").and_then(Value::as_bool))
+            == Some(true)
     }
 
     fn state(&self, id: &str, wait: Duration) -> QueueState {
@@ -176,10 +204,14 @@ impl Queue for RemoteQueue {
             .unwrap_or_default()
     }
 
-    fn queueing(&self) -> bool {
-        self.run("queue-on", None, &[], Duration::ZERO)
-            .and_then(|v| v.get("queueing").and_then(Value::as_bool))
-            .unwrap_or(false)
+    fn availability(&self) -> Availability {
+        let reply = self.run("queue-on", None, &[], Duration::ZERO);
+        queue_availability(reply.as_ref())
+    }
+
+    fn claim_dispatch(&self, id: &str) -> Option<Dispatch> {
+        self.run("queue-claim", Some(id), &[], Duration::ZERO)
+            .and_then(|v| serde_json::from_value(v).ok())
     }
 
     fn done(&self, id: &str, code: i32) {

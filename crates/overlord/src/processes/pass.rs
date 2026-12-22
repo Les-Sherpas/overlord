@@ -442,7 +442,7 @@ fn short_of(pool: &Pool, price: Res, id: &str) -> Held {
     }
 }
 
-/// Carry `plan` out; returns how many admissions were written, stopping at the first write that fails.
+/// Carry `plan` out; return the number of admissions written before the first failed or obsolete decision.
 fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
     for id in &plan.stale {
         remove_request(deps.dir, id);
@@ -461,11 +461,15 @@ fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
     }
     let mut admitted = 0;
     for Running { listed, admit } in &plan.admissions {
-        if let Err(e) = write_admit(deps.dir, &listed.id, admit) {
-            tracing::info!("processes: admit {}: {e}", listed.id);
-            break;
+        match write_admit(deps.dir, &listed.id, admit) {
+            Ok(true) => admitted += 1,
+            // The plan's prefix was invalidated; the next pass rebuilds it from the winning decision.
+            Ok(false) => break,
+            Err(e) => {
+                tracing::info!("processes: admit {}: {e}", listed.id);
+                break;
+            }
         }
-        admitted += 1;
     }
     let heartbeat = Heartbeat {
         sessions: f64::from(deps.sessions),
@@ -688,6 +692,7 @@ mod tests {
             ticket: None,
             workspace: "/test/x".into(),
             on_move: None,
+            claim_dispatch: false,
         };
         f(&mut request);
         write_request(dir, id, &request).unwrap();
@@ -698,7 +703,34 @@ mod tests {
     }
 
     fn admit(dir: &Path, id: &str, at: f64, load: Load) {
-        write_admit(dir, id, &Admit { at, by: None, load }).unwrap();
+        assert!(write_admit(dir, id, &Admit { at, by: None, load }).unwrap());
+    }
+
+    #[test]
+    fn a_planned_admission_cannot_revive_a_request_removed_while_pricing() {
+        use crate::processes::files::{QueuedRemoval, remove_queued};
+        let dir = tempfile::tempdir().unwrap();
+        ask_with(dir.path(), "x1", "bun test", 1.0, |request| {
+            request.claim_dispatch = true;
+        });
+        let ranked_for = |_: RankRequest<'_>| {
+            assert_eq!(
+                remove_queued(dir.path(), "x1").unwrap(),
+                QueuedRemoval::Removed
+            );
+            Vec::new()
+        };
+        let result = process_pass(&PassDeps {
+            ranked_for: &ranked_for,
+            ..world(dir.path())
+        });
+        assert!(
+            !result
+                .entries
+                .iter()
+                .any(|entry| entry.id == "x1" && entry.running)
+        );
+        assert!(admitted_ids(dir.path()).is_empty());
     }
 
     fn admitted_ids(dir: &Path) -> Vec<String> {
@@ -1100,7 +1132,9 @@ mod tests {
             now_ms,
             ..world(dir.path())
         };
+        ask(dir.path(), "late", "bun test", 1.0);
         admit(dir.path(), "late", 1.0, Load::Light);
+        fs::remove_file(dir.path().join("late.request.json")).unwrap();
         process_pass(&deps);
         let late = dir.path().join("late.admit");
         assert!(late.exists());

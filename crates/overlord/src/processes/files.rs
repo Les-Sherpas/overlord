@@ -6,11 +6,12 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use overlord_core::state::open_lock_file;
 use serde::{Deserialize, Serialize};
 
-use super::load::Load;
+use super::load::{Load, load_of};
 
-/// A heartbeat older than this means no overlordd admits: runners stop queueing and run directly.
+/// A heartbeat older than this means no overlordd admits. A new caller runs directly; an enrolled caller claims first.
 pub const FRESH_MS: f64 = 30_000.0;
 /// The longest command a request carries, in UTF-16 code units.
 pub const MAX_COMMAND: usize = 8192;
@@ -61,6 +62,9 @@ pub struct Request {
     /// `node::r#move::OnMove` reads it); none declared is `restart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_move: Option<String>,
+    /// This runner obtains a daemon permit before dispatch, including when a previously enabled queue goes off.
+    #[serde(default)]
+    pub claim_dispatch: bool,
 }
 
 /// The price the pass charged, and when it admitted.
@@ -198,10 +202,16 @@ pub fn list_requests(dir: &Path) -> ListedDir {
 }
 
 fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(dir)?;
+    ensure_dir(dir)?;
     crate::atomic_file::write(&dir.join(name), body, Some(0o600))
+}
+
+/// Shared across daemon handlers and filesystem runners. Never unlink the lock file during queue cleanup.
+fn lock_admission(dir: &Path) -> std::io::Result<fs::File> {
+    ensure_dir(dir)?;
+    let guard = open_lock_file(&dir.join("admission.lock")).map_err(std::io::Error::other)?;
+    guard.lock()?;
+    Ok(guard)
 }
 
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
@@ -211,6 +221,7 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Resul
 /// Queue a request: whole or not at all, since the pass lists `*.request.json` only. A failed write is the caller's
 /// to report.
 pub fn write_request(dir: &Path, id: &str, request: &Request) -> std::io::Result<()> {
+    let _guard = lock_admission(dir)?;
     write_json(dir, &format!("{id}{REQUEST_SUFFIX}"), request)
 }
 
@@ -245,9 +256,83 @@ pub fn port_of(command: &str) -> Option<u16> {
         .map(|(port, _)| port)
 }
 
-/// The pass's (or the panel's force) admit; a failed write is the caller's to report.
-pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<()> {
-    write_json(dir, &format!("{id}.admit"), admit)
+/// Admit from a snapshot only if the request is still waiting. `false` means another decision won the race.
+pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<bool> {
+    let _guard = lock_admission(dir)?;
+    if read_request(dir, id).is_none() || is_admitted(dir, id) || is_finished(dir, id) {
+        return Ok(false);
+    }
+    write_json(dir, &format!("{id}.admit"), admit)?;
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dispatch {
+    Waiting,
+    Admitted,
+    Cancelled,
+    Gone,
+}
+
+/// Arbitrate queue-off fallback at the same boundary as normal admission. No runner using this protocol starts
+/// without an admit on disk. A request still on the enabled queue must wait for the next pass as usual.
+pub fn claim_dispatch(dir: &Path, id: &str, now: f64) -> std::io::Result<Dispatch> {
+    let _guard = lock_admission(dir)?;
+    let Some(request) = read_request(dir, id).filter(|r| r.claim_dispatch && !r.service) else {
+        return Ok(Dispatch::Gone);
+    };
+    if is_finished(dir, id) {
+        return Ok(Dispatch::Cancelled);
+    }
+    if is_admitted(dir, id) {
+        return Ok(Dispatch::Admitted);
+    }
+    if queueing(dir, now) {
+        return Ok(Dispatch::Waiting);
+    }
+    let priced = load_of(&request.command, &[]);
+    write_json(
+        dir,
+        &format!("{id}.admit"),
+        &Admit {
+            at: now,
+            by: priced.by,
+            load: priced.load,
+        },
+    )?;
+    Ok(Dispatch::Admitted)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedRemoval {
+    Removed,
+    Started,
+    Unsupported,
+    Gone,
+}
+
+/// Cancel only a not-yet-admitted runner which promised to obtain a dispatch permit.
+pub fn remove_queued(dir: &Path, id: &str) -> std::io::Result<QueuedRemoval> {
+    let _guard = lock_admission(dir)?;
+    let Some(request) = read_request(dir, id) else {
+        return Ok(QueuedRemoval::Gone);
+    };
+    if is_admitted(dir, id) || request.service {
+        return Ok(QueuedRemoval::Started);
+    }
+    if !request.claim_dispatch {
+        return Ok(QueuedRemoval::Unsupported);
+    }
+    if is_finished(dir, id) {
+        return Ok(QueuedRemoval::Gone);
+    }
+    write_cancel(dir, id)?;
+    Ok(QueuedRemoval::Removed)
+}
+
+fn is_finished(dir: &Path, id: &str) -> bool {
+    is_cancelled(dir, id) || dir.join(format!("{id}.done")).exists()
 }
 
 /// The panel's cancel; a failed write is the caller's to report.
@@ -348,6 +433,9 @@ pub fn read_sample(dir: &Path, id: &str) -> Option<Sample> {
 
 /// Remove a request and its side files; never fails.
 pub fn remove_request(dir: &Path, id: &str) {
+    let Ok(_guard) = lock_admission(dir) else {
+        return;
+    };
     let _ = fs::remove_file(dir.join(format!("{id}{REQUEST_SUFFIX}")));
     for suffix in SIDES {
         let _ = fs::remove_file(dir.join(format!("{id}{suffix}")));
@@ -400,6 +488,7 @@ mod tests {
             ticket: None,
             workspace: "/test/x".to_owned(),
             on_move: None,
+            claim_dispatch: false,
         }
     }
 

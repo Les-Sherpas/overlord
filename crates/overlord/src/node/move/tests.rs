@@ -218,6 +218,7 @@ impl Rig {
             ticket: None,
             workspace: "/test/w".to_owned(),
             on_move: on_move.map(str::to_owned),
+            claim_dispatch: false,
         };
         write_request(&self.deps.processes, id, &request).unwrap();
     }

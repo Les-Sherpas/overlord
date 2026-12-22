@@ -866,6 +866,7 @@ mod processes {
                 ticket: None,
                 workspace: KEY.into(),
                 on_move: None,
+                claim_dispatch: true,
             },
         )
         .unwrap();

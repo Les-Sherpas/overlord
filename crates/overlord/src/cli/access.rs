@@ -115,6 +115,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         | "guard queue-request"
         | "guard queue-state"
         | "guard queue-mark"
+        | "guard queue-claim"
         | "guard queue-on"
         | "workspaces"
         | "todo list"
