@@ -15,7 +15,7 @@ use crate::omp::{Contained, contained, omp_not_found, omp_program};
 
 // Some providers reject a configurable output-token limit. Independently bound the state we accept.
 const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
-const MAX_REPLY_BYTES: usize = 256 * 1024;
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 pub(super) async fn call(
     model: &str,
@@ -57,6 +57,7 @@ pub(super) async fn call(
         .cwd(cwd.path())
         .stdin(request)
         .raw_out()
+        .output_limit(MAX_OUTPUT_BYTES)
         .env_add("TMPDIR", tmp.to_string_lossy())
         .timeout(timeout);
     for (name, value) in vars {
@@ -68,6 +69,9 @@ pub(super) async fn call(
     let ran = RealExec::new(env.clone()).run_async(&call).await;
     if ran.program_missing() {
         return Err(failed(&omp_not_found(&program)));
+    }
+    if ran.output_exceeded {
+        return Err(failed("OMP exceeded the watcher output limit"));
     }
     if ran.timed_out {
         return Err(failed(&format!("OMP did not answer within {timeout:?}")));
@@ -94,9 +98,6 @@ pub(crate) fn is_effort(value: &str) -> bool {
 }
 
 fn read_reply(model: &str, bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > MAX_REPLY_BYTES {
-        return Err("OMP reply exceeds the watcher output limit".to_owned());
-    }
     let text = std::str::from_utf8(bytes).map_err(|e| format!("invalid OMP reply: {e}"))?;
     let Some((ready, reply)) = text.trim_end().split_once('\n') else {
         return Err("OMP did not send a gateway reply".to_owned());
@@ -119,7 +120,8 @@ fn read_reply(model: &str, bytes: &[u8]) -> Result<Value, String> {
         return Err(format!("OMP gateway HTTP {status}: {reason}"));
     }
     let answered_model = body.get("model").and_then(Value::as_str);
-    // Exact stdio splits only OMP's canonical THINKING_EFFORTS, never literal suffixes such as :batch.
+    // OMP's exactCandidate prefers a literal, refusing an unavailable literal rather than stripping it.
+    // The response echoes OMP's routed identity, not a provider-supplied model. Only an effort is stripped.
     let matched_effort = model
         .rsplit_once(':')
         .is_some_and(|(base, suffix)| answered_model == Some(base) && is_effort(suffix));

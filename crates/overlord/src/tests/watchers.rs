@@ -202,6 +202,7 @@ set -eu
 IFS= read -r frame
 printf '%s\n' "$frame" > "$HOME/request.json"
 printf '%s\n' '{"ready":true}'
+if [ -f "$HOME/stderr.txt" ]; then /bin/cat "$HOME/stderr.txt" >&2; fi
 exec /bin/cat "$HOME/reply.json"
 "#,
         )
@@ -546,37 +547,86 @@ async fn failed_native_calls_never_apply_state_or_advance_the_cursor() {
 }
 
 #[tokio::test]
-async fn native_reply_cannot_strip_a_literal_model_suffix() {
-    let model = "openrouter/deepseek/deepseek-v3:batch";
-    let world = World::native();
-    let gateway = Arc::new(Gateway::default());
-    let deps = world.deps(&gateway);
-    store_value(&world.db, KEY, WATCHERS_MODEL, model, T0).unwrap();
-    let valid = json!([native_tool(
-        "ticket_state",
-        &input("Literal model ran.", 0.3)
-    )]);
-    world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
-    world.native_reply(200, &native_answer(model, &valid));
-    world.tick(&deps, T0 + 10.0).await;
-    let before = world.row();
-    assert!(before.state.is_some());
-    assert!(before.cursor.is_some());
-    assert_eq!(before.error, None);
+async fn excess_native_output_keeps_the_state_and_cursor_even_with_a_valid_tool() {
+    for stream in ["stdout", "stderr"] {
+        let world = World::native();
+        let gateway = Arc::new(Gateway::default());
+        let deps = world.deps(&gateway);
+        store_value(&world.db, KEY, WATCHERS_MODEL, CODEX_HIGH, T0).unwrap();
+        world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+        let answer = |summary| {
+            native_answer(
+                CODEX,
+                &json!([native_tool("ticket_state", &input(summary, 0.3))]),
+            )
+        };
+        world.native_reply(200, &answer("Started."));
+        world.tick(&deps, T0 + 10.0).await;
+        let before = world.row();
+        assert!(before.state.is_some());
+        assert!(before.cursor.is_some());
 
-    let different = json!([native_tool("ticket_state", &input("Wrong model ran.", 0.4))]);
-    world.append("m2", "assistant", "Still working.", "2026-12-01T12:00:01Z");
-    world.native_reply(
-        200,
-        &native_answer("openrouter/deepseek/deepseek-v3", &different),
-    );
-    world.tick(&deps, T0 + 40.0).await;
-    let after = world.row();
-    assert_eq!(after.state, before.state);
-    assert_eq!(after.cursor, before.cursor);
-    assert_eq!(after.failures, 1);
-    let error = after.error.unwrap();
-    assert!(error.contains("different model"), "{error}");
+        let mut next = answer("Still working.");
+        let excess = "x".repeat(256 * 1024 + 1);
+        if stream == "stdout" {
+            next["padding"] = json!(excess);
+        } else {
+            std::fs::write(world.dir.path().join("stderr.txt"), excess).unwrap();
+        }
+        world.native_reply(200, &next);
+        world.append("m2", "assistant", "Continue.", "2026-12-01T12:00:01Z");
+        world.tick(&deps, T0 + 40.0).await;
+        let after = world.row();
+        assert_eq!(after.state, before.state, "{stream}");
+        assert_eq!(after.cursor, before.cursor, "{stream}");
+        assert_eq!(after.failures, 1, "{stream}");
+        assert!(
+            after.error.unwrap().contains("watcher output limit"),
+            "{stream}"
+        );
+        assert!(gateway.requests.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn native_reply_accepts_literal_ids_and_refuses_a_mismatched_identity() {
+    for (model, wrong) in [
+        (
+            "openrouter/deepseek/deepseek-v3:batch",
+            "openrouter/deepseek/deepseek-v3",
+        ),
+        (
+            "openrouter/deepseek/deepseek-v3:high",
+            "openrouter/deepseek/deepseek-v3:medium",
+        ),
+    ] {
+        let world = World::native();
+        let gateway = Arc::new(Gateway::default());
+        let deps = world.deps(&gateway);
+        store_value(&world.db, KEY, WATCHERS_MODEL, model, T0).unwrap();
+        let valid = json!([native_tool(
+            "ticket_state",
+            &input("Literal model ran.", 0.3)
+        )]);
+        world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+        world.native_reply(200, &native_answer(model, &valid));
+        world.tick(&deps, T0 + 10.0).await;
+        let before = world.row();
+        assert!(before.state.is_some());
+        assert!(before.cursor.is_some());
+        assert_eq!(before.error, None);
+
+        let different = json!([native_tool("ticket_state", &input("Wrong model ran.", 0.4))]);
+        world.append("m2", "assistant", "Still working.", "2026-12-01T12:00:01Z");
+        world.native_reply(200, &native_answer(wrong, &different));
+        world.tick(&deps, T0 + 40.0).await;
+        let after = world.row();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.cursor, before.cursor);
+        assert_eq!(after.failures, 1);
+        let error = after.error.unwrap();
+        assert!(error.contains("different model"), "{error}");
+    }
 }
 
 #[tokio::test]
