@@ -1,0 +1,1 @@
+Live model traces from the invented tuning cases in lead.ts, merge.ts and worker.ts, rendered with an in-memory invented workspace. Every tool reply is simulated; no real service data, account, credential, PR or message entered the scenarios. The artifact passed scripts/eval-scrub.ts before being written.
