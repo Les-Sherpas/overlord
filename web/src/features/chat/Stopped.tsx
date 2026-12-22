@@ -27,7 +27,6 @@ export function Stopped({
   const vocab = panel?.vocab ?? {};
   const main = panel?.table.workspace.main ?? null;
   const how = panel !== undefined && downSessions(panel).has(session) ? "ended" : "not-running";
-  // A session the main session can be asked to restart: its remedy is the one thing the alert shows on a phone.
   const isMain = main === session;
   const askable = main !== null && !isMain;
   return (
@@ -48,16 +47,15 @@ export function Stopped({
           )}
         >
           <p className="max-md:sr-only">{capitalise(stoppedWhy(how))}.</p>
-          {isMain ? (
+          {isMain && (
             <p>
               If the model is unavailable, choose an available one in Settings → Roles →{" "}
               {capitalise(word(vocab, "main-session"))} → Model. To resume this conversation, run{" "}
               <code className="font-mono">overlord main restart</code> from the workspace directory
               on the Overlord host.
             </p>
-          ) : askable ? (
-            <AskMain main={main} remedy={stoppedRemedy([session], how)} />
-          ) : null}
+          )}
+          {askable && <AskMain main={main} remedy={stoppedRemedy([session], how)} />}
         </AlertDescription>
       </Alert>
     </WorkspacePage>
