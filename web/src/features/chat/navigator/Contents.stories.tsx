@@ -1,6 +1,7 @@
+import type { NavLine } from "@overlord/core/chat/navigator/entries";
 import { outlineOfEntries, sampleEntries } from "@overlord/core/chat/navigator/sample";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { fn } from "storybook/test";
+import { expect, fn, userEvent } from "storybook/test";
 import { Contents } from "./Contents";
 
 const outline = outlineOfEntries(sampleEntries());

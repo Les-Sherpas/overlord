@@ -1,3 +1,4 @@
+import type { NavMark } from "@overlord/core/chat/navigator/entries";
 import type { LogLayout } from "@overlord/core/chat/navigator/layout";
 import { outlineOfEntries, sampleEntries } from "@overlord/core/chat/navigator/sample";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -195,6 +196,68 @@ describe("the minimap's map", () => {
 });
 
 describe("the minimap's canvas", () => {
+  it("draws only the visible slice of a long paragraph and no distant history when it scrolls", () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(100);
+    const marks: NavMark[] = Array.from({ length: 600 }, (_, i) => ({
+      key: `history-${i}`,
+      kind: "done",
+      section: 0,
+    }));
+    marks.push({ key: "tall", kind: "update", section: 0 });
+    const boxes = new Map(
+      marks.map((mark, i) => [
+        mark.key,
+        i === 600 ? { height: 40_000, top: 60_000 } : { height: 100, top: i * 100 },
+      ]),
+    );
+    const readBox = vi.spyOn(boxes, "get");
+    const long = { ...layout, boxes, height: 100_000 };
+    const props = {
+      current: -1,
+      layout: long,
+      log: { current: logAt() },
+      marks,
+      sections: [],
+      titles: [],
+      width: 80,
+    };
+    const { rerender } = render(<Minimap {...props} scrollTop={0} />);
+    expect(pen.shapes.length).toBeGreaterThan(0);
+    expect(pen.shapes.length).toBeLessThanOrEqual(11);
+    readBox.mockClear();
+    pen.rects.length = 0;
+    pen.shapes.length = 0;
+
+    rerender(<Minimap {...props} scrollTop={79_000} />);
+    expect(pen.cleared).toHaveLength(2);
+    expect(pen.shapes).toHaveLength(0);
+    expect(pen.rects.length).toBeGreaterThan(50);
+    expect(pen.rects.length).toBeLessThan(450);
+    expect(readBox.mock.calls.length).toBeLessThan(30);
+  });
+
+  it("keeps a glyph crossing the viewport edge even when its row ends above it", () => {
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(100);
+    const marks: NavMark[] = ["hidden", "crossing", "visible"].map((key) => ({
+      key,
+      kind: "done",
+      section: 0,
+    }));
+    const boxes = new Map([
+      ["hidden", { height: 10, top: 800 }],
+      ["crossing", { height: 10, top: 950 }],
+      ["visible", { height: 10, top: 1100 }],
+    ]);
+    // At End the 200 px minimap is shifted 100 px into the 100 px column.
+    minimap(logAt(), {
+      layout: { ...layout, boxes, height: 2_000 },
+      look: "blocks",
+      marks,
+      scrollTop: 1_600,
+    });
+    expect(pen.translations.map(([, y]) => y)).toEqual([-5, 10]);
+  });
+
   it("is drawn at the device's pixel ratio over the whole column", () => {
     vi.stubGlobal("devicePixelRatio", 2);
     const { container } = minimap(logAt());

@@ -39,8 +39,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
   switch (action.type) {
     case "edit":
       return {
-        ...state,
         caret: action.caret,
+        dismissed: action.text === state.text ? state.dismissed : null,
         highlight: 0,
         refs: action.refs,
         text: action.text,

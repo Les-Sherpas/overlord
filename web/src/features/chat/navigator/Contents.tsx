@@ -178,8 +178,8 @@ export function Contents({
   const [scroll, setScroll] = useState({ top: 0, height: 0 });
   const [focus, setFocus] = useState<number | null>(null);
   const windowed = lines.length > WINDOW_FROM;
-  const currentLine = lines.findIndex((l) => l.level === 0 && l.section === current);
   const spans = useMemo(() => spansOf(lines), [lines]);
+  const currentLine = spans[current]?.first ?? -1;
 
   // The current section stays in view, unless the reader moves through the list themself.
   useLayoutEffect(() => {

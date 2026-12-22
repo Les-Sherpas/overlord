@@ -156,7 +156,11 @@ function paragraph(
 ) {
   const { x, y, w: lane, h } = area;
   const lines = Math.max(1, Math.floor(h / PITCH));
-  for (let i = 0; i < lines; i++) {
+  // Skip the hidden part of even a single very tall row. Keep the original line index for its texture and alpha.
+  const pad = 1 / scene.ratio; // Rounding can move an edge by a device pixel.
+  const first = Math.max(0, Math.ceil((-y - LINE - pad) / PITCH));
+  const last = Math.min(lines, Math.ceil((scene.column - y + pad) / PITCH));
+  for (let i = first; i < last; i++) {
     scene.context.globalAlpha = i === 0 ? look.alpha[0] : look.alpha[1];
     const short = lines > 1 && i === lines - 1;
     // Right aligned, as the bubble is: the line ends at the lane's edge.
@@ -167,6 +171,7 @@ function paragraph(
 
 /** The lane at the right the glyphs sit in, 8px wide like their paths; the body ends before it. */
 const LANE = 8;
+const GLYPH_STROKE = 1.5;
 /** The body's room: its left margin, and the gap between its end and the lane. */
 const BODY_LEFT = 2;
 const BODY_GAP = 3;
@@ -178,17 +183,22 @@ const bodyOf = (width: number) => Math.max(1, width - BODY_LEFT - BODY_GAP - LAN
 function glyphs(scene: Scene) {
   const { context, palette } = scene;
   context.globalAlpha = 1;
-  context.lineWidth = 1.5;
+  context.lineWidth = GLYPH_STROKE;
   each(scene, (mark, y) => {
     const glyph = MARK_GLYPH[mark.kind];
     if (glyph === undefined) {
+      return;
+    }
+    const top = Math.round(y * scene.ratio) / scene.ratio;
+    const edge = glyph.ring ? GLYPH_STROKE / 2 : 0;
+    if (top - edge >= scene.column || top + LANE + edge <= 0) {
       return;
     }
     const shape = new Path2D(glyph.d);
     context.fillStyle = palette.kinds[mark.kind];
     context.strokeStyle = palette.kinds[mark.kind];
     context.save();
-    context.translate(scene.width - LANE, Math.round(y * scene.ratio) / scene.ratio);
+    context.translate(scene.width - LANE, top);
     if (glyph.ring) {
       context.stroke(shape);
     } else {

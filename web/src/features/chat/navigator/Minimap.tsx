@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type RefObject,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -43,6 +44,69 @@ const ORDER: readonly NavKind[] = [
   "ask",
   "problem",
 ];
+
+/** Glyphs and short-row washes can extend past the row: leave 8 px plus stroke and snapping room. */
+const PAINT_MARGIN = 10;
+
+type IndexedMark = {
+  readonly mark: NavMark;
+  readonly top: number;
+  readonly bottom: number;
+  readonly paintOrder: number;
+  furthestBottom: number;
+};
+
+/** Index the measured marks when layout or kind changes, not when the viewport moves. */
+function indexMarks(marks: readonly NavMark[], boxes: LogLayout["boxes"]): IndexedMark[] {
+  const rows: IndexedMark[] = [];
+  for (const [i, mark] of marks.entries()) {
+    const box = boxes.get(mark.key);
+    if (box !== undefined) {
+      rows.push({
+        bottom: box.top + box.height,
+        furthestBottom: 0,
+        mark,
+        paintOrder: ORDER.indexOf(mark.kind) * marks.length + i,
+        top: box.top,
+      });
+    }
+  }
+  rows.sort((a, b) => a.top - b.top);
+  let bottom = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    bottom = Math.max(bottom, row.bottom);
+    row.furthestBottom = bottom;
+  }
+  return rows;
+}
+
+/** Find the rows touching the canvas, then paint that slice in the original kind and row order. */
+function visibleMarks(rows: readonly IndexedMark[], shift: number, column: number): NavMark[] {
+  const from = (shift - PAINT_MARGIN) / MAP_SCALE;
+  const to = (shift + column + PAINT_MARGIN) / MAP_SCALE;
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    // A tall row can start well above the viewport and still cross it, even when another row overlaps it.
+    if ((rows[mid]?.furthestBottom ?? from) < from) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  const visible: IndexedMark[] = [];
+  for (let i = low; i < rows.length; i++) {
+    const row = rows[i];
+    if (row === undefined || row.top > to) {
+      break;
+    }
+    if (row.bottom >= from) {
+      visible.push(row);
+    }
+  }
+  return visible.sort((a, b) => a.paintOrder - b.paintOrder).map((row) => row.mark);
+}
 
 /** Where the map stands for a log scrolled to `scrollTop`, in a column `column` tall; all in map pixels. */
 export type MapView = {
@@ -228,6 +292,7 @@ function useMapDrawing(
     readonly width: number;
   },
 ): void {
+  const rows = useMemo(() => indexMarks(marks, boxes), [marks, boxes]);
   useEffect(() => {
     const el = canvas.current;
     if (el === null || column === 0) {
@@ -245,19 +310,18 @@ function useMapDrawing(
       return;
     }
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const drawn = marks.toSorted((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
     drawLook(look, {
       boxes,
       column,
       context,
-      marks: drawn,
+      marks: visibleMarks(rows, shift, column),
       offset: -shift,
       palette,
       ratio,
       scale: MAP_SCALE,
       width,
     });
-  }, [canvas, marks, boxes, column, shift, palette, look, width]);
+  }, [canvas, rows, boxes, column, shift, palette, look, width]);
 }
 
 /**
@@ -329,7 +393,7 @@ export function Minimap({
   useMapDrawing(canvas, { boxes, column, look, marks, palette, shift, width });
 
   const max = Math.max(0, layout.height - layout.view);
-  const tops = sections.map((s) => boxes.get(s.key)?.top ?? 0);
+  const tops = useMemo(() => sections.map((s) => boxes.get(s.key)?.top ?? 0), [sections, boxes]);
 
   const down = (event: PointerEvent<HTMLDivElement>) => {
     const el = log.current;
