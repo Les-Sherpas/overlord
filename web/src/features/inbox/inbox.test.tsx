@@ -780,20 +780,60 @@ describe("the Inbox", () => {
     expect(shown).toBeLessThan(page.total);
   });
 
-  it("offers Undo for a bulk action that went through, putting each todo back", async () => {
-    renderInbox();
+  it.each([
+    { matching: false, refused: 0 },
+    { matching: false, refused: 1 },
+    { matching: true, refused: 1 },
+    { matching: false, refused: 2 },
+  ])("reports bulk Undo ($matching, $refused refused)", async ({ matching, refused }) => {
+    const rows = matching ? FEW.slice(0, 1) : FEW;
+    calls = serve({
+      "GET /api/todos/ids": () =>
+        FEW.map(({ id, level, postponed_until, state }) => ({ id, level, postponed_until, state })),
+      "POST /api/todos/bulk": (call) => {
+        const { action, ids } = zBulkBody.parse(call.body);
+        return action === "undo"
+          ? {
+              results: ids.map((id, i) =>
+                i < refused
+                  ? { error: "locked", id, ok: false, status: 409 }
+                  : { id, ok: true, todo: todo(id) },
+              ),
+            }
+          : bulk(call);
+      },
+    });
+    renderInbox(rows, SNAPSHOT, { total: FEW.length });
     for (const box of rowBoxes()) {
       await userEvent.click(box);
     }
     const bar = screen.getByRole("toolbar", { name: "Selection" });
+    if (matching) {
+      await userEvent.click(within(bar).getByRole("button", { name: "Select all 2 todos" }));
+    }
     await userEvent.click(within(bar).getByRole("button", { name: "Postpone" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "For 1 day" }));
-    await waitFor(() => expect(lastOfKind("success")).toBeDefined());
-    lastOfKind("success")?.undo?.run();
+    await waitFor(() =>
+      expect(lastNotice()).toMatchObject({ kind: "success", undo: expect.anything() }),
+    );
+    lastNotice()?.undo?.run();
     await waitFor(() => expect(bulked()).toHaveLength(2));
     const [moved, back] = bulked().map((c) => zBulkBody.parse(c.body));
     expect(moved).toMatchObject({ action: "postpone", window: "1d" });
     expect(back).toEqual({ action: "undo", ids: moved?.ids });
+    const first = back?.ids[0];
+    const expected =
+      refused === 0
+        ? { kind: "success", title: "2 todos put back" }
+        : refused === 1
+          ? { body: `1 refused (${first}): locked`, kind: "success", title: "1 of 2 put back" }
+          : {
+              body: "all refused: locked",
+              kind: "error",
+              title: "Couldn't undo the change to 2 todos",
+            };
+    await waitFor(() => expect(lastNotice()).toMatchObject(expected));
+    expect(lastNotice()?.undo).toBeUndefined();
     expect(ran("postpone")).toEqual([]);
     expect(ran("undo")).toEqual([]);
   });
