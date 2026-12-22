@@ -45,7 +45,7 @@ use overlord_node_proto::vault::{
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
     ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
-    NodeUpgradeState, SessionBody, StopBody, StopMode, UpgradeBody, decode,
+    NodeUpgradeState, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;

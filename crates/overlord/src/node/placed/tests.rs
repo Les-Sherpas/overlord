@@ -13,6 +13,7 @@ use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use serde_json::{Map, Value, json};
 
 use super::{AfterStop, PlacedSessions};
+use crate::model::error::Error;
 use crate::node::offline::{OfflineChoice, ParkReason};
 use crate::rpc::watch::{Queue, WatchFrame};
 use crate::store::sessions::{add_node_session, node_sessions, set_session_node};
