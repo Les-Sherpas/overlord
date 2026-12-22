@@ -3,6 +3,7 @@ import { type TaskGraph, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { graphSnapshot } from "./fixtures";
+import { readPositions } from "./graphStore";
 import { TaskGraphView } from "./TaskGraphView";
 
 const BOX = { bottom: 700, height: 700, left: 0, right: 1100, top: 0, width: 1100, x: 0, y: 0 };
@@ -17,6 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -92,6 +94,35 @@ describe("the Graph view", () => {
     expect(props.onPin).not.toHaveBeenCalled();
   });
 
+  it.each(["pinch", "cancel"] as const)(
+    "releases a dragged dot and lets the graph settle after a %s",
+    (interrupt) => {
+      vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+      const { props } = view({ graph: graphOf(10), reduced: false });
+      const target = dot("Serve migration claims on SlotRow");
+      const start = { clientX: 10, clientY: 10, pointerId: 1, pointerType: "touch" };
+      const moved = { ...start, clientX: 900, clientY: 600 };
+      fireEvent.pointerDown(target, start);
+      fireEvent.pointerMove(target, moved);
+      act(() => vi.advanceTimersByTime(16));
+      const held = target.getAttribute("transform");
+
+      if (interrupt === "pinch") {
+        const second = { ...moved, clientX: 950, pointerId: 2 };
+        fireEvent.pointerDown(target, second);
+        fireEvent.pointerUp(target, second);
+        fireEvent.pointerUp(target, moved);
+      } else {
+        fireEvent.pointerCancel(target, moved);
+      }
+      act(() => vi.advanceTimersByTime(2400));
+
+      expect(target.getAttribute("transform")).not.toBe(held);
+      expect(readPositions(props.workspace).get("slot-claims-api")).toBeDefined();
+      expect(props.onPin).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows the pinned task's name beside an Unpin control", () => {
     const { props } = view({ pinned: "slot-claims-api" });
     fireEvent.click(screen.getByRole("button", { name: /Unpin Serve migration claims/u }));
@@ -158,6 +189,26 @@ describe("motion", () => {
 });
 
 describe("on a phone", () => {
+  it.each([
+    { end: "pointerCancel", endY: 100, gesture: "a canceled touch" },
+    { end: "pointerUp", endY: 30, gesture: "a swipe" },
+  ] as const)("does not pin on $gesture but pins the next tap", ({ end, endY }) => {
+    const { props } = view({ graph: graphOf(10), phone: true });
+    const target = dot("Serve migration claims on SlotRow");
+    const start = { clientX: 40, clientY: 100, pointerId: 1, pointerType: "touch" };
+    const finish = { ...start, clientY: endY };
+    fireEvent.pointerDown(target, start);
+    if (endY !== start.clientY) {
+      fireEvent.pointerMove(target, finish);
+    }
+    fireEvent[end](target, finish);
+    expect(props.onPin).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(target, start);
+    fireEvent.pointerUp(target, { ...start, clientY: 101 });
+    expect(props.onPin).toHaveBeenCalledExactlyOnceWith("slot-claims-api");
+  });
+
   it("folds the needs-a-look list behind a button, and offers no zoom controls", () => {
     view({ phone: true });
     expect(
