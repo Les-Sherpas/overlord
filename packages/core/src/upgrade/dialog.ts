@@ -1,31 +1,35 @@
 import { messageOf } from "@overlord/api/errors";
 import { useUpgradeActions } from "@overlord/api/upgrade/writes";
-import { useState } from "react";
+import { useLayoutEffect } from "react";
 
-/**
- * The upgrade dialog's actions and the refusal of the last one. A refusal belongs to the attempt that drew it:
- * `changeOpen` forgets it as the dialog closes, so reopening starts clean. An upgrade overlordd takes closes the dialog:
- * the restart that follows is the footer's to show.
- */
-export function useUpgradeDialog(onOpenChange: (open: boolean) => void) {
-  const [error, setError] = useState<string | null>(null);
-  const actions = useUpgradeActions({
-    onFailed: (e) => setError(messageOf(e)),
-    onMutate: () => setError(null),
-    onStarted: () => onOpenChange(false),
-  });
-  const { check, start } = actions;
+/** Observe only the active dialog's latest action; detaching an observer does not cancel its request. */
+export function useUpgradeDialog(open: boolean, onOpenChange: (open: boolean) => void) {
+  const { check, start } = useUpgradeActions();
+  const { reset: resetCheck } = check;
+  const { reset: resetStart } = start;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    return () => {
+      resetCheck();
+      resetStart();
+    };
+  }, [open, resetCheck, resetStart]);
+
   return {
     busy: check.isPending || start.isPending,
-    changeOpen: (next: boolean) => {
-      if (!next) {
-        setError(null);
-      }
-      onOpenChange(next);
+    checkNow: () => {
+      resetStart();
+      check.mutate();
     },
-    checkNow: () => check.mutate(),
     checking: check.isPending,
-    error,
-    upgradeNow: (target: string) => start.mutate(target),
+    error: check.isError ? messageOf(check.error) : start.isError ? messageOf(start.error) : null,
+    upgradeNow: (target: string) => {
+      resetCheck();
+      // The footer shows the restart; only the currently observed handoff closes this dialog.
+      start.mutate(target, { onSuccess: () => onOpenChange(false) });
+    },
   };
 }
