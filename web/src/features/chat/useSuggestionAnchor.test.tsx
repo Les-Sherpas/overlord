@@ -8,7 +8,8 @@ it("follows a textarea scroll, a pane resize and the available room below an ope
   vi.useFakeTimers();
   const pane = document.createElement("div");
   const input = document.createElement("textarea");
-  pane.append(input);
+  const suggestions = document.createElement("div");
+  pane.append(input, suggestions);
   document.body.append(pane);
   let resizeInput: () => void = () => undefined;
   vi.stubGlobal(
@@ -45,6 +46,9 @@ it("follows a textarea scroll, a pane resize and the available room below an ope
   try {
     expect(result.current).toEqual({ left: 75, top: 104 });
     markerTop.mockClear();
+    after(() => suggestions.dispatchEvent(new Event("scroll")));
+    expect(markerTop).not.toHaveBeenCalled();
+
     after(() => {
       input.scrollTop = 55;
       input.dispatchEvent(new Event("scroll"));
@@ -64,6 +68,10 @@ it("follows a textarea scroll, a pane resize and the available room below an ope
     top.mockReturnValue(new DOMRect(0, 0));
     after(() => pane.dispatchEvent(new Event("scroll")));
     expect(result.current).toEqual({ left: 40, top: 49 });
+
+    top.mockReturnValue(new DOMRect(0, 100));
+    after(() => document.dispatchEvent(new Event("scroll")));
+    expect(result.current).toEqual({ bottom: 99, left: 40 });
 
     rerender({ trigger: null });
     expect(result.current).toBeNull();

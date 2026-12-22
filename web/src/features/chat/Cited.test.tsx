@@ -1,8 +1,9 @@
 import { useReveal } from "@overlord/core/artifacts/reveal";
 import { artifactSource, type Citation } from "@overlord/core/chat/cite";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setReading } from "@/features/reading/reading";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Cited } from "./Cited";
 
@@ -51,6 +52,37 @@ function draw(source: Citation = citation) {
     </>,
   );
 }
+
+it.each(["blockquote", "p"])(
+  "updates More for an unchanged %s box when the reading face changes or finishes loading",
+  async (selector) => {
+    const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() });
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    try {
+      const { container } = render(<Cited citation={{ ...citation, comment: "Good start" }} />);
+      const text = container.querySelector(selector);
+      if (text === null) {
+        throw new Error(`Missing citation ${selector}`);
+      }
+      const height = selector === "p" ? 32 : 48;
+      const content = vi.spyOn(text, "scrollHeight", "get").mockReturnValue(height);
+      vi.spyOn(text, "clientHeight", "get").mockReturnValue(height);
+      expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+
+      content.mockReturnValue(height + 16);
+      act(() => setReading({ font: "geist" }));
+      expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+
+      await act(async () => {
+        fonts.dispatchEvent(new Event("loading"));
+        content.mockReturnValue(height);
+      });
+      expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "fonts");
+    }
+  },
+);
 
 describe("a cited excerpt's source line", () => {
   it("scrolls to the cited message, centred and smoothly, and tints it for a moment", async () => {

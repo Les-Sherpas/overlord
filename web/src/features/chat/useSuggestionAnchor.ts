@@ -19,17 +19,26 @@ function watchAnchor(input: HTMLTextAreaElement, measure: () => void): () => voi
       });
     }
   };
+  const scroll = ({ target }: Event) => {
+    // Capture sees non-bubbling scrolls, including those from the suggestions and unrelated panes.
+    if (
+      target === document ||
+      target === window ||
+      (target instanceof Element && target.contains(input))
+    ) {
+      schedule();
+    }
+  };
   const observer = new ResizeObserver(schedule);
   observer.observe(input);
-  // Capture also sees the non-bubbling scroll of the textarea and of any containing pane.
-  window.addEventListener("scroll", schedule, { capture: true, passive: true });
+  window.addEventListener("scroll", scroll, { capture: true, passive: true });
   window.addEventListener("resize", schedule);
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule);
   viewport?.addEventListener("scroll", schedule);
   return () => {
     observer.disconnect();
-    window.removeEventListener("scroll", schedule, true);
+    window.removeEventListener("scroll", scroll, true);
     window.removeEventListener("resize", schedule);
     viewport?.removeEventListener("resize", schedule);
     viewport?.removeEventListener("scroll", schedule);

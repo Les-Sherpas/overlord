@@ -1,6 +1,8 @@
+import { sessionStatusQuery } from "@overlord/api/chat/query";
 import type { SessionStatus } from "@overlord/api/client/types.gen";
 import type { TranscriptEntry } from "@overlord/api/events";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { QueryClient } from "@tanstack/react-query";
 import { expect, within } from "storybook/test";
 import { NOW } from "../../../.storybook/app";
 import { withReading } from "../../../.storybook/frame";
@@ -9,7 +11,7 @@ import { CompactionRow } from "./Compaction";
 const SESSION = "LumpyLavoisier";
 const PROJECT = "/test/workspace";
 
-const status = (percent: number): SessionStatus => ({
+const status = (percent: number | null): SessionStatus => ({
   asks: [],
   compacting: true,
   context: { percent, tokens: Math.round(percent * 2000), window: 200_000 },
@@ -63,17 +65,22 @@ export const Running: Story = {
   },
 };
 
+const noContext = status(null);
+
 /** A running pass that this page joined mid-pass, with no context reading or known start. */
 export const RunningWithoutReading: Story = {
   args: {
     entry: { ...entry({}), at: null, ts: null },
   },
   parameters: {
-    api: { [`GET /api/sessions/${SESSION}/status`]: { ...status(88), context: null } },
+    api: { [`GET /api/sessions/${SESSION}/status`]: noContext },
+    seed: (client: QueryClient) => {
+      client.setQueryData(sessionStatusQuery(SESSION, PROJECT).queryKey, noContext);
+    },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(await canvas.findByText("running")).toBeVisible();
+    await expect(canvas.getByText("running")).toBeVisible();
     await expect(canvas.queryByText(/context \d+% used/u)).not.toBeInTheDocument();
     await expect(canvas.queryByText(/^\d+s$/u)).not.toBeInTheDocument();
   },

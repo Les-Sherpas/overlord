@@ -16,6 +16,7 @@ import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
 import { Tip } from "@/components/atoms/Tooltip";
 import { useArtifactOpener } from "@/features/artifacts/opener";
+import { useReading } from "@/features/reading/reading";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
 import { flashRow } from "./flash";
@@ -102,8 +103,9 @@ function useCitationDisclosure(excerpt: string, note: string, tight: boolean) {
   const [clipped, setClipped] = useState(false);
   const quoteRef = useRef<HTMLQuoteElement>(null);
   const noteRef = useRef<HTMLParagraphElement>(null);
-  // Text and the composer clamp can change the hidden lines without resizing the visible box.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure after the clamped content changes.
+  const { font } = useReading();
+  // Text, the composer clamp and the reading face can change hidden lines without resizing the visible box.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure after the clamped content or its typography changes.
   useLayoutEffect(() => {
     if (open) {
       return;
@@ -117,18 +119,42 @@ function useCitationDisclosure(excerpt: string, note: string, tight: boolean) {
       );
     };
     measure();
-    if ((quote === null && remark === null) || typeof ResizeObserver === "undefined") {
+    if (quote === null && remark === null) {
       return;
     }
-    const observer = new ResizeObserver(measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     if (quote !== null) {
-      observer.observe(quote);
+      observer?.observe(quote);
     }
     if (remark !== null) {
-      observer.observe(remark);
+      observer?.observe(remark);
     }
-    return () => observer.disconnect();
-  }, [open, excerpt, note, tight]);
+    // A font swap can change what fits without resizing the clamp. Wait for layout with the loaded face.
+    const fonts = document.fonts;
+    let active = true;
+    let pending = false;
+    const onFontLoad = () => {
+      if (pending) {
+        return;
+      }
+      pending = true;
+      void fonts.ready.then(() => {
+        pending = false;
+        if (active) {
+          measure();
+        }
+      });
+    };
+    fonts?.addEventListener("loading", onFontLoad);
+    if (fonts?.status === "loading") {
+      onFontLoad();
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+      fonts?.removeEventListener("loading", onFontLoad);
+    };
+  }, [open, excerpt, note, tight, font]);
   return { canToggle: open || clipped, noteRef, open, quoteRef, setOpen };
 }
 
