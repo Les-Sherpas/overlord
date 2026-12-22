@@ -7,15 +7,16 @@
 //! prompt's text; the first `agent_end` after it ends that turn, and the reply is the last assistant message the agent
 //! wrote between the two.
 //!
-//! Pending replies live in a task per send, inside overlordd: a restart of overlordd drops them (the node session
-//! still answers in its own chat, and the sender is told nothing), and so does a session whose child stops before
-//! its turn ends: the sender then gets a notice saying the turn's end was never seen, never silence.
+//! Pending replies live in a task per send on overlordd's runtime, not the verb's. Restarting overlordd drops them
+//! (the node session still answers in its own chat). If the child stops before its turn ends, the sender gets a notice
+//! saying the turn's end was never seen.
 
 use std::sync::Arc;
 
 use overlord_core::Error;
 use overlord_node_proto::session::StreamingBehavior;
 use serde_json::{Map, Value};
+use tokio::runtime::Handle;
 
 use crate::notice::{Notice, Notify, tell};
 use crate::rpc::backend::{Backend, WatchStream};
@@ -52,16 +53,27 @@ pub fn reply_target(explicit: Option<&str>, caller: Option<&str>) -> Result<Opti
 }
 
 /// Send `text` to `session` as `delivery` says; for a prompt with a `reply_to`, the answer of the turn it starts is
-/// delivered to that session through `notify` (once; see the module doc). The watch opens before the prompt goes, so
-/// the turn's events cannot be missed; a refusal of either returns before anything is pending.
+/// delivered to that session through `notify`, on `reply_runtime`. A send with no reply needs no runtime handle.
+/// The watch opens before the prompt goes, so the turn's events cannot be missed; a refusal of either returns before
+/// anything is pending.
 pub async fn send(
     host: &dyn Backend,
     notify: Arc<dyn Notify>,
     session: &str,
     text: &str,
     delivery: Delivery,
+    reply_runtime: Option<&Handle>,
 ) -> Result<(), Error> {
-    send_waiting(host, notify, session, text, delivery, REPLY_WAIT).await
+    send_waiting(
+        host,
+        notify,
+        session,
+        text,
+        delivery,
+        reply_runtime,
+        REPLY_WAIT,
+    )
+    .await
 }
 
 /// [`send`], waiting at most `wait` for the turn's end.
@@ -71,6 +83,7 @@ pub async fn send_waiting(
     session: &str,
     text: &str,
     delivery: Delivery,
+    reply_runtime: Option<&Handle>,
     wait: std::time::Duration,
 ) -> Result<(), Error> {
     let reply_to = match delivery {
@@ -82,13 +95,17 @@ pub async fn send_waiting(
             .prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
             .await;
     };
+    let runtime = reply_runtime.ok_or_else(|| {
+        Error::Unavailable("node send needs overlordd's runtime to deliver a reply".to_owned())
+    })?;
     let watch = host.watch(session, None).await?;
     host.prompt(session, text, Some(StreamingBehavior::FollowUp), &[])
         .await?;
     let (session, prompt) = (session.to_owned(), text.to_owned());
-    tokio::spawn(async move {
+    // Detach from the verb; the daemon runtime owns this watch until the turn ends or the wait expires.
+    drop(runtime.spawn(async move {
         forward_reply(watch, notify.as_ref(), &session, &reply_to, &prompt, wait).await;
-    });
+    }));
     Ok(())
 }
 

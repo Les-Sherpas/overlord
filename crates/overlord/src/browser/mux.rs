@@ -168,6 +168,14 @@ struct Creating {
     upstream_id: u64,
 }
 
+/// A client command with a pending ID but not yet sent to Chrome.
+#[derive(Debug)]
+struct HeldCommand {
+    conn: ConnId,
+    upstream_id: u64,
+    msg: Value,
+}
+
 /// How many destroyed targets keep their owner, so a late `targetDestroyed` still reaches the owner.
 const GONE_KEPT: usize = 512;
 
@@ -175,8 +183,7 @@ const GONE_KEPT: usize = 512;
 #[derive(Debug, Default)]
 pub struct Mux {
     next_id: u64,
-    next_conn: ConnId,
-    next_viewer: ViewerId,
+    next_handle: u64,
     pending: HashMap<u64, Pending>,
     targets: BTreeMap<String, Target>,
     gone: VecDeque<(String, Option<String>)>,
@@ -189,7 +196,7 @@ pub struct Mux {
     creating: Option<Creating>,
     create_queue: VecDeque<(ConnId, Value)>,
     /// The tabs the user holds: the viewer holding it and the owner's messages held meanwhile, by connection.
-    held: HashMap<String, (ViewerId, Vec<(ConnId, Value)>)>,
+    held: HashMap<String, (ViewerId, Vec<HeldCommand>)>,
     viewers: HashMap<ViewerId, Viewer>,
     viewer_sessions: HashMap<String, ViewerId>,
     /// Each page tab's guard session: none while its attach is in flight.
@@ -284,11 +291,10 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 impl Mux {
     /// A fresh multiplexer and what to send Chrome first: the browser's version, and the discovery session.
-    pub fn start() -> (Mux, Vec<Out>) {
+    pub fn start(next_handle: u64) -> (Mux, Vec<Out>) {
         let mut mux = Mux {
             next_id: 1,
-            next_conn: 1,
-            next_viewer: 1,
+            next_handle,
             ..Mux::default()
         };
         let version = mux.request(Pending::Version, "Browser.getVersion", json!({}), None);
@@ -299,6 +305,17 @@ impl Mux {
             None,
         );
         (mux, vec![version, attach])
+    }
+
+    /// The next downstream handle, carried forward by the gateway when it reconnects.
+    pub(super) fn next_handle(&self) -> u64 {
+        self.next_handle
+    }
+
+    fn allocate_handle(&mut self) -> u64 {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        handle
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -415,8 +432,7 @@ impl Mux {
 
     /// A session's omp connected: its id, and the attach of its browser session.
     pub fn connect(&mut self, session: &str) -> (ConnId, Vec<Out>) {
-        let conn = self.next_conn;
-        self.next_conn += 1;
+        let conn = self.allocate_handle();
         self.conns.insert(
             conn,
             Conn {
@@ -434,8 +450,7 @@ impl Mux {
         (conn, vec![attach])
     }
 
-    /// The connection went: its CDP sessions are detached, its queued and held messages dropped. Its session's tabs
-    /// stay open and its.
+    /// The connection went: its CDP sessions are detached, queued and held messages dropped, and tabs kept open.
     pub fn disconnect(&mut self, conn: ConnId) -> Vec<Out> {
         let Some(c) = self.conns.remove(&conn) else {
             return Vec::new();
@@ -467,15 +482,27 @@ impl Mux {
                 None,
             ));
         }
+        self.create_queue.retain(|(c, _)| *c != conn);
+        let creating = self.creating.as_ref().map(|creating| creating.upstream_id);
+        let mut abandoned_creation = false;
+        for (_, queue) in self.held.values_mut() {
+            queue.retain(|queued| {
+                if queued.conn != conn {
+                    return true;
+                }
+                self.pending.remove(&queued.upstream_id);
+                abandoned_creation |= creating == Some(queued.upstream_id);
+                false
+            });
+        }
+        // Keep ConnBrowser so its reply can detach an attach that finishes after disconnect.
         for p in self.pending.values_mut() {
-            if matches!(p, Pending::Client { conn: c, .. } | Pending::ConnBrowser(c) if *c == conn)
-            {
+            if matches!(p, Pending::Client { conn: c, .. } if *c == conn) {
                 *p = Pending::Ignore;
             }
         }
-        self.create_queue.retain(|(c, _)| *c != conn);
-        for (_, queue) in self.held.values_mut() {
-            queue.retain(|(c, _)| *c != conn);
+        if abandoned_creation {
+            out.extend(self.created(None));
         }
         out
     }
@@ -635,7 +662,11 @@ impl Mux {
         if let Some(tab) = tab
             && let Some((_, queue)) = self.held.get_mut(&tab)
         {
-            queue.push((conn, forward));
+            queue.push(HeldCommand {
+                conn,
+                upstream_id,
+                msg: forward,
+            });
             return Vec::new();
         }
         vec![Out::Upstream(forward)]
@@ -964,14 +995,16 @@ impl Mux {
                     format!("tab {id} closed")
                 };
                 if let Some((_, queued)) = self.held.remove(&id) {
-                    for (conn, msg) in queued {
-                        // The queued message carries Chrome's id; the owner's own id is in what was pending on it.
-                        if let Some(Pending::Client { id, session_id, .. }) = msg
-                            .get("id")
-                            .and_then(Value::as_u64)
-                            .and_then(|upstream| self.pending.remove(&upstream))
+                    for command in queued {
+                        if let Some(Pending::Client { id, session_id, .. }) =
+                            self.pending.remove(&command.upstream_id)
                         {
-                            out.push(Self::error_to(conn, &id, session_id.as_deref(), &reason));
+                            out.push(Self::error_to(
+                                command.conn,
+                                &id,
+                                session_id.as_deref(),
+                                &reason,
+                            ));
                         }
                     }
                 }
@@ -1227,8 +1260,7 @@ impl Mux {
         if self.targets.get(target).is_none_or(|t| t.kind != "page") {
             return None;
         }
-        let viewer = self.next_viewer;
-        self.next_viewer += 1;
+        let viewer = self.allocate_handle();
         self.viewers.insert(
             viewer,
             Viewer {
@@ -1318,7 +1350,7 @@ impl Mux {
         if let Some(sid) = self.guard_session(&target) {
             out.push(self.request(Pending::Ignore, "Debugger.disable", json!({}), Some(&sid)));
         }
-        out.extend(queued.into_iter().map(|(_, msg)| Out::Upstream(msg)));
+        out.extend(queued.into_iter().map(|command| Out::Upstream(command.msg)));
         out.push(Out::Changed);
         out
     }

@@ -7,8 +7,11 @@
 use crate::tests::rpc_support as support;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,14 +19,17 @@ use crate::mesh::{Irc, RecordingIrc};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::hosting::records_on;
 use crate::rpc::on_runtime::OnRuntime;
-use crate::rpc::supervisor::store::{StoredEntry, read_store, write_store};
+use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
+use crate::rpc::supervisor::store::{ProcessReader, StoredEntry, read_store, write_store};
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
 use crate::rpc::supervisor::{
-    QUIET_BOUND, QUIET_EVENTS, RECORD_SWEEP, RESTART_CAP, STABLE_SECONDS, SessionRecords,
+    QUIET_BOUND, QUIET_EVENTS, RECORD_SWEEP, RESTART_CAP, STABLE_SECONDS, STOP_TIMEOUT,
+    SessionRecords,
 };
 use crate::rpc::{Backend, StatusReply, Supervisor, WatchFrame, WatchStream};
 use crate::store::sessions::{NewSession, NoRecord, add_worker, no_record, retire_worker};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use crate::tests::fake_agent::FakeProcesses;
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
@@ -31,8 +37,8 @@ use overlord_node_proto::session::{AskReply, SpawnSpec};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
-    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, from_mode, recorded, spec, supervisor,
-    until_logged,
+    AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, from_mode, recorded, sleepers_above, spec,
+    supervisor, until_logged,
 };
 
 fn clock() -> FakeClock {
@@ -413,6 +419,111 @@ async fn a_session_that_runs_a_while_between_crashes_always_restarts_and_never_f
     assert_eq!(status.failed, None);
     assert!(!logs.lines().iter().any(|l| l.contains("not restarted")));
     sup.stop(SESSION).await.unwrap();
+}
+
+/// A fake process whose signal handler reports SIGTERM as the exit code 143 rather than the signal itself.
+#[derive(Debug)]
+struct ExitCodeOnTerm(Arc<FakeProcesses>);
+
+impl ProcessReader for ExitCodeOnTerm {
+    fn argv(&self, pid: u32) -> Option<Vec<String>> {
+        self.0.argv(pid)
+    }
+}
+
+impl Processes for ExitCodeOnTerm {
+    fn spawn(&self, launch: &Launch<'_>) -> io::Result<Spawned> {
+        let mut child = self.0.spawn(launch)?;
+        let exit = child.exit;
+        child.exit = Box::pin(async move {
+            let status = exit.await?;
+            if status.signal() == Some(Signal::TERM.as_raw()) {
+                Ok(ExitStatus::from_raw(143 << 8))
+            } else {
+                Ok(status)
+            }
+        });
+        Ok(child)
+    }
+
+    fn signal(&self, pid: u32, signal: Signal) -> bool {
+        self.0.signal(pid, signal)
+    }
+}
+
+#[tokio::test]
+async fn decoder_interruption_resumes_after_backoff_but_external_term_does_not() {
+    for term_as_exit_code in [false, true] {
+        let fake = Fake::new().with("FAKE_AGENT_V2", "1");
+        let clock = clock();
+        let (sup, _, mut exits) = supervisor(&fake, &clock, |o| {
+            if term_as_exit_code {
+                o.processes = Arc::new(ExitCodeOnTerm(Arc::clone(&fake.processes)));
+            }
+        });
+        sup.start(&spec(&fake)).await.unwrap();
+        // This ready v2 child sends an invalid chunk header; the decoder, not a caller, requests SIGTERM.
+        fake.processes
+            .emit(pid_of(&sup).await, &json!({ "type": "rpc_chunk" }));
+        assert_eq!(
+            tokio::time::timeout(ms(2000), exits.next()).await.unwrap(),
+            SESSION
+        );
+        let stopped = status_of(sup.status(SESSION).await.unwrap());
+        assert!(!stopped.running);
+        let session_file = fake.session_text();
+        assert_eq!(stopped.session.as_deref(), Some(session_file.as_str()));
+
+        clock.advance(ms(999));
+        sup.tick().await;
+        assert_eq!(argvs(&fake).len(), 1);
+        clock.advance(ms(1));
+        sup.tick().await;
+        let status = status_of(sup.status(SESSION).await.unwrap());
+        assert!(status.running && status.ready);
+        assert!(
+            status
+                .argv
+                .ends_with(&["--resume".to_owned(), session_file])
+        );
+        assert_eq!(argvs(&fake).len(), 2);
+
+        // An external TERM on the replacement must not inherit the earlier child's decoder interruption.
+        fake.kill(status.pid.unwrap(), Signal::TERM);
+        assert_eq!(exits.next().await, SESSION);
+        clock.advance(Duration::from_secs(60));
+        sup.tick().await;
+        assert!(!sup.status(SESSION).await.unwrap().known);
+        assert_eq!(argvs(&fake).len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn an_explicit_stop_overrides_a_decoder_interruption() {
+    let fake = Fake::new().with("FAKE_AGENT_IGNORE_SIGNALS", "term");
+    let clock = clock();
+    let (sup, logs, _) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    fake.processes.emit(pid, &json!({ "type": "rpc_chunk" }));
+    logs.until(&format!(
+        "rpc: {SESSION} protocol violation (rpc chunk received before protocol negotiation); \
+         stopping the child"
+    ))
+    .await;
+
+    let before = clock.sleepers();
+    let stopping = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.stop(SESSION).await }
+    });
+    sleepers_above(&clock, before).await;
+    clock.advance(STOP_TIMEOUT);
+    assert_eq!(stopping.await.unwrap().unwrap(), None);
+    clock.advance(Duration::from_secs(60));
+    sup.tick().await;
+    assert!(!sup.status(SESSION).await.unwrap().known);
+    assert_eq!(argvs(&fake).len(), 1);
 }
 
 #[tokio::test]
@@ -1400,12 +1511,6 @@ async fn mid_call(fake: &Fake, sup: &Supervisor) -> (WatchStream, String) {
     sup.prompt(SESSION, "go", None, &[]).await.unwrap();
     let call = started_call(&mut stream).await;
     (stream, call)
-}
-
-async fn sleepers_above(clock: &FakeClock, count: usize) {
-    while clock.sleepers() <= count {
-        tokio::task::yield_now().await;
-    }
 }
 
 #[tokio::test]

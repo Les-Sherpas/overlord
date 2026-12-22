@@ -26,6 +26,8 @@ use serde_json::{Map, Value, json};
 
 use super::actions::sorted_job_actions;
 use super::{JobDeps, JobPayload, JobTables};
+use crate::cron::row::{SCHEDULE_INCARNATION, ensure_schedule_incarnation, find_row};
+use crate::cron::user::SCHEDULE_ACTION;
 use crate::locks::lock;
 use crate::telemetry::attributes::{
     JOB_DELIVERIES, JOB_ID, JOB_OUTCOME, JOB_TYPE, JOB_WAIT_S, WORKSPACE,
@@ -90,20 +92,23 @@ fn delete_claim(
 /// Move a delivery still held by `consumer` to the dead letters, keeping the newest [`DEAD_MAXLEN`].
 fn bury(db: &Db, job: &JobRow, consumer: &str, error: &str, now: f64) -> Result<bool, Error> {
     let buried = db.tx(|conn| {
-        if !delete_claim(conn, job, consumer)? {
-            return Ok(false);
-        }
-        conn.execute(
-            "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES (?, ?, ?, ?, ?, ?)",
+        // Enrollment may have tagged a schedule job since claim copied its payload.
+        let moved = conn.execute(
+            "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error)
+             SELECT id, type, payload, enqueued, ?1, ?2 FROM jobs
+             WHERE id=?3 AND claimed_by=?4 AND deliveries=?5",
             rusqlite::params![
-                job.id,
-                job.kind,
-                job.payload,
-                job.enqueued,
                 now,
-                slice_utf16(error, ERROR_TEXT_MAX)
+                slice_utf16(error, ERROR_TEXT_MAX),
+                job.id,
+                consumer,
+                job.deliveries
             ],
         )?;
+        if moved == 0 {
+            return Ok(false);
+        }
+        conn.execute("DELETE FROM jobs WHERE id=?", [job.id])?;
         conn.execute(
             "DELETE FROM jobs_dead WHERE id <= (SELECT MAX(id) FROM jobs_dead) - ?",
             [DEAD_MAXLEN],
@@ -637,8 +642,23 @@ pub fn requeue(db: &Db, dead_id: &str, now: f64) -> Result<Value, Error> {
             )
             .optional()?
             .ok_or_else(missing)?;
+        let mut payload = parse_payload(&row.payload)?;
+        // An early requeue must consume the legacy witness before replacing the original job id.
+        // Never rebind an already tagged retry, even if a different schedule now has the same name.
+        if row.kind == SCHEDULE_ACTION
+            && !payload.contains_key(SCHEDULE_INCARNATION)
+            && let Some(original) = row.job_id
+            && let (Some(Value::String(key)), Some(Value::String(name))) =
+                (payload.get("key"), payload.get("cron"))
+            && let Some(owner) = find_row(db, key, name)?
+            && owner.action == SCHEDULE_ACTION
+            && owner.witnessed_job_id() == Some(original)
+        {
+            let id = ensure_schedule_incarnation(db, &owner)?;
+            payload.insert(SCHEDULE_INCARNATION.to_owned(), Value::from(id));
+        }
         // `enqueue` refuses a type no handler runs, naming the ones that exist.
-        let queued = enqueue(db, &row.kind, &parse_payload(&row.payload)?, now)?;
+        let queued = enqueue(db, &row.kind, &payload, now)?;
         conn.execute("DELETE FROM jobs_dead WHERE id=?", [row.id])?;
         Ok::<String, Error>(queued)
     })?;

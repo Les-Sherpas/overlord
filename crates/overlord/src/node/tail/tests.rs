@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use overlord_core::Error;
 use overlord_node_proto::{SessionEvent, TailBody};
 
 use super::{NodeTails, TAIL_BACKLOG_MAX};
@@ -46,13 +47,62 @@ fn a_full_outbox_holds_the_tail_and_a_dropped_piece_is_sent_again() {
     let tails = NodeTails::new();
     tails.ask(root.path(), tail(&file, 0)).unwrap();
     assert_eq!(pushed(&tails, TAIL_BACKLOG_MAX), [], "the outbox is full");
+    assert!(
+        !tails
+            .flush("A", &|| TAIL_BACKLOG_MAX, &mut |_, _| panic!(
+                "outbox is full"
+            ))
+            .unwrap()
+    );
     let dropped = Cell::new(0);
-    tails.push(None, &|| 0, &mut |_, _| {
-        dropped.set(dropped.get() + 1);
-        false
-    });
+    assert!(
+        !tails
+            .flush("A", &|| 0, &mut |_, _| {
+                dropped.set(dropped.get() + 1);
+                false
+            })
+            .unwrap()
+    );
     assert_eq!(dropped.get(), 1);
     assert_eq!(pushed(&tails, 0), [(0, b"hello\n".to_vec())]);
+}
+
+#[test]
+fn an_io_error_retries_a_running_tail_but_ends_a_terminal_tail() {
+    let root = tempfile::tempdir().unwrap();
+    let file = session_file(root.path(), b"first\n");
+    let bucket = file.parent().unwrap();
+    let moved_bucket = bucket.with_extension("moved");
+    let tails = NodeTails::new();
+    tails.ask(root.path(), tail(&file, 0)).unwrap();
+    assert_eq!(pushed(&tails, 0), [(0, b"first\n".to_vec())]);
+
+    std::fs::write(&file, b"first\nlast\n").unwrap();
+    std::fs::rename(bucket, &moved_bucket).unwrap();
+    std::fs::write(bucket, b"not a directory").unwrap();
+    assert_eq!(pushed(&tails, 0), []);
+    std::fs::remove_file(bucket).unwrap();
+    std::fs::rename(&moved_bucket, bucket).unwrap();
+    assert_eq!(pushed(&tails, 0), [(6, b"last\n".to_vec())]);
+
+    std::fs::write(&file, b"first\nlast\nunsent\n").unwrap();
+    std::fs::rename(bucket, &moved_bucket).unwrap();
+    std::fs::write(bucket, b"not a directory").unwrap();
+    let failure = tails
+        .flush("A", &|| 0, &mut |_, _| {
+            panic!("unreadable tail queued a piece")
+        })
+        .unwrap_err();
+    assert!(matches!(failure, Error::Internal(_)));
+    std::fs::remove_file(bucket).unwrap();
+    std::fs::rename(&moved_bucket, bucket).unwrap();
+    assert!(
+        tails
+            .flush("A", &|| 0, &mut |_, _| panic!(
+                "unreadable tail was retried"
+            ))
+            .unwrap()
+    );
 }
 
 #[test]

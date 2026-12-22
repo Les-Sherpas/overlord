@@ -1,8 +1,8 @@
 //! The `merge.review` job: one head's review ([`super`]), run by a consumer of its own. It re-reads its row and its
 //! slot first (a head that moved since is `superseded`, a head a self-review was recorded on since is `covered`),
 //! marks it `running`, and asks a [`HeadReviewer`] (omp's reviewer in the daemon, [`super::omp_reviewer`]) for its
-//! verdict while watching the row: a newer head supersedes the row, and the run is dropped, killing its omp. A verdict
-//! is recorded in one transaction that re-reads the row and the slot's head, so it never lands on a head the slot left:
+//! verdict while watching that the row still belongs to this queue job. A superseded job drops its run, killing its
+//! omp. A verdict is recorded in one transaction that rechecks job ownership and the slot's head:
 //! [`record_self_review`] as session `overlord`, its `findings` the findings of priority [`BLOCKING_PRIORITY`] or more
 //! urgent, then the row `done`. Findings are sent to the slot's holder, to the orchestrator when the holder cannot be
 //! told. A failed run puts the row back `queued` with its error and fails the job: the queue runs it again after its
@@ -106,61 +106,88 @@ enum Start {
     Run(Box<(Slot, ReviewAsk)>),
 }
 
-/// One `merge.review` job: payload `{key, review}` (the row's id).
+/// A durable queue job and the head-review row it was enqueued for. Retries keep the same queue ID.
+#[derive(Clone, Copy)]
+struct ReviewJob<'a> {
+    key: &'a str,
+    review_id: i64,
+    job_id: i64,
+}
+
+/// One `merge.review` job: persisted payload `{key, review}`, plus the queue's injected `job` ID.
 pub async fn run_review(
     s: &Swarm,
     reviewer: &dyn HeadReviewer,
     payload: &JobPayload,
 ) -> Result<Value, Error> {
     let key = payload_key(payload);
-    let Some(id) = payload.get("review").and_then(Value::as_i64) else {
-        return Err(Error::internal(format!(
-            "merge.review payload {payload:?}: no `review` id"
-        )));
+    let Some(review_id) = payload.get("review").and_then(Value::as_i64) else {
+        return Err(Error::internal("merge.review payload has no `review` id"));
     };
-    let (slot, ask) = match start(s, &key, id)? {
-        Start::Over(outcome) => return Ok(json!({"review": id, "outcome": outcome})),
+    let Some(job_id) = payload
+        .get("job")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+    else {
+        return Err(Error::internal(
+            "merge.review delivery has no valid `job` id",
+        ));
+    };
+    let job = ReviewJob {
+        key: &key,
+        review_id,
+        job_id,
+    };
+    let (slot, ask) = match start(s, job)? {
+        Start::Over(outcome) => return Ok(json!({"review": review_id, "outcome": outcome})),
         Start::Run(run) => *run,
     };
+    let dropped = || json!({"review": review_id, "outcome": "superseded"});
     let ran = tokio::select! {
         biased;
-        verdict = reviewer.review(s, &ask) => Some(verdict),
-        () = superseded(s, &key, id) => None,
+        verdict = reviewer.review(s, &ask) => verdict,
+        result = superseded(s, job) => {
+            result?;
+            return Ok(dropped());
+        }
     };
     let verdict = match ran {
-        None => return Ok(json!({"review": id, "outcome": "superseded"})),
-        Some(Err(e)) => {
-            set_state(
-                &s.db(),
-                id,
-                &[ReviewState::Running],
-                ReviewState::Queued,
-                Some(e.message()),
-                s.now(),
+        Err(e) => {
+            let moved = s.db().conn().execute(
+                "UPDATE merge_head_reviews SET state='queued', error=?3
+                  WHERE id=?1 AND job_id=?2 AND state='running'",
+                rusqlite::params![review_id, job_id, e.message()],
             )?;
-            return Err(e);
+            return if moved == 0 { Ok(dropped()) } else { Err(e) };
         }
-        Some(Ok(verdict)) => verdict,
+        Ok(verdict) => verdict,
     };
-    let Some(recorded) = finish(s, &key, id, &slot, &verdict)? else {
-        return Ok(json!({"review": id, "outcome": "superseded"}));
+    let Some(recorded) = finish(s, job, &slot, &verdict)? else {
+        return Ok(dropped());
     };
     let findings = verdict.blocking();
     if !findings.is_empty() {
         tell_findings(s, &recorded, &verdict).await;
     }
-    Ok(json!({"review": id, "outcome": "done", "findings": findings.len()}))
+    Ok(json!({"review": review_id, "outcome": "done", "findings": findings.len()}))
 }
 
-/// Re-read row `id` and its slot: over when the row is no longer queued (or running, after a crash), when the slot
-/// left its head, or when a self-review was recorded on the head since; else the row goes `running`.
-fn start(s: &Swarm, key: &str, id: i64) -> Result<Start, Error> {
+/// Start only the row's current job. A retry may pick up a `running` row after a crash.
+fn start(s: &Swarm, job: ReviewJob<'_>) -> Result<Start, Error> {
+    let ReviewJob {
+        key,
+        review_id: id,
+        job_id,
+    } = job;
     let db = s.db();
     let now = s.now();
     db.atomically(|| -> Result<Start, Error> {
         let Some(row) = review_by_id(&db, key, id)? else {
             return Ok(Start::Over("gone"));
         };
+        if row.job_id != Some(job_id) {
+            return Ok(Start::Over("superseded"));
+        }
         if !matches!(row.state, ReviewState::Queued | ReviewState::Running) {
             return Ok(Start::Over(row.state.as_str()));
         }
@@ -192,16 +219,18 @@ fn start(s: &Swarm, key: &str, id: i64) -> Result<Start, Error> {
     })
 }
 
-/// Resolves once row `id` is no longer `running`: a newer head superseded it, or it is gone.
-async fn superseded(s: &Swarm, key: &str, id: i64) {
+/// Resolves once this job no longer owns a running review.
+async fn superseded(s: &Swarm, job: ReviewJob<'_>) -> Result<(), Error> {
     loop {
         s.clock.sleep(WATCH).await;
-        let running = review_by_id(&s.db(), key, id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.state == ReviewState::Running);
+        let running = s.db().conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM merge_head_reviews
+                            WHERE id=?1 AND job_id=?2 AND state='running')",
+            rusqlite::params![job.review_id, job.job_id],
+            |r| r.get::<_, bool>(0),
+        )?;
         if !running {
-            return;
+            return Ok(());
         }
     }
 }
@@ -210,19 +239,22 @@ async fn superseded(s: &Swarm, key: &str, id: i64) {
 /// on, or `None` when the row was superseded or the slot left the head meanwhile.
 fn finish(
     s: &Swarm,
-    key: &str,
-    id: i64,
+    job: ReviewJob<'_>,
     started: &Slot,
     verdict: &Verdict,
 ) -> Result<Option<Slot>, Error> {
+    let ReviewJob {
+        key,
+        review_id: id,
+        job_id,
+    } = job;
     let db = s.db();
     let now = s.now();
-    let report = serde_json::to_string(verdict).map_err(Error::internal)?;
     db.atomically(|| -> Result<Option<Slot>, Error> {
         let Some(row) = review_by_id(&db, key, id)? else {
             return Ok(None);
         };
-        if row.state != ReviewState::Running {
+        if row.job_id != Some(job_id) || row.state != ReviewState::Running {
             return Ok(None);
         }
         let slot = slot_of_no(&db, key, started.slot_no)?
@@ -256,6 +288,7 @@ fn finish(
             return Ok(None);
         }
         let blocking = i64::try_from(verdict.blocking().len()).map_err(Error::internal)?;
+        let report = serde_json::to_string(verdict).map_err(Error::internal)?;
         record_self_review(
             &db,
             key,

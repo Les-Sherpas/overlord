@@ -10,32 +10,33 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use overlord_core::Clock;
 use overlord_core::clock::FakeClock;
+use overlord_core::{Clock, Error};
 use overlord_db::{Db, testdb};
-use overlord_node_proto::session::SpawnSpec;
-use overlord_node_proto::{NodeId, SessionFile, SessionOp};
+use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::{Body, EventBody, NodeId, SessionEvent, SessionFile, SessionOp};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use super::{
     Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
-    replica_path, still_belongs, stop_and_copy_transcript,
+    replica_path, stop_and_copy_transcript,
 };
 use crate::node::lease::{self, Holder};
-use crate::node::link::Links;
-use crate::node::offline::ParkReason;
+use crate::node::link::{CALL_WITHIN, Links};
+use crate::node::offline::{OfflineChoice, ParkReason};
 use crate::node::transcript::{self, read_of_file};
 use crate::processes::files::{Request, write_request};
 use crate::profile::Profile;
 use crate::rpc::backend::Backend;
 use crate::rpc::fake::{FakeHost, FakeRpc};
-use crate::rpc::remote::Routed;
 use crate::rpc::remote::fake_node::{FakeCaps, FakeNode, link_fake_node_to, until};
+use crate::rpc::remote::{RemoteBackend, Routed};
 
 const LAPTOP: &str = "laptop-work-fpwffdbk";
 const DESK: &str = "desk-home-q2m7";
@@ -70,7 +71,7 @@ impl Clock for Ticking {
 
 /// The launches a move asked for, each answered with the session's layer.
 #[derive(Debug, Default)]
-struct Script(Mutex<Vec<(String, String)>>);
+struct Script(Mutex<Vec<(String, String)>>, Mutex<Vec<(Place, String)>>);
 
 impl Launches for Script {
     fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, overlord_core::Error> {
@@ -89,6 +90,77 @@ impl Launches for Script {
         );
         Ok(spec)
     }
+
+    fn retain(&self, _session: &str, on: &Place, file: &str) -> Result<(), Error> {
+        self.1.lock().unwrap().push((on.clone(), file.to_owned()));
+        Ok(())
+    }
+}
+
+/// Script a change immediately before the destination is asked to start.
+struct HookedLaunch<F> {
+    script: Arc<Script>,
+    hook: F,
+}
+
+impl<F> Launches for HookedLaunch<F>
+where
+    F: Fn(&Place, &mut SpawnSpec) -> Result<(), Error> + Send + Sync,
+{
+    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
+        let mut spec = self.script.launch(session, on)?;
+        (self.hook)(on, &mut spec)?;
+        Ok(spec)
+    }
+
+    fn retain(&self, session: &str, on: &Place, file: &str) -> Result<(), Error> {
+        self.script.retain(session, on, file)
+    }
+}
+
+struct FailingRetain {
+    script: Arc<Script>,
+    db: Arc<Mutex<Db>>,
+}
+
+impl Launches for FailingRetain {
+    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
+        self.script.launch(session, on)
+    }
+
+    fn retain(&self, session: &str, _: &Place, _: &str) -> Result<(), Error> {
+        self.db
+            .lock()
+            .unwrap()
+            .conn()
+            .execute("INSERT INTO retained_move (session) VALUES (?)", [session])?;
+        Ok(())
+    }
+}
+
+/// A clock that can make exactly the next uplink acknowledgement timeout immediately.
+#[derive(Debug)]
+struct LoseAck {
+    clock: FakeClock,
+    next: AtomicBool,
+}
+
+impl Clock for LoseAck {
+    fn now(&self) -> f64 {
+        self.clock.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.clock.monotonic()
+    }
+
+    fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        if d == CALL_WITHIN && self.next.swap(false, Ordering::Relaxed) {
+            Box::pin(std::future::ready(()))
+        } else {
+            self.clock.sleep(d)
+        }
+    }
 }
 
 struct Rig {
@@ -104,8 +176,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Self::with_link_clock(Arc::new(FakeClock::new(1_000.0)))
+    }
+
+    fn with_link_clock(clock: Arc<dyn Clock>) -> Rig {
         let db = Arc::new(Mutex::new(testdb()));
-        let links = Links::on_testdb(Arc::new(FakeClock::new(1_000.0)));
+        let links = Links::on_testdb(clock);
         let local = Arc::new(Mutex::new(FakeRpc::new()));
         let rpc: Arc<dyn Backend> = Arc::new(Routed::new(
             Arc::new(FakeHost::of(Arc::clone(&local))),
@@ -453,6 +529,55 @@ async fn a_service_with_on_move_stop_is_stopped_not_restarted() {
 }
 
 #[tokio::test]
+async fn a_confirmed_move_settles_services_even_when_its_row_write_fails() {
+    let mut rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.service("a.r1", "S", 4242, Some("stop"));
+    rig.service("a.r2", "S", 4343, Some("none"));
+    rig.service("a.r3", "S", 4444, None);
+    rig.db
+        .lock()
+        .unwrap()
+        .conn()
+        .execute_batch("CREATE TABLE retained_move (session TEXT NOT NULL CHECK (session <> 'S'));")
+        .unwrap();
+    rig.deps.launches = Arc::new(FailingRetain {
+        script: Arc::clone(&rig.launches),
+        db: Arc::clone(&rig.db),
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("row could not be updated"), "{err}");
+    assert!(err.message().contains("CHECK constraint failed"), "{err}");
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+    let mut killed = rig.killed.lock().unwrap().clone();
+    killed.sort_unstable();
+    assert_eq!(killed, [4242, 4444]);
+    until(|| {
+        laptop.rpc.lock().unwrap().calls.iter().any(|call| {
+            call.starts_with("prompt S This session moved to") && call.contains("bun run dev:4444")
+        })
+    })
+    .await;
+    assert_eq!(
+        laptop
+            .rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("prompt S This session moved to"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_service_whose_on_move_is_no_policy_refuses_the_move_before_anything_stops() {
     let rig = Rig::new();
     let _laptop = rig.node(LAPTOP).await;
@@ -510,6 +635,219 @@ async fn an_offline_or_older_target_is_refused_with_its_reason_before_anything_s
             .iter()
             .any(|c| c.starts_with("stop"))
     );
+}
+
+#[tokio::test]
+async fn an_unsupported_source_is_refused_without_stopping_it() {
+    let rig = Rig::new();
+    let laptop = rig.node_with(LAPTOP, MOVES - 1).await;
+    rig.node_session(&laptop, LAPTOP).await;
+
+    let err = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("session move level 1"), "{err}");
+    let calls = laptop.rpc.lock().unwrap();
+    assert!(calls.sessions["S"].running);
+    assert!(!calls.calls.iter().any(|c| c.starts_with("stop")));
+}
+
+#[tokio::test]
+async fn a_release_incompatible_endpoint_is_refused_without_stopping_the_source() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let desk = rig.node(DESK).await;
+    rig.node_session(&laptop, LAPTOP).await;
+
+    for (node, name) in [(&desk, DESK), (&laptop, LAPTOP)] {
+        let mut hello = rig.links.node_named(name).unwrap().hello.unwrap();
+        hello.version = Some("0.0.0".to_owned());
+        node.sender.send(Body::Hello(hello)).unwrap();
+        until(|| !rig.links.node_named(name).unwrap().on_central_release).await;
+
+        let target = if name == DESK {
+            Target::Node(DESK.to_owned())
+        } else {
+            Target::Central
+        };
+        let err = move_session(&rig.deps, "S", &target).await.unwrap_err();
+        assert!(
+            err.message().contains(name) && err.message().contains("release"),
+            "{err}"
+        );
+        let calls = laptop.rpc.lock().unwrap();
+        assert!(calls.sessions["S"].running);
+        assert!(!calls.calls.iter().any(|c| c.starts_with("stop")));
+    }
+}
+
+#[tokio::test]
+async fn a_destination_placement_refusal_restarts_the_source() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let id = rig.id(LAPTOP);
+    rig.links.placed.place("S", &id, LAPTOP, REPLICA).unwrap();
+    rig.links.placed.park_node(&id, ParkReason::Silent, 1_000.0);
+    rig.links.placed.choose("S", OfflineChoice::Fail).unwrap();
+    let file = rig.central_session();
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("was failed while"), "{err}");
+    assert!(err.message().contains("runs on central again"), "{err}");
+    let local = rig.local.lock().unwrap();
+    assert!(local.sessions["S"].running);
+    assert_eq!(local.sessions["S"].session.as_deref(), file.to_str());
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.lease_holder(), None);
+}
+
+#[tokio::test]
+async fn a_definite_destination_start_refusal_rolls_back_its_placement_and_lease() {
+    let mut rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    let desk = rig.node(DESK).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: |on: &Place, spec: &mut SpawnSpec| {
+            if on.name() == DESK {
+                spec.env.clear();
+            }
+            Ok(())
+        },
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(DESK.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("runs on laptop-work-"), "{err}");
+    assert_eq!(rig.links.placed.get("S").unwrap().node, rig.id(LAPTOP));
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+    assert_eq!(running_on(&laptop).await, file.to_string_lossy());
+    assert!(!desk.rpc.lock().unwrap().sessions.contains_key("S"));
+}
+
+#[tokio::test]
+async fn a_definite_start_refusal_does_not_remove_a_replacement_placement() {
+    let mut rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    let links = Arc::clone(&rig.links);
+    let id = rig.id(LAPTOP);
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: move |on: &Place, _: &mut SpawnSpec| {
+            assert_eq!(on.name(), LAPTOP);
+            // The same names and replica do not make a replacement this move's placement.
+            links.placed.unplace("S").unwrap();
+            links.placed.place("S", &id, LAPTOP, REPLICA).unwrap();
+            assert!(links.placed.rename("S", "replacement"));
+            Err(Error::refused("scripted refusal"))
+        },
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("scripted refusal"), "{err}");
+    assert_eq!(rig.links.placed.get("S").unwrap().label, "replacement");
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    assert!(!laptop.rpc.lock().unwrap().sessions.contains_key("S"));
+}
+
+#[tokio::test]
+async fn rollback_never_releases_a_newer_lease_even_on_the_same_node() {
+    let mut rig = Rig::new();
+    let _laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    let db = Arc::clone(&rig.db);
+    let id = rig.id(LAPTOP);
+    let newer = Arc::new(Mutex::new(None));
+    let observed = Arc::clone(&newer);
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: move |on: &Place, _: &mut SpawnSpec| {
+            assert_eq!(on.name(), LAPTOP);
+            let db = db.lock().unwrap();
+            let held = lease::current(&db, REPLICA).unwrap().unwrap();
+            lease::release(&db, REPLICA, &id, held.epoch, 1_001.0).unwrap();
+            let epoch = lease::acquire(&db, REPLICA, &id, 1_001.0).unwrap();
+            *observed.lock().unwrap() = Some(epoch);
+            Err(Error::refused("scripted refusal"))
+        },
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(err.message().contains("lease changed"), "{err}");
+    let held = lease::current(&rig.db.lock().unwrap(), REPLICA)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.holder, Holder::Node(rig.id(LAPTOP)));
+    assert_eq!(Some(held.epoch), *newer.lock().unwrap());
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+}
+
+#[tokio::test]
+async fn an_unanswered_spawn_keeps_the_destination_and_does_not_restart_the_source() {
+    let clock = Arc::new(LoseAck {
+        clock: FakeClock::new(1_000.0),
+        next: AtomicBool::new(false),
+    });
+    let mut rig = Rig::with_link_clock(clock.clone());
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.service("a.r1", "S", 4242, Some("stop"));
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: move |on: &Place, _: &mut SpawnSpec| {
+            assert_eq!(on.name(), LAPTOP);
+            clock.next.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Unanswered(_)), "{err}");
+    running_on(&laptop).await;
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S").unwrap().node, rig.id(LAPTOP));
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+    assert!(rig.killed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unanswered_stop_does_not_restart_the_source_or_start_the_destination() {
+    let clock = Arc::new(LoseAck {
+        clock: FakeClock::new(1_000.0),
+        next: AtomicBool::new(false),
+    });
+    let rig = Rig::with_link_clock(clock.clone());
+    let laptop = rig.node(LAPTOP).await;
+    rig.node_session(&laptop, LAPTOP).await;
+    clock.next.store(true, Ordering::Relaxed);
+
+    let err = move_session(&rig.deps, "S", &Target::Central)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Unanswered(_)), "{err}");
+    until(|| !laptop.rpc.lock().unwrap().sessions.contains_key("S")).await;
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    assert_eq!(rig.links.placed.get("S").unwrap().node, rig.id(LAPTOP));
+    assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+    assert!(rig.launches.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -588,12 +926,44 @@ async fn a_node_is_stopped_before_its_transcript_is_read_and_a_read_that_fails_r
         refused.message().contains("runs on laptop-work-"),
         "the session runs on the node it was already placed on: {refused:?}"
     );
-    let placed = rig.links.placed.get("S").expect("still placed on the node");
-    assert!(
-        placed.status.as_ref().is_some_and(|s| s.running),
-        "the read failed after the stop: the session is started again there, not left down"
-    );
+    assert_eq!(running_on(&laptop).await, file.to_string_lossy());
+    assert_eq!(rig.links.placed.get("S").unwrap().node, rig.id(LAPTOP));
     assert_eq!(rig.lease_holder(), Some(Holder::Node(rig.id(LAPTOP))));
+}
+
+#[tokio::test]
+async fn a_spawn_that_cannot_be_sent_restores_its_claims_stopped_status() {
+    let rig = Rig::new();
+    let source = NodeId("disconnected".to_owned());
+    let placement = &rig.links.placed;
+    placement.place("S", &source, LAPTOP, REPLICA).unwrap();
+    let stopped = SessionStatus::not_running(None);
+    placement.event(
+        &source,
+        LAPTOP,
+        EventBody {
+            session: "S".to_owned(),
+            seq: 1,
+            event: SessionEvent::Status {
+                status: stopped.clone(),
+            },
+        },
+    );
+    let (claim, _) = placement.claimed("S").unwrap();
+    let spec = rig.launches.launch("S", &Place::Central).unwrap();
+
+    let err = RemoteBackend::new(Arc::clone(&rig.links))
+        .start_claimed(&spec, claim)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Unavailable(_)), "{err}");
+    let (after, view) = placement.claimed("S").unwrap();
+    assert_eq!(after, claim);
+    assert_eq!(view.status, Some(stopped));
+    placement
+        .place("S", &NodeId("other".to_owned()), DESK, REPLICA)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -633,7 +1003,7 @@ async fn a_second_transfer_of_a_moving_session_is_refused_rather_than_taking_its
 async fn a_node_to_central_move_whose_start_fails_restarts_it_on_the_node_it_left() {
     let rig = Rig::new();
     let laptop = rig.node(LAPTOP).await;
-    let _file = rig.node_session(&laptop, LAPTOP).await;
+    let file = rig.node_session(&laptop, LAPTOP).await;
     // This machine cannot start it again: the restart after a failed start is what is under test.
     rig.local.lock().unwrap().refuse_start = true;
 
@@ -641,9 +1011,7 @@ async fn a_node_to_central_move_whose_start_fails_restarts_it_on_the_node_it_lef
         .await
         .unwrap_err();
 
-    // The node's copy landed, then starting here failed; the move gives the placement back and starts it on the node.
-    // A move to this machine forgets the placement before that start, so no placement is no evidence another actor
-    // took the session: it is restarted there, not left down.
+    // Starting the landed copy failed; the move restores the source placement and resumes its own copy.
     assert!(refused.message().contains("did not move"), "{refused:?}");
     assert!(
         refused.message().contains("runs on laptop-work-"),
@@ -651,17 +1019,7 @@ async fn a_node_to_central_move_whose_start_fails_restarts_it_on_the_node_it_lef
     );
     let placed = rig.links.placed.get("S").expect("placed on the node again");
     assert_eq!(placed.node_name, LAPTOP);
-    let running = laptop
-        .rpc
-        .lock()
-        .unwrap()
-        .sessions
-        .get("S")
-        .is_some_and(|c| c.running);
-    assert!(
-        running,
-        "the session is started again on the node it left, on its transcript there"
-    );
+    assert_eq!(running_on(&laptop).await, file.to_string_lossy());
 }
 
 #[test]
@@ -745,31 +1103,6 @@ fn a_gathered_transcript_is_bounded_by_the_sizes_its_manifest_declares() {
 }
 
 #[tokio::test]
-async fn a_session_is_restarted_on_its_source_only_while_the_source_still_holds_it() {
-    let rig = Rig::new();
-    let _node = rig.node(LAPTOP).await;
-    let laptop = rig.id(LAPTOP);
-    let place = Place::Node {
-        id: laptop.clone(),
-        name: LAPTOP.to_owned(),
-    };
-    // No placement: no other holder claims it. A move to this machine forgets the placement before it starts, so a
-    // start that fails leaves none -- and the session is still owed a restart on the node it left.
-    assert!(still_belongs(&rig.deps, "S", &place));
-    // Placed on that very node: its own.
-    rig.links
-        .placed
-        .place("S", &laptop, LAPTOP, REPLICA)
-        .unwrap();
-    assert!(still_belongs(&rig.deps, "S", &place));
-    // A central source with a placement: another holder took it, so it is not started here.
-    assert!(!still_belongs(&rig.deps, "S", &Place::Central));
-    // A node source whose placement now names this machine: same, it is not started on the node.
-    rig.links.placed.forget("S");
-    assert!(still_belongs(&rig.deps, "S", &Place::Central));
-}
-
-#[tokio::test]
 async fn a_second_move_of_the_same_session_is_refused_before_anything_stops() {
     let rig = Rig::new();
     let laptop = rig.node(LAPTOP).await;
@@ -811,10 +1144,17 @@ async fn a_move_refused_a_node_transfer_stops_nothing_and_restarts_nothing() {
         .transfer_inbox("S", &id)
         .expect("the first move registers");
 
-    let refused =
-        stop_and_copy_transcript(&rig.deps, "S", &place, REPLICA, &file.to_string_lossy())
-            .await
-            .unwrap_err();
+    let (claim, _) = rig.links.placed.claimed("S").unwrap();
+    let refused = stop_and_copy_transcript(
+        &rig.deps,
+        "S",
+        &place,
+        REPLICA,
+        &file.to_string_lossy(),
+        Some(claim),
+    )
+    .await
+    .unwrap_err();
 
     assert!(
         refused.message().contains("S is already moving"),
@@ -947,4 +1287,123 @@ fn a_target_and_a_policy_read_as_the_verb_writes_them() {
         assert_eq!(OnMove::of(Some(policy.as_str())).unwrap(), policy);
     }
     assert!(OnMove::of(Some("migrate")).is_err());
+}
+
+#[tokio::test]
+async fn a_local_home_reopened_during_copy_is_neither_bounced_nor_placed_remotely() {
+    let rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+
+    let target = Target::Node(LAPTOP.to_owned());
+    let mut moving = std::pin::pin!(move_session(&rig.deps, "S", &target));
+    // The local fake completes synchronously. The first pending poll is the remote transfer, after the source stop.
+    std::future::poll_fn(|cx| {
+        assert!(moving.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(!rig.local.lock().unwrap().sessions.contains_key("S"));
+    let host = crate::session_host::RpcHost::new(Arc::clone(&rig.deps.rpc), Arc::clone(&rig.db));
+    crate::session_host::SessionHost::open_home(&host, "/reopened", "reopened", "S")
+        .await
+        .unwrap();
+
+    let err = moving.await.unwrap_err();
+    assert!(
+        err.message().contains("has a home on this machine already"),
+        "{err}"
+    );
+    let local = rig.local.lock().unwrap();
+    let reopened = &local.sessions["S"];
+    assert_eq!(reopened.cwd.as_deref(), Some("/reopened"));
+    assert_eq!(reopened.label, "reopened");
+    assert!(
+        !reopened.running,
+        "the move must not start a child in the new home"
+    );
+    assert!(
+        local.specs.is_empty(),
+        "the move must not recover into the new home"
+    );
+    assert_eq!(
+        laptop.rpc.lock().unwrap().specs,
+        Vec::<serde_json::Value>::new()
+    );
+    assert_eq!(rig.links.placed.get("S"), None);
+    assert_eq!(rig.lease_holder(), None);
+}
+
+#[tokio::test]
+async fn an_unanswered_move_records_the_retained_node_instead_of_the_central_transcript() {
+    let clock = Arc::new(LoseAck {
+        clock: FakeClock::new(1_000.0),
+        next: AtomicBool::new(false),
+    });
+    let mut rig = Rig::with_link_clock(clock.clone());
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: move |_: &Place, _: &mut SpawnSpec| {
+            clock.next.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    });
+
+    let err = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Unanswered(_)), "{err}");
+    let file = running_on(&laptop).await;
+    let retry = move_session(&rig.deps, "S", &Target::Node(LAPTOP.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(retry.message().contains("already"), "{retry}");
+    assert_eq!(
+        *rig.launches.1.lock().unwrap(),
+        [(
+            Place::Node {
+                id: rig.id(LAPTOP),
+                name: LAPTOP.to_owned(),
+            },
+            file
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_replacement_placement_does_not_inherit_the_moved_transcript_policy() {
+    let mut rig = Rig::new();
+    let laptop = rig.node(LAPTOP).await;
+    rig.central_session();
+    rig.service("a.r1", "S", 4242, Some("stop"));
+    let starting = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&starting);
+    rig.deps.launches = Arc::new(HookedLaunch {
+        script: Arc::clone(&rig.launches),
+        hook: move |_: &Place, _: &mut SpawnSpec| {
+            signal.notify_one();
+            Ok(())
+        },
+    });
+    let target = Target::Node(LAPTOP.to_owned());
+    let mut moving = std::pin::pin!(move_session(&rig.deps, "S", &target));
+    tokio::select! {
+        biased;
+        outcome = &mut moving => panic!("the move finished before the placement was replaced: {outcome:?}"),
+        () = starting.notified() => {}
+    }
+    // Simulate collision-driven removal after enqueue, while the spawn is still in flight.
+    let placed = &rig.links.placed;
+    placed.forget("S");
+    placed.place("S", &rig.id(LAPTOP), LAPTOP, REPLICA).unwrap();
+    assert!(placed.rename("S", "replacement"));
+
+    let err = moving.await.unwrap_err();
+    assert!(err.message().contains("placement changed"), "{err}");
+    assert_eq!(placed.get("S").unwrap().label, "replacement");
+    running_on(&laptop).await;
+    assert!(rig.launches.1.lock().unwrap().is_empty());
+    assert!(rig.killed.lock().unwrap().is_empty());
 }

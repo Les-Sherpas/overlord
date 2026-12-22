@@ -1,7 +1,8 @@
-//! Trimming a session's regenerable build output: every directory below a root that carries a Cache Directory Tagging
+//! Trimming a session's regenerable build output: a directory below a root that carries a Cache Directory Tagging
 //! file (`CACHEDIR.TAG` whose first line is [`CACHEDIR_SIGNATURE`], the tag Cargo writes in each `target/`) is removed
-//! whole. A session's private temp directory is trimmed when it hibernates (its clones' builds there are the bulk of
-//! the host's disk), and its home when it hibernates and when it closes.
+//! whole unless it is in a home and is or contains another checkout. A session's private temp directory is trimmed
+//! when it hibernates (its clones' builds there are the bulk of the host's disk), and its home when it hibernates and
+//! when it closes.
 //!
 //! The walk never leaves its root: a link is never followed (a tagged directory reached through one is not even seen),
 //! the root itself is never removed, and a home is trimmed only outside a repository's own checkout ([`home_allowed`])
@@ -10,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +25,7 @@ pub const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
 pub enum Descend {
     /// Into everything: a session's private temp directory, whose clones are the session's own.
     All,
-    /// Not into a directory holding a `.git` of its own (another checkout, a submodule): a home's own tree only.
+    /// Don't enter a directory with its own `.git`, or remove a tagged directory that may contain another checkout.
     OwnTree,
 }
 
@@ -87,8 +88,8 @@ pub fn tagged(dir: &Path) -> bool {
     first == CACHEDIR_SIGNATURE.as_bytes()
 }
 
-/// Remove every tagged directory strictly below `root`, never following a link and never removing `root` itself. A
-/// root that is missing or a link trims nothing.
+/// Remove eligible tagged directories strictly below `root`, never following a link or removing `root` itself.
+/// [`Descend::OwnTree`] protects nested checkouts even inside tagged directories.
 pub fn trim(root: &Path, descend: Descend) -> Trimmed {
     let mut out = Trimmed::default();
     if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
@@ -96,8 +97,13 @@ pub fn trim(root: &Path, descend: Descend) -> Trimmed {
     }
     let mut pending = children(root);
     while let Some(dir) = pending.pop() {
+        if descend == Descend::OwnTree && may_be_checkout(&dir) {
+            continue;
+        }
         if tagged(&dir) {
-            let bytes = freed_bytes(&dir);
+            let Some(bytes) = directory_bytes(&dir, descend) else {
+                continue;
+            };
             match fs::remove_dir_all(&dir) {
                 Ok(()) => {
                     out.bytes += bytes;
@@ -107,12 +113,14 @@ pub fn trim(root: &Path, descend: Descend) -> Trimmed {
             }
             continue;
         }
-        if descend == Descend::OwnTree && fs::symlink_metadata(dir.join(".git")).is_ok() {
-            continue;
-        }
         pending.extend(children(&dir));
     }
     out
+}
+
+/// A `.git` file or directory marks a nested checkout; uncertainty is enough to leave the directory alone.
+fn may_be_checkout(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(".git")), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
 /// The real directories directly in `dir` (links and `.git` left out); an unreadable one has none.
@@ -144,19 +152,41 @@ pub fn home_allowed(home: &Path) -> bool {
 /// hard-linked file only once all its links lie under `dir` (cargo hard-links its outputs); unreadable entries count
 /// nothing.
 pub fn freed_bytes(dir: &Path) -> u64 {
+    directory_bytes(dir, Descend::All).unwrap_or_default()
+}
+
+/// Count the blocks and, for a home, establish in the same walk that the subtree is safe to remove.
+fn directory_bytes(dir: &Path, descend: Descend) -> Option<u64> {
+    let own_tree = descend == Descend::OwnTree;
     let mut total = 0;
     let mut links: HashMap<(u64, u64), u64> = HashMap::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(at) = pending.pop() {
         let Ok(entries) = fs::read_dir(&at) else {
+            if own_tree {
+                return None;
+            }
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(m) = fs::symlink_metadata(entry.path()) else {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                if own_tree {
+                    return None;
+                }
+                continue;
+            };
+            let path = entry.path();
+            if own_tree && path.file_name().is_some_and(|name| name == ".git") {
+                return None;
+            }
+            let Ok(m) = fs::symlink_metadata(&path) else {
+                if own_tree {
+                    return None;
+                }
                 continue;
             };
             if m.is_dir() {
-                pending.push(entry.path());
+                pending.push(path);
             } else if m.nlink() > 1 {
                 let seen = links.entry((m.dev(), m.ino())).or_insert(0);
                 *seen += 1;
@@ -167,7 +197,7 @@ pub fn freed_bytes(dir: &Path) -> u64 {
             total += m.blocks() * 512;
         }
     }
-    total
+    Some(total)
 }
 
 #[cfg(test)]
@@ -256,18 +286,43 @@ mod tests {
     fn a_home_trim_never_descends_into_another_checkout() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        cache(&home.join("target"), &cargo_tag());
-        cache(&home.join("vendor/other/target"), &cargo_tag());
-        fs::create_dir_all(home.join("vendor/other/.git")).unwrap();
+        let clone = home.join("clone");
+        let worktree = home.join("worktree");
+        let ancestor = home.join("tagged-ancestor");
+        let nested = ancestor.join("deep/nested");
+        let untagged = home.join("vendor/other");
+        for path in [
+            home.join("target"),
+            clone.clone(),
+            worktree.clone(),
+            ancestor.clone(),
+            untagged.join("target"),
+        ] {
+            cache(&path, &cargo_tag());
+        }
+        fs::create_dir_all(clone.join(".git")).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: /fake/worktree\n").unwrap();
+        fs::create_dir_all(nested.join(".git")).unwrap();
+        fs::create_dir_all(untagged.join(".git")).unwrap();
+        for path in [&clone, &worktree, &nested] {
+            fs::write(path.join("uncommitted"), "keep this source").unwrap();
+        }
 
         let own = trim(&home, Descend::OwnTree);
 
         assert_eq!(own.removed, [home.join("target")]);
-        assert!(home.join("vendor/other/target").is_dir());
-        assert_eq!(
-            trim(&home, Descend::All).removed,
-            [home.join("vendor/other/target")]
-        );
+        assert_eq!(own.failed, Vec::<String>::new());
+        for path in [&clone, &worktree, &nested] {
+            assert_eq!(
+                fs::read_to_string(path.join("uncommitted")).unwrap(),
+                "keep this source"
+            );
+        }
+        assert!(untagged.join("target").is_dir());
+
+        let mut all = trim(&home, Descend::All).removed;
+        all.sort_unstable();
+        assert_eq!(all, [clone, ancestor, untagged.join("target"), worktree]);
     }
 
     #[test]

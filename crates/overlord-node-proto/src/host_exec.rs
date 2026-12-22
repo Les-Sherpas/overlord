@@ -19,8 +19,6 @@ pub const HOST_EXEC_TIMEOUT_MAX_S: u32 = 600;
 pub const HOST_EXEC_TIMEOUT_DEFAULT_S: u32 = 60;
 /// How long the Mac's confirm waits for the user before the call is refused `timed_out`.
 pub const HOST_EXEC_CONFIRM_S: u32 = 120;
-/// How long one Touch ID under [`HostExecMode::Grant30m`] lets commands run without asking.
-pub const HOST_EXEC_GRANT_S: u32 = 30 * 60;
 /// How much of each output stream comes back: the first this many bytes; the result says when there was more.
 pub const HOST_EXEC_OUTPUT_MAX_BYTES: usize = 128 * 1024;
 /// The most arguments a command carries.

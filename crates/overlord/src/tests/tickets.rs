@@ -688,22 +688,77 @@ fn retire_refuses_a_worker_assigned_a_ticket_while_it_checks() {
     );
 }
 
+fn retire_ann_in(db: &Db) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 1.0, KEY],
+    )?;
+    Ok(())
+}
+
 #[test]
 fn assign_refuses_a_session_retired_while_it_checks() {
     let (_world, a, b) = two_handles();
     let result = interleaved(
         b,
         || tickets::assign(&a, KEY, "s1", "Ann", T0 + 1.0),
+        retire_ann_in,
+    );
+    assert_eq!(refusal(result), "session 'Ann' is retired");
+    assert_eq!(record_of(&a, KEY, "s1").unwrap().session, None);
+}
+
+#[test]
+fn add_refuses_a_session_retired_before_the_insert_can_take_its_write_lock() {
+    let (_world, a, b) = two_handles();
+    let result = interleaved(
+        b,
+        || {
+            tickets::add(
+                &a,
+                KEY,
+                &NewTicket {
+                    slug: "s2",
+                    title: "Assigned ticket",
+                    session: Some("Ann"),
+                    ..NewTicket::default()
+                },
+                T0 + 2.0,
+            )
+        },
+        retire_ann_in,
+    );
+    assert_eq!(refusal(result), "session 'Ann' is retired");
+    assert_eq!(
+        refusal(record_of(&a, KEY, "s2")),
+        "no subject 's2' in workspace '/test/workspace'"
+    );
+}
+
+#[test]
+fn add_refuses_the_same_slug_added_before_the_insert_can_take_its_write_lock() {
+    let (_world, a, b) = two_handles();
+    let ticket = NewTicket {
+        slug: "s2",
+        title: "Second writer",
+        ..NewTicket::default()
+    };
+    let result = interleaved(
+        b,
+        || tickets::add(&a, KEY, &ticket, T0 + 2.0),
         |b| {
             b.conn().execute(
-                "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Ann'",
-                rusqlite::params![T0 + 1.0, KEY],
+                "INSERT INTO subjects (workspace, slug, id, title, created_ts) VALUES (?, ?, ?, ?, ?)",
+                rusqlite::params![KEY, "s2", 2, "First writer", T0 + 1.0],
             )?;
             Ok(())
         },
     );
-    assert_eq!(refusal(result), "session 'Ann' is retired");
-    assert_eq!(record_of(&a, KEY, "s1").unwrap().session, None);
+    assert_eq!(
+        refusal(result),
+        "subject 's2' already exists in workspace '/test/workspace'"
+    );
+    assert_eq!(record_of(&a, KEY, "s2").unwrap().title, "First writer");
 }
 
 #[test]

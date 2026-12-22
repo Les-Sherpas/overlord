@@ -37,6 +37,27 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// conversation that resumes.
     fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply>;
+    /// Whether this machine owns a home, even if its child has not started. A routed backend checks only its local host.
+    fn local_home_known<'a>(&'a self, session: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { Ok(self.status(session).await?.known) })
+    }
+    /// Confirm local home closure. Routers must not delegate this to an admission-only remote stop.
+    fn close_local_home<'a>(&'a self, session: &'a str) -> BoxFuture<'a, &'static str> {
+        Box::pin(async move {
+            if !self.local_home_known(session).await? {
+                return Ok("already gone");
+            }
+            if let Some(error) = self.stop(session).await? {
+                return Err(Error::refused(format!("{session}: stop refused: {error}")));
+            }
+            if self.local_home_known(session).await? {
+                return Err(Error::refused(format!(
+                    "{session}: home still open after stop"
+                )));
+            }
+            Ok("ok")
+        })
+    }
     /// Each session whose child runs, with how many subagents (`task` children) its agent runs now as omp's agent mesh
     /// says; `None` when the host has no mesh or the mesh cannot be reached.
     fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>>;

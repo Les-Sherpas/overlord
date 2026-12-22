@@ -17,7 +17,7 @@ use overlord_core::github::CiCheck;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
-use super::actions;
+use super::actions::{self, AttemptJobs};
 use super::body::{EXCERPT_LINES, FailedJob, Failure, MAX_JOBS, Since, body, slug, title};
 use super::decide::{Decision, decide, head_is_stale};
 use super::github::{
@@ -183,18 +183,39 @@ fn open_ticket(db: &Db, workspace: &str) -> Result<Option<OpenTicket>, Error> {
 
 /// What the ticket says about the red head `failed` (`history`'s first commit): its failing checks with their log
 /// ends, the merges since the newest older green commit in `history`, and the commits `state` noted flaky.
-async fn collect(deps: &CiDeps<'_>, history: &[Commit], failed: &Run, state: &State) -> Failure {
+async fn collect(
+    deps: &CiDeps<'_>,
+    history: &[Commit],
+    failed: &Run,
+    state: &State<'_>,
+    attempt: Option<&AttemptJobs>,
+) -> Failure {
     let mut jobs = Vec::new();
     for check in failed.red_checks().take(MAX_JOBS) {
-        let (step, log) = actions::failed_job_log(
-            deps.exec,
-            deps.gh_env,
-            &deps.config.repo,
-            check.run.run_id,
-            &check.name,
-            EXCERPT_LINES,
-        )
-        .await;
+        let (step, log) = match attempt {
+            Some(attempt) => {
+                attempt
+                    .log(
+                        deps.exec,
+                        deps.gh_env,
+                        &deps.config.repo,
+                        check,
+                        EXCERPT_LINES,
+                    )
+                    .await
+            }
+            None => {
+                actions::failed_job_log(
+                    deps.exec,
+                    deps.gh_env,
+                    &deps.config.repo,
+                    0,
+                    &check.name,
+                    EXCERPT_LINES,
+                )
+                .await
+            }
+        };
         jobs.push(FailedJob {
             name: check.name.clone(),
             url: check.url.clone(),
@@ -216,7 +237,7 @@ async fn collect(deps: &CiDeps<'_>, history: &[Commit], failed: &Run, state: &St
     };
     Failure {
         run: failed.clone(),
-        restarted: state.restarted(&failed.sha).is_some(),
+        restarted: attempt.is_some(),
         jobs,
         since,
         flaky: state.flaky(MAX_FLAKY),
@@ -230,11 +251,12 @@ async fn act_on_failure(
     deps: &CiDeps<'_>,
     history: &[Commit],
     failed: &Run,
-    state: &mut State,
+    state: &mut State<'_>,
+    attempt: Option<&AttemptJobs>,
 ) -> Result<CiOutcome, Error> {
     let key = deps.config.workspace.as_str();
     let run_id = failed.run_id;
-    let failure = collect(deps, history, failed, state).await;
+    let failure = collect(deps, history, failed, state, attempt).await;
     let open = open_ticket(&lock(deps.db), key)?;
     if let Some(open) = open {
         let text = format!(
@@ -243,29 +265,42 @@ async fn act_on_failure(
             failed.url,
             body(&failure)
         );
-        if let Some(session) = &open.session {
+        let why = if let Some(session) = &open.session {
             let notice = Notice {
                 tag: &open.slug,
                 subject: "main is red again",
                 from: OVERLORD,
                 body: &text,
             };
-            if let Err(e) = tell(deps.notify, session, &notice).await {
-                tracing::warn!(
-                    "overlordd: ci-main: {session} not told of run {}: {}",
-                    failed.url,
-                    e.message()
-                );
+            match tell(deps.notify, session, &notice).await {
+                Ok(()) => {
+                    state.set_acted(
+                        &failed.sha,
+                        run_id,
+                        Acted::Appended {
+                            slug: open.slug.clone(),
+                        },
+                    );
+                    return Ok(CiOutcome::Appended(open.slug));
+                }
+                Err(e) => format!("its holder `{session}` could not be told: {}", e.message()),
             }
-        }
-        state.set_acted(
-            &failed.sha,
-            run_id,
-            Acted::Appended {
-                slug: open.slug.clone(),
-            },
+        } else {
+            "it has no session holder".to_owned()
+        };
+        let text = format!(
+            "The fix ticket `{}` is still open, but {why}. No second ticket was opened.\n\n{text}",
+            open.slug
         );
-        return Ok(CiOutcome::Appended(open.slug));
+        let notice = Notice {
+            tag: "ci-main",
+            subject: "main is red; the open fix ticket's holder was not told",
+            from: OVERLORD,
+            body: &text,
+        };
+        tell_main(deps.notify, deps.db, key, &notice).await?;
+        state.set_acted(&failed.sha, run_id, Acted::MainTold { why });
+        return Ok(CiOutcome::MainTold);
     }
     let ticket = CiTicket {
         slug: slug(failed),
@@ -310,15 +345,15 @@ async fn act_and_tell(
     deps: &CiDeps<'_>,
     history: &[Commit],
     failed: &Run,
-    state: &mut State,
+    state: &mut State<'_>,
+    attempt: Option<&AttemptJobs>,
 ) -> Result<CiOutcome, Error> {
-    let outcome = act_on_failure(deps, history, failed, state).await?;
+    let outcome = act_on_failure(deps, history, failed, state, attempt).await?;
+    state.save(deps.state_file)?;
     let what = match &outcome {
         CiOutcome::Ticket(slug) => format!("overlord opened the fix ticket `{slug}`"),
         CiOutcome::Appended(slug) => format!("overlord told its open fix ticket `{slug}`"),
-        CiOutcome::MainTold => {
-            "no fix ticket could start, and the main session was told".to_owned()
-        }
+        CiOutcome::MainTold => "the failure was reported to the main session".to_owned(),
         CiOutcome::Idle
         | CiOutcome::Green
         | CiOutcome::Flaky(_)
@@ -399,7 +434,7 @@ async fn tell_orchestrator_red(
 async fn tell_failed_release_jobs(
     deps: &CiDeps<'_>,
     history: &[Commit],
-    state: &mut State,
+    state: &mut State<'_>,
 ) -> Result<(), Error> {
     for commit in history {
         let failed: Vec<_> = commit.failed_release_checks().collect();
@@ -426,16 +461,23 @@ async fn tell_failed_release_jobs(
             from: OVERLORD,
             body: &text,
         };
-        tell_main(deps.notify, deps.db, &deps.config.workspace, &notice).await?;
+        if let Err(e) = tell_main(deps.notify, deps.db, &deps.config.workspace, &notice).await {
+            tracing::warn!(
+                "overlordd: ci-main: release failure on {} not delivered: {}",
+                commit.sha,
+                e.message(),
+            );
+            continue;
+        }
+        state.set_tag_failure_told(&commit.sha);
+        state.save(deps.state_file)?;
         let prose = format!(
-            "A release job of {} failed on {}: overlord told the main session, which has it rebuilt. It holds no \
+            "A release job of {} failed on {}: overlord told the main session to arrange a rebuild. It holds no \
              call. This is said once for this commit.",
             deps.config.repo,
             crate::sha::short(&commit.sha),
         );
         tell_orchestrator_red(deps, &RedOn::Tag, &commit.sha, &failed, &prose).await;
-        state.set_tag_failure_told(&commit.sha);
-        state.save(deps.state_file)?;
     }
     Ok(())
 }
@@ -447,26 +489,162 @@ async fn already_cut_release(
     deps: &CiDeps<'_>,
     head: &Commit,
     run: &Run,
-    state: &State,
-) -> Result<Option<String>, Error> {
-    if run.verdict != Verdict::Red
-        || state.acted(&run.sha).is_some()
-        || !run.red_checks().all(|c| c.name == RELEASE_WORKFLOW)
-    {
+    state: &mut State<'_>,
+) -> Result<Option<CiOutcome>, Error> {
+    if run.verdict != Verdict::Red || !run.red_checks().all(|c| c.name == RELEASE_WORKFLOW) {
         return Ok(None);
     }
     let Some(tag) = release_tag(&head.subject) else {
         return Ok(None);
     };
-    let exists = release_exists(deps.exec, deps.gh_env, &deps.config.repo, &tag).await?;
-    Ok(exists.then_some(tag))
+    if !release_exists(deps.exec, deps.gh_env, &deps.config.repo, &tag).await? {
+        return Ok(None);
+    }
+    tracing::info!(
+        "overlordd: ci-main: {} failed only in {RELEASE_WORKFLOW} ({}) and release {tag} exists: no ticket",
+        crate::sha::short(&run.sha),
+        run.url
+    );
+    state.set_acted(&run.sha, run.run_id, Acted::ReleaseCut { tag: tag.clone() });
+    state.save(deps.state_file)?;
+    Ok(Some(CiOutcome::ReleaseCut(tag)))
+}
+
+/// Reserve a rerun only when the red rollup matches the current completed attempt. Persist the reservation
+/// first: a broken connection or interrupted process does not prove that GitHub rejected the request.
+async fn restart_once(
+    deps: &CiDeps<'_>,
+    state: &mut State<'_>,
+    run: Run,
+) -> Result<CiOutcome, Error> {
+    let repo = deps.config.repo.as_str();
+    let Some(current) =
+        actions::completed_attempt(deps.exec, deps.gh_env, repo, &run.sha, run.run_id)
+            .await?
+            .filter(|current| current.failed)
+    else {
+        return Ok(CiOutcome::Idle);
+    };
+    let Some(jobs) =
+        actions::attempt_jobs(deps.exec, deps.gh_env, repo, &run.sha, current.attempt).await?
+    else {
+        return Ok(CiOutcome::Idle);
+    };
+    let mut baseline_jobs = Vec::new();
+    let mut failed = Vec::new();
+    for check in run
+        .red_checks()
+        .filter(|check| check.run.run_id == run.run_id)
+    {
+        let Some(id) = jobs.baseline_job_id(repo, check) else {
+            return Ok(CiOutcome::Idle);
+        };
+        baseline_jobs.push(id);
+        failed.push(check.name.clone());
+    }
+    state.set_restarted(
+        &run.sha,
+        Restarted {
+            run_id: run.run_id,
+            attempt: current.attempt.attempt,
+            url: run.url,
+            failed,
+            baseline_jobs,
+        },
+    );
+    state.save(deps.state_file)?;
+    match actions::restart(deps.exec, deps.gh_env, repo, run.run_id).await {
+        actions::RestartSubmission::Accepted => Ok(CiOutcome::Restarted(run.run_id)),
+        actions::RestartSubmission::Rejected(error) => {
+            if state.clear_rejected_restart(&run.sha, run.run_id, current.attempt.attempt) {
+                state.save(deps.state_file)?;
+            }
+            Err(error)
+        }
+        actions::RestartSubmission::Uncertain(error) => Err(error),
+    }
+}
+
+struct VerifiedRerun {
+    history: Vec<Commit>,
+    head: Run,
+    run: Run,
+    jobs: AttemptJobs,
+}
+
+/// The restart and main's full gate are different observations. Only current jobs of the reserved run
+/// can prove its result; a fresh rollup confirms those jobs still answer for main's current head.
+async fn verify_rerun(
+    deps: &CiDeps<'_>,
+    sha: &str,
+    restart: &Restarted,
+) -> Result<Option<VerifiedRerun>, Error> {
+    let repo = deps.config.repo.as_str();
+    let Some(current) =
+        actions::completed_attempt(deps.exec, deps.gh_env, repo, sha, restart.run_id)
+            .await?
+            .filter(|current| current.attempt.attempt > restart.attempt)
+    else {
+        return Ok(None);
+    };
+    let Some(jobs) =
+        actions::attempt_jobs(deps.exec, deps.gh_env, repo, sha, current.attempt).await?
+    else {
+        return Ok(None);
+    };
+    let history = main_history(deps.exec, deps.gh_env, repo, BRANCH).await?;
+    let Some(commit) = history.first().filter(|commit| commit.sha == sha) else {
+        return Ok(None);
+    };
+    let Some(head) = Run::of(commit, repo).filter(|run| run.verdict != Verdict::Running) else {
+        return Ok(None);
+    };
+    let checks: Vec<_> = head
+        .checks
+        .iter()
+        .filter(|check| {
+            jobs.job_id(repo, check)
+                .is_some_and(|id| !restart.baseline_jobs.contains(&id))
+        })
+        .cloned()
+        .collect();
+    if !restart
+        .failed
+        .iter()
+        .all(|name| checks.iter().any(|check| &check.name == name))
+    {
+        return Ok(None);
+    }
+    let red = checks.iter().any(|check| check.state.red());
+    if red && !current.failed
+        || !red && current.failed && !jobs.failures_are_non_gating(repo, commit)
+    {
+        return Ok(None);
+    }
+    let verdict = if red { Verdict::Red } else { Verdict::Green };
+    let run = Run {
+        sha: sha.to_owned(),
+        run_id: restart.run_id,
+        attempt: current.attempt.attempt,
+        url: restart.url.clone(),
+        verdict,
+        checks,
+    };
+    Ok(Some(VerifiedRerun {
+        history,
+        head,
+        run,
+        jobs,
+    }))
 }
 
 /// One pass: read main's history, decide on its head, act, and keep what was done.
 pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
-    let history = main_history(deps.exec, deps.gh_env, &deps.config.repo, BRANCH).await?;
-    let head = history.first().and_then(|c| Run::of(c, &deps.config.repo));
-    let mut state = State::load(deps.state_file)?;
+    let repo = deps.config.repo.as_str();
+    let history = main_history(deps.exec, deps.gh_env, repo, BRANCH).await?;
+    let head = history.first().and_then(|c| Run::of(c, repo));
+    let mut state = State::load(deps.state_file, &deps.config.workspace, repo)?;
+    tell_failed_release_jobs(deps, &history, &mut state).await?;
     if let Some(commit) = history.first()
         && head_is_stale(
             commit,
@@ -496,68 +674,56 @@ pub async fn ci_main(deps: &CiDeps<'_>) -> Result<CiOutcome, Error> {
         state.save(deps.state_file)?;
         return Ok(CiOutcome::Stale(commit.sha.clone()));
     }
-    tell_failed_release_jobs(deps, &history, &mut state).await?;
-    if let (Some(commit), Some(run)) = (history.first(), head.as_ref())
-        && let Some(tag) = already_cut_release(deps, commit, run, &state).await?
-    {
-        tracing::info!(
-            "overlordd: ci-main: {} failed only in {RELEASE_WORKFLOW} ({}) and release {tag} exists: no ticket",
-            crate::sha::short(&run.sha),
-            run.url
-        );
-        state.set_acted(&run.sha, run.run_id, Acted::ReleaseCut { tag: tag.clone() });
-        state.save(deps.state_file)?;
-        return Ok(CiOutcome::ReleaseCut(tag));
-    }
-    // Seeing the restarted run pending is what makes its next same-run verdict the restart's: `gh run rerun` resets
-    // the failed jobs to pending first, and the rounds before that flip must not read the old red as the restart's.
-    // Saved at once: a running head decides Idle, which returns before the pass's save.
-    if let Some(run) = head.as_ref()
-        && run.verdict == Verdict::Running
-        && state.restarted(&run.sha).is_some_and(|r| !r.pending_seen)
-    {
-        state.set_restarted_pending(&run.sha);
-        state.save(deps.state_file)?;
-    }
-    let outcome = match decide(head.as_ref(), &state) {
-        Decision::Idle => return Ok(CiOutcome::Idle),
-        Decision::Green => return Ok(CiOutcome::Green),
-        Decision::Flaky(run) => {
+    let (Some(commit), Some(head)) = (history.first(), head) else {
+        return Ok(CiOutcome::Idle);
+    };
+    match decide(&head, &state) {
+        Decision::Idle => Ok(CiOutcome::Idle),
+        Decision::Green => Ok(CiOutcome::Green),
+        Decision::Restart => {
+            if let Some(outcome) = already_cut_release(deps, commit, &head, &mut state).await? {
+                return Ok(outcome);
+            }
+            if head.run_id == 0 {
+                act_and_tell(deps, &history, &head, &mut state, None).await
+            } else {
+                restart_once(deps, &mut state, head).await
+            }
+        }
+        Decision::Reconcile(restart) => {
+            let Some(verified) = verify_rerun(deps, &head.sha, restart).await? else {
+                return Ok(CiOutcome::Idle);
+            };
+            if verified.run.verdict == Verdict::Red {
+                if let Some(commit) = verified.history.first()
+                    && let Some(outcome) =
+                        already_cut_release(deps, commit, &verified.head, &mut state).await?
+                {
+                    return Ok(outcome);
+                }
+                return act_and_tell(
+                    deps,
+                    &verified.history,
+                    &verified.run,
+                    &mut state,
+                    Some(&verified.jobs),
+                )
+                .await;
+            }
+            if verified.head.verdict != Verdict::Green {
+                return Ok(CiOutcome::Idle);
+            }
+            let run = verified.run;
             tracing::info!(
                 "overlordd: ci-main: {} was red and green on its restart ({}): flaky, no ticket",
                 crate::sha::short(&run.sha),
                 run.url
             );
             state.set_acted(&run.sha, run.run_id, Acted::Flaky);
-            CiOutcome::Flaky(run.run_id)
+            state.save(deps.state_file)?;
+            Ok(CiOutcome::Flaky(run.run_id))
         }
-        Decision::Restart(run) if run.run_id != 0 => {
-            actions::restart(deps.exec, deps.gh_env, &deps.config.repo, run.run_id).await?;
-            tracing::info!(
-                "overlordd: ci-main: {} is red ({}): restarted once (run {})",
-                crate::sha::short(&run.sha),
-                run.url,
-                run.run_id
-            );
-            state.set_restarted(
-                &run.sha,
-                Restarted {
-                    run_id: run.run_id,
-                    attempt: run.attempt,
-                    url: run.url.clone(),
-                    failed: run.red_checks().map(|c| c.name.clone()).collect(),
-                    pending_seen: false,
-                },
-            );
-            CiOutcome::Restarted(run.run_id)
-        }
-        // A head whose red checks link no run cannot be restarted.
-        Decision::Restart(run) | Decision::Fail(run) => {
-            act_and_tell(deps, &history, &run, &mut state).await?
-        }
-    };
-    state.save(deps.state_file)?;
-    Ok(outcome)
+    }
 }
 
 /// The real [`CiHost`]: the ticket dispatched onto a session spawned for it (the workspace's default model).

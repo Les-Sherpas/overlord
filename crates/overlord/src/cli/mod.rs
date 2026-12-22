@@ -63,6 +63,7 @@ use overlord_core::state::{LogSink, StateDir, set_log_sink};
 use overlord_core::{Clock, Env, Error, Exec, RealExec, clock_from_env};
 use overlord_db::Db;
 use serde_json::{Map, Value};
+use tokio::runtime::Handle;
 
 use crate::caller::{Caller, Principal};
 use crate::locks::lock;
@@ -125,6 +126,8 @@ pub struct Ctx {
     /// The session host the verb acts through: overlordd's own, handed over with the run ([`Invocation::rpc`]); none
     /// for a verb run in a process that hosts no session.
     pub rpc: Option<Arc<dyn Backend>>,
+    /// The daemon's runtime for work that must outlive the verb, not the async handler's own runtime.
+    daemon_runtime: Option<Handle>,
 }
 
 /// What a client sends with a verb it asks overlordd to run, read on its own side: overlordd never reads its stdin,
@@ -636,6 +639,8 @@ pub struct Invocation {
     pub inputs: Inputs,
     /// overlordd's session host, for the verbs that act on sessions; none in-process.
     pub rpc: Option<Arc<dyn Backend>>,
+    /// Filled by overlordd's verb runner before it starts a separate thread for the verb.
+    pub daemon_runtime: Option<Handle>,
     /// Whose hand sent it: a verb that acts for the user runs at once only for the user's panel
     /// ([`crate::approvals`]).
     pub hand: crate::approvals::Hand,
@@ -796,6 +801,7 @@ fn prepare(call: LeafCall<'_>, kind: LeafKind, mut args: ParsedArgs) -> Result<C
         principal: invocation.principal,
         inputs: invocation.inputs,
         rpc: invocation.rpc,
+        daemon_runtime: invocation.daemon_runtime,
     })
 }
 

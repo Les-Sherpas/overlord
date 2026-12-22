@@ -116,6 +116,30 @@ fn a_second_sighting_of_a_head_schedules_nothing() {
 }
 
 #[test]
+fn a_stale_slot_snapshot_cannot_queue_or_announce_a_review() {
+    let db = fixture(A);
+    let stale = slot(&db);
+    ensure_head_review(&db, KEY, &stale, T0).unwrap();
+    push(&db, B);
+    ensure_head_review(&db, KEY, &slot(&db), T0 + 10.0).unwrap();
+
+    ensure_head_review(&db, KEY, &stale, T0 + 200.0).unwrap();
+    assert_eq!(state_of(&db, A), Some(ReviewState::Superseded));
+    assert_eq!(state_of(&db, B), Some(ReviewState::Waiting));
+    assert_eq!(jobs(&db), 0);
+
+    for _ in 0..2 {
+        ensure_head_review(&db, KEY, &slot(&db), T0 + 200.0).unwrap();
+    }
+    assert_eq!(state_of(&db, B), Some(ReviewState::Queued));
+    assert_eq!(jobs(&db), 1);
+    assert_eq!(
+        crate::merge::slots::count_events(&db, KEY, 1, review_event::QUEUED).unwrap(),
+        1
+    );
+}
+
+#[test]
 fn a_newer_head_supersedes_a_waiting_or_queued_review_of_the_older_one() {
     let db = fixture(A);
     ensure_head_review(&db, KEY, &slot(&db), T0).unwrap();

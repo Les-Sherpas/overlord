@@ -9,10 +9,6 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// `Number.MAX_SAFE_INTEGER`: the largest id number a JS client holds exactly.
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
-/// The cells an id takes in a line or a panel row; a longer one overflows rather than being cut.
-#[cfg(test)]
-pub(crate) const ID_SLOT: usize = 3;
-
 /// The id spelling `n`; above `2^53 − 1` it is not an id number, an error.
 pub fn encode(n: u64) -> Result<String, Error> {
     if n > MAX_SAFE {
@@ -62,13 +58,6 @@ pub fn next_seq(after: u64) -> u64 {
     }
 }
 
-/// `id` padded with spaces to `ID_SLOT` UTF-16 units (`padEnd`), never cut.
-#[cfg(test)]
-pub fn pad_id(id: &str) -> String {
-    let len = id.encode_utf16().count();
-    format!("{id}{}", " ".repeat(ID_SLOT.saturating_sub(len)))
-}
-
 /// A refusal's tail naming the case near-misses, or nothing when there are none.
 pub fn did_you_mean(near: &[String]) -> String {
     if near.is_empty() {
@@ -81,8 +70,6 @@ pub fn did_you_mean(near: &[String]) -> String {
     }
 }
 
-/// Cases of the TS test suite this crate was ported from: `encode/decode` (3 cases), `nextSeq` (1), `pads to the slot`
-/// (1). The `nextId` block needs the db: it is Task 6's (`crates/overlord-db/tests/ids.rs`).
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

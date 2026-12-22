@@ -40,6 +40,83 @@ async fn sync_writes_what_mimic_lists_and_keeps_the_last_file_when_it_cannot() {
 }
 
 #[tokio::test]
+async fn delayed_catalogs_do_not_overwrite_new_mimic_settings() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+    use serde_json::json;
+    use tokio::sync::Notify;
+
+    use crate::api::setup::connect_mimic;
+    use crate::tests::in_process::InProcessServer;
+
+    for change_url in [false, true] {
+        let root = TempDir::new().unwrap();
+        let other = FakeAnthropic::start(&Env::for_tests());
+        other.set_models(&["current"], 10);
+        let env = other.mimic_env(root.path());
+        let old_url = overlord_testkit::fake_origin();
+        let accepted = Arc::new(Notify::new());
+        let give_reply = Arc::new(Notify::new());
+        let gated = {
+            let accepted = Arc::clone(&accepted);
+            let give_reply = Arc::clone(&give_reply);
+            move |headers: HeaderMap| {
+                let accepted = Arc::clone(&accepted);
+                let give_reply = Arc::clone(&give_reply);
+                async move {
+                    let current = headers
+                        .get("authorization")
+                        .is_some_and(|h| h == "Bearer new-test-key");
+                    let id = if current {
+                        "current"
+                    } else {
+                        accepted.notify_one();
+                        give_reply.notified().await;
+                        "old"
+                    };
+                    Json(json!({ "data": [{"id": id, "display_name": id}], "has_more": false }))
+                }
+            }
+        };
+        let _old = InProcessServer::serve(
+            &env,
+            &old_url,
+            Router::new().route("/v1/models", get(gated)),
+        );
+        std::fs::write(
+            root.path().join("overlordd.json"),
+            json!({"OVERLORD_MIMIC_URL": old_url}).to_string(),
+        )
+        .unwrap();
+
+        let old_env = env.clone();
+        let pending = tokio::spawn(async move { sync(&old_env).await });
+        tokio::time::timeout(Duration::from_secs(2), accepted.notified())
+            .await
+            .expect("old catalog request");
+        let (new_url, new_key) = if change_url {
+            (other.url(), overlord_testkit::fake_anthropic::API_KEY)
+        } else {
+            (old_url, "new-test-key")
+        };
+        connect_mimic(&env, &new_url, new_key).await.unwrap();
+        give_reply.notify_one();
+
+        assert!(
+            matches!(pending.await.unwrap(), Outcome::Kept(why) if why.contains("configuration changed"))
+        );
+        assert_eq!(listed(&env), ["current"]);
+        assert!(
+            std::fs::read_to_string(models_yml::file(&env))
+                .unwrap()
+                .contains(&new_url)
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_unreachable_mimic_keeps_the_last_file_and_says_so() {
     let dir = TempDir::new().unwrap();
     let fake = FakeAnthropic::start(&Env::for_tests());

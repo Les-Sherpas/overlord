@@ -9,8 +9,12 @@ mod pass;
 #[cfg(test)]
 mod tests;
 
-use std::os::unix::fs::PermissionsExt as _;
+use std::collections::HashMap;
+use std::fs::Metadata;
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -23,15 +27,25 @@ pub use self::pass::ChantiersPass;
 /// The section a new step goes under when the owner names none (`chantiers.default-section`).
 pub const DEFAULT_SECTION: &str = "To do";
 use self::markdown::{
-    UndatedStep, done_chantiers, is_open_step_line, open_chantiers, titles, undated_done_steps,
-    with_added_step, with_created_date, with_done_date, with_done_step, with_new_done_steps_dated,
-    with_step_restored, without_done_step, without_step,
+    UndatedSteps, done_chantiers, is_open_step_line, observe_done_steps, open_chantiers, titles,
+    with_added_step, with_created_date, with_done_date, with_done_step, with_step_restored,
+    without_done_step, without_step,
 };
 use crate::atomic_file;
 use crate::config::stored::{
     CHANTIERS_DEFAULT_SECTION, CHANTIERS_DONE_FILE, CHANTIERS_FILE, CHANTIERS_WEEK_START,
 };
 use crate::store::stored::stored_text;
+
+// A writer holds this through its entire read–modify–write. Resolve DB settings first and never
+// acquire the DB lock from here: the daemon pass and the view can already hold it.
+static FILES_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_files() -> MutexGuard<'static, ()> {
+    #[cfg(test)]
+    tests::signal_file_lock_contention(&FILES_LOCK);
+    crate::locks::lock(&FILES_LOCK)
+}
 
 /// The day the weekly's weeks start on when the owner names none (`chantiers.week-start`).
 pub const DEFAULT_WEEK_START: &str = "wednesday";
@@ -100,8 +114,7 @@ fn resolve(home: &Path, raw: &str) -> Result<PathBuf, Error> {
     })
 }
 
-/// The workspace's two files; null while either setting is empty.
-pub fn files(db: &Db, key: &str, home: &Path) -> Result<Option<Files>, Error> {
+fn configured_files(db: &Db, key: &str, home: &Path) -> Result<Option<Files>, Error> {
     let chantiers = stored_text(db, key, CHANTIERS_FILE, "")?;
     let done = stored_text(db, key, CHANTIERS_DONE_FILE, "")?;
     if chantiers.trim().is_empty() || done.trim().is_empty() {
@@ -111,6 +124,40 @@ pub fn files(db: &Db, key: &str, home: &Path) -> Result<Option<Files>, Error> {
         chantiers: resolve(home, &chantiers)?,
         done: resolve(home, &done)?,
     }))
+}
+
+/// The workspace's two distinct files; null while either setting is empty.
+pub fn files(db: &Db, key: &str, home: &Path) -> Result<Option<Files>, Error> {
+    let files = configured_files(db, key, home)?;
+    if let Some(files) = &files {
+        files.check_distinct()?;
+    }
+    Ok(files)
+}
+
+impl Files {
+    fn check_distinct(&self) -> Result<(), Error> {
+        fn metadata(path: &Path) -> Result<Option<Metadata>, Error> {
+            match std::fs::metadata(path) {
+                Ok(metadata) => Ok(Some(metadata)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(Error::io(path, &e)),
+            }
+        }
+
+        // Metadata follows symlinks, and device/inode also catches aliases via hard links.
+        if self.chantiers == self.done
+            || matches!(
+                (metadata(&self.chantiers)?, metadata(&self.done)?),
+                (Some(open), Some(done)) if (open.dev(), open.ino()) == (done.dev(), done.ino())
+            )
+        {
+            return Err(Error::refused(
+                "chantiers.file and chantiers.done-file must not point to the same file",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn read(path: &Path) -> Result<String, Error> {
@@ -155,9 +202,12 @@ pub fn view(db: &Db, key: &str, home: &Path) -> ChantiersView {
         week_start: week_start(db, key),
     };
     let read_files = || -> Result<Option<(String, String)>, Error> {
-        files(db, key, home)?
-            .map(|files| Ok((read(&files.chantiers)?, read_done(&files.done)?)))
-            .transpose()
+        let Some(files) = configured_files(db, key, home)? else {
+            return Ok(None);
+        };
+        let _guard = lock_files();
+        files.check_distinct()?;
+        Ok(Some((read(&files.chantiers)?, read_done(&files.done)?)))
     };
     match read_files() {
         Ok(None) => {}
@@ -178,9 +228,6 @@ pub fn view(db: &Db, key: &str, home: &Path) -> ChantiersView {
 /// `text` as the whole new content of `path` (a symlink's target, never the link), with its permissions kept.
 fn replace(path: &Path, text: &str) -> Result<(), Error> {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
-    }
     let mode = std::fs::metadata(&path)
         .ok()
         .map(|meta| meta.permissions().mode() & 0o777);
@@ -202,10 +249,21 @@ pub fn finish_step(
     text: &str,
     today: jiff::civil::Date,
 ) -> Result<(), Error> {
+    let _guard = lock_files();
+    files.check_distinct()?;
     if without_step(&read(&files.chantiers)?, title, text).is_none() {
         return Err(gone(title));
     }
+    if let Some(dir) = files.done.parent()
+        && !dir.is_dir()
+    {
+        std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+        // Creating a missing parent can make a path such as `new/../open.md` resolve.
+        files.check_distinct()?;
+    }
     let done = read_done(&files.done)?;
+    #[cfg(test)]
+    tests::after_finish_reads_done();
     replace(
         &files.done,
         &with_done_step(&done, title, &with_done_date(text, today)),
@@ -229,6 +287,8 @@ pub fn restore_step(
             "{line:?} is not an open step line (- [ ] or - [~]) of {text:?}"
         )));
     }
+    let _guard = lock_files();
+    files.check_distinct()?;
     let done = read(&files.done)?;
     let rest = without_done_step(&done, title, text).ok_or_else(|| {
         Error::refused(format!(
@@ -268,6 +328,8 @@ pub fn add_step(
         ));
     }
     check_section(title)?;
+    let _guard = lock_files();
+    files.check_distinct()?;
     let markdown = read(&files.chantiers)?;
     replace(
         &files.chantiers,
@@ -303,7 +365,7 @@ pub fn tick_closed_tickets(
 }
 
 /// The undated `- [x]` steps each done file held at the pass's last round, by its path.
-pub type UndatedByFile = std::collections::HashMap<PathBuf, std::collections::HashSet<UndatedStep>>;
+pub type UndatedByFile = HashMap<PathBuf, UndatedSteps<String>>;
 
 /// Dates the done file's undated `- [x]` lines written since the last round with ` · fait <today>`, the day overlordd
 /// saw them appear. A done file `seen` does not hold yet (the first round, or a new path) is only learnt: its undated
@@ -315,20 +377,16 @@ pub fn date_new_done_steps(
     seen: &mut UndatedByFile,
     today: jiff::civil::Date,
 ) -> Result<usize, Error> {
-    let Some(files) = files(db, key, home)? else {
+    let Some(files) = configured_files(db, key, home)? else {
         return Ok(0);
     };
-    let mut done = read_done(&files.done)?;
-    let mut dated = 0;
-    if let Some(known) = seen.get(&files.done)
-        && let Some(stamped) = with_new_done_steps_dated(&done, known, today)
-    {
-        dated = undated_done_steps(&done)
-            .len()
-            .saturating_sub(undated_done_steps(&stamped).len());
+    let _guard = lock_files();
+    files.check_distinct()?;
+    let done = read_done(&files.done)?;
+    let observation = observe_done_steps(&done, seen.get(&files.done), today);
+    if let Some(stamped) = observation.rewrite {
         replace(&files.done, &stamped)?;
-        done = stamped;
     }
-    seen.insert(files.done, undated_done_steps(&done));
-    Ok(dated)
+    seen.insert(files.done, observation.remaining);
+    Ok(observation.dated)
 }

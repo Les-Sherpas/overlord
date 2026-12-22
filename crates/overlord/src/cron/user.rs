@@ -18,7 +18,10 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::index::{next_runs, publish_change, run_now as fire_now};
-use super::row::{COLUMNS, CronDbRow, find_row};
+use super::row::{
+    COLUMNS, CronDbRow, SCHEDULE_INCARNATION_PATH, ensure_schedule_incarnation, find_row,
+    new_schedule_incarnation,
+};
 use super::scheduler::FireDeps;
 use super::trigger::trigger;
 use crate::locks::lock;
@@ -328,7 +331,7 @@ fn check_free(db: &Db, key: &str, name: &str) -> Result<(), Error> {
 }
 
 /// A user schedule's row, refused when it is a system row, 404 when the workspace has no row `name`.
-fn user_row(db: &Db, key: &str, name: &str) -> Result<CronDbRow, Error> {
+pub(crate) fn user_row(db: &Db, key: &str, name: &str) -> Result<CronDbRow, Error> {
     assert_workspace(db, key)?;
     let row = find_row(db, key, name)?.ok_or_else(|| {
         Error::NotFound(format!(
@@ -384,6 +387,20 @@ fn args_of(row: &CronDbRow) -> Result<ScheduleArgs, Error> {
     })
 }
 
+fn stored_args(args: &ScheduleArgs, incarnation: i64) -> Result<String, Error> {
+    #[derive(Serialize)]
+    struct StoredArgs<'a> {
+        #[serde(flatten)]
+        args: &'a ScheduleArgs,
+        #[serde(rename = "_schedule_incarnation")]
+        incarnation: i64,
+    }
+    Ok(stringify(&serde_json::to_value(StoredArgs {
+        args,
+        incarnation,
+    })?))
+}
+
 /// The schedule's last [`RUNS_LISTED`] runs (or `limit`), newest first.
 pub fn runs(db: &Db, key: &str, name: &str, limit: i64) -> Result<Vec<ScheduleRun>, Error> {
     let mut stmt = db.conn().prepare_cached(
@@ -426,17 +443,15 @@ pub enum RunOutcome {
     Failed { error: String },
 }
 
-/// Record one run of `name` at `ts`, keeping its newest [`RUNS_KEPT`]. Nothing when the row is gone since it fired.
-pub fn record_run(
+/// Record one run of `name` at `ts`, keeping its newest [`RUNS_KEPT`]. Nothing unless the firing's row still owns it.
+pub(crate) fn record_run(
     db: &Db,
     key: &str,
     name: &str,
+    incarnation: i64,
     ts: f64,
     outcome: &RunOutcome,
 ) -> Result<(), Error> {
-    if find_row(db, key, name)?.is_none() {
-        return Ok(());
-    }
     let (status, ticket, session, error) = match outcome {
         RunOutcome::Dispatched { ticket, session } => (
             ScheduleRunStatus::Dispatched,
@@ -448,19 +463,25 @@ pub fn record_run(
             (ScheduleRunStatus::Failed, None, None, Some(error.as_str()))
         }
     };
-    db.tx(|conn| {
-        conn.execute(
-            "INSERT INTO schedule_runs (workspace, name, ts, status, ticket, session, error) VALUES (?,?,?,?,?,?,?)",
-            rusqlite::params![key, name, ts, status.name(), ticket, session, error],
+    db.tx(|conn| -> Result<(), Error> {
+        let added = conn.execute(
+            "INSERT INTO schedule_runs (workspace, name, ts, status, ticket, session, error)
+             SELECT workspace, name, ?3, ?4, ?5, ?6, ?7 FROM crons
+              WHERE workspace=?1 AND name=?2 AND action=?8
+                AND CASE WHEN json_valid(args) THEN json_type(args, ?9)='integer'
+                    AND json_extract(args, ?9)=?10 END",
+            rusqlite::params![key, name, ts, status.name(), ticket, session, error, SCHEDULE_ACTION, SCHEDULE_INCARNATION_PATH, incarnation],
         )?;
+        if added == 0 {
+            return Ok(());
+        }
         conn.execute(
             "DELETE FROM schedule_runs WHERE workspace=?1 AND name=?2 AND id NOT IN (
                SELECT id FROM schedule_runs WHERE workspace=?1 AND name=?2 ORDER BY ts DESC, id DESC LIMIT ?3)",
             rusqlite::params![key, name, RUNS_KEPT],
-        )
-        .map(|_| ())
-    })?;
-    Ok(())
+        )?;
+        Ok(())
+    })
 }
 
 fn view(
@@ -605,11 +626,12 @@ pub fn add(
     };
     check_prompt(&args.prompt)?;
     let (enabled, proposer) = authored(who, draft.enabled);
-    let args = stringify(&serde_json::to_value(&args)?);
     let db = lock(db);
-    // Taken while `git` ran: refused as before, never a constraint error.
-    check_free(&db, key, &name)?;
-    db.tx(|conn| {
+    db.tx(|conn| -> Result<(), Error> {
+        // Taken while `git` ran: refused as before, never a constraint error.
+        check_free(&db, key, &name)?;
+        let incarnation = new_schedule_incarnation(&db, key, &name)?;
+        let args = stored_args(&args, incarnation)?;
         conn.execute(
             "INSERT INTO crons (workspace, name, schedule, action, args, enabled, created_ts, updated_ts, proposed_by)
              VALUES (?,?,?,?,?,?,?,?,?)",
@@ -624,10 +646,9 @@ pub fn add(
                 now,
                 proposer
             ],
-        )
-        .map(|_| ())
+        )?;
+        Ok(())
     })?;
-    publish_change(&db, key, &name)?;
     show(&db, key, &name)
 }
 
@@ -654,11 +675,15 @@ pub fn edit(
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
-    let (validated, ask) = {
+    let (incarnation, validated, ask) = {
         let db = lock(db);
-        let validated = edited_args(args_of(&user_row(&db, key, name)?)?, change);
-        let ask = RepoAsk::read(&db, key, &validated.profile, validated.repo.as_deref())?;
-        (validated, ask)
+        db.tx(|_| -> Result<_, Error> {
+            let row = user_row(&db, key, name)?;
+            let validated = edited_args(args_of(&row)?, change);
+            let ask = RepoAsk::read(&db, key, &validated.profile, validated.repo.as_deref())?;
+            let incarnation = ensure_schedule_incarnation(&db, &row)?;
+            Ok((incarnation, validated, ask))
+        })?
     };
     if let Some(title) = &change.title {
         check_title(title)?;
@@ -676,45 +701,51 @@ pub fn edit(
         check_prompt(prompt)?;
     }
     let db = lock(db);
-    // The row as it is now, not as it was before `git` ran: a pause, a resume or an edit made meanwhile stays.
-    let row = user_row(&db, key, name)?;
-    let mut args = edited_args(args_of(&row)?, change);
-    if (&args.profile, &args.repo) != (&validated.profile, &validated.repo) {
-        return Err(Error::refused(format!(
-            "schedule {name} changed while its repository was being resolved: edit it again"
-        )));
-    }
-    args.repo = resolved;
-    if let Some(title) = &change.title {
-        check_title(title)?.clone_into(&mut args.title);
-    }
-    if let Some(model) = model {
-        args.model = model;
-    }
-    if let Some(prompt) = &change.prompt {
-        args.prompt.clone_from(prompt);
-    }
-    let schedule = match &change.schedule {
-        Some(schedule) => schedule.trim().to_owned(),
-        None => row.schedule.clone(),
-    };
-    let args = serde_json::to_value(&args)?;
-    let (enabled, proposer) = match who {
-        Author::User => match change.enabled {
-            Some(true) => (true, None),
-            Some(false) => (false, proposed_by(&db, key, name)?),
-            None => (row.enabled, proposed_by(&db, key, name)?),
-        },
-        Author::Agent(session) => (false, Some(session.clone())),
-    };
-    db.tx(|conn| {
+    db.tx(|conn| -> Result<(), Error> {
+        let changed = || {
+            Error::refused(format!(
+                "schedule {name} changed while its repository was being resolved: edit it again"
+            ))
+        };
+        // Same incarnation, current fields: a pause, resume or compatible edit made meanwhile stays.
+        let row = user_row(&db, key, name)?;
+        if row.schedule_incarnation != Some(incarnation) {
+            return Err(changed());
+        }
+        let mut args = edited_args(args_of(&row)?, change);
+        if (&args.profile, &args.repo) != (&validated.profile, &validated.repo) {
+            return Err(changed());
+        }
+        args.repo = resolved;
+        if let Some(title) = &change.title {
+            check_title(title)?.clone_into(&mut args.title);
+        }
+        if let Some(model) = model {
+            args.model = model;
+        }
+        if let Some(prompt) = &change.prompt {
+            args.prompt.clone_from(prompt);
+        }
+        let schedule = change
+            .schedule
+            .as_deref()
+            .map_or(row.schedule.as_str(), str::trim);
+        let args = stored_args(&args, incarnation)?;
+        let (enabled, proposer) = match who {
+            Author::User => match change.enabled {
+                Some(true) => (true, None),
+                Some(false) => (false, proposed_by(&db, key, name)?),
+                None => (row.enabled, proposed_by(&db, key, name)?),
+            },
+            Author::Agent(session) => (false, Some(session.clone())),
+        };
         conn.execute(
             "UPDATE crons SET schedule=?, args=?, enabled=?, proposed_by=?, updated_ts=? WHERE workspace=? AND name=?",
-            rusqlite::params![schedule, stringify(&args), i64::from(enabled), proposer, now, key, name],
-        )
-        .map(|_| ())
+            rusqlite::params![schedule, args, i64::from(enabled), proposer, now, key, name],
+        )?;
+        publish_change(&db, key, name)?;
+        Ok(())
     })?;
-    publish_change(&db, key, name)?;
     show(&db, key, name)
 }
 

@@ -1,8 +1,7 @@
 //! A fake Anthropic Messages API answered in process, on an origin of its own on a test's network
 //! ([`Env::http_routes`]): no socket. It answers
 //! `POST /v1/messages` (a whole SSE body when the request asks `stream: true`, else JSON) from a script of replies, and
-//! `GET /v1/models` (paged), recording every request's headers and body. [`FakeAnthropic::write_models_yml`] points a
-//! provider of an agent dir's `models.yml` at it; the same server is a fake Mimic: it serves `GET /status` and
+//! `GET /v1/models` (paged), recording every request's headers and body. It also fakes Mimic: it serves `GET /status` and
 //! `GET /requests` from a script, can require a key, and [`FakeAnthropic::mimic_env`] builds the `Env` of an overlordd
 //! that talks to it. [`FakeAnthropic::serve_hub_instances`] makes it a fake Mimic hub too: its instance admin
 //! (`POST /control/hub/instances`, `DELETE /control/hub/instances/{name}`) for one admin key, whose minted keys the
@@ -11,16 +10,15 @@
 mod sse;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use overlord_core::Env;
 use overlord_core::http::{HttpRoute, HttpRoutes};
 use serde_json::{Value, json};
 
-/// The key the written `models.yml` gives the provider.
+/// The fake's Mimic API key.
 pub const API_KEY: &str = "sk-fake-anthropic";
 /// The token the `control.json` [`FakeAnthropic::mimic_env`] writes names for Mimic's control API.
 pub const CONTROL_TOKEN: &str = "fake-control-token";
@@ -322,39 +320,6 @@ impl FakeAnthropic {
             .into_iter()
             .filter(|r| r.path.starts_with("/v1/messages"))
             .collect()
-    }
-
-    /// A `models.yml` whose provider `name` is this fake (`anthropic-messages`, key [`API_KEY`]) listing `models`
-    /// (each a YAML flow map such as `{ id: m, reasoning: false }`, or a bare id).
-    pub fn models_yml(&self, name: &str, models: &[&str]) -> String {
-        let mut out = format!(
-            "providers:\n  {name}:\n    baseUrl: {}\n    api: anthropic-messages\n    apiKey: {API_KEY}\n    models:\n",
-            self.url()
-        );
-        for model in models {
-            let _ = if model.starts_with('{') {
-                writeln!(out, "      - {model}")
-            } else {
-                writeln!(out, "      - {{ id: {model} }}")
-            };
-        }
-        if models.is_empty() {
-            out.push_str("      []\n");
-        }
-        out
-    }
-
-    /// [`FakeAnthropic::models_yml`] written as `<agent_dir>/models.yml` (the dir created); its path.
-    ///
-    /// # Panics
-    ///
-    /// When the file cannot be written.
-    #[allow(clippy::expect_used)]
-    pub fn write_models_yml(&self, agent_dir: &Path, name: &str, models: &[&str]) -> PathBuf {
-        std::fs::create_dir_all(agent_dir).expect("the agent dir");
-        let path = agent_dir.join("models.yml");
-        std::fs::write(&path, self.models_yml(name, models)).expect("models.yml");
-        path
     }
 }
 

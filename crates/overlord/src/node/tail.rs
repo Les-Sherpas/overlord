@@ -80,6 +80,14 @@ impl NodeTails {
         self.tails().remove(session);
     }
 
+    /// A new child can resume the same file; only discard a request for a different file.
+    pub(super) fn forget_other_file(&self, session: &str, file: &str) {
+        let mut tails = self.tails();
+        if tails.get(session).is_some_and(|tail| tail.file != file) {
+            tails.remove(session);
+        }
+    }
+
     /// Send what each tailed session's file (only `session`'s, when given) grew by since its last piece, through
     /// `emit` (false when the piece was not queued: it is read again next time), while `backlog()` is under
     /// [`TAIL_BACKLOG_MAX`].
@@ -99,6 +107,24 @@ impl NodeTails {
             }
         }
     }
+
+    /// `Ok(false)` means outbox pressure; an I/O failure ends the terminal tail without retrying it.
+    pub(super) fn flush(
+        &self,
+        session: &str,
+        backlog: &dyn Fn() -> usize,
+        emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
+    ) -> Result<bool, Error> {
+        let mut tails = self.tails();
+        let Some(tail) = tails.get_mut(session) else {
+            return Ok(true);
+        };
+        let drained = tail.push(session, backlog, emit);
+        if drained.is_err() {
+            tails.remove(session);
+        }
+        drained
+    }
 }
 
 impl Tail {
@@ -107,15 +133,18 @@ impl Tail {
         session: &str,
         backlog: &dyn Fn() -> usize,
         emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let len = match std::fs::metadata(&self.path) {
             Ok(meta) => meta.len(),
             // Not written yet: a fresh session writes its file with its first message.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(e) => return Err(Error::io(&self.path, &e)),
         };
-        if len <= self.sent || backlog() >= TAIL_BACKLOG_MAX {
-            return Ok(());
+        if len <= self.sent {
+            return Ok(true);
+        }
+        if backlog() >= TAIL_BACKLOG_MAX {
+            return Ok(false);
         }
         let mut file = File::open(&self.path).map_err(|e| Error::io(&self.path, &e))?;
         file.seek(SeekFrom::Start(self.sent))
@@ -138,7 +167,7 @@ impl Tail {
             }
             self.sent += u64::try_from(want).unwrap_or(u64::MAX);
         }
-        Ok(())
+        Ok(self.sent == len)
     }
 }
 

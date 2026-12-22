@@ -608,28 +608,24 @@ pub fn add_with(
     now: f64,
     also: impl FnOnce(&rusqlite::Connection) -> Result<(), Error>,
 ) -> Result<Ticket, Error> {
-    assert_workspace(db, key)?;
     let session = ticket.session.filter(|a| !a.is_empty());
-    if let Some(session) = session {
-        require_live(db, key, session)?;
-    }
-    let exists = db
-        .conn()
-        .query_row(
-            "SELECT slug FROM subjects WHERE workspace=? AND slug=?",
-            [key, ticket.slug],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .is_some();
-    if exists {
-        return Err(Error::refused(format!(
-            "subject {} already exists in workspace {}",
-            repr(ticket.slug),
-            repr(key)
-        )));
-    }
     db.tx(|conn| -> Result<(), Error> {
+        assert_workspace(db, key)?;
+        if let Some(session) = session {
+            require_live(db, key, session)?;
+        }
+        let exists = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM subjects WHERE workspace=? AND slug=?)",
+            [key, ticket.slug],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if exists {
+            return Err(Error::refused(format!(
+                "subject {} already exists in workspace {}",
+                repr(ticket.slug),
+                repr(key)
+            )));
+        }
         let id = next_id(db, key)?;
         if let Some(project) = ticket.project {
             crate::store::projects::ensure(conn, key, project, now)?;

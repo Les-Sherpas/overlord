@@ -121,8 +121,8 @@ impl Verbs for ChildVerbs {
                 remote: true,
                 ..Inputs::default()
             },
-            rpc: None,
             hand: Hand::Panel,
+            ..Invocation::default()
         };
         let ran = self.run_for(argv, user)?;
         answer_of(argv, ran.code, &ran.stdout, &ran.stderr)
@@ -135,8 +135,8 @@ impl Verbs for ChildVerbs {
                 remote: true,
                 ..Inputs::default()
             },
-            rpc: None,
             hand: Hand::Token,
+            ..Invocation::default()
         };
         let ran = self.run_for(argv, user)?;
         answer_of(argv, ran.code, &ran.stdout, &ran.stderr)
@@ -144,6 +144,8 @@ impl Verbs for ChildVerbs {
 
     fn run_for(&self, argv: &[String], mut invocation: Invocation) -> Result<Ran, Error> {
         invocation.rpc = Some(Arc::clone(&self.rpc));
+        // The API's blocking worker still has the daemon runtime context; the verb's new thread does not.
+        invocation.daemon_runtime = tokio::runtime::Handle::try_current().ok();
         let (env, exec, owned) = (self.env.clone(), Arc::clone(&self.exec), argv.to_vec());
         std::thread::spawn(move || -> Result<Ran, Error> {
             let registry = crate::cli::registry(&env)?;

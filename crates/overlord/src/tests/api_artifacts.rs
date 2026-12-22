@@ -126,6 +126,36 @@ async fn a_sessions_token_publishes_and_the_answer_names_the_id_the_title_and_th
     );
 }
 
+#[test]
+fn artifact_publish_derives_a_title_without_a_flag_and_honors_an_explicit_title() {
+    let rig = rig();
+    let env = &rig.fixture.world.env;
+    let _server = crate::tests::in_process::InProcessServer::serve(
+        env,
+        &crate::bind::overlord_url(env),
+        rig.app.clone(),
+    );
+    let root = rig.tree.path().canonicalize().unwrap();
+    let publish = |file: &str, title: Option<&str>| {
+        let path = root.join(file);
+        std::fs::write(&path, "# Title from the document\n").unwrap();
+        let mut cli = crate::tests::verb_support::Cli::new(&rig.fixture.world);
+        cli.env("OVERLORD_SESSION", "Ann")
+            .env("OVERLORD_KEY", KEY)
+            .args(["artifact", "publish", "--files", path.to_str().unwrap()]);
+        if let Some(title) = title {
+            cli.args(["--title", title]);
+        }
+        let answer = cli.run();
+        assert_eq!(answer.code, 0, "{}\n{}", answer.stdout, answer.stderr);
+        answer.stdout
+    };
+    assert!(publish("from-heading.md", None).contains(": Title from the document\n"));
+    assert!(
+        publish("explicit.md", Some("Title from the flag")).contains(": Title from the flag\n")
+    );
+}
+
 #[tokio::test]
 async fn a_publish_with_no_overlord_page_open_is_not_shown() {
     let rig = rig();

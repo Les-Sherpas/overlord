@@ -120,6 +120,26 @@ fn refuses_the_live_db_before_opening_it() {
 }
 
 #[test]
+fn refuses_an_alias_of_the_live_db() {
+    let world = World::new();
+    let live = live_db_path(&world.env);
+    std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+    std::fs::write(&live, []).unwrap();
+    let alias = world.root().join("alias.db");
+    std::fs::hard_link(&live, &alias).unwrap();
+
+    let ran = run(&world, &["--db", alias.to_str().unwrap()]);
+    assert_eq!(ran.code, 1);
+    assert!(
+        json(&ran)["error"]
+            .as_str()
+            .unwrap()
+            .contains("overlord doctor runs on a copy")
+    );
+    assert_eq!(std::fs::read(&live).unwrap(), Vec::<u8>::new());
+}
+
+#[test]
 fn refuses_a_copy_that_does_not_exist_and_never_makes_one() {
     let world = World::new();
     let missing = world.root().join("nope.db");

@@ -27,7 +27,7 @@ use crate::store::tickets::{self, NewTicket, close};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::vigie::config;
 use crate::vigie::outbox::{self, OutboxLoop};
-use crate::vigie::reconcile::LinksPass;
+use crate::vigie::reconcile::{LinksPass, reconcile};
 use crate::vigie::sign::{Refusal, WebhookKey};
 use api_support::{Fixture, T0, app};
 use axum::Router;
@@ -952,6 +952,117 @@ async fn reconcile_repairs_lost_close() {
 }
 
 #[tokio::test]
+async fn reconcile_preserves_unaccepted_close_ids_and_retry_state() {
+    let (_, f, fake) = close_hook(true).await;
+    fake.route(
+        "GET",
+        "/v1/links",
+        Answer::json(200, &json!([link("t1", "m1"), link("t2", "gone")])),
+    );
+    let now = T0 + 10.0;
+    assert_eq!(reconcile(&f.swarm(now)).await, Ok(1));
+    let db = f.open_db();
+    let conn = db.conn();
+    let due = outbox::due(conn, now).unwrap();
+    let [closed, missing] = due.as_slice() else {
+        panic!("expected the close hook event and a close for the missing ticket: {due:?}");
+    };
+    outbox::record(
+        conn,
+        closed,
+        now,
+        &outbox::Outcome::Permanent {
+            status: 400,
+            error: "bad link".to_owned(),
+        },
+    )
+    .unwrap();
+    outbox::record(
+        conn,
+        missing,
+        now,
+        &outbox::Outcome::Retry {
+            status: Some(503),
+            error: "unavailable".to_owned(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(reconcile(&f.swarm(now + 0.25)).await, Ok(0));
+    // Deleting the recorded closed ticket does not turn its existing close into a different event either.
+    tickets::remove(&db, WS, "m1").unwrap();
+    assert_eq!(reconcile(&f.swarm(now + 0.5)).await, Ok(0));
+    assert_eq!(outbox::due(conn, now + 0.75).unwrap(), []);
+    assert_eq!(
+        outbox::due(conn, now + 1.0).unwrap(),
+        [outbox::Due {
+            attempts: 1,
+            ..missing.clone()
+        }]
+    );
+    // The failed close is still terminal, at the same ID the operator can retry.
+    assert!(outbox::retry(conn, &closed.id, now + 2.0).unwrap());
+    assert_eq!(
+        outbox::due(conn, now + 2.0).unwrap(),
+        [
+            outbox::Due {
+                attempts: 1,
+                ..missing.clone()
+            },
+            closed.clone()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reconcile_enqueues_a_distinct_close_and_regenerates_a_delivered_close() {
+    let (_, f, fake) = close_hook(true).await;
+    fake.route(
+        "GET",
+        "/v1/links",
+        Answer::json(200, &json!([link("t1", "m1"), link("t2", "m1")])),
+    );
+    let db = f.open_db();
+    let conn = db.conn();
+    let [original]: [outbox::Due; 1] = outbox::due(conn, T0 + 5.0).unwrap().try_into().unwrap();
+    tickets::remove(&db, WS, "m1").unwrap();
+    tickets::add(
+        &db,
+        WS,
+        &NewTicket {
+            slug: "m1",
+            title: "Recreated ticket",
+            ..NewTicket::default()
+        },
+        T0 + 6.0,
+    )
+    .unwrap();
+    assert_eq!(reconcile(&f.swarm(T0 + 7.0)).await, Ok(0));
+    close(&db, WS, "m1", "Lead", "closed by Lead", T0 + 8.0).unwrap();
+
+    let now = T0 + 10.0;
+    assert_eq!(reconcile(&f.swarm(now)).await, Ok(1));
+    let [replacement]: [outbox::Due; 1] = outbox::due(conn, now).unwrap().try_into().unwrap();
+    assert_ne!(replacement.id, original.id);
+    assert_eq!(
+        serde_json::from_str::<Value>(&replacement.payload).unwrap(),
+        json!({"workspace": WS, "slug": "m1", "closed_ts": T0 + 8.0})
+    );
+
+    outbox::record(
+        conn,
+        &replacement,
+        now,
+        &outbox::Outcome::Delivered { status: 200 },
+    )
+    .unwrap();
+    assert_eq!(reconcile(&f.swarm(now + 1.0)).await, Ok(1));
+    let [regenerated]: [outbox::Due; 1] = outbox::due(conn, now + 1.0).unwrap().try_into().unwrap();
+    assert_ne!(regenerated.id, replacement.id);
+    assert_eq!(regenerated.payload, replacement.payload);
+}
+
+#[tokio::test]
 async fn reconcile_with_vigie_down_ends_no_round_and_while_it_is_off_asks_nothing() {
     // Vigie that does not answer: the pass logs and the round goes on.
     let (f, fake) = wired(true);
@@ -979,7 +1090,7 @@ async fn the_sender_takes_every_event_overlordd_sends_and_ticket_events_only_whi
     let db = f.open_db();
     let ids: Vec<Option<String>> = vec![
         outbox::ticket_opened(db.conn(), &env, T0, WS, "s1", &["t1".to_owned()]).unwrap(),
-        outbox::ticket_closed(db.conn(), &env, T0, WS, "s1", T0 - 1.0).unwrap(),
+        outbox::ticket_closed(db.conn(), &env, T0, WS, "s1", Some(T0 - 1.0)).unwrap(),
     ];
     assert!(ids.iter().all(Option::is_some));
     outbox::scouts_paused(db.conn(), T0, "section", true).unwrap();
@@ -1016,7 +1127,7 @@ async fn the_sender_takes_every_event_overlordd_sends_and_ticket_events_only_whi
         None
     );
     assert_eq!(
-        outbox::ticket_closed(db.conn(), &env, T0, WS, "s1", T0 - 1.0).unwrap(),
+        outbox::ticket_closed(db.conn(), &env, T0, WS, "s1", Some(T0 - 1.0)).unwrap(),
         None
     );
     outbox::scouts_paused(db.conn(), T0, "section", true).unwrap();

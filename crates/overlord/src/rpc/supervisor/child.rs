@@ -498,6 +498,7 @@ impl Supervisor {
             child_id: ids.child_id,
             pid,
             reaped: false,
+            protocol_interrupted: false,
             stdin: lines,
             exited,
         });
@@ -557,11 +558,6 @@ impl Supervisor {
         ids: ChildIds,
         stdout: Box<dyn AsyncRead + Send + Unpin>,
     ) {
-        let ChildIds {
-            entry_id,
-            child_id,
-            pid,
-        } = ids;
         let mut lines = LineReader::new(stdout, FRAME_MAX);
         // One decoder per child: protocol v2's chunked logical frames are reassembled here, and a violation ends
         // this stream (see [`Supervisor::stop_broken_stream`]).
@@ -570,12 +566,12 @@ impl Supervisor {
             match lines.next_line().await {
                 Ok(Some(line)) if line.is_empty() => {}
                 Ok(Some(line)) => {
-                    let protocol = self.protocol_of(&name, entry_id);
+                    let protocol = self.protocol_of(&name, ids.entry_id);
                     match decoder.push(&line, protocol) {
                         Ok(Some(frame)) => self.on_frame(&name, ids, frame),
                         Ok(None) => {}
                         Err(e) => {
-                            self.stop_broken_stream(&name, entry_id, child_id, pid, &e);
+                            self.stop_broken_stream(&name, ids, &e);
                             break;
                         }
                     }
@@ -819,16 +815,23 @@ impl Supervisor {
     /// A frame of the child `child_id` could not be read: log why and stop that child. A chunked stream that broke
     /// (a sequence interrupted, a mismatch, a frame past the reassembly ceiling) cannot be resynchronized, so reading
     /// on would hand the next command a frame from the middle of the last one; the entry is left to its restart path.
-    fn stop_broken_stream(&self, session: &str, entry_id: u64, child_id: u64, pid: u32, e: &Error) {
+    fn stop_broken_stream(&self, session: &str, ids: ChildIds, e: &Error) {
         self.log(&format!(
             "rpc: {session} protocol violation ({e}); stopping the child"
         ));
-        let current = lock(&self.0.state)
+        let mut state = lock(&self.0.state);
+        if let Some(child) = state
             .entries
-            .get(session)
-            .is_some_and(|entry| entry.id == entry_id && entry.pid == Some(pid));
-        if current {
-            self.signal_child(session, child_id, Signal::TERM);
+            .get_mut(session)
+            .filter(|entry| entry.id == ids.entry_id)
+            .and_then(|entry| entry.child.as_mut())
+            .filter(|child| child.child_id == ids.child_id && !child.reaped)
+        {
+            // Publish the reason before an exit can observe it, but only keep it if TERM was sent.
+            child.protocol_interrupted = true;
+            if !self.0.opts.processes.signal(child.pid, Signal::TERM) {
+                child.protocol_interrupted = false;
+            }
         }
     }
 
@@ -1158,7 +1161,7 @@ impl Supervisor {
     }
 
     /// The child `child_id` exited: its requests fail, its watchers are reset, its forms are gone, and the entry is
-    /// dropped (a stop, a SIGTERM, nothing to start on), kept for its hibernation to end, or backed off for `tick` to
+    /// dropped (a stop, an external SIGTERM, nothing to start on), kept for hibernation, or backed off for `tick` to
     /// restart.
     fn exited(
         &self,
@@ -1186,7 +1189,10 @@ impl Supervisor {
         if let Some(waiter) = entry.ready_waiter.take() {
             let _ = waiter.send(Err(error));
         }
-        entry.child = None;
+        let protocol_interrupted = entry
+            .child
+            .take()
+            .is_some_and(|child| child.protocol_interrupted);
         entry.ready = false;
         entry.pid = None;
         entry.calls.clear();
@@ -1217,7 +1223,7 @@ impl Supervisor {
         } else if let Some(start_error) = entry.start_error.clone() {
             self.fail(entry, session, &format!("start failed: {start_error}"));
             None
-        } else if sigterm {
+        } else if sigterm && !protocol_interrupted {
             // `set-model` SIGTERMs the pid itself and calls start again: restarting here would race that relaunch.
             Some(format!("rpc: {session} exited on SIGTERM: not restarted"))
         } else if entry.session_file.is_none()

@@ -3,7 +3,7 @@
 //! dependency links and Blockers cards, its pull request's checks, its merge slot and base). A ticket
 //! none of them explains reads `unknown`, so a stale one stands out. Read only: nothing here queues or merges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -21,7 +21,7 @@ use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
 use crate::store::task_deps::{DepRow, open_all as open_deps};
 use crate::store::task_links::LinkState;
-use crate::store::tickets::{Ticket, open_of_session};
+use crate::store::tickets::Ticket;
 use overlord_core::github::PrChecks;
 
 /// Why a ticket waits, first match wins in this order.
@@ -119,6 +119,12 @@ pub fn waiting_on_one(
     let (deps, cards) = open_records(db, key)?;
     let facts = Facts {
         tickets: &tickets,
+        queues: SessionQueues::read(
+            db,
+            key,
+            tickets.iter().filter(|q| q.session == t.session),
+            now,
+        )?,
         asking: pending_asks(db, &sessions)?
             .into_iter()
             .map(|a| a.session)
@@ -184,8 +190,9 @@ fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
 
 /// What the workspace's facts say once per read, shared by every ticket.
 struct Facts<'t> {
-    /// The workspace's ticket list (`store::tickets::list`): a ticket waited behind is named from it.
+    /// The ticket on another session's active merge call is named from the full snapshot.
     tickets: &'t [Ticket],
+    queues: SessionQueues<'t>,
     asking: HashSet<String>,
     live: Vec<Slot>,
     /// Each ticket's oldest open task link.
@@ -217,16 +224,12 @@ pub fn waiting_on(
     tickets: &[Ticket],
     now: f64,
 ) -> Result<HashMap<String, WaitingOn>, Error> {
-    let open: Vec<&Ticket> = tickets.iter().filter(|t| t.closed.is_none()).collect();
-    let sessions: Vec<String> = open
-        .iter()
-        .filter_map(|t| t.session.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
     let (deps, cards) = open_records(db, key)?;
+    let queues = SessionQueues::read(db, key, tickets.iter(), now)?;
+    let sessions: Vec<String> = queues.sessions.keys().map(|&s| s.to_owned()).collect();
     let facts = Facts {
         tickets,
+        queues,
         asking: pending_asks(db, &sessions)?
             .into_iter()
             .map(|a| a.session)
@@ -237,7 +240,7 @@ pub fn waiting_on(
     };
     let rows = ticket_rows(db, key)?;
     let mut out = HashMap::new();
-    for t in open {
+    for t in tickets.iter().filter(|t| t.closed.is_none()) {
         let Some(row) = rows.get(&t.slug) else {
             continue;
         };
@@ -270,11 +273,8 @@ fn waiting_fact_of_ticket(
             "Nobody holds it yet: it waits to be handed to a session.".to_owned(),
         ));
     };
-    if let Some(gone) = session_gone(db, key, session, now)? {
-        return Ok(gone);
-    }
-    if let Some(queued) = queued_fact(db, key, session, t, facts.tickets)? {
-        return Ok(queued);
+    if let Some(wait) = facts.queues.waiting(t, session) {
+        return Ok(wait);
     }
     if row.pending_brief {
         return Ok(fact(
@@ -368,38 +368,76 @@ fn waiting_fact_of_ticket(
     ))
 }
 
-/// Ticket `t` queued behind the open ticket its `session` runs first, if it is. A session holds one ticket, but
-/// `subject assign`/`reassign` can hand it a second: the oldest open one runs.
-fn queued_fact(
-    db: &Db,
-    key: &str,
-    session: &str,
-    t: &Ticket,
-    tickets: &[Ticket],
-) -> Result<Option<WaitingOn>, Error> {
-    let mut open = open_of_session(db, key, session)?.into_iter();
-    let head = open.next();
-    let queued: Vec<String> = open.map(|q| q.slug).collect();
-    let (Some(position), Some(head)) = (queued.iter().position(|s| s == &t.slug), head.as_ref())
-    else {
-        return Ok(None);
-    };
-    let head_name = tickets
-        .iter()
-        .find(|h| h.slug == head.slug)
-        .map_or(head.slug.as_str(), name_of);
-    let place = if queued.len() > 1 {
-        format!(", {} of {} in its queue", position + 1, queued.len())
-    } else {
-        String::new()
-    };
-    Ok(Some(WaitingOn {
-        kind: WaitingKind::Queued,
-        text: format!("Queued behind {head_name} · {}", head.title),
-        detail: format!("{session} runs {head_name} first: this one starts once it closes{place}."),
-        ticket: Some(head.slug.clone()),
-        card: None,
-    }))
+struct SessionQueue<'t> {
+    head: &'t Ticket,
+    waiting: usize,
+    gone: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct SessionQueues<'t> {
+    sessions: HashMap<&'t str, SessionQueue<'t>>,
+    positions: HashMap<&'t str, usize>,
+}
+
+impl<'t> SessionQueues<'t> {
+    /// Consume the store's `created_ts, slug` order; `Ticket::created` has already lost subsecond precision.
+    fn read(
+        db: &Db,
+        key: &str,
+        tickets: impl Iterator<Item = &'t Ticket>,
+        now: f64,
+    ) -> Result<Self, Error> {
+        let mut queues = Self::default();
+        for t in tickets.filter(|t| t.closed.is_none()) {
+            let Some(session) = t.session.as_deref() else {
+                continue;
+            };
+            match queues.sessions.entry(session) {
+                Entry::Vacant(entry) => {
+                    entry.insert(SessionQueue {
+                        head: t,
+                        waiting: 0,
+                        gone: session_gone_reason(db, key, session, now)?,
+                    });
+                }
+                Entry::Occupied(mut entry) => {
+                    let queue = entry.get_mut();
+                    queue.waiting += 1;
+                    queues.positions.insert(t.slug.as_str(), queue.waiting);
+                }
+            }
+        }
+        Ok(queues)
+    }
+
+    fn waiting(&self, t: &Ticket, session: &str) -> Option<WaitingOn> {
+        let queue = self.sessions.get(session)?;
+        if let Some(why) = queue.gone {
+            return Some(fact(
+                WaitingKind::SessionGone,
+                format!("Session {session} {why}"),
+                format!("{session} {why}: it needs restarting, or handing to another session."),
+            ));
+        }
+        let position = self.positions.get(t.slug.as_str())?;
+        let head = queue.head;
+        let head_name = name_of(head);
+        let place = if queue.waiting > 1 {
+            format!(", {position} of {} in its queue", queue.waiting)
+        } else {
+            String::new()
+        };
+        Some(WaitingOn {
+            kind: WaitingKind::Queued,
+            text: format!("Queued behind {head_name} · {}", head.title),
+            detail: format!(
+                "{session} runs {head_name} first: this one starts once it closes{place}."
+            ),
+            ticket: Some(head.slug.clone()),
+            card: None,
+        })
+    }
 }
 
 /// The checks that failed on the own head of `newest`, the ticket's newest live slot, while it prepares, is ready or
@@ -438,19 +476,18 @@ fn slot_red_fact(
     )))
 }
 
-fn session_gone(db: &Db, key: &str, session: &str, now: f64) -> Result<Option<WaitingOn>, Error> {
-    let row = read_session(db, key, session)?;
-    let why = match row {
-        None => "is gone",
-        Some(s) if s.retired_ts.is_some() => "retired",
-        Some(s) if s.gone_ts.is_some_and(|g| now - g >= GONE_SECONDS) => "ended",
-        Some(_) => return Ok(None),
-    };
-    Ok(Some(fact(
-        WaitingKind::SessionGone,
-        format!("Session {session} {why}"),
-        format!("{session} {why}: it needs restarting, or handing to another session."),
-    )))
+fn session_gone_reason(
+    db: &Db,
+    key: &str,
+    session: &str,
+    now: f64,
+) -> Result<Option<&'static str>, Error> {
+    Ok(match read_session(db, key, session)? {
+        None => Some("is gone"),
+        Some(s) if s.retired_ts.is_some() => Some("retired"),
+        Some(s) if s.gone_ts.is_some_and(|g| now - g >= GONE_SECONDS) => Some("ended"),
+        Some(_) => None,
+    })
 }
 
 /// The slots in their base, then those a merge train carries, then those that landed with one.
@@ -836,18 +873,61 @@ mod tests {
     #[test]
     fn a_ticket_behind_its_sessions_head_is_queued_behind_it_by_id_and_title() {
         let db = fresh();
+        ticket(&db, "third", "O", Some("Ann"), 0.25);
+        ticket(&db, "tasks-row-summary-wrap", "N", Some("Ann"), 0.25);
         ticket(&db, "tasks-state-chips", "M", Some("Ann"), 0.0);
-        ticket(&db, "tasks-row-summary-wrap", "N", Some("Ann"), 10.0);
-        ticket(&db, "third", "O", Some("Ann"), 20.0);
+        ticket(&db, "bob-first", "B", Some("Bob"), 0.0);
+        ticket(&db, "bob-second", "C", Some("Bob"), 0.25);
+        ticket(&db, "closed", "D", Some("Ann"), -1.0);
+        set(&db, "closed", "closed_ts", &T0);
+
         let n = of(&db, "tasks-row-summary-wrap");
         assert_eq!(n.kind, WaitingKind::Queued);
         assert_eq!(n.text, "Queued behind M · Title of tasks-state-chips");
         assert_eq!(n.ticket.as_deref(), Some("tasks-state-chips"));
+        assert_eq!(
+            n.detail,
+            "Ann runs M first: this one starts once it closes, 1 of 2 in its queue."
+        );
         assert!(of(&db, "third").detail.contains("2 of 2 in its queue"));
         assert_eq!(
-            of(&db, "tasks-state-chips").kind,
-            WaitingKind::Unknown,
-            "the head itself is not queued"
+            waiting_on_one(&db, KEY, "tasks-row-summary-wrap", NOW).unwrap(),
+            Some(n)
+        );
+        assert_eq!(of(&db, "bob-second").ticket.as_deref(), Some("bob-first"));
+
+        set(&db, "tasks-state-chips", "closed_ts", &T0);
+        set(&db, "tasks-row-summary-wrap", "id", &Option::<String>::None);
+        assert_eq!(of(&db, "tasks-row-summary-wrap").kind, WaitingKind::Unknown);
+        let promoted = of(&db, "third");
+        assert_eq!(
+            promoted.text,
+            "Queued behind tasks-row-summary-wrap · Title of tasks-row-summary-wrap"
+        );
+        assert_eq!(
+            promoted.detail,
+            "Ann runs tasks-row-summary-wrap first: this one starts once it closes."
+        );
+        assert_eq!(
+            waiting_on_one(&db, KEY, "third", NOW).unwrap(),
+            Some(promoted)
+        );
+        assert_eq!(
+            waiting_on_one(&db, KEY, "tasks-state-chips", NOW).unwrap(),
+            None
+        );
+
+        db.conn()
+            .execute(
+                "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name='Ann'",
+                params![T0, KEY],
+            )
+            .unwrap();
+        let retired = of(&db, "third");
+        assert_eq!(retired.kind, WaitingKind::SessionGone);
+        assert_eq!(
+            waiting_on_one(&db, KEY, "third", NOW).unwrap(),
+            Some(retired)
         );
     }
 

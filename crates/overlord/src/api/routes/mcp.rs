@@ -351,8 +351,8 @@ async fn call_tool(
             stdin: built.stdin,
             ..Inputs::default()
         },
-        rpc: None,
         hand: crate::approvals::Hand::Token,
+        ..Invocation::default()
     };
     let verbs = Arc::clone(&call.deps.verbs);
     let words = built.argv;

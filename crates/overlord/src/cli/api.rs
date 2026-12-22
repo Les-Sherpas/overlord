@@ -19,16 +19,25 @@ fn routed(path: &str, key: &str) -> Result<String, Error> {
     if !path.starts_with('/') {
         return Err(Error::refused(format!("the path starts with /: {path}")));
     }
-    let under = if path == "/healthz" || path.starts_with("/api/") {
-        path.to_owned()
-    } else {
-        format!("/api{path}")
-    };
-    Ok(if under.contains('?') {
-        under
-    } else {
-        format!("{under}?project={}", encode_uri_component(key))
-    })
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut under = String::new();
+    if route != "/healthz" && !route.starts_with("/api/") {
+        under.push_str("/api");
+    }
+    under.push_str(route);
+    under.push('?');
+    if !query.is_empty() {
+        under.push_str(query);
+        if url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "project") {
+            return Ok(under);
+        }
+        if !query.ends_with('&') {
+            under.push('&');
+        }
+    }
+    under.push_str("project=");
+    under.push_str(&encode_uri_component(key));
+    Ok(under)
 }
 
 /// Runs on the client: GETs `path` from overlordd as the client's own token proves it (a session's reads only the

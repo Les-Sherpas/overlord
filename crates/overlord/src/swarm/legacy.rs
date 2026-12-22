@@ -10,11 +10,9 @@ use super::sessions_life::retire_home;
 /// A legacy row: workspace, name, profile word, pane, brief.
 type Row = (String, String, String, Option<String>, Option<String>);
 
-/// Retire every legacy scout and triager row: close its home, delete its brief
-/// (`retire_home`), then `forget` its pane in the hosting, whatever the close did (a stop that failed, or a step before
-/// it, leaves the hosted entry that the boot's resume would relaunch), then delete the row. A step that fails is logged
-/// and the row still goes: a row left would come back as a bare session. Answers `"<workspace> <name>"` per row
-/// deleted; none on a second run.
+/// Retire every legacy scout and triager row: try to close its home and delete its brief (`retire_home`), logging
+/// any error. Even if that fails, `forget` its hosted pane and delete the row so boot cannot resume it as a bare
+/// session. Answers `"<workspace> <name>"` per row deleted; none on a second run.
 pub async fn retire_legacy_roles(
     s: &Swarm,
     forget: &(dyn Fn(&str) + Send + Sync),

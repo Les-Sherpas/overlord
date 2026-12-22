@@ -137,6 +137,7 @@ impl World {
             } else {
                 crate::approvals::Hand::Token
             },
+            ..Invocation::default()
         };
         tokio::task::spawn_blocking(move || {
             let (mut out, mut err) = (Vec::new(), Vec::new());

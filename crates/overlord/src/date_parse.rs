@@ -42,16 +42,6 @@ pub fn cursor_of(epoch: f64) -> String {
     py_float_repr(epoch)
 }
 
-/// `datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")`. A timestamp no `Date` holds (where
-/// `toISOString` throws) is the empty string.
-#[cfg(test)]
-pub fn utc_day(ts: f64) -> String {
-    iso_millis(ts)
-        .ok()
-        .and_then(|text| text.get(..10).map(str::to_owned))
-        .unwrap_or_default()
-}
-
 /// `datetime.fromtimestamp(ts, timezone.utc).isoformat()`, with `Z` for `+00:00`. A timestamp no `Date` holds is the
 /// empty string.
 #[cfg(test)]

@@ -165,8 +165,9 @@ pub async fn connect_mimic(env: &Env, url: &str, key: &str) -> Result<(), Error>
             config.url
         )));
     }
+    let writing = crate::models_file::writing();
     keep_pair(env, &config)?;
-    crate::mimic::models_yml::write_listed(env, &config.url, &listed)?;
+    crate::mimic::models_yml::write_listed_locked(env, &config.url, &listed, writing)?;
     Ok(())
 }
 

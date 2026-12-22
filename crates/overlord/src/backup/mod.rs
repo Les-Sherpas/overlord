@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::config::daemon::{backup_target, configured_backup_target};
 use crate::secrets::age::identities;
 use snapshot::{SnapshotSources, integrity};
-use transport::{TRANSFER_TIMEOUT, rsync, split_target};
+use transport::split_target;
 
 /// Failed runs in a row before the main session is told: one failure is a blip the next retry may clear.
 pub const FAILING_RUNS: i64 = 3;
@@ -379,9 +379,7 @@ fn fetch(exec: &dyn Exec, source: &str, dir: &Path) -> Result<PathBuf, Failure> 
     let (host, path) = split_target(source);
     let enc = dir.join(path.rsplit('/').next().unwrap_or("archive"));
     if let Some(host) = host {
-        let from = format!("{host}:{path}");
-        let enc_text = enc.to_string_lossy();
-        transport::run(exec, rsync(&[&from, &enc_text]), TRANSFER_TIMEOUT)?;
+        transport::download(exec, &host, &path, &enc)?;
     } else {
         fs::copy(&path, &enc).map_err(|e| io_at(Path::new(&path), &e))?;
     }

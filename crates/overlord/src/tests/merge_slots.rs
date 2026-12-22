@@ -1,7 +1,7 @@
 //! CLI tests for `overlord merge order|attach|update|review|cancel|status|plan|call|extend|revoke|train …`: the merge slots through the CLI client and its verb server in this process, with a fake `gh`.
 
 use crate::locks::lock;
-use crate::tests::verb_support;
+use crate::tests::{rest_fake::PrSource as _, verb_support};
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -68,11 +68,14 @@ struct Suite {
     world: World,
 }
 
+type PrReadHook = (String, i64, Box<dyn FnOnce() + Send>);
+
 /// `gh` on overlordd's host: `auth token`, `pr view` from the pull requests a test wrote with [`FakeGh::set`], and
 /// `api …/git/trees/<sha>` from the trees it wrote with [`FakeGh::set_tree`] (any other: [`ordinary_tree`]).
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct FakeGh {
     views: Mutex<BTreeMap<String, Value>>,
+    after_pr_read: Mutex<Option<PrReadHook>>,
     /// `gh api repos/<repo>` replies, by lowercased `owner/repo`.
     repos: Mutex<BTreeMap<String, Value>>,
     /// `gh api repos/<repo>/git/trees/<sha>?recursive=1` replies, by sha.
@@ -88,6 +91,12 @@ struct FakeGh {
     /// The repositories, lowercased `owner/repo`, that run no CI: `gh api graphql`'s CI read (`gh::base_ci_evidence`)
     /// shows no CI configuration and no check on their base. Any other holds `.github/workflows`.
     no_ci: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl std::fmt::Debug for FakeGh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeGh").finish_non_exhaustive()
+    }
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -114,6 +123,15 @@ fn tree_of(files: &[&str]) -> Value {
 }
 
 impl FakeGh {
+    /// Interleave a local change after GitHub has taken a snapshot, before the verb can use it.
+    fn after_pr_read(&self, repo: &str, pr: i64, hook: impl FnOnce() + Send + 'static) {
+        assert!(
+            lock(&self.after_pr_read)
+                .replace((repo.to_lowercase(), pr, Box::new(hook)))
+                .is_none()
+        );
+    }
+
     /// The pull request `number` of `repo` as `gh pr view` shows it from now on.
     fn set(&self, repo: &str, number: i64, view: Value) {
         lock(&self.views).insert(format!("{}#{number}", repo.to_lowercase()), view);
@@ -151,9 +169,23 @@ impl FakeGh {
 /// The REST reads (`merge::gh_rest`) answered from the pull requests and repositories a test wrote.
 impl crate::tests::rest_fake::PrSource for FakeGh {
     fn view(&self, repo: &str, number: i64) -> Option<Value> {
-        lock(&self.views)
-            .get(&format!("{}#{number}", repo.to_lowercase()))
-            .cloned()
+        let repo = repo.to_lowercase();
+        let view = lock(&self.views).get(&format!("{repo}#{number}")).cloned();
+        let hook = {
+            let mut hook = lock(&self.after_pr_read);
+            if hook
+                .as_ref()
+                .is_some_and(|(r, pr, _)| *r == repo && *pr == number)
+            {
+                hook.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, _, hook)) = hook {
+            hook();
+        }
+        view
     }
     fn on_branch(&self, repo: &str, branch: &str) -> Vec<Value> {
         let prefix = format!("{}#", repo.to_lowercase());
@@ -224,9 +256,7 @@ impl Exec for FakeGh {
                 }
             }
             ["gh", "pr", "view", number, "--repo", repo, ..] => {
-                // GitHub resolves owner/repo whatever their case.
-                let key = format!("{}#{number}", repo.to_lowercase());
-                match lock(&self.views).get(&key) {
+                match number.parse().ok().and_then(|pr| self.view(repo, pr)) {
                     Some(view) => Program::ok(view.to_string()),
                     None => Program::code(1).with_err(format!(
                         "GraphQL: Could not resolve to a PullRequest with the number of {number}."
@@ -1070,9 +1100,15 @@ fn a_slot_holds_one_pull_request_and_a_pull_request_rides_one_slot() {
         "{}",
         taken.out
     );
-    // A cancelled slot frees its pull request.
+    // A claim created only by the cancelled slot now follows the new slot; the original ticket no longer owns it.
     assert_eq!(s.cancel(first).code, 0);
-    assert_eq!(s.attach(second, 10).code, 0);
+    let attached = s.attach(second, 10);
+    assert_eq!(attached.code, 0, "{}\n{}", attached.out, attached.err);
+    let db = s.db();
+    let owner = crate::store::task_links::owner(&db, KEY, REPO, 10).unwrap();
+    assert_eq!(owner.as_deref(), Some("fix-two"));
+    let links = crate::store::task_links::links_of(&db, KEY, "fix-two").unwrap();
+    assert_eq!(links.first().and_then(|link| link.slot_no), Some(second));
 }
 
 #[test]
@@ -1292,6 +1328,108 @@ fn a_ticket_attaches_each_pull_request_of_its_own_set_and_no_other() {
             .contains("is a pull request of ticket fix-two, not of fix-one"),
         "{}",
         theirs.out
+    );
+}
+
+#[test]
+fn a_first_attach_cannot_take_another_tickets_unslotted_pr_but_its_owner_can() {
+    use crate::merge::slots::{count_events, event_kind::ATTACHED};
+    use crate::store::task_links::{self, How, Row};
+    use overlord_core::github::PrState;
+
+    let s = Suite::new();
+    s.pr_body(REPO, 10, "OPEN", "main", SHA, "Ticket: fix-one");
+    let db = s.db();
+    let repo_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let discovery = Row {
+        slug: "fix-two",
+        repo: REPO,
+        pr: 10,
+        state: PrState::Open,
+        head: "pr-10",
+        how: How::Branch,
+        slot_no: None,
+        repo_id: Some(repo_id),
+    };
+    task_links::upsert(&db, KEY, &discovery, T0).unwrap();
+    let owned = task_links::links_of(&db, KEY, "fix-two").unwrap();
+    let link = owned.first().unwrap();
+    let link_id = link.link_id;
+    assert_eq!(link.slot_no, None);
+
+    let other_ticket = Row {
+        slug: "fix-one",
+        state: PrState::Closed,
+        head: "different-head",
+        ..discovery
+    };
+    task_links::upsert(&db, KEY, &other_ticket, T0 + 1.0).unwrap();
+    assert_eq!(task_links::links_of(&db, KEY, "fix-two").unwrap(), owned);
+    assert_eq!(task_links::primary_pr(&db, KEY, "fix-one").unwrap(), None);
+
+    let slot = s.order("fix-one", &["--branch", "pr-10"]).slot();
+    let ordered = s.slot(slot);
+    let pending = task_links::pending_of_slot(&db, KEY, slot)
+        .unwrap()
+        .unwrap();
+    let refused = s.attach(slot, 10);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused
+            .error()
+            .contains("is a pull request of ticket fix-two, not of fix-one"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.slot(slot), ordered);
+    assert_eq!(
+        task_links::pending_of_slot(&db, KEY, slot).unwrap(),
+        Some(pending)
+    );
+    assert_eq!(task_links::links_of(&db, KEY, "fix-two").unwrap(), owned);
+    assert_eq!(count_events(&db, KEY, slot, ATTACHED).unwrap(), 0);
+
+    let owner_slot = s.order("fix-two", &["--branch", "pr-10"]).slot();
+    // Even the same ticket cannot bind a PR link to the slot using a different repository id.
+    let different_repo = Row {
+        repo_id: Some(repo_id + 1),
+        ..discovery
+    };
+    let refused = task_links::attach_link(&db, KEY, owner_slot, &different_repo, T0).unwrap_err();
+    assert!(refused.message().contains("different repository"));
+    assert!(
+        task_links::pending_of_slot(&db, KEY, owner_slot)
+            .unwrap()
+            .is_some()
+    );
+
+    let attached = s.attach(owner_slot, 10);
+    assert_eq!(attached.code, 0, "{}{}", attached.out, attached.err);
+    assert_eq!(
+        task_links::link_of_slot(&db, KEY, owner_slot).unwrap(),
+        Some(link_id)
+    );
+    let identity: (String, String, i64, String, i64) = db
+        .conn()
+        .query_row(
+            "SELECT slug, repo, pr, how, repo_id FROM task_links WHERE workspace=?1 AND link_id=?2",
+            rusqlite::params![KEY, link_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        identity,
+        (
+            "fix-two".to_owned(),
+            STORED.to_owned(),
+            10,
+            "branch".to_owned(),
+            repo_id
+        )
+    );
+    assert_eq!(
+        task_links::pending_of_slot(&db, KEY, owner_slot).unwrap(),
+        None
     );
 }
 

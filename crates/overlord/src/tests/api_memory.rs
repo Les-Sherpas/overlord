@@ -92,13 +92,30 @@ async fn delete(t: &T, id: i64, who: &As) -> api_support::Answer {
 #[tokio::test]
 async fn without_a_query_the_rows_are_newest_first_and_the_source_filter_narrows_them() {
     let t = api();
+    t.db.conn()
+        .execute(
+            "INSERT INTO memory_docs (workspace, source, ref, text, ts)
+             VALUES (?, 'pin', 'historic#0', 'An old pin', 5)",
+            [KEY],
+        )
+        .unwrap();
     let page = rows(&t, "").await;
     assert_eq!(page["backend"], "local");
-    assert_eq!(sources(&page), ["retain", "subject", "note"]);
+    assert_eq!(page["docs"], 3);
+    assert_eq!(page["total"], 4);
+    assert_eq!(sources(&page), ["retain", "subject", "note", "pin"]);
     assert_eq!(page["rows"][0]["rank"], Value::Null);
+    let offset = rows(&t, "&offset=4").await;
+    assert_eq!(offset["docs"], 3);
+    assert_eq!(offset["total"], 4);
+    assert_eq!(offset["rows"], json!([]));
     let page = rows(&t, "&source=note,retain").await;
+    assert_eq!(page["docs"], 3);
+    assert_eq!(page["total"], 2);
     assert_eq!(sources(&page), ["retain", "note"]);
     let page = rows(&t, "&since=15&until=25").await;
+    assert_eq!(page["docs"], 3);
+    assert_eq!(page["total"], 1);
     assert_eq!(sources(&page), ["subject"]);
     let bad = get(&t.router, &format!("/api/memory?{P}&source=nope")).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
@@ -109,6 +126,8 @@ async fn a_query_is_ranked_by_the_shared_recall_with_each_hits_scores() {
     let t = api();
     let page = rows(&t, "&q=guard").await;
     assert_eq!(page["query"], "guard");
+    assert_eq!(page["docs"], 3);
+    assert_eq!(page["total"], 2);
     assert!(page["vector"].as_str().unwrap().starts_with("skipped"));
     assert_eq!(page["rows"].as_array().unwrap().len(), 2);
     let first = &page["rows"][0];
@@ -124,6 +143,8 @@ async fn a_query_is_ranked_by_the_shared_recall_with_each_hits_scores() {
         .unwrap()["lexical"]
         .clone();
     let only_note = rows(&t, "&q=guard&source=note").await;
+    assert_eq!(only_note["docs"], 3);
+    assert_eq!(only_note["total"], 1);
     assert_eq!(sources(&only_note), ["note"]);
     assert_eq!(only_note["rows"][0]["lexical"], unfiltered_note);
 }

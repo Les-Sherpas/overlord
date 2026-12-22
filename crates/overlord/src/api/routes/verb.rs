@@ -54,8 +54,8 @@ async fn run_verb(call: Call, Json(body): Json<schema::VerbBody>) -> Result<Repl
     let invocation = Invocation {
         principal: Some(principal),
         inputs: inputs_of(&body)?,
-        rpc: None,
         hand,
+        ..Invocation::default()
     };
     let argv = body.argv;
     let verbs = Arc::clone(&call.deps.verbs);

@@ -7,7 +7,7 @@
 //! Each record becomes one or more [`Doc`]s, chunked to [`CHUNK_CHARS`] so one embedding covers one passage: the
 //! embedder reads at most 512 tokens and a whole brief would blur into one vector.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -66,21 +66,14 @@ pub struct Doc {
 pub fn chunks(text: &str, max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut current = String::new();
+    let mut current_chars = 0;
     for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-        let fits = current.chars().count() + 2 + paragraph.chars().count() <= max;
-        if !current.is_empty() && !fits {
-            out.push(std::mem::take(&mut current));
-        }
-        if paragraph.chars().count() <= max {
-            if !current.is_empty() {
-                current.push_str("\n\n");
-            }
-            current.push_str(paragraph);
-            continue;
-        }
         let mut rest = paragraph;
-        while rest.chars().count() > max {
-            let hard = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
+        while let Some((hard, _)) = rest.char_indices().nth(max) {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+                current_chars = 0;
+            }
             let cut = rest
                 .get(..hard)
                 .and_then(|head| head.rfind(char::is_whitespace))
@@ -90,7 +83,18 @@ pub fn chunks(text: &str, max: usize) -> Vec<String> {
             out.push(head.trim_end().to_owned());
             rest = tail.trim_start();
         }
-        rest.clone_into(&mut current);
+        let rest_chars = rest.chars().count();
+        if !current.is_empty() {
+            if current_chars + 2 + rest_chars > max {
+                out.push(std::mem::take(&mut current));
+                current_chars = 0;
+            } else {
+                current.push_str("\n\n");
+                current_chars += 2;
+            }
+        }
+        current.push_str(rest);
+        current_chars += rest_chars;
     }
     if !current.is_empty() {
         out.push(current);
@@ -187,30 +191,16 @@ pub fn record_docs(db: &Db, key: &str) -> Result<Vec<Doc>, Error> {
     Ok(docs)
 }
 
-/// The transcripts of the workspace's sessions that still exist: the file each of its sessions recorded
-/// (`sessions.session_file`), sorted. A transcript is only ever the workspace's own: it is named by its own session. A
-/// retired session's transcript stays in the corpus: the conversation is what a recall is for, and the corpus is
-/// bounded by age through the session-doc cap ([`super::store::prune`]), not by who is still running.
-pub fn session_files(db: &Db, key: &str) -> Result<Vec<PathBuf>, Error> {
+/// Exact paths recorded by the workspace's own sessions, including retired sessions. The index checks
+/// their availability separately; failure to access a path need not mean the transcript was removed.
+pub(super) fn session_files(db: &Db, key: &str) -> Result<Vec<String>, Error> {
     let mut stmt = db.conn().prepare(
         "SELECT DISTINCT session_file FROM sessions WHERE workspace=? AND session_file IS NOT NULL ORDER BY session_file",
     )?;
     let paths = stmt
-        .query_map([key], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(paths
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .collect())
-}
-
-/// The ref prefix of every doc of one transcript: its file name.
-pub fn session_prefix(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    format!("{name}:")
+        .query_map([key], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(paths)
 }
 
 /// Where a dispatch's prompt starts the block of recalled facts (`memory::hooks`, `hindsight::hooks`), which closes it.
@@ -245,14 +235,15 @@ fn message_text(entry: &serde_json::Map<String, Value>) -> Option<(String, Strin
     Some((role.to_owned(), text))
 }
 
-/// A transcript's user and assistant messages of at least [`SESSION_MESSAGE_MIN`] characters, as docs keyed
-/// `<file name>:<line>#<n>`; tool calls and their results are left out. An unreadable file gives none.
-pub fn session_docs(path: &Path) -> Vec<Doc> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let prefix = session_prefix(path);
-    let file_tag = format!("session-file:{}", prefix.trim_end_matches(':'));
+/// A transcript's qualifying user and assistant messages; tool calls and their results are left out.
+/// The store qualifies each `<file name>:<line>#<n>` label with the transcript's identity.
+pub(super) fn session_docs(path: &Path) -> std::io::Result<Vec<Doc>> {
+    let text = std::fs::read_to_string(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let file_tag = format!("session-file:{name}");
     let mut docs = Vec::new();
     for (line_no, line) in text.lines().enumerate() {
         let Some(entry) = as_entry(line) else {
@@ -269,14 +260,14 @@ pub fn session_docs(path: &Path) -> Vec<Doc> {
         let tags = vec![file_tag.clone(), format!("role:{role}")];
         docs.extend(record(
             Source::Session,
-            &format!("{prefix}{}", line_no + 1),
+            &format!("{name}:{}", line_no + 1),
             &format!("[session {role}]"),
             body,
             &tags,
             ts,
         ));
     }
-    docs
+    Ok(docs)
 }
 
 #[cfg(test)]
@@ -294,6 +285,16 @@ mod tests {
         assert!(cut.iter().all(|c| c.chars().count() <= 12));
         assert_eq!(chunks("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
         assert_eq!(chunks(" \n\n ", 10), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unicode_splits_preserve_whitespace_boundaries_and_pack_the_tail() {
+        assert_eq!(chunks("éβ猫🦀λδжöß", 4), ["éβ猫🦀", "λδжö", "ß"]);
+        assert_eq!(chunks("αβ\u{2003}猫δжλ", 4), ["αβ", "猫δжλ"]);
+        assert_eq!(
+            chunks("αβ\n猫δжλ🦀öß\n\nη", 5),
+            ["αβ", "猫δжλ🦀", "öß\n\nη"]
+        );
     }
 
     #[test]
@@ -339,7 +340,7 @@ mod tests {
         ];
         let path = dir.path().join("1_u.jsonl");
         std::fs::write(&path, lines.join("\n")).unwrap();
-        let docs = session_docs(&path);
+        let docs = session_docs(&path).unwrap();
         let refs: Vec<&str> = docs.iter().map(|d| d.reference.as_str()).collect();
         assert_eq!(refs, vec!["1_u.jsonl:2#0", "1_u.jsonl:5#0"]);
         assert_eq!(docs[1].text, format!("[session assistant]\n{long} done"));
@@ -350,11 +351,16 @@ mod tests {
             ),
             "the brief"
         );
-        assert_eq!(session_docs(&dir.path().join("missing.jsonl")).len(), 0);
+        assert_eq!(
+            session_docs(&dir.path().join("missing.jsonl"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 
     #[test]
-    fn only_the_transcripts_the_workspace_sessions_recorded_and_that_exist_are_its_own() {
+    fn only_paths_recorded_by_the_workspace_are_its_transcripts() {
         let (db, key) = test_db();
         let root = tempfile::tempdir().unwrap();
         let (mine, gone) = (
@@ -381,6 +387,12 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(session_files(&db, &key).unwrap(), vec![mine]);
+        assert_eq!(
+            session_files(&db, &key).unwrap(),
+            [
+                gone.to_str().unwrap().to_owned(),
+                mine.to_str().unwrap().to_owned()
+            ]
+        );
     }
 }

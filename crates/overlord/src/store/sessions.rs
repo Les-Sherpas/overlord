@@ -691,6 +691,35 @@ pub fn retire_node_session(db: &Db, key: &str, name: &str, now: f64) -> Result<(
     Ok(())
 }
 
+/// Whether this exact node still owns the live workspace member.
+pub(crate) fn is_node_member(db: &Db, key: &str, name: &str, node: &str) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace=? AND name=? AND node=? AND retired_ts IS NULL)",
+        [key, name, node],
+        |r| r.get(0),
+    )?)
+}
+
+/// Retire only the admitted CLI stop's current node membership, in its placement transaction.
+pub(crate) fn retire_node_session_in(
+    conn: &rusqlite::Connection,
+    key: &str,
+    name: &str,
+    node: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let retired = conn.execute(
+        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name=? AND node=? AND retired_ts IS NULL",
+        rusqlite::params![now, key, name, node],
+    )?;
+    if retired == 0 {
+        return Err(Error::refused(format!(
+            "{name}: node membership changed during the stop"
+        )));
+    }
+    Ok(())
+}
+
 /// Test fixture: record a worker at `now` and return it with its load.
 #[cfg(test)]
 pub fn add_worker(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<SessionLoad, Error> {

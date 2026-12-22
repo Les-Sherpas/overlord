@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use overlord_core::{Env, Error};
 use overlord_db::Db;
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::OptionalExtension as _;
 use serde::Deserialize;
 
 use super::client::{Caller, Request, Vigie};
@@ -44,9 +44,12 @@ impl CloseHook for LinkEvents {
         Box::pin(async move {
             let slug = &closed.ticket.slug;
             let now = swarm.now();
-            let closed_ts = record_of(&swarm.db(), key, slug)?.closed_ts.unwrap_or(now);
-            ticket_closed(swarm.db().conn(), &swarm.env, now, key, slug, closed_ts)?;
-            Ok(())
+            let db = swarm.db();
+            db.atomically(|| {
+                let closed_ts = record_of(&db, key, slug)?.closed_ts;
+                ticket_closed(db.conn(), &swarm.env, now, key, slug, closed_ts)?;
+                Ok(())
+            })
         })
     }
 }
@@ -56,27 +59,6 @@ impl CloseHook for LinkEvents {
 struct Link {
     workspace: String,
     slug: String,
-}
-
-/// When ticket `slug` of `workspace` closed, by Overlord's own record: its `closed_ts`, `now` for one that was deleted,
-/// none while it is open.
-fn closed_at(
-    conn: &Connection,
-    workspace: &str,
-    slug: &str,
-    now: f64,
-) -> Result<Option<f64>, Error> {
-    let row: Option<Option<f64>> = conn
-        .query_row(
-            "SELECT closed_ts FROM subjects WHERE workspace=? AND slug=?",
-            [workspace, slug],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(match row {
-        None => Some(now),
-        Some(closed_ts) => closed_ts,
-    })
 }
 
 /// The links Vigie holds open, from `GET /v1/links?open=1`.
@@ -100,8 +82,8 @@ async fn open_links(env: &Env) -> Result<Vec<Link>, Error> {
         .map_err(|e| Error::internal(format!("Vigie's links: {e}")))
 }
 
-/// One reconcile: `ticket.closed` queued for every link Vigie holds open whose ticket Overlord has closed or lost,
-/// once per ticket. The number of tickets queued.
+/// Ensure Vigie's open links to closed or missing tickets have an undelivered `ticket.closed`, once per ticket.
+/// Returns the number of new events queued.
 pub async fn reconcile(s: &Swarm) -> Result<usize, Error> {
     let links = open_links(&s.env).await?;
     let now = s.now();
@@ -110,8 +92,19 @@ pub async fn reconcile(s: &Swarm) -> Result<usize, Error> {
     s.db().tx(|conn| -> Result<usize, Error> {
         let mut queued = 0;
         for (workspace, slug) in &tickets {
-            if let Some(closed_ts) = closed_at(conn, workspace, slug, now)? {
-                ticket_closed(conn, &s.env, now, workspace, slug, closed_ts)?;
+            let record: Option<Option<f64>> = conn
+                .query_row(
+                    "SELECT closed_ts FROM subjects WHERE workspace=? AND slug=?",
+                    [workspace, slug],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let closed_ts = match record {
+                Some(None) => continue, // The ticket is still open.
+                Some(Some(ts)) => Some(ts),
+                None => None,
+            };
+            if ticket_closed(conn, &s.env, now, workspace, slug, closed_ts)?.is_some() {
                 queued += 1;
             }
         }

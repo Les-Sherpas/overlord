@@ -627,9 +627,13 @@ fn a_refused_start_says_where_the_node_stands_in_its_move_to_the_central_release
 mod node_send_reply {
     use std::time::Duration;
 
+    use overlord_core::exec::FakeExec;
+    use overlord_testkit::World;
     use serde_json::{Value, json};
+    use tokio::runtime::Handle;
 
     use super::*;
+    use crate::api::verbs::{ChildVerbs, Verbs};
     use crate::notice::RecordingNotify;
     use crate::rpc::remote::reply::{Delivery, REPLY_MAX_BYTES, reply_target, send, send_waiting};
 
@@ -683,9 +687,18 @@ mod node_send_reply {
     /// Send `text` to N as `delivery` says, through a recording notify.
     async fn send_to_n(rig: &Rig, delivery: Delivery) -> Arc<RecordingNotify> {
         let notify = Arc::new(RecordingNotify::default());
-        send(&rig.routed, notify.clone(), "N", "which tables?", delivery)
-            .await
-            .unwrap();
+        let reply_runtime =
+            matches!(delivery, Delivery::Prompt { reply_to: Some(_) }).then(Handle::current);
+        send(
+            &rig.routed,
+            notify.clone(),
+            "N",
+            "which tables?",
+            delivery,
+            reply_runtime.as_ref(),
+        )
+        .await
+        .unwrap();
         notify
     }
 
@@ -695,6 +708,38 @@ mod node_send_reply {
 
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_node_reply_reaches_the_recipient_after_the_dispatched_verb_returns() {
+        let rig = rig().await;
+        running_session(&rig).await;
+        let world = World::new();
+        let host = Arc::new(rig.routed.clone());
+        let verbs = ChildVerbs::with_exec(&world.env, Arc::new(FakeExec::new()), host);
+        let sent = tokio::task::spawn_blocking(move || {
+            let argv = ["node", "send", "N", "which tables?", "--reply-to", "A"].map(str::to_owned);
+            verbs.run(&argv)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            sent,
+            json!({ "sent": "N", "node": LAPTOP, "reply_to": "A" })
+        );
+
+        // No answer exists until after ChildVerbs has joined the verb thread and its runtime has shut down.
+        agent_event(&rig, 2, prompt_message_end());
+        agent_event(&rig, 3, assistant_message_end("the tables are x and y"));
+        agent_event(&rig, 4, json!({ "type": "agent_end" }));
+        until(|| {
+            rig.local_rpc.lock().unwrap().calls.iter().any(|call| {
+                call == "prompt A [node-reply] N answered\nfrom N\n\nthe tables are x and y"
+            })
+        })
+        .await;
+        rig.node.abort();
     }
 
     #[tokio::test]
@@ -780,6 +825,7 @@ mod node_send_reply {
             Delivery::Prompt {
                 reply_to: Some("A".to_owned()),
             },
+            Some(&Handle::current()),
             Duration::from_millis(300),
         )
         .await

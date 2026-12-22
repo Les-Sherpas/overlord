@@ -8,7 +8,10 @@
 //! The chantiers markdown: what the card lists, that a tick changes one line and nothing else, where the line lands in
 //! the done file, and that a file changed under the card is refused rather than overwritten.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::sync::{Mutex, TryLockError, mpsc};
+use std::time::Duration;
 
 use super::markdown::{
     done_chantiers, open_chantiers, ticket_ref, titles, with_added_step, with_done_step,
@@ -19,6 +22,28 @@ use super::{Files, add_step, check_path, check_section, finish_step, restore_ste
 const DAY: jiff::civil::Date = jiff::civil::date(2026, 12, 17);
 
 const FILE: &str = "# Chantiers\n# a comment\n\n## SEO\n- [~] Réoptimiser les pages · 40%\n- [ ] Corriger le gabarit\n- [x] Déjà fait\ntexte libre\n\n## Vide\n- [x] Tout est fait\n\n## PBN\n  - [ ] Étape indentée\n";
+
+thread_local! {
+    static FILE_LOCK_CONTENDED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static DONE_READ: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn signal_file_lock_contention(mutex: &Mutex<()>) {
+    FILE_LOCK_CONTENDED.with(|hook| {
+        if hook.borrow().is_some()
+            && matches!(mutex.try_lock(), Err(TryLockError::WouldBlock))
+            && let Some(run) = hook.take()
+        {
+            run();
+        }
+    });
+}
+
+pub(super) fn after_finish_reads_done() {
+    if let Some(run) = DONE_READ.with(RefCell::take) {
+        run();
+    }
+}
 
 fn files_in(dir: &Path) -> Files {
     Files {
@@ -58,26 +83,123 @@ fn finishing_a_step_moves_it_between_the_files_and_creates_the_done_file() {
 }
 
 #[test]
-fn a_symlinked_chantiers_file_stays_a_link_and_its_target_is_written() {
+fn moving_and_restoring_a_step_preserves_distinct_symlinks() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("real.md");
-    std::fs::write(&target, "## A\n- [ ] un\n- [ ] deux\n").unwrap();
+    let done_target = dir.path().join("real-done.md");
+    let original = "## A\n- [ ] un\n- [ ] deux\n";
+    std::fs::write(&target, original).unwrap();
+    std::fs::write(&done_target, "## A\n").unwrap();
     let files = Files {
         chantiers: dir.path().join("link.md"),
         done: dir.path().join("done.md"),
     };
     std::os::unix::fs::symlink(&target, &files.chantiers).unwrap();
+    std::os::unix::fs::symlink(&done_target, &files.done).unwrap();
     finish_step(&files, "A", "un", DAY).unwrap();
-    assert!(
-        std::fs::symlink_metadata(&files.chantiers)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
         "## A\n- [ ] deux\n"
     );
+    assert_eq!(
+        std::fs::read_to_string(&done_target).unwrap(),
+        "## A\n- [x] un · fait 17/12\n"
+    );
+    restore_step(&files, "A", "un", "- [ ] un", 0).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&done_target).unwrap(), "## A\n");
+    for link in [&files.chantiers, &files.done] {
+        assert!(std::fs::symlink_metadata(link).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn finishing_two_steps_at_once_keeps_both_in_the_done_file() {
+    const WAIT: Duration = Duration::from_secs(5);
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path());
+    std::fs::write(&files.chantiers, "## A\n- [ ] one\n- [ ] two\n").unwrap();
+
+    std::thread::scope(|s| {
+        let (first_read, first_read_rx) = mpsc::channel();
+        let (finish_first, finish_first_rx) = mpsc::channel();
+        let first = s.spawn(|| {
+            DONE_READ.set(Some(Box::new(move || {
+                first_read.send(()).unwrap();
+                finish_first_rx.recv_timeout(WAIT).unwrap();
+            })));
+            finish_step(&files, "A", "one", DAY)
+        });
+        first_read_rx.recv_timeout(WAIT).unwrap();
+
+        let (second_reached, second_reached_rx) = mpsc::channel();
+        let (finish_second, finish_second_rx) = mpsc::channel();
+        let second = s.spawn(|| {
+            let contended = second_reached.clone();
+            FILE_LOCK_CONTENDED.set(Some(Box::new(move || contended.send(()).unwrap())));
+            DONE_READ.set(Some(Box::new(move || {
+                // In the broken implementation the second writer gets a stale snapshot instead
+                // of waiting for the lock. Either way let the first writer finish before it writes.
+                second_reached.send(()).unwrap();
+                finish_second_rx.recv_timeout(WAIT).unwrap();
+            })));
+            finish_step(&files, "A", "two", DAY)
+        });
+        second_reached_rx.recv_timeout(WAIT).unwrap();
+        finish_first.send(()).unwrap();
+        first.join().unwrap().unwrap();
+        finish_second.send(()).unwrap();
+        second.join().unwrap().unwrap();
+    });
+
+    assert_eq!(std::fs::read_to_string(&files.chantiers).unwrap(), "## A\n");
+    assert_eq!(
+        std::fs::read_to_string(&files.done).unwrap(),
+        "## A\n- [x] two · fait 17/12\n- [x] one · fait 17/12\n"
+    );
+}
+
+#[test]
+fn aliased_files_are_refused_without_changing_either_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let chantiers = dir.path().join("chantiers.md");
+    let symlink = dir.path().join("symlink.md");
+    let hardlink = dir.path().join("hardlink.md");
+    let original = "## A\n- [ ] open\n- [x] done\n";
+    std::fs::write(&chantiers, original).unwrap();
+    std::os::unix::fs::symlink(&chantiers, &symlink).unwrap();
+    std::fs::hard_link(&chantiers, &hardlink).unwrap();
+
+    for done in [chantiers.clone(), symlink, hardlink] {
+        let files = Files {
+            chantiers: chantiers.clone(),
+            done,
+        };
+        for error in [
+            finish_step(&files, "A", "open", DAY).unwrap_err(),
+            restore_step(&files, "A", "done", "- [ ] done", 0).unwrap_err(),
+            add_step(&files, "A", "new", DAY).unwrap_err(),
+        ] {
+            assert!(error.message().contains("must not point to the same file"));
+        }
+        assert_eq!(std::fs::read_to_string(&files.chantiers).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&files.done).unwrap(), original);
+    }
+}
+
+#[test]
+fn finishing_refuses_a_done_path_that_becomes_an_alias_when_its_parent_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files {
+        chantiers: dir.path().join("chantiers.md"),
+        done: dir.path().join("new/../chantiers.md"),
+    };
+    let original = "## A\n- [ ] open\n";
+    std::fs::write(&files.chantiers, original).unwrap();
+
+    let error = finish_step(&files, "A", "open", DAY).unwrap_err();
+    assert!(error.message().contains("must not point to the same file"));
+    assert_eq!(std::fs::read_to_string(&files.chantiers).unwrap(), original);
 }
 
 #[test]

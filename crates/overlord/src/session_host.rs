@@ -149,6 +149,10 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     fn start<'a>(&'a self, pane: &'a str, launch: &'a Launch) -> BoxFuture<'a, ()>;
     /// Stop the session of `pane` and close its home, as the session ends; the host's error message, or `None`.
     fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
+    /// Close the home and confirm it is gone. Unlike `stop`, success cannot mean only delivery.
+    fn close_home<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, &'static str> {
+        Box::pin(close_synchronous_home(self, pane))
+    }
     /// Stop the session of `pane` to start it again on the same session file: what the host keeps for the session
     /// (its temp directory) stays; the host's error message, or `None`.
     fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
@@ -228,6 +232,24 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
         let _ = session;
         Box::pin(async { Ok(()) })
     }
+}
+
+async fn close_synchronous_home(
+    host: &(impl SessionHost + ?Sized),
+    pane: &str,
+) -> Result<&'static str, Error> {
+    if !host.homes().await?.contains_key(pane) {
+        return Ok("already gone");
+    }
+    if let Some(error) = host.stop(pane).await? {
+        return Err(Error::refused(format!("{pane}: stop refused: {error}")));
+    }
+    if host.homes().await?.contains_key(pane) {
+        return Err(Error::refused(format!(
+            "{pane}: home still open after stop"
+        )));
+    }
+    Ok("ok")
 }
 
 /// What a session's agent is doing, as its pane reports it.
@@ -340,6 +362,15 @@ impl SessionHost for RpcHost {
 
     fn stop<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
         self.backend.stop(pane)
+    }
+
+    fn close_home<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, &'static str> {
+        Box::pin(async move {
+            if is_main_pane(&lock(&self.db), pane)? {
+                return Err(Error::refused("refused: main session home"));
+            }
+            self.backend.close_local_home(pane).await
+        })
     }
 
     fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {

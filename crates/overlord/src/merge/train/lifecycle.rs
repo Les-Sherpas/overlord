@@ -20,14 +20,7 @@ use crate::store::sessions::{GONE_SECONDS, read_session};
 pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Train, Error> {
     // The slot's own train, else the train of its pull request: a pull request that comes back on a new slot (the
     // old one cancelled, or closed and reopened) is the same train, and `merge_train_pr` allows one row per pull request.
-    let found = match train_of_slot_no(db, key, slot.slot_no)? {
-        Some(row) => Some(row),
-        None => match slot.pr {
-            Some(pr) => train_of_pr(db, key, &slot.repo, pr)?,
-            None => None,
-        },
-    };
-    if let Some(row) = found {
+    if let Some(row) = train_matching_slot(db, key, slot)? {
         // A cancelled or closed train attached again is the same pull request's train again.
         if row.state == TrainState::Ended || row.slot_no != Some(slot.slot_no) {
             let state = if row.state == TrainState::Ended {
@@ -69,9 +62,15 @@ pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result
     })
 }
 
-/// [`ensure_train_of_slot`] in its own transaction: a pull request becomes a train the moment something is put on it.
-pub fn ensure_train_for_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Train, Error> {
-    db.tx(|_| ensure_train_of_slot(db, key, slot, now))
+/// The row of this slot or its PR, without creating, reopening or repointing the train.
+pub(crate) fn train_matching_slot(db: &Db, key: &str, slot: &Slot) -> Result<Option<Train>, Error> {
+    if let Some(row) = train_of_slot_no(db, key, slot.slot_no)? {
+        return Ok(Some(row));
+    }
+    match slot.pr {
+        Some(pr) => train_of_pr(db, key, &slot.repo, pr),
+        None => Ok(None),
+    }
 }
 
 /// A train as a slot (for the notices that speak of one): the slot of its own pull request, else its driver's slot.

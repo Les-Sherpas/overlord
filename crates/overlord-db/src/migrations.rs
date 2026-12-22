@@ -1598,7 +1598,130 @@ END;",
     // (its job died) or `skipped` (too large to review). `report` is the reviewer's JSON, `error` why it failed or was
     // skipped.
     &|c: &Connection| c.execute_batch(MERGE_HEAD_REVIEWS_TABLE),
+    // 142: give each indexed transcript path an opaque id, preserving attributable chunks and their vectors.
+    &memory_file_identities,
 ];
+
+/// Keep cursor SQL compatible with the installed predecessor, which writes only `size, mtime` and
+/// deletes by `(workspace, path)`. A basename shared by paths does not identify its chunks' owner.
+fn memory_file_identities(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE new_memory_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace TEXT NOT NULL REFERENCES workspaces(key),
+            path TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            mtime REAL NOT NULL,
+            qualified INTEGER NOT NULL DEFAULT 0 CHECK (qualified IN (0, 1)),
+            UNIQUE (workspace, path)
+         );
+         INSERT INTO new_memory_files (workspace, path, size, mtime)
+           SELECT workspace, path, size, mtime FROM memory_files ORDER BY workspace, path;
+         DROP TABLE memory_files;
+         ALTER TABLE new_memory_files RENAME TO memory_files;
+         CREATE TRIGGER memory_files_stamp_changed AFTER UPDATE OF size, mtime ON memory_files
+           WHEN NEW.qualified = 1 BEGIN
+             UPDATE memory_files SET qualified=0 WHERE id=NEW.id;
+           END;
+         CREATE TRIGGER memory_files_removed AFTER DELETE ON memory_files BEGIN
+           DELETE FROM memory_docs WHERE workspace=OLD.workspace AND source='session'
+             AND ref>=('@' || OLD.id || '/') AND ref<('@' || OLD.id || '0');
+         END;
+         CREATE INDEX memory_docs_legacy_candidates ON memory_docs (workspace, ref)
+           WHERE source='session' AND instr(ref, '/')=0;
+         CREATE VIEW memory_legacy_session_docs AS
+           WITH labels AS (
+             SELECT id, workspace, ref, rtrim(ref, '0123456789#') AS prefix
+             FROM memory_docs WHERE source='session' AND instr(ref, '/')=0
+           ), suffixes AS (
+             SELECT id, workspace, ref, substr(prefix, 1, length(prefix)-1) AS name,
+                    substr(ref, length(prefix)+1) AS suffix
+             FROM labels WHERE length(prefix)>1 AND substr(prefix, -1)=':'
+           ), parts AS (
+             SELECT id, workspace, ref, name, substr(suffix, 1, instr(suffix, '#')-1) AS line,
+                    substr(suffix, instr(suffix, '#')+1) AS chunk
+             FROM suffixes WHERE instr(suffix, '#')>0
+           )
+           SELECT id, workspace, ref, name FROM parts
+           WHERE line GLOB '[1-9]*' AND line NOT GLOB '*[^0-9]*'
+             AND (chunk='0' OR (chunk GLOB '[1-9]*' AND chunk NOT GLOB '*[^0-9]*'));",
+    )?;
+
+    // The old first read wrote docs before its cursor. Include registered paths even when
+    // there's no cursor, without opening files or guessing from their basename alone.
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut stmt = c.prepare(
+        "SELECT workspace, path, id FROM memory_files
+         UNION ALL
+         SELECT s.workspace, s.session_file, NULL FROM sessions s
+         WHERE s.session_file IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM memory_files f WHERE f.workspace=s.workspace AND f.path=s.session_file
+         ) GROUP BY s.workspace, s.session_file",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (workspace, path, id) = row?;
+        if let Some(name) = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            groups
+                .entry((workspace, name.to_owned()))
+                .or_default()
+                .push((path, id));
+        }
+    }
+
+    let mut legacy = BTreeMap::<_, Vec<_>>::new();
+    let mut stmt = c.prepare("SELECT workspace, name, id FROM memory_legacy_session_docs")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (group, id) = row?;
+        legacy.entry(group).or_default().push(id);
+    }
+
+    let mut reserve = c.prepare(
+        "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, 0, 0) RETURNING id",
+    )?;
+    let mut qualify =
+        c.prepare("UPDATE memory_docs SET ref='@' || ?1 || '/' || ref WHERE id=?2")?;
+    let mut mark = c.prepare("UPDATE memory_files SET qualified=1 WHERE id=?")?;
+    for (group, paths) in groups {
+        let docs = legacy.remove(&group);
+        let (workspace, _) = group;
+        if let [(path, id)] = paths.as_slice() {
+            let id = match id {
+                Some(id) => {
+                    mark.execute([id])?;
+                    *id
+                }
+                None if docs.is_some() => reserve.query_row([&workspace, path], |r| r.get(0))?,
+                None => continue,
+            };
+            for doc in docs.into_iter().flatten() {
+                qualify.execute([id, doc])?;
+            }
+        } else if docs.is_some() {
+            for (path, id) in paths {
+                if id.is_none() {
+                    reserve.query_row([&workspace, &path], |r| r.get::<_, i64>(0))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Step 141's table ([`MIGRATIONS`]' comment).
 pub const MERGE_HEAD_REVIEWS_TABLE: &str = "CREATE TABLE merge_head_reviews (
@@ -5922,6 +6045,67 @@ fn shared_parts_stacks(
 mod tests {
     use super::{croner_schedule, edit_table_sql, jinja_tags, rename_placeholders};
     use rusqlite::Connection;
+
+    #[test]
+    fn step_142_rekeys_attributable_chunks_without_rereading_and_keeps_ambiguous_chunks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        crate::migrate(&conn, &super::MIGRATIONS[..141]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 1, 1);
+             INSERT INTO memory_files (workspace, path, size, mtime) VALUES
+               ('/w', '/synthetic/absent/chat%.jsonl', 80, 5),
+               ('/w', '/synthetic/a/chat%.jsonl:extra', 81, 6),
+               ('/w', '/synthetic/b/chat%.jsonl:extra', 82, 7);
+             INSERT INTO memory_docs (id, workspace, source, ref, text, ts, embedding, embedding_model) VALUES
+               (10, '/w', 'session', 'chat%.jsonl:1#0', 'old cinnamon', 5, X'0000803F', 'fake'),
+               (20, '/w', 'session', 'chat%.jsonl:extra:1#0', 'old vanilla', 6, X'0000803F', 'fake');",
+        )
+        .unwrap();
+        crate::migrate(&conn, super::MIGRATIONS).unwrap();
+        let (file_id, size, needs_read): (i64, i64, bool) = conn
+            .query_row(
+                "SELECT id, size, qualified=0 FROM memory_files
+                 WHERE path='/synthetic/absent/chat%.jsonl'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((size, needs_read), (80, false));
+        let get_hit = |word| -> (i64, String, String) {
+            conn.query_row(
+                "SELECT d.id, d.ref, hex(d.embedding) FROM memory_fts
+                 JOIN memory_docs d ON d.id=memory_fts.rowid WHERE memory_fts MATCH ?",
+                [word],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            get_hit("cinnamon"),
+            (
+                10,
+                format!("@{file_id}/chat%.jsonl:1#0"),
+                "0000803F".to_owned()
+            )
+        );
+        assert_eq!(
+            get_hit("vanilla"),
+            (
+                20,
+                "chat%.jsonl:extra:1#0".to_owned(),
+                "0000803F".to_owned()
+            )
+        );
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM memory_files WHERE qualified=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 2);
+    }
 
     #[test]
     fn step_138_clears_open_session_turn_started_cards_and_drops_will_not_fire() {

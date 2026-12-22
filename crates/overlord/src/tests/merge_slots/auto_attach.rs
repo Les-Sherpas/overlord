@@ -5,6 +5,9 @@
 use super::*;
 
 use crate::merge::attach::{AttachCtx, attach_found};
+use crate::merge::slots::{count_events, event_kind::ATTACHED};
+use crate::merge::train::{carried_prs, train_of_pr};
+use crate::store::history;
 use crate::tests::notice_support::{Told, body};
 
 impl Suite {
@@ -118,6 +121,77 @@ async fn the_open_pull_request_of_a_slots_branch_attaches_itself_and_its_session
     );
 }
 
+#[test]
+fn reattaching_a_cancelled_slots_pr_moves_its_checks_and_records_the_new_owner() {
+    use crate::merge::ci::slot_ci;
+    use crate::store::{task_link_checks, task_links};
+
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let first = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(first, 10).code, 0);
+    let db = s.db();
+    let original = task_links::links_of(&db, KEY, "fix-one").unwrap()[0].link_id;
+
+    s.pr(REPO, 20, "OPEN", "main", HEAD20);
+    let newer = s.order("fix-one", &["--branch", "pr-20"]).slot();
+    assert_eq!(s.attach(newer, 20).code, 0);
+    let links = task_links::links_of(&db, KEY, "fix-one").unwrap();
+    assert!(
+        links
+            .iter()
+            .any(|link| link.pr == Some(20) && link.link_id > original)
+    );
+
+    db.conn()
+        .execute(
+            "INSERT INTO task_link_checks (workspace, link_id, head, name, state, url, since, step)
+             VALUES (?1, ?2, ?3, 'rust', 'fail', 'https://ci.example/head', ?4, 'test')",
+            rusqlite::params![KEY, original, SHA, T0],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, url, since)
+             VALUES (?1, ?2, 'queue', ?3, 'rust', 'pending', 'https://ci.example/queue', ?4)",
+            rusqlite::params![KEY, original, HEAD20, T0],
+        )
+        .unwrap();
+    let previous_ci = slot_ci(&db, KEY, first).unwrap().unwrap();
+    assert_eq!(previous_ci.red_since, Some(T0));
+
+    assert_eq!(s.cancel(first).code, 0);
+    let replacement = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(replacement, 10).code, 0);
+
+    let links = task_links::links_of(&db, KEY, "fix-two").unwrap();
+    assert_eq!(
+        (links[0].link_id, links[0].slot_no),
+        (original, Some(replacement))
+    );
+    let current_ci = slot_ci(&db, KEY, replacement).unwrap().unwrap();
+    assert_eq!(current_ci.red, previous_ci.red);
+    assert_eq!(current_ci.red_since, previous_ci.red_since);
+    let from = ["fix-one".to_owned()];
+    let to = ["fix-two".to_owned()];
+    assert!(
+        !task_link_checks::checks_of_tasks(&db, KEY, &from)
+            .unwrap()
+            .contains_key(&original)
+    );
+    let head_checks = task_link_checks::checks_of_tasks(&db, KEY, &to).unwrap();
+    assert_eq!(head_checks[&original].1[0].step.as_deref(), Some("test"));
+    let trunk_checks = task_link_checks::trunk_of_tasks(&db, KEY, &to).unwrap();
+    assert_eq!(trunk_checks[&original][0].sha, HEAD20);
+    assert_eq!(trunk_checks[&original][0].checks[0].since, T0);
+    for slug in ["fix-one", "fix-two"] {
+        let page = history::page(&db, KEY, slug, None, history::PAGE_DEFAULT).unwrap();
+        assert!(page.entries.iter().any(|entry| {
+            entry.kind == "pr_opened" && entry.data.as_ref().is_some_and(|data| data["pr"] == 10)
+        }));
+    }
+}
+
 #[tokio::test]
 async fn a_refused_attach_is_told_once_per_reason_the_link_waits_and_the_fix_attaches_it() {
     let s = Suite::new();
@@ -152,4 +226,55 @@ async fn a_refused_attach_is_told_once_per_reason_the_link_waits_and_the_fix_att
         .attach_found_at(1, T0 + 180.0, &[("feat/fix-one", 10)])
         .await;
     assert_eq!(attached.and_then(|a| a.pr), Some(10));
+}
+
+#[tokio::test]
+async fn invalid_carriages_roll_back_auto_attach_and_the_corrected_train_retries() {
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let carriage = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(carriage, 10).code, 0);
+    let slot = s.order("fix-two", &["--branch", "pr-20"]).slot();
+    let ordered = s.slot(slot);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #999\n");
+
+    let (none, sent) = s.attach_found_at(slot, T0 + 60.0, &[("pr-20", 20)]).await;
+    assert!(none.is_none());
+    let refused = to(&sent, ANN);
+    assert_eq!(refused.len(), 1, "{sent:?}");
+    assert!(body(&refused[0]).contains(&format!("{STORED}#999 has no slot")));
+    assert!(to(&sent, ORCH).is_empty(), "{sent:?}");
+
+    let db = s.db();
+    assert_eq!(s.slot(slot), ordered);
+    assert_eq!(s.links("fix-two"), ["pending pr-20 pr=- slot=2 merge-slot"]);
+    assert_eq!(count_events(&db, KEY, slot, ATTACHED).unwrap(), 0);
+    assert!(
+        history::page(&db, KEY, "fix-two", None, history::PAGE_DEFAULT)
+            .unwrap()
+            .entries
+            .iter()
+            .all(|e| e.kind != "pr_opened")
+    );
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+
+    // This refusal occurs after #10 has been registered provisionally, not just before registration.
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #20\n");
+    let (none, sent) = s.attach_found_at(slot, T0 + 120.0, &[("pr-20", 20)]).await;
+    assert!(none.is_none());
+    assert!(sent.iter().any(|m| body(m).contains("cannot carry itself")));
+    assert_eq!(s.slot(slot), ordered);
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+    assert_eq!(count_events(&db, KEY, carriage, "carried").unwrap(), 0);
+
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let (attached, _) = s.attach_found_at(slot, T0 + 180.0, &[("pr-20", 20)]).await;
+    let attached = attached.expect("the corrected train attaches on the same pending slot");
+    assert_eq!(
+        (attached.pr, attached.state.as_str()),
+        (Some(20), "preparing")
+    );
+    assert_eq!(s.links("fix-two"), ["open pr-20 pr=20 slot=2 merge-slot"]);
+    assert_eq!(count_events(&db, KEY, slot, ATTACHED).unwrap(), 1);
+    assert_eq!(carried_prs(&db, KEY, REPO, 20).unwrap(), [10]);
 }

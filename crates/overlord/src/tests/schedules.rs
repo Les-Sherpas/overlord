@@ -18,7 +18,7 @@ use crate::rpc::BoxFuture;
 use crate::store::stored::store_value;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::verb_support;
-use overlord_core::exec::{Call, Exec};
+use overlord_core::exec::{Call, Exec, Ran};
 use overlord_core::{Env, Error, FakeClock, RealExec};
 use overlord_db::Db;
 use overlord_testkit::World;
@@ -204,6 +204,46 @@ fn worker(name: &str, repo: Option<&str>) -> ScheduleDraft {
         profile: "worker".to_owned(),
         repo: repo.map(str::to_owned),
         ..draft(name)
+    }
+}
+
+/// Interleave another operation exactly when the caller reaches its first command.
+pub(super) struct OnExec<E, F> {
+    inner: E,
+    once: Mutex<Option<F>>,
+}
+
+impl<E, F> OnExec<E, F> {
+    pub(super) fn new(inner: E, once: F) -> Self {
+        Self {
+            inner,
+            once: Mutex::new(Some(once)),
+        }
+    }
+}
+
+impl<E, F> std::fmt::Debug for OnExec<E, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnExec").finish_non_exhaustive()
+    }
+}
+
+impl<E: Exec, F: FnOnce() + Send> Exec for OnExec<E, F> {
+    fn run(&self, call: &Call) -> Ran {
+        if let Some(once) = self.once.lock().unwrap().take() {
+            once();
+        }
+        self.inner.run(call)
+    }
+
+    fn run_async<'a>(
+        &'a self,
+        call: &'a Call,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Ran> + Send + 'a>> {
+        if let Some(once) = self.once.lock().unwrap().take() {
+            once();
+        }
+        self.inner.run_async(call)
     }
 }
 
@@ -632,6 +672,43 @@ fn a_worker_schedule_with_no_repo_where_the_workspace_names_none_is_refused_at_a
         fx.app.to_str(),
         "a refused edit changes nothing"
     );
+}
+
+#[test]
+fn an_edit_resolving_a_repo_cannot_overwrite_a_recreated_schedule() {
+    let fx = Fx::new();
+    let original = worker("fixes", Some("app"));
+    let added = user::add(&fx.db, fx.repos(), KEY, &original, &Author::User, T0).unwrap();
+    // Use another connection, as a sibling CLI process would; same name, clock, repo, and role.
+    let other =
+        Mutex::new(Db::open(&overlord_db::path_in(&fx.world.state_dir()), &fx.world.env).unwrap());
+    let repos = fx.repos();
+    let exec = OnExec::new(RealExec::new(fx.world.env.clone()), || {
+        user::remove(&other.lock().unwrap(), KEY, "fixes").unwrap();
+        user::add(&other, repos, KEY, &original, &Author::User, T0).unwrap();
+    });
+    let refused = user::edit(
+        &fx.db,
+        RepoLookup {
+            exec: &exec,
+            env: &fx.world.env,
+        },
+        KEY,
+        "fixes",
+        &ScheduleChange {
+            title: Some("Title from the old edit".to_owned()),
+            ..ScheduleChange::default()
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("changed while its repository was being resolved")
+    );
+    assert_eq!(user::show(&fx.db(), KEY, "fixes").unwrap(), added);
 }
 
 // system rows

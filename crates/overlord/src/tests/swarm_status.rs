@@ -541,8 +541,10 @@ async fn close_home_never_closes_the_mains_and_says_what_happened() {
         "already gone"
     );
     assert_eq!(
-        close_home(host, Some("Lead"), Some("Lead")).await.unwrap(),
-        "refused: main session home"
+        close_home(host, Some("Lead"), Some("Lead"))
+            .await
+            .unwrap_err(),
+        Error::refused("refused: main session home")
     );
     assert_eq!(
         close_home(host, Some("Ann"), Some("Lead")).await.unwrap(),
