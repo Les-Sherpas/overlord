@@ -26,7 +26,10 @@ pub async fn fetch_catalog(env: &Env) -> Result<Vec<CatalogEntry>, Error> {
 
 /// Check a launch selector against OMP before committing a workspace or schedule to it. Do not accept a tail
 /// match: the caller passes the original selector to OMP, so another provider's matching suffix proves nothing.
-pub(crate) async fn check_launch_selector(env: &Env, selector: &str) -> Result<(), Error> {
+pub(crate) async fn check_launch_selector(
+    env: &Env,
+    selector: &str,
+) -> Result<SessionModel, Error> {
     let entries: Vec<_> = fetch_catalog(env)
         .await?
         .into_iter()
@@ -49,15 +52,50 @@ pub(crate) async fn check_launch_selector(env: &Env, selector: &str) -> Result<(
             repr(selector)
         )));
     }
+    let levels = entries
+        .iter()
+        .find(|(entry, _)| entry == key)
+        .map(|(_, levels)| levels.as_slice());
+    require_launch_model(key, effort, levels)?;
+    Ok(SessionModel {
+        model: key.to_owned(),
+        thinking: effort
+            .filter(|level| *level != "inherit")
+            .map(str::to_owned),
+    })
+}
+
+/// Verify a stored model and effort independently. A literal `id:effort` must never stand in for `id`.
+pub(crate) async fn check_launch_choice(env: &Env, choice: &SessionModel) -> Result<(), Error> {
+    let entry = fetch_catalog(env)
+        .await?
+        .into_iter()
+        .find(|entry| entry.key() == choice.model);
+    require_launch_model(
+        &choice.model,
+        choice.thinking.as_deref(),
+        entry.as_ref().map(|entry| entry.thinking.as_slice()),
+    )
+}
+
+fn require_launch_model(
+    model: &str,
+    effort: Option<&str>,
+    levels: Option<&[String]>,
+) -> Result<(), Error> {
+    let Some(levels) = levels else {
+        return Err(Error::refused(format!(
+            "unknown model {}: no exact provider/id in OMP's catalog",
+            repr(model)
+        )));
+    };
     if let Some(effort) = effort
         && !matches!(effort, "auto" | "inherit" | "off")
-        && !entries
-            .iter()
-            .any(|(entry, levels)| entry == key && levels.iter().any(|level| level == effort))
+        && !levels.iter().any(|level| level == effort)
     {
         return Err(Error::refused(format!(
             "model {} does not offer effort {}",
-            repr(key),
+            repr(model),
             repr(effort)
         )));
     }

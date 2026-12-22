@@ -1213,6 +1213,7 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
             slug: Some("s1".to_owned()),
             configured: Some("fake/own".to_owned()),
             back: "fake/own".to_owned(),
+            back_effort: None,
             model: "fake/fallback".to_owned(),
             reason: "refusal: blocked".to_owned(),
             since: T0,
@@ -1233,7 +1234,14 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
     );
     assert_eq!(
         session_load(&db, KEY, "Ann", T0).unwrap().model.as_deref(),
-        Some("fake/one:high")
+        Some("fake/one")
+    );
+    assert_eq!(
+        session_load(&db, KEY, "Ann", T0)
+            .unwrap()
+            .model_effort
+            .as_deref(),
+        Some("high")
     );
     assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
     assert_eq!(

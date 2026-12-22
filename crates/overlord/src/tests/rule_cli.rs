@@ -338,7 +338,8 @@ async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_s
     assert!(out.pending.is_empty());
     let rpc = f.rpc.lock().unwrap();
     assert!(rpc.calls.iter().any(|c| c == "start Ann"));
-    assert_eq!(rpc.specs[0]["model"], selector);
+    assert_eq!(rpc.specs[0]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(rpc.specs[0]["thinking"], "high");
     drop(rpc);
     assert!(f.notice("Ann").is_none());
 }

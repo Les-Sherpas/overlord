@@ -30,6 +30,7 @@ use super::worktree::{Worktree, discard_worktree, ticket_worktree};
 use crate::locks::lock;
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::projects::{ProjectPick, check_pick, project_of_ticket};
 use crate::store::sessions::{require_live, session_load};
 use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
@@ -300,6 +301,16 @@ pub async fn dispatch(
     key: &str,
     d: &Dispatch<'_>,
 ) -> Result<Value, Error> {
+    dispatch_with_model(s, exec, key, d, None).await
+}
+
+pub(crate) async fn dispatch_with_model(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+    model: Option<&SessionModel>,
+) -> Result<Value, Error> {
     let repo = validate_dispatch(s, exec, key, d)?;
     let todos = if d.todos.is_empty() {
         Vec::new()
@@ -342,6 +353,7 @@ pub async fn dispatch(
         exec,
         key,
         d,
+        model,
         todos: &todos,
         handoff: &handoff,
     };
@@ -387,6 +399,7 @@ struct Job<'j> {
     exec: &'j dyn Exec,
     key: &'j str,
     d: &'j Dispatch<'j>,
+    model: Option<&'j SessionModel>,
     /// The Vigie todos the ticket links ([`resolved_todos`]).
     todos: &'j [String],
     /// The handoff of the ticket it follows, at the end of the start prompt.
@@ -455,9 +468,14 @@ async fn session_for(
         inputs: d.placement,
         replica,
     };
-    let model = d
-        .model
-        .or_else(|| d.custom.and_then(|c| c.model.as_deref()));
+    let model = job.model.cloned().or_else(|| {
+        d.model
+            .or_else(|| d.custom.and_then(|c| c.model.as_deref()))
+            .map(|model| SessionModel {
+                model: model.to_owned(),
+                thinking: None,
+            })
+    });
     match spawn_ticket_session(s, key, model, d.profile, d.custom, Some(placing)).await {
         Ok(spawned) => {
             let on_node = spawned.node.map(|node| NodePlace {

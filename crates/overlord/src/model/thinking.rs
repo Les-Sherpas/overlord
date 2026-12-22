@@ -11,13 +11,14 @@ pub enum ThinkingLevel {
     High,
     Xhigh,
     Max,
+    Persistent,
     #[default]
     Auto,
 }
 
 impl ThinkingLevel {
-    /// Every level, in the agent's order (`ConfiguredThinkingLevel`): `inherit` … `max`, then `auto`.
-    pub const ALL: [ThinkingLevel; 9] = [
+    /// Every configured OMP level, with `inherit` for an unset effort.
+    pub const ALL: [ThinkingLevel; 10] = [
         ThinkingLevel::Inherit,
         ThinkingLevel::Off,
         ThinkingLevel::Minimal,
@@ -26,6 +27,7 @@ impl ThinkingLevel {
         ThinkingLevel::High,
         ThinkingLevel::Xhigh,
         ThinkingLevel::Max,
+        ThinkingLevel::Persistent,
         ThinkingLevel::Auto,
     ];
 
@@ -40,6 +42,7 @@ impl ThinkingLevel {
             ThinkingLevel::High => "high",
             ThinkingLevel::Xhigh => "xhigh",
             ThinkingLevel::Max => "max",
+            ThinkingLevel::Persistent => "persistent",
             ThinkingLevel::Auto => "auto",
         }
     }

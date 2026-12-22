@@ -1604,6 +1604,13 @@ END;",
     &merge_slot_numbers,
     // 144: distinguish a ticket's incarnation and each successive holder assignment.
     &ticket_assignments,
+    // 145: live model choices already know the exact provider/id; their configured effort is not part of that id.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN model_effort TEXT;
+             ALTER TABLE model_overrides ADD COLUMN back_effort TEXT;",
+        )
+    },
 ];
 
 /// Keep the token beside the ticket, but maintain it at the subject write boundary so an already-open predecessor

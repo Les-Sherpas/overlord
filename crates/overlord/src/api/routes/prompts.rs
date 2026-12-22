@@ -638,6 +638,7 @@ fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
         ThinkingLevel::High => schema::EffortV1::High,
         ThinkingLevel::Xhigh => schema::EffortV1::Xhigh,
         ThinkingLevel::Max => schema::EffortV1::Max,
+        ThinkingLevel::Persistent => schema::EffortV1::Persistent,
         ThinkingLevel::Auto => schema::EffortV1::Auto,
         ThinkingLevel::Inherit => {
             return Err(Error::internal(
@@ -656,6 +657,7 @@ const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
         schema::EffortV1::High => ThinkingLevel::High,
         schema::EffortV1::Xhigh => ThinkingLevel::Xhigh,
         schema::EffortV1::Max => ThinkingLevel::Max,
+        schema::EffortV1::Persistent => ThinkingLevel::Persistent,
         schema::EffortV1::Auto => ThinkingLevel::Auto,
     }
 }

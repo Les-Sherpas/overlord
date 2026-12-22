@@ -33,11 +33,11 @@ use crate::model::thinking::ThinkingLevel;
 use crate::profile::Role;
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::Backend;
+use crate::rpc::supervisor::configured_thinking;
 use crate::store::overrides::{drop_override, override_of};
-use crate::store::sessions::{find_session, set_session_file};
+use crate::store::sessions::{find_session, set_session_file, write_model};
 use crate::swarm::brief::session_prompt_path;
 use crate::swarm::panes::{brief_dir, session_home};
-use crate::swarm::set_model::persist_model;
 
 /// The most files `GET /files` answers.
 const MAX_FILES: usize = 50;
@@ -428,13 +428,20 @@ async fn session_model(
         .rpc
         .set_model(&rec.name, &picked, thinking, body.role.as_deref())
         .await?;
+    let db = call.deps.db();
+    write_model(
+        &db,
+        &rec.workspace,
+        &rec.name,
+        Some(&picked),
+        thinking.filter(|level| *level != "inherit"),
+    )?;
+    // A model picked by hand ends any temporary provider fallback.
+    drop_override(&db, &rec.workspace, &rec.name)?;
     let stored = match thinking {
         Some(level) => format!("{picked}:{level}"),
         None => picked.into_owned(),
     };
-    persist_model(&call.deps.db(), &rec.workspace, &rec.name, &stored)?;
-    // A model picked by hand is permanent: the provider fallback's temporary override is over.
-    drop_override(&call.deps.db(), &rec.workspace, &rec.name)?;
     Ok(ok(schema::ModelSet {
         session: rec.name,
         model: stored.clone(),
@@ -511,14 +518,12 @@ async fn set_thinking(
         level: wire_name(&body.level),
     };
     let rpc = &call.deps.rpc;
-    let applied = |data: &Value| state_of(data).and_then(|(level, model)| level.zip(model));
-    let answer = rpc.command(&rec.name, &command).await?;
-    let effective = match applied(&answer) {
-        Some(effective) => Some(effective),
-        // Older nodes answer the mutation alone; read its effective level before storing it.
-        None => applied(&rpc.command(&rec.name, &AgentCommand::GetState).await?),
-    };
-    let Some((level, model)) = effective else {
+    let mut state = rpc.command(&rec.name, &command).await?;
+    // Older nodes answer the mutation alone; read the resulting state before storing it.
+    if !state.is_object() || state.get("model").is_none() {
+        state = rpc.command(&rec.name, &AgentCommand::GetState).await?;
+    }
+    let Some((Some(level), Some(model))) = state_of(&state) else {
         return Err(Error::refused(format!(
             "rpc {}: get_state did not report the effective model and thinking level",
             rec.name
@@ -528,8 +533,13 @@ async fn set_thinking(
     let db = call.deps.db();
     // An effort change on a temporary fallback must not pin that provider as the session's own.
     if override_of(&db, &rec.workspace, &rec.name)?.is_none() {
-        let selector = format!("{}:{level}", model.ref_);
-        persist_model(&db, &rec.workspace, &rec.name, &selector)?;
+        write_model(
+            &db,
+            &rec.workspace,
+            &rec.name,
+            Some(&model.ref_),
+            configured_thinking(&state),
+        )?;
     }
     Ok(ok(schema::ThinkingSet {
         session: rec.name,

@@ -148,7 +148,7 @@ impl Backend for FakeBackend {
         ready(self.record(json!(["rename", session, label])))
     }
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
-        ready(self.record(json!(["start", format!("{spec:?}")])))
+        ready(self.record(json!(["start", spec])))
     }
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         ready(self.record(json!(["stop", session])).map(|()| None))

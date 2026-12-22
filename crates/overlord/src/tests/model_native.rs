@@ -26,7 +26,7 @@ use crate::memory::embed::embedder_for;
 use crate::model::{Omp, OneShot};
 use crate::rpc::fake::FakeHost;
 use crate::session_host::RpcHost;
-use crate::store::sessions::{read_session, set_model};
+use crate::store::sessions::{read_session, write_model};
 use crate::swarm::fallback::{FallbackOps, SwarmFallback, fallback_model};
 use crate::vigie::inference;
 
@@ -181,6 +181,10 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
         &catalog,
         json!({"models": [{
             "provider": "openai-codex", "id": "gpt-6.1-terra", "thinking": ["high"]
+        }, {
+            "provider": "openrouter", "id": "other/base", "thinking": ["high"]
+        }, {
+            "provider": "openrouter", "id": "other/base:high", "thinking": []
         }]})
         .to_string(),
     )
@@ -191,7 +195,7 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     let host = FakeHost::new();
     host.rpc().child("p1");
     let db = f.open_db();
-    set_model(&db, KEY, "Ann", Some("mimic/auto")).unwrap();
+    write_model(&db, KEY, "Ann", Some("openrouter/other/base"), Some("high")).unwrap();
     set_setting(
         &db,
         &f.env,
@@ -208,20 +212,24 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     let fallback = SwarmFallback { swarm: &swarm };
     let stored = fallback_model(&db, KEY).unwrap().unwrap();
     assert_eq!(fallback.resolve(&stored).await.unwrap(), MODEL);
-    fallback.move_to(KEY, "Ann", &stored).await.unwrap();
+    fallback.move_to(KEY, "Ann", &stored, None).await.unwrap();
     assert!(
         host.rpc()
             .calls
             .contains(&format!("setModel p1 {MODEL} high"))
     );
-    assert_eq!(
-        read_session(&db, KEY, "Ann")
-            .unwrap()
-            .unwrap()
-            .model
-            .as_deref(),
-        Some("mimic/auto")
+    fallback
+        .move_to(KEY, "Ann", "openrouter/other/base", Some("high"))
+        .await
+        .unwrap();
+    assert!(
+        host.rpc()
+            .calls
+            .contains(&"setModel p1 openrouter/other/base high".to_owned())
     );
+    let row = read_session(&db, KEY, "Ann").unwrap().unwrap();
+    assert_eq!(row.model.as_deref(), Some("openrouter/other/base"));
+    assert_eq!(row.model_effort.as_deref(), Some("high"));
 }
 
 #[tokio::test]

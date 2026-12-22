@@ -1044,6 +1044,10 @@ export interface SpawnSpec {
   };
   label?: string | null;
   model?: string | null;
+  /**
+   * Configured thinking selector, separate from the model. When absent, the model may be a legacy selector.
+   */
+  thinking?: string | null;
   restore?: string | null;
   /**
    * The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only

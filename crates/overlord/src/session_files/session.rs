@@ -18,6 +18,16 @@ pub struct SessionModel {
     pub thinking: Option<String>,
 }
 
+impl SessionModel {
+    /// A legacy selector or a diagnostic label, not a way to launch an exact model with an effort.
+    pub(crate) fn label(&self) -> String {
+        match &self.thinking {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
+        }
+    }
+}
+
 /// An optional string field: `Ok(None)` when absent, `Err` when present but not a string (`null` too unless
 /// `nullable`).
 fn optional_str(o: &Map<String, Value>, key: &str, nullable: bool) -> Result<Option<String>, ()> {

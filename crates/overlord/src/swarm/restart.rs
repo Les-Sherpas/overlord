@@ -21,7 +21,7 @@ use crate::config::stored::{
 };
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
-use crate::role_models::launch_model;
+use crate::role_models::launch_choice;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{self, assert_session, main_session, read_session};
 use crate::store::stored::stored_int;
@@ -128,9 +128,11 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
             main_detail(replaced),
         ));
     }
-    if !spec.model.is_empty() {
-        check_launch_selector(&s.env, spec.model).await?;
-    }
+    let model = if spec.model.is_empty() {
+        None
+    } else {
+        Some(check_launch_selector(&s.env, spec.model).await?)
+    };
     reserve(&s.db(), &main_session)?;
     if let Some(replaced) = &replaced
         && let Some(refused) = s.host.stop(replaced).await?
@@ -151,7 +153,7 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
         MainLaunch {
             cwd: &cwd,
             session: &main_session,
-            model: spec.model,
+            model: model.as_ref(),
             label: workspace_name.as_deref(),
             name: None,
             restore: None,
@@ -288,7 +290,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         let workspace = read_workspace(&db, key)?;
         let model = match sessions::main_model(&db, key)? {
             Some(model) => Some(model),
-            None => launch_model(&db, key, Profile::Lead)?,
+            None => launch_choice(&db, key, Profile::Lead)?,
         };
         (workspace, model)
     };
@@ -304,7 +306,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         MainLaunch {
             cwd: &cwd,
             session: &main,
-            model: model.as_deref().unwrap_or_default(),
+            model: model.as_ref(),
             label: None,
             name: None,
             restore: Some(&file),

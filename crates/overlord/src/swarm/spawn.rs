@@ -17,7 +17,8 @@ use super::names::pick_name;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
-use crate::role_models::launch_model;
+use crate::role_models::launch_choice;
+use crate::session_files::session::SessionModel;
 use crate::session_host::{Home, PROGRAM};
 use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
@@ -49,7 +50,7 @@ pub struct LaunchOptions {
     pub key: String,
     pub name: String,
     pub label: String,
-    pub model: Option<String>,
+    pub model: Option<SessionModel>,
     /// The workspace's directory a special role starts in; a session starts in its own (`session_dir`).
     pub cwd: Option<String>,
     /// The workspace row; read when none.
@@ -156,7 +157,8 @@ pub async fn launch_session(
                 profile: Some(o.profile.profile()),
                 main: false,
                 brief: Some(&brief),
-                model: o.model.clone(),
+                model: o.model.as_ref().map(|m| m.model.clone()),
+                thinking: o.model.as_ref().and_then(|m| m.thinking.clone()),
                 cwd: is_session.then(|| dir.clone()),
                 restore: None,
             },
@@ -178,7 +180,7 @@ pub struct Spawnable {
     /// The main session's name: the one every spawn serves.
     pub main: String,
     pub cwd: String,
-    pub model: Option<String>,
+    pub model: Option<SessionModel>,
 }
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
@@ -188,7 +190,7 @@ pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Er
     let db = s.db();
     let r = read_workspace(&db, key)?;
     let main = main_session(&db, key)?;
-    let model = launch_model(&db, key, profile)?;
+    let model = launch_choice(&db, key, profile)?;
     if main.home.as_deref().is_none_or(str::is_empty) {
         return Err(Error::refused(format!(
             "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
@@ -270,7 +272,13 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec.model.map(str::to_owned).or(r.model);
+    let model = spec
+        .model
+        .map(|model| SessionModel {
+            model: model.to_owned(),
+            thinking: None,
+        })
+        .or(r.model);
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),
@@ -302,7 +310,8 @@ pub async fn spawn_special(
                         pane: Some(&home.pane),
                         home: Some(&home.home),
                         brief: Some(brief),
-                        model: model.as_deref(),
+                        model: model.as_ref().map(|m| m.model.as_str()),
+                        model_effort: model.as_ref().and_then(|m| m.thinking.as_deref()),
                     },
                     now,
                 )?;
@@ -319,7 +328,7 @@ pub async fn spawn_special(
     );
     Ok(SpawnedSpecial {
         brief: launched.brief,
-        model: model.unwrap_or_default(),
+        model: model.as_ref().map_or_else(String::new, SessionModel::label),
         name,
         pane: launched.home.pane,
         home: launched.home.home,

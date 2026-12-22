@@ -725,6 +725,8 @@ pub enum ThinkingLevel {
     Xhigh,
     #[serde(rename = "max")]
     Max,
+    #[serde(rename = "persistent")]
+    Persistent,
     #[serde(rename = "auto")]
     Auto,
 }
@@ -2928,6 +2930,7 @@ pub enum EffortV1 {
     High,
     Xhigh,
     Max,
+    Persistent,
     Auto,
 }
 

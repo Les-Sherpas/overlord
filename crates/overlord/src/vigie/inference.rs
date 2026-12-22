@@ -6,7 +6,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, State, rejection::JsonRejection};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request as HttpRequest, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::daemon::LOOP_GRACE;
 use crate::model::gateway;
 
 const SOCKET_ENV: &str = "OVERLORD_VIGIE_OMP_SOCKET";
@@ -88,8 +90,10 @@ impl Server {
 
     pub(crate) async fn shutdown(mut self) {
         self.stop.cancel();
-        if let Err(e) = (&mut self.task).await {
-            tracing::warn!(error = %e, "Vigie inference listener failed");
+        match timeout(LOOP_GRACE, &mut self.task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(error = %e, "Vigie inference listener failed"),
+            Err(_) => tracing::warn!("Vigie inference listener did not stop within the grace"),
         }
     }
 }
@@ -207,11 +211,18 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({"error": {"message": message.into()}}))).into_response()
 }
 
-async fn infer(
-    State(state): State<Inference>,
-    request: Result<Json<Request>, JsonRejection>,
-) -> Response {
-    if let Err(e) = super::config::require_enabled(&state.env) {
+async fn infer(State(state): State<Inference>, request: HttpRequest) -> Response {
+    // Cancel both the body read and any gateway child started afterward.
+    tokio::select! {
+        biased;
+        () = state.stop.cancelled() => error(StatusCode::SERVICE_UNAVAILABLE, "Overlord is stopping"),
+        response = infer_request(&state.env, request) => response,
+    }
+}
+
+async fn infer_request(env: &Env, request: HttpRequest) -> Response {
+    let request = Json::<Request>::from_request(request, &()).await;
+    if let Err(e) = super::config::require_enabled(env) {
         return error(StatusCode::SERVICE_UNAVAILABLE, e.message());
     }
     let Json(request) = match request {
@@ -221,20 +232,17 @@ async fn infer(
     if let Err(why) = request.validate() {
         return error(StatusCode::BAD_REQUEST, why);
     }
-    let exec = RealExec::new(state.env.clone());
-    let running = gateway::infer(
+    let exec = RealExec::new(env.clone());
+    let reply = match gateway::infer(
         &exec,
-        &state.env,
+        env,
         gateway::Route::Responses,
         &request,
         TIMEOUT,
         MAX_OUTPUT_BYTES,
-    );
-    let reply = tokio::select! {
-        reply = running => reply,
-        () = state.stop.cancelled() => return error(StatusCode::SERVICE_UNAVAILABLE, "Overlord is stopping"),
-    };
-    let reply = match reply {
+    )
+    .await
+    {
         Ok(reply) => reply,
         Err(why) => return error(StatusCode::BAD_GATEWAY, why),
     };
@@ -246,4 +254,54 @@ async fn infer(
         return error(StatusCode::BAD_GATEWAY, why);
     }
     Json(reply.body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    use super::{Env, LOOP_GRACE, SOCKET_ENV, Server, timeout};
+
+    #[tokio::test]
+    async fn shutdown_cancels_incomplete_body() -> Result<(), Box<dyn std::error::Error>> {
+        const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+        const STOPPING: &[u8] = b"HTTP/1.1 503 ";
+
+        // Keep the socket path short even when the session's TMPDIR is long.
+        let dir = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")?;
+        let path = dir.path().join("vigie.sock");
+        let env = Env::empty().with(SOCKET_ENV, path.to_string_lossy());
+        let server = Server::start(&env)?.ok_or("Vigie inference socket was not configured")?;
+
+        timeout(LOOP_GRACE, async {
+            let mut client = UnixStream::connect(&path).await?;
+            client
+                .write_all(
+                    b"POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+                      Content-Length: 16\r\nExpect: 100-continue\r\n\r\n",
+                )
+                .await?;
+            // Hyper acknowledges only when the server starts reading the body.
+            let mut ack = [0; CONTINUE.len()];
+            client.read_exact(&mut ack).await?;
+            assert_eq!(ack, CONTINUE);
+            client.write_all(b"{").await?;
+
+            // Leave the client open without sending the rest of the body.
+            server.shutdown().await;
+            let mut status = [0; STOPPING.len()];
+            client.read_exact(&mut status).await?;
+            assert_eq!(status, STOPPING);
+            Ok::<_, std::io::Error>(())
+        })
+        .await
+        .map_err(|_| "shutdown waited for the rest of the request body")??;
+        Ok(())
+    }
 }

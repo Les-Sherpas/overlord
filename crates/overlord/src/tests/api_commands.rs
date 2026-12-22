@@ -218,6 +218,30 @@ async fn each_route_answers_the_childs_data() {
             .as_deref(),
         Some("openai-codex/gpt-6.2-sol:medium")
     );
+    script(
+        &f.rpc,
+        &[(
+            "get_state",
+            json!({
+                "thinkingLevel": "medium",
+                "configuredThinkingLevel": "auto",
+                "model": { "provider": "openai-codex", "id": "gpt-6.2-sol" }
+            }),
+        )],
+    );
+    let auto = post_as(
+        &api,
+        &format!("/api/sessions/{WORKER}/thinking"),
+        &json!({ "level": "auto" }),
+        &user,
+    )
+    .await;
+    assert_eq!(auto.status, StatusCode::OK, "{}", auto.text);
+    let row = crate::store::sessions::read_session(&f.open_db(), KEY, WORKER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.model.as_deref(), Some("openai-codex/gpt-6.2-sol"));
+    assert_eq!(row.model_effort.as_deref(), Some("auto"));
     let compact = post_as(
         &api,
         &format!("/api/sessions/{WORKER}/compact"),
@@ -483,7 +507,8 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
     assert_eq!(response.status, StatusCode::OK, "{}", response.text);
     let calls = f.rpc.calls();
     let launch = calls.iter().find(|call| call[0] == "start").unwrap();
-    assert!(launch[1].as_str().unwrap().contains(selector));
+    assert_eq!(launch[1]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(launch[1]["thinking"], "persistent");
     assert_eq!(
         crate::store::workspaces::read_workspace(&f.open_db(), "/test/native")
             .unwrap()
@@ -501,12 +526,17 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
     )
     .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text);
-    assert!(
-        f.rpc
-            .calls()
-            .iter()
-            .any(|call| call[0] == "start" && call[1].as_str().unwrap().contains(literal))
-    );
+    assert!(f.rpc.calls().iter().any(|call| call[0] == "start"
+        && call[1]["model"] == literal
+        && call[1]["thinking"].is_null()));
+    let lead = crate::role_models::read_role_model(
+        &f.open_db(),
+        "/test/literal",
+        crate::profile::Profile::Lead,
+    )
+    .unwrap();
+    assert_eq!(lead.model.as_deref(), Some(literal));
+    assert_eq!(lead.effort, None);
 }
 
 #[tokio::test]
@@ -531,13 +561,9 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
         "smol"
     ])));
     let db = f.open_db();
-    assert_eq!(
-        session_load(&db, KEY, WORKER, T0 + 1.0)
-            .unwrap()
-            .model
-            .as_deref(),
-        Some("fake/one:persistent")
-    );
+    let session = session_load(&db, KEY, WORKER, T0 + 1.0).unwrap();
+    assert_eq!(session.model.as_deref(), Some("fake/one"));
+    assert_eq!(session.model_effort.as_deref(), Some("persistent"));
     let rows = api_support::audit_rows(&db);
     assert_eq!(rows[0].1, "session.model");
     assert_eq!(rows[0].4.as_deref(), Some("fake/one:persistent"));
@@ -589,13 +615,31 @@ async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids(
                 .calls()
                 .contains(&json!(["set_model", WORKER, model, effort, null]))
         );
-        assert_eq!(
-            crate::store::sessions::recorded_model(&f.open_db(), KEY, WORKER)
-                .unwrap()
-                .as_deref(),
-            Some(selector)
-        );
+        let row = crate::store::sessions::read_session(&f.open_db(), KEY, WORKER)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.model.as_deref(), Some(model));
+        assert_eq!(row.model_effort.as_deref(), effort);
     }
+    let base_with_effort = post(
+        &api,
+        &path,
+        &json!({
+            "provider": "openrouter", "modelId": "other/model", "thinkingLevel": "high"
+        }),
+    )
+    .await;
+    assert_eq!(
+        base_with_effort.status,
+        StatusCode::OK,
+        "{}",
+        base_with_effort.text
+    );
+    let row = crate::store::sessions::read_session(&f.open_db(), KEY, WORKER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.model.as_deref(), Some("openrouter/other/model"));
+    assert_eq!(row.model_effort.as_deref(), Some("high"));
 }
 
 #[tokio::test]

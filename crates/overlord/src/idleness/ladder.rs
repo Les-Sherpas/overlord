@@ -355,14 +355,14 @@ async fn rescue(
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };
-    let back = match row.model.clone() {
-        Some(m) => m,
-        None => crate::role_models::launch_model(
+    let (back, back_effort) = match &row.model {
+        Some(m) => (m.clone(), row.model_effort),
+        None => crate::role_models::launch_choice(
             &s.db(),
             key,
             row.profile.unwrap_or(crate::profile::Profile::Worker),
         )?
-        .unwrap_or_else(|| model.clone()),
+        .map_or_else(|| (model.clone(), None), |m| (m.model, m.thinking)),
     };
     put_override(
         &s.db(),
@@ -372,6 +372,7 @@ async fn rescue(
             slug: Some(card.slug.clone()),
             configured: row.model,
             back,
+            back_effort,
             model: model.clone(),
             reason: "idleness rescue".to_owned(),
             since: now,

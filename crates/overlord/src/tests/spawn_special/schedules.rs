@@ -30,6 +30,7 @@ fn with_schedule_catalog(fx: &mut Fx) {
         &catalog,
         r#"{"models":[
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
+            {"provider":"openai-codex","id":"gpt-6.2-sol:auto"},
             {"provider":"openrouter","id":"deepseek/deepseek-v4.1-flash-1017"}
         ]}"#,
     )
@@ -144,8 +145,10 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
         .unwrap()
         .unwrap();
     assert_eq!(row.profile, Some(Profile::Documentalist));
-    assert_eq!(row.model.as_deref(), Some(SCHEDULE_MODEL));
-    assert_eq!(fx.specs()[0]["model"], SCHEDULE_MODEL);
+    assert_eq!(row.model.as_deref(), Some("openai-codex/gpt-6.2-sol"));
+    assert_eq!(row.model_effort.as_deref(), Some("persistent"));
+    assert_eq!(fx.specs()[0]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(fx.specs()[0]["thinking"], "persistent");
 
     let runs = user::runs(&fx.db(), KEY, "digest", 20).unwrap();
     assert_eq!(runs.len(), 1);
@@ -212,7 +215,8 @@ async fn a_schedule_without_a_model_uses_the_roles_provider_and_effort_at_run_ti
     .unwrap();
     let result = dispatch_schedule(&fx.swarm, &exec, &payload).await.unwrap();
     assert!(result["session"].is_string(), "{result}");
-    assert_eq!(fx.specs()[0]["model"], "openai-codex/gpt-6.2-sol:auto");
+    assert_eq!(fx.specs()[0]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(fx.specs()[0]["thinking"], "auto");
 }
 
 #[tokio::test]
@@ -370,7 +374,8 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
     let row = crate::store::sessions::read_session(&fx.db(), KEY, session)
         .unwrap()
         .unwrap();
-    assert_eq!(row.model.as_deref(), Some(SCHEDULE_MODEL));
+    assert_eq!(row.model.as_deref(), Some("openai-codex/gpt-6.2-sol"));
+    assert_eq!(row.model_effort.as_deref(), Some("persistent"));
     let removed = crate::roles::remove(&fx.db(), KEY, "generic").unwrap_err();
     assert!(removed.message().contains(session), "{removed}");
 }

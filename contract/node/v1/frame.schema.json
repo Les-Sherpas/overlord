@@ -1014,6 +1014,13 @@
             "null"
           ]
         },
+        "thinking": {
+          "description": "Configured thinking selector, separate from the model. When absent, the model may be a legacy selector.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "restore": {
           "type": [
             "string",

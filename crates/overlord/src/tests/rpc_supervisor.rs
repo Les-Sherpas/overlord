@@ -1481,68 +1481,94 @@ async fn a_notice_through_on_runtime_goes_over_irc() {
 }
 
 #[tokio::test]
-async fn switches_the_model_in_place_same_child_and_a_crash_restart_keeps_the_new_model() {
-    let fake = Fake::new();
-    let clock = clock();
-    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
-    sup.home(SESSION, &fake.root().to_string_lossy(), "probe")
-        .await
-        .unwrap();
-    sup.start(&spec(&fake)).await.unwrap();
-    let pid = status_of(sup.status(SESSION).await.unwrap()).pid;
-    sup.set_model(SESSION, "prov/m2", Some("high"), Some("smol"))
-        .await
-        .unwrap();
-    assert_eq!(status_of(sup.status(SESSION).await.unwrap()).pid, pid);
-    let commands = recorded(&fake);
-    let sent: Vec<_> = commands
-        .iter()
-        .filter(|e| matches!(e["type"].as_str(), Some("set_model" | "set_thinking_level")))
-        .collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["type"], "set_model");
-    assert_eq!(sent[0]["provider"], "prov");
-    assert_eq!(sent[0]["modelId"], "m2");
-    assert_eq!(sent[0]["thinkingLevel"], "high");
-    assert_eq!(sent[0]["role"], "smol");
-    fake.kill(pid.unwrap(), Signal::KILL);
-    exits.next().await;
-    clock.advance(ms(1000));
-    sup.tick().await;
-    let restarted = argvs(&fake).pop().unwrap();
-    let at = restarted.iter().position(|a| a == "--model").unwrap();
-    assert_eq!(restarted[at + 1], "prov/m2:high");
-    sup.stop(SESSION).await.unwrap();
+async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switch() {
+    // When the base model takes high effort, joining it to the model would wrongly select its literal sibling.
+    for (model, model_id, effort, role) in [
+        ("prov/m2", "m2", "high", "default"),
+        ("prov/m2:high", "m2:high", "low", "smol"),
+    ] {
+        let fake = Fake::new();
+        let clock = clock();
+        let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+        sup.start(&spec(&fake)).await.unwrap();
+        let pid = pid_of(&sup).await;
+        sup.set_model(SESSION, model, Some(effort), Some(role))
+            .await
+            .unwrap();
+        assert_eq!(pid_of(&sup).await, pid);
+        let commands = recorded(&fake);
+        let sent: Vec<_> = commands
+            .iter()
+            .filter(|e| matches!(e["type"].as_str(), Some("set_model" | "set_thinking_level")))
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["type"], "set_model");
+        assert_eq!(sent[0]["provider"], "prov");
+        assert_eq!(sent[0]["modelId"], model_id);
+        assert_eq!(sent[0]["thinkingLevel"], effort);
+        assert_eq!(sent[0]["role"], role);
+        fake.kill(pid, Signal::KILL);
+        exits.next().await;
+        clock.advance(ms(1000));
+        sup.tick().await;
+        let restarted = argvs(&fake).pop().unwrap();
+        assert!(
+            restarted
+                .windows(4)
+                .any(|args| args == ["--model", model, "--thinking", effort]),
+            "{restarted:?}"
+        );
+        sup.stop(SESSION).await.unwrap();
+    }
 }
 
 #[tokio::test]
-async fn an_effort_only_switch_survives_crash_restart_with_the_same_provider() {
-    let fake = Fake::new();
-    let clock = clock();
-    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
-    sup.start(&spec(&fake)).await.unwrap();
-    let pid = pid_of(&sup).await;
-    sup.set_model(SESSION, "openai-codex/gpt-6.1-terra", Some("low"), None)
-        .await
-        .unwrap();
-    sup.command(
-        SESSION,
-        &AgentCommand::SetThinkingLevel {
-            level: "high".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(pid_of(&sup).await, pid);
+async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_crash() {
+    for (legacy, level, effective, restored) in [
+        (false, "auto", Some("medium"), Some("auto")),
+        (true, "high", Some("high"), Some("high")),
+        (false, "inherit", None, None),
+    ] {
+        let fake = Fake::new();
+        let clock = clock();
+        let (sup, _, mut exits) = supervisor(&fake, &clock, |o| {
+            if legacy {
+                o.env = o.env.clone().with("FAKE_AGENT_LEGACY_THINKING", "1");
+            }
+        });
+        sup.start(&spec(&fake)).await.unwrap();
+        let pid = pid_of(&sup).await;
+        let model = "openai-codex/gpt-6.1-terra:high";
+        sup.set_model(SESSION, model, Some("low"), None)
+            .await
+            .unwrap();
+        let state = sup
+            .command(
+                SESSION,
+                &AgentCommand::SetThinkingLevel {
+                    level: level.to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(state["thinkingLevel"].as_str(), effective, "{level}");
+        assert_eq!(pid_of(&sup).await, pid);
 
-    fake.kill(pid, Signal::KILL);
-    exits.next().await;
-    clock.advance(ms(1000));
-    sup.tick().await;
-    let restarted = argvs(&fake).pop().unwrap();
-    let at = restarted.iter().position(|a| a == "--model").unwrap();
-    assert_eq!(restarted[at + 1], "openai-codex/gpt-6.1-terra:high");
-    sup.stop(SESSION).await.unwrap();
+        fake.kill(pid, Signal::KILL);
+        exits.next().await;
+        clock.advance(ms(1000));
+        sup.tick().await;
+        let restarted = argvs(&fake).pop().unwrap();
+        let after = |flag| {
+            restarted
+                .windows(2)
+                .find(|args| args[0] == flag)
+                .map(|args| args[1].as_str())
+        };
+        assert_eq!(after("--model"), Some(model), "{level}");
+        assert_eq!(after("--thinking"), restored, "{level}");
+        sup.stop(SESSION).await.unwrap();
+    }
 }
 
 #[tokio::test]
