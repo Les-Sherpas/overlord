@@ -177,7 +177,15 @@ describe("the Graph view", () => {
 
       if (interrupt === "pinch") {
         const second = { ...moved, clientX: 950, pointerId: 2 };
+        const camera = world?.getAttribute("transform");
+        expect(readPositions(props.workspace).has("slot-claims-api")).toBe(false);
         fireEvent.pointerDown(target, second);
+        // Keep both fingers down so neither pointer-up can release the dragged dot.
+        act(() => vi.advanceTimersByTime(2400));
+        expect(world?.getAttribute("transform")).toBe(camera);
+        const duringPinch = center();
+        expect(Math.hypot(duringPinch.x - held.x, duringPinch.y - held.y)).toBeGreaterThan(1);
+        expect(readPositions(props.workspace).get("slot-claims-api")).toBeDefined();
         fireEvent.pointerUp(target, second);
         fireEvent.pointerUp(target, moved);
       } else {

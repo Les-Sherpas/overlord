@@ -8,7 +8,14 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { defaultSize, lensStatus } from "@overlord/core/dashboard/cards";
-import { COLUMNS, inGrid, type Layout, repair, stackOrder } from "@overlord/core/dashboard/layout";
+import {
+  COLUMNS,
+  inGrid,
+  type Layout,
+  MAX_SAVED_CARDS,
+  repair,
+  stackOrder,
+} from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
@@ -460,6 +467,8 @@ export function Dashboard() {
 
   const ready = !stored.isPending;
   const order = stackOrder(shown);
+  const atEntryLimit =
+    order.length + layout.reserved.length + layout.unplacedSaved.length >= MAX_SAVED_CARDS;
   // What moves a card: its cell, the cards around it (the one-column stack flows in order) and the column count.
   const placement = `${narrow}:${order
     .map((ref) => {
@@ -473,8 +482,10 @@ export function Dashboard() {
       {ready && layout.unplaced.length > 0 ? (
         <p aria-live="polite" className="px-1 text-muted-foreground text-xs">
           The dashboard has no room for {layout.unplaced.length}{" "}
-          {layout.unplaced.length === 1 ? "card" : "cards"}. Make space by moving or resizing cards
-          in the dock, or by removing a lens.
+          {layout.unplaced.length === 1 ? "card" : "cards"}.
+          {atEntryLimit && layout.unplaced.length > layout.unplacedSaved.length
+            ? ` The ${MAX_SAVED_CARDS}-card limit includes hidden cards. Removing a saved lens frees a slot.`
+            : " Make space by moving or resizing cards in the dock, or by removing a lens."}
         </p>
       ) : null}
       {ready && order.length > 0 ? (

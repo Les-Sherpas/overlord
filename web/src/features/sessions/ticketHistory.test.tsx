@@ -2,7 +2,7 @@ import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
@@ -52,6 +52,7 @@ function drawPanel(head?: number) {
   };
   const { rerender } = render(view(head));
   return {
+    client,
     moveHead: (next: number) => rerender(view(next)),
     panel: screen.getByRole("region", { name: "Fix the login redirect" }),
   };
@@ -391,47 +392,61 @@ describe("the ticket's history", () => {
     expect(list.scrollTop).toBe(0);
   });
 
-  it("does not lose an appended entry to an older-page request during a refresh", async () => {
-    const refreshing = vi.fn();
-    let releaseRefresh: (() => void) | undefined;
-    const pending = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
-    const original = entry({ id: 2, text: "Previously newest." });
-    let head = 2;
-    serve({
-      "GET /api/tickets/:slug/history": async ({ query }) => {
-        if (query.before !== undefined) {
-          return {
-            entries: [entry({ id: 1, text: "First entry." })],
-            head,
-            next_before: null,
-          };
-        }
-        if (head === 3) {
-          refreshing();
-          await pending;
-          return {
-            entries: [entry({ id: 3, text: "Arrived while reading." }), original],
-            head,
-            next_before: "1",
-          };
-        }
-        return { entries: [original], head, next_before: "1" };
-      },
-    });
-    const { moveHead } = drawPanel(head);
-    const list = await screen.findByRole("region", { name: /History/u });
-    await within(list).findByText("Previously newest.");
-    head = 3;
-    moveHead(head);
-    await waitFor(() => expect(refreshing).toHaveBeenCalledOnce());
-    fireEvent.scroll(list);
-    releaseRefresh?.();
-    expect(await within(list).findByText("Arrived while reading.")).toBeTruthy();
-    fireEvent.scroll(list);
-    expect(await within(list).findByText("First entry.")).toBeTruthy();
-  });
+  it.each(["a moved head", "invalidation"])(
+    "keeps the live and older entries when the reader reaches the end during a refresh from %s",
+    async (trigger) => {
+      const refreshing = vi.fn();
+      let releaseRefresh: () => void = () => {
+        throw new Error("Missing history fixture resolver");
+      };
+      const pending = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      const original = entry({ id: 2, text: "Previously newest." });
+      const first = entry({ id: 1, text: "First entry." });
+      let head = 2;
+      const calls = serve({
+        "GET /api/tickets/:slug/history": async ({ query }) => {
+          if (query.before !== undefined) {
+            return {
+              entries: query.before === "3" ? [original, first] : [first],
+              head,
+              next_before: null,
+            };
+          }
+          if (head === 3) {
+            refreshing();
+            await pending;
+            return {
+              entries: [entry({ id: 3, text: "Arrived while reading." })],
+              head,
+              next_before: "3",
+            };
+          }
+          return { entries: [original], head, next_before: "2" };
+        },
+      });
+      const { client, moveHead } = drawPanel(head);
+      const list = await screen.findByRole("region", { name: /History/u });
+      await within(list).findByText("Previously newest.");
+      head = 3;
+      if (trigger === "a moved head") {
+        moveHead(head);
+      } else {
+        act(() => {
+          void client.invalidateQueries();
+        });
+      }
+      await waitFor(() => expect(refreshing).toHaveBeenCalledOnce());
+      fireEvent.scroll(list);
+      fireEvent.scroll(list);
+      releaseRefresh();
+      await within(list).findByText("First entry.");
+      expect(within(list).getByText("Arrived while reading.")).toBeTruthy();
+      expect(within(list).getByText("Previously newest.")).toBeTruthy();
+      expect(calls.map(({ query }) => query.before)).toEqual([undefined, undefined, "3"]);
+    },
+  );
 
   it("jumps to the actual start through three pages without more input", async () => {
     const panel = openPanel(

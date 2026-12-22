@@ -30,24 +30,72 @@ const panel = {
   vocab: NO_VOCAB,
 };
 
-it("reveals the first phone alert's explanation and system details without unfolding the others", async () => {
-  stubMatchMedia(true);
-  const host: Alert = {
-    ...stopped,
-    clears: "memory pressure eases",
-    detail: "rss 14.2 GiB of 16 GiB",
-    keys: ["host:memory-pressure:1"],
-    sessions: [],
-    short: "builds paused",
-    what: "builds paused",
-    why: "memory at 82%: the oldest build keeps running",
-  };
+const now = Date.parse("2026-12-18T12:00:00Z");
+const host: Alert = {
+  ...stopped,
+  clears: "memory pressure eases",
+  detail: "rss 14.2 GiB of 16 GiB",
+  keys: ["host:memory-pressure:1"],
+  sessions: [],
+  short: "builds paused",
+  since: "2026-12-18T11:48:00Z",
+  what: "builds paused",
+  why: "memory at 82%: the oldest build keeps running",
+};
+
+function draw(alerts: readonly Alert[]) {
   render(
     <Ctx value={panel}>
-      <Alerts alerts={[host, stopped]} main="Lead" now={9_000} readAt={5_000} />
+      <Alerts alerts={alerts} main="Lead" now={now} readAt={now - 4_000} />
     </Ctx>,
   );
-  const band = within(screen.getByRole("region", { name: "Alerts" }));
+  return within(screen.getByRole("region", { name: "Alerts" }));
+}
+
+it("names the stopped session and its current task in the desktop explanation", () => {
+  stubMatchMedia(false);
+  const band = draw([
+    { ...stopped, tasks: { Gus: "Fix the login redirect" }, why: "its session ended" },
+  ]);
+  expect(band.getByRole("link", { name: "Gus" })).toBeTruthy();
+  expect(band.getByText(/its session ended/u).textContent).toBe(
+    "Gus (Fix the login redirect) stopped: its session ended",
+  );
+});
+
+it("shows what clears each desktop alert, when it was seen, and when it started if known", () => {
+  stubMatchMedia(false);
+  const band = draw([stopped, host]);
+  const [stoppedRow, hostRow] = band.getAllByRole("listitem");
+  if (stoppedRow === undefined || hostRow === undefined) throw new Error("Missing desktop alerts");
+  expect(within(stoppedRow).getByText("clears when Gus runs again")).toBeTruthy();
+  expect(within(stoppedRow).getByText("held 4s ago")).toBeTruthy();
+  expect(within(hostRow).getByText("clears when memory pressure eases")).toBeTruthy();
+  expect(within(hostRow).getByText("since 12m ago · held 4s ago")).toBeTruthy();
+});
+
+it("names an unrecorded session on desktop without inventing a chat link or remedy", () => {
+  stubMatchMedia(false);
+  const band = draw([
+    {
+      ...host,
+      clears: "overlordd stops Ghost's child",
+      detail: null,
+      keys: ["unrecorded:Ghost"],
+      short: "Ghost has no record",
+      since: null,
+      what: "Ghost runs with no session record",
+      why: "its session record was deleted",
+    },
+  ]);
+  expect(band.getByText(/Ghost runs with no session record/u)).toBeTruthy();
+  expect(band.queryByRole("link", { name: /Ghost/u })).toBeNull();
+  expect(band.queryByRole("button", { name: /^Ask/u })).toBeNull();
+});
+
+it("reveals the first phone alert's explanation and system details without unfolding the others", async () => {
+  stubMatchMedia(true);
+  const band = draw([host, stopped]);
   const first = within(band.getByRole("listitem"));
   const details = first.getByRole("button", { name: "Details" });
   const explanation = "Memory at 82%: the oldest build keeps running.";

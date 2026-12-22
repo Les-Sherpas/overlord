@@ -180,7 +180,7 @@ describe("the dashboard grid", () => {
     expect(screen.queryByRole("region", { name: "Tasks" })).toBeNull();
 
     grip.focus();
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}");
     await waitFor(() =>
       expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
         {
@@ -201,6 +201,55 @@ describe("the dashboard grid", () => {
     });
     expect(placement(week).row).toBe("2 / span 1");
     expect(placement(chantiers).row).toBe("6 / span 1");
+  });
+
+  it("moves past a hidden full-width reservation in either direction without changing it", async () => {
+    const hidden = { col: 0, h: 3, ref: "charts/card", row: 3, w: 2 };
+    const weekCell = { col: 0, h: 2, ref: "week", row: 1, w: 2 };
+    const { calls } = await renderDashboard([weekCell, hidden]);
+    const grip = await screen.findByRole("button", { name: /^Move or resize This week/u });
+    const week = screen.getByRole("region", { name: "This week" });
+
+    grip.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(placement(week).row).toBe("7 / span 2");
+    expect(screen.getByRole("status").textContent).toBe("column 1, row 7, 2 by 2 cells");
+
+    await userEvent.keyboard("{ArrowUp}");
+    expect(placement(week).row).toBe("2 / span 2");
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+        { cards: expect.arrayContaining([hidden, { ...weekCell, row: 6 }]) },
+        { cards: expect.arrayContaining([hidden, weekCell]) },
+      ]),
+    );
+  });
+
+  it("keeps 100 saved cells editable without rendering or writing an extra card", async () => {
+    const hidden = Array.from({ length: 99 }, (_, row) => ({
+      col: 0,
+      h: 1,
+      ref: `plugin-${row}/card`,
+      row: row + 4,
+      w: 1,
+    }));
+    const tasks = { col: 0, h: 2, ref: "tasks", row: 0, w: 1 };
+    const { calls, client } = await renderDashboard([tasks, ...hidden]);
+    const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
+    const card = screen.getByRole("region", { name: "Tasks" });
+    expect(screen.getByText(/100-card limit includes hidden cards/u)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "This week" })).toBeNull();
+
+    grip.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+        cards: [{ ...tasks, col: 1 }, ...hidden],
+      }),
+    );
+    await act(() => client.invalidateQueries(dashboardLayoutQuery("/w")));
+    expect(placement(card).column).toBe("2 / span 1");
+    expect(screen.queryByRole("region", { name: "This week" })).toBeNull();
   });
 
   it("keeps valid edits saveable when no new card fits within the saved grid", async () => {

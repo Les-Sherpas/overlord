@@ -138,6 +138,46 @@ describe("the notification centre", () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it.each(["touch", "keyboard"] as const)(
+    "marks only the chosen plain notice read by %s, not by tapping its text or focusing its control",
+    async (input) => {
+      const user = userEvent.setup();
+      renderCentre();
+      act(() => {
+        fyi("FlimsyFranklin", undefined, "Opened PR #1204");
+        fyi("FlimsyFranklin", undefined, "Merged PR #1203");
+      });
+
+      const unread = await screen.findByRole("button", { name: "Unread" });
+      await user.click(unread);
+      const markRead = screen.getByRole("button", { name: "Mark as read: Merged PR #1203" });
+      const title = screen.getByText("Merged PR #1203");
+      await user.pointer({ keys: "[TouchA]", target: title });
+      expect(title.closest("li")?.contains(document.activeElement)).toBe(false);
+      expect(screen.getAllByText(/Info, unread/u)).toHaveLength(2);
+
+      if (input === "touch") {
+        await user.pointer({ keys: "[TouchA>]", target: markRead });
+        expect(screen.getAllByText(/Info, unread/u)).toHaveLength(2);
+        await user.pointer("[/TouchA]");
+      } else {
+        await user.click(unread);
+        await user.tab();
+        await user.tab();
+        await user.tab();
+        expect(document.activeElement).toBe(markRead);
+        expect(screen.getAllByText(/Info, unread/u)).toHaveLength(2);
+        await user.keyboard("{Enter}");
+      }
+
+      expect(screen.queryByText("Merged PR #1203")).toBeNull();
+      expect(screen.getByRole("button", { name: "Mark as read: Opened PR #1204" })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "All" }));
+      expect(screen.getByText("Merged PR #1203")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Mark as read: Merged PR #1203" })).toBeNull();
+    },
+  );
+
   it("keeps a row in Needs you while tabbing between its Details and Retry", async () => {
     const user = userEvent.setup();
     const retry = vi.fn();

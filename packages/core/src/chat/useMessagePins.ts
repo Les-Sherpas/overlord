@@ -12,6 +12,24 @@ export function useMessagePins(project: string): readonly MessagePin[] | null {
   return useQuery(messagePinsQuery(project)).data ?? null;
 }
 
+/** Matches the server's descending timestamp and binary-text ID ordering. */
+function insertConfirmed(
+  pins: readonly MessagePin[] | undefined,
+  saved: MessagePin,
+): readonly MessagePin[] {
+  if (!pins) {
+    return [saved];
+  }
+  if (pins.some((pin) => pin.id === saved.id)) {
+    return pins;
+  }
+  const index = pins.findIndex(
+    (pin) =>
+      pin.pinned_ts < saved.pinned_ts || (pin.pinned_ts === saved.pinned_ts && pin.id < saved.id),
+  );
+  return pins.toSpliced(index < 0 ? pins.length : index, 0, saved);
+}
+
 /** Only confirmed pins enter the list. Pending pins are tracked across mounts by message identity. */
 export function usePinMessage(project: string, session: string, entryKey: string) {
   const queryClient = useQueryClient();
@@ -28,7 +46,7 @@ export function usePinMessage(project: string, session: string, entryKey: string
     onSuccess: async (saved) => {
       await queryClient.cancelQueries({ queryKey: key });
       queryClient.setQueryData<readonly MessagePin[]>(key, (before) =>
-        before?.some((pin) => pin.id === saved.id) ? before : [saved, ...(before ?? [])],
+        insertConfirmed(before, saved),
       );
     },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: key }),

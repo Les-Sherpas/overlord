@@ -309,7 +309,7 @@ export type TicketHistory = {
   readonly error: Error | null;
   /** Reads again what failed: the older page, else the pages already loaded. */
   readonly retry: () => void;
-  /** Reads the older page when idle; a no-op at the start or after a failure until `retry`. */
+  /** Reads one older page, after any current refresh; a no-op at the start or on failure until `retry`. */
   readonly older: () => void;
   readonly loadingOlder: boolean;
 };
@@ -326,20 +326,35 @@ export function useTicketHistory(
 ): TicketHistory {
   const query = useInfiniteQuery({ ...ticketHistoryQuery(project, slug), enabled });
   const readAt = useRef(head);
-  const { fetchNextPage, fetchStatus, hasNextPage, isError, refetch } = query;
+  const olderAfterRefresh = useRef<{ project: string; slug: string } | null>(null);
+  const { fetchNextPage, fetchStatus, hasNextPage, isError, isFetchingNextPage, refetch } = query;
   const idle = enabled && fetchStatus === "idle";
-  // A refresh and an older read share one query. Let a running read settle before applying a newer head.
+  // Head and older reads share one query. A pending pagination gesture uses the cursor after the head refresh.
   useEffect(() => {
-    if (idle && readAt.current !== head) {
+    if (!idle) {
+      return;
+    }
+    if (readAt.current !== head) {
       readAt.current = head;
       void refetch({ cancelRefetch: false });
+      return;
     }
-  }, [head, idle, refetch]);
-  const older = useCallback(() => {
-    if (idle && hasNextPage && !isError && readAt.current === head) {
+    const pending = olderAfterRefresh.current;
+    olderAfterRefresh.current = null;
+    if (pending?.project === project && pending.slug === slug && hasNextPage && !isError) {
       void fetchNextPage({ cancelRefetch: false });
     }
-  }, [fetchNextPage, hasNextPage, head, idle, isError]);
+  }, [fetchNextPage, hasNextPage, head, idle, isError, project, refetch, slug]);
+  const older = useCallback(() => {
+    if (!enabled || !hasNextPage || isError || isFetchingNextPage) {
+      return;
+    }
+    if (idle && readAt.current === head) {
+      void fetchNextPage({ cancelRefetch: false });
+    } else {
+      olderAfterRefresh.current = { project, slug };
+    }
+  }, [enabled, fetchNextPage, hasNextPage, head, idle, isError, isFetchingNextPage, project, slug]);
   const { entries, atStart } = useMemo(() => historyEntries(query.data), [query.data]);
   return {
     atStart,

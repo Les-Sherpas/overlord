@@ -202,8 +202,13 @@ describe("dock reader answers", () => {
     const { send } = await openForm();
     await user().click(send);
     const queued = await fillForm(QUEUED_TITLE);
+    const activeBar = screen.getByRole("toolbar", { name: "Sent" });
+    const activeUndo = within(activeBar).getByRole("button", { name: "Undo" });
     await user().click(queued.send);
-    expect(screen.getByRole("toolbar", { name: "Sent" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: QUEUED_TITLE })).toBeNull();
+    expect(await screen.findByText("Nothing waits on you.")).toBeTruthy();
+    const sent = screen.getByRole("toolbar", { name: "Sent" });
+    expect(within(sent).getByRole("button", { name: "Undo" })).toBe(activeUndo);
     expect(answers()).toEqual([]);
     if (action === "dispose the workspace") {
       unmount();
@@ -223,20 +228,55 @@ describe("dock reader answers", () => {
     expect(answers()).toEqual([]);
   });
 
-  it("drops an answer waiting behind unrelated work when its dock closes", async () => {
-    const { unmount } = renderDock(1100);
-    const { send } = await openForm();
-    const occupied = postNotice({
-      area: "Tests",
-      kind: "success",
-      title: "Another change",
-      undo: { ms: Infinity, run: vi.fn() },
-    });
-    await user().click(send);
-    expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
-    unmount();
-    notifications.remove(occupied);
-    await passHold();
-    expect(answers()).toEqual([]);
-  });
+  it.each(["closes", "stays open"] as const)(
+    "handles the waiting answer after its dock %s and unrelated Undo frees the slot",
+    async (dock) => {
+      const { unmount } = renderDock(1100);
+      const { send } = await openForm();
+      const undoOther = vi.fn();
+      act(() => {
+        postNotice({
+          area: "Tests",
+          kind: "success",
+          title: "Another change",
+          undo: { ms: Infinity, run: undoOther },
+        });
+      });
+      const otherBar = screen.getByRole("toolbar", { name: "Another change" });
+      const unrelatedUndo = within(otherBar).getByRole("button", { name: "Undo" });
+      await user().click(send);
+      expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+      expect(await screen.findByRole("region", { name: QUEUED_TITLE })).toBeTruthy();
+      expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Undo answer" })).toBeTruthy();
+      expect(
+        within(screen.getByRole("toolbar", { name: "Another change" })).getByRole("button", {
+          name: "Undo",
+        }),
+      ).toBe(unrelatedUndo);
+      expect(answers()).toEqual([]);
+
+      if (dock === "closes") {
+        unmount();
+        render(<FloatingWork />);
+      }
+      const occupiedBar = screen.getByRole("toolbar", { name: "Another change" });
+      await user().click(within(occupiedBar).getByRole("button", { name: "Undo" }));
+      expect(undoOther).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Undo answer" })).toBeNull();
+
+      if (dock === "closes") {
+        expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
+      } else {
+        const answerBar = screen.getByRole("toolbar", { name: "Sent" });
+        await user().click(within(answerBar).getByRole("button", { name: "Undo" }));
+        expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
+        await user().click(screen.getByRole("button", { name: "Back to Questions" }));
+        const restored = await screen.findByRole("button", { name: /Which region for the index/u });
+        expect(restored).toBeTruthy();
+      }
+      await passHold();
+      expect(answers()).toEqual([]);
+    },
+  );
 });

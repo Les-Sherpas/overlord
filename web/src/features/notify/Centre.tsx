@@ -37,6 +37,9 @@ function Row({
   readonly now: number;
 }) {
   const { id, notice } = entry;
+  const hasActions = notice.action !== undefined || notice.secondary !== undefined;
+  const allowsExplicitRead = !hasActions && notice.details === undefined;
+  const showMarkRead = allowsExplicitRead && !entry.read;
   // Moving to a different age section replaces this row without necessarily firing blur or pointer leave.
   const rowRef = useCallback(
     () => () => {
@@ -56,7 +59,10 @@ function Row({
           interact("focus", id, false);
         }
       }}
-      onFocus={() => interact("focus", id, true)}
+      onFocus={() => {
+        // Reaching the mark-as-read control is not the same as activating it.
+        if (!allowsExplicitRead) interact("focus", id, true);
+      }}
       onPointerEnter={(event) => {
         if (event.pointerType !== "touch") interact("pointer", id, true);
       }}
@@ -97,7 +103,18 @@ function Row({
           <Details text={notice.details} />
         </span>
       )}
-      {notice.action === undefined && notice.secondary === undefined ? null : (
+      {showMarkRead ? (
+        <div className="col-span-2 col-start-2 pt-1.5">
+          <Button
+            aria-label={`Mark as read: ${notice.title}`}
+            onClick={() => notifications.markRead(id)}
+            size="inline"
+            variant="ghost"
+          >
+            Mark as read
+          </Button>
+        </div>
+      ) : hasActions ? (
         <span className="col-span-2 col-start-2 flex flex-wrap gap-1.5 pt-1.5">
           {[notice.secondary, notice.action].map((button, i) =>
             button === undefined ? null : (
@@ -115,7 +132,7 @@ function Row({
             ),
           )}
         </span>
-      )}
+      ) : null}
     </li>
   );
 }
@@ -191,7 +208,8 @@ function useRowEngagement() {
 /**
  * The notification centre, the dock's Notifications tab: All, Unread or Needs you, and Mark all read; then the open
  * asks (read from the snapshot as the home lists them), then everything else grouped by session and ticket under a
- * time heading. A row is read once pointed at or focused, never on open.
+ * time heading. Hovering a row or focusing its built-in controls marks it read. A plain row also offers a deliberate
+ * Mark as read action; neither opening the centre nor tapping the row text marks it read.
  */
 export function Centre({ project }: { readonly project: string }) {
   const router = useRouter();

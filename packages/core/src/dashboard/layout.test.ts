@@ -55,6 +55,27 @@ describe("repair", () => {
     });
   });
 
+  it("holds an entry for a saved card that has nowhere to fit", () => {
+    const reserved = [
+      ...Array.from({ length: 42 }, (_, i) => ({ col: 0, h: 24, row: 24 * i, w: 1 })),
+      ...Array.from({ length: 57 }, (_, row) => ({ col: 1, h: 1, row, w: 1 })),
+    ];
+    const saved = { col: 0, h: 1, row: 999, w: 2 };
+    const defaults = (ref: string) => ({ h: 1, w: ref === "saved" ? 2 : 1 });
+    const refs = ["saved", "new"];
+
+    expect(repair({ saved }, refs, defaults, reserved)).toEqual({
+      unplaced: refs,
+      visible: {},
+    });
+    expect(repair({}, refs, defaults, reserved).visible.new).toEqual({
+      col: 1,
+      h: 1,
+      row: 57,
+      w: 1,
+    });
+  });
+
   it("repairs a stored layout whose cards overlap: the earlier one keeps the cell", () => {
     const stored: Layout = {
       a: { col: 0, h: 2, row: 0, w: 2 },
@@ -132,6 +153,17 @@ describe("keyboard", () => {
     expect(keyCard(base, "a", "ArrowLeft")).toBe(base);
     expect(keyCard(base, "a", "ArrowUp").a).toMatchObject({ row: 0 });
     expect(keyCard(base, "a", "ArrowDown").a).toMatchObject({ row: 2 });
+  });
+
+  it("skips gaps too short for the card between successive reservations", () => {
+    const layout = { a: { col: 0, h: 2, row: 0, w: 2 } };
+    const reserved = [
+      { col: 0, h: 2, row: 2, w: 2 },
+      { col: 0, h: 2, row: 5, w: 2 },
+    ];
+    const below = keyCard(layout, "a", "ArrowDown", { reserved });
+    expect(below.a).toEqual({ ...layout.a, row: 7 });
+    expect(keyCard(below, "a", "ArrowUp", { reserved })).toEqual(layout);
   });
 
   it("shift+arrows resize by one cell", () => {

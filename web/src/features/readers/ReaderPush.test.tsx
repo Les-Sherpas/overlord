@@ -469,15 +469,67 @@ describe("held answers", () => {
     await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
     expect(undoOther).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
-    expect(queued).not.toHaveBeenCalled();
+    expect(queued).toHaveBeenCalledOnce();
   });
 
-  it("does not deliver a lone held answer whose Undo was replaced by other work", async () => {
+  it.each(["Undo answer", "Send now", "expiry"] as const)(
+    "resolves a local answer through %s while unrelated Undo still owns the global slot",
+    async (resolution) => {
+      vi.useFakeTimers();
+      const send = vi.fn().mockResolvedValue(undefined);
+      render(
+        <>
+          <Harness entries={ENTRIES} />
+          <FloatingWork />
+        </>,
+      );
+      act(() => {
+        postNotice({
+          area: "Tests",
+          kind: "success",
+          title: "Another change",
+          undo: { ms: Infinity, run: vi.fn() },
+        });
+        holdAnswer({ id: "ask:1", label: "First answer", send, tab: "questions" });
+      });
+      const unrelated = screen.getByRole("toolbar", { name: "Another change" });
+      expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
+      expect(screen.queryByText("Which plan?")).toBeNull();
+      expect(screen.getByText(/Answer pending.*First answer/u)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS - 1));
+      expect(send).not.toHaveBeenCalled();
+      if (resolution !== "expiry") {
+        fireEvent.click(screen.getByRole("button", { name: resolution }));
+        if (resolution === "Undo answer") {
+          expect(screen.getByText("Which plan?")).toBeTruthy();
+          expect(send).not.toHaveBeenCalled();
+        } else {
+          expect(send).toHaveBeenCalledOnce();
+        }
+      }
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(send).toHaveBeenCalledTimes(resolution === "Undo answer" ? 0 : 1);
+      expect(screen.queryByRole("button", { name: "Undo answer" })).toBeNull();
+      expect(screen.getByRole("toolbar", { name: "Another change" })).toBe(unrelated);
+    },
+  );
+
+  it("moves a preempted answer between local and global Undo without resetting its deadline or losing the next answer", async () => {
     vi.useFakeTimers();
-    const send = vi.fn().mockResolvedValue(undefined);
-    render(<Harness entries={ENTRIES} />);
-    act(() => holdAnswer({ id: "ask:1", label: "First answer", send, tab: "questions" }));
-    expect(screen.queryByText("Which plan?")).toBeNull();
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    render(
+      <>
+        <Harness entries={ENTRIES} />
+        <FloatingWork />
+      </>,
+    );
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
+    });
+    expect(screen.getByRole("toolbar", { name: "Sent" }).textContent).toContain("First answer");
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS / 2));
     act(() => {
       postNotice({
         area: "Tests",
@@ -486,32 +538,16 @@ describe("held answers", () => {
         undo: { ms: Infinity, run: vi.fn() },
       });
     });
-    expect(screen.getByText("Which plan?")).toBeTruthy();
-    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
-    expect(send).not.toHaveBeenCalled();
-  });
+    expect(screen.getByText(/Answer pending.*First answer/u)).toBeTruthy();
+    expect(screen.queryByText("Which plan?")).toBeNull();
 
-  it("does not deliver an answer whose Undo was replaced by other work", async () => {
-    vi.useFakeTimers();
-    const first = vi.fn().mockResolvedValue(undefined);
-    const second = vi.fn().mockResolvedValue(undefined);
-    render(<Harness entries={ENTRIES} />);
-    let replacement = 0;
-    act(() => {
-      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
-      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
-      replacement = postNotice({
-        area: "Tests",
-        kind: "success",
-        title: "Another change",
-        undo: { ms: Infinity, run: vi.fn() },
-      });
-    });
-    expect(screen.getByText("Which plan?")).toBeTruthy();
-    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
-    expect(first).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss Another change" }));
+    expect(screen.queryByRole("button", { name: "Undo answer" })).toBeNull();
+    expect(screen.getByRole("toolbar", { name: "Sent" }).textContent).toContain("First answer");
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS / 2));
+    expect(first).toHaveBeenCalledOnce();
     expect(second).not.toHaveBeenCalled();
-    act(() => notifications.remove(replacement));
+    expect(screen.getByRole("toolbar", { name: "Sent" }).textContent).toContain("Second answer");
     await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
     expect(second).toHaveBeenCalledOnce();
   });

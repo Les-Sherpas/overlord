@@ -50,6 +50,14 @@ it("follows a textarea scroll, a pane resize and the available room below an ope
     expect(markerTop).not.toHaveBeenCalled();
 
     after(() => {
+      input.scrollTop = 35;
+      input.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current).toEqual({ left: 75, top: 69 });
+    expect(markerTop).toHaveBeenCalledOnce();
+
+    markerTop.mockClear();
+    after(() => {
       input.scrollTop = 55;
       input.dispatchEvent(new Event("scroll"));
       window.dispatchEvent(new Event("resize"));

@@ -1,7 +1,7 @@
 /**
  * The Undo hold of an answer. overlordd has no un-answer endpoint, so "Undo while not delivered" is kept on this side:
- * answers take turns in the work slot's single Undo bar. Each gets `ANSWER_HOLD_MS` once shown; until dispatch, Undo
- * drops its send and brings the entry back.
+ * each answer takes a timed turn, using the work slot's Undo bar when free or controls inside the reader otherwise.
+ * Until dispatch, Undo drops the send and brings the entry back.
  */
 
 import type { ReaderTab } from "@overlord/core/dock/readers";
@@ -19,9 +19,14 @@ type Snapshot = {
   readonly held: Readonly<Record<ReaderTab, ReadonlySet<string>>>;
   /** Failure texts by `${tab}\u0000${id}`. */
   readonly failures: ReadonlyMap<string, string>;
+  readonly local: HeldAnswer | null;
 };
 
-let snapshot: Snapshot = { failures: new Map(), held: { blockers: NONE, questions: NONE } };
+let snapshot: Snapshot = {
+  failures: new Map(),
+  held: { blockers: NONE, questions: NONE },
+  local: null,
+};
 const listeners = new Set<() => void>();
 type HeldAnswer = {
   readonly tab: ReaderTab;
@@ -32,7 +37,8 @@ type HeldAnswer = {
 
 type ActiveHold = {
   readonly answer: HeldAnswer;
-  readonly noticeId: number;
+  readonly expiresAt: number;
+  noticeId: number | null;
   readonly timer: number;
 };
 
@@ -40,6 +46,7 @@ const queued: HeldAnswer[] = [];
 let active: ActiveHold | null = null;
 let stopWatching: (() => void) | null = null;
 let noticeSerial = 0;
+let posting = false;
 
 const keyOf = (tab: ReaderTab, id: string) => `${tab}\u0000${id}`;
 
@@ -62,7 +69,7 @@ function release({ tab, id }: HeldAnswer, reason?: string): void {
     next.set(keyOf(tab, id), reason);
     failures = next;
   }
-  publish({ failures, held: { ...snapshot.held, [tab]: held } });
+  publish({ ...snapshot, failures, held: { ...snapshot.held, [tab]: held } });
 }
 
 function failureText(error: unknown): string {
@@ -81,74 +88,103 @@ async function deliverAnswer(answer: HeldAnswer): Promise<void> {
   release(answer);
 }
 
+function localHold(answer: HeldAnswer | null): void {
+  if (snapshot.local !== answer) {
+    publish({ ...snapshot, local: answer });
+  }
+}
+
 function finish(hold: ActiveHold, outcome: "accept" | "cancel" | "expire"): void {
   active = null;
   clearTimeout(hold.timer);
+  localHold(null);
   if (outcome === "cancel") {
     release(hold.answer);
-    notifications.remove(hold.noticeId);
+    if (hold.noticeId !== null) {
+      notifications.remove(hold.noticeId);
+    }
   } else {
     void deliverAnswer(hold.answer);
-    if (outcome === "expire") {
+    if (outcome === "expire" && hold.noticeId !== null) {
       notifications.dismiss(hold.noticeId);
     }
   }
   offerUndo();
 }
 
-/** Take a turn only when the work slot is free. Do not start a deadline while the answer is queued. */
+/** Synchronize placement without changing the head's original deadline. Posting calls the watcher synchronously. */
 function offerUndo(): void {
+  if (posting) {
+    return;
+  }
+  if (active === null) {
+    const answer = queued.shift();
+    if (answer === undefined) {
+      stopWatching?.();
+      stopWatching = null;
+      return;
+    }
+    active = {
+      answer,
+      expiresAt: Date.now() + ANSWER_HOLD_MS,
+      noticeId: null,
+      timer: window.setTimeout(() => {
+        if (active?.answer === answer) {
+          finish(active, "expire");
+        }
+      }, ANSWER_HOLD_MS),
+    };
+  }
+  const hold = active;
   const { entries } = notifications.snapshot();
   const undo = entries.find((entry) => entry.placement === "undo" && entry.live);
-  const hold = active;
-  if (hold !== null) {
-    const current = entries.find((entry) => entry.id === hold.noticeId);
-    if (current === undefined || (undo !== undefined && undo.id !== current.id)) {
-      finish(hold, "cancel");
-    } else if (!current.live) {
-      // Dismiss (×, swipe or the UI's deadline) keeps the notice in history without replacing it.
-      finish(hold, "accept");
+  if (hold.noticeId !== null) {
+    if (undo?.id === hold.noticeId) {
+      return;
     }
-    return;
-  }
-  const answer = queued[0];
-  if (answer === undefined) {
-    stopWatching?.();
-    stopWatching = null;
-    return;
+    // A replacement transfers this hold to the reader; an explicit dismiss lets the answer stand.
+    if (undo === undefined) {
+      const current = entries.find((entry) => entry.id === hold.noticeId);
+      finish(hold, current === undefined ? "cancel" : "accept");
+      return;
+    }
+    const displaced = hold.noticeId;
+    hold.noticeId = null;
+    notifications.remove(displaced);
   }
   if (undo !== undefined) {
+    localHold(hold.answer);
     return;
   }
-  const { tab, label } = answer;
-  const expiresAt = Date.now() + ANSWER_HOLD_MS;
-  const noticeId = postNotice({
-    area: AREA[tab],
-    body: label,
-    key: `held:${expiresAt}:${noticeSerial++}`,
-    kind: "success",
-    title: "Sent",
-    undo: {
-      expiresAt,
-      ms: ANSWER_HOLD_MS,
-      run: () => {
-        if (active?.answer === answer && Date.now() < expiresAt) {
-          finish(active, "cancel");
-        }
+  const { expiresAt } = hold;
+  const ms = expiresAt - Date.now();
+  if (ms <= 0) {
+    finish(hold, "expire");
+    return;
+  }
+  const { tab, label } = hold.answer;
+  posting = true;
+  try {
+    hold.noticeId = postNotice({
+      area: AREA[tab],
+      body: label,
+      key: `held:${expiresAt}:${noticeSerial++}`,
+      kind: "success",
+      title: "Sent",
+      undo: {
+        expiresAt,
+        ms,
+        run: () => {
+          if (active === hold && Date.now() < expiresAt) {
+            finish(hold, "cancel");
+          }
+        },
       },
-    },
-  });
-  const timer = window.setTimeout(
-    () => {
-      if (active?.answer === answer) {
-        finish(active, "expire");
-      }
-    },
-    Math.max(0, expiresAt - Date.now()),
-  );
-  // Posting notifies the watcher synchronously: keep the queue nonempty until the active hold exists.
-  queued.shift();
-  active = { answer, noticeId, timer };
+    });
+  } finally {
+    posting = false;
+  }
+  localHold(null);
 }
 
 /** Hides the entry and queues its own Undo turn. Refused sends restore it with the reason. */
@@ -167,7 +203,7 @@ export function holdAnswer(answer: HeldAnswer): void {
   const held = new Set(snapshot.held[tab]);
   held.add(id);
   queued.push(answer);
-  publish({ failures, held: { ...snapshot.held, [tab]: held } });
+  publish({ ...snapshot, failures, held: { ...snapshot.held, [tab]: held } });
   stopWatching ??= notifications.subscribe(offerUndo);
   offerUndo();
 }
@@ -185,6 +221,20 @@ export function cancelHeldAnswers(tab?: ReaderTab): void {
     finish(active, "cancel");
   } else {
     offerUndo();
+  }
+}
+
+export function useLocalHeldAnswer(tab: ReaderTab): HeldAnswer | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => (snapshot.local?.tab === tab ? snapshot.local : null),
+    () => null,
+  );
+}
+
+export function resolveLocalHeldAnswer(answer: HeldAnswer, outcome: "accept" | "cancel"): void {
+  if (active?.answer === answer && snapshot.local === answer && Date.now() < active.expiresAt) {
+    finish(active, outcome);
   }
 }
 
@@ -220,8 +270,10 @@ export function resetHeldAnswers(): void {
   queued.length = 0;
   if (active !== null) {
     clearTimeout(active.timer);
-    notifications.remove(active.noticeId);
+    if (active.noticeId !== null) {
+      notifications.remove(active.noticeId);
+    }
     active = null;
   }
-  publish({ failures: new Map(), held: { blockers: NONE, questions: NONE } });
+  publish({ failures: new Map(), held: { blockers: NONE, questions: NONE }, local: null });
 }

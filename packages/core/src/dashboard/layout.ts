@@ -7,6 +7,8 @@
 export const COLUMNS = 2;
 export const MAX_ROWS_TALL = 24;
 export const MAX_ROW = 999;
+/** The entry limit on overlordd's `DashboardLayout`, including cells that aren't drawn. */
+export const MAX_SAVED_CARDS = 100;
 
 export type Cell = {
   readonly col: number;
@@ -67,8 +69,8 @@ const byPlace = (a: Cell, b: Cell) => a.row - b.row || a.col - b.col;
 /**
  * The layout to draw for `refs` (the cards now, in their default order) given what was `stored`: a stored card keeps
  * its cell unless an earlier one (by row, then column) already holds it; every other card (new, or pushed out by an
- * overlap) lands in the first free saveable cell at its `defaults` size, or is reported as unplaced. Reserved cells
- * are occupied without being drawn.
+ * overlap) lands in the first free saveable cell at its `defaults` size, or is reported as unplaced. Saved and
+ * reserved cells count toward the entry limit even when they aren't drawn.
  */
 export function repair(
   stored: Layout,
@@ -84,6 +86,7 @@ export function repair(
     .filter(([ref]) => live.has(ref))
     .map(([ref, cell]) => [ref, inGrid(cell)] as const)
     .sort(([, a], [, b]) => byPlace(a, b));
+  let newSlots = MAX_SAVED_CARDS - reserved.length - known.length;
   for (const [ref, cell] of known) {
     if (isFree(cell, taken)) {
       visible[ref] = cell;
@@ -92,12 +95,16 @@ export function repair(
   }
   for (const ref of refs) {
     if (visible[ref] === undefined) {
-      const cell = firstFree(defaults(ref), taken);
+      const saved = Object.hasOwn(stored, ref);
+      const cell = saved || newSlots > 0 ? firstFree(defaults(ref), taken) : null;
       if (cell === null) {
         unplaced.push(ref);
       } else {
         visible[ref] = cell;
         taken.push(cell);
+        if (!saved) {
+          newSlots--;
+        }
       }
     }
   }
@@ -178,7 +185,7 @@ export function isArrow(key: string): key is Arrow {
   return key in STEP;
 }
 
-/** What one arrow key does to `ref`: it moves a cell, or with `resize` (shift) grows or shrinks a cell. */
+/** Arrows move to the next position clear of reservations; Shift+arrow grows or shrinks by one cell. */
 export function keyCard(
   layout: Layout,
   ref: string,
@@ -193,9 +200,21 @@ export function keyCard(
     return layout;
   }
   const { dx, dy } = STEP[key];
-  return resize
-    ? resizeCard(layout, ref, { h: cell.h + dy, w: cell.w + dx }, reserved)
-    : moveCard(layout, ref, { col: cell.col + dx, row: cell.row + dy }, reserved);
+  if (resize) {
+    return resizeCard(layout, ref, { h: cell.h + dy, w: cell.w + dx }, reserved);
+  }
+  if (dy === 0) {
+    return moveCard(layout, ref, { col: cell.col + dx, row: cell.row }, reserved);
+  }
+  const pin = { ...cell, row: cell.row + dy };
+  while (pin.row >= 0 && pin.row <= MAX_ROW) {
+    const blocker = reserved.find((other) => overlaps(pin, other));
+    if (blocker === undefined) {
+      return settle(layout, ref, pin, reserved);
+    }
+    pin.row = dy > 0 ? blocker.row + blocker.h : blocker.row - pin.h;
+  }
+  return layout;
 }
 
 /** The refs in reading order (row, then column): what one column shows, top to bottom. */

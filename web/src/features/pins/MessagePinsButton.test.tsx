@@ -253,6 +253,72 @@ describe("the pin toggle on a message", () => {
     ]);
   });
 
+  it("orders overlapping confirmations by server time and ID despite delayed reads", async () => {
+    const incoming = [
+      { id: "mp-zaaaaaaa", text: "First in server order", time: 20 },
+      { id: "mp-7aaaaaaa", text: "Second in server order", time: 20 },
+      { id: "mp-aaaaaaaa", text: "Last in server order", time: 10 },
+    ];
+    const reps = incoming.map(() => {
+      let resolve: (pin: MessagePin) => void = () => {
+        throw new Error("Missing pin response resolver");
+      };
+      const promise = new Promise<MessagePin>((reply) => {
+        resolve = reply;
+      });
+      return { promise, resolve };
+    });
+    let requests = 0;
+    let read = false;
+    const pending = new Promise<readonly MessagePin[]>(() => {});
+    calls = serve({
+      "GET /api/message-pins": () => {
+        if (read) {
+          return pending;
+        }
+        read = true;
+        return [];
+      },
+      "GET /api/snapshot": () => fixture,
+      "POST /api/message-pins": () => reps[requests++]?.promise,
+    });
+    renderIn(
+      <>
+        <MessagePinsButton />
+        {incoming.map(({ id, text }) => (
+          <section aria-label={text} key={id}>
+            <PinMessageButton {...message} entryKey={id} text={text} />
+          </section>
+        ))}
+      </>,
+    );
+    const user = userEvent.setup();
+    for (const { text } of incoming) {
+      const row = await screen.findByRole("region", { name: text });
+      await user.click(within(row).getByRole("button", { name: "Pin this message" }));
+    }
+    await waitFor(() => expect(requests).toBe(3));
+    for (const [index, saved] of incoming.entries()) {
+      reps[index]?.resolve({
+        author: message.author,
+        entry_key: saved.id,
+        id: saved.id,
+        lens_id: null,
+        pinned_ts: saved.time,
+        said_ts: message.at,
+        session: message.session,
+        text: saved.text,
+      });
+      await screen.findByRole("button", { name: index === 0 ? "1 pin" : `${index + 1} pins` });
+    }
+    const list = await openList();
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.querySelector("p")?.textContent),
+    ).toEqual(incoming.map(({ text }) => text));
+  });
+
   it("unpins a pinned message through its pin's id", async () => {
     renderIn(
       <PinMessageButton

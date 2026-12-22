@@ -48,9 +48,9 @@ function scheduleTab(id: string, title: string): DockItem {
 }
 
 type OpenEditor = {
-  readonly editor: ScheduleEditor;
-  /** Only a successful create can stand in for a row the list has not shown yet. */
-  readonly awaitingList: string | null;
+  readonly editor?: ScheduleEditor;
+  /** A confirmed create, independent of the edit draft, until the list includes it. */
+  readonly awaitingList: UserSchedule | null;
 };
 
 function openDraft(
@@ -61,11 +61,7 @@ function openDraft(
 }
 
 function awaitingCreatedRow(entry: OpenEditor | undefined) {
-  if (entry === undefined || entry.awaitingList === null) {
-    return null;
-  }
-  const saved = entry.editor.read().schedule;
-  return saved === null ? null : userRow(saved);
+  return entry?.awaitingList ? userRow(entry.awaitingList) : null;
 }
 
 /** What the page knows of `GET /api/schedules`: the user's schedules and the roles, or why they could not be read. */
@@ -171,7 +167,7 @@ export function SchedulesPage({
       }
       const next = new Map(was);
       next.delete(NEW_SCHEDULE_ID);
-      return next.set(id, { awaitingList: saved.name, editor });
+      return next.set(id, { awaitingList: saved, editor });
     });
     active.dock?.items.replace(key, scheduleTab(id, saved.title));
     if (active.selected === NEW_SCHEDULE_ID) {
@@ -214,9 +210,16 @@ export function SchedulesPage({
           continue;
         }
         const awaitingList = entry.awaitingList;
-        if (awaitingList !== null && mine.schedules.some(({ name }) => name === awaitingList)) {
+        if (
+          awaitingList !== null &&
+          mine.schedules.some(({ name }) => name === awaitingList.name)
+        ) {
           next ??= new Map(was);
-          next.set(id, { ...entry, awaitingList: null });
+          if (entry.editor === undefined) {
+            next.delete(id);
+          } else {
+            next.set(id, { ...entry, awaitingList: null });
+          }
         }
       }
       if (selected === NEW_SCHEDULE_ID && !was.has(NEW_SCHEDULE_ID)) {
@@ -235,7 +238,16 @@ export function SchedulesPage({
     shown,
   });
   const openEditor = (id: string, schedule: UserSchedule | null) => {
-    setEditors((was) => (was.has(id) ? was : new Map(was).set(id, openDraft(schedule, adopt))));
+    setEditors((was) => {
+      const currentEntry = was.get(id);
+      if (currentEntry?.editor !== undefined) {
+        return was;
+      }
+      return new Map(was).set(id, {
+        ...openDraft(schedule, adopt),
+        awaitingList: currentEntry?.awaitingList ?? null,
+      });
+    });
     if (id === selected) {
       // The URL already names this row; explicitly reveal it if the dock is folded or another tool shows.
       dock?.items.open(scheduleTab(id, schedule?.title ?? "New schedule"));
@@ -248,24 +260,36 @@ export function SchedulesPage({
     openEditor(NEW_SCHEDULE_ID, null);
   };
   const edit = (id: string) => {
-    const row = rows.find((r) => r.id === id);
+    const row = rows.find((r) => r.id === id) ?? awaitingCreatedRow(editors.get(id));
     if (row?.kind === "user") {
       openEditor(id, row.schedule);
     }
   };
-  const discard = (id: string, expected = editors.get(id)?.editor) => {
+  const discard = (id: string, expected: ScheduleEditor | undefined, saved?: UserSchedule) => {
     setEditors((was) => {
-      if (expected === undefined || was.get(id)?.editor !== expected) {
+      const entry = was.get(id);
+      if (expected === undefined || entry?.editor !== expected) {
         return was;
       }
       const next = new Map(was);
-      next.delete(id);
+      if (entry.awaitingList === null) {
+        next.delete(id);
+      } else {
+        next.set(id, { awaitingList: saved ?? entry.awaitingList });
+      }
       return next;
     });
   };
   const close = () => {
     if (selected !== null) {
-      discard(selected);
+      setEditors((was) => {
+        if (!was.has(selected)) {
+          return was;
+        }
+        const next = new Map(was);
+        next.delete(selected);
+        return next;
+      });
     }
     show(null);
   };
@@ -329,8 +353,8 @@ export function SchedulesPage({
                 now={now}
                 onClose={close}
                 onEdit={() => edit(selected)}
-                onLeaveEdit={() => discard(selected)}
-                onSaved={(saved) => discard(scheduleId("user", saved.name), editor)}
+                onLeaveEdit={() => discard(selected, editor)}
+                onSaved={(saved) => discard(scheduleId("user", saved.name), editor, saved)}
                 ref={peek}
                 roles={mine.roles}
                 row={openRow}

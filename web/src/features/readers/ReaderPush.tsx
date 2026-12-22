@@ -23,10 +23,11 @@ import {
   useState,
 } from "react";
 import { useListMotion } from "@/components/atoms/AnimatedList";
+import { Button } from "@/components/atoms/Button";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { useAnnouncer } from "@/lib/announce";
 import { useReducedMotion } from "@/lib/motion";
-import { useHeldIds } from "./heldAnswers";
+import { resolveLocalHeldAnswer, useHeldIds, useLocalHeldAnswer } from "./heldAnswers";
 import { ReaderHead, ReaderRegion } from "./ReaderBody";
 import { ReaderList, type ReaderListProps } from "./ReaderList";
 import type { ReaderControls, ReaderEntry, ReaderPushProps } from "./readerTypes";
@@ -158,6 +159,30 @@ function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
   return <ReaderList {...props} filterRef={filterRef} scrollRef={scrollRef} />;
 }
 
+function LocalAnswerActions({ tab }: { readonly tab: ReaderPushProps<ReaderEntry>["tab"] }) {
+  const answer = useLocalHeldAnswer(tab);
+  if (answer === null) {
+    return null;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-border border-t bg-card px-3 py-2">
+      <p className="min-w-0 flex-1 text-muted-foreground text-xs" role="status">
+        Answer pending · {answer.label}
+      </p>
+      <Button
+        onClick={() => resolveLocalHeldAnswer(answer, "cancel")}
+        size="dense"
+        variant="outline"
+      >
+        Undo answer
+      </Button>
+      <Button onClick={() => resolveLocalHeldAnswer(answer, "accept")} size="dense" variant="ghost">
+        Send now
+      </Button>
+    </div>
+  );
+}
+
 function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly place: ReaderPlace }) {
   const { tab, noun, place } = props;
   const readers = useDockReaders();
@@ -223,6 +248,7 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
           </Surface>
         )}
       </AnimatePresence>
+      <LocalAnswerActions tab={tab} />
     </div>
   );
 }

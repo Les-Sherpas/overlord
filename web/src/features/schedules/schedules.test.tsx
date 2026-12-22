@@ -665,6 +665,56 @@ describe("the new schedule form", () => {
     },
   );
 
+  it("keeps the confirmed schedule open when leaving and reopening Edit before the list sees it", async () => {
+    const user = userEvent.setup();
+    const refresh = holdResponse<SchedulesList>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const updated = { ...created, title: "Digest updated" };
+    let accepted = false;
+    const { calls, router } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => (accepted ? refresh.pending : schedulesList([PAUSED])),
+        "POST /api/schedules": () => {
+          accepted = true;
+          return created;
+        },
+        "PUT /api/schedules/:name": () => updated,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+
+    const editor = await screen.findByRole("tabpanel", { name: created.title });
+    await user.type(within(editor).getByLabelText("Title"), " discarded");
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    const view = await screen.findByRole("tabpanel", { name: created.title });
+    expect(within(table()).queryByText(created.title)).toBeNull();
+    expect(router.state.location.search).toMatchObject({ schedule: "user:new-one" });
+
+    await user.click(within(view).getByRole("button", { name: "Edit" }));
+    const title = within(view).getByLabelText("Title");
+    expect(title).toHaveProperty("value", created.title);
+    refresh.finish(schedulesList([PAUSED]));
+    await user.type(title, " updated");
+    await user.click(within(view).getByRole("button", { name: "Explain" }));
+    const update = within(view).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(update).toHaveProperty("disabled", false));
+    await user.click(update);
+
+    const settled = await screen.findByRole("tabpanel", { name: updated.title });
+    expect(await within(settled).findByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(table()).queryByText(updated.title)).toBeNull();
+    expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+      body: { title: updated.title },
+      path: "/api/schedules/new-one",
+    });
+  });
+
   it("stops using the create response after the live list has shown the schedule", async () => {
     const user = userEvent.setup();
     const creation = holdResponse();
