@@ -24,6 +24,20 @@ wanted() {
   echo "overlord-vault 2600 2600"
 }
 
+pending=/var/lib/overlord-renumber-accounts.pending
+# Keep the lock file stable: the journal is replaced and removed, so cannot serve
+# as the lock inode. Lock before reading either the journal or the account IDs.
+if [ "$apply" = 1 ]; then
+  exec 9>>"$pending.lock"
+  flock -n -E 75 9 || {
+    case $? in
+      75) echo "renumber-accounts: another apply is running" >&2 ;;
+      *) echo "renumber-accounts: cannot lock $pending.lock" >&2 ;;
+    esac
+    exit 1
+  }
+fi
+
 for unit in overlord mimic-hub vigied caddy; do
   if systemctl is-active --quiet "$unit" 2>/dev/null; then
     echo "renumber-accounts: $unit is running: stop it first" >&2
@@ -31,7 +45,6 @@ for unit in overlord mimic-hub vigied caddy; do
   fi
 done
 
-pending=/var/lib/overlord-renumber-accounts.pending
 uid_moves=() gid_moves=()
 if [ -e "$pending" ]; then
   while IFS=: read -r kind move; do

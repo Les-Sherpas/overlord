@@ -36,7 +36,7 @@ const TOOLS = [
   "sh",
   "sleep",
   "tr",
-  platform() === "darwin" ? "lockf" : "flock",
+  ...(platform() === "darwin" ? [] : ["flock"]),
 ];
 
 let home = "";
@@ -76,6 +76,10 @@ esac
 `,
   );
   chmodSync(helper, 0o755);
+  if (platform() === "darwin") {
+    // At the macOS 14 support floor the system does not offer lockf's inherited-fd mode.
+    fake("lockf", 'echo "lockf: expected a file and a command" >&2; exit 64');
+  }
   // age-plugin-se: keygen writes an identity naming its access control, prints the recipient (a pq one with --pq).
   fake(
     "age-plugin-se",

@@ -80,7 +80,16 @@ has() { command -v "$1" >/dev/null 2>&1; }
 try_lock_provider() {
   exec 9>>"$dir/.$p.lock" || return 6
   case $OSTYPE in
-    darwin*) lockf -s -t 0 9 ;;
+    darwin*)
+      # macOS 14 has flock(2) but no lockf(1) inherited-fd mode. The shell
+      # retains the locked open file description after this child exits.
+      /usr/bin/perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e '
+        open(my $lock, ">&=", 9) or die "open: $!";
+        exit 0 if flock($lock, LOCK_EX | LOCK_NB);
+        exit 75 if $! == EWOULDBLOCK;
+        die "flock: $!";
+      '
+      ;;
     *) flock -n -E 75 9 ;;
   esac
 }

@@ -27,7 +27,7 @@ S=$H/.local/state/overlord
 lib=$scratch/lib
 vconfig=$H/.config/vigie
 mkdir -p "$H/.local/state/vigie" "$H/.local/share/overlord/agent" "$H/.config/sops/age" "$lib" "$scratch/bin"
-: >"$H/.config/sops/age/keys.txt"
+printf 'fixture-identity\n' >"$H/.config/sops/age/keys.txt"
 cat >"$scratch/bin/vigie" <<'EOF'
 #!/usr/bin/env bash
 [[ $* == init && ! -e $H/.config/vigie/vigie.json ]] || exit 90
@@ -40,9 +40,27 @@ ln -s "$server/vigie-seed.py" "$lib/vigie-seed.py"
 printf 'raise SystemExit(0)\n' >"$lib/vigie-pair.py"
 cat >"$scratch/bin/age-keygen" <<'EOF'
 #!/usr/bin/env bash
-if [[ $1 != -y || ! -f $2 ]]; then exit 90; fi
-if [[ $AGE_READY != yes ]]; then exit 7; fi
-printf 'fixture-recipient\n'
+case "$1" in
+  -o)
+    [[ ! -e $2 ]] || exit 90
+    umask 077
+    : >"$2"
+    if [[ ${AGE_CREATE:-} == interrupt ]]; then kill -KILL "$PPID"; exit 7; fi
+    printf 'fixture-identity\n' >"$2"
+    if [[ -n ${AGE_COMPETING_KEYS:-} ]]; then
+      printf 'other-fixture-identity\n' >"$AGE_COMPETING_KEYS"
+    fi
+    ;;
+  -y)
+    [[ $AGE_READY == yes ]] || exit 7
+    case "$(cat "$2")" in
+      fixture-identity) printf 'fixture-recipient\n' ;;
+      other-fixture-identity) printf 'other-fixture-recipient\n' ;;
+      *) exit 7 ;;
+    esac
+    ;;
+  *) exit 90 ;;
+esac
 EOF
 chmod +x "$scratch/bin/age-keygen" "$scratch/bin/vigie"
 sed -n '/^# --- Vigie /,$p' "$server/setup" | sed "s|/usr/local/bin/vigie|$scratch/bin/vigie|g" >"$scratch/vigie-setup"
@@ -118,6 +136,46 @@ with open(sys.argv[1], encoding="utf-8") as settings:
 ' "$vconfig/vigie.json"; then
   fail 'Vigie setup: left an unset recipient uninitialized'
 fi
+# Vigie itself supplies its built-in recipient when this custom-identity config omits it.
+printf '%s\n' '{"age":{"identity":"/fixture/identity"}}' >"$scratch/operator.json"
+cp "$scratch/operator.json" "$vconfig/vigie.json"
+if ! PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1 ||
+   ! cmp -s "$scratch/operator.json" "$vconfig/vigie.json"; then
+  fail 'Vigie setup: replaced the omitted recipient of an established custom identity'
+fi
+# Kill the seeder after the key tool creates an empty output file, then restart setup.
+rm -- "$H/.config/sops/age/keys.txt"
+printf '%s\n' '{"age":{}}' >"$vconfig/vigie.json"
+cp -- "$vconfig/vigie.json" "$scratch/before-creation.json"
+if PATH="$scratch/bin:$PATH" AGE_READY=yes AGE_CREATE=interrupt \
+   bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1; then
+  fail 'Vigie setup: reported success when first-time key creation was interrupted'
+fi
+if [[ -e $H/.config/sops/age/keys.txt ]] || ! cmp -s "$scratch/before-creation.json" "$vconfig/vigie.json"; then
+  fail 'Vigie setup: published incomplete key material or changed configuration on interruption'
+fi
+if ! PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup" ||
+   [[ $(<"$H/.config/sops/age/keys.txt") != fixture-identity ]] ||
+   ! python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as settings:
+    sys.exit(json.load(settings)["age"]["recipient"] != "fixture-recipient")
+' "$vconfig/vigie.json"; then
+  fail 'Vigie setup: did not recover from interrupted first-time key creation'
+fi
+# If another identity arrives during generation, use the winner for both the key and recipient.
+rm -f -- "$H/.config/sops/age/keys.txt"
+cp -- "$scratch/before-creation.json" "$vconfig/vigie.json"
+if ! PATH="$scratch/bin:$PATH" AGE_READY=yes AGE_COMPETING_KEYS="$H/.config/sops/age/keys.txt" \
+   bash -euo pipefail "$scratch/vigie-setup" ||
+   [[ $(<"$H/.config/sops/age/keys.txt") != other-fixture-identity ]] ||
+   ! python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as settings:
+    sys.exit(json.load(settings)["age"]["recipient"] != "other-fixture-recipient")
+' "$vconfig/vigie.json"; then
+  fail 'Vigie setup: overwrote or configured the wrong recipient for a concurrently created identity'
+fi
 
 # Model account IDs and traversal outcomes only; never run host account tools or find on real mounts.
 export fixture=$scratch/renumber
@@ -147,6 +205,19 @@ getent() {
   esac
 }
 systemctl() { return 1; }
+flock() {
+  if [[ $OSTYPE == darwin* ]]; then
+    [[ $* == '-n -E 75 9' ]] || return 90
+    /usr/bin/perl -MFcntl=:flock -MErrno=EWOULDBLOCK -e '
+      open(my $lock, ">&=", 9) or die "open: $!";
+      exit 0 if flock($lock, LOCK_EX | LOCK_NB);
+      exit 75 if $! == EWOULDBLOCK;
+      die "flock: $!";
+    '
+  else
+    command flock "$@"
+  fi
+}
 findmnt() { printf '%s\n' /fixture-mount '/second\x20mount'; }
 groupmod() { printf '%s\n' "$2" >"$fixture/gid"; }
 usermod() { printf '%s\n' "$2" >"$fixture/uid"; }
@@ -166,12 +237,16 @@ find() {
     *) return 91 ;;
   esac
   printf 'rewrite %s %s\n' "$operation" "$1" >>"$fixture/traversals"
+  if [[ ${PAUSE_MIGRATION:-} == yes && $operation == group && $1 == /fixture-mount ]]; then
+    printf 'ready\n' >&4
+    read -r -t 5 <&5 || return 93
+  fi
   if [[ $FAILED_OPERATION == "$operation" ]]; then
     printf '%s ownership denied\n' "$operation" >&2
     return 7
   fi
 }
-export -f id getent systemctl findmnt groupmod usermod sync find
+export -f id getent systemctl flock findmnt groupmod usermod sync find
 for operation in group user; do
   if FAILED_OPERATION=$operation bash "$fixture/renumber-accounts" --apply >"$fixture/out" 2>&1; then
     fail "renumber: reported success across failed $operation ownership migration"
@@ -207,6 +282,34 @@ fi
 if [[ $(FAILED_OPERATION=none bash "$fixture/renumber-accounts" --apply) != *'every account already has'* ]]; then
   fail 'renumber: completed migration did not clear pending work'
 fi
+# Keep the first apply in its ownership pass while attempting another apply.
+printf '1030\n' >"$fixture/uid"
+printf '1031\n' >"$fixture/gid"
+: >"$fixture/traversals"
+mkfifo "$fixture/ready" "$fixture/resume"
+exec 4<>"$fixture/ready" 5<>"$fixture/resume"
+FAILED_OPERATION=group PAUSE_MIGRATION=yes bash "$fixture/renumber-accounts" --apply >"$fixture/first.out" 2>&1 &
+first_apply=$!
+if ! read -r -t 5 <&4; then
+  fail 'renumber: first apply did not reach the ownership pass'
+else
+  cp "$fixture/traversals" "$fixture/first-traversals"
+  if FAILED_OPERATION=none bash "$fixture/renumber-accounts" --apply >"$fixture/overlap.out" 2>&1 ||
+     ! grep -Fq 'another apply is running' "$fixture/overlap.out" ||
+     ! cmp -s "$fixture/first-traversals" "$fixture/traversals" || [[ ! -f $fixture/pending ]]; then
+    fail 'renumber: overlapping apply performed work or retired the first apply’s journal'
+  fi
+  printf 'resume\n' >&5
+fi
+if wait "$first_apply" || ! grep -Fq 'group ownership denied' "$fixture/first.out" ||
+   [[ ! -f $fixture/pending ]]; then
+  fail 'renumber: failed apply did not retain the ownership journal'
+fi
+exec 4>&- 5>&-
+if ! FAILED_OPERATION=none bash "$fixture/renumber-accounts" --apply >"$fixture/retry.out" 2>&1 ||
+   [[ -e $fixture/pending ]]; then
+  fail 'renumber: apply did not resume and retire the journal after the first apply exited'
+fi
 
 # Terminate keygen exactly after changing the active identity or removing the old sealed file.
 # All records and executable stand-ins are synthetic; no age or Touch ID calls reach the host.
@@ -239,7 +342,11 @@ cat >"$scratch/bin/rm" <<'EOF'
 /bin/rm "$@" || exit $?
 if [[ ${INTERRUPT_KEYGEN:-} == age && $2 == "$OVERLORD_MAC_VAULT_DIR/1password.age" ]]; then kill -KILL "$PPID"; fi
 EOF
-chmod +x "$scratch/bin/"{vault-helper,age-plugin-se,age,mv,rm}
+cat >"$scratch/bin/osascript" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$scratch/bin/"{vault-helper,age-plugin-se,age,mv,rm,osascript}
 for stage in identity age; do
   for record in identity recipient biometry; do
     printf 'old-%s\n' "$record" >"$OVERLORD_MAC_VAULT_DIR/1password.$record"
