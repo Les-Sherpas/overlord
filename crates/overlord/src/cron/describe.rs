@@ -37,7 +37,7 @@ fn shape(expr: &str) -> Option<String> {
                     return Some(format!("every {n} minutes"));
                 }
                 let marks: Vec<String> = (0..60)
-                    .step_by(n as usize)
+                    .step_by(usize::try_from(n).ok()?)
                     .map(|m| format!(":{m:02}"))
                     .collect();
                 return Some(format!("every hour at {}", and_list(&marks)));
@@ -59,7 +59,10 @@ fn shape(expr: &str) -> Option<String> {
                 [1, 2, 3, 4, 5] => format!("every weekday at {at}"),
                 [0, 6] => format!("every weekend day at {at}"),
                 _ => {
-                    let names: Vec<_> = days.iter().map(|&d| DAYS[d]).collect();
+                    let names = days
+                        .iter()
+                        .map(|&d| DAYS.get(d).copied())
+                        .collect::<Option<Vec<_>>>()?;
                     format!("every {} at {at}", and_list(&names))
                 }
             })

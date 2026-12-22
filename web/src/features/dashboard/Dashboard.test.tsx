@@ -136,7 +136,7 @@ describe("the dashboard grid", () => {
         subjects: SNAPSHOT.table.subjects.map((subject) => ({ ...subject, closed: ago(30) })),
       },
     };
-    let snapshot = quiet;
+    let snapshot: typeof quiet | typeof SNAPSHOT = quiet;
     const { calls, client } = await renderDashboard([tasks], {
       "GET /api/snapshot": () => snapshot,
     });
