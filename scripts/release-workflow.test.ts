@@ -92,7 +92,11 @@ describe("release candidate selection", () => {
 
   async function cut(
     candidates: readonly (typeof exact)[],
-    { args = [], createError = "" }: { args?: readonly string[]; createError?: string } = {},
+    {
+      args = [],
+      createError = "",
+      notesSha256 = "",
+    }: { args?: readonly string[]; createError?: string; notesSha256?: string } = {},
   ) {
     dir = await mkdtemp(join(tmpdir(), "release-cut-"));
     const library = join(dir, "node_modules/release-please");
@@ -113,7 +117,7 @@ describe("release candidate selection", () => {
           if (process.env.CREATE_ERROR) throw new Error(process.env.CREATE_ERROR);
           for (const release of await this.buildReleases()) {
             console.log(JSON.stringify({
-              pullRequest: release.pullRequest, sha: release.sha, tag: release.tag.toString(),
+              pullRequest: release.pullRequest, sha: release.sha, tag: release.tag.toString(), notes: release.notes,
               prerelease: release.prerelease, makeLatest: release.makeLatest,
             }));
           }
@@ -127,13 +131,15 @@ describe("release candidate selection", () => {
         CREATE_ERROR: createError,
         GITHUB_SHA: "first",
         PATH: process.env["PATH"] ?? "",
+        RECOVERY_NOTES_SHA256: notesSha256,
         RELEASE_PR: "7",
       },
     });
   }
 
-  it("creates only the matching prerelease when a newer candidate exists", async () => {
-    const result = await cut([newer, exact]);
+  it("creates only the matching prerelease with its authorized notes when a newer candidate exists", async () => {
+    const notesSha256 = createHash("sha256").update(exact.notes).digest("hex");
+    const result = await cut([newer, exact], { notesSha256 });
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout.toString())).toEqual({
@@ -172,6 +178,14 @@ describe("release candidate selection", () => {
     expect(result.stderr.toString()).toBe("already released\n");
   });
 
+  it("refuses modified recovery notes before creating any release", async () => {
+    const notesSha256 = createHash("sha256").update(exact.notes).digest("hex");
+    const changed = await cut([{ ...exact, notes: "modified notes" }], { notesSha256 });
+    expect(changed.exitCode).toBe(1);
+    expect(changed.stderr.toString()).toContain("do not match the authorized recovery");
+    expect(changed.stdout.toString()).toBe("");
+  });
+
   it("reports the exact candidate without creating it in a dry run", async () => {
     const result = await cut([exact], { args: ["--dry-run"] });
     expect(result.exitCode).toBe(0);
@@ -191,13 +205,22 @@ it("exports only a prerelease whose tag resolves to the triggering commit", asyn
   const output = join(dir, "outputs");
   await installShims(bin, {
     node: `[[ "$*" == "scripts/ci/release-please/cut.cjs v10.6.0" ]] || exit 2
+      [ "$GITHUB_SHA" = event ] || exit 2
       : >"$WITNESS"
       exit "\${DUPLICATE:-0}"`,
     curl: `case "$*" in
-      *"/commits/v10.6.0")
-        if [ -e "$WITNESS" ]; then printf '{"sha":"%s"}\\n200' "$AFTER";
-        elif [ -n "\${BEFORE:-}" ]; then printf '{"sha":"%s"}\\n200' "$BEFORE";
-        else printf '{}\\n404'; fi ;;
+      *"/git/ref/tags/v10.6.0")
+        if [ -e "$WITNESS" ]; then sha=$AFTER; code=\${AFTER_CODE:-200};
+        else sha=\${BEFORE:-}; code=\${BEFORE_CODE:-404}; fi
+        if [ "$code" != 200 ]; then printf '{}\\n%s' "$code";
+        elif [ "\${ANNOTATED:-}" = 1 ]; then
+          printf '{"ref":"refs/tags/v10.6.0","object":{"type":"tag","sha":"tag-object"}}\\n200';
+        else printf '{"ref":"refs/tags/v10.6.0","object":{"type":"commit","sha":"%s"}}\\n200' "$sha"; fi ;;
+      *"/commits/refs/tags/v10.6.0")
+        if [ "\${ANNOTATED_RESOLVE_ERROR:-}" = 1 ]; then exit 22; fi
+        if [ -e "$WITNESS" ]; then printf '{"sha":"%s"}' "$AFTER";
+        else printf '{"sha":"%s"}' "$BEFORE"; fi ;;
+      *"/commits/v10.6.0") printf '{"message":"No commit found for SHA: v10.6.0"}\\n422' ;;
       *"%{http_code}"*"/releases/tags/v10.6.0")
         if [ -e "$WITNESS" ] || [ -n "\${EXISTING:-}" ]; then printf 200;
         else printf 404; fi ;;
@@ -226,14 +249,62 @@ it("exports only a prerelease whose tag resolves to the triggering commit", asyn
       env: { ...env, ...extra },
     });
   };
-  expect((await run({})).exitCode).toBe(0);
-  expect(await readFile(output, "utf8")).toBe("tag=v10.6.0\n");
-  for (const rejected of [{ BEFORE: "obsolete" }, { AFTER: "obsolete" }, { PRERELEASE: "false" }]) {
+  for (const ok of [{}, { ANNOTATED: "1" }] as const) {
+    const result = await run(ok);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(output, "utf8")).toBe("tag=v10.6.0\n");
+  }
+  for (const rejected of [
+    { BEFORE: "obsolete", BEFORE_CODE: "200" },
+    { BEFORE: "obsolete", BEFORE_CODE: "200", ANNOTATED: "1" },
+    { BEFORE: "event", BEFORE_CODE: "200", ANNOTATED: "1", ANNOTATED_RESOLVE_ERROR: "1" },
+    { BEFORE_CODE: "403" },
+    { BEFORE_CODE: "409" },
+    { BEFORE_CODE: "422" },
+    { BEFORE_CODE: "500" },
+  ] as const) {
+    expect((await run(rejected)).exitCode).toBe(1);
+    expect(await Bun.file(witness).exists()).toBe(false);
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+  for (const rejected of [
+    { AFTER: "obsolete" },
+    { AFTER: "obsolete", ANNOTATED: "1" },
+    { AFTER_CODE: "404" },
+    { AFTER_CODE: "422" },
+    { PRERELEASE: "false" },
+  ] as const) {
     expect((await run(rejected)).exitCode).toBe(1);
     expect(await readFile(output, "utf8")).toBe("");
-    if ("BEFORE" in rejected) expect(await Bun.file(witness).exists()).toBe(false);
   }
-  expect((await run({ BEFORE: "event", EXISTING: "1", DUPLICATE: "3" })).exitCode).toBe(0);
+  const duplicate = { BEFORE: "event", BEFORE_CODE: "200", EXISTING: "1", DUPLICATE: "3" };
+  expect((await run(duplicate)).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("tag=\n");
+  expect((await run({ ...duplicate, AFTER_CODE: "404" })).exitCode).toBe(1);
+  expect(await readFile(output, "utf8")).toBe("tag=\n");
+
+  await writeFile(join(dir, ".release-please-manifest.json"), '{".":"10.7.0"}');
+  const recovery = {
+    GITHUB_SHA: "current-main",
+    RECOVERY_SHA: "event",
+    RECOVERY_TAG: "v10.6.0",
+    RECOVERY_NOTES_SHA256: "authorized",
+  };
+  expect((await run(recovery)).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("tag=\n");
+  for (const unsafe of [
+    { BEFORE: "event", BEFORE_CODE: "200" },
+    { EXISTING: "1" },
+    { RECOVERY_NOTES_SHA256: "" },
+  ] as const) {
+    expect((await run({ ...recovery, ...unsafe })).exitCode).toBe(1);
+    expect(await Bun.file(witness).exists()).toBe(false);
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+  expect((await run({ ...recovery, AFTER: "current-main" })).exitCode).toBe(1);
+  expect(await readFile(output, "utf8")).toBe("");
+  expect((await run({ ...recovery, DUPLICATE: "3" })).exitCode).toBe(3);
   expect(await readFile(output, "utf8")).toBe("tag=\n");
 });
 
