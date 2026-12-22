@@ -8,7 +8,7 @@ const QUEUED = entry({ id: "a", position: 1, running: false, session: "Bob" });
 
 const meta = {
   args: {
-    actions: { cancel: fn(), force: fn(), untrack: fn() },
+    actions: { cancel: fn(), force: fn(), removeQueued: fn(), untrack: fn() },
     chat: { follow: fn(), href: "/sessions/Bob" },
     entry: QUEUED,
     task: { follow: fn(), href: "/tasks?task=port-the-queue" },
@@ -30,7 +30,7 @@ async function openMenu(canvasElement: HTMLElement, entry: typeof QUEUED) {
 /** A queued entry's `⋯`, closed. */
 export const Closed: Story = {};
 
-/** Open: its command and where it runs, Open chat and task, Run now over the budget, Cancel apart. */
+/** Open: its command and where it runs, Open chat and task, Force run, and Remove from queue. */
 export const Queued: Story = {
   play: ({ args, canvasElement }) => openMenu(canvasElement, args.entry),
 };
@@ -57,13 +57,13 @@ export const OnFallback: Story = {
   },
 };
 
-/** Cancel asks first. */
-export const CancelAsks: Story = {
+/** Removing a queued process asks first. */
+export const RemoveQueuedAsks: Story = {
   play: async ({ args, canvasElement }) => {
     await openMenu(canvasElement, args.entry);
     await userEvent.click(await screen.findByRole("menuitem", { name: "Remove from queue" }));
-    await expect(
-      await screen.findByRole("alertdialog", { name: "Take it out of the queue?" }),
-    ).toBeVisible();
+    const dialog = await screen.findByRole("alertdialog", { name: "Take it out of the queue?" });
+    await expect(dialog).toBeVisible();
+    await expect(within(dialog).getByRole("button", { name: "Remove from queue" })).toBeVisible();
   },
 };

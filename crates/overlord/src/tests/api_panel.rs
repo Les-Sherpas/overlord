@@ -852,6 +852,10 @@ mod processes {
     }
 
     fn ask(t: &T, id: &str, command: &str, at: f64) {
+        ask_with_service(t, id, command, at, false);
+    }
+
+    fn ask_with_service(t: &T, id: &str, command: &str, at: f64, service: bool) {
         write_request(
             &dir(t),
             id,
@@ -862,10 +866,11 @@ mod processes {
                 cwd: "/repo".into(),
                 pid: std::process::id(),
                 port: None,
-                service: false,
+                service,
                 ticket: None,
                 workspace: KEY.into(),
                 on_move: None,
+                claim_dispatch: true,
             },
         )
         .unwrap();
@@ -929,6 +934,70 @@ mod processes {
             .as_user(&format!("/processes/nope/cancel?{P}"), &empty())
             .await;
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn only_removes_before_admission_and_preserves_a_running_command() {
+        use crate::processes::files::is_cancelled;
+
+        let t = T::new();
+        ask(&t, "a.queued", "bun test", 1.0);
+        ask(&t, "a.running", "bun test", 2.0);
+        ask_with_service(&t, "a.service", "bun dev", 3.0, true);
+        assert!(
+            write_admit(
+                &dir(&t),
+                "a.running",
+                &Admit {
+                    at: 5.0,
+                    by: None,
+                    load: Load::Heavy,
+                }
+            )
+            .unwrap()
+        );
+
+        let refused = t
+            .post(&format!("/processes/a.queued/remove-queued?{P}"), &empty())
+            .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert!(!is_cancelled(&dir(&t), "a.queued"));
+
+        let unknown = t
+            .as_user(
+                "/processes/a.queued/remove-queued?project=unknown",
+                &empty(),
+            )
+            .await;
+        assert_eq!(unknown.status, StatusCode::CONFLICT);
+        assert!(!is_cancelled(&dir(&t), "a.queued"));
+
+        for id in ["a.running", "a.service"] {
+            let refused = t
+                .as_user(&format!("/processes/{id}/remove-queued?{P}"), &empty())
+                .await;
+            assert_eq!(refused.status, StatusCode::CONFLICT);
+            assert_eq!(
+                refused.json()["error"],
+                "This process is not waiting in the queue. It was not stopped."
+            );
+            assert!(!is_cancelled(&dir(&t), id));
+        }
+
+        let queued = t
+            .as_user(&format!("/processes/a.queued/remove-queued?{P}"), &empty())
+            .await;
+        assert_eq!(queued.status, StatusCode::OK, "{}", queued.text);
+        assert_eq!(queued.json(), json!({"ok": true}));
+        assert!(is_cancelled(&dir(&t), "a.queued"));
+        assert_eq!(
+            t.last_audit(),
+            (
+                "processes.remove-queued".into(),
+                Some("a.queued".into()),
+                "ok".into()
+            )
+        );
     }
 
     #[tokio::test]

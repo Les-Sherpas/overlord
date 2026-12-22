@@ -7,7 +7,7 @@ use axum::Extension;
 use overlord_core::clock::to_ms;
 use overlord_core::jobs::USER_PRINCIPAL;
 use overlord_core::{Error, RealExec};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::state_dir;
 use crate::api::ApiDeps;
@@ -16,8 +16,8 @@ use crate::api::http::{ApiError, Call, Reply, ok};
 use crate::api::schema::{self, Project};
 use crate::footprint::ranked_for::{DoorOptions, FootprintDoor, git_root_of};
 use crate::processes::files::{
-    Admit, Untrack, processes_dir, queueing, read_heartbeat, write_admit, write_cancel,
-    write_untrack,
+    Admit, QueuedRemoval, Untrack, processes_dir, queueing, read_heartbeat, remove_queued,
+    write_admit, write_cancel, write_untrack,
 };
 use crate::processes::host::{alive, known_session};
 use crate::processes::load::Ranked;
@@ -254,6 +254,56 @@ pub(super) async fn process_cancel(
     ok(state.entry_view(&call.deps, entry, None))
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(super) struct RemovedQueuedProcess {
+    ok: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/processes/{id}/remove-queued",
+    tag = "panel",
+    params(("id" = String, Path, pattern = r"^[A-Za-z0-9._-]{1,128}$"), Project),
+    responses(
+        (status = 200, description = "Removed before admission; the command won't start", body = RemovedQueuedProcess),
+        (status = 400, description = "The path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such process is queued", body = schema::Error),
+        (status = 409, description = "The workspace is unknown, a panel user session is required, the process is already admitted or is a standing service, or this runner does not support queued-only removal", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+pub(super) async fn process_remove_queued(
+    call: Call,
+    Query(Project { project: key }): Query<Project>,
+    Path(ProcessPath { id }): Path<ProcessPath>,
+) -> Result<Reply, ApiError> {
+    assert_workspace(&call.deps.db(), &key)?;
+    call.user_only(
+        "only the user's panel removes a queued process; sessions abort their own requests",
+    )?;
+    let dir = processes_dir(state_dir(&call.deps)?.path());
+    let process = id.clone();
+    let removal = tokio::task::spawn_blocking(move || remove_queued(&dir, &process))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::internal)?;
+    match removal {
+        QueuedRemoval::Removed => ok(RemovedQueuedProcess { ok: true }),
+        QueuedRemoval::Started => Err(Error::refused(
+            "This process is not waiting in the queue. It was not stopped.",
+        )
+        .into()),
+        QueuedRemoval::Unsupported => Err(Error::refused(
+            "This runner does not support removal before admission. It was not stopped.",
+        )
+        .into()),
+        QueuedRemoval::Gone => Err(Error::NotFound(format!("no process {id} is queued")).into()),
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/processes/{id}/untrack",
@@ -344,7 +394,14 @@ pub(super) async fn process_force(
         }),
         load: entry.load,
     };
-    write_admit(&dir, &id, &admit).map_err(Error::internal)?;
+    let process = id.clone();
+    let admitted = tokio::task::spawn_blocking(move || write_admit(&dir, &process, &admit))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::internal)?;
+    if !admitted {
+        return Err(Error::refused(format!("{id} is no longer waiting")).into());
+    }
     ok(state.entry_view(
         &call.deps,
         ProcessEntry {

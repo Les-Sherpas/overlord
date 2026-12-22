@@ -22,6 +22,7 @@ const meta = {
     onView: fn(),
     open: fn(),
     project: PROJECT,
+    removeQueued: fn(),
     untrack: fn(),
     view: PROCESSES_VIEW,
   },

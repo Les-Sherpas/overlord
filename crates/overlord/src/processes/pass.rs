@@ -14,8 +14,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::files::{
-    Admit, Heartbeat, Listed, list_requests, remove_file, remove_request, write_admit,
-    write_cancel, write_heartbeat,
+    AdmissionLock, Admit, Heartbeat, Listed, ListedDir, list_requests, remove_file,
+    try_admission_lock, write_cancel, write_heartbeat,
 };
 use super::load::{Load, Priced, Ranked, load_of};
 use super::measure::{HostLoad, LoadSource};
@@ -162,53 +162,47 @@ pub struct ProcessesView {
     pub source: LoadSource,
 }
 
-#[derive(Debug, Clone)]
-struct Waiting {
-    listed: Listed,
+#[derive(Debug)]
+struct Waiting<'a> {
+    listed: &'a Listed,
     priced: Priced,
     /// Its session could not be read this pass: it waits, and holds every one behind it.
     held: bool,
 }
 
-#[derive(Debug, Clone)]
-struct Running {
-    listed: Listed,
+#[derive(Debug)]
+struct Running<'a> {
+    listed: &'a Listed,
     admit: Admit,
 }
 
 /// What a pass would do, computed without writing: what to drop, and what to admit in which order.
 #[derive(Debug)]
-struct QueuePlan {
+pub(super) struct QueuePlan<'a> {
+    /// All requests observed, including ones neither running nor selected for admission.
+    observed: &'a [Listed],
     /// Requests whose runner's pid is dead: removed.
-    stale: Vec<String>,
+    stale: Vec<&'a str>,
     /// Requests from a session their workspace does not know: cancelled.
-    foreign: Vec<String>,
+    foreign: Vec<&'a str>,
     /// Services to reap (kill then remove): stopped, retired, or their ticket closed.
-    kill: Vec<(String, u32)>,
-    /// Side files left without their request long enough: removed.
-    orphans: Vec<String>,
-    on: bool,
-    running: Vec<Running>,
+    kill: Vec<(&'a str, u32)>,
+    heartbeat: Heartbeat,
+    running: Vec<Running<'a>>,
     /// Declared services in start order: exempt from the pool, shown in their own group.
-    services: Vec<Listed>,
+    services: Vec<&'a Listed>,
     /// Every request still waiting, in admission order.
-    waiting: Vec<Waiting>,
+    waiting: Vec<Waiting<'a>>,
     /// The head of `waiting` that fits the pool, with the admit each would get.
-    admissions: Vec<Running>,
+    admissions: Vec<Running<'a>>,
     /// Why the first tracked entry the admissions leave waits.
     held: Option<Held>,
 }
 
-/// Admit what fits, write the heartbeat, and return the queue.
-pub fn process_pass(deps: &PassDeps<'_>) -> ProcessesView {
-    let plan = plan_queue(deps);
-    let admitted = apply_plan(deps, &plan);
-    view_of(deps, plan, admitted)
-}
-
 /// The queue as the next pass would see it, writing nothing: what the panel draws.
 pub fn process_view(deps: &PassDeps<'_>) -> ProcessesView {
-    view_of(deps, plan_queue(deps), 0)
+    let observed = observe_queue(deps.dir);
+    view_of(deps, plan_queue(deps, &observed), 0)
 }
 
 /// ICU's root collation of a process id (`[A-Za-z0-9._-]`), as `localeCompare` orders them: punctuation (`_` `-`
@@ -232,29 +226,32 @@ pub fn locale_cmp(a: &str, b: &str) -> Ordering {
     })
 }
 
-fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
-    let listed = list_requests(deps.dir);
+/// Normalize request order for comparison; directory iteration does not promise a stable order.
+pub(super) fn observe_queue(dir: &Path) -> ListedDir {
+    let mut listed = list_requests(dir);
+    listed.requests.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    listed
+}
+
+pub(super) fn plan_queue<'a>(deps: &PassDeps<'_>, observed: &'a ListedDir) -> QueuePlan<'a> {
     let mut stale = Vec::new();
     let mut foreign = Vec::new();
     let mut kill = Vec::new();
     let mut running = Vec::new();
     let mut services = Vec::new();
     let mut waiting = Vec::new();
-    for one in listed.requests {
+    for one in &observed.requests {
         if !(deps.alive)(one.request.pid) {
-            stale.push(one.id);
+            stale.push(one.id.as_str());
             continue;
         }
         // A live runner owns its done or cancelled files. A cancelled service still needs the pass to stop it.
         if one.done || (one.cancelled && !one.request.service) {
             continue;
         }
-        match place(deps, &one) {
-            Placement::Foreign => foreign.push(one.id),
-            Placement::Kill => {
-                let pid = one.request.pid;
-                kill.push((one.id, pid));
-            }
+        match place(deps, one) {
+            Placement::Foreign => foreign.push(one.id.as_str()),
+            Placement::Kill => kill.push((one.id.as_str(), one.request.pid)),
             Placement::Service => services.push(one),
             Placement::Running(admit) => running.push(Running { listed: one, admit }),
             Placement::Waiting { priced, held } => waiting.push(Waiting {
@@ -279,16 +276,16 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
     let on = deps.enabled && deps.capacity.is_some();
     let (admissions, held) = admissions_of(deps, on, &running, &waiting);
     QueuePlan {
+        observed: &observed.requests,
         stale,
         foreign,
         kill,
-        orphans: listed
-            .orphans
-            .into_iter()
-            .filter(|o| deps.now_ms - o.mtime_ms > ORPHAN_MS)
-            .map(|o| o.name)
-            .collect(),
-        on,
+        heartbeat: Heartbeat {
+            sessions: f64::from(deps.sessions),
+            at_ms: deps.now_ms,
+            enabled: on,
+            host: deps.host,
+        },
         running,
         services,
         waiting,
@@ -365,12 +362,12 @@ fn place(deps: &PassDeps<'_>, one: &Listed) -> Placement {
 
 /// The head of `waiting` that fits the pool beside what runs, each with the admit it would get, and why the first
 /// tracked entry left waits.
-fn admissions_of(
+fn admissions_of<'a>(
     deps: &PassDeps<'_>,
     on: bool,
-    running: &[Running],
-    waiting: &[Waiting],
-) -> (Vec<Running>, Option<Held>) {
+    running: &[Running<'_>],
+    waiting: &[Waiting<'a>],
+) -> (Vec<Running<'a>>, Option<Held>) {
     let mut pool = pool_of(deps, running);
     let mut admissions = Vec::new();
     // Why a tracked entry ahead already waited for the pool: the tracked run is FIFO, so every later tracked entry
@@ -394,7 +391,7 @@ fn admissions_of(
         if untracked {
             // Untracked: starts at once, takes no slot. It never blocks on the pool or on the tracked queue ahead of it.
             admissions.push(Running {
-                listed: listed.clone(),
+                listed,
                 admit: Admit {
                     at: deps.now_ms,
                     by: priced.by.clone(),
@@ -413,7 +410,7 @@ fn admissions_of(
         }
         pool.hold(price, 0.0);
         admissions.push(Running {
-            listed: listed.clone(),
+            listed,
             admit: Admit {
                 at: deps.now_ms,
                 by: priced.by.clone(),
@@ -441,44 +438,71 @@ fn short_of(pool: &Pool, price: Res, id: &str) -> Held {
     }
 }
 
-/// Carry `plan` out; returns how many admissions were written, stopping at the first write that fails.
-fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
-    for id in &plan.stale {
-        remove_request(deps.dir, id);
-    }
-    for id in &plan.foreign {
-        if let Err(e) = write_cancel(deps.dir, id) {
-            tracing::info!("processes: cancel {id}: {e}");
+/// Carry `plan` out if the queue still matches; return the number of admissions written.
+pub(super) fn apply_plan(dir: &Path, plan: &QueuePlan<'_>, kill: &dyn Fn(u32)) -> usize {
+    let admitted = match try_admission_lock(dir) {
+        Ok(Some(locked)) => apply_locked(dir, &locked, plan, kill),
+        Ok(None) => 0,
+        Err(e) => {
+            tracing::info!("processes: admission lock: {e}");
+            0
         }
-    }
-    for (id, pid) in &plan.kill {
-        (deps.kill)(*pid);
-        remove_request(deps.dir, id);
-    }
-    for name in &plan.orphans {
-        remove_file(deps.dir, name);
-    }
-    let mut admitted = 0;
-    for Running { listed, admit } in &plan.admissions {
-        if let Err(e) = write_admit(deps.dir, &listed.id, admit) {
-            tracing::info!("processes: admit {}: {e}", listed.id);
-            break;
-        }
-        admitted += 1;
-    }
-    let heartbeat = Heartbeat {
-        sessions: f64::from(deps.sessions),
-        at_ms: deps.now_ms,
-        enabled: plan.on,
-        host: deps.host,
     };
-    if let Err(e) = write_heartbeat(deps.dir, &heartbeat) {
+    if let Err(e) = write_heartbeat(dir, &plan.heartbeat) {
         tracing::info!("processes: heartbeat: {e}");
     }
     admitted
 }
 
-fn pool_of(deps: &PassDeps<'_>, running: &[Running]) -> Pool {
+fn apply_locked(
+    dir: &Path,
+    locked: &AdmissionLock<'_>,
+    plan: &QueuePlan<'_>,
+    kill: &dyn Fn(u32),
+) -> usize {
+    // A force or dispatch claim outside the planned prefix can spend its remaining room. Recheck
+    // the whole observation under the same lock as the permit writes, without rerunning pricing.
+    let current = observe_queue(dir);
+    if current.requests.as_slice() != plan.observed {
+        return 0;
+    }
+    for id in &plan.stale {
+        if let Err(e) = locked.remove(id) {
+            tracing::info!("processes: remove stale request {id}: {e}");
+        }
+    }
+    for id in &plan.foreign {
+        if let Err(e) = write_cancel(dir, id) {
+            tracing::info!("processes: cancel {id}: {e}");
+        }
+    }
+    for (id, pid) in &plan.kill {
+        kill(*pid);
+        if let Err(e) = locked.remove(id) {
+            tracing::info!("processes: remove stopped service {id}: {e}");
+        }
+    }
+    for orphan in current.orphans {
+        if plan.heartbeat.at_ms - orphan.mtime_ms > ORPHAN_MS {
+            remove_file(dir, &orphan.name);
+        }
+    }
+    let mut admitted = 0;
+    for Running { listed, admit } in &plan.admissions {
+        match locked.admit(&listed.id, admit) {
+            Ok(true) => admitted += 1,
+            // The plan's prefix was invalidated; the next pass rebuilds it from the winning decision.
+            Ok(false) => break,
+            Err(e) => {
+                tracing::info!("processes: admit {}: {e}", listed.id);
+                break;
+            }
+        }
+    }
+    admitted
+}
+
+fn pool_of(deps: &PassDeps<'_>, running: &[Running<'_>]) -> Pool {
     let mut pool = Pool::new(
         deps.capacity.unwrap_or(Res { cpu: 0, ram: 0 }),
         u64::from(deps.sessions),
@@ -494,15 +518,15 @@ fn pool_of(deps: &PassDeps<'_>, running: &[Running]) -> Pool {
     pool
 }
 
-fn entry(listed: Listed, priced: &Priced, position: usize, since: f64) -> ProcessEntry {
+fn entry(listed: &Listed, priced: &Priced, position: usize, since: f64) -> ProcessEntry {
     let untracked_by = listed.untracked.as_ref().map(|u| u.by.clone());
     let service = listed.request.service;
-    let request = listed.request;
+    let request = &listed.request;
     ProcessEntry {
-        session: request.session,
-        command: request.command,
-        cwd: request.cwd,
-        id: listed.id,
+        session: request.session.clone(),
+        command: request.command.clone(),
+        cwd: request.cwd.clone(),
+        id: listed.id.clone(),
         load: priced.load,
         load_by: priced.by.as_ref().map(|by| LoadBy {
             file: by.file.clone(),
@@ -514,12 +538,12 @@ fn entry(listed: Listed, priced: &Priced, position: usize, since: f64) -> Proces
         service,
         untracked_by,
         since,
-        workspace: request.workspace,
+        workspace: request.workspace.clone(),
     }
 }
 
 /// The queue once the first `admitted` of the plan's admissions were written.
-fn view_of(deps: &PassDeps<'_>, plan: QueuePlan, admitted: usize) -> ProcessesView {
+fn view_of(deps: &PassDeps<'_>, plan: QueuePlan<'_>, admitted: usize) -> ProcessesView {
     // The ids a pass just admitted: an untracked one can be admitted past a tracked one ahead of it, so the admitted
     // ones are not simply the first `admitted` waiting entries.
     let admitted_ids: std::collections::HashSet<String> = plan
@@ -561,12 +585,7 @@ fn view_of(deps: &PassDeps<'_>, plan: QueuePlan, admitted: usize) -> ProcessesVi
                     return None;
                 }
                 waiting_seen += 1;
-                Some(entry(
-                    listed.clone(),
-                    priced,
-                    waiting_seen,
-                    listed.request.at,
-                ))
+                Some(entry(listed, priced, waiting_seen, listed.request.at))
             }),
     );
     entries.extend(plan.services.into_iter().map(|listed| {
@@ -601,7 +620,7 @@ fn view_of(deps: &PassDeps<'_>, plan: QueuePlan, admitted: usize) -> ProcessesVi
     ProcessesView {
         sessions: deps.sessions,
         cpu: axis(|r| r.cpu),
-        enabled: plan.on,
+        enabled: plan.heartbeat.enabled,
         entries,
         held: plan.held,
         ram: axis(|r| r.ram),
@@ -618,13 +637,15 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use std::cell::Cell;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        Held, HeldAxis, PassDeps, ProcessEntry, RankRequest, locale_cmp, process_pass, process_view,
+        Held, HeldAxis, PassDeps, ProcessEntry, ProcessesView, RankRequest, apply_plan, locale_cmp,
+        observe_queue, plan_queue, process_view, view_of,
     };
     use crate::processes::files::{
         Admit, Heartbeat, Request, Untrack, list_requests, read_heartbeat, write_admit,
@@ -675,6 +696,13 @@ mod tests {
         }
     }
 
+    fn process_pass(deps: &PassDeps<'_>) -> ProcessesView {
+        let observed = observe_queue(deps.dir);
+        let plan = plan_queue(deps, &observed);
+        let admitted = apply_plan(deps.dir, &plan, deps.kill);
+        view_of(deps, plan, admitted)
+    }
+
     fn ask_with(dir: &Path, id: &str, command: &str, at: f64, f: impl FnOnce(&mut Request)) {
         let mut request = Request {
             session: Some("Ann".into()),
@@ -687,6 +715,7 @@ mod tests {
             ticket: None,
             workspace: "/test/x".into(),
             on_move: None,
+            claim_dispatch: false,
         };
         f(&mut request);
         write_request(dir, id, &request).unwrap();
@@ -697,7 +726,34 @@ mod tests {
     }
 
     fn admit(dir: &Path, id: &str, at: f64, load: Load) {
-        write_admit(dir, id, &Admit { at, by: None, load }).unwrap();
+        assert!(write_admit(dir, id, &Admit { at, by: None, load }).unwrap());
+    }
+
+    #[test]
+    fn a_planned_admission_cannot_revive_a_request_removed_while_pricing() {
+        use crate::processes::files::{QueuedRemoval, remove_queued};
+        let dir = tempfile::tempdir().unwrap();
+        ask_with(dir.path(), "x1", "bun test", 1.0, |request| {
+            request.claim_dispatch = true;
+        });
+        let ranked_for = |_: RankRequest<'_>| {
+            assert_eq!(
+                remove_queued(dir.path(), "x1").unwrap(),
+                QueuedRemoval::Removed
+            );
+            Vec::new()
+        };
+        let result = process_pass(&PassDeps {
+            ranked_for: &ranked_for,
+            ..world(dir.path())
+        });
+        assert!(
+            !result
+                .entries
+                .iter()
+                .any(|entry| entry.id == "x1" && entry.running)
+        );
+        assert_eq!(admitted_ids(dir.path()), Vec::<String>::new());
     }
 
     fn admitted_ids(dir: &Path) -> Vec<String> {
@@ -956,6 +1012,60 @@ mod tests {
     }
 
     #[test]
+    fn forcing_an_unselected_heavy_during_pricing_invalidates_the_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        ask(dir.path(), "head", "bun test", 1.0);
+        ask(dir.path(), "tail", "cargo build", 2.0);
+        let deps = PassDeps {
+            capacity: Some(SMALL),
+            ..world(dir.path())
+        };
+        // One heavy fits on SMALL. The old observation selects head, never tail.
+        assert_eq!(
+            process_view(&deps).held,
+            Some(Held::Room {
+                id: "tail".into(),
+                axis: HeldAxis::Cpu,
+                needs: 4000,
+                left: 2800,
+            })
+        );
+        let probes = Cell::new(0);
+        let ranked_for = |_: RankRequest<'_>| {
+            let count = probes.get();
+            probes.set(count + 1);
+            if count == 0 {
+                // Commit through the same locked writer as the panel's force handler.
+                admit(dir.path(), "tail", 5.0, Load::Heavy);
+            }
+            Vec::new()
+        };
+        process_pass(&PassDeps {
+            ranked_for: &ranked_for,
+            ..deps
+        });
+        assert_eq!(admitted_ids(dir.path()), ["tail"]);
+        assert_eq!(probes.get(), 2);
+        assert_eq!(read_heartbeat(dir.path()).unwrap().at_ms, deps.now_ms);
+
+        let refreshed = process_pass(&deps);
+        assert_eq!(
+            refreshed.held,
+            Some(Held::Room {
+                id: "head".into(),
+                axis: HeldAxis::Cpu,
+                needs: 4000,
+                left: 2800,
+            })
+        );
+        assert_eq!(refreshed.cpu.builds, 4000);
+        assert_eq!(admitted_ids(dir.path()), ["tail"]);
+        write_done(dir.path(), "tail", 0);
+        process_pass(&deps);
+        assert_eq!(admitted_ids(dir.path()), ["head", "tail"]);
+    }
+
+    #[test]
     fn done_and_cancelled_requests_are_left_to_their_runner_and_not_charged() {
         let dir = tempfile::tempdir().unwrap();
         ask(dir.path(), "done", "bun test", 1.0);
@@ -1103,7 +1213,9 @@ mod tests {
             now_ms,
             ..world(dir.path())
         };
+        ask(dir.path(), "late", "bun test", 1.0);
         admit(dir.path(), "late", 1.0, Load::Light);
+        fs::remove_file(dir.path().join("late.request.json")).unwrap();
         process_pass(&deps);
         let late = dir.path().join("late.admit");
         assert!(late.exists());

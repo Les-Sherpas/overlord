@@ -28,10 +28,16 @@ export type RowActionHandlers = {
   readonly force: (entry: ProcessEntry) => void;
   readonly untrack: (entry: ProcessEntry) => void;
   readonly cancel: (entry: ProcessEntry) => void;
+  readonly removeQueued: (entry: ProcessEntry) => void;
 };
 
 /** The actions that ask before they act: running over the budget, freeing a slot, and ending the entry. */
-type Asked = "force" | "untrack" | "cancel";
+type Asked = {
+  readonly action: keyof RowActionHandlers;
+  readonly entry: ProcessEntry;
+  readonly text: AskText;
+  readonly open: boolean;
+};
 
 /** What a confirm dialog says for one act: its title, what follows the command in its body, and its button. */
 type AskText = {
@@ -65,7 +71,7 @@ const ENDS: Record<"queued" | "service" | "process", AskText> = {
   },
   queued: {
     description:
-      "never started. It leaves the queue, and the session that asked is told it was cancelled before it ran.",
+      "is removed only if it is still queued. If it has already started, it keeps running.",
     title: "Take it out of the queue?",
     verb: "Remove from queue",
   },
@@ -113,9 +119,15 @@ export function RowActions({
   // an uncounted one is already not counted: only a running counted process frees a slot.
   const untrackable = entry.running && !entry.service && entry.untrackedBy === null;
   const end = ENDS[queued ? "queued" : entry.service ? "service" : "process"];
-  // The dialog keeps the end's texts while it closes, once nothing is asked.
-  const ask: AskText = asking === "force" || asking === "untrack" ? ASKS[asking] : end;
-  const command = <code className="break-all">{entry.command}</code>;
+  // Queue updates must not retarget an open confirmation or change what it says.
+  function ask(action: Asked["action"], text: AskText) {
+    setAsking({ action, entry, open: true, text });
+  }
+  function close() {
+    if (asking?.open) {
+      setAsking({ ...asking, open: false });
+    }
+  }
   return (
     <>
       <span className="inline-flex items-center justify-end gap-1">
@@ -123,7 +135,7 @@ export function RowActions({
           <Button
             aria-label={`Force run ${entry.command}`}
             className="max-sm:hidden"
-            onClick={() => setAsking("force")}
+            onClick={() => ask("force", ASKS.force)}
             size="inline"
             variant="outline"
           >
@@ -192,12 +204,12 @@ export function RowActions({
                 </DropdownMenuItem>
               )}
               {queued ? (
-                <DropdownMenuItem className="sm:hidden" onClick={() => setAsking("force")}>
+                <DropdownMenuItem className="sm:hidden" onClick={() => ask("force", ASKS.force)}>
                   <PlayIcon /> Force run
                 </DropdownMenuItem>
               ) : null}
               {untrackable ? (
-                <DropdownMenuItem onClick={() => setAsking("untrack")}>
+                <DropdownMenuItem onClick={() => ask("untrack", ASKS.untrack)}>
                   <UnlinkIcon />
                   <span className="flex min-w-0 flex-col">
                     Stop counting
@@ -207,32 +219,37 @@ export function RowActions({
                   </span>
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onClick={() => setAsking("cancel")} variant="destructive">
+              <DropdownMenuItem
+                onClick={() => ask(queued ? "removeQueued" : "cancel", end)}
+                variant="destructive"
+              >
                 <XIcon /> {end.verb}
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </span>
-      <ConfirmDialog
-        cancelLabel="Keep it"
-        confirmLabel={ask.verb}
-        description={
-          <>
-            {command} {ask.description}
-          </>
-        }
-        destructive={asking === "cancel"}
-        onConfirm={() => {
-          setAsking(null);
-          if (asking !== null) {
-            actions[asking](entry);
+      {asking === null ? null : (
+        <ConfirmDialog
+          cancelLabel="Keep it"
+          confirmLabel={asking.text.verb}
+          description={
+            <>
+              <code className="break-all">{asking.entry.command}</code> {asking.text.description}
+            </>
           }
-        }}
-        onOpenChange={(open) => (open ? undefined : setAsking(null))}
-        open={asking !== null}
-        title={ask.title}
-      />
+          destructive={asking.action === "cancel" || asking.action === "removeQueued"}
+          onConfirm={() => {
+            if (asking.open) {
+              close();
+              actions[asking.action](asking.entry);
+            }
+          }}
+          onOpenChange={(open) => (open ? undefined : close())}
+          open={asking.open}
+          title={asking.text.title}
+        />
+      )}
     </>
   );
 }

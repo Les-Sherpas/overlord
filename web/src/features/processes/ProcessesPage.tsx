@@ -23,6 +23,7 @@ import { followInApp, type InAppLink } from "@/lib/links";
 import { plural } from "@/lib/plural";
 import { TAP_BAND } from "@/lib/tapTarget";
 import { processColumns } from "./columns";
+import type { RowActionHandlers } from "./RowActions";
 
 /** The Processes page's view with nothing in its URL: running first, then the queue in its order. */
 export const PROCESSES_VIEW: View = {
@@ -137,7 +138,7 @@ function Meter({
 /**
  * The Processes page: under its one-line header, this Mac's processing pool (what runs and waits, then CPU and memory
  * in use against the budget it leaves to builds), then every process sessions asked to run: running first, then the
- * queue in the order it is admitted, each with who asked, the command, its ticket, its load and a cancel.
+ * queue in the order it is admitted, each with who asked, the command, its ticket, its load and available actions.
  */
 export function ProcessesPage({
   data,
@@ -149,6 +150,7 @@ export function ProcessesPage({
   hrefOf,
   cancel,
   force,
+  removeQueued,
   untrack,
   fallbacks = new Map(),
 }: {
@@ -159,14 +161,9 @@ export function ProcessesPage({
   readonly onView: (view: View) => void;
   readonly open: (link: PanelLink) => void;
   readonly hrefOf: (link: PanelLink) => string;
-  readonly cancel: (entry: ProcessEntry) => void;
-  /** Runs a queued process now, over the pool's budget. */
-  readonly force: (entry: ProcessEntry) => void;
-  /** Stop tracking a process: free its slot without killing it. */
-  readonly untrack: (entry: ProcessEntry) => void;
   /** The sessions on the provider fallback right now, by name: the queue says so under the one that asked. */
   readonly fallbacks?: ReadonlyMap<string, ModelOverrideView>;
-}) {
+} & RowActionHandlers) {
   const { running, queued, services, untracked } = queueCounts(data.entries);
   const words = queueWords(queueState(data.entries, data.held, now));
   const any = data.entries.length > 0;
@@ -187,7 +184,15 @@ export function ProcessesPage({
     return { follow: () => open(link), href: hrefOf(link) };
   };
   const list = useDataTable({
-    columns: processColumns(now, project, { cancel, chatOf, fallbacks, force, taskOf, untrack }),
+    columns: processColumns(now, project, {
+      cancel,
+      chatOf,
+      fallbacks,
+      force,
+      removeQueued,
+      taskOf,
+      untrack,
+    }),
     defaults: {
       // The page's own order is no change of the reader's: the View button stays unlit on it.
       sort: PROCESSES_VIEW.sort,
