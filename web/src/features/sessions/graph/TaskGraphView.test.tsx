@@ -68,6 +68,54 @@ describe("the Graph view", () => {
     expect(props.onPin).toHaveBeenCalledWith(null);
   });
 
+  it("names both PR owners on focus cards and shortens unlinked checkout paths", () => {
+    const base = graphSnapshot(10);
+    const snapshot = {
+      ...base,
+      table: {
+        ...base.table,
+        subjects: base.table.subjects.map((subject) => {
+          switch (subject.slug) {
+            case "slot-claims-api":
+              return {
+                ...subject,
+                links: subject.links.map((link) => ({ ...link, pr: 42, repo: "one/service" })),
+              };
+            case "ticket-follows-column":
+              return {
+                ...subject,
+                links: subject.links.map((link) => ({ ...link, pr: 42, repo: "two/service" })),
+              };
+            case "blocker-history":
+              return { ...subject, links: [], repo: "/local/service" };
+            default:
+              return subject;
+          }
+        }),
+      },
+    };
+    view({ graph: taskGraphOf(snapshot, panelRows(snapshot)) });
+
+    for (const [id, label] of [
+      ["slot-claims-api", "one/service"],
+      ["ticket-follows-column", "two/service"],
+      ["blocker-history", "service"],
+    ] as const) {
+      const target = screen.getAllByRole("button").find((button) => button.dataset.node === id);
+      act(() => target?.focus());
+      const card = document.querySelector<HTMLElement>('[data-slot="graph-card"]');
+      if (card === null) {
+        throw new Error(`Missing focus card for ${id}`);
+      }
+      expect(within(card).getByText(label)).toBeTruthy();
+      if (id !== "blocker-history") {
+        expect(within(card).getByText("#42")).toBeTruthy();
+      } else {
+        expect(within(card).queryByText("#42")).toBeNull();
+      }
+    }
+  });
+
   it("names what a task waits on by task name, never by slug", () => {
     view();
     act(() => dot("Parole go-live").focus());
@@ -102,7 +150,22 @@ describe("the Graph view", () => {
       clearPositions(workspace);
       const { props } = view({ graph: graphOf(10), reduced: false, workspace });
       const target = dot("Serve migration claims on SlotRow");
-      const start = { clientX: 10, clientY: 10, pointerId: 1, pointerType: "touch" };
+      const svg = screen.getByLabelText(/^Graph of/u);
+      const world = svg.firstElementChild;
+      const center = () => {
+        const node = target.getAttribute("transform")?.match(/^translate\((\S+) (\S+)\)$/u);
+        const camera = world
+          ?.getAttribute("transform")
+          ?.match(/^translate\((\S+) (\S+)\) scale\((\S+)\)$/u);
+        const { left, top } = svg.getBoundingClientRect();
+        const scale = Number(camera?.[3]);
+        return {
+          x: left + Number(camera?.[1]) + Number(node?.[1]) * scale,
+          y: top + Number(camera?.[2]) + Number(node?.[2]) * scale,
+        };
+      };
+      const initial = center();
+      const start = { clientX: initial.x, clientY: initial.y, pointerId: 1, pointerType: "touch" };
       const moved = { ...start, clientX: 900, clientY: 600 };
       fireEvent.pointerDown(target, start);
       fireEvent.pointerMove(target, moved);

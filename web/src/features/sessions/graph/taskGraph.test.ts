@@ -171,9 +171,25 @@ describe("clustersOf", () => {
       },
     };
     const { clusters } = clustersOf(taskGraphOf(snapshot, panelRows(snapshot)), "repo");
-    const services = clusters.filter((c) => c.label === "service");
-    expect(services.map((c) => c.members)).toEqual(
-      expect.arrayContaining([["slot-claims-api"], ["ticket-follows-column"], ["blocker-history"]]),
+    expect(clusters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          key: "one/service",
+          label: "one/service",
+          members: ["slot-claims-api"],
+        }),
+        expect.objectContaining({
+          key: "two/service",
+          label: "two/service",
+          members: ["ticket-follows-column"],
+        }),
+        expect.objectContaining({
+          key: "/local/service",
+          label: "/local/service",
+          members: ["blocker-history"],
+        }),
+        expect.objectContaining({ key: "les-sherpas/overlord", label: "overlord" }),
+      ]),
     );
   });
 
