@@ -53,8 +53,73 @@ it("does not leave composer data for another reload when the tab refuses to keep
   expect(peekAskDraft("test", 1)).toBeUndefined();
 });
 
-it("forgets the composers' drafts on signing out", () => {
-  const clear = vi.spyOn(composerDrafts, "clearAll");
+it("restores valid old ask drafts even when the previous composer carry is malformed", () => {
+  tabStore.write("overlord.reloaded-for", "new");
+  tabStore.write("overlord.composer-carry", "{not json");
+  tabStore.write(
+    ASK_CARRY_KEY,
+    JSON.stringify([{ ...ASK, id: 2, parts: [{ kind: "choice" }] }, ASK]),
+  );
+
+  restoreAfterReload();
+
+  expect(peekAskDraft("test", 1)).toEqual([PART]);
+  expect(peekAskDraft("test", 2)).toBeUndefined();
+});
+
+it("does not revive a partial carry from an older page that stopped before committing the reload", () => {
+  composerDrafts.save(CHAT, DRAFT);
+  tabStore.write(
+    "overlord.composer-carry",
+    JSON.stringify([{ cited: [EXCERPT], images: [], key: CHAT }]),
+  );
+  composerDrafts.clearVisit();
+
+  restoreAfterReload();
+
+  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [], text: "kept" });
+});
+
+it("carries both stores together, restores them once, and remembers the target after consumption", async () => {
+  restoreAskDrafts([ASK]);
+  expect(hasUnkeptDraft()).toBe(true);
+  composerDrafts.save(CHAT, DRAFT);
+
+  await expect(carryAcrossReload("new")).resolves.toBe(true);
+  composerDrafts.clearVisit();
+  clearDrafts();
+  restoreAfterReload();
+
+  expect(lastReloadTarget()).toBe("new");
+  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [{ excerpt: "quoted" }] });
+  expect(peekAskDraft("test", 1)).toEqual([PART]);
+
+  composerDrafts.clearVisit();
+  clearDrafts();
+  restoreAfterReload();
+  expect(hasUnkeptDraft()).toBe(false);
+  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [], text: "kept" });
+  expect(peekAskDraft("test", 1)).toBeUndefined();
+});
+
+it.each(["{not json", JSON.stringify([{ id: 1, parts: null, project: "test" }])])(
+  "drops malformed ask carry without blocking the next page: %s",
+  (raw) => {
+    tabStore.write("overlord.reloaded-for", "new");
+    tabStore.write(ASK_CARRY_KEY, raw);
+
+    restoreAfterReload();
+
+    expect(peekAskDraft("test", 1)).toBeUndefined();
+    expect(tabStore.read(ASK_CARRY_KEY)).toBeNull();
+  },
+);
+
+it("signing out forgets both current drafts and any waiting to be restored", async () => {
+  restoreAskDrafts([ASK]);
+  composerDrafts.save(CHAT, DRAFT);
+  await carryAcrossReload("new");
+
   clearOnSignOut();
   restoreAfterReload();
 

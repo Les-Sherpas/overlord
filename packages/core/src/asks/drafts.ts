@@ -87,8 +87,52 @@ export function useAskDraft(
   return { drop, parts, setPart };
 }
 
-/** Where `carryAskDrafts` writes in the tab's store. */
-const CARRY_KEY = "overlord.ask-carry";
+const zAskPart = z.discriminatedUnion("kind", [
+  z.object({
+    choices: z.array(
+      z.object({
+        checked: z.boolean(),
+        disabled: z.boolean(),
+        label: z.string(),
+        value: z.string(),
+      }),
+    ),
+    kind: z.literal("choice"),
+    label: z.string(),
+    multi: z.boolean(),
+    name: z.string(),
+    other: z.object({ checked: z.boolean(), text: z.string() }).exactOptional(),
+    preset: z.boolean().exactOptional(),
+    required: z.boolean(),
+    source: z.enum(["group", "select"]),
+  }),
+  z.object({
+    detail: z.string(),
+    kind: z.literal("card"),
+    label: z.string(),
+    name: z.string(),
+    value: z.boolean().nullable(),
+  }),
+  z.object({
+    kind: z.enum(["text", "number", "email", "url", "textarea"]),
+    label: z.string(),
+    max: z.number().nullable(),
+    maxlength: z.number().nullable(),
+    min: z.number().nullable(),
+    minlength: z.number().nullable(),
+    name: z.string(),
+    pattern: z.string().nullable(),
+    required: z.boolean(),
+    value: z.string(),
+  }),
+  z.object({ kind: z.literal("hidden"), name: z.string(), value: z.string() }),
+  z.object({
+    heading: z.boolean(),
+    kind: z.literal("prose"),
+    markdown: z.string().exactOptional(),
+    text: z.string(),
+  }),
+]);
 
 type CarriedAsk = {
   readonly id: number;

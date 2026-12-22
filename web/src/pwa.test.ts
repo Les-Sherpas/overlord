@@ -112,6 +112,51 @@ describe("the update reload", () => {
     offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() => expect(lastNotice()).toMatchObject({ title: "Update available" }));
   });
+
+  it("carries the draft when the owner takes the reload offered after a stale page", async () => {
+    serve(upgrade(null));
+    window.sessionStorage.setItem("overlord.reloaded-for", "b2");
+    composerDrafts.save(chat, draft);
+    offerReload("a1", queryClient)(activated("b2"));
+    await vi.waitFor(() => expect(lastNotice()?.action?.label).toBe("Reload"));
+    lastNotice()?.action?.run();
+    await vi.waitFor(() => expect(window.sessionStorage.getItem("overlord.reload")).not.toBeNull());
+
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: "kept",
+    });
+  });
+
+  it("stays on this page when the tab refuses a requested update, then carries the draft on retry", async () => {
+    serve(upgrade(Math.ceil(performance.timeOrigin / 1000)));
+    composerDrafts.save(chat, draft);
+    const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    offerReload("a1", queryClient)(activated("b2"));
+
+    await vi.waitFor(() =>
+      expect(lastNotice()).toMatchObject({
+        action: { label: "Reload" },
+        body: "Reload paused to protect your drafts. Try Reload again.",
+      }),
+    );
+    expect(lastReloadTarget()).toBeNull();
+    expect(composerDrafts.load(chat)?.cited).toEqual([excerpt]);
+
+    reject.mockRestore();
+    lastNotice()?.action?.run();
+    await vi.waitFor(() => expect(lastReloadTarget()).toBe("b2"));
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: "kept",
+    });
+  });
 });
 
 describe("the install prompt", () => {

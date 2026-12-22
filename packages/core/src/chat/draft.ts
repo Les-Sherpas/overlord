@@ -167,7 +167,57 @@ export function serializeDraft(draft: Draft): string {
   });
 }
 
-/** A draft store over `store`; a store that refuses leaves the drafts of this visit only. */
+async function encodeImage(blob: Blob): Promise<CarriedImage> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return { data: btoa(binary), type: blob.type };
+}
+
+function carriedImages(values: readonly unknown[]): Blob[] {
+  return values.flatMap((value) => {
+    const image = zCarriedImage.safeParse(value);
+    if (!image.success) {
+      return [];
+    }
+    const binary = atob(image.data.data);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return [new Blob([bytes], { type: image.data.type })];
+  });
+}
+
+function carriedCitations(values: readonly unknown[]): PendingCitation[] {
+  return values.flatMap((value) => {
+    const parsed = zCarriedCitation.safeParse(value);
+    if (!parsed.success) {
+      return [];
+    }
+    const { comment, excerpt, queueKey, source } = parsed.data;
+    const pending = toPending({ excerpt, source, ...(comment === undefined ? {} : { comment }) });
+    return [queueKey === undefined ? pending : { ...pending, queueKey }];
+  });
+}
+
+type VisitEntry = { readonly draft: Draft | null; readonly stored: boolean };
+
+function needsCarry({ draft, stored }: VisitEntry): boolean {
+  return !stored || (draft !== null && (draft.images.length > 0 || draft.cited.length > 0));
+}
+
+async function carryDraft(key: string, { draft, stored }: VisitEntry): Promise<CarriedDraft> {
+  const cited = draft?.cited.map(({ id: _id, ...citation }) => citation) ?? [];
+  const images = draft === null ? [] : await Promise.all(draft.images.map(encodeImage));
+  return {
+    cited,
+    images,
+    key,
+    ...(stored ? {} : { base: draft === null ? null : serializeDraft(draft) }),
+  };
+}
+
+/** A draft store over `store`; a refusal keeps the changes in this visit until they can be carried. */
 export function createDraftStore(store: StringStore): DraftStore {
   const visit = new Map<string, VisitEntry>();
   let revision = 0;
@@ -188,6 +238,55 @@ export function createDraftStore(store: StringStore): DraftStore {
     if (keys.includes(key)) {
       const rest = keys.filter((k) => k !== key);
       store.write(INDEX_KEY, rest.length === 0 ? null : JSON.stringify(rest));
+    }
+  };
+  const load = (key: string) => {
+    const kept = visit.get(key);
+    if (kept !== undefined) {
+      return kept.draft;
+    }
+    const draft = parseDraft(store.read(KEY_PREFIX + key));
+    if (draft !== null) {
+      visit.set(key, { draft, stored: true });
+    }
+    return draft;
+  };
+  const save = (key: string, draft: Draft) => {
+    if (isEmptyDraft(draft)) {
+      forget(key);
+      return;
+    }
+    revision += 1;
+    const keys = visit.get(key)?.stored ? null : indexed();
+    const listed =
+      keys === null || keys.includes(key) || store.write(INDEX_KEY, JSON.stringify([...keys, key]));
+    visit.set(key, {
+      draft,
+      stored: listed && store.write(KEY_PREFIX + key, serializeDraft(draft)),
+    });
+  };
+
+  const restoreDraft = (entry: unknown): void => {
+    const parsed = zCarried.safeParse(entry);
+    if (!parsed.success) {
+      return;
+    }
+    const { base, cited, images, key } = parsed.data;
+    if (base === null) {
+      forget(key);
+      return;
+    }
+    const fallback = base === undefined ? null : readDraft(base);
+    const draft = {
+      ...(fallback ?? load(key) ?? EMPTY_DRAFT),
+      cited: carriedCitations(cited),
+      images: carriedImages(images),
+    };
+    if (fallback !== null) {
+      save(key, draft);
+    } else if (draft.cited.length > 0 || draft.images.length > 0) {
+      revision += 1;
+      visit.set(key, { draft, stored: visit.get(key)?.stored ?? false });
     }
   };
   return {
