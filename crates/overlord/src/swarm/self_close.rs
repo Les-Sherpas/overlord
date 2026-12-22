@@ -30,6 +30,7 @@ use crate::daemon::boot::OpenSwarm;
 use crate::idleness::autoclose::{self, Holder};
 use crate::idleness::wake::{self, Recipient};
 use crate::merge::slots::ticket_live_slot_sql;
+use crate::store::asks::{handoff_end_unseen, pending_handoff};
 use crate::store::stored::stored_int;
 use crate::store::tickets::{self, Closed, OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
@@ -92,6 +93,8 @@ pub(crate) fn documentalist_candidates(
         let slug = slug?;
         if let Some(recipient) = wake::recipient(db, key, &slug)?
             && !wake::held(db, key, &slug, &recipient, now)?
+            && !pending_handoff(db, key, &slug)?
+            && !handoff_end_unseen(db, key, &slug, &recipient.session)?
         {
             out.push((slug, recipient));
         }
@@ -110,6 +113,8 @@ pub(crate) fn close_documentalist(
         if !auto_close(db, key)?
             || wake::recipient(db, key, slug)?.as_ref() != Some(recipient)
             || wake::held(db, key, slug, recipient, now)?
+            || pending_handoff(db, key, slug)?
+            || handoff_end_unseen(db, key, slug, &recipient.session)?
         {
             return Ok(None);
         }

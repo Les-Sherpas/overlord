@@ -20,6 +20,7 @@ use super::cases::Case;
 use super::records::covered;
 use super::wake::{self, Recipient};
 use crate::config::stored::auto_close;
+use crate::store::asks::handoff_end_unseen;
 use crate::store::blockers::{self, BlockerKind};
 use crate::store::sessions::read_session;
 use crate::store::tickets::{self, Closed, OPEN_TICKET_SQL};
@@ -76,12 +77,7 @@ fn last_hand_clear(db: &Db, key: &str, slug: &str, session: &str) -> Result<Opti
 }
 
 /// Whether a hold ended by hand or by an answer to main since the holder last took a turn.
-fn hold_end_unseen(
-    db: &Db,
-    key: &str,
-    ticket: &tickets::TicketRecord,
-    session: &str,
-) -> Result<bool, Error> {
+fn hold_end_unseen(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
     let active = read_session(db, key, session)?.and_then(|s| s.last_activity_ts);
     Ok(last_hand_clear(db, key, &ticket.slug, session)?
         .is_some_and(|t| active.is_none_or(|a| a <= t))
@@ -123,9 +119,9 @@ pub(crate) fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, Re
 }
 
 /// Close `slug` by "overlord", why "every PR merged", when it is done: [`nothing_holds`] it and its session `holder`
-/// settled. An idle holder must also have taken a turn since the latest hold of `slug` cleared by hand
-/// ([`hand_clear_unseen`]), so it saw that hold go before its ticket closes; a gone holder never takes one, so that
-/// gate does not apply to it. Do not close while a durable wake is pending or in flight for this assignment.
+/// settled. An idle holder must also have taken a turn since the latest manual clear or answer to main
+/// ([`hold_end_unseen`]); a gone holder never takes one. Do not close while a durable wake is pending or in flight
+/// for this assignment.
 /// `None` when it stays open. The close hooks are the caller's to run on what comes back.
 pub(crate) fn autoclose(
     db: &Db,
@@ -143,7 +139,7 @@ pub(crate) fn autoclose(
             || wake::recipient(db, key, slug)?.as_ref() != Some(recipient)
             || !nothing_holds(db, key, slug, &recipient.session, now)?
             || wake::held(db, key, slug, recipient, now)?
-            || (holder == Holder::Idle && hand_clear_unseen(db, key, slug, &recipient.session)?)
+            || (holder == Holder::Idle && hold_end_unseen(db, key, slug, &recipient.session)?)
         {
             return Ok(None);
         }

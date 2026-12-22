@@ -2605,6 +2605,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn main_owned_managed_handoff_declares_the_stop_and_wakes_the_worker_on_result() {
+        let fx = Fixture::new();
+        let name = "synthetic-result-reported";
+        store_probe(&fx, name);
+        let case = format!("probe:{name}");
+        let (id, _) = blockers::raise(
+            &fx.db(),
+            KEY,
+            &NewBlocker {
+                slug: "a",
+                kind: BlockerKind::Parked,
+                name: &case,
+                target: Some(name),
+                prose: "Waiting for the synthetic result",
+                detail: None,
+                owner: Some("Lead"),
+                raised_by: "Lead",
+                next_ts: Some(T0),
+                every_s: Some(300.0),
+            },
+            T0,
+        )
+        .unwrap();
+        let ops = FakeOps::default();
+        ops.probes.lock().unwrap().extend([
+            ProbeRun::NotYet("no result".into()),
+            ProbeRun::Held("synthetic result recorded".into()),
+        ]);
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert!(
+            crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 1.0)
+                .unwrap()
+                .declared()
+        );
+        assert!(fx.sent().is_empty());
+        round(&fx, &ops, &mut memory, T0 + 302.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
+        assert!(
+            !crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 302.0)
+                .unwrap()
+                .declared()
+        );
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Ann");
+        assert!(sent[0].1.contains("synthetic result recorded"));
+    }
+
+    #[tokio::test]
     async fn a_probe_broken_twice_in_a_row_tells_its_holder_to_fix_it_once() {
         let fx = Fixture::new();
         store_probe(&fx, "skill-published");

@@ -14,7 +14,7 @@ use rusqlite::OptionalExtension as _;
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
 use super::records::{Covered, clear_broken, covered, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
-use crate::store::asks::handoff_answer_at;
+use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::host_alerts;
 use crate::store::sessions::{ListOptions, sessions};
@@ -197,17 +197,28 @@ async fn gate_session(
     let Some(last) = h.last_activity.filter(|t| *t >= started) else {
         return Ok(());
     };
-    let mut settled = (live == Live::Idle).then_some(last);
-    let mut cov = covered(&s.db(), key, &slug, Some(&h.name), now)?;
-    if settled.is_some()
-        && !cov.ask
-        && let Some(answered) = handoff_answer_at(&s.db(), key, &slug, last)?
-    {
-        // The user released the hold, but its worker has not taken a turn since. Autoclose leaves the
-        // ticket open for that turn. If the wake doesn't lead to one, report it after the usual grace.
+    let idle = live == Live::Idle;
+    let (mut cov, handoff_end) = {
+        let db = s.db();
+        let cov = covered(&db, key, &slug, Some(&h.name), now)?;
+        let end = if idle && !cov.ask {
+            handoff_end_since(&db, key, &slug, last)?
+        } else {
+            None
+        };
+        (cov, end)
+    };
+    // A handoff that ended since the last turn is a new actionable stop, not the one a manual Clear covered.
+    // Give an answer the ordinary wake grace; an abandoned handoff has no wake to wait for.
+    let stop = handoff_end.as_ref().map_or(last, |end| end.at);
+    let grace_from = handoff_end
+        .as_ref()
+        .filter(|end| end.answered)
+        .map_or(last, |end| end.at);
+    if handoff_end.is_some() {
         cov.merge_closes = false;
-        settled = Some(answered);
     }
+    let settled = idle.then_some(grace_from);
     match verdict(&cov, settled, grace, now) {
         // The hung pass clears `hung` when the session recovers.
         GateVerdict::Busy => recovered(s, ops, key, &slug, &h.name, last, now).await?,
@@ -220,7 +231,7 @@ async fn gate_session(
             forget_carried_rung(&db, key, &slug)?;
         }
         GateVerdict::Undeclared => {
-            if cleared_at(s, key, &slug)?.is_some_and(|cleared| last <= cleared) {
+            if cleared_at(s, key, &slug)?.is_some_and(|cleared| stop <= cleared) {
                 return Ok(());
             }
             let prose = format!("{} stopped without declaring what it waits on", h.name);
@@ -238,9 +249,8 @@ async fn gate_session(
                 return Ok(());
             };
             let card = carry_rung(&s.db(), key, card)?;
-            // One rung per undeclared stop: the first at the card's opening, each next on a turn the session took
-            // after the previous rung and settled again.
-            let new_stop = card.last_ts.is_none_or(|ran| last > ran);
+            // One rung per undeclared stop, including a handoff that ended since the previous rung.
+            let new_stop = card.last_ts.is_none_or(|ran| stop > ran);
             if card.rung < LAST_RUNG && new_stop {
                 step(s, ops, key, &card, &h.name, now).await?;
             }

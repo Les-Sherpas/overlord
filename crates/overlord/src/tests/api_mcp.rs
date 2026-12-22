@@ -452,6 +452,25 @@ async fn only_main_can_link_a_question_to_a_worker_ticket_and_revision_keeps_the
         ask_of(&db, id).unwrap().unwrap().state,
         crate::store::asks::AskState::Gone
     );
+    let (texts, refused) = a
+        .call(
+            &main,
+            "question",
+            json!({
+                "id": "result", "template": "done", "title": "Pass?",
+                "command": "Report the synthetic result", "for_ticket": "second"
+            }),
+        )
+        .await;
+    assert!(!refused, "{texts:?}");
+    let id = serde_json::from_str::<Value>(&texts[0]).unwrap()["ask"]
+        .as_i64()
+        .unwrap();
+    tickets::remove_deallocating(&db, KEY, "second", T0 + 2.0).unwrap();
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().state,
+        crate::store::asks::AskState::Gone
+    );
 }
 
 #[tokio::test]

@@ -1608,6 +1608,14 @@ END;",
     &ticket_start_revision,
     // 146: record new manual task-link wake decisions; old terminal links were not queued.
     &task_link_wakes,
+    // 147: distinguish explicit main-session handoffs from a worker's own asks and from other incarnations of a slug.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
+             CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
+               WHERE handoff_incarnation IS NOT NULL;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

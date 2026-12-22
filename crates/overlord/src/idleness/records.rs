@@ -13,7 +13,7 @@ use super::{autoclose, wake};
 use crate::config::stored::auto_close;
 use crate::daemon::events::{DaemonEvent, publish};
 use crate::notice::Notice;
-use crate::store::asks::pending_asks;
+use crate::store::asks::{pending_asks, pending_handoff};
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
 use crate::store::sessions::{main_name, read_session};
 use crate::store::task_deps;

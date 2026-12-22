@@ -935,7 +935,8 @@ async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
 async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
-        AskState, raise_handoff_question, raise_question, settle_ask, withdraw_question,
+        AskState, claim_user_answer, finish_handoff_dispatch, raise_handoff_question,
+        raise_question, withdraw_question,
     };
 
     let (fx, file) = gate_fx(T0 + 100.0);
@@ -957,32 +958,40 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
         raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 145.0).unwrap(),
         id
     );
+    fx.gate(T0 + 170.0).await;
+    none(&fx.cards("a"));
+
+    assert!(withdraw_question(&fx.db(), "Lead", &question.id, T0 + 175.0).unwrap());
+    fx.gate(T0 + 180.0).await;
+    let abandoned = fx.card("a", "undeclared-stop").unwrap();
+    assert_ne!(
+        abandoned.id, card.id,
+        "withdrawn after Clear with no new worker turn"
+    );
+    assert_eq!(abandoned.rung, 1);
+    blockers::clear(&fx.db(), KEY, abandoned.id, "Lead", "cleared", T0 + 190.0).unwrap();
+
+    let next =
+        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 195.0).unwrap();
     stamp(&file, T0 + 200.0);
     fx.gate(T0 + 230.0).await;
     none(&fx.cards("a"));
-    assert_eq!(fx.ladder.log().len(), 3);
-
-    assert!(withdraw_question(&fx.db(), "Lead", &question.id, T0 + 240.0).unwrap());
-    fx.gate(T0 + 270.0).await;
-    let abandoned = fx.card("a", "undeclared-stop").unwrap();
-    assert_ne!(abandoned.id, card.id);
-    assert_eq!(abandoned.rung, 1);
-
-    let next =
-        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 275.0).unwrap();
-    fx.gate(T0 + 280.0).await;
-    none(&fx.cards("a"));
-    assert!(
-        settle_ask(
+    assert_eq!(fx.ladder.log().len(), 6);
+    assert_eq!(
+        claim_user_answer(
             &fx.db(),
             next,
             AskState::Cancelled,
             None,
-            Some("user"),
-            T0 + 290.0
+            "user",
+            T0 + 240.0
         )
-        .unwrap()
+        .unwrap(),
+        Some(true)
     );
+    fx.gate(T0 + 280.0).await;
+    none(&fx.cards("a")); // The claim is not the end of delivery.
+    finish_handoff_dispatch(&fx.db(), next, T0 + 290.0, true).unwrap();
     fx.gate(T0 + 291.0).await;
     none(&fx.cards("a"));
     fx.gate(T0 + 320.0).await;

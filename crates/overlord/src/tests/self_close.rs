@@ -454,13 +454,15 @@ async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_waits_for_its_sessi
 }
 
 #[tokio::test]
-async fn a_merged_ticket_with_a_main_handoff_waits_for_the_answer_and_then_a_worker_turn() {
+async fn merged_and_documentalist_tickets_with_main_handoffs_wait_for_answers_and_then_a_turn() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{AskState, raise_handoff_question, settle_ask};
 
     let fx = Fx::new();
     fx.merged("held", "Les-Sherpas/app", 924);
-    let q = Question {
+    fx.documentalist();
+    fx.ticket("research", "Doc", T0 - DOCUMENTALIST_IDLE);
+    let mut q = Question {
         id: "handoff".to_owned(),
         title: "Did the synthetic check pass?".to_owned(),
         context: Vec::new(),
@@ -469,25 +471,31 @@ async fn a_merged_ticket_with_a_main_handoff_waits_for_the_answer_and_then_a_wor
             command: "Report the synthetic result".to_owned(),
         },
     };
-    let id = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    let held = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    q.id = "research-result".to_owned();
+    let research =
+        raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "research", T0).unwrap();
     assert_eq!(fx.close(T0 + 5.0).await, NONE);
-    assert!(
-        settle_ask(
-            &fx.swarm.db(),
-            id,
-            AskState::Answered,
-            Some("{}"),
-            Some("user"),
-            T0 + 10.0
-        )
-        .unwrap()
-    );
+    for id in [held, research] {
+        assert!(
+            settle_ask(
+                &fx.swarm.db(),
+                id,
+                AskState::Answered,
+                Some("{}"),
+                Some("user"),
+                T0 + 10.0
+            )
+            .unwrap()
+        );
+    }
     assert_eq!(fx.close(T0 + 15.0).await, NONE);
     fx.sql(
-        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name IN ('Ann', 'Doc')",
         rusqlite::params![T0 + 20.0, KEY],
     );
     assert_eq!(fx.close(T0 + 25.0).await, ["held"]);
+    assert_eq!(fx.close(T0 + 25.0 + DOCUMENTALIST_IDLE).await, ["research"]);
 }
 
 /// A task link the main session dropped by hand holds the ticket the same way; one its target's close ended does not.

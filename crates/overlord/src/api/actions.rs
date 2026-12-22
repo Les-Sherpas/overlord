@@ -15,8 +15,8 @@ use super::schema::{
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, handoff_holder, reopen_ask, settle_ask, tool_answer_text,
-    undelivered_ask,
+    AskKind, AskState, ask_of, claim_user_answer, finish_handoff_dispatch, handoff_holder,
+    reopen_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -284,16 +284,15 @@ pub async fn answer_ask(
     } else {
         "api token"
     };
-    if !settle_ask(
-        &deps.db(),
-        ask.id,
-        state,
-        answer.as_deref(),
-        Some(by),
-        deps.now(),
-    )? {
+    let claimed = claim_user_answer(&deps.db(), ask.id, state, answer.as_deref(), by, deps.now())?;
+    let Some(handoff) = claimed else {
         return Err(Error::refused(format!("ask {} is {}", ask.id, ask.state.as_str())).into());
-    }
+    };
+    let mut dispatch = handoff.then(|| HandoffDispatch {
+        deps,
+        id: ask.id,
+        active: true,
+    });
     if ask.kind != AskKind::Form {
         let data = match reply {
             AskReply::Data(data) => Some(Value::Object(data.clone())),
@@ -303,13 +302,19 @@ pub async fn answer_ask(
             question_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
         if let Err(e) = deps.rpc.steer(&ask.session, &text, &[]).await {
             reopen_ask(&deps.db(), ask.id)?;
+            if let Some(dispatch) = dispatch.as_mut() {
+                dispatch.active = false;
+            }
             return Err(e.into());
         }
-        if ask.kind == AskKind::Question
-            && let Err(e) = wake_handoff_holder(deps, ask.id, state).await
-        {
-            // Main already got the answer. Reopening would let the user send it twice.
-            tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+        if let Some(dispatch) = dispatch.as_mut() {
+            let released_at = deps.now();
+            if let Err(e) = wake_handoff_holder(deps, ask.id, state).await {
+                // Main already got the answer. Reopening would let the user send it twice.
+                tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+            }
+            finish_handoff_dispatch(&deps.db(), ask.id, released_at, true)?;
+            dispatch.active = false;
         }
         return Ok((
             Answered {
@@ -335,6 +340,24 @@ pub async fn answer_ask(
         },
         state.as_str().to_owned(),
     ))
+}
+
+/// Drop the hold if the request is cancelled while waiting on transport. Daemon restart also retires these claims.
+struct HandoffDispatch<'a> {
+    deps: &'a ApiDeps,
+    id: i64,
+    active: bool,
+}
+
+impl Drop for HandoffDispatch<'_> {
+    fn drop(&mut self) {
+        if self.active
+            && let Err(e) =
+                finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now(), false)
+        {
+            tracing::warn!(ask = self.id, error = %e.message(), "could not abandon interrupted handoff dispatch");
+        }
+    }
 }
 
 async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result<(), Error> {

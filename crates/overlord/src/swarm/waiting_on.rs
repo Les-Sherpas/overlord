@@ -16,7 +16,7 @@ use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
 use crate::sha::short;
-use crate::store::asks::{pending_asks, pending_handoff};
+use crate::store::asks::pending_asks;
 use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
 use crate::store::task_deps::{DepRow, open_all as open_deps};
@@ -290,13 +290,6 @@ fn waiting_fact_of_ticket(
             WaitingKind::Ask,
             "Waiting on your answer".to_owned(),
             format!("{session} asked you something: answer its ask."),
-        ));
-    }
-    if pending_handoff(db, key, &t.slug)? {
-        return Ok(fact(
-            WaitingKind::Ask,
-            "Waiting on your answer".to_owned(),
-            "The main session asked you something for this ticket.".to_owned(),
         ));
     }
     let newest = facts
