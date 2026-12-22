@@ -384,6 +384,13 @@ async fn reassignment_does_not_prevent_a_declared_wait_from_ending_the_old_refus
         )
         .unwrap();
         crate::store::tickets::assign(&db, KEY, "a", "AgentB", t0 + 3.0).unwrap();
+        let card = crate::idleness::json::blockers_json(&db, KEY, t0 + 3.0)
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "provider-refusal")
+            .unwrap();
+        assert_eq!(card.clears.kind, "declared");
+        assert_eq!(card.clears.reference.as_deref(), Some("AgentB"));
     }
     exec(
         &fx,

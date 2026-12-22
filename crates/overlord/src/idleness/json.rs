@@ -14,7 +14,7 @@ use super::engine::pr_label;
 use crate::conditions::watch::{args_of, lookup};
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::guard::rule_grants::{self, RuleGrant, switch_id, switched_on};
-use crate::store::blockers::{self, BlockerKind, BlockerRow};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, PROVIDER_REFUSAL, RefusalTurn};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links::primary_pr;
@@ -123,7 +123,7 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
 /// fact no longer stands. A cause no pass clears is the main session's or the user's to end.
 fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
     let kind = match cause {
-        super::gate::UNDECLARED_STOP | blockers::PROVIDER_REFUSAL => "declared-or-works",
+        super::gate::UNDECLARED_STOP | PROVIDER_REFUSAL => "declared-or-works",
         "stalled" | "lost-wake" | "no-turn" => "moves",
         "hung" | "pane-gone" | "host-failed" => "recovers",
         "provider-incident" => "provider",
@@ -160,6 +160,21 @@ fn card_clears(
             wait_clears(case, row.target.as_deref(), primary)
         }
         (BlockerKind::Rule, _) => ClearsJson::new("moved-on", Some(row.raised_by.clone())),
+        (BlockerKind::BrokenAgent, _) if row.name == PROVIDER_REFUSAL => {
+            let from_previous_holder = row
+                .target
+                .as_deref()
+                .map(serde_json::from_str::<RefusalTurn<'_>>)
+                .transpose()?
+                .is_some_and(|turn| Some(turn.session.as_ref()) != session);
+            match session {
+                None => ClearsJson::new("hand", None),
+                Some(holder) if from_previous_holder => {
+                    ClearsJson::new("declared", Some(holder.to_owned()))
+                }
+                Some(_) => broken_clears(&row.name, session),
+            }
+        }
         (BlockerKind::BrokenInfra | BlockerKind::BrokenAgent, _) => {
             broken_clears(&row.name, session)
         }
@@ -278,7 +293,7 @@ fn card_json(
         tone: tone(row.kind, stuck).to_owned(),
         slug: row.slug,
         session,
-        target: if row.kind == BlockerKind::BrokenAgent && name == blockers::PROVIDER_REFUSAL {
+        target: if row.kind == BlockerKind::BrokenAgent && name == PROVIDER_REFUSAL {
             None
         } else {
             row.target

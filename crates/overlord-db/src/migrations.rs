@@ -1608,6 +1608,18 @@ END;",
     &ticket_start_revision,
     // 146: record new manual task-link wake decisions; old terminal links were not queued.
     &task_link_wakes,
+    // 147: provider-refusal turns already shown or dismissed, even if the original ticket is deleted.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE provider_refusal_turns (
+                workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+                session TEXT NOT NULL,
+                entry TEXT NOT NULL,
+                occurred_ts REAL NOT NULL,
+                PRIMARY KEY (workspace, session, entry, occurred_ts)
+             ) WITHOUT ROWID;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
