@@ -480,10 +480,13 @@ async fn merged_and_documentalist_tickets_require_explicit_close_after_main_hand
         raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "research", T0).unwrap();
     assert_eq!(fx.close(T0 + 5.0).await, NONE);
     for id in [held, research] {
+        let ask = crate::store::asks::ask_of(&fx.swarm.db(), id)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             claim_user_answer(
                 &fx.swarm.db(),
-                id,
+                &ask,
                 AskState::Answered,
                 Some("{}"),
                 "user",
@@ -542,10 +545,13 @@ async fn activity_in_an_existing_turn_during_a_handoff_wake_cannot_autoclose() {
         },
     };
     let id = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    let ask = crate::store::asks::ask_of(&fx.swarm.db(), id)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         claim_user_answer(
             &fx.swarm.db(),
-            id,
+            &ask,
             AskState::Cancelled,
             None,
             "user",

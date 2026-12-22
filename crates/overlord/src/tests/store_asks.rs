@@ -602,7 +602,15 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
     let q = go("ship-it", "Ship?");
     let failed = raise_handoff_question(&db, KEY, "Lead", &q, None, "fix-it", T0).unwrap();
     assert_eq!(
-        claim_user_answer(&db, failed, AskState::Cancelled, None, "user", T0 + 1.0).unwrap(),
+        claim_user_answer(
+            &db,
+            &ask_of(&db, failed).unwrap().unwrap(),
+            AskState::Cancelled,
+            None,
+            "user",
+            T0 + 1.0
+        )
+        .unwrap(),
         Some(true)
     );
     ask(&db, "Lead", "ship-it", T0 + 2.0).unwrap();
@@ -612,7 +620,15 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
 
     let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "fix-it", T0 + 4.0).unwrap();
     assert_eq!(
-        claim_user_answer(&db, id, AskState::Cancelled, None, "user", T0 + 5.0).unwrap(),
+        claim_user_answer(
+            &db,
+            &ask_of(&db, id).unwrap().unwrap(),
+            AskState::Cancelled,
+            None,
+            "user",
+            T0 + 5.0
+        )
+        .unwrap(),
         Some(true)
     );
     assert!(handoff_answer_sent(&db, id, T0 + 6.0).unwrap());
@@ -625,6 +641,35 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
             .answer_at
             .is_some(),
         "activity during an interrupted wake does not count as seeing the answer"
+    );
+}
+
+#[test]
+fn a_validated_answer_cannot_claim_a_revised_handoff() {
+    use crate::store::asks::{claim_user_answer, pending_handoff, raise_handoff_question};
+
+    let db = world();
+    hold(&db, "Ann", "fix-it");
+    let original = go("result", "Publish the original?");
+    let id = raise_handoff_question(&db, KEY, "Lead", &original, None, "fix-it", T0).unwrap();
+    let observed = ask_of(&db, id).unwrap().unwrap();
+    crate::lenses::questions::answer_text(&observed.question().unwrap(), None).unwrap();
+
+    let revised = go("result", "Publish the replacement?");
+    assert_eq!(
+        raise_handoff_question(&db, KEY, "Lead", &revised, None, "fix-it", T0 + 1.0).unwrap(),
+        id
+    );
+    let stale =
+        claim_user_answer(&db, &observed, AskState::Cancelled, None, "user", T0 + 2.0).unwrap();
+    assert_eq!(stale, None);
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Pending);
+    assert!(pending_handoff(&db, KEY, "fix-it").unwrap());
+
+    let latest = ask_of(&db, id).unwrap().unwrap();
+    assert_eq!(
+        claim_user_answer(&db, &latest, AskState::Cancelled, None, "user", T0 + 3.0).unwrap(),
+        Some(true)
     );
 }
 
@@ -657,7 +702,15 @@ fn a_claimed_handoff_does_not_cover_wake_or_delay_a_successor_assignment() {
         T0,
     )
     .unwrap();
-    claim_user_answer(&db, id, AskState::Cancelled, None, "user", T0 + 1.0).unwrap();
+    claim_user_answer(
+        &db,
+        &ask_of(&db, id).unwrap().unwrap(),
+        AskState::Cancelled,
+        None,
+        "user",
+        T0 + 1.0,
+    )
+    .unwrap();
     assert!(pending_handoff(&db, KEY, "fix-it").unwrap());
 
     tickets::assign(&db, KEY, "fix-it", "Bob", T0 + 2.0).unwrap();

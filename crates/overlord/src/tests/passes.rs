@@ -977,10 +977,11 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     fx.gate(T0 + 230.0).await;
     none(&fx.cards("a"));
     assert_eq!(fx.ladder.log().len(), 6);
+    let ask = crate::store::asks::ask_of(&fx.db(), next).unwrap().unwrap();
     assert_eq!(
         claim_user_answer(
             &fx.db(),
-            next,
+            &ask,
             AskState::Cancelled,
             None,
             "user",

@@ -109,7 +109,7 @@ pub fn covered(
     })
 }
 
-/// A terminal Main-managed probe; only its exact holder assignment can inherit the stop or wake.
+/// A terminal probe with a tracked wake; only its exact holder assignment can inherit the stop or wake.
 pub(crate) struct ManagedWatchClear {
     pub cleared_at: f64,
     pub wake_pending: bool,
@@ -133,7 +133,7 @@ pub(crate) fn main_watch_clear_since(
              LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
                AND w.incarnation=a.incarnation AND w.epoch=a.epoch
             WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
-              AND b.main_managed_probe
+              AND b.tracked_probe_wake
          )
          SELECT MAX(cleared_ts), COALESCE(MAX(wake_pending), 0), MAX(accepted_at)
            FROM clears WHERE cleared_ts>=?3 OR accepted_at>=?3 OR wake_pending",
@@ -308,7 +308,7 @@ pub(crate) fn clear_managed_watch(
     who: Clearer<'_>,
     clear: LinkClear<'_>,
 ) -> Result<Option<ClearedLink>, Error> {
-    if !row.main_managed_probe {
+    if !row.tracked_probe_wake {
         return Ok(None);
     }
     may_clear(db, key, row, who)?;
@@ -356,7 +356,7 @@ pub(crate) fn end_probe_for_wake(
         if blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0 {
             return Ok(ProbeEnd::AlreadyEnded);
         }
-        if !row.main_managed_probe {
+        if !row.tracked_probe_wake {
             return Ok(ProbeEnd::Ordinary);
         }
         require_handoff_close(db, key, &row.slug)?;

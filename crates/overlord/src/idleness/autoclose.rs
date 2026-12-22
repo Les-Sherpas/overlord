@@ -71,7 +71,7 @@ fn last_hand_clear(db: &Db, key: &str, slug: &str, session: &str) -> Result<Opti
            SELECT b.cleared_ts AS ts FROM blockers b
             WHERE b.workspace=?1 AND b.slug=?2 AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NOT NULL
               AND b.cleared_by NOT IN (?3, ?4)
-              AND (NOT b.main_managed_probe OR EXISTS (
+              AND (NOT b.tracked_probe_wake OR EXISTS (
                   SELECT 1 FROM ticket_assignments a WHERE a.workspace=?1 AND a.slug=?2 AND a.epoch=b.managed_clear_epoch))
            UNION ALL
            SELECT resolved_ts FROM task_deps

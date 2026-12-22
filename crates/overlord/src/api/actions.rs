@@ -284,9 +284,13 @@ pub async fn answer_ask(
     } else {
         "api token"
     };
-    let claimed = claim_user_answer(&deps.db(), ask.id, state, answer.as_deref(), by, deps.now())?;
+    let claimed = claim_user_answer(&deps.db(), &ask, state, answer.as_deref(), by, deps.now())?;
     let Some(handoff) = claimed else {
-        return Err(Error::refused(format!("ask {} is {}", ask.id, ask.state.as_str())).into());
+        return Err(Error::refused(format!(
+            "ask {} changed or is no longer pending; refresh it before answering",
+            ask.id
+        ))
+        .into());
     };
     let mut dispatch = handoff.then(|| HandoffDispatch {
         deps,

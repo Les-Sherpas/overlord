@@ -123,6 +123,7 @@ pub struct AskRow {
     pub urgent: Option<String>,
     /// Exact ticket identity for an explicitly linked main question. Its history survives ticket deletion.
     handoff_incarnation: Option<i64>,
+    revision: i64,
 }
 
 impl AskRow {
@@ -174,7 +175,7 @@ pub struct AskJson {
 }
 
 const COLUMNS: &str = "id, session, pid, request, html, created_ts, state, kind, answered_ts, answer, answered_by, \
-                       slug, urgent, handoff_incarnation";
+                       slug, urgent, handoff_incarnation, revision";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
     let state: String = r.get(6)?;
@@ -200,6 +201,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
         slug: r.get(11)?,
         urgent: r.get(12)?,
         handoff_incarnation: r.get(13)?,
+        revision: r.get(14)?,
     })
 }
 
@@ -437,11 +439,11 @@ pub fn settle_ask(
     Ok(changed > 0)
 }
 
-/// Claim a panel answer exactly once. An answer to a handoff keeps the hold until delivery finishes, represented
-/// by an answered/cancelled row without its `answered_ts`. Other asks settle at the time of the claim as before.
+/// Claim the exact revision validated by the caller, once. A claimed handoff keeps its hold until delivery
+/// finishes (an answered/cancelled row without `answered_ts`); other asks settle at claim time.
 pub(crate) fn claim_user_answer(
     db: &Db,
-    id: i64,
+    observed: &AskRow,
     state: AskState,
     answer: Option<&str>,
     by: &str,
@@ -453,8 +455,8 @@ pub(crate) fn claim_user_answer(
             "UPDATE asks SET state=?2, answer=?3, answered_by=?4,
              answered_ts=CASE WHEN handoff_incarnation IS NULL THEN ?5 END,
              handoff_epoch=(SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation)
-           WHERE id=?1 AND state='pending' RETURNING handoff_incarnation IS NOT NULL",
-            (id, state.as_str(), answer, by, now),
+           WHERE id=?1 AND state='pending' AND revision=?6 RETURNING handoff_incarnation IS NOT NULL",
+            (observed.id, state.as_str(), answer, by, now, observed.revision),
             |r| r.get(0),
         )
         .optional()?)
@@ -581,7 +583,7 @@ fn save_question(
                 None => (slug, handoff),
             };
             db.conn().execute(
-                "UPDATE asks SET html=?, urgent=?, slug=?, handoff_incarnation=? WHERE id=?",
+                "UPDATE asks SET html=?, urgent=?, slug=?, handoff_incarnation=?, revision=revision+1 WHERE id=?",
                 rusqlite::params![json, urgent, slug, handoff, open.id],
             )?;
             return Ok(open.id);
@@ -740,7 +742,7 @@ pub fn latest_question(db: &Db, session: &str, id: &str) -> Result<Option<AskRow
 pub fn reopen_ask(db: &Db, id: i64, now: f64) -> Result<(), Error> {
     db.atomically(|| {
         let changed = db.conn().execute(
-        "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
+        "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL, revision=revision+1,
            state = CASE WHEN handoff_incarnation IS NOT NULL AND NOT EXISTS (
                            SELECT 1 FROM ticket_assignments i
                              JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug

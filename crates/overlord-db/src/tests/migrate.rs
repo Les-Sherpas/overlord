@@ -97,6 +97,37 @@ fn master(conn: &Connection) -> Vec<(String, String, Option<String>)> {
 }
 
 #[test]
+fn open_legacy_probes_with_missing_attribution_get_a_tracked_wake() {
+    let conn = enforcing();
+    migrate(&conn, &MIGRATIONS[..147]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO workspaces(key, created_ts, updated_ts) VALUES ('/test/legacy-probes', 0, 0);
+         INSERT INTO sessions(workspace, name, profile, main, created_ts) VALUES
+           ('/test/legacy-probes', 'Next', 'lead', 1, 0),
+           ('/test/legacy-probes', 'Worker', 'worker', 0, 0);
+         INSERT INTO subjects(workspace, slug, title, created_ts, session)
+           VALUES ('/test/legacy-probes', 'task', 'Task', 0, 'Worker');
+         INSERT INTO blockers(workspace, slug, kind, name, prose, raised_by, raised_ts, cleared_ts) VALUES
+           ('/test/legacy-probes', 'task', 'wait', 'probe:rotated', '', 'OldLead', 1, NULL),
+           ('/test/legacy-probes', 'task', 'wait', 'probe:current', '', 'Next', 1, NULL),
+           ('/test/legacy-probes', 'task', 'wait', 'probe:ordinary', '', 'Worker', 1, NULL),
+           ('/test/legacy-probes', 'task', 'wait', 'probe:user', '', 'the user', 1, NULL),
+           ('/test/legacy-probes', 'task', 'wait', 'probe:already-ended', '', 'OldLead', 1, 2),
+           ('/test/legacy-probes', 'task', 'wait', 'pr-checks-done', '', 'OldLead', 1, NULL);",
+    ).unwrap();
+    migrate(&conn, MIGRATIONS).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT name FROM blockers WHERE tracked_probe_wake ORDER BY name")
+        .unwrap();
+    let tracked = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(tracked, ["probe:current", "probe:rotated"]);
+}
+
+#[test]
 fn the_schema_version_is_the_step_count_and_step_one_is_schema_sql() {
     assert_eq!(SCHEMA_VERSION, i64::try_from(MIGRATIONS.len()).unwrap());
     let stepped = Connection::open_in_memory().unwrap();
