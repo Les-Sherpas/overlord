@@ -691,6 +691,15 @@ pub fn retire_node_session(db: &Db, key: &str, name: &str, now: f64) -> Result<(
     Ok(())
 }
 
+/// Whether this exact node still owns the live workspace member.
+pub(crate) fn is_node_member(db: &Db, key: &str, name: &str, node: &str) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace=? AND name=? AND node=? AND retired_ts IS NULL)",
+        [key, name, node],
+        |r| r.get(0),
+    )?)
+}
+
 /// Retire only the admitted CLI stop's current node membership, in its placement transaction.
 pub(crate) fn retire_node_session_in(
     conn: &rusqlite::Connection,

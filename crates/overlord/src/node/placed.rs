@@ -54,9 +54,12 @@ pub enum AfterStop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlacementId(u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LegacyStopId(u64);
+
 pub(crate) enum PlacementCall {
     Spawn,
-    MoveStop,
+    MoveStop(LegacyStopId),
     MemberStop,
 }
 
@@ -71,19 +74,24 @@ enum StopAdmission {
 pub(crate) struct NodeStop<'a> {
     placements: &'a PlacedSessions,
     session: &'a str,
+    workspace: &'a str,
     claim: PlacementId,
+    reserved: bool,
 }
 
 impl NodeStop<'_> {
-    pub(crate) fn admitted(self, workspace: &str, now: f64) -> Result<(), Error> {
+    pub(crate) fn admitted(mut self, now: f64) -> Result<(), Error> {
         self.placements
-            .finish_node_stop(self.session, self.claim, workspace, now)
+            .finish_node_stop(self.session, self.claim, self.workspace, now)?;
+        self.reserved = false;
+        Ok(())
     }
 }
 
 impl Drop for NodeStop<'_> {
     fn drop(&mut self) {
-        if let Some(placed) = self.placements.sessions().get_mut(self.session)
+        if self.reserved
+            && let Some(placed) = self.placements.sessions().get_mut(self.session)
             && placed.id == self.claim
         {
             placed.stop_admission = None;
@@ -110,6 +118,7 @@ struct Placed {
     status: Option<SessionStatus>,
     /// A legacy stop the central sent: it ends when the node reports the child not running.
     stopping: Option<AfterStop>,
+    legacy_stop: Option<LegacyStopId>,
     stop_admission: Option<StopAdmission>,
     /// Its node went silent or was revoked.
     parked: Option<Parked>,
@@ -134,6 +143,7 @@ impl Placed {
             label: String::new(),
             status: None,
             stopping: None,
+            legacy_stop: None,
             stop_admission: None,
             parked: None,
             events_through: 0,
@@ -678,8 +688,9 @@ impl PlacedSessions {
 
     /// The central sends `session`'s node a stop: until the node reports the child not running, the session is
     /// neither placed again nor started; then `after` says what becomes of it. False when it is not placed.
+    #[cfg(test)]
     pub fn stopping(&self, session: &str, after: AfterStop) -> bool {
-        self.stopping_if(session, after, None)
+        self.stopping_if(session, after, None).is_some()
     }
 
     pub(crate) fn stopping_if(
@@ -687,17 +698,16 @@ impl PlacedSessions {
         session: &str,
         after: AfterStop,
         expected: Option<PlacementId>,
-    ) -> bool {
+    ) -> Option<LegacyStopId> {
         let mut sessions = self.sessions();
-        let Some(placed) = sessions
+        let placed = sessions
             .get_mut(session)
-            .filter(|p| expected.is_none_or(|id| p.id == id) && p.stop_admission.is_none())
-        else {
-            return false;
-        };
+            .filter(|p| expected.is_none_or(|id| p.id == id) && p.stop_admission.is_none())?;
+        let mark = LegacyStopId(self.next_id.fetch_add(1, Ordering::Relaxed));
         placed.stopping = Some(after);
+        placed.legacy_stop = Some(mark);
         self.persist_one(session, placed);
-        true
+        Some(mark)
     }
 
     /// Keep a stop awaiting admission in memory: a lost ACK or a central restart leaves the durable placement
@@ -706,6 +716,7 @@ impl PlacedSessions {
         &'a self,
         session: &'a str,
         claim: PlacementId,
+        workspace: &'a str,
     ) -> Result<NodeStop<'a>, Error> {
         let mut sessions = self.sessions();
         let placed = sessions
@@ -720,11 +731,19 @@ impl PlacedSessions {
                 "{session}: a node stop is already in progress"
             )));
         }
+        let db = crate::locks::lock(&self.db);
+        if !crate::store::sessions::is_node_member(&db, workspace, session, &placed.node_name)? {
+            return Err(Error::refused(format!(
+                "{session}: node membership changed before the stop"
+            )));
+        }
         placed.stop_admission = Some(StopAdmission::Reserved);
         Ok(NodeStop {
             placements: self,
             session,
+            workspace,
             claim,
+            reserved: true,
         })
     }
 
@@ -732,7 +751,7 @@ impl PlacedSessions {
         &self,
         session: &str,
         claim: PlacementId,
-        member_stop: bool,
+        legacy: Option<LegacyStopId>,
         enqueue: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut sessions = self.sessions();
@@ -740,15 +759,21 @@ impl PlacedSessions {
             .get_mut(session)
             .filter(|p| p.id == claim && p.parked.is_none());
         match placed {
-            Some(p) if member_stop && matches!(p.stop_admission, Some(StopAdmission::Reserved)) => {
+            Some(p)
+                if legacy.is_none()
+                    && matches!(p.stop_admission, Some(StopAdmission::Reserved)) =>
+            {
                 let frame = enqueue()?;
                 p.stop_admission = Some(StopAdmission::Sent { stopped: false });
+                p.legacy_stop = None;
                 if p.stopping.take().is_some() {
                     self.persist_one(session, p);
                 }
                 Ok(frame)
             }
-            Some(p) if !member_stop && p.stop_admission.is_none() && p.stopping.is_some() => {
+            Some(p)
+                if legacy.is_some() && p.stop_admission.is_none() && p.legacy_stop == legacy =>
+            {
                 enqueue()
             }
             _ => Err(Error::refused(format!(
@@ -797,6 +822,7 @@ impl PlacedSessions {
             placed.stopping = prior;
             return Err(e);
         }
+        placed.stop_admission = None;
         if stopped {
             placed.reset("the session stopped");
             sessions.remove(session);
@@ -806,17 +832,14 @@ impl PlacedSessions {
         Ok(())
     }
 
-    /// The stop never reached `session`'s node: it stays as it was.
-    pub fn stop_failed(&self, session: &str) {
-        self.stop_failed_if(session, None);
-    }
-
-    pub(crate) fn stop_failed_if(&self, session: &str, expected: Option<PlacementId>) {
+    /// Release only the legacy stop that failed or went unanswered, never a later stop of this name.
+    pub(crate) fn stop_failed(&self, session: &str, mark: LegacyStopId) {
         if let Some(placed) = self.sessions().get_mut(session)
-            && expected.is_none_or(|id| placed.id == id)
+            && placed.legacy_stop == Some(mark)
             && placed.stop_admission.is_none()
         {
             placed.stopping = None;
+            placed.legacy_stop = None;
             self.persist_one(session, placed);
         }
     }
@@ -886,16 +909,18 @@ impl PlacedSessions {
                 if let Some(StopAdmission::Sent { stopped }) = &mut placed.stop_admission {
                     *stopped = !status.running;
                 }
-                if !status.running
-                    && placed.stopping.take() == Some(AfterStop::Forget)
-                    && placed.stop_admission.is_none()
-                {
-                    placed.reset("the session stopped");
-                    sessions.remove(&body.session);
-                    self.persist(&format!("session {}'s end", body.session), |c| {
-                        store::delete(c, &body.session)
-                    });
-                    return EventTaken::Nothing;
+                if !status.running {
+                    placed.legacy_stop = None;
+                    if placed.stopping.take() == Some(AfterStop::Forget)
+                        && placed.stop_admission.is_none()
+                    {
+                        placed.reset("the session stopped");
+                        sessions.remove(&body.session);
+                        self.persist(&format!("session {}'s end", body.session), |c| {
+                            store::delete(c, &body.session)
+                        });
+                        return EventTaken::Nothing;
+                    }
                 }
                 let file = status.session.clone().filter(|f| !f.is_empty());
                 placed.status = Some(status);

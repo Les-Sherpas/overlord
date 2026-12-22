@@ -660,10 +660,10 @@ impl Links {
             // Incoming status takes these same locks in the same order. Nothing awaits under either one.
             let frame = match placement {
                 Some((session, claim, PlacementCall::MemberStop)) => {
-                    self.placed.with_stop(session, claim, true, enqueue)?
+                    self.placed.with_stop(session, claim, None, enqueue)?
                 }
-                Some((session, claim, PlacementCall::MoveStop)) => {
-                    self.placed.with_stop(session, claim, false, enqueue)?
+                Some((session, claim, PlacementCall::MoveStop(mark))) => {
+                    self.placed.with_stop(session, claim, Some(mark), enqueue)?
                 }
                 Some((session, claim, PlacementCall::Spawn)) => {
                     self.placed.with_spawn(session, claim, enqueue)?

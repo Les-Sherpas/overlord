@@ -333,7 +333,10 @@ impl RemoteBackend {
         now: f64,
     ) -> Result<(), Error> {
         let placed = self.awake_claimed(session, claim)?;
-        let pending = self.links.placed.begin_node_stop(session, claim)?;
+        let pending = self
+            .links
+            .placed
+            .begin_node_stop(session, claim, workspace)?;
         self.links
             .call_placed(
                 &placed.node,
@@ -343,7 +346,7 @@ impl RemoteBackend {
                 Self::quiet_stop(session),
             )
             .await?;
-        pending.admitted(workspace, now)
+        pending.admitted(now)
     }
 
     fn quiet_stop(session: &str) -> Body {
@@ -374,9 +377,11 @@ impl RemoteBackend {
         after: AfterStop,
         claim: Option<PlacementId>,
     ) -> Result<(), Error> {
-        if !self.links.placed.stopping_if(session, after, claim) {
-            return Err(not_placed(session));
-        }
+        let mark = self
+            .links
+            .placed
+            .stopping_if(session, after, claim)
+            .ok_or_else(|| not_placed(session))?;
         let sent = match claim {
             Some(claim) => {
                 self.links
@@ -384,7 +389,7 @@ impl RemoteBackend {
                         node,
                         session,
                         claim,
-                        PlacementCall::MoveStop,
+                        PlacementCall::MoveStop(mark),
                         Self::quiet_stop(session),
                     )
                     .await
@@ -392,11 +397,7 @@ impl RemoteBackend {
             None => self.send_quiet_stop(session, node).await,
         };
         if sent.is_err() {
-            if let Some(claim) = claim {
-                self.links.placed.stop_failed_if(session, Some(claim));
-            } else {
-                self.links.placed.stop_failed(session);
-            }
+            self.links.placed.stop_failed(session, mark);
         }
         sent
     }
