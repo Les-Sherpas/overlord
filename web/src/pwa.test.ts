@@ -121,8 +121,9 @@ describe("the update reload", () => {
     await vi.waitFor(() => expect(lastNotice()?.action?.label).toBe("Reload"));
     lastNotice()?.action?.run();
     await vi.waitFor(() =>
-      expect(JSON.parse(window.sessionStorage.getItem("overlord.composer-carry") ?? "null"))
-        .toEqual([expect.objectContaining({ key: chat })]),
+      expect(
+        JSON.parse(window.sessionStorage.getItem("overlord.composer-carry") ?? "null"),
+      ).toEqual([expect.objectContaining({ key: chat })]),
     );
 
     composerDrafts.clearVisit();

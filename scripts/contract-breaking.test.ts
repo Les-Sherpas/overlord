@@ -236,9 +236,8 @@ describe("annotations on boolean schema replacements", () => {
       expect(check(...roots(true, referenced, false)).code).toBe(1);
     }
     expect(
-      check(
-        ...roots(true, { ...ref, ["$defs"]: { value: true }, description: "A value" }, false),
-      ).code,
+      check(...roots(true, { ...ref, ["$defs"]: { value: true }, description: "A value" }, false))
+        .code,
     ).toBe(0);
   });
 });

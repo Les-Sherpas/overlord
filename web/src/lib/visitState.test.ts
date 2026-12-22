@@ -40,11 +40,7 @@ it.each(["overlord.composer-carry", ASK_CARRY_KEY, "overlord.reloaded-for"])(
     composerDrafts.save(CHAT, DRAFT);
     restoreAskDrafts([ASK]);
     const setItem = Storage.prototype.setItem;
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
-      this: Storage,
-      key,
-      value,
-    ) {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
       if (key === refused) {
         throw new DOMException("Storage full", "QuotaExceededError");
       }
