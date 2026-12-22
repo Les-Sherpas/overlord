@@ -1606,7 +1606,34 @@ END;",
     &ticket_assignments,
     // 145: distinguish consecutive pending-start checkpoints even when their brief and timestamp repeat.
     &ticket_start_revision,
+    // 146: record new manual task-link wake decisions; old terminal links were not queued.
+    &task_link_wakes,
 ];
+
+fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE task_link_wakes (
+            card_id INTEGER PRIMARY KEY,
+            workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+            slug TEXT NOT NULL,
+            incarnation INTEGER NOT NULL,
+            epoch INTEGER NOT NULL,
+            session TEXT NOT NULL,
+            state TEXT NOT NULL,
+            deadline REAL,
+            text TEXT,
+            terminal_ts REAL,
+            CHECK ((state IN ('pending', 'claimed') AND deadline IS NOT NULL AND text IS NOT NULL
+                      AND terminal_ts IS NULL)
+                   OR (state IN ('accepted', 'unconfirmed', 'ineligible', 'expired') AND deadline IS NULL
+                      AND text IS NULL AND terminal_ts IS NOT NULL))
+         );
+         CREATE INDEX task_link_wakes_pending ON task_link_wakes(card_id) WHERE state='pending';
+         CREATE INDEX task_link_wakes_deadline ON task_link_wakes(deadline) WHERE deadline IS NOT NULL;
+         CREATE INDEX task_link_wakes_terminal ON task_link_wakes(terminal_ts) WHERE terminal_ts IS NOT NULL;
+         CREATE INDEX task_link_wakes_hold ON task_link_wakes(workspace, slug) WHERE deadline IS NOT NULL;",
+    )
+}
 
 /// Count checkpoint writes, not just value changes: a writer with the same brief or clock value still replaces the
 /// checkpoint. The existing assignment row's incarnation distinguishes new or replaced subjects.

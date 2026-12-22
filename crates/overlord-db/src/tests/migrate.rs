@@ -6242,3 +6242,43 @@ fn step_145_checkpoint_exhaustion_rolls_back_the_brief_write() {
     );
     assert_eq!(checkpoint(&c, "/w", "fix"), i64::MAX);
 }
+
+#[test]
+fn step_146_keeps_terminal_task_links_as_history_not_wake_backlog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wake.db");
+    let old = file_db(&path);
+    migrate(&old, &MIGRATIONS[..145]).unwrap();
+    old.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'a', 0), ('/w', 'b', 0);
+         INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, resolved_ts,
+                                resolved_by, outcome, card_id)
+         VALUES ('/w', 'a', 'b', 'link', 'Ann', 1, 2, 'user', 'cleared', 31);",
+    )
+    .unwrap();
+    let new = file_db(&path);
+    let pages = |c: &Connection| {
+        rows_of(
+            c,
+            "SELECT name || ':' || rootpage FROM sqlite_master
+              WHERE name IN ('subjects', 'task_deps', 'ticket_assignments') ORDER BY name",
+        )
+    };
+    let before = pages(&old);
+    migrate(&new, &MIGRATIONS[..146]).unwrap();
+    assert_eq!(version(&new), 146);
+    assert_eq!(
+        pages(&new),
+        before,
+        "adding the outbox does not rebuild existing tables"
+    );
+    assert_eq!(
+        rows_of(
+            &new,
+            "SELECT resolved_by || ' ' || outcome FROM task_deps WHERE card_id=31"
+        ),
+        ["user cleared"]
+    );
+    assert_eq!(count(&new, "SELECT COUNT(*) FROM task_link_wakes"), 0);
+}

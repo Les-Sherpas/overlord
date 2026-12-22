@@ -14,21 +14,27 @@ use crate::tests::notice_support::Told;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
 
-use crate::config::stored::AUTO_CLOSE_SETTING;
+use crate::config::stored::{AUTO_CLOSE_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING};
 use crate::cron::index::SetEnabled;
+use crate::idleness::records::{Clearer, clear_entry};
+use crate::idleness::wake::{self, Claim};
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
 use crate::store::sessions::{NewSession, add_session, add_worker, read_session};
 use crate::store::stored::{forget_value, store_value};
+use crate::store::task_deps;
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::hooks::NoHooks;
 use crate::swarm::models::CatalogModels;
-use crate::swarm::self_close::{close_all, close_pass};
+use crate::swarm::self_close::{
+    close_all, close_documentalist, close_pass, documentalist_candidates,
+};
 use crate::swarm::tickets::TicketHooks;
 use overlord_core::FakeClock;
 use overlord_core::state::StateDir;
@@ -48,12 +54,19 @@ const NONE: [&str; 0] = [];
 const DOCUMENTALIST_IDLE: f64 =
     crate::config::stored::DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES as f64 * 60.0;
 
+#[derive(Debug)]
+struct StatusGate {
+    entered: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
 /// The session host: a self-close asks it one thing, whether a session is settled; `working` flips the answer.
 #[derive(Debug, Default)]
 struct NoHost {
     working: Arc<AtomicBool>,
     /// The host knows no home of that name: the session is gone.
     gone: Arc<AtomicBool>,
+    status_gate: Arc<Mutex<Option<StatusGate>>>,
 }
 
 fn unused<'a, T: Send + 'a>() -> BoxFuture<'a, T> {
@@ -79,7 +92,12 @@ impl SessionHost for NoHost {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
         let working = self.working.load(Ordering::SeqCst);
         let gone = self.gone.load(Ordering::SeqCst);
+        let gate = self.status_gate.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.entered.send(()).unwrap();
+                gate.resume.await.unwrap();
+            }
             if gone {
                 return Ok(None);
             }
@@ -113,6 +131,7 @@ impl SessionHost for NoHost {
 struct Fx {
     working: Arc<AtomicBool>,
     gone: Arc<AtomicBool>,
+    status_gate: Arc<Mutex<Option<StatusGate>>>,
     _world: World,
     told: Arc<Told>,
     swarm: Swarm,
@@ -148,6 +167,7 @@ impl Fx {
         let host = NoHost::default();
         let working = Arc::clone(&host.working);
         let gone = Arc::clone(&host.gone);
+        let status_gate = Arc::clone(&host.status_gate);
         let swarm = Swarm {
             db: Arc::new(Mutex::new(db)),
             host: Arc::new(host),
@@ -166,6 +186,7 @@ impl Fx {
         Fx {
             working,
             gone,
+            status_gate,
             _world: world,
             told,
             swarm,
@@ -195,6 +216,19 @@ impl Fx {
                 ..NewTicket::default()
             },
             opened,
+        )
+        .unwrap();
+    }
+
+    fn other_worker(&self) {
+        add_worker(
+            &self.swarm.db(),
+            KEY,
+            NewSession {
+                name: "Bob",
+                ..NewSession::default()
+            },
+            T0,
         )
         .unwrap();
     }
@@ -234,6 +268,54 @@ impl Fx {
              SELECT workspace, slot_no, ?1, 'merged', 'abc' FROM merge_slot WHERE workspace=?2 AND repo=?3 AND pr=?4",
             rusqlite::params![T0, KEY, repo, pr],
         );
+    }
+
+    async fn close_while_status(&self, now: f64, change: impl FnOnce()) -> Vec<String> {
+        let (entered, waiting) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.status_gate.lock().unwrap() = Some(StatusGate { entered, resume });
+        let (closed, ()) = tokio::join!(self.close(now), async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            change();
+            release.send(()).unwrap();
+        });
+        closed
+    }
+
+    fn task_link(&self, slug: &str, holder: &str) -> i64 {
+        task_deps::declare(
+            &self.swarm.db(),
+            KEY,
+            slug,
+            "dependency",
+            "needs it",
+            holder,
+            T0,
+        )
+        .unwrap()
+        .card_id
+    }
+
+    fn clear_link(&self, card_id: i64) {
+        clear_entry(
+            &self.swarm.db(),
+            KEY,
+            card_id,
+            Clearer::User,
+            "user",
+            "cleared",
+            T0,
+        )
+        .unwrap();
+    }
+
+    fn claim(&self, card_id: i64) -> Claim {
+        wake::claim(&self.swarm.db(), card_id, self.swarm.clock.as_ref())
+            .unwrap()
+            .unwrap()
     }
 
     async fn close(&self, now: f64) -> Vec<String> {
@@ -638,4 +720,170 @@ async fn a_worker_holding_another_open_ticket_outlives_the_one_that_closed() {
     fx.ticket("second", "Ann", T0);
     fx.close_by_hand("work").await;
     assert!(!fx.retired("Ann"));
+}
+
+#[tokio::test]
+async fn stale_merged_status_cannot_close_a_ticket_reassigned_away_and_back() {
+    let fx = Fx::new();
+    fx.other_worker();
+    fx.merged("done", "Les-Sherpas/app", 9);
+    assert_eq!(
+        fx.close_while_status(T0 + 2.0, || {
+            let db = fx.swarm.db();
+            tickets::assign(&db, KEY, "done", "Bob", T0 + 1.0).unwrap();
+            tickets::assign(&db, KEY, "done", "Ann", T0 + 2.0).unwrap();
+        })
+        .await,
+        NONE
+    );
+    assert!(!fx.retired("Ann"));
+    assert_eq!(fx.close(T0 + 3.0).await, ["done"]);
+}
+
+#[tokio::test]
+async fn merged_close_rechecks_config_and_a_wake_created_during_status() {
+    let fx = Fx::new();
+    fx.other_worker();
+    fx.merged("done", "Les-Sherpas/app", 9);
+    fx.ticket("dependency", "Bob", T0);
+    assert_eq!(
+        fx.close_while_status(T0, || {
+            forget_value(&fx.swarm.db(), KEY, AUTO_CLOSE_SETTING).unwrap();
+        })
+        .await,
+        NONE
+    );
+    store_value(&fx.swarm.db(), KEY, AUTO_CLOSE_SETTING, "on", T0).unwrap();
+
+    // A gone host skips the activity gate, but the currently live DB assignment still has a durable wake.
+    fx.gone.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fx.close_while_status(T0, || fx.clear_link(fx.task_link("done", "Ann")))
+            .await,
+        NONE
+    );
+    assert_eq!(fx.closed(&["done"]), [false]);
+    // Explicit close is not fenced.
+    fx.close_by_hand("done").await;
+    assert!(fx.retired("Ann"));
+}
+
+#[tokio::test]
+async fn documentalist_close_rechecks_idle_settings_generation_and_new_holds() {
+    let fx = Fx::new();
+    fx.documentalist();
+    fx.ticket("report", "Doc", T0 - DOCUMENTALIST_IDLE);
+    fx.ticket("dependency", "Ann", T0);
+    let db = fx.swarm.db();
+    let (slug, original) = documentalist_candidates(&db, KEY, T0)
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    forget_value(&db, KEY, AUTO_CLOSE_SETTING).unwrap();
+    assert!(
+        close_documentalist(&db, KEY, &slug, &original, T0)
+            .unwrap()
+            .is_none()
+    );
+    store_value(&db, KEY, AUTO_CLOSE_SETTING, "on", T0).unwrap();
+    store_value(&db, KEY, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING, "120", T0).unwrap();
+    assert!(
+        close_documentalist(&db, KEY, &slug, &original, T0)
+            .unwrap()
+            .is_none()
+    );
+    forget_value(&db, KEY, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING).unwrap();
+
+    tickets::assign(&db, KEY, &slug, "Ann", T0).unwrap();
+    tickets::assign(&db, KEY, &slug, "Doc", T0).unwrap();
+    assert!(
+        close_documentalist(&db, KEY, &slug, &original, T0)
+            .unwrap()
+            .is_none()
+    );
+    let (_, current) = documentalist_candidates(&db, KEY, T0)
+        .unwrap()
+        .pop()
+        .unwrap();
+    drop(db);
+
+    let card = fx.task_link(&slug, "Doc");
+    assert!(
+        close_documentalist(&fx.swarm.db(), KEY, &slug, &current, T0)
+            .unwrap()
+            .is_none()
+    );
+    fx.clear_link(card);
+    assert!(
+        close_documentalist(&fx.swarm.db(), KEY, &slug, &current, T0)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fx.closed(&[&slug]), [false]);
+}
+
+#[tokio::test]
+async fn documentalist_waits_for_pending_and_claimed_wakes_but_not_for_delivery_results() {
+    for accepted in [true, false] {
+        let fx = Fx::new();
+        fx.documentalist();
+        fx.ticket("report", "Doc", T0 - DOCUMENTALIST_IDLE);
+        fx.ticket("dependency", "Ann", T0);
+        let card = fx.task_link("report", "Doc");
+        fx.clear_link(card);
+        assert_eq!(fx.close(T0).await, NONE, "pending wake");
+        let claim = fx.claim(card);
+        assert_eq!(fx.close(T0).await, NONE, "claimed wake");
+        if !accepted {
+            fx.told.fail_next("transport unavailable");
+        }
+        let told = wake::deliver(
+            &fx.swarm.db,
+            fx.swarm.clock.as_ref(),
+            fx.told.as_ref(),
+            claim,
+        )
+        .await
+        .unwrap();
+        assert_eq!(told.as_deref(), accepted.then_some("Doc"));
+        assert_eq!(fx.close(T0).await, ["report"]);
+    }
+}
+
+#[tokio::test]
+async fn documentalist_ignores_expired_and_stale_assignment_wakes() {
+    for claimed in [None, Some(false), Some(true)] {
+        let fx = Fx::new();
+        fx.documentalist();
+        fx.ticket("report", "Doc", T0 - DOCUMENTALIST_IDLE);
+        fx.ticket("dependency", "Ann", T0);
+        let card = fx.task_link("report", "Doc");
+        fx.clear_link(card);
+        let now = match claimed {
+            None => {
+                let db = fx.swarm.db();
+                tickets::assign(&db, KEY, "report", "Ann", T0).unwrap();
+                tickets::assign(&db, KEY, "report", "Doc", T0).unwrap();
+                T0
+            }
+            Some(claimed) => {
+                let _unsettled_claim = claimed.then(|| fx.claim(card));
+                let deadline: f64 = fx
+                    .swarm
+                    .db()
+                    .conn()
+                    .query_row(
+                        "SELECT deadline FROM task_link_wakes WHERE card_id=?",
+                        [card],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                // Neither pending nor claimed rows need a cleanup pass to stop fencing at their deadlines.
+                assert_eq!(fx.close(deadline - 1.0).await, NONE);
+                deadline
+            }
+        };
+        assert_eq!(fx.close(now).await, ["report"]);
+    }
 }

@@ -18,6 +18,8 @@ use overlord_db::Db;
 
 use super::cases::Case;
 use super::records::covered;
+use super::wake::{self, Recipient};
+use crate::config::stored::auto_close;
 use crate::store::blockers::{self, BlockerKind};
 use crate::store::sessions::read_session;
 use crate::store::tickets::{self, Closed, OPEN_TICKET_SQL};
@@ -95,24 +97,24 @@ pub enum Holder {
     Gone,
 }
 
-/// The open tickets of `key` with a session and a pull request link, as `(slug, session)`, that [`nothing_holds`]:
-/// what is left to ask is how the session stands ([`autoclose`]).
-pub fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, String)>, Error> {
+/// Candidates and their exact assignments, to which the asynchronous host read will apply.
+pub(crate) fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, Recipient)>, Error> {
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT s.slug, s.session FROM subjects s
+        "SELECT s.slug FROM subjects s
           WHERE s.workspace=?1 AND {OPEN_TICKET_SQL} AND s.session IS NOT NULL
             AND EXISTS (SELECT 1 FROM task_links p WHERE p.workspace=s.workspace AND p.slug=s.slug AND p.pr IS NOT NULL)
           ORDER BY s.slug"
     ))?;
-    let held = stmt
-        .query_map([key], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::new();
-    for (slug, session) in held {
-        if nothing_holds(db, key, &slug, &session, now)? {
-            out.push((slug, session));
+    for slug in stmt.query_map([key], |r| r.get::<_, String>(0))? {
+        let slug = slug?;
+        let Some(recipient) = wake::recipient(db, key, &slug)? else {
+            continue;
+        };
+        if nothing_holds(db, key, &slug, &recipient.session, now)?
+            && !wake::held(db, key, &slug, &recipient, now)?
+        {
+            out.push((slug, recipient));
         }
     }
     Ok(out)
@@ -121,30 +123,28 @@ pub fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, String)>,
 /// Close `slug` by "overlord", why "every PR merged", when it is done: [`nothing_holds`] it and its session `holder`
 /// settled. An idle holder must also have taken a turn since the latest hold of `slug` cleared by hand
 /// ([`hand_clear_unseen`]), so it saw that hold go before its ticket closes; a gone holder never takes one, so that
-/// gate does not apply to it. `None` when it stays open. The close hooks are the caller's to run on what comes back.
-pub fn autoclose(
+/// gate does not apply to it. Do not close while a durable wake is pending or in flight for this assignment.
+/// `None` when it stays open. The close hooks are the caller's to run on what comes back.
+pub(crate) fn autoclose(
     db: &Db,
     key: &str,
     slug: &str,
+    recipient: &Recipient,
     holder: Holder,
     now: f64,
 ) -> Result<Option<Closed>, Error> {
     if holder == Holder::Busy {
         return Ok(None);
     }
-    let ticket = tickets::get(db, key, slug)?;
-    let Some(session) = ticket
-        .session
-        .as_deref()
-        .filter(|_| ticket.closed.is_none())
-    else {
-        return Ok(None);
-    };
-    if !nothing_holds(db, key, slug, session, now)? {
-        return Ok(None);
-    }
-    if holder == Holder::Idle && hand_clear_unseen(db, key, slug, session)? {
-        return Ok(None);
-    }
-    Ok(Some(tickets::close(db, key, slug, CLOSER, WHY, now)?))
+    db.tx(|_| {
+        if !auto_close(db, key)?
+            || wake::recipient(db, key, slug)?.as_ref() != Some(recipient)
+            || !nothing_holds(db, key, slug, &recipient.session, now)?
+            || wake::held(db, key, slug, recipient, now)?
+            || (holder == Holder::Idle && hand_clear_unseen(db, key, slug, &recipient.session)?)
+        {
+            return Ok(None);
+        }
+        Ok(Some(tickets::close(db, key, slug, CLOSER, WHY, now)?))
+    })
 }
