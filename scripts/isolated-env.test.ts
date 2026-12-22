@@ -1,5 +1,5 @@
 import { expect, test as it } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -39,6 +39,17 @@ it("the command runs in a throwaway home and the caller's own variables are gone
   }
   expect(vars).toBe("none");
   expect(keep).toBe("yes");
+});
+
+it("the command's TMPDIR has no empty component when the caller's TMPDIR ends in a slash", () => {
+  const parent = mkdtempSync(join(tmpdir(), "isolated-env-parent-"));
+  try {
+    const { code, out, err } = run({ TMPDIR: `${parent}/` }, "bash", "-c", 'printf "%s" "$TMPDIR"');
+    expect({ code, err }).toEqual({ code: 0, err: "" });
+    expect(out).toStartWith(`${parent}/overlord-isolated-`);
+  } finally {
+    rmdirSync(parent);
+  }
 });
 
 it("the throwaway dir is removed and the exit status is the command's", () => {
