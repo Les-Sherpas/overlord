@@ -110,6 +110,8 @@ export function clearsLabel(clears: ClearsJson, vocab: Vocab): string | null {
       return `${session}'s agent runs again`;
     case "provider":
       return "the model provider recovers";
+    case "wait-checked":
+      return "the wait card's condition runs";
     default:
       return null;
   }

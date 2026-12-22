@@ -261,6 +261,28 @@ pub fn record_probe_run(
     )
 }
 
+/// Record one engine evaluation of an open built-in wait card: bump its `checks` count, stamp `last_ts`, and record
+/// when the engine will look again (`next_ts`, `None` for cards checked on every round). Never publishes
+/// `BlockerMoved`: a check that kept the card open is not a state transition, and publishing it would re-trigger the
+/// `blockers` pass in a loop.
+pub fn record_check(
+    db: &Db,
+    key: &str,
+    id: i64,
+    checks: i64,
+    next_ts: Option<f64>,
+    now: f64,
+) -> Result<(), Error> {
+    db.tx(|conn| {
+        conn.execute(
+            "UPDATE blockers SET checks=?3, next_ts=?4, last_ts=?5
+             WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
+            params![key, id, checks, next_ts, now],
+        )
+    })?;
+    Ok(())
+}
+
 /// When to look at the card again; none stops the looking.
 pub fn set_next(db: &Db, key: &str, id: i64, next_ts: Option<f64>) -> Result<(), Error> {
     update(
@@ -534,6 +556,8 @@ pub fn remove_probe(db: &Db, key: &str, name: &str) -> Result<(), Error> {
 }
 
 /// The main session's verdict on a `pending` probe. False when the probe is not pending (already reviewed, or none).
+/// Accepting schedules any open wait/parked card watching it that still has `next_ts = NULL` immediately (`next_ts = now`)
+/// so the supervisor never sees a runnable probe card with `next_ts = NULL` between acceptance and `settle_reviews`.
 pub fn review_probe(
     db: &Db,
     key: &str,
@@ -544,11 +568,26 @@ pub fn review_probe(
     now: f64,
 ) -> Result<bool, Error> {
     let state = if accepted { "accepted" } else { "rejected" };
-    let changed = db.conn().execute(
-        "UPDATE probes SET state=?3, reasons=?4, reviewed_by=?5, reviewed_ts=?6
-         WHERE workspace=?1 AND name=?2 AND state='pending'",
-        params![key, name, state, reasons, by, now],
-    )?;
+    let changed = db.tx(|conn| -> Result<usize, Error> {
+        let changed = conn.execute(
+            "UPDATE probes SET state=?3, reasons=?4, reviewed_by=?5, reviewed_ts=?6
+             WHERE workspace=?1 AND name=?2 AND state='pending'",
+            params![key, name, state, reasons, by, now],
+        )?;
+        if changed == 1 && accepted {
+            let card_name = format!("probe:{name}");
+            conn.execute(
+                "UPDATE blockers SET next_ts=?3
+                 WHERE workspace=?1 AND name=?2 AND kind IN ('wait','parked')
+                   AND cleared_ts IS NULL AND next_ts IS NULL",
+                params![key, card_name, now],
+            )?;
+        }
+        Ok(changed)
+    })?;
+    if changed == 1 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
     Ok(changed == 1)
 }
 

@@ -154,6 +154,21 @@ pub fn link_verdict(db: &Db, key: &str, link_id: i64) -> Result<Option<PrChecks>
     }))
 }
 
+/// The gating verdict of a live GitHub `statusCheckRollup` under `merge.ignored-checks` and the `écluse` check rule
+/// ([`ci_gating`]), including the first failed check's display name, if any.
+pub fn rollup_verdict(rollup: &[RollupItem], ignored: &[String]) -> (PrChecks, Option<String>) {
+    let ci = ci_gating(rollup, ignored);
+    if ci.total == 0 {
+        (PrChecks::None, None)
+    } else if let Some(failed) = ci.red.into_iter().next() {
+        (PrChecks::Fail, Some(failed.name))
+    } else if !ci.pending.is_empty() {
+        (PrChecks::Pending, None)
+    } else {
+        (PrChecks::Pass, None)
+    }
+}
+
 /// The checks recorded on slot `slot_no`'s link, and its override; none for a slot that does not exist.
 pub fn slot_ci(db: &Db, key: &str, slot_no: i64) -> Result<Option<SlotCi>, Error> {
     let Some((override_head, override_checks)) = db
@@ -358,6 +373,32 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use serde_json::json;
+
+    #[test]
+    fn rollup_verdict_honors_ignored_checks_and_ecluse() {
+        let run = |name: &str, status: &str, conclusion: Option<&str>| RollupItem {
+            name: Some(name.to_owned()),
+            status: Some(status.to_owned()),
+            conclusion: conclusion.map(str::to_owned),
+            ..RollupItem::default()
+        };
+        let rollup = vec![
+            run("pr / rust", "COMPLETED", Some("SUCCESS")),
+            run("pr / docs-preview", "COMPLETED", Some("FAILURE")),
+            run(ECLUSE_CHECK, "IN_PROGRESS", None),
+        ];
+        let ignored = vec!["pr / docs-*".to_owned()];
+        assert_eq!(rollup_verdict(&rollup, &ignored), (PrChecks::Pass, None));
+
+        let with_red_ecluse = vec![
+            run("pr / rust", "COMPLETED", Some("SUCCESS")),
+            run(ECLUSE_CHECK, "COMPLETED", Some("FAILURE")),
+        ];
+        assert_eq!(
+            rollup_verdict(&with_red_ecluse, &ignored),
+            (PrChecks::Fail, Some(ECLUSE_CHECK.to_owned()))
+        );
+    }
 
     use super::*;
 

@@ -829,6 +829,12 @@ fn named(
         (Case::WindowOpened, Some(t)) => parse_window(t)?.next(ctx.now).map(|(open, _)| open),
         _ => None,
     };
+    if case.requires_next_ts() && next_ts.is_none() {
+        return Err(Error::refused(format!(
+            "{} cannot be scheduled (no next check time): pass a valid future target",
+            case.slug()
+        )));
+    }
     debug_assert!(case.target_rule() != TargetRule::Required || target.is_some());
     let (id, fresh) = blockers::raise(
         db,

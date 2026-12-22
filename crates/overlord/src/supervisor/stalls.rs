@@ -1,4 +1,4 @@
-//! The supervisor's answers to a ticket that stalls with nobody looking: three checks each pass, none a model call, run
+//! The supervisor's answers to a ticket that stalls with nobody looking: four checks each pass, none a model call, run
 //! from [`super::pass`] on the facts overlord already stores.
 //!
 //! 1. Dead holder ([`relaunch_dead`]): an open ticket whose session's agent process is gone (its session host no longer
@@ -17,9 +17,13 @@
 //! 3. Merged, not delivered ([`tell_undelivered`]): a ticket whose every pull request merged, still open
 //!    `supervisor.undelivered-minutes` after its last merge with a red push pipeline on its base, wakes its session and
 //!    the main session, naming each red check and its failed step, once per (commit, check).
+//! 4. Unchecked waits ([`audit_unchecked_waits`]): an open wait card whose condition never runs (`checks == 0` past
+//!    [`UNCHECKED_WAIT_SECONDS`], or a scheduled/runnable-probe wait with `next_ts = NULL`) opens a broken-infra
+//!    [`UNCHECKED_WAIT_CAUSE`] card on the ticket and notifies the main session once per card so a broken wait never
+//!    silently holds a ticket forever.
 //!
-//! Each act is a `supervisor_pushes` row ([`RELAUNCH_KIND`], [`WAIT_AUDIT_KIND`], [`UNDELIVERED_KIND`]): what bounds
-//! the relaunches and makes the other two said once.
+//! Each act is a `supervisor_pushes` row ([`RELAUNCH_KIND`], [`WAIT_AUDIT_KIND`], [`UNDELIVERED_KIND`],
+//! [`UNCHECKED_WAIT_KIND`]): what bounds the relaunches and makes the others said once.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -63,6 +67,14 @@ pub const RELAUNCH_KIND: &str = "relaunch";
 pub const WAIT_AUDIT_KIND: &str = "wait-audit";
 /// The push kind of a merged ticket's red push pipeline told.
 pub const UNDELIVERED_KIND: &str = "undelivered";
+/// How long an open polled wait card may sit with `checks == 0` before the supervisor flags it as never running
+/// (five rounds of the 60 s boot loop).
+pub const UNCHECKED_WAIT_SECONDS: f64 = 300.0;
+/// The cause of the broken-infra card an unscheduled or never-checked wait opens.
+pub const UNCHECKED_WAIT_CAUSE: &str = "wait-never-checked";
+/// The push kind of an unchecked-wait alert sent to the main session (recorded under `wait-audit` with a distinct
+/// `unchecked:B<id>` mark so it shares the `supervisor_pushes.kind` constraint without a schema migration).
+pub const UNCHECKED_WAIT_KIND: &str = WAIT_AUDIT_KIND;
 
 /// Relaunch a session's agent: production's is [`SwarmRelaunch`].
 pub trait Relaunch: Send + Sync {
@@ -264,7 +276,7 @@ impl std::fmt::Debug for StallDeps<'_> {
     }
 }
 
-/// Run the three checks on workspace `d.push.key`; the pushes they made. A check that fails is logged and the next one
+/// Run the four checks on workspace `d.push.key`; the pushes they made. A check that fails is logged and the next one
 /// runs.
 pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
     let tickets = held(&lock(d.push.db), d.push.key)?;
@@ -273,6 +285,7 @@ pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
         ("relaunch", relaunch_dead(d, &tickets).await),
         ("timeout audit", audit_timeouts(d, &tickets).await),
         ("undelivered", tell_undelivered(d, &tickets).await),
+        ("unchecked waits", audit_unchecked_waits(d).await),
     ] {
         match out {
             Ok(p) => pushed.extend(p),
@@ -800,4 +813,192 @@ async fn tell_undelivered(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Pus
         }
     }
     Ok(pushed)
+}
+
+// ── 4. unchecked waits ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/// Why an open `wait` card (or a `parked` card watching a probe) `c` is flagged as never running, or `None` when it is
+/// healthy (scheduled in the future, awaiting review, or checked at least once).
+fn unchecked_reason(db: &Db, key: &str, c: &BlockerRow, now: f64) -> Result<Option<String>, Error> {
+    let case = match c.kind {
+        BlockerKind::Wait => match Case::parse(&c.name) {
+            Ok(case) => case,
+            Err(_) => {
+                return Ok(Some(format!(
+                    "B{} has unknown wait case `{}` and cannot be evaluated",
+                    c.id, c.name
+                )));
+            }
+        },
+        BlockerKind::Parked => match Case::parse(&c.name) {
+            Ok(case @ Case::Probe(_)) => case,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    if let Case::Probe(probe_name) = &case {
+        let Some(condition) = crate::conditions::watch::lookup(db, key, probe_name)? else {
+            return Ok(Some(format!(
+                "B{} wait-{probe_name} references missing condition `{probe_name}`",
+                c.id
+            )));
+        };
+        if !condition.runnable() {
+            // A pending custom probe legitimately has `next_ts = NULL` until the main session reviews it.
+            return Ok(None);
+        }
+    }
+    let due_at = if case.requires_next_ts() {
+        let Some(due_at) = c.next_ts else {
+            return Ok(Some(format!(
+                "B{} {} has no `next_ts` and cannot run",
+                c.id,
+                case.slug()
+            )));
+        };
+        due_at
+    } else {
+        c.raised_ts
+    };
+    if c.checks == 0 && now - due_at >= UNCHECKED_WAIT_SECONDS {
+        return Ok(Some(format!(
+            "B{} {} has checks = 0 at least {}m after its first check was due",
+            c.id,
+            case.slug(),
+            minutes(UNCHECKED_WAIT_SECONDS)
+        )));
+    }
+    Ok(None)
+}
+
+/// Flag open wait cards whose condition never runs (`checks == 0` past [`UNCHECKED_WAIT_SECONDS`], or a scheduled/probe
+/// wait with `next_ts = NULL`): open a broken-infra [`UNCHECKED_WAIT_CAUSE`] card on the ticket and tell the main
+/// session once per card; clear the broken-infra card once every wait on the ticket is healthy again.
+async fn audit_unchecked_waits(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
+    let (key, now) = (d.push.key, d.push.now);
+    let notices = {
+        let db = lock(d.push.db);
+        unchecked_wait_notices(&db, key, now)?
+    };
+    let mut pushed = Vec::new();
+    for UncheckedWaitNotice {
+        slug,
+        ticket_id,
+        session,
+        card_id,
+        reason,
+        mark,
+    } in notices
+    {
+        let subject = format!(
+            "unchecked wait: {} {slug} B{card_id}",
+            ticket_id.as_deref().unwrap_or("null")
+        );
+        let body = format!(
+            "{reason}.\n\nThe wait card on {slug} is not running and may hold the ticket forever. Inspect it and \
+             clear it with `blocker_clear` if needed."
+        );
+        let notice = Notice {
+            tag: "supervisor",
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        if let Err(e) = tell_main(d.push.notify, d.push.db, key, &notice).await {
+            tracing::info!(
+                "supervisor: {slug} unchecked wait B{card_id} not told to main session: {}",
+                e.message()
+            );
+            continue;
+        }
+        pushed.push(record(
+            &d.push,
+            Record {
+                id: ticket_id.as_deref(),
+                kind: UNCHECKED_WAIT_KIND,
+                slug: &slug,
+                session: session.as_deref(),
+                mark: &mark,
+                text: reason,
+            },
+            "main",
+        )?);
+    }
+    Ok(pushed)
+}
+
+struct UncheckedWaitNotice {
+    slug: String,
+    ticket_id: Option<String>,
+    session: Option<String>,
+    card_id: i64,
+    reason: String,
+    mark: String,
+}
+
+/// Read current cards after the other audits: a wait they just cleared cannot open an incident.
+/// Assignment is irrelevant to whether Overlord can run a wait or clear its incident.
+fn unchecked_wait_notices(db: &Db, key: &str, now: f64) -> Result<Vec<UncheckedWaitNotice>, Error> {
+    let mut by_ticket: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for card in blockers::open_all(db, key)? {
+        if card.kind == BlockerKind::BrokenInfra && card.name == UNCHECKED_WAIT_CAUSE {
+            by_ticket.entry(card.slug).or_default();
+        } else if let Some(reason) = unchecked_reason(db, key, &card, now)? {
+            by_ticket
+                .entry(card.slug)
+                .or_default()
+                .push((card.id, reason));
+        }
+    }
+    let mut notices = Vec::new();
+    let mut ticket = db.conn().prepare(
+        "SELECT id, session FROM subjects WHERE workspace=?1 AND slug=?2 AND closed_ts IS NULL",
+    )?;
+    for (slug, bad) in by_ticket {
+        let meta = ticket
+            .query_row(params![key, slug], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                ))
+            })
+            .optional()?;
+        let Some((ticket_id, session)) = meta else {
+            continue;
+        };
+        if bad.is_empty() {
+            clear_broken(db, key, &slug, UNCHECKED_WAIT_CAUSE, now)?;
+            continue;
+        }
+        let summary = bad
+            .iter()
+            .map(|(_, why)| why.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let broken_id = open_broken(
+            db,
+            key,
+            &slug,
+            BlockerKind::BrokenInfra,
+            UNCHECKED_WAIT_CAUSE,
+            &summary,
+            None,
+            now,
+        )?;
+        blockers::set_text(db, key, broken_id, &summary, None)?;
+        for (card_id, reason) in bad {
+            let mark = format!("unchecked:B{card_id}");
+            if !pushed_before(db, key, UNCHECKED_WAIT_KIND, &slug, &mark)? {
+                notices.push(UncheckedWaitNotice {
+                    slug: slug.clone(),
+                    ticket_id: ticket_id.clone(),
+                    session: session.clone(),
+                    card_id,
+                    reason,
+                    mark,
+                });
+            }
+        }
+    }
+    Ok(notices)
 }

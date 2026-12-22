@@ -39,11 +39,12 @@ const KEPT_UNUSED_SECONDS: f64 = 3600.0;
 /// The page every list asks for: GitHub's largest, and what the GraphQL reads it replaces asked.
 pub const PAGE: usize = 100;
 
-/// One kept reply: its `ETag`, its body, and when GitHub last vouched for it (wall-clock epoch seconds).
+/// One kept reply, with the pagination metadata an HTTP 304 may omit.
 #[derive(Debug, Clone)]
 struct Kept {
     etag: Option<String>,
     body: String,
+    has_next_page: bool,
     at: f64,
 }
 
@@ -151,8 +152,20 @@ fn limited_until(reply: &HttpReply<'_>, now: f64) -> Option<f64> {
     (reply.status == 429 || words.contains("rate limit")).then_some(now + SECONDARY_WAIT_SECONDS)
 }
 
-/// The body of `get` as `auth` at `now` (wall-clock epoch seconds); `None` when GitHub answers 404.
-fn fetch(exec: &dyn Exec, auth: &GhAuth, get: &Get<'_>, now: f64) -> Result<Option<String>, Error> {
+fn has_next_page(link: &str) -> bool {
+    link.split(',').any(|part| {
+        part.split_once('>')
+            .is_some_and(|(_, attrs)| attrs.split(';').any(|attr| attr.trim() == r#"rel="next""#))
+    })
+}
+
+/// The body and pagination bit of `get` as `auth` at `now`; `None` when GitHub answers 404.
+fn fetch(
+    exec: &dyn Exec,
+    auth: &GhAuth,
+    get: &Get<'_>,
+    now: f64,
+) -> Result<Option<(String, bool)>, Error> {
     let what = format!("gh api {}", get.path);
     let token = token_key(auth);
     let ledger = auth.ledger();
@@ -160,10 +173,8 @@ fn fetch(exec: &dyn Exec, auth: &GhAuth, get: &Get<'_>, now: f64) -> Result<Opti
         return Err(refusal(auth.who(), Pool::Core, reset, &what));
     }
     let kept = ledger.rest.get(&token, get.key);
-    if let Some(k) = &kept
-        && now - k.at < get.fresh_for
-    {
-        return Ok(Some(k.body.clone()));
+    if kept.as_ref().is_some_and(|k| now - k.at < get.fresh_for) {
+        return Ok(kept.map(|k| (k.body, k.has_next_page)));
     }
     let if_none_match = kept
         .as_ref()
@@ -182,26 +193,31 @@ fn fetch(exec: &dyn Exec, auth: &GhAuth, get: &Get<'_>, now: f64) -> Result<Opti
     match reply.status {
         200..=299 => {
             let body = reply.body.to_owned();
+            let has_next_page = reply.header("link").is_some_and(has_next_page);
             ledger.rest.put(
                 &token,
                 get.key,
                 Kept {
                     etag: reply.header("etag").map(str::to_owned),
                     body: body.clone(),
+                    has_next_page,
                     at: now,
                 },
             );
-            Ok(Some(body))
+            Ok(Some((body, has_next_page)))
         }
         304 => {
-            let Some(k) = kept else {
+            let Some(mut k) = kept else {
                 return Err(Error::internal(format!(
                     "{what}: GitHub answered 304 to a read that sent no ETag"
                 )));
             };
-            let body = k.body.clone();
+            if let Some(link) = reply.header("link") {
+                k.has_next_page = has_next_page(link);
+            }
+            let found = (k.body.clone(), k.has_next_page);
             ledger.rest.put(&token, get.key, Kept { at: now, ..k });
-            Ok(Some(body))
+            Ok(Some(found))
         }
         404 => Ok(None),
         _ => {
@@ -227,11 +243,17 @@ fn fetch_json<T: DeserializeOwned>(
     now: f64,
 ) -> Result<Option<T>, Error> {
     fetch(exec, auth, get, now)?
-        .map(|body| {
-            serde_json::from_str(&body)
-                .map_err(|e| Error::internal(format!("gh api {}: malformed reply: {e}", get.path)))
-        })
+        .map(|(body, _)| decode(get.path, &body))
         .transpose()
+}
+
+fn decode<T: DeserializeOwned>(path: &str, body: &str) -> Result<T, Error> {
+    serde_json::from_str(body)
+        .map_err(|e| Error::internal(format!("gh api {path}: malformed reply: {e}")))
+}
+
+fn not_found(path: &str) -> Error {
+    Error::internal(format!("gh api {path}: GitHub found nothing (HTTP 404)"))
 }
 
 /// [`fetch_json`], a 404 being an error naming `what`.
@@ -241,12 +263,37 @@ fn fetch_found<T: DeserializeOwned>(
     get: &Get<'_>,
     now: f64,
 ) -> Result<T, Error> {
-    fetch_json(exec, auth, get, now)?.ok_or_else(|| {
-        Error::internal(format!(
-            "gh api {}: GitHub found nothing (HTTP 404)",
-            get.path
-        ))
-    })
+    fetch_json(exec, auth, get, now)?.ok_or_else(|| not_found(get.path))
+}
+
+/// Read every numbered page before returning a rollup that callers can use for a CI verdict.
+/// Only follow the Link's presence; construct the next path locally under the same API endpoint.
+fn append_check_pages<T, I>(
+    exec: &dyn Exec,
+    auth: &GhAuth,
+    path: &str,
+    now: f64,
+    rollup: &mut Vec<RollupItem>,
+    items: impl Fn(T) -> I,
+) -> Result<(), Error>
+where
+    T: DeserializeOwned,
+    I: IntoIterator<Item = RollupItem>,
+{
+    let mut next;
+    let mut current = path;
+    let mut page = 1u64;
+    loop {
+        let (body, has_next) =
+            fetch(exec, auth, &Get::of(current), now)?.ok_or_else(|| not_found(current))?;
+        rollup.extend(items(decode(current, &body)?));
+        if !has_next {
+            return Ok(());
+        }
+        page += 1;
+        next = format!("{path}&page={page}");
+        current = &next;
+    }
 }
 
 /// A branch or a pull request's end, as REST names it.
@@ -389,27 +436,43 @@ pub fn checks(
     sha: &str,
     now: f64,
 ) -> Result<Vec<RollupItem>, Error> {
-    let runs_path = format!("repos/{repo}/commits/{sha}/check-runs?per_page={PAGE}");
-    let runs: CheckRunsJson = fetch_found(exec, auth, &Get::of(&runs_path), now)?;
-    let status_path = format!("repos/{repo}/commits/{sha}/status?per_page={PAGE}");
-    let statuses: CombinedStatusJson = fetch_found(exec, auth, &Get::of(&status_path), now)?;
-    let runs = runs.check_runs.into_iter().map(|r| RollupItem {
-        name: Some(r.name),
-        status: upper(r.status),
-        conclusion: upper(r.conclusion),
-        details_url: r.details_url,
-        started_at: r.started_at,
-        completed_at: r.completed_at,
-        ..RollupItem::default()
-    });
-    let contexts = statuses.statuses.into_iter().map(|s| RollupItem {
-        context: Some(s.context),
-        state: upper(s.state),
-        target_url: s.target_url,
-        started_at: s.created_at,
-        ..RollupItem::default()
-    });
-    Ok(runs.chain(contexts).collect())
+    let commit = format!("repos/{repo}/commits/{sha}");
+    let mut rollup = Vec::new();
+    append_check_pages(
+        exec,
+        auth,
+        &format!("{commit}/check-runs?per_page={PAGE}"),
+        now,
+        &mut rollup,
+        |runs: CheckRunsJson| {
+            runs.check_runs.into_iter().map(|r| RollupItem {
+                name: Some(r.name),
+                status: upper(r.status),
+                conclusion: upper(r.conclusion),
+                details_url: r.details_url,
+                started_at: r.started_at,
+                completed_at: r.completed_at,
+                ..RollupItem::default()
+            })
+        },
+    )?;
+    append_check_pages(
+        exec,
+        auth,
+        &format!("{commit}/status?per_page={PAGE}"),
+        now,
+        &mut rollup,
+        |statuses: CombinedStatusJson| {
+            statuses.statuses.into_iter().map(|s| RollupItem {
+                context: Some(s.context),
+                state: upper(s.state),
+                target_url: s.target_url,
+                started_at: s.created_at,
+                ..RollupItem::default()
+            })
+        },
+    )?;
+    Ok(rollup)
 }
 
 /// `pr` as the slots pass and the tickets' reads see it: with its files and the checks on its head.
@@ -810,6 +873,41 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn checks_on_later_pages_still_gate_after_a_not_modified_response() {
+        use crate::merge::ci::rollup_verdict;
+        use overlord_core::github::PrChecks;
+
+        let paged =
+            |etag, next, body| Ran::ok(printed("200 OK", &[("Etag", etag), ("Link", next)], body));
+        let unchanged = failed("gh: HTTP 304", printed("304 Not Modified", &[], ""));
+        let exec = FakeExec::new()
+            .on(r#"If-None-Match: "r1""#, unchanged.clone())
+            .on(r#"If-None-Match: "s1""#, unchanged)
+            .on("check-runs?per_page=100&page=2", ok("\"r2\"", "4990",
+                r#"{"check_runs":[{"name":"build","status":"in_progress"}]}"#))
+            .on("/status?per_page=100&page=2", ok("\"s2\"", "4989",
+                r#"{"statuses":[{"context":"deploy","state":"failure"}]}"#))
+            .on("check-runs?", paged("\"r1\"",
+                r#"<https://api.github.com/repositories/1/commits/h1/check-runs?per_page=100&page=2>; rel="next""#,
+                r#"{"check_runs":[{"name":"lint","status":"completed","conclusion":"success"}]}"#))
+            .on("/status?", paged("\"s1\"",
+                r#"<https://api.github.com/repositories/1/commits/h1/status?per_page=100&page=2>; rel="next""#,
+                r#"{"statuses":[{"context":"policy","state":"success"}]}"#));
+        let auth = GhAuth::active();
+        for now in [T0, T0 + 60.0] {
+            let rollup = checks(&exec, &auth, "o/r", "h1", now).unwrap();
+            assert_eq!(
+                rollup_verdict(&rollup, &[]),
+                (PrChecks::Fail, Some("deploy".to_owned()))
+            );
+            assert_eq!(
+                rollup_verdict(&rollup, &["deploy".to_owned()]),
+                (PrChecks::Pending, None)
+            );
+        }
     }
 
     #[test]
