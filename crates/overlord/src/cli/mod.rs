@@ -59,7 +59,7 @@ use overlord_core::cli::{
     Command, Entry, Group, Leaf, Resolved, help_width, leaf_usage_error, resolve, terminal_columns,
 };
 use overlord_core::json::dumps;
-use overlord_core::state::{LogSink, StateDir, set_log_sink};
+use overlord_core::state::{LogSink, StateDir, log_sink, set_log_sink};
 use overlord_core::{Clock, Env, Error, Exec, RealExec, clock_from_env};
 use overlord_db::Db;
 use serde_json::{Map, Value};
@@ -677,6 +677,14 @@ struct LeafCall<'a> {
     invocation: Invocation,
 }
 
+fn verb_runtime(sink: Option<LogSink>) -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .enable_all()
+        .on_thread_start(move || set_log_sink(sink.clone()));
+    builder
+}
+
 fn run_leaf(
     root: &Group<Verb>,
     leaf: &Leaf<Verb>,
@@ -694,13 +702,8 @@ fn run_leaf(
     // Cleared however the verb ends, a panic included: overlordd's blocking threads are reused.
     let unsink = Unsink;
     let in_runtime = |run: HandlerFuture| {
-        let sink = sink.clone();
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .on_thread_start(move || set_log_sink(sink.clone()))
-            .build()
-            .map_err(Error::from)
-            .and_then(|runtime| runtime.block_on(run))
+        let runtime = verb_runtime(sink.clone()).build()?;
+        runtime.block_on(run)
     };
     let result = prepare(call, verb.kind, args).and_then(|ctx| {
         let shown = shown(path);
@@ -943,17 +946,18 @@ pub fn registry(env: &Env) -> Result<Registry, Error> {
                 "with --vault-only: open windows only from an SSH login, whose forced command writes to this Unix socket (made 0600)",
             ),
         ],
-        Handler::async_fn(|ctx: Ctx| async move {
+        Handler::sync(|ctx: Ctx| {
             let vault_only = ctx.args.flag("vault-only");
             let socket = ctx.args.str("vault-unlock-socket").map(std::path::PathBuf::from);
-            match (ctx.args.str("node").map(str::to_owned), vault_only) {
-                (Some(central), true) => {
-                    crate::node::vault_only::main(ctx.env, &central, socket).await
-                }
-                (Some(central), false) if socket.is_none() => {
-                    crate::node::run::main(ctx.env, &central).await
-                }
-                (None, false) if socket.is_none() => crate::daemon::main(ctx.env).await,
+            let mut builder = verb_runtime(log_sink());
+            match (ctx.args.str("node"), vault_only) {
+                (Some(central), true) => builder
+                    .build()?
+                    .block_on(crate::node::vault_only::main(ctx.env, central, socket)),
+                (Some(central), false) if socket.is_none() => builder
+                    .build()?
+                    .block_on(crate::node::run::main(ctx.env, central)),
+                (None, false) if socket.is_none() => crate::daemon::main(ctx.env, builder),
                 _ => Err(Error::refused(
                     "--vault-only needs --node <central>, and --vault-unlock-socket needs --vault-only",
                 )),

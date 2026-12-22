@@ -41,7 +41,7 @@ use crate::jobs::{JobDeps, JobTables};
 use crate::memory::hooks::MemoryHooks;
 use crate::notice::RpcNotify;
 use crate::rpc::backend::Backend;
-use crate::rpc::hosting::{Hosting, HostingOptions};
+use crate::rpc::hosting::{Hosting, HostingOptions, StoreLease};
 use crate::swarm::Swarm;
 use crate::swarm::hooks::Hooks;
 
@@ -472,15 +472,31 @@ fn compose_loops(
     Ok((daemon, general))
 }
 
-/// `overlord daemon`: the composition root's early half ([`compose::early`]), then
-/// `serve`, then what that half asked to run last (its `on_stop`), whatever `serve` answered.
-pub async fn main(env: Env) -> Result<(), Error> {
-    run_until(env, signals()?).await
+/// `overlord daemon`: hold the sessions' store through boot, serving, and runtime shutdown.
+pub(crate) fn main(env: Env, builder: tokio::runtime::Builder) -> Result<(), Error> {
+    on_central_runtime(env, builder, async |env, lease| {
+        run_until(env, lease, signals()?).await
+    })
 }
 
-/// [`main`] until `signal` resolves, where `main` stops on SIGTERM or SIGINT.
-pub(crate) async fn run_until(
+pub(crate) fn on_central_runtime(
     env: Env,
+    mut builder: tokio::runtime::Builder,
+    run: impl AsyncFnOnce(Env, &StoreLease) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let store = StateDir::resolve(&env)?.session_host_store();
+    // Declare the lease first: the runtime must drop and join running blocking work before the store unlocks,
+    // including on unwind. A task may outlive whoever awaited it without being able to outlive this runtime.
+    let lease;
+    let runtime = builder.build()?;
+    lease = runtime.block_on(StoreLease::claim(store))?;
+    runtime.block_on(run(env, &lease))
+}
+
+/// Compose the early half, serve until signalled, then run its stop callbacks even if serving failed.
+async fn run_until(
+    env: Env,
+    lease: &StoreLease,
     signal: impl Future<Output = ()> + Send,
 ) -> Result<(), Error> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -494,6 +510,7 @@ pub(crate) async fn run_until(
     let open_db = state_db(&env);
     let ran = serve(
         env,
+        lease,
         clock,
         early.startup,
         early.mcp_analytics,
@@ -525,14 +542,15 @@ fn remove_leftover_bind(bind: &Path) {
     }
 }
 
-/// One overlordd per state dir: load the sessions' store (a second overlordd ends here, before it reaps anything),
-/// start the cron scheduler and reconcile it, run the start's schedules, compose the job tables (a mismatch is the
+/// With the state dir already locked, load the sessions' store, start the cron scheduler and reconcile it, run the
+/// start's schedules, compose the job tables (a mismatch is the
 /// daemon's error), bind `OVERLORD_API_HOST`:`OVERLORD_API_PORT`, and only then relaunch the stored sessions: an omp
 /// child connects to `/api/mcp` once, at its start, and the bound listener queues it until the API serves. Then run
 /// every loop until `signal`, which stops the children at once; they stay in the store for the next start, as they do
 /// when anything on the way fails.
 async fn serve(
     env: Env,
+    lease: &StoreLease,
     clock: Arc<dyn Clock>,
     startup: Startup,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
@@ -547,13 +565,16 @@ async fn serve(
     // the boot loop and the job firings wait on it (`daemon::events`). Built before the hosting, whose supervisor is
     // its first producer.
     let events = DaemonEvents::new();
-    let hosting = Hosting::load(HostingOptions::for_daemon(
-        &env,
-        open_db()?,
-        open_db()?,
-        open_db()?,
-        Arc::clone(&events),
-    )?)
+    let hosting = Hosting::load_claimed(
+        HostingOptions::for_daemon(
+            &env,
+            open_db()?,
+            open_db()?,
+            open_db()?,
+            Arc::clone(&events),
+        )?,
+        lease,
+    )
     .await?;
     let ran: Result<(), Error> = async {
         let rt = runtime(
@@ -803,13 +824,83 @@ mod tests {
     use serde_json::Value;
 
     use super::boot::ScheduleSlot;
-    use super::{Arc, Duration, Error, OpenDb, Startup, consumer_count, serve, state_db};
+    use super::{
+        Arc, Duration, Error, OpenDb, Startup, StateDir, consumer_count, on_central_runtime, serve,
+        state_db,
+    };
     use crate::config::daemon::daemon_spec;
+
+    #[test]
+    fn a_second_central_refuses_through_the_cli_before_touching_state() {
+        let world = World::new();
+        let state = StateDir::resolve(&world.env).unwrap();
+        let path = state.session_host_store().with_extension("json.lock");
+        let held = overlord_core::state::open_lock_file(&path).unwrap();
+        held.try_lock().unwrap();
+        let bind = state.path().join("bind");
+        std::fs::create_dir(&bind).unwrap();
+        let db_path = overlord_db::path_in(state.path());
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = crate::cli::registry(&world.env).unwrap().run(
+            &["daemon".to_owned()],
+            &world.env,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 1);
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            reply.get("error").and_then(Value::as_str).unwrap(),
+            format!(
+                "another overlordd hosts the sessions of {}: {} is held",
+                state.session_host_store().display(),
+                path.display(),
+            ),
+        );
+        assert!(bind.is_dir());
+        assert!(!db_path.exists());
+    }
+
+    #[test]
+    fn daemon_node_modes_reach_enrollment_checks_without_claiming_the_central_store() {
+        let world = World::new();
+        let state = StateDir::resolve(&world.env).unwrap();
+        let held = overlord_core::state::open_lock_file(
+            &state.session_host_store().with_extension("json.lock"),
+        )
+        .unwrap();
+        held.try_lock().unwrap();
+        let registry = crate::cli::registry(&world.env).unwrap();
+
+        let modes: [&[&str]; 2] = [&[], &["--vault-only", "--vault-unlock-socket", "/unused"]];
+        for opts in modes {
+            let argv = ["daemon", "--node", "http://127.0.0.1:1"]
+                .into_iter()
+                .chain(opts.iter().copied())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(registry.run(&argv, &world.env, &mut out, &mut err), 1);
+            let reply: Value = serde_json::from_slice(&out).unwrap();
+            let message = reply.get("error").and_then(Value::as_str).unwrap();
+            assert!(
+                message.contains("this machine is not enrolled as a node"),
+                "{message}"
+            );
+            assert!(
+                message.contains(state.node_identity_file().to_str().unwrap()),
+                "{message}"
+            );
+        }
+    }
 
     /// The API's own db handle is overlordd's like any other: one that cannot open ends the daemon with that error,
     /// where a daemon that ran on without an API would look healthy to its supervisor.
-    #[tokio::test(flavor = "current_thread")]
-    async fn an_api_db_that_cannot_open_ends_the_daemon_instead_of_running_on_without_an_api() {
+    #[test]
+    fn an_api_db_that_cannot_open_ends_the_daemon_instead_of_running_on_without_an_api() {
         let world = World::new();
         let env = world
             .env
@@ -844,26 +935,39 @@ mod tests {
                 Box::pin(async { Ok(Value::Null) })
             }),
         );
-        let ran = tokio::time::timeout(
-            Duration::from_secs(30),
-            serve(
-                env,
-                Arc::new(SystemClock),
-                startup,
-                None,
-                open,
-                tokio::time::sleep(Duration::from_millis(500)),
-            ),
-        )
-        .await
-        .unwrap();
+        let path = StateDir::resolve(&env)
+            .unwrap()
+            .session_host_store()
+            .with_extension("json.lock");
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        let ran = on_central_runtime(env, builder, async move |env, lease| {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                serve(
+                    env,
+                    lease,
+                    Arc::new(SystemClock),
+                    startup,
+                    None,
+                    open,
+                    tokio::time::sleep(Duration::from_millis(500)),
+                ),
+            )
+            .await
+            .unwrap()
+        });
         assert_eq!(ran.unwrap_err().message(), "database is locked");
+        overlord_core::state::open_lock_file(&path)
+            .unwrap()
+            .try_lock()
+            .unwrap();
     }
 
     /// A role's stored `@<source>` skill entry is rewritten before anything restores sessions: the start's schedules,
     /// which run ahead of the relaunch, already read the skill names.
-    #[tokio::test]
-    async fn source_skill_entries_are_migrated_before_the_start_restores_sessions() {
+    #[test]
+    fn source_skill_entries_are_migrated_before_the_start_restores_sessions() {
         let world = World::new();
         let env = world
             .env
@@ -904,19 +1008,24 @@ mod tests {
                 Box::pin(async { Ok(Value::Null) })
             }),
         );
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            serve(
-                env,
-                Arc::new(SystemClock),
-                startup,
-                None,
-                open,
-                tokio::time::sleep(Duration::from_millis(500)),
-            ),
-        )
-        .await
-        .unwrap()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.enable_all();
+        on_central_runtime(env, builder, async move |env, lease| {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                serve(
+                    env,
+                    lease,
+                    Arc::new(SystemClock),
+                    startup,
+                    None,
+                    open,
+                    tokio::time::sleep(Duration::from_millis(500)),
+                ),
+            )
+            .await
+            .unwrap()
+        })
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), "-do, -ship");
         assert!(!index.exists());
