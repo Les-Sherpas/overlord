@@ -1,6 +1,7 @@
 /** Pieces every field of a part editor shares: who a save reaches, the field's save flow, and the notes above it. */
 import type { PartV1, Profile } from "@overlord/api/client/types.gen";
-import type { PartEdit } from "@overlord/api/prompts/roles";
+import type { PartEdit, PromptChange, PromptWritten } from "@overlord/api/prompts/roles";
+import { type DraftField, useDraft } from "@overlord/core/prompts/drafts";
 import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import { editWords, namedRoles, problemText } from "@overlord/core/prompts/roles";
 import { useId } from "react";
@@ -95,11 +96,13 @@ export function useField({
   part,
   readers,
   onSaved,
+  run = (save) => void save(),
 }: {
   readonly project: string;
   readonly part: PartV1["part"];
   readonly readers: Readers;
-  readonly onSaved: () => void;
+  readonly onSaved?: (written: PromptWritten, change: PromptChange) => void;
+  readonly run?: (save: () => Promise<void>) => void;
 }) {
   const flow = usePromptSave({ confirmed: readers.shared, onSaved, project });
   const errorId = useId();
@@ -125,15 +128,17 @@ export function useField({
     <ConfirmChange
       busy={flow.busy}
       onCancel={flow.cancel}
-      onConfirm={(note) => void flow.confirm(note)}
+      onConfirm={(note) => run(() => flow.confirm(note))}
       pending={flow.pending}
       titles={readers.titles}
       words={(p) => editWords(part.title, p.blast.roles.length)}
     />
   );
-  const save = (edit: PartEdit) => void flow.save({ change: edit, on: "part", part: part.id });
+  const save = (edit: PartEdit) =>
+    run(() => flow.save({ change: edit, on: "part", part: part.id }));
   /** Saves a draft over the part as overlordd reads it now; `edit` answers null when the draft's base moved. */
-  const saveDraft = (edit: (now: PartV1) => PartEdit | null) => void flow.saveDraft(part.id, edit);
+  const saveDraft = (edit: (now: PartV1) => PartEdit | null) =>
+    run(() => flow.saveDraft(part.id, edit));
   return {
     dialog,
     errorId: said.length === 0 ? undefined : errorId,
@@ -142,4 +147,37 @@ export function useField({
     save,
     saveDraft,
   };
+}
+
+/** Settles exactly the draft submitted, leaving any later edits open over this save's revision. */
+export function useDraftField<T>({
+  field,
+  part,
+  project,
+  readers,
+  rebase,
+}: {
+  readonly field: DraftField;
+  readonly part: PartV1["part"];
+  readonly project: string;
+  readonly readers: Readers;
+  readonly rebase?: (current: T, submitted: T, written: PromptWritten, change: PromptChange) => T;
+}) {
+  const [draft, setDraft, updateDraft] = useDraft<T>(part.id, field);
+  const editor = useField({
+    onSaved: (written, change) => {
+      updateDraft((current) => {
+        if (current === draft) {
+          return null;
+        }
+        return current !== null && draft !== null && rebase !== undefined
+          ? rebase(current, draft, written, change)
+          : current;
+      });
+    },
+    part,
+    project,
+    readers,
+  });
+  return { draft, editor, setDraft };
 }

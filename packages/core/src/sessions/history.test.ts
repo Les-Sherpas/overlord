@@ -1,5 +1,5 @@
 import type { HistoryEntry } from "@overlord/api/history/api";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   blockSpan,
   clockOf,
@@ -16,6 +16,10 @@ import {
 } from "./history";
 
 const NOW = Date.parse("2026-12-08T17:00:00Z");
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function entry(partial: Partial<HistoryEntry> & Pick<HistoryEntry, "id">): HistoryEntry {
   return {
@@ -38,7 +42,7 @@ describe("historyDays", () => {
     expect(days[1]?.rows.map((r) => r.key)).toEqual(["e:2", "e:1"]);
   });
 
-  it("folds a run of routine entries into one row keyed by its newest entry", () => {
+  it("folds contiguous routine entries between milestones into one row", () => {
     const note = entry({ at: "2026-12-08T16:03:00Z", id: 4 });
     const first = entry({
       at: "2026-12-08T16:01:00Z",
@@ -54,7 +58,7 @@ describe("historyDays", () => {
     });
     const created = entry({ at: "2026-12-08T15:00:00Z", id: 1, kind: "created" });
     const rows = historyDays([note, first, second, created])[0]?.rows ?? [];
-    expect(rows.map((r) => r.key)).toEqual(["e:4", "run:3", "e:1"]);
+    expect(rows.map((r) => r.kind)).toEqual(["entry", "run", "entry"]);
     const run = rows[1];
     if (run?.kind !== "run") {
       throw new Error("no run");
@@ -63,6 +67,20 @@ describe("historyDays", () => {
     // It names what it holds and its span, oldest first, in the reader's clock time.
     expect(run.kinds).toBe("Started, Merge ticket");
     expect(run.span).toBe(`${clockOf(second.at)}–${clockOf(first.at)}`);
+  });
+
+  it.each([
+    { kept: [8, 7], state: "still present" },
+    { kept: [9, 8], state: "clipped" },
+  ])("gives a split run's existing key to only one part when its anchor is $state", ({ kept }) => {
+    const routine = (id: number) => entry({ id, tier: "routine" });
+    const first = historyDays([routine(8), routine(7)]);
+    const older = [routine(5), routine(4)];
+    const extended = historyDays([routine(8), routine(7), ...older], first);
+    const split = historyDays([...kept.map(routine), entry({ id: 6 }), ...older], extended);
+    const runs = split[0]?.rows.filter((row) => row.kind === "run");
+    expect(runs?.map((row) => row.entries.map(({ id }) => id))).toEqual([kept, [5, 4]]);
+    expect(runs?.map((row) => row.key)).toEqual([7, 4]);
   });
 
   it("draws a lone routine entry on its own, and never folds a run across a day", () => {
@@ -181,6 +199,32 @@ describe("what an entry says about itself", () => {
     expect(dayLabel(dayOf(new Date(NOW).toISOString()), NOW)).toMatch(/^Today, /u);
     expect(dayLabel("2026-12-07", NOW)).toMatch(/^Yesterday, /u);
     expect(dayLabel("2026-12-06", NOW)).not.toMatch(/^(Today|Yesterday)/u);
+  });
+
+  it.each([
+    {
+      change: "forward",
+      now: "2027-03-15T00:30:00-04:00",
+      labels: [
+        ["2027-03-15", "Today, Mon, Mar 15"],
+        ["2027-03-14", "Yesterday, Sun, Mar 14"],
+        ["2027-03-13", "Sat, Mar 13"],
+      ],
+    },
+    {
+      change: "back",
+      now: "2027-11-07T23:30:00-05:00",
+      labels: [
+        ["2027-11-07", "Today, Sun, Nov 7"],
+        ["2027-11-06", "Yesterday, Sat, Nov 6"],
+        ["2027-11-05", "Fri, Nov 5"],
+      ],
+    },
+  ] as const)("names the previous date when clocks go $change", ({ now, labels }) => {
+    vi.stubEnv("TZ", "America/New_York");
+    expect(labels.map(([day]) => dayLabel(day, Date.parse(now)))).toEqual(
+      labels.map(([, label]) => label),
+    );
   });
 
   it("counts the milestones it was given", () => {

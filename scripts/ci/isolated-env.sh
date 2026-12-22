@@ -22,7 +22,10 @@ export CARGO_HOME RUSTUP_HOME
 
 while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(OVERLORD|NTFY|OMP|PI)_' || true)
 
-root="$(mktemp -d "${TMPDIR:-/tmp}/overlord-isolated-XXXXXX")"
+# macOS supplies TMPDIR with a trailing slash. Join with exactly one separator.
+tmp_base="${TMPDIR:-/tmp}"
+while [[ "$tmp_base" == */ ]]; do tmp_base="${tmp_base%/}"; done
+root="$(mktemp -d "$tmp_base/overlord-isolated-XXXXXX")"
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/home" "$root/config" "$root/data" "$root/state" "$root/cache" "$root/tmp"
 

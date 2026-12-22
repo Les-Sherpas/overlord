@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 /** More rows than this changing in one update is a bulk change (a reconnect, a restore): it reads as a refresh, never a flash per row. */
 export const BULK_CAP = 20;
@@ -6,9 +6,11 @@ export const BULK_CAP = 20;
 /** How long a changed row stays marked: the tint holds this long, then fades. */
 export const HOLD_MS = 1400;
 
+type Mark<V> = { readonly before: V; readonly expires: number };
+
 type Seen<V> = {
   readonly values: ReadonlyMap<string, V>;
-  readonly changes: ReadonlyMap<string, V>;
+  readonly marks: ReadonlyMap<string, Mark<V>>;
 };
 
 const NONE: ReadonlyMap<string, never> = new Map<string, never>();
@@ -25,35 +27,64 @@ export function useLiveChanges<T, V>(
   pick: (row: T) => V,
   same: (a: V, b: V) => boolean,
 ): ReadonlyMap<string, V> {
-  const [seen, setSeen] = useState<Seen<V>>(() => ({
-    changes: NONE,
-    values: valuesOf(rows, key, pick),
-  }));
   const values = valuesOf(rows, key, pick);
-  const moved = [...values].filter(([id, v]) => {
+  const [seen, setSeen] = useState<Seen<V>>(() => ({ marks: NONE, values }));
+  let moved: [string, V][] | undefined;
+  let reshaped = values.size !== seen.values.size;
+  for (const [id, value] of values) {
     const before = seen.values.get(id);
-    return before !== undefined && !same(before, v);
-  });
-  const reshaped =
-    values.size !== seen.values.size || [...values.keys()].some((id) => !seen.values.has(id));
-  let changes = seen.changes;
-  if (moved.length > 0 || reshaped) {
-    if (moved.length > 0 && moved.length <= BULK_CAP) {
-      const before = moved.map(([id]) => [id, seen.values.get(id) as V] as const);
-      changes = new Map([...seen.changes, ...before]);
+    if (before === undefined) {
+      reshaped ||= !seen.values.has(id);
+    } else if (!same(before, value)) {
+      moved ??= [];
+      moved.push([id, before]);
     }
-    setSeen({ changes, values });
   }
+
+  let marks = seen.marks;
+  if (moved !== undefined || reshaped) {
+    if (moved !== undefined && moved.length <= BULK_CAP) {
+      const expires = performance.now() + HOLD_MS;
+      const next = new Map(marks);
+      for (const [id, before] of moved) {
+        next.set(id, { before, expires });
+      }
+      marks = next;
+    }
+    setSeen({ marks, values });
+  }
+
   useEffect(() => {
-    if (changes.size === 0) {
+    if (marks.size === 0) {
       return;
     }
-    const timer = setTimeout(() => {
-      setSeen((s) => (s.changes === changes ? { changes: NONE, values: s.values } : s));
-    }, HOLD_MS);
+    let earliest = Infinity;
+    for (const { expires } of marks.values()) {
+      earliest = Math.min(earliest, expires);
+    }
+    const timer = setTimeout(
+      () => {
+        const now = performance.now();
+        setSeen((s) => {
+          let remaining: Map<string, Mark<V>> | undefined;
+          for (const [id, mark] of s.marks) {
+            if (mark.expires > now) {
+              remaining ??= new Map();
+              remaining.set(id, mark);
+            }
+          }
+          return { marks: remaining ?? NONE, values: s.values };
+        });
+      },
+      Math.ceil(earliest - performance.now()),
+    );
     return () => clearTimeout(timer);
-  }, [changes]);
-  return changes;
+  }, [marks]);
+
+  return useMemo(
+    () => (marks.size === 0 ? NONE : new Map(Array.from(marks, ([id, mark]) => [id, mark.before]))),
+    [marks],
+  );
 }
 
 function valuesOf<T, V>(

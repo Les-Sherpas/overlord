@@ -29,11 +29,11 @@ export function UpgradeDialog({
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }) {
-  const dialog = useUpgradeDialog(onOpenChange);
+  const dialog = useUpgradeDialog(open, onOpenChange);
   const { busy, error } = dialog;
   const target = status.target;
   return (
-    <Dialog onOpenChange={dialog.changeOpen} open={open}>
+    <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Upgrade</DialogTitle>

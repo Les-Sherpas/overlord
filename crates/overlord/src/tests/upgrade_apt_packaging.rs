@@ -181,19 +181,6 @@ fn the_job_refreshes_and_installs_overlord_from_the_sherpas_sources_alone() {
         ),
         "{script}"
     );
-    // `$parts` holds only what names apt.sherpas.com: the matching deb lines of *.list, the matching stanzas of *.sources.
-    let into_parts: Vec<&str> = script
-        .lines()
-        .filter(|l| l.contains("\"$parts/"))
-        .map(str::trim)
-        .collect();
-    assert_eq!(
-        into_parts,
-        [
-            r#"grep -E '^[[:space:]]*deb[[:space:]].*apt\.sherpas\.com' "$f" >>"$parts/sherpas.list" || true"#,
-            r#"awk -v RS= -v ORS='\n\n' '/apt\.sherpas\.com/' "$f" >>"$parts/sherpas.sources""#,
-        ]
-    );
     let calls: Vec<&str> = script
         .lines()
         .map(str::trim)

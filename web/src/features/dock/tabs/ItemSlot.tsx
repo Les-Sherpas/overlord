@@ -15,6 +15,7 @@ export function ItemSlot({
   kind,
   selected,
   title,
+  replaces,
   channels = [],
   select,
   close,
@@ -25,6 +26,8 @@ export function ItemSlot({
   readonly selected: string | null;
   /** The open row's title, its tab's name. */
   readonly title: string;
+  /** An identity the page already replaced in place; do not reveal its tab as a new selection. */
+  readonly replaces?: string | undefined;
   /** The sources the item cites: its tab's icon. */
   readonly channels?: readonly string[];
   /** Selects row `id` (a tab of this kind was shown). */
@@ -46,7 +49,14 @@ export function ItemSlot({
   const register = items?.register;
   const drop = items?.drop;
   useEffect(() => register?.(kind, { close: onClose, select: onSelect }), [register, kind]);
-  useEffect(() => () => drop?.(kind), [drop, kind]);
+  useEffect(
+    () => () => {
+      // The selected row has no tab after cleanup, including during StrictMode's effect replay.
+      opened.current = null;
+      drop?.(kind);
+    },
+    [drop, kind],
+  );
   // Effect events read the dock's latest calls, so the effect below runs on the row's changes alone, never on the dock's.
   const sync = useEffectEvent((id: string, open: boolean) => {
     const item = { channels, id, key: itemTabOf(kind, id), kind, title };
@@ -65,11 +75,11 @@ export function ItemSlot({
       return;
     }
     if (selected !== null) {
-      sync(selected, selected !== before);
+      sync(selected, selected !== before && replaces !== before);
     } else if (before !== null) {
       closeTab(before);
     }
-  }, [selected, title, channelsKey, inShell]);
+  }, [selected, title, channelsKey, inShell, drop, kind, replaces]);
   if (items === null) {
     return children;
   }

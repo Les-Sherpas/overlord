@@ -81,17 +81,18 @@ function NavItem({
   );
 }
 
-export function RolesPane({
-  group,
-  project,
-  reveal,
-  onSection,
-}: {
+type RolesPaneProps = {
   readonly group: Group;
   readonly project: string;
   readonly reveal: Reveal | null;
   readonly onSection: (id: string) => void;
-}) {
+};
+
+export function RolesPane(props: RolesPaneProps) {
+  return <WorkspaceRoles key={props.project} {...props} />;
+}
+
+function WorkspaceRoles({ group, project, reveal, onSection }: RolesPaneProps) {
   const roles = useRoles(project);
   const parts = useParts(project);
   const drafts = useDraftStore();

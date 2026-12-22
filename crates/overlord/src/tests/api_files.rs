@@ -525,6 +525,28 @@ async fn sends_a_download_as_an_attachment_named_after_the_file() {
 }
 
 #[tokio::test]
+async fn a_preview_advertises_the_size_limit_enforced_by_downloads() {
+    let r = routes();
+    let path = r.dir.join("large.bin");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(DOWNLOAD_CAP + 1)
+        .unwrap();
+    let path = text(&path);
+    let preview = read(&r, &path, &r.browser, false).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    let limit: u64 = preview
+        .header("x-overlord-download-limit")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let size: u64 = preview.header("x-overlord-size").unwrap().parse().unwrap();
+    assert_eq!((limit, size), (DOWNLOAD_CAP, DOWNLOAD_CAP + 1));
+    let download = read(&r, &path, &r.browser, true).await;
+    assert_eq!(download.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
 async fn refuses_403_with_the_reason_outside_every_root_a_climb_out_a_denied_file() {
     let r = routes();
     let outside = read(&r, "/etc/hosts", &r.browser, false).await;

@@ -176,10 +176,14 @@ export function boardSlots(status: Snapshot["status"]): SlotRow[] {
   if (status === null) {
     return [];
   }
-  const trains = status.merge_trains.filter((t) => t.state === "assembling" || t.state === "live");
-  const trainPrs = new Set(trains.map((t) => `${t.repo}#${t.pr ?? ""}`));
+  const trainPrs = new Set<string>();
+  for (const train of status.merge_trains) {
+    if (train.pr !== null && (train.state === "assembling" || train.state === "live")) {
+      trainPrs.add(`${train.repo}#${train.pr}`);
+    }
+  }
   return status.merge_slots.filter(
-    (t) => t.train === null && !trainPrs.has(`${t.repo}#${t.pr ?? ""}`),
+    (slot) => slot.train === null && (slot.pr === null || !trainPrs.has(`${slot.repo}#${slot.pr}`)),
   );
 }
 

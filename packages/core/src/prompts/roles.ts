@@ -280,7 +280,8 @@ export type RuleDraft = {
  * What a rule read when its editor opened, and the part's revision then: its save is refused once the rule reads
  * otherwise, since writing the draft would put back the text it was typed over.
  */
-export type RuleBase = Pick<RuleV1, "template" | "examples" | "origin"> & {
+export type RuleBase = Pick<RuleV1, "template" | "origin"> & {
+  readonly examples: readonly ExampleV1[];
   readonly revision: number;
 };
 
@@ -296,7 +297,7 @@ export function ruleBase(rule: RuleV1, revision: number): RuleBase {
  * Whether `rule` no longer reads as its draft's base: its text or examples were saved since the draft opened, in
  * another tab or by another editor. Its place and switch are not compared: the draft writes them only when changed.
  */
-export function ruleMoved(base: RuleBase, rule: Pick<RuleV1, "template" | "examples">): boolean {
+export function ruleMoved(base: RuleBase, rule: Pick<RuleBase, "template" | "examples">): boolean {
   return rule.template !== base.template || !sameExamples(rule.examples, base.examples);
 }
 

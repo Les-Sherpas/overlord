@@ -1,5 +1,5 @@
 import type { Vocab } from "@overlord/api/vocab";
-import type { TaskGraph, TaskGraphTask } from "@overlord/core/sessions/taskGraph";
+import { repoName, type TaskGraph, type TaskGraphTask } from "@overlord/core/sessions/taskGraph";
 import { taskStatusOf } from "@overlord/core/sessions/taskStatus";
 import type { WaitContext } from "@overlord/core/sessions/waitSentence";
 import type { Ref } from "react";
@@ -39,7 +39,10 @@ export function GraphCard({
   const status = taskStatusOf(task.row, waits);
   const reason = reasonOf(task, graph, waits);
   const state = task.row.state;
-  const pr = task.row.subject.links.find((l) => l.pr !== null)?.pr ?? null;
+  const links = task.row.subject.links;
+  const pr = links.find((l) => l.pr !== null)?.pr ?? null;
+  const linkedRepo = links.find((l) => l.repo !== "")?.repo;
+  const repo = linkedRepo ?? (task.repo === null ? "no repo" : repoName(task.repo));
   const session = task.row.subject.session;
   return (
     <div
@@ -59,7 +62,7 @@ export function GraphCard({
         </div>
       )}
       <div className="flex flex-wrap gap-x-3 text-muted-foreground">
-        <span>{task.repo ?? "no repo"}</span>
+        <span className="[overflow-wrap:anywhere]">{repo}</span>
         {pr === null ? null : <span>#{pr}</span>}
         <span>{session === null ? "no session yet" : session}</span>
       </div>

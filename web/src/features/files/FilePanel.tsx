@@ -43,7 +43,7 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
           <>
             <CopyButton label="path" text={path} />
             <DockFullScreen />
-            {read.isError ? null : (
+            {!read.isError && read.data?.downloadable === true ? (
               <Tip text="Download">
                 <a
                   aria-label="Download"
@@ -57,7 +57,7 @@ export function FilePanel({ path, line }: { readonly path: string; readonly line
                   <DownloadIcon aria-hidden="true" />
                 </a>
               </Tip>
-            )}
+            ) : null}
           </>
         }
         facts={

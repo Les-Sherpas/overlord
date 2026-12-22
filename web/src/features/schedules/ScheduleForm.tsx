@@ -3,11 +3,15 @@ import { modelsQuery } from "@overlord/api/models";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import { TITLE_MAX } from "@overlord/core/schedules/form";
-import { type ScheduleFormState, useScheduleForm } from "@overlord/core/schedules/useScheduleForm";
+import {
+  type ScheduleEditor,
+  type ScheduleFormState,
+  useScheduleForm,
+} from "@overlord/core/schedules/useScheduleForm";
 import { capitalise } from "@overlord/core/text";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useId } from "react";
+import { createContext, use, useId } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Input } from "@/components/atoms/Input";
 import { Spinner } from "@/components/atoms/Spinner";
@@ -16,6 +20,9 @@ import { Textarea } from "@/components/atoms/Textarea";
 import { Callout } from "@/components/molecules/Callout";
 import { Field } from "@/components/molecules/Field";
 import { ModelPicker } from "@/components/organisms/ModelPicker";
+
+/** The open dock item keeps the editor; standalone forms own their editor locally. */
+export const ScheduleEditorContext = createContext<ScheduleEditor | undefined>(undefined);
 
 /** The two roles as bordered rows of one radio group, each with what it does. */
 function RoleField({
@@ -117,7 +124,8 @@ export function ScheduleForm({
   readonly onSaved: (saved: UserSchedule) => void;
   readonly onCancel: () => void;
 }) {
-  const form = useScheduleForm({ onSaved, project, schedule });
+  const editor = use(ScheduleEditorContext);
+  const form = useScheduleForm({ editor, onSaved, project, schedule });
   const models = useQuery(modelsQuery);
   const enabledId = useId();
   const hint = useId();

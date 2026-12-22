@@ -53,9 +53,8 @@ export function useComposerRoute({
   }
 
   /**
-   * Sends `raw` to `delivery`, and goes back to the default destination only once it went (a refusal keeps the user's
-   * choice). Stop & send enters the message as a steer and, once the agent took it, delivers it with the server's atomic
-   * abort-and-prompt: the turn is never stopped for a message that did not go.
+   * Posts `raw` to `delivery`, keeping the chosen route if the composer cannot send it. Stop & send enters the message
+   * as a steer and only delivers it with the server's atomic abort-and-prompt once the agent admits it.
    */
   const deliverTo = (raw: string, delivery: Delivery | null) => {
     const admitted =

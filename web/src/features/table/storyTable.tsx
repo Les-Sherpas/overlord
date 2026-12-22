@@ -23,7 +23,7 @@ const COLUMNS: readonly Col<StoryRow>[] = [
   {
     accessorFn: (r) => r.title,
     id: "title",
-    meta: { label: "Title", primary: true },
+    meta: { label: "Title", primary: true, search: true },
     minSize: 200,
   },
   {

@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
 import { notifications } from "@/lib/notify";
 
 /**
- * An approval leaves its chat once answered; what came of it ("It ran, once.", "Denied.") is posted to the centre here,
+ * An approval leaves its chat once answered; its terminal approval state is posted to the centre here,
  * once per approval and state, never for what was already answered when the page loaded.
  */
 export function useApprovalOutcomes(): void {

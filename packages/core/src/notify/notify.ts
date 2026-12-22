@@ -29,7 +29,13 @@ export type Notice = {
   readonly action?: NoticeButton;
   readonly secondary?: NoticeButton;
   /** Offered for `ms` (Infinity: until dismissed); `label` defaults to "Undo". */
-  readonly undo?: { readonly label?: string; readonly run: () => void; readonly ms: number };
+  readonly undo?: {
+    readonly label?: string;
+    readonly run: () => void;
+    readonly ms: number;
+    /** A separately scheduled action cannot wait for the UI: its absolute epoch-ms deadline never pauses. */
+    readonly expiresAt?: number;
+  };
   /** The same key within `REPEAT_MS` (without one: the same kind, area, title and body) is the same notification again: one row with ×N. */
   readonly key?: string;
   readonly cause: NoticeCause;
@@ -188,7 +194,7 @@ function storedOf(entry: NoticeEntry): NoticeEntry {
   return { ...entry, live: false, notice };
 }
 
-/** The entries kept in `raw`; none when it is absent or unreadable, and none of a kind no longer known (an ask's old "decision"). */
+/** Restore settled history only: older tabs may have saved in-flight work that can no longer settle. */
 function restoreEntries(raw: string | null): readonly NoticeEntry[] {
   if (raw === null) {
     return [];
@@ -204,7 +210,8 @@ function restoreEntries(raw: string | null): readonly NoticeEntry[] {
         e !== null &&
         typeof e.id === "number" &&
         typeof e.notice?.title === "string" &&
-        Object.hasOwn(KIND_WORD, e.notice?.kind) &&
+        e.notice.kind !== "loading" &&
+        Object.hasOwn(KIND_WORD, e.notice.kind) &&
         typeof e.placement === "string",
     );
   } catch {
@@ -236,10 +243,13 @@ export function createNotifyStore({
     const kept = next.entries === state.entries;
     state = next;
     if (!kept && store !== undefined && storageKey !== undefined) {
-      store.write(
-        storageKey,
-        JSON.stringify(state.entries.filter((e) => !isFleeting(e)).map(storedOf)),
-      );
+      const history: NoticeEntry[] = [];
+      for (const entry of state.entries) {
+        if (entry.notice.kind !== "loading" && !isFleeting(entry)) {
+          history.push(storedOf(entry));
+        }
+      }
+      store.write(storageKey, JSON.stringify(history));
     }
     for (const listener of listeners) {
       listener();

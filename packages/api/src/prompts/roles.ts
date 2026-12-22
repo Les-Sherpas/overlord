@@ -388,7 +388,9 @@ export type RoleModelChange = {
  */
 export function useRoleModelWrite(project: string) {
   const queryClient = useQueryClient();
+  const queryKey = getApiRolesQueryKey({ query: { project } });
   return useMutation({
+    mutationKey: queryKey,
     mutationFn: async ({ role, model, effort }: RoleModelChange): Promise<RoleModelV1> =>
       (
         await putApiRolesByRoleModel({
@@ -399,12 +401,12 @@ export function useRoleModelWrite(project: string) {
         })
       ).data,
     onSuccess: (model, { role }) => {
-      queryClient.setQueriesData<RolesV1>({ queryKey: [{ _id: "getApiRoles" }] }, (read) =>
+      queryClient.setQueryData<RolesV1>(queryKey, (read) =>
         read === undefined
           ? read
           : { ...read, roles: read.roles.map((r) => (r.role === role ? { ...r, model } : r)) },
       );
-      return queryClient.invalidateQueries({ queryKey: [{ _id: "getApiRoles" }] });
+      return queryClient.invalidateQueries({ exact: true, queryKey });
     },
   });
 }

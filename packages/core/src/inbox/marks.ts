@@ -160,12 +160,19 @@ export function levelName(level: Todo["level"]): string {
   return level.toLowerCase();
 }
 
-/** `call`, the patch it was drawn with taken back when overlordd refuses it. */
-function optimistic(rollback: () => void, call: () => Promise<unknown>): Promise<unknown> {
-  return call().catch((error: unknown) => {
-    rollback();
-    throw error;
-  });
+/** Settle the optimistic patch before the panel action refreshes its reads. */
+async function optimistic(
+  settle: (accepted: boolean) => void,
+  call: () => Promise<unknown>,
+): Promise<unknown> {
+  let accepted = false;
+  try {
+    const result = await call();
+    accepted = true;
+    return result;
+  } finally {
+    settle(accepted);
+  }
 }
 
 /**

@@ -499,6 +499,34 @@ describe("the Inbox", () => {
     expect(calls.some((c) => c.path === "/api/todos/ids")).toBe(true);
   });
 
+  it.each(["untick", "Escape"])(
+    "requires a new opt-in after %s and reselecting the page",
+    async (edit) => {
+      const rows = FEW.filter((t) => t.state !== "done").slice(0, 2);
+      renderInbox(rows, SNAPSHOT, { total: rows.length + 1 });
+      await userEvent.click(within(table()).getByRole("checkbox", { name: "Select all" }));
+      const bar = screen.getByRole("toolbar", { name: "Selection" });
+      await userEvent.click(within(bar).getByRole("button", { name: "Select all 3 todos" }));
+      if (edit === "untick") {
+        const [box] = rowBoxes();
+        if (box === undefined) throw new Error("Missing row");
+        await userEvent.click(box);
+        await userEvent.click(box);
+      } else {
+        await userEvent.keyboard("{Escape}");
+        for (const box of rowBoxes()) await userEvent.click(box);
+      }
+      const selected = screen.getByRole("toolbar", { name: "Selection" });
+      expect(within(selected).getByRole("button", { name: "Select all 3 todos" })).toBeTruthy();
+      await userEvent.click(within(selected).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(bulked()).toHaveLength(1));
+      expect(bulked().map((c) => c.body)).toEqual([
+        { action: "state", ids: rows.map((t) => t.id), state: "done" },
+      ]);
+      expect(calls.some((c) => c.path === "/api/todos/ids")).toBe(false);
+    },
+  );
+
   it("opens a todo's panel in place of the dock, Escape closes it, and its Postpone acts by a day", async () => {
     renderInbox();
     await userEvent.click(within(table()).getByText("Answer billing thread"));
@@ -752,20 +780,60 @@ describe("the Inbox", () => {
     expect(shown).toBeLessThan(page.total);
   });
 
-  it("offers Undo for a bulk action that went through, putting each todo back", async () => {
-    renderInbox();
+  it.each([
+    { matching: false, refused: 0 },
+    { matching: false, refused: 1 },
+    { matching: true, refused: 1 },
+    { matching: false, refused: 2 },
+  ])("reports bulk Undo ($matching, $refused refused)", async ({ matching, refused }) => {
+    const rows = matching ? FEW.slice(0, 1) : FEW;
+    calls = serve({
+      "GET /api/todos/ids": () =>
+        FEW.map(({ id, level, postponed_until, state }) => ({ id, level, postponed_until, state })),
+      "POST /api/todos/bulk": (call) => {
+        const { action, ids } = zBulkBody.parse(call.body);
+        return action === "undo"
+          ? {
+              results: ids.map((id, i) =>
+                i < refused
+                  ? { error: "locked", id, ok: false, status: 409 }
+                  : { id, ok: true, todo: todo(id) },
+              ),
+            }
+          : bulk(call);
+      },
+    });
+    renderInbox(rows, SNAPSHOT, { total: FEW.length });
     for (const box of rowBoxes()) {
       await userEvent.click(box);
     }
     const bar = screen.getByRole("toolbar", { name: "Selection" });
+    if (matching) {
+      await userEvent.click(within(bar).getByRole("button", { name: "Select all 2 todos" }));
+    }
     await userEvent.click(within(bar).getByRole("button", { name: "Postpone" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "For 1 day" }));
-    await waitFor(() => expect(lastOfKind("success")).toBeDefined());
-    lastOfKind("success")?.undo?.run();
+    await waitFor(() =>
+      expect(lastNotice()).toMatchObject({ kind: "success", undo: expect.anything() }),
+    );
+    lastNotice()?.undo?.run();
     await waitFor(() => expect(bulked()).toHaveLength(2));
     const [moved, back] = bulked().map((c) => zBulkBody.parse(c.body));
     expect(moved).toMatchObject({ action: "postpone", window: "1d" });
     expect(back).toEqual({ action: "undo", ids: moved?.ids });
+    const first = back?.ids[0];
+    const expected =
+      refused === 0
+        ? { kind: "success", title: "2 todos put back" }
+        : refused === 1
+          ? { body: `1 refused (${first}): locked`, kind: "success", title: "1 of 2 put back" }
+          : {
+              body: "all refused: locked",
+              kind: "error",
+              title: "Couldn't undo the change to 2 todos",
+            };
+    await waitFor(() => expect(lastNotice()).toMatchObject(expected));
+    expect(lastNotice()?.undo).toBeUndefined();
     expect(ran("postpone")).toEqual([]);
     expect(ran("undo")).toEqual([]);
   });

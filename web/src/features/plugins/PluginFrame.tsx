@@ -39,7 +39,7 @@ import {
 } from "@overlord/plugin-sdk/grants";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { type FrameKey, SandboxFrame } from "@/components/atoms/SandboxFrame";
 import { Skeleton } from "@/components/atoms/Skeleton";
@@ -232,41 +232,54 @@ function Screen({
   const [ready, setReady] = useState(false);
   const failed: FrameFailure | null =
     failure ?? (minted.isError ? { kind: "mint", message: messageOf(minted.error) } : null);
-  const src = minted.data?.src ?? null;
+  const src = granted && failed === null ? (minted.data?.src ?? null) : null;
+  const framesMounted = src !== null;
   const overlordVersion = plugins.data?.overlord_version ?? "";
   const follows = useRef(new Map<string, Map<string, Follow>>());
-  const leavePage = (page: string): void => {
-    for (const follow of follows.current.get(page)?.values() ?? []) {
-      follow.close();
+  const leavePage = useCallback((page: string): void => {
+    const own = follows.current.get(page);
+    if (own !== undefined) {
+      for (const follow of own.values()) {
+        follow.close();
+      }
+      follows.current.delete(page);
     }
-    follows.current.delete(page);
     subscribed.current.delete(page);
-  };
+  }, []);
+
   // A page neither shown nor loading is gone: what it followed is no one's now.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: leavePage reads only refs.
   useEffect(() => {
-    for (const page of [...follows.current.keys(), ...subscribed.current.keys()]) {
+    for (const page of follows.current.keys()) {
       if (page !== shown && page !== src) {
         leavePage(page);
       }
     }
-  }, [shown, src]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the follows end with the screen, read once at unmount.
-  useEffect(
-    () => () => {
-      for (const page of [...follows.current.keys()]) {
+    for (const page of subscribed.current.keys()) {
+      if (page !== shown && page !== src) {
+        subscribed.current.delete(page);
+      }
+    }
+  }, [leavePage, shown, src]);
+
+  // Failure removes all frames without unmounting Screen. Changing only src keeps the shown page alive.
+  useEffect(() => {
+    if (!framesMounted) {
+      return;
+    }
+    return () => {
+      for (const page of follows.current.keys()) {
         leavePage(page);
       }
-    },
-    [],
-  );
+      subscribed.current.clear();
+    };
+  }, [framesMounted, leavePage]);
 
   // The shown page follows what `<html>` draws: its class (the scheme), its inline style (a colour theme), its data
   // attributes (the Reading settings). next-themes switches the class in its provider's effect, which React runs after
   // this component's, and the colour theme redraws in its own observer after that: a React dependency on the scheme
   // would read the colours of the theme being left. So the frame is posted each time `<html>` changes what it draws.
   useEffect(() => {
-    if (!ready || shown === null) {
+    if (!framesMounted || !ready || shown === null) {
       return;
     }
     const win = pages.current.get(shown)?.contentWindow ?? null;
@@ -283,27 +296,25 @@ function Screen({
     const watch = new MutationObserver(send);
     watch.observe(document.documentElement, { attributes: true });
     return () => watch.disconnect();
-  }, [ready, shown]);
+  }, [framesMounted, ready, shown]);
 
   // The stream's topics, filtered to what the frame subscribed to (which its grants opened), reach the frame shown.
-  useEffect(
-    () =>
-      onStreamHeard((heard) => {
-        if (heard.kind === "artifact") {
-          return;
-        }
-        if (shown === null) {
-          return;
-        }
-        const own = subscribed.current.get(shown) ?? new Set<PluginTopic>();
-        const topics =
-          heard.kind === "resync" ? [...own] : relayedTopics(heard.topics, screen.pluginId, own);
-        if (topics.length > 0) {
-          post(pages.current.get(shown)?.contentWindow ?? null, { kind: "changed", topics, v: 1 });
-        }
-      }),
-    [screen.pluginId, shown],
-  );
+  useEffect(() => {
+    if (!framesMounted || shown === null) {
+      return;
+    }
+    return onStreamHeard((heard) => {
+      const own = subscribed.current.get(shown);
+      if (heard.kind === "artifact" || own === undefined) {
+        return;
+      }
+      const topics =
+        heard.kind === "resync" ? [...own] : relayedTopics(heard.topics, screen.pluginId, own);
+      if (topics.length > 0) {
+        post(pages.current.get(shown)?.contentWindow ?? null, { kind: "changed", topics, v: 1 });
+      }
+    });
+  }, [framesMounted, screen.pluginId, shown]);
 
   const onMessage = (read: Read, from: string, win: Window | null): void => {
     if (read.kind === "malformed") {

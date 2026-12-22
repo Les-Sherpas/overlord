@@ -35,13 +35,6 @@ function field(value: unknown, name: string | number): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
 }
 
-function strings(value: unknown): string[] {
-  if (typeof value === "string") {
-    return [value];
-  }
-  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
-}
-
 /** A job's steps, in list form (GitHub Actions has no step map). */
 function stepsOf(job: unknown): unknown[] {
   const steps = field(job, "steps");
@@ -158,8 +151,8 @@ export function trustViolations(workflows: ReadonlyMap<string, unknown>): string
         }
       }
       const container = field(job, "container");
-      const images: unknown[] = [
-        ...strings(typeof container === "object" ? [field(container, "image")] : []),
+      const images = [
+        typeof container === "string" ? container : field(container, "image"),
         ...Object.values(field(job, "services") ?? {}).map((service) => field(service, "image")),
       ];
       for (const image of images) {

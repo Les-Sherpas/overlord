@@ -11824,7 +11824,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The file: a picture typed by its bytes, text and code as plain text, never HTML. `x-overlord-kind`, `x-overlord-size` and `x-overlord-truncated` say what it is; with `download=1` it comes as an attachment",
+            "description": "The file: a picture typed by its bytes, text and code as plain text, never HTML. `x-overlord-kind`, `x-overlord-size` and `x-overlord-truncated` say what it is; `x-overlord-download-limit` gives the maximum attachment size in bytes. With `download=1` it comes as an attachment",
             "content": {
               "application/json": {
                 "schema": {

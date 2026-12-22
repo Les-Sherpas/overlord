@@ -293,10 +293,39 @@ describe("the Questions tab reader", () => {
     });
   });
 
-  it("approves from the reader only: Approve and Deny sit in its action bar, the exact call above them", async () => {
+  it("copies displayed argument boundaries and never treats egress wording as a command", async () => {
+    const keyboard = user();
+    approvals = [{ ...APPROVAL, argv: ["config", "set", "two words", "", "[secret]"] }];
+    renderTab(userApprovalEntryId(4));
+    const call = await screen.findByRole("region", { name: "Redacted call" });
+    await keyboard.click(within(call).getByRole("button", { name: "Copy" }));
+    expect(await navigator.clipboard.readText()).toBe(
+      'overlord config set "two words" "" "[secret]"',
+    );
+
+    approvals = [
+      {
+        ...APPROVAL,
+        argv: ["lens", "weather", "sends to", "api.example.com", "as query appid"],
+        requester: "weather",
+        requester_kind: "lens",
+        verb: "egress secret",
+      },
+    ];
+    await act(() => client.invalidateQueries());
+    const egress = await screen.findByRole("region", { name: "Let lens weather use a secret?" });
+    expect(
+      within(egress).getByText("lens weather sends to api.example.com as query appid"),
+    ).toBeTruthy();
+    expect(within(egress).queryByRole("button", { name: "Copy" })).toBeNull();
+  });
+
+  it("approves from the reader only: Approve and Deny sit in its action bar, the redacted call above them", async () => {
     renderTab(userApprovalEntryId(4));
     const region = await screen.findByRole("region", { name: "Run merge admin ask for you?" });
-    expect(within(region).getByText("overlord merge admin ask --repo o/r --pr 7")).toBeTruthy();
+    expect(within(region).getByRole("region", { name: "Redacted call" }).textContent).toContain(
+      "overlord merge admin ask --repo o/r --pr 7",
+    );
     expect(region.querySelector("[data-reader-primary]")?.textContent).toBe("Approve");
     await user().click(within(region).getByRole("button", { name: "Approve" }));
     await passHold();
@@ -304,6 +333,23 @@ describe("the Questions tab reader", () => {
       body: { decision: "approve" },
       path: "/api/approvals/4",
     });
+  });
+
+  it("keeps Next and call copy, without offering a nonexistent draft after an approval settles", async () => {
+    const keyboard = user();
+    await navigator.clipboard.writeText("a previous clipboard entry");
+    renderTab(userApprovalEntryId(4));
+    const region = await screen.findByRole("region", { name: "Run merge admin ask for you?" });
+    approvals = [];
+    await act(() => client.invalidateQueries());
+    expect((await within(region).findByRole("status")).textContent).toMatch(/Decided elsewhere/u);
+    expect(within(region).queryByRole("button", { name: "Copy my draft" })).toBeNull();
+    expect(await navigator.clipboard.readText()).toBe("a previous clipboard entry");
+    expect(within(region).getByRole("button", { name: /^Cite %/u })).toBeTruthy();
+    await keyboard.click(within(region).getByRole("button", { name: "Copy" }));
+    expect(await navigator.clipboard.readText()).toBe("overlord merge admin ask --repo o/r --pr 7");
+    await keyboard.click(within(region).getByRole("button", { name: "Next question ↓" }));
+    expect(await screen.findByRole("region", { name: "Keep the old route?" })).toBeTruthy();
   });
 
   it("locks a form answered elsewhere under the status banner, keeping Next question and the owner's draft", async () => {

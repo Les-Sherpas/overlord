@@ -80,12 +80,15 @@ export function useSessionChat(
     conversations.forget(project, session);
     return postNew();
   }, [conversations, depths, project, session, postNew]);
-  // The answer lands on the message the page drew, which shows a refusal with its retry: this never rejects.
+  // Record a refusal on the optimistic row, but also tell the sender so it cannot act on an unadmitted prompt.
   const postSent = useCallback(
     (cid: string, body: PromptBody) =>
       post(body).then(
         () => settle(cid, null),
-        (thrown: unknown) => settle(cid, messageOf(thrown)),
+        (thrown: unknown) => {
+          settle(cid, messageOf(thrown));
+          throw thrown;
+        },
       ),
     [post, settle],
   );
@@ -98,7 +101,7 @@ export function useSessionChat(
     const again = sent.find((s) => s.cid === cid);
     if (again !== undefined) {
       markSending(cid);
-      void postSent(cid, again.body);
+      void postSent(cid, again.body).catch(() => undefined); // A refusal is already drawn on the row.
     }
   };
   const inTranscript = useMemo(() => sent.filter((s) => s.queue === null), [sent]);

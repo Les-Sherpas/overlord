@@ -3,13 +3,14 @@ import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW } from "@overlord/api/testing/plugins";
 import { Announce } from "@overlord/core/settings/announce";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { Skills } from "./Skills";
 
 let skills: Skill[] = [];
 let readFails = false;
+let heldWrite: Promise<Response> | undefined;
 let dropped: { workspace: string; setting: string; entry: string }[] = [];
 let calls: Call[] = [];
 let announced: Mock<(text: string) => void>;
@@ -31,6 +32,7 @@ function mount() {
 
 beforeEach(() => {
   readFails = false;
+  heldWrite = undefined;
   dropped = [];
   skills = [
     { description: "Ship a feature", enabled: true, name: "feature", source: "agent-skills" },
@@ -52,6 +54,9 @@ beforeEach(() => {
       return { entries: [] };
     },
     "POST /api/skills/enabled": ({ body }) => {
+      if (heldWrite !== undefined) {
+        return heldWrite;
+      }
       const { names, enabled } = body as { names: string[]; enabled: boolean };
       skills = skills.map((s) => (names.includes(s.name) ? { ...s, enabled } : s));
       return { names, enabled };
@@ -133,6 +138,50 @@ describe("the Skills section", () => {
     await userEvent.clear(screen.getByLabelText("Filter skills"));
     await userEvent.type(screen.getByLabelText("Filter skills"), "zzz");
     expect(await screen.findByText("No skill matches the filter.")).toBeTruthy();
+  });
+
+  it("blocks both bulk actions and the row switches during a write, then restores the list on refusal", async () => {
+    let refuse: (response: Response) => void = () => undefined;
+    // The web lib targets ES2023, before Promise.withResolvers.
+    heldWrite = new Promise((resolve) => {
+      refuse = resolve;
+    });
+    mount();
+    const feature = await item("feature");
+    const toggle = within(feature).getByRole("switch", { name: "feature on" });
+    const allOff = screen.getByRole<HTMLButtonElement>("button", { name: /Turn off the 4 shown/u });
+    try {
+      act(() => {
+        allOff.click();
+        allOff.click();
+      });
+      await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+      const allOn = screen.getByRole("button", { name: /Turn on the 4 shown/u });
+      expect(allOn).toHaveProperty("disabled", true);
+      expect(allOff).toHaveProperty("disabled", true);
+      expect(toggle.getAttribute("aria-disabled")).toBe("true");
+      await userEvent.click(allOn);
+    } finally {
+      heldWrite = undefined;
+      refuse(Response.json({ error: "Skill write refused" }, { status: 500 }));
+    }
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Skill write refused");
+    await waitFor(() => expect(allOff).toHaveProperty("disabled", false));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(announced).not.toHaveBeenCalled();
+    expect(calls.filter((c) => c.path === "/api/skills/enabled").map((c) => c.body)).toEqual([
+      { enabled: false, names: ["feature", "bugfix", "npx-only", "lint-fix"] },
+    ]);
+
+    await userEvent.click(allOff);
+    await waitFor(() =>
+      expect(announced).toHaveBeenCalledWith(
+        "Turned off 4 skills. Sessions started from now on do without them.",
+      ),
+    );
+    const allOn = screen.getByRole("button", { name: /Turn on the 4 shown/u });
+    await waitFor(() => expect(allOn).toHaveProperty("disabled", false));
   });
 
   it("says so when there is no skill and when the list cannot be read", async () => {

@@ -1,10 +1,12 @@
 import type { VaultView } from "@overlord/api/vault";
+import { FixedNow } from "@overlord/core/now";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, within } from "storybook/test";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { VaultPane } from "./VaultPane";
 
-const NOW_S = Date.now() / 1000;
+const NOW = Date.parse("2026-12-08T11:00:00Z");
+const NOW_S = NOW / 1000;
 
 /** Two Macs that can open a vault (one offline), a Linux box that cannot, and two windows open on the first Mac. */
 const POPULATED: VaultView = {
@@ -113,6 +115,13 @@ const EMPTY: VaultView = {
 const meta = {
   title: "Organisms/Settings/VaultPane",
   component: VaultPane,
+  decorators: [
+    (Story) => (
+      <FixedNow value={NOW}>
+        <Story />
+      </FixedNow>
+    ),
+  ],
   parameters: {
     api: {
       "GET /api/vault": POPULATED,

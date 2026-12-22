@@ -89,16 +89,21 @@ export function useCiting({
     const timer = setTimeout(() => setAdded(0), ADDED_MS);
     return () => clearTimeout(timer);
   }, [added]);
-  // A held answer goes once Ann's chat mounts.
+  // A held answer goes once the chat mounts, provided the review is still open.
   useEffect(() => {
-    if (sink !== null && held.length > 0) {
+    if (held.length === 0) {
+      return;
+    }
+    if (!open) {
+      setHeld([]);
+    } else if (sink !== null) {
       for (const answer of held) {
         give(sink, answer);
       }
       setHeld([]);
       setAdded((n) => n + 1);
     }
-  }, [held, sink]);
+  }, [held, open, sink]);
   const onPick = useCallback(
     (kind: Pick["kind"], picked: Picked) => {
       const box = frameSize();
@@ -193,6 +198,6 @@ export function useCiting({
     reloaded,
     cite,
     setCiting,
-    waiting: held.length > 0 && sink === null,
+    waiting: open && held.length > 0 && sink === null,
   };
 }

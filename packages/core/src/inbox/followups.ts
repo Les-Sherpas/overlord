@@ -28,20 +28,17 @@ export function madeByUser(f: Followup): boolean {
 
 /** The newest reply telling a commitment's person it is done; none until the user started one. */
 export function doneReply(todo: TodoListed): Followup | undefined {
-  return todo.followups.filter((f) => f.kind === "done" && f.state !== "dismissed").at(-1);
+  return todo.followups.findLast((f) => f.kind === "done" && f.state !== "dismissed");
 }
 
 /**
  * Whether the panel offers to tell the commitment's person it is done: the todo the user committed to is done, and no
- * reply saying so went out yet.
+ * reply saying so is already sending or has gone out.
  */
 export function offersDone(todo: TodoListed, f: Followup): boolean {
-  return (
-    f.kind === "commitment" &&
-    todo.state === "done" &&
-    todo.commitment !== null &&
-    doneReply(todo)?.state !== "done"
-  );
+  if (f.kind !== "commitment" || todo.state !== "done" || todo.commitment === null) return false;
+  const state = doneReply(todo)?.state;
+  return state !== "sending" && state !== "done";
 }
 
 /** The follow-ups the user can still act on: those the row's menu offers. */

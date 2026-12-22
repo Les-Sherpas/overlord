@@ -1,4 +1,5 @@
 import type { TranscriptEntry } from "@overlord/api/events";
+import type { NavLine } from "@overlord/core/chat/navigator/entries";
 import { currentIndex } from "@overlord/core/chat/navigator/layout";
 import { longEntries, outlineOfEntries, sampleEntries } from "@overlord/core/chat/navigator/sample";
 import { titleId } from "@overlord/core/chat/navigator/useTitles";
@@ -208,6 +209,35 @@ describe("the compact contents", () => {
 });
 
 describe("the contents' spine", () => {
+  it("only draws the visible joins in one long section, including both window edges", () => {
+    const lines: NavLine[] = Array.from({ length: 1_000 }, (_, i) => ({
+      key: `line-${i}`,
+      kind: i === 0 ? "user" : "done",
+      level: i === 0 ? 0 : 1,
+      ref: null,
+      section: 0,
+      title: `Line ${i}`,
+    }));
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(10 * LINE);
+    const { container } = render(
+      <Contents current={0} jump={vi.fn()} lines={lines} titles={new Map()} />,
+    );
+    const list = screen.getByRole("list");
+    const scroller = list.parentElement;
+    if (scroller === null) {
+      throw new Error("the list scrolls in its own box");
+    }
+    scroller.scrollTop = 500 * LINE;
+    fireEvent.scroll(scroller);
+
+    const joins = container.querySelectorAll<HTMLElement>('[data-span="spine"] > span');
+    const visibleRows = list.querySelectorAll<HTMLLIElement>("li");
+    expect(visibleRows.length).toBeLessThan(40);
+    expect(joins.length).toBe(visibleRows.length); // One extra pinned row, balanced by the boundary join.
+    expect(Number.parseFloat(joins[0]?.style.top ?? "")).toBe(487 * LINE + 24);
+    expect(Number.parseFloat(joins[joins.length - 1]?.style.top ?? "")).toBe(521 * LINE + 24);
+  });
+
   // A main session's chat: overlordd's notices over IRC before the user's first message, then more between their turns.
   const irc = (at: number, text: string): TranscriptEntry => ({
     at,

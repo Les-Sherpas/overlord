@@ -81,6 +81,8 @@ export default defineConfig({
       // `ws`: a terminal tab's socket (`/api/terminals/{id}/socket`) is upgraded through the proxy.
       "/api": { target: OVERLORDD, ws: true },
       "/lavish": OVERLORDD,
+      // Only capability-scoped frames and their subresources belong to the daemon.
+      "/plugins/v/": OVERLORDD,
     },
   },
   test: {

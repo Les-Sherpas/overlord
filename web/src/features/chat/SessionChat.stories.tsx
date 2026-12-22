@@ -739,7 +739,17 @@ const EVERYTHING = {
 } as const;
 
 /** On a phone with everything at once: rule one's case (`scripts/chat-room.ts`). */
-export const HomeOnAPhoneEverythingAtOnce: Story = homeWith(EVERYTHING);
+const PHONE_EVERYTHING = homeWith(EVERYTHING);
+export const HomeOnAPhoneEverythingAtOnce: Story = {
+  ...PHONE_EVERYTHING,
+  parameters: {
+    ...PHONE_EVERYTHING.parameters,
+    api: {
+      ...PHONE_EVERYTHING.parameters?.api,
+      "POST /api/sessions/Lead/prompt": { prompted: true, session: "Lead" },
+    },
+  },
+};
 
 /** At the desk with everything at once, the Questions list one tap away: rule one's case at the desk. */
 export const HomeAtTheDeskEverythingAtOnce: Story = homeWith({ ...EVERYTHING, phone: false });

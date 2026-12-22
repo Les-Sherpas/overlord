@@ -68,8 +68,18 @@ export function ConfirmChange({
   const first = blast.roles[0];
   const refusing = blast.problems.some(refuses);
   return (
-    <Dialog onOpenChange={(open) => (open ? null : onCancel())} open={true}>
-      <DialogContent className="flex max-h-[min(92dvh,52rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]">
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open && !busy) {
+          onCancel();
+        }
+      }}
+      open={true}
+    >
+      <DialogContent
+        className="flex max-h-[min(92dvh,52rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]"
+        showCloseButton={!busy}
+      >
         <DialogHeader>
           <DialogTitle>{asked.title}</DialogTitle>
           <DialogDescription>Sessions are counted as of now.</DialogDescription>
@@ -132,7 +142,7 @@ export function ConfirmChange({
           )}
         </div>
         <DialogFooter>
-          <Button onClick={onCancel} variant="outline">
+          <Button disabled={busy} onClick={onCancel} variant="outline">
             Cancel
           </Button>
           <Button disabled={busy || refusing} onClick={() => onConfirm(note)}>

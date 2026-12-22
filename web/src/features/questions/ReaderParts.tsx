@@ -25,20 +25,20 @@ function CopyDraft({ text }: { readonly text: () => string }) {
   );
 }
 
-/** The two buttons an entry settled elsewhere keeps: on to the next question, and the owner's own draft. */
+/** An entry settled elsewhere keeps Next and, if it had a draft, a way to copy it. */
 export function GoneActions({
   controls,
   text,
 }: {
   readonly controls: ReaderControls;
-  readonly text: () => string;
+  readonly text?: () => string;
 }) {
   return (
     <>
       <Button data-reader-primary onClick={controls.advance} size="dense" type="button">
         Next question ↓
       </Button>
-      <CopyDraft text={text} />
+      {text === undefined ? null : <CopyDraft text={text} />}
     </>
   );
 }

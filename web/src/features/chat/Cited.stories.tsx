@@ -1,3 +1,4 @@
+import mono from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import type { Citation } from "@overlord/core/chat/cite";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
@@ -50,8 +51,81 @@ export const Long: Story = {
     },
   },
   play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "More" }));
+    await userEvent.click(await canvas.findByRole("button", { name: "More" }));
     await expect(canvas.getByRole("button", { name: "Less" })).toBeTruthy();
+  },
+};
+
+/** Even a short excerpt can overflow its preview when it has line breaks. */
+export const ShortMultiline: Story = {
+  args: {
+    citation: { ...plan, excerpt: "First line\nSecond line\nThird line\nFourth line" },
+  },
+  play: async ({ canvas, userEvent }) => {
+    const quote = canvas.getByText(/Fourth line/u);
+    const more = await canvas.findByRole("button", { name: "More" });
+    await expect(quote.clientHeight).toBeLessThan(quote.scrollHeight);
+    await userEvent.click(more);
+    await expect(canvas.getByRole("button", { name: "Less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(quote.clientHeight).toBe(quote.scrollHeight);
+    await userEvent.click(canvas.getByRole("button", { name: "Less" }));
+    await expect(quote.clientHeight).toBeLessThan(quote.scrollHeight);
+  },
+};
+
+/** An overflowing note also needs a disclosure, independently of the excerpt. */
+export const ShortMultilineNote: Story = {
+  args: {
+    citation: { ...plan, excerpt: "For review", comment: "Good start\nPlease clarify\nThen ship" },
+  },
+  play: async ({ canvas, userEvent }) => {
+    const note = canvas.getByText(/Then ship/u);
+    const more = await canvas.findByRole("button", { name: "More" });
+    await expect(note.clientHeight).toBeLessThan(note.scrollHeight);
+    await userEvent.click(more);
+    await expect(note.clientHeight).toBe(note.scrollHeight);
+  },
+};
+
+const delayedFace = "Citation font swap";
+
+/** The third line fits in the fallback, but wraps once the wide face arrives. The clamp itself does not resize. */
+export const LateFont: Story = {
+  args: {
+    citation: { ...plan, excerpt: `First line\nSecond line\n${"i".repeat(72)}` },
+  },
+  render: (args) => (
+    <div style={{ fontFamily: `"${delayedFace}", "Geist Variable", sans-serif` }}>
+      <Cited {...args} />
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    const quote = await canvas.findByText(/Second line/u);
+    await document.fonts.ready;
+    const { clientHeight, clientWidth } = quote;
+    await expect(quote.scrollHeight).toBe(clientHeight);
+    await expect(canvas.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
+
+    const face = new FontFace(delayedFace, `url("${mono}")`, { display: "swap" });
+    document.fonts.add(face);
+    try {
+      // Reading the quote's layout starts the browser's own font load.
+      await expect(quote.clientHeight).toBe(clientHeight);
+      await face.loaded;
+      const more = await canvas.findByRole("button", { name: "More" });
+      await expect(quote.clientHeight).toBe(clientHeight);
+      await expect(quote.clientWidth).toBe(clientWidth);
+      await expect(quote.scrollHeight).toBeGreaterThan(clientHeight);
+      await userEvent.click(more);
+      await expect(quote.clientHeight).toBe(quote.scrollHeight);
+    } finally {
+      document.fonts.delete(face);
+    }
+    await userEvent.click(canvas.getByRole("button", { name: "Less" }));
+    await expect(canvas.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
   },
 };
 

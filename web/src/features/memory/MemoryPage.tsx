@@ -230,23 +230,32 @@ function FilterChips({
   readonly vocab: Vocab;
   readonly ref: RefObject<HTMLDivElement | null>;
 }) {
-  // "Any time" is pressed when nothing narrows, so it is not a filter to bring into view.
+  const { range } = model;
+  const sources = model.sources.join(",");
   useEffect(() => {
     const row = ref.current;
-    const pressed = row?.querySelectorAll('[aria-pressed="true"]:not([data-default])');
-    const last = pressed?.[pressed.length - 1];
-    if (row === null || row === undefined || last === undefined) {
+    if ((range === "any" && sources === "") || row === null || row.scrollWidth <= row.clientWidth) {
       return;
     }
-    // 48px: past the row's 2rem fading edge.
-    const over = last.getBoundingClientRect().right - (row.getBoundingClientRect().right - 48);
-    if (over > 0) {
-      row.scrollLeft += over;
+    const pressed = row.querySelectorAll('[aria-pressed="true"]:not([data-default])');
+    const last = pressed[pressed.length - 1];
+    if (last === undefined) {
+      return;
     }
-  }, [ref]);
+    const rail = row.getBoundingClientRect();
+    const chip = last.getBoundingClientRect();
+    // Allow room for the right-edge fade and its padding.
+    const before = chip.left - rail.left;
+    const after = chip.right - (rail.right - 48);
+    if (before < 0) {
+      row.scrollLeft += before;
+    } else if (after > 0) {
+      row.scrollLeft += after;
+    }
+  }, [range, ref, sources]);
   return (
     <div
-      className="relative flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:gap-x-2 max-sm:overflow-x-auto max-sm:px-4 max-sm:py-1 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
+      className="relative flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:-mx-4 max-sm:-my-1 max-sm:flex-nowrap max-sm:gap-x-2 max-sm:overflow-x-auto max-sm:py-1 max-sm:pr-12 max-sm:pl-4 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%_-_2rem),transparent)] max-sm:[scrollbar-width:none]"
       ref={ref}
     >
       <ToggleGroup
@@ -548,7 +557,7 @@ function MemoryList({
           <RetryButton onRetry={model.retry} retrying={model.retrying} size="dense" />
         </div>
       )}
-      {rows.length === 0 ? (
+      {none ? (
         <EmptyState
           action={
             model.filtered ? (
@@ -569,7 +578,7 @@ function MemoryList({
           icon={<BrainIcon />}
           title="No rows"
         />
-      ) : (
+      ) : rows.length === 0 ? null : (
         <>
           <ul
             aria-busy={model.loading}

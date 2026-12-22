@@ -3,12 +3,14 @@ import { platform } from "../platform";
 
 /**
  * What the side panel reads of a file: its kind, size, whether the view is cut, and its bytes: a picture's as a blob,
- * a binary's none (the panel offers only its download), the rest as text.
+ * a binary's none, the rest as text.
  */
 export type OpenFile = {
   readonly kind: "markdown" | "code" | "text" | "json" | "image" | "binary";
   readonly size: number;
   readonly truncated: boolean;
+  /** Within the server's download limit (older daemons do not advertise one). */
+  readonly downloadable: boolean;
   /** Epoch ms; null when overlordd sent none. */
   readonly mtime: number | null;
   readonly text: string | null;
@@ -53,10 +55,13 @@ async function readFile(path: string, signal: AbortSignal): Promise<OpenFile> {
   }
   const kind = kindOf(res.headers.get("x-overlord-kind"));
   const modified = res.headers.get("last-modified");
+  const size = Number(res.headers.get("x-overlord-size") ?? 0);
+  const limit = Number(res.headers.get("x-overlord-download-limit"));
   const meta = {
+    downloadable: !(Number.isSafeInteger(limit) && limit > 0 && size > limit),
     kind,
     mtime: modified === null ? null : Date.parse(modified),
-    size: Number(res.headers.get("x-overlord-size") ?? 0),
+    size,
     truncated: res.headers.get("x-overlord-truncated") === "1",
   };
   if (kind === "image") {

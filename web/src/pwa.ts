@@ -13,8 +13,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import { createListeners } from "@/lib/listeners";
 import { postNotice } from "@/lib/notify";
-import { tabStore } from "@/lib/storage";
-import { carryAcrossReload, hasUnkeptDraft } from "@/lib/visitState";
+import { carryAcrossReload, hasUnkeptDraft, lastReloadTarget } from "@/lib/visitState";
 import { BUILD_META, CACHE_PREFIX, SW_ACTIVATED } from "./sw/render";
 
 /** The browser's install prompt (Chromium's `beforeinstallprompt`), not in the standard TypeScript lib. */
@@ -79,13 +78,12 @@ export function isIos(): boolean {
   return /iPad|iPhone|iPod/u.test(navigator.userAgent) || ipadAsMac;
 }
 
-/** The tab's record of the build it last reloaded onto, which keeps a reload that lands on a stale page from looping. */
-const RELOADED_FOR = "overlord.reloaded-for";
 /** How often a page that must not reload yet asks again. */
 const DEFER_MS = 5_000;
 
 let registration: ServiceWorkerRegistration | null = null;
 let deferring = false;
+let reloading = false;
 
 /** Asks overlordd whether a new build shipped: the worker answers a new one at once (it skips the wait). */
 export function checkForNewBuild(): void {
@@ -147,22 +145,15 @@ async function answerNewBuild(
       busy: pageBusy(pageState()),
       requested,
       pageBuild,
-      reloadedFor: tabStore.read(RELOADED_FOR),
+      reloadedFor: lastReloadTarget(),
       servedBuild,
     });
-    if (decision === "reload" && (await reloadOnto(servedBuild))) {
+    if (decision === "reload") {
+      await reloadOnto(servedBuild);
       return;
     }
     if (decision === "stay") {
-      postNotice({
-        action: { label: "Reload", run: () => window.location.reload() },
-        area: "App",
-        body: "A new version of Overlord is ready.",
-        cause: "system",
-        key: "overlord-update",
-        kind: "info",
-        title: "Update available",
-      });
+      offerUpdateReload(servedBuild, "A new version of Overlord is ready.");
       return;
     }
     deferring = true;
@@ -185,14 +176,33 @@ async function upgradeRequested(queryClient: QueryClient): Promise<boolean> {
   }
 }
 
-/** Keeps every draft across the reload, then reloads onto `servedBuild`; false when the tab's store refused them. */
-async function reloadOnto(servedBuild: string): Promise<boolean> {
-  if (!(await carryAcrossReload())) {
-    return false;
+function offerUpdateReload(servedBuild: string, body: string): void {
+  postNotice({
+    action: { label: "Reload", run: () => void reloadOnto(servedBuild) },
+    area: "App",
+    body,
+    cause: "system",
+    key: "overlord-update",
+    kind: "info",
+    title: "Update available",
+  });
+}
+
+/** Both the worker and the notice must preserve the visit before reloading. */
+async function reloadOnto(servedBuild: string): Promise<void> {
+  if (reloading) {
+    return;
   }
-  tabStore.write(RELOADED_FOR, servedBuild);
-  window.location.reload();
-  return true;
+  reloading = true;
+  try {
+    if (await carryAcrossReload(servedBuild)) {
+      window.location.reload();
+    } else {
+      offerUpdateReload(servedBuild, "Reload paused to protect your drafts. Try Reload again.");
+    }
+  } finally {
+    reloading = false;
+  }
 }
 
 /**

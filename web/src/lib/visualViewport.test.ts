@@ -42,6 +42,16 @@ describe("trackVisualViewport", () => {
     expect(root.hasAttribute("data-keyboard")).toBe(false);
   });
 
+  it.each([
+    [119, false],
+    [120, true],
+    [121, true],
+  ])("sets the keyboard flag after losing %i px of visible height: %s", (lost, keyboard) => {
+    const { root, view } = tracked();
+    view.move({ height: view.height - lost }, "resize");
+    expect(root.hasAttribute("data-keyboard")).toBe(keyboard);
+  });
+
   it("never shrinks the page on a pinch-zoom, and stops following once stopped", () => {
     const { css, stop, view } = tracked();
     view.move({ height: 400, offsetTop: 200, scale: 2 }, "resize");

@@ -234,6 +234,7 @@ export function BodyRow<T extends RowData>({
   aside,
   primary,
   selectable,
+  selectionDisabled = false,
   tapToSelect,
   options,
   selected,
@@ -245,6 +246,7 @@ export function BodyRow<T extends RowData>({
   /** The column whose cell carries the row's control. */
   readonly primary: string | undefined;
   readonly selectable: boolean;
+  readonly selectionDisabled?: boolean;
   /** A tap anywhere in the checkbox's cell ticks the row (a phone's finger misses a 16px box); never reaches the row's link. */
   readonly tapToSelect: boolean;
   readonly options: RowOptions<T>;
@@ -279,7 +281,7 @@ export function BodyRow<T extends RowData>({
             tapToSelect
               ? (event) => {
                   event.stopPropagation();
-                  onSelect(row.id, !selected, event.shiftKey);
+                  if (!selectionDisabled) onSelect(row.id, !selected, event.shiftKey);
                 }
               : undefined
           }
@@ -287,6 +289,7 @@ export function BodyRow<T extends RowData>({
           <Checkbox
             aria-label={rowName === undefined ? "Select" : `Select ${rowName(row.original)}`}
             checked={selected}
+            disabled={selectionDisabled}
             onClick={(event) => {
               event.stopPropagation();
               onSelect(row.id, !selected, event.shiftKey);

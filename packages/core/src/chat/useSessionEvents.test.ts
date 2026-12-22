@@ -4,7 +4,7 @@ import { fakeEventStreams } from "@overlord/api/testing/fakeEventStream";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { testPlatform } from "@overlord/api/testing/platform";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
-import { createElement } from "react";
+import { createElement, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StringStore } from "../stringStore";
 import { type ConversationCache, createConversationCache } from "./conversationCache";
@@ -83,6 +83,12 @@ const chat: { current: SessionEvents | null } = { current: null };
 function AnnChat() {
   chat.current = useSessionEvents("Ann", "workspace", { conversations, depths });
   return null;
+}
+
+function RedirectingAnnChat() {
+  const [left, setLeft] = useState(false);
+  useLayoutEffect(() => setLeft(true), []);
+  return left ? null : createElement(AnnChat);
 }
 
 let streams = fakeEventStreams();
@@ -709,6 +715,72 @@ describe("useSessionEvents", () => {
       reads.map(() => "310:31:e4"),
     );
     expect(reads.length).toBeGreaterThan(0);
+  });
+
+  async function mountAheadOfCache() {
+    servePages(() => 3);
+    const first = renderHook(() => useSessionEvents("Ann", "workspace", { conversations, depths }));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    first.unmount();
+
+    const view = render(createElement(AnnChat, { key: "home" }));
+    expect(texts(chat.current?.state.entries ?? [])).toEqual(["message 3"]);
+    await waitFor(() => expect(streams.all).toHaveLength(2));
+    const previous = streams.last();
+    act(() => previous.emit("entry", JSON.stringify(said(4)), "310:31:e4"));
+    expect(texts(chat.current?.state.entries ?? [])).toEqual(["message 3", "message 4"]);
+    // The old chat has drawn message 4, but only its cleanup will advance the cache.
+    expect(conversations.conversation("workspace", "Ann")?.cursor).toBe("300:30:e3");
+    return { previous, view };
+  }
+
+  it("draws the newer cached conversation before reading past it when a route remount renders from an older cache", async () => {
+    const { previous, view } = await mountAheadOfCache();
+
+    const reads = serve({
+      "GET /api/sessions/:id/transcript": () => ({
+        ...PAGE,
+        above: 31,
+        entries: [said(5)],
+        lines: 32,
+        next: "320:32:e5",
+      }),
+    });
+    view.rerender(createElement(AnnChat, { key: "remounted" }));
+    expect(previous.closed).toBe(true);
+    expect(conversations.conversation("workspace", "Ann")?.cursor).toBe("310:31:e4");
+    expect(chat.current?.loaded).toBe(true);
+    expect(texts(chat.current?.state.entries ?? [])).toEqual(["message 3", "message 4"]);
+
+    await waitFor(() =>
+      expect(texts(chat.current?.state.entries ?? [])).toEqual([
+        "message 3",
+        "message 4",
+        "message 5",
+      ]),
+    );
+    expect(reads.map(({ query }) => query.after)).toEqual(["310:31:e4"]);
+    expect(streams.all).toHaveLength(3);
+    const remounted = streams.last();
+    expect(new URL(remounted.url, "http://localhost").searchParams.get("after")).toBe("320:32:e5");
+    expect(remounted.closed).toBe(false);
+
+    view.unmount();
+    expect(remounted.closed).toBe(true);
+    const cached = conversations.conversation("workspace", "Ann");
+    expect(cached?.cursor).toBe("320:32:e5");
+    expect(texts(cached?.chat.entries ?? [])).toEqual(["message 3", "message 4", "message 5"]);
+  });
+
+  it("does not put an older conversation back in the cache when a remount is immediately removed", async () => {
+    const { previous, view } = await mountAheadOfCache();
+
+    // The layout update removes the new chat before its passive restoration can commit.
+    view.rerender(createElement(RedirectingAnnChat));
+    expect(previous.closed).toBe(true);
+    const cached = conversations.conversation("workspace", "Ann");
+    expect(cached?.cursor).toBe("310:31:e4");
+    expect(texts(cached?.chat.entries ?? [])).toEqual(["message 3", "message 4"]);
   });
 
   it("reads the conversation whole on return after a reload left it unsettled", async () => {

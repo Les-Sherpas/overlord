@@ -95,12 +95,15 @@ export function reserveOf(
 function useBelow(frame: RefObject<HTMLElement | null> | undefined): number {
   const [below, setBelow] = useState(0);
   useLayoutEffect(() => {
+    if (frame === undefined) {
+      return;
+    }
     let sizes: ResizeObserver | null = null;
     let raf = 0;
     // The elements are read afresh each time: the frame's ref may attach a frame after this effect first runs, and the
     // composer below it grows and shrinks, so the panel the navigator reaches down to is re-measured, never cached.
     const read = () => {
-      const el = frame?.current;
+      const el = frame.current;
       const panel = el?.parentElement;
       if (el == null || panel == null) {
         return;
@@ -115,7 +118,7 @@ function useBelow(frame: RefObject<HTMLElement | null> | undefined): number {
     // The observer is wired once the frame and its panel exist; until then the next frame tries again, so a frame that
     // attaches after this effect never leaves the navigator stuck at the log's bottom.
     const attach = () => {
-      const el = frame?.current;
+      const el = frame.current;
       const panel = el?.parentElement;
       if (el == null || panel == null) {
         raf = requestAnimationFrame(attach);

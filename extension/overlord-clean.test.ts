@@ -21,26 +21,29 @@ afterEach(() => {
 /** What the fake overlordd saw, and what it answers: `active` for the GET, each text with `secret` cut for the POST. */
 type Fake = {
   url: string;
-  gets: number;
   posts: unknown[];
   tokens: (string | null)[];
   active: boolean;
 };
 
-function overlordd(active: boolean): Fake {
-  const fake: Fake = { active, gets: 0, posts: [], tokens: [], url: "" };
+function overlordd(
+  initiallyActive: boolean,
+  status: (active: boolean) => Response | Promise<Response> = (active) => Response.json({ active }),
+): Fake {
+  const fake: Fake = { active: initiallyActive, posts: [], tokens: [], url: "" };
   const server = Bun.serve({
     fetch: async (req) => {
       expect(new URL(req.url).pathname).toBe("/api/vault/clean");
       fake.tokens.push(req.headers.get("authorization"));
       if (req.method === "GET") {
-        fake.gets += 1;
-        return Response.json({ active: fake.active });
+        return status(fake.active);
       }
       const body = (await req.json()) as { texts: string[] };
       fake.posts.push(body);
       return Response.json({
-        texts: body.texts.map((t) => t.replaceAll("hunter2hunter2", "[secret]")),
+        texts: fake.active
+          ? body.texts.map((t) => t.replaceAll("hunter2hunter2", "[secret]"))
+          : body.texts,
       });
     },
     port: 0,
@@ -58,7 +61,7 @@ const notices = () => {
   };
 };
 
-function load(url: string, now: () => number = Date.now) {
+function load(url: string) {
   process.env = {
     HOME: "/nonexistent",
     OVERLORD_PROFILE: "worker",
@@ -70,18 +73,14 @@ function load(url: string, now: () => number = Date.now) {
     commands: [],
     handler: undefined,
   };
-  register(
-    {
-      on: (name: string, h: Handler) => {
-        if (name === "tool_result") loaded.handler = h;
-      },
-      registerCommand: (name: string) => {
-        loaded.commands.push(name);
-      },
-    } as never,
-    fetch,
-    now,
-  );
+  register({
+    on: (name: string, h: Handler) => {
+      if (name === "tool_result") loaded.handler = h;
+    },
+    registerCommand: (name: string) => {
+      loaded.commands.push(name);
+    },
+  } as never);
   return loaded;
 }
 
@@ -142,32 +141,57 @@ describe("overlord-clean", () => {
     expect(fake.posts).toEqual([]);
   });
 
-  it("asks again after the answer's five seconds, and cleans from the grant on", async () => {
+  it("cleans the first text result after a grant, even immediately after an inactive answer", async () => {
     const fake = overlordd(false);
-    let clock = 1000;
-    const loaded = load(fake.url, () => clock);
-    const ctx = notices().ctx;
-    expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toBeUndefined();
-    clock += 4900;
-    expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toBeUndefined();
-    expect(fake.gets).toBe(1);
+    const loaded = load(fake.url);
+    const { ctx } = notices();
+    expect(await loaded.handler?.(result("ordinary output"), ctx)).toBeUndefined();
+    expect(fake.posts).toEqual([]);
     fake.active = true;
-    clock += 200;
     expect(await loaded.handler?.(result("hunter2hunter2"), ctx)).toEqual({
       content: [{ text: "[secret]", type: "text" }],
     });
-    expect(fake.gets).toBe(2);
-    await loaded.handler?.(result("hunter2hunter2"), ctx);
-    expect(fake.gets).toBe(2);
   });
 
-  it("asks overlordd once for results that arrive together", async () => {
-    const fake = overlordd(false);
+  it("does not share an in-flight inactive answer with a later tool result", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const fake = overlordd(false, async (active) => {
+      if (!active) {
+        entered.resolve();
+        await release.promise;
+      }
+      return Response.json({ active });
+    });
     const loaded = load(fake.url);
-    const ctx = notices().ctx;
-    await Promise.all([1, 2, 3].map(() => loaded.handler?.(result("x"), ctx)));
-    expect(fake.gets).toBe(1);
+    const { ctx } = notices();
+    const earlier = loaded.handler?.(result("ordinary output"), ctx);
+    await entered.promise;
+    fake.active = true;
+    const later = loaded.handler?.(result("hunter2hunter2"), ctx);
+    release.resolve();
+    const [unchanged, patch] = await Promise.all([earlier, later]);
+    expect(unchanged).toBeUndefined();
+    expect(patch).toEqual({ content: [{ text: "[secret]", type: "text" }] });
   });
+
+  it.each([[{}], [null], [false], [{ active: "false" }], [{ active: 0 }]])(
+    "withholds text when the status envelope is %j",
+    async (status) => {
+      const fake = overlordd(false, () => Response.json(status));
+      const loaded = load(fake.url);
+      const { ctx, said } = notices();
+      for (const _ of [0, 1]) {
+        const patch = await loaded.handler?.(result("synthetic tool output"), ctx);
+        expect(patch?.content).toEqual([
+          { text: expect.stringContaining("it was withheld"), type: "text" },
+        ]);
+      }
+      expect(fake.posts).toEqual([]);
+      expect(said).toHaveLength(1);
+      expect(said[0]?.level).toBe("warning");
+    },
+  );
 
   it("withholds every text block with one warning when overlordd cannot be reached", async () => {
     const fake = overlordd(true);
@@ -229,13 +253,11 @@ describe("overlord-clean", () => {
       port: 0,
     });
     servers.push(server);
-    let clock = 0;
-    const loaded = load(`http://127.0.0.1:${server.port}`, () => clock);
+    const loaded = load(`http://127.0.0.1:${server.port}`);
     const { ctx, said } = notices();
     expect(await loaded.handler?.(result("a"), ctx)).toBeDefined();
     expect(said).toHaveLength(1);
     up = true;
-    clock += 6000;
     expect(await loaded.handler?.(result("a"), ctx)).toBeUndefined();
     expect(said).toHaveLength(1);
     up = false;

@@ -1,10 +1,21 @@
-import { dashboardLayoutQuery, useWriteDashboardLayout } from "@overlord/api/dashboard/layout";
+import {
+  type DashboardCell,
+  dashboardLayoutQuery,
+  useWriteDashboardLayout,
+} from "@overlord/api/dashboard/layout";
 import { type Lens, useRemoveLens } from "@overlord/api/lenses/query";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { defaultSize, lensStatus } from "@overlord/core/dashboard/cards";
-import { type Layout, repair, sameLayout, stackOrder } from "@overlord/core/dashboard/layout";
+import {
+  COLUMNS,
+  inGrid,
+  type Layout,
+  MAX_SAVED_CARDS,
+  repair,
+  stackOrder,
+} from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
@@ -16,12 +27,12 @@ import {
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
 import { word } from "@overlord/core/vocab";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon, Trash2Icon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Legend } from "@/components/atoms/Legend";
 import { ListRow } from "@/components/atoms/ListRow";
@@ -385,9 +396,11 @@ function Invite({
  */
 export function Dashboard() {
   const { active, main, mode, project } = useDock();
-  const cards = useDashboardCards(project);
+  const { cards, dashboardLenses } = useDashboardCards(project);
   const vocab = useQuery({ ...snapshotQuery(project), select: (s) => s.vocab }).data ?? NO_VOCAB;
-  const stored = useQuery(dashboardLayoutQuery(project));
+  const layoutQuery = dashboardLayoutQuery(project);
+  const stored = useQuery(layoutQuery);
+  const queryClient = useQueryClient();
   const write = useWriteDashboardLayout(project);
   const mainWord = main === null ? word(vocab, "main-session") : main;
   const gridRef = useRef<HTMLDivElement>(null);
@@ -396,22 +409,56 @@ export function Dashboard() {
 
   const byRef = useMemo(() => new Map(cards.map((card) => [card.item.ref, card])), [cards]);
   const refs = useMemo(() => cards.map((card) => card.item.ref), [cards]);
-  const layout: Layout = useMemo(() => {
-    const placed: Record<string, Layout[string]> = {};
-    for (const cell of stored.data?.cards ?? []) {
-      placed[cell.ref] = { col: cell.col, h: cell.h, row: cell.row, w: cell.w };
-    }
-    return repair(placed, refs, (ref) => {
-      const card = byRef.get(ref);
-      return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
-    });
-  }, [stored.data, refs, byRef]);
-
-  const { chromeOf, shown } = useGridGestures({
-    commit: (next) => {
-      if (!sameLayout(next, layout)) {
-        write.mutate(Object.entries(next).map(([ref, cell]) => ({ ref, ...cell })));
+  const lensRefs = useMemo(
+    () => dashboardLenses && new Set(dashboardLenses.map((lens) => `lens:${lens.id}`)),
+    [dashboardLenses],
+  );
+  const placeCards = useCallback(
+    (cells: readonly DashboardCell[] | undefined) => {
+      const placed: Record<string, Layout[string]> = {};
+      const reserved: DashboardCell[] = [];
+      for (const cell of cells ?? []) {
+        if (byRef.has(cell.ref)) {
+          placed[cell.ref] = cell;
+          continue;
+        }
+        // Hidden cards keep their cells; a lens missing from a successful inventory no longer owns one.
+        if (cell.ref.startsWith("lens:") && lensRefs?.has(cell.ref) === false) {
+          continue;
+        }
+        reserved.push(cell.col + cell.w > COLUMNS ? { ref: cell.ref, ...inGrid(cell) } : cell);
       }
+      const repaired = repair(
+        placed,
+        refs,
+        (ref) => {
+          const card = byRef.get(ref);
+          return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
+        },
+        reserved,
+      );
+      const unplacedSaved = repaired.unplaced.flatMap((ref) => {
+        const cell = placed[ref];
+        return cell === undefined ? [] : [{ ref, ...inGrid(cell) }];
+      });
+      return { ...repaired, reserved, unplacedSaved };
+    },
+    [refs, byRef, lensRefs],
+  );
+  const layout = useMemo(() => placeCards(stored.data?.cards), [placeCards, stored.data]);
+
+  const { chromeOf, end, move, shown } = useGridGestures({
+    commit: (next, { reserved, unplacedSaved }) => {
+      const cells = Object.entries(next).map(([ref, cell]) => ({ ref, ...cell }));
+      // An unplaced card with a saved position keeps it; only new positions must fit the current grid.
+      cells.push(...reserved, ...unplacedSaved);
+      write.mutate(cells);
+    },
+    enabled: !narrow,
+    getLayout: () => {
+      // Successive inputs can arrive before React renders the last optimistic move.
+      const current = queryClient.getQueryData(layoutQuery.queryKey);
+      return current === stored.data ? layout : placeCards(current?.cards);
     },
     gridRef,
     layout,
@@ -420,6 +467,8 @@ export function Dashboard() {
 
   const ready = !stored.isPending;
   const order = stackOrder(shown);
+  const atEntryLimit =
+    order.length + layout.reserved.length + layout.unplacedSaved.length >= MAX_SAVED_CARDS;
   // What moves a card: its cell, the cards around it (the one-column stack flows in order) and the column count.
   const placement = `${narrow}:${order
     .map((ref) => {
@@ -430,9 +479,22 @@ export function Dashboard() {
   const travels = active === "dashboard";
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
-      {ready && cards.length > 0 ? (
+      {ready && layout.unplaced.length > 0 ? (
+        <p aria-live="polite" className="px-1 text-muted-foreground text-xs">
+          The dashboard has no room for {layout.unplaced.length}{" "}
+          {layout.unplaced.length === 1 ? "card" : "cards"}.
+          {atEntryLimit && layout.unplaced.length > layout.unplacedSaved.length
+            ? ` The ${MAX_SAVED_CARDS}-card limit includes hidden cards. Removing a saved lens frees a slot.`
+            : " Make space by moving or resizing cards in the dock, or by removing a lens."}
+        </p>
+      ) : null}
+      {ready && order.length > 0 ? (
         <div
           className="grid min-w-0"
+          onLostPointerCapture={end}
+          onPointerCancel={end}
+          onPointerMove={move}
+          onPointerUp={end}
           ref={gridRef}
           style={{
             gap: `${GAP_REM}rem`,
@@ -481,7 +543,7 @@ export function Dashboard() {
       <p aria-live="polite" className="sr-only" role="status">
         {said}
       </p>
-      {ready && !cards.some((card) => card.kind === "plugin") ? (
+      {ready && layout.unplaced.length === 0 && !cards.some((card) => card.kind === "plugin") ? (
         <Invite
           alone={cards.length === 0}
           mainWord={mainWord}

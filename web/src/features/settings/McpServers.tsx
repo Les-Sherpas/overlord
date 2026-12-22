@@ -411,19 +411,15 @@ function AddServerDialog({
 }) {
   const [form, setForm] = useState<McpServerForm>(EMPTY_MCP_SERVER_FORM);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // The dialog also closes when the parent acknowledges an add.
+  if (!open && (form !== EMPTY_MCP_SERVER_FORM || refusal !== null)) {
+    setForm(EMPTY_MCP_SERVER_FORM);
+    setRefusal(null);
+  }
   const set = (patch: Partial<McpServerForm>) => setForm((f) => ({ ...f, ...patch }));
   const stdio = form.transport === "stdio";
   return (
-    <Dialog
-      onOpenChange={(next) => {
-        if (!next) {
-          setForm(EMPTY_MCP_SERVER_FORM);
-          setRefusal(null);
-        }
-        onOpenChange(next);
-      }}
-      open={open}
-    >
+    <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add an MCP server</DialogTitle>
@@ -506,6 +502,7 @@ export function McpServers() {
           running session keeps what it mounted. A login is omp's and serves every agent.
         </p>
         <Button
+          disabled={page.adding}
           onClick={() => {
             page.clearFailure();
             setAdding(true);

@@ -1,4 +1,10 @@
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   getApiSkillsDroppedEntriesQueryKey,
   getApiSkillsQueryKey,
@@ -36,9 +42,11 @@ export function skillsWithEnabled(
   return { skills: list.skills.map((s) => (names.includes(s.name) ? { ...s, enabled } : s)) };
 }
 
+const skillsWrite = { exact: true, mutationKey: ["skills", "enabled"] } as const;
+
 /**
  * Turns skills on or off. The list shows the change at once (a read of it runs omp twice), goes back to what it
- * was when overlordd refuses, and is read again either way.
+ * was when overlordd refuses, and is read again either way. Only one write can change the shared list at a time.
  */
 export function useSetSkillsEnabled(callbacks: {
   readonly onSet: (names: readonly string[], enabled: boolean) => void;
@@ -46,7 +54,8 @@ export function useSetSkillsEnabled(callbacks: {
 }) {
   const queryClient = useQueryClient();
   const key = skillsQuery().queryKey;
-  return useMutation<
+  const busy = useIsMutating(skillsWrite) > 0;
+  const { mutate } = useMutation<
     SkillsEnabled,
     unknown,
     { readonly names: string[]; readonly enabled: boolean },
@@ -54,6 +63,7 @@ export function useSetSkillsEnabled(callbacks: {
   >({
     mutationFn: async ({ names, enabled }) =>
       (await postApiSkillsEnabled({ body: { enabled, names }, throwOnError: true })).data,
+    mutationKey: skillsWrite.mutationKey,
     onError: (error, _set, was) => {
       queryClient.setQueryData(key, was);
       callbacks.onFailed(error);
@@ -69,6 +79,15 @@ export function useSetSkillsEnabled(callbacks: {
     onSettled: () => readAgain(queryClient),
     onSuccess: ({ names, enabled }) => callbacks.onSet(names, enabled),
   });
+  return {
+    busy,
+    setEnabled: (names: string[], enabled: boolean) => {
+      // The cache marks the write pending synchronously, before React redraws the controls.
+      if (names.length > 0 && queryClient.isMutating(skillsWrite) === 0) {
+        mutate({ enabled, names });
+      }
+    },
+  };
 }
 
 /** The role skill entries naming a removed skill source that the boot migration could not resolve and dropped. */

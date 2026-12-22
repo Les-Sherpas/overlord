@@ -152,10 +152,7 @@ function AccountRow({
             className="cursor-grab touch-none active:cursor-grabbing"
             data-move-handle={row.id ?? undefined}
             onKeyDown={move.onKeyDown}
-            onPointerCancel={move.onPointerCancel}
             onPointerDown={move.onPointerDown}
-            onPointerMove={move.onPointerMove}
-            onPointerUp={move.onPointerUp}
             size="inline"
             iconOnly
             title="Drag to reorder, or use the arrow keys"
@@ -272,7 +269,7 @@ function Details({
   readonly accounts: MimicAccounts;
   readonly onRemove: (row: MimicAccountRow) => void;
 }) {
-  const { drag, ids, list, moved, moveOf, rows } = useAccountMoves(
+  const { dragging, ids, list, listMove, moved, moveOf, rows } = useAccountMoves(
     accountRows(answer.status),
     accounts,
   );
@@ -297,11 +294,12 @@ function Details({
           className="-mx-1.5 max-h-56 min-h-16 shrink divide-y overflow-y-auto overscroll-contain text-xs"
           data-testid="usage-accounts"
           ref={list}
+          {...listMove}
         >
           {rows.map((row) => (
             <AccountRow
               busy={accounts.busy}
-              dragging={drag !== null && drag.id === row.id}
+              dragging={dragging !== null && dragging === row.id}
               hot={
                 row.usageIndex !== null &&
                 (rowHot === row.usageIndex || chartHot.includes(row.usageIndex))

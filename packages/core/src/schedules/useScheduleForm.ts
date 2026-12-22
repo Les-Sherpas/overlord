@@ -1,7 +1,7 @@
 import type { UserSchedule } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useCronExplain, useScheduleSave } from "@overlord/api/schedules";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { checkSchedule } from "./cron";
 import {
   draftOf,
@@ -38,83 +38,175 @@ export type ScheduleFormState = {
   readonly saveError: string | null;
 };
 
-/**
- * The Add / Edit form's state for `schedule` (null: a new one) in `project`. The When text is read by overlordd
- * (`POST /api/schedules/explain`): on demand for words, and on its own once a crontab expression rests in the field.
- * Only the newest reading lands, so a slow answer never replaces a newer one. Save sends the cron of a reading of the
- * text as it stands, and is off until there is one. `onSaved` runs once overlordd stored the schedule.
- */
-export function useScheduleForm({
-  project,
-  schedule,
-  onSaved,
-}: {
-  readonly project: string;
+type EditorState = {
+  readonly draft: ScheduleDraft;
+  readonly draftVersion: number;
+  readonly enabledTouched: boolean;
+  readonly preview: Preview | null;
+  readonly reading: { readonly text: string } | null;
+  readonly refusal: { readonly text: string; readonly error: string } | null;
   readonly schedule: UserSchedule | null;
-  readonly onSaved: (saved: UserSchedule) => void;
-}): ScheduleFormState {
-  const [draft, setDraft] = useState(() => draftOf(schedule));
-  const [preview, setPreview] = useState<Preview | null>(null);
-  const [refusal, setRefusal] = useState<{ readonly text: string; readonly error: string } | null>(
-    null,
-  );
-  const [inFlight, setInFlight] = useState<string | null>(null);
-  const latest = useRef(0);
-  const explainer = useCronExplain(project);
-  const saver = useScheduleSave(project, onSaved);
-  const read = (text: string) => {
-    if (text === "") {
-      return;
-    }
-    latest.current += 1;
-    const ask = latest.current;
-    setInFlight(text);
-    explainer.mutate(text, {
-      onError: (thrown) => {
-        if (ask === latest.current) {
-          setRefusal({ error: messageOf(thrown), text });
-        }
-      },
-      onSettled: () => {
-        if (ask === latest.current) {
-          setInFlight(null);
-        }
-      },
-      onSuccess: (explain) => {
-        if (ask === latest.current) {
-          setPreview({ explain, text });
-          setRefusal(null);
-        }
-      },
-    });
+  readonly saving: boolean;
+  readonly saveError: string | null;
+};
+
+/** One form's state, held by its open item when moving the view would otherwise unmount it. */
+export type ScheduleEditor = {
+  readonly acknowledge: (saved: UserSchedule, order: number) => void;
+  /** Follow the enabled value until the form's switch has been explicitly set. */
+  readonly rebaseEnabled: (enabled: boolean) => void;
+  readonly read: () => EditorState;
+  readonly update: (change: Partial<EditorState>) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+};
+
+export function createScheduleEditor(
+  schedule: UserSchedule | null,
+  onAcknowledged?: (
+    saved: UserSchedule,
+    editor: ScheduleEditor,
+    created: boolean,
+    order: number,
+  ) => void,
+): ScheduleEditor {
+  let state: EditorState = {
+    draft: draftOf(schedule),
+    draftVersion: 0,
+    enabledTouched: false,
+    preview: null,
+    reading: null,
+    refusal: null,
+    saveError: null,
+    saving: false,
+    schedule,
   };
-  const key = whenKey(draft.when);
-  const fresh = previewFresh(preview, draft.when);
+  const listeners = new Set<() => void>();
+  const editor: ScheduleEditor = {
+    acknowledge: (saved, order) => {
+      const created = state.schedule === null;
+      editor.update({ schedule: saved });
+      onAcknowledged?.(saved, editor, created, order);
+    },
+    read: () => state,
+    rebaseEnabled: (enabled) => {
+      if (!state.enabledTouched && state.draft.enabled !== enabled) {
+        editor.update({ draft: { ...state.draft, enabled } });
+      }
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    update: (change) => {
+      state = { ...state, ...change };
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+  };
+  return editor;
+}
+
+/** Only the newest reading updates the preview, including if its view unmounts while waiting. */
+function useScheduleReading(project: string, editor: ScheduleEditor, key: string) {
+  const { mutateAsync: explain } = useCronExplain(project);
+  const read = useCallback(
+    (text: string) => {
+      if (text === "" || editor.read().reading?.text === text) {
+        return;
+      }
+      const request = { text };
+      editor.update({ reading: request });
+      void explain(text).then(
+        (result) => {
+          if (editor.read().reading === request) {
+            editor.update({ preview: { explain: result, text }, reading: null, refusal: null });
+          }
+        },
+        (thrown: unknown) => {
+          if (editor.read().reading === request) {
+            editor.update({ reading: null, refusal: { error: messageOf(thrown), text } });
+          }
+        },
+      );
+    },
+    [editor, explain],
+  );
   // A crontab expression needs no model: it is read once the typing rests, words wait for Explain.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `read` is this render's; the text alone decides a reading.
   useEffect(() => {
-    if (key === "" || fresh || checkSchedule(key) !== null) {
+    if (key === "" || previewFresh(editor.read().preview, key) || checkSchedule(key) !== null) {
       return;
     }
     const timer = setTimeout(() => read(key), AUTO_EXPLAIN_MS);
     return () => clearTimeout(timer);
-  }, [key]);
-  const blocker = saveBlocker(draft, preview);
+  }, [editor, key, read]);
+  return read;
+}
+
+/**
+ * The When text is read by overlordd: on demand for words, and on its own once a crontab expression rests in the field.
+ * Save uses a matching preview and leaves the form open if the draft changed in flight.
+ */
+export function useScheduleForm({
+  project,
+  schedule,
+  editor: suppliedEditor,
+  onSaved,
+}: {
+  readonly project: string;
+  readonly schedule: UserSchedule | null;
+  readonly editor: ScheduleEditor | undefined;
+  readonly onSaved: (saved: UserSchedule) => void;
+}): ScheduleFormState {
+  const [editor] = useState(() => suppliedEditor ?? createScheduleEditor(schedule));
+  const { draft, preview, reading, refusal, saveError, saving } = useSyncExternalStore(
+    editor.subscribe,
+    editor.read,
+  );
+  const key = whenKey(draft.when);
+  const read = useScheduleReading(project, editor, key);
+  // Adopt the returned identity before the invalidated list can make the row editable.
+  const save = useScheduleSave(project, editor.acknowledge);
   return {
-    blocker,
+    blocker: saveBlocker(draft, preview),
     draft,
     explain: () => read(key),
     explainError: refusal !== null && refusal.text === key ? refusal.error : null,
-    explaining: inFlight !== null,
+    explaining: reading !== null,
     preview,
     save: () => {
-      if (blocker === null && fresh && !saver.isPending) {
-        saver.mutate({ input: inputOf(draft, preview), name: schedule?.name ?? null });
+      const current = editor.read();
+      if (
+        current.saving ||
+        !previewFresh(current.preview, current.draft.when) ||
+        saveBlocker(current.draft, current.preview) !== null
+      ) {
+        return;
       }
+      editor.update({ saveError: null, saving: true });
+      void save({
+        input: inputOf(current.draft, current.preview),
+        name: current.schedule?.name ?? null,
+      }).then(
+        (saved) => {
+          editor.update({ saving: false });
+          if (editor.read().draftVersion === current.draftVersion) {
+            onSaved(saved);
+          }
+        },
+        (thrown: unknown) => editor.update({ saveError: messageOf(thrown), saving: false }),
+      );
     },
-    saveError: saver.isError ? messageOf(saver.error) : null,
-    saving: saver.isPending,
-    set: (change) => setDraft((was) => ({ ...was, ...change })),
-    stale: preview !== null && !fresh,
+    saveError,
+    saving,
+    set: (change) => {
+      const current = editor.read();
+      editor.update({
+        draft: { ...current.draft, ...change },
+        draftVersion: current.draftVersion + 1,
+        enabledTouched: current.enabledTouched || change.enabled !== undefined,
+      });
+    },
+    stale: preview !== null && !previewFresh(preview, draft.when),
   };
 }

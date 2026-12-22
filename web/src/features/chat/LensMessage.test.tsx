@@ -1,7 +1,9 @@
 import type { Question, QuestionState } from "@overlord/api/client/types.gen";
 import type { TranscriptEntry } from "@overlord/api/events";
+import { type Lens, lensQuery } from "@overlord/api/lenses/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import snapshotFixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { type Citation, ComposerContext } from "@overlord/core/chat/cite";
 import { LENS_ESCAPE, LENS_OPEN } from "@overlord/core/lenses/frame";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -12,7 +14,7 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { questionLens } from "@/features/questions/fixtures";
 import { lensDocumentOf } from "@/test/lensFrame";
@@ -35,7 +37,7 @@ const lensRead = (state: QuestionState, answer: Record<string, unknown> | null =
   session: "Ann",
 });
 
-const infoRead = () => ({
+const infoRead = (): Lens => ({
   created_ts: 1,
   html: "<p>Ready to ship</p>",
   id: "release",
@@ -78,18 +80,23 @@ beforeEach(() => {
   });
 });
 
-function renderLens(revised = false) {
+function renderLens(revised = false, cached?: Lens) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const cite = vi.fn<(citation: Citation) => void>();
+  if (cached !== undefined) {
+    client.setQueryData(lensQuery(PROJECT, cached.id).queryKey, cached);
+  }
   const root = createRootRoute({
     component: () => (
       <DockProvider main="Lead" project={PROJECT}>
-        <LensMessage entry={entry("c1")} project={PROJECT} revised={revised} session="Ann" />
+        <ComposerContext value={{ cite }}>
+          <LensMessage entry={entry("c1")} project={PROJECT} revised={revised} session="Ann" />
+        </ComposerContext>
       </DockProvider>
     ),
   });
   render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <RouterProvider
         router={createRouter({
           history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -98,6 +105,7 @@ function renderLens(revised = false) {
       />
     </QueryClientProvider>,
   );
+  return cite;
 }
 
 describe("a lens in the chat", () => {
@@ -200,11 +208,29 @@ describe("a lens in the chat", () => {
     expect(screen.getAllByText("Not now").length).toBeGreaterThan(1);
   });
 
-  it("marks an entry a newer one of the same id replaced, and draws no frame or buttons for it", async () => {
-    renderLens(true);
-    expect(await screen.findByText("Replaced")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Ship it" })).toBeNull();
-    expect(document.querySelector("iframe")).toBeNull();
+  it("keeps a replaced entry's recorded heading and citation when the live cache has a new title", async () => {
+    const cite = renderLens(true, { ...infoRead(), title: "Release shipped" });
+    const replaced = await screen.findByText("Replaced");
+    const article = replaced.closest("article");
+    expect(article?.querySelector("iframe")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cite this message" }));
+    expect(cite).toHaveBeenCalledWith({
+      excerpt: "Ship the release?",
+      source: { at: 1_000, author: "Ann", key: "assistant:c1" },
+    });
+    expect(screen.getByRole("article", { name: "Lens: Ship the release?" })).toBe(article);
+    expect(screen.queryByRole("heading", { name: "Release shipped" })).toBeNull();
+  });
+
+  it("reports a failed lens read and brings the question controls back on retry", async () => {
+    read = () => Response.json({ error: "temporarily unavailable" }, { status: 503 });
+    renderLens();
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load the lens");
+    expect(screen.queryByText("Lens removed")).toBeNull();
+    read = () => lensRead("open");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Go" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says so when the lens was removed", async () => {

@@ -110,43 +110,55 @@ function SectionSpans({
   readonly lines: readonly NavLine[];
   readonly spans: readonly SectionSpan[];
 }) {
+  const drawn: ReactNode[] = [];
+  for (let at = first; at < last; ) {
+    const section = lines[at]?.section;
+    const span = section === undefined ? undefined : spans[section];
+    if (span === undefined) {
+      at += 1;
+      continue;
+    }
+    at = span.last + 1;
+    const here = section === current;
+    // Include the joins into and out of the window, but not the rest of a long section's spine.
+    const start = Math.max(span.first, first - 1);
+    const end = Math.min(span.last, last);
+    if (!here && start >= end) {
+      continue;
+    }
+    drawn.push(
+      <div key={`span:${lines[span.first]?.key}`}>
+        {here ? (
+          <span
+            className="absolute inset-x-0 rounded-lg bg-accent"
+            data-span="current"
+            style={{ height: (span.last - span.first + 1) * LINE, top: span.first * LINE }}
+          />
+        ) : null}
+        {start < end ? (
+          <span data-span="spine">
+            {Array.from({ length: end - start }, (_, i) => {
+              const line = start + i;
+              // From under one node to the top of the next, so the spine never shows through a ring.
+              const from =
+                line * LINE + (LINE + (line === span.first ? SECTION_NODE : MOMENT_NODE)) / 2;
+              const to = (line + 1) * LINE + (LINE - MOMENT_NODE) / 2;
+              return (
+                <span
+                  className="absolute left-6 w-px -translate-x-1/2 bg-border-strong"
+                  key={lines[line + 1]?.key}
+                  style={{ height: to - from, top: from }}
+                />
+              );
+            })}
+          </span>
+        ) : null}
+      </div>,
+    );
+  }
   return (
-    <div aria-hidden="true" className="relative" style={{ height: 0 }}>
-      {spans.map((span, section) => {
-        if (span.last < first || span.first >= last) {
-          return null;
-        }
-        const here = section === current;
-        const moments = span.last > span.first;
-        return here || moments ? (
-          <div key={`span:${lines[span.first]?.key}`}>
-            {here ? (
-              <span
-                className="absolute inset-x-0 rounded-lg bg-accent"
-                data-span="current"
-                style={{ height: (span.last - span.first + 1) * LINE, top: span.first * LINE }}
-              />
-            ) : null}
-            {moments ? (
-              <span data-span="spine">
-                {Array.from({ length: span.last - span.first }, (_, i) => {
-                  // From under one node to the top of the next, so the spine never shows through a ring.
-                  const from =
-                    (span.first + i) * LINE + (LINE + (i === 0 ? SECTION_NODE : MOMENT_NODE)) / 2;
-                  const to = (span.first + i + 1) * LINE + (LINE - MOMENT_NODE) / 2;
-                  return (
-                    <span
-                      className="absolute left-6 w-px -translate-x-1/2 bg-border-strong"
-                      key={lines[span.first + i + 1]?.key}
-                      style={{ height: to - from, top: from }}
-                    />
-                  );
-                })}
-              </span>
-            ) : null}
-          </div>
-        ) : null;
-      })}
+    <div aria-hidden="true" className="relative h-0">
+      {drawn}
     </div>
   );
 }
@@ -178,8 +190,8 @@ export function Contents({
   const [scroll, setScroll] = useState({ top: 0, height: 0 });
   const [focus, setFocus] = useState<number | null>(null);
   const windowed = lines.length > WINDOW_FROM;
-  const currentLine = lines.findIndex((l) => l.level === 0 && l.section === current);
   const spans = useMemo(() => spansOf(lines), [lines]);
+  const currentLine = spans[current]?.first ?? -1;
 
   // The current section stays in view, unless the reader moves through the list themself.
   useLayoutEffect(() => {

@@ -158,6 +158,43 @@ export const CreateConfirm: Story = {
 
 export const CreateConfirmDark: Story = { ...CreateConfirm, globals: { theme: "dark" } };
 
+/** An older create order has not reported back; review the event before ordering it again. */
+export const RetryCreate: Story = {
+  args: todo({ ...CREATE, dispatched_ts: Date.now() / 1000 - 601, state: "sending" }),
+  parameters: {
+    api: {
+      [`POST /api/followups/${CREATE.id}/apply`]: {
+        ...CREATE,
+        dispatched_ts: Date.now() / 1000,
+        state: "sending",
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(
+      within(canvasElement).getByRole("button", { name: "Create event again" }),
+    );
+    const dialog = within(await within(document.body).findByRole("dialog"));
+    await expect(dialog.getByText("Sync on PR #4650")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Create event" })).toBeEnabled();
+  },
+};
+
+/** A done reply has gone out for delivery; show progress rather than another send action. */
+export const SendingDone: Story = {
+  args: {
+    todo: {
+      ...TODO,
+      commitment: "asked",
+      followups: [
+        { ...COMMITMENT, answer: "yes", state: "done" },
+        followup({ id: 8, kind: "done", state: "sending" }),
+      ],
+      state: "done",
+    },
+  },
+};
+
 /** Update, the event found: each field that changes, as it is and as it will be. */
 export const UpdateDiff: Story = {
   args: todo(FOUND),

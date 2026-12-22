@@ -4,7 +4,7 @@ import {
   MOTION_EASE_MOVE,
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
-import { AnimatePresence, m } from "motion/react";
+import { AnimatePresence, m, useIsPresent } from "motion/react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Count } from "@/components/atoms/Count";
@@ -49,20 +49,7 @@ export function SelectionBar({
           className="pointer-events-none fixed inset-x-0 bottom-4 z-chrome flex justify-center px-4 max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:left-(--sidebar-width)"
           key="selection"
         >
-          <m.div
-            animate={{ opacity: 1, y: 0 }}
-            aria-label="Selection"
-            className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border bg-popover px-3 py-2 shadow-lg"
-            exit={{
-              opacity: 0,
-              y: 6,
-              transition: { duration: MOTION_FAST_S, ease: MOTION_EASE_MOVE },
-            }}
-            initial={{ opacity: 0, y: 6 }}
-            ref={measure}
-            role="toolbar"
-            transition={{ duration: MOTION_DURATION_S, ease: MOTION_EASE }}
-          >
+          <SelectionControls measure={measure}>
             <span className="px-1 text-sm font-medium tabular-nums">
               {state.everything ? (
                 <>
@@ -89,9 +76,40 @@ export function SelectionBar({
             <Button onClick={state.clear} size="dense" variant="ghost">
               Clear
             </Button>
-          </m.div>
+          </SelectionControls>
         </div>
       )}
     </AnimatePresence>
+  );
+}
+
+/** The bar can finish fading out, but its stale controls cannot be focused or used. */
+function SelectionControls({
+  children,
+  measure,
+}: {
+  readonly children: ReactNode;
+  readonly measure: (el: HTMLElement | null) => (() => void) | undefined;
+}) {
+  const present = useIsPresent();
+  return (
+    <m.div
+      animate={{ opacity: 1, y: 0 }}
+      aria-hidden={present ? undefined : true}
+      aria-label="Selection"
+      className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border bg-popover px-3 py-2 shadow-lg"
+      exit={{
+        opacity: 0,
+        y: 6,
+        transition: { duration: MOTION_FAST_S, ease: MOTION_EASE_MOVE },
+      }}
+      inert={!present}
+      initial={{ opacity: 0, y: 6 }}
+      ref={measure}
+      role="toolbar"
+      transition={{ duration: MOTION_DURATION_S, ease: MOTION_EASE }}
+    >
+      {children}
+    </m.div>
   );
 }

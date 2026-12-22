@@ -1,7 +1,7 @@
 import type { RestartStatus } from "@overlord/api/client/types.gen";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,15 +11,27 @@ const TIMING = { pollMs: 10, timeoutMs: 300 };
 const OLD_RUN = 1_800_000_000;
 const NEW_RUN = 1_800_000_090;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, reject, resolve };
+}
+
 /** What `GET /api/restart` answers now: a run's start, a refusal, or a closed port (null). */
 let answering: RestartStatus | null = null;
 /** What `POST /api/restart` answers: 202 with the run that goes down, or a refusal's body. */
 let postAnswer: () => Response = () =>
   Response.json({ started_ts: OLD_RUN, refusal: null }, { status: 202 });
 let calls: Call[] = [];
+let probe: ((signal: AbortSignal) => Promise<RestartStatus>) | null = null;
 
-function Host() {
-  const [open, setOpen] = useState(true);
+function Host({ visible = true }: { readonly visible?: boolean }) {
+  const [requestedOpen, setOpen] = useState(true);
+  const open = visible && requestedOpen;
   return (
     <>
       <RestartDialog onOpenChange={setOpen} open={open} timing={TIMING} />
@@ -28,13 +40,15 @@ function Host() {
   );
 }
 
-function renderDialog(): void {
+function renderDialog() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const view = (visible: boolean) => (
     <QueryClientProvider client={queryClient}>
-      <Host />
-    </QueryClientProvider>,
+      <Host visible={visible} />
+    </QueryClientProvider>
   );
+  const { rerender } = render(view(true));
+  return (visible: boolean) => rerender(view(visible));
 }
 
 const posted = (): Call[] => calls.filter((c) => c.method === "POST" && c.path === "/api/restart");
@@ -42,8 +56,12 @@ const posted = (): Call[] => calls.filter((c) => c.method === "POST" && c.path =
 beforeEach(() => {
   answering = { refusal: null, started_ts: OLD_RUN };
   postAnswer = () => Response.json({ refusal: null, started_ts: OLD_RUN }, { status: 202 });
+  probe = null;
   calls = serve({
-    "GET /api/restart": () => {
+    "GET /api/restart": ({ request }) => {
+      if (probe !== null) {
+        return probe(request.signal);
+      }
       if (answering === null) {
         throw new TypeError("Failed to fetch");
       }
@@ -118,6 +136,80 @@ describe("the restart confirmation", () => {
     expect(await screen.findByRole("button", { name: "Restarting…" })).toBeTruthy();
     answering = { refusal: null, started_ts: NEW_RUN };
     await waitFor(() => expect(screen.getByText("dialog closed")).toBeTruthy());
+  });
+
+  it("ends a never-answering poll at the deadline and allows closing", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
+    const poll = deferred<AbortSignal>();
+    probe = (signal) => {
+      poll.resolve(signal);
+      return new Promise<RestartStatus>(() => {});
+    };
+    await user.click(screen.getByRole("button", { name: "Restart overlord" }));
+    const signal = await poll.promise;
+    expect(signal.aborted).toBe(false);
+    expect(await screen.findByText("overlord did not come back")).toBeTruthy();
+    expect(signal.aborted).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByText("dialog closed")).toBeTruthy();
+    expect(posted()).toHaveLength(1);
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "ignores a poll that settles (%s) after Keep waiting starts a fresh observation",
+    async (outcome) => {
+      const user = userEvent.setup();
+      renderDialog();
+      await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
+      const first = deferred<RestartStatus>();
+      probe = () => first.promise;
+      await user.click(screen.getByRole("button", { name: "Restart overlord" }));
+      expect(await screen.findByText("overlord did not come back")).toBeTruthy();
+
+      const second = deferred<RestartStatus>();
+      const secondStarted = deferred<void>();
+      probe = () => {
+        secondStarted.resolve();
+        return second.promise;
+      };
+      await user.click(screen.getByRole("button", { name: "Keep waiting" }));
+      await secondStarted.promise;
+      await act(async () => {
+        if (outcome === "resolve") {
+          first.resolve({ refusal: null, started_ts: NEW_RUN });
+        } else {
+          first.reject(new TypeError("Failed to fetch"));
+        }
+      });
+      expect(screen.getByRole("button", { name: "Restarting…" })).toBeTruthy();
+      await act(async () => second.resolve({ refusal: null, started_ts: NEW_RUN }));
+      expect(await screen.findByText("dialog closed")).toBeTruthy();
+      expect(posted()).toHaveLength(1);
+    },
+  );
+
+  it("aborts a pending poll when the owner closes the dialog and reopens fresh", async () => {
+    const user = userEvent.setup();
+    const setVisible = renderDialog();
+    await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
+    const poll = deferred<AbortSignal>();
+    const late = deferred<RestartStatus>();
+    probe = (signal) => {
+      poll.resolve(signal);
+      return late.promise;
+    };
+    await user.click(screen.getByRole("button", { name: "Restart overlord" }));
+    const signal = await poll.promise;
+
+    setVisible(false);
+    expect(signal.aborted).toBe(true);
+    probe = null;
+    setVisible(true);
+    await act(async () => late.resolve({ refusal: null, started_ts: NEW_RUN }));
+    expect(screen.getByRole("button", { name: "Restart overlord" })).toBeTruthy();
+    expect(posted()).toHaveLength(1);
   });
 
   it("shows overlordd's refusal and offers no restart while an upgrade runs", async () => {

@@ -1,3 +1,4 @@
+import { getApiRolesQueryKey } from "@overlord/api/client/@tanstack/react-query.gen";
 import type {
   BlastRadiusV1,
   BlockV1,
@@ -9,6 +10,7 @@ import type {
   SettingRow,
   Settings,
 } from "@overlord/api/client/types.gen";
+import { zExampleV1, zRulePlaceV1 } from "@overlord/api/client/zod.gen";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
 import {
@@ -20,7 +22,7 @@ import {
 } from "@overlord/api/testing/roles";
 import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,13 +120,23 @@ let stackWritten: Handler;
 let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
+let rolesAnswer: Handler;
+let queryClient: QueryClient;
 let parts: readonly PartSummaryV1[];
 let texts: Readonly<Record<string, PartV1 | undefined>>;
 
-const answered = (part: string): unknown => ({
+function holdResponse() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+const answered = (part: string, revision = 4) => ({
   briefs: { changed: true, error: null, pane_gone: [], pending: [], rebriefed: [], version: 4 },
   part,
-  revision: 4,
+  revision,
 });
 
 /**
@@ -251,6 +263,7 @@ beforeEach(() => {
     return model;
   };
   roles = ROLES.roles;
+  rolesAnswer = () => ({ roles });
   parts = PARTS;
   texts = PART_TEXTS;
   calls = serve({
@@ -263,7 +276,7 @@ beforeEach(() => {
     "GET /api/parts/:id/revisions": ({ params }) => ({ part: params.id, revisions: [] }),
     "GET /api/role-access": (r) =>
       roleAccessAnswer === undefined ? roleAccess : roleAccessAnswer(r),
-    "GET /api/roles": () => ({ roles }),
+    "GET /api/roles": (r) => rolesAnswer(r),
     "GET /api/roles/:role/assembly": () => SAMPLE_ASSEMBLY,
     "GET /api/settings": () => SETTINGS,
     "POST /api/parts": (r) => written(r),
@@ -276,7 +289,7 @@ beforeEach(() => {
     "PUT /api/roles/:role/model": (r) => modelWritten(r),
     "PUT /api/roles/:role/stack": (r) => stackWritten(r),
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <SidebarProvider>
@@ -600,6 +613,389 @@ describe("Settings → Roles", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    it("preserves newer block text after an earlier save and lets it be saved next", async () => {
+      const first = holdResponse();
+      written = async ({ body }) => {
+        await first.promise;
+        const worker = texts.worker as PartV1;
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("text" in body) ||
+          typeof body.text !== "string"
+        ) {
+          throw new Error("Expected a text edit");
+        }
+        const text = body.text;
+        const revision = worker.part.revision + 1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            footer: { ...(worker.footer as BlockV1), template: text },
+            part: { ...worker.part, revision },
+          },
+        };
+        return answered("worker", revision);
+      };
+      await pickRole("Worker");
+      await openPart("Worker");
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Edit the footer of Worker" }),
+      );
+      const footer = screen.getByRole("textbox", { name: "Worker: footer" });
+      fireEvent.change(footer, { target: { value: "First footer." } });
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(writes()).toHaveLength(1));
+      fireEvent.change(footer, { target: { value: "First footer. More." } });
+      await act(async () => first.release());
+
+      const save = screen.getByRole("button", { name: "Save" });
+      await vi.waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+      expect(
+        (screen.getByRole("textbox", { name: "Worker: footer" }) as HTMLTextAreaElement).value,
+      ).toBe("First footer. More.");
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(writes().at(1)?.body).toMatchObject({ text: "First footer. More." }),
+      );
+    });
+
+    it.each([{ reopened: false }, { reopened: true }])(
+      "preserves a newer example without reverting an acknowledged rule edit (reopened: $reopened)",
+      async ({ reopened }) => {
+        const first = holdResponse();
+        written = async ({ body }) => {
+          await first.promise;
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            "text" in body &&
+            typeof body.text === "string"
+          ) {
+            savedElsewhere(body.text);
+          }
+          return answered("worker");
+        };
+        await pickRole("Worker");
+        await openPart("Worker");
+        await userEvent.click(await screen.findByRole("button", { name: "Edit rule ask" }));
+        const submitted = "First version of the rule.";
+        fireEvent.change(screen.getByRole("textbox", { name: "Rule ask: text" }), {
+          target: { value: submitted },
+        });
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        await vi.waitFor(() => expect(writes().at(0)?.body).toMatchObject({ text: submitted }));
+
+        if (reopened) {
+          await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+          await userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+        }
+        const example = screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Pass: the rule followed",
+        });
+        const newer = `${example.value} More.`;
+        fireEvent.change(example, { target: { value: newer } });
+        await act(async () => first.release());
+
+        const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+        await vi.waitFor(() => expect(save.disabled).toBe(false));
+        expect(screen.getByRole("textbox", { name: "Rule ask: text" })).toHaveProperty(
+          "value",
+          submitted,
+        );
+        expect(example.value).toBe(newer);
+        await userEvent.click(save);
+        await vi.waitFor(() =>
+          expect(writes().at(1)?.body).toMatchObject({
+            examples: expect.arrayContaining([expect.objectContaining({ text: newer })]),
+          }),
+        );
+        expect(writes().at(1)?.body).not.toHaveProperty("text");
+      },
+    );
+
+    it.each([
+      { advance: false, conflict: false, edit: "fail", scenario: "reopened" },
+      { advance: true, conflict: false, edit: "fail", scenario: "reopened on a newer revision" },
+      {
+        advance: false,
+        conflict: false,
+        edit: "padded-local",
+        scenario: "reopened with whitespace",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "padded-agreement",
+        scenario: "reopened with the same change plus whitespace",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "padded-base",
+        scenario: "acknowledging a whitespace-only change to the reopened editor's changed row",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "blank-appended",
+        scenario: "a blank appended before submitting",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "blank-reopened",
+        scenario: "a blank appended after reopening",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "blank-next-save",
+        scenario: "a blank appended while saving that remains aligned on the next save",
+      },
+      {
+        advance: false,
+        conflict: true,
+        edit: "replace-submitted",
+        scenario: "a row replaced before submitting and a blank appended",
+      },
+      { advance: false, conflict: true, edit: "pass", scenario: "reopened with an overlap" },
+      { advance: false, conflict: true, edit: "replace", scenario: "reopened with a replaced row" },
+      { advance: false, conflict: false, edit: "undo", scenario: "undone in the same editor" },
+    ])("settles acknowledged examples ($scenario)", async ({ advance, edit, conflict }) => {
+      const first = holdResponse();
+      let reply = first;
+      written = async ({ body }) => {
+        await reply.promise;
+        const worker = texts.worker as PartV1;
+        if (typeof body !== "object" || body === null || !("examples" in body)) {
+          throw new Error("Expected an examples edit");
+        }
+        const examples = zExampleV1.array().parse(body.examples);
+        const text = "text" in body && typeof body.text === "string" ? body.text : undefined;
+        const revision = worker.part.revision + 1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision },
+            rules: worker.rules.map((r) =>
+              r.id === "ask" ? { ...r, examples, template: text ?? r.template } : r,
+            ),
+          },
+        };
+        return answered("worker", revision);
+      };
+      if (edit === "padded-base") {
+        const worker = texts.worker as PartV1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            rules: worker.rules.map((r) =>
+              r.id === "ask"
+                ? {
+                    ...r,
+                    examples: r.examples.map((e) =>
+                      e.kind === "fail" ? { ...e, text: `${e.text} ` } : e,
+                    ),
+                  }
+                : r,
+            ),
+          },
+        };
+      }
+      await pickRole("Worker");
+      await openPart("Worker");
+      const open = () => userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+      const pass = () =>
+        screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Pass: the rule followed" });
+      const failRows = () =>
+        screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: "Fail: the rule broken" });
+      const fail = () => {
+        const first = failRows()[0];
+        if (!first) {
+          throw new Error("Missing first fail example");
+        }
+        return first;
+      };
+      const text = () => screen.getByRole("textbox", { name: "Rule ask: text" });
+      await open();
+      const originalPass = pass().value;
+      const originalFail = fail().value;
+      const submittedPass = "The spec leaves the limit open: choose a safe value.";
+      const submittedText = "Decide reversible choices and record them.";
+      fireEvent.change(pass(), { target: { value: submittedPass } });
+      fireEvent.change(text(), { target: { value: submittedText } });
+      const addFail = () =>
+        userEvent.click(screen.getByRole("button", { name: "Add a fail example" }));
+      const removeFail = () =>
+        userEvent.click(screen.getByRole("button", { name: "Remove the fail example 2" }));
+      if (edit === "replace-submitted") {
+        await removeFail();
+        await addFail();
+        fireEvent.change(fail(), { target: { value: originalFail } });
+      }
+      if (edit === "blank-appended" || edit === "replace-submitted") {
+        await addFail();
+      }
+      if (advance) {
+        const worker = texts.worker as PartV1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision: worker.part.revision + 1 },
+            rules: worker.rules.map((r) =>
+              r.id === "ticket" ? { ...r, template: "An unrelated rule changed." } : r,
+            ),
+          },
+        };
+      }
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() =>
+        expect(writes()[0]?.body).toMatchObject({
+          confirm: { revision: advance ? 4 : 3 },
+          examples: [
+            { kind: "pass", text: submittedPass },
+            { kind: "fail", text: originalFail.trim() },
+          ],
+        }),
+      );
+      if (advance) {
+        await screen.findByText("An unrelated rule changed.");
+      }
+
+      if (edit !== "undo" && edit !== "blank-next-save") {
+        await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await open();
+        expect(pass().value).toBe(originalPass);
+      }
+      const newer = "The second edit.";
+      if (edit === "replace") {
+        await removeFail();
+        await addFail();
+      }
+      if (edit === "padded-local" || edit === "padded-agreement") {
+        fireEvent.change(pass(), {
+          target: { value: `${edit === "padded-local" ? originalPass : submittedPass} ` },
+        });
+      }
+      if (edit === "undo" || edit === "pass") {
+        fireEvent.change(pass(), { target: { value: edit === "undo" ? originalPass : newer } });
+      } else {
+        fireEvent.change(fail(), { target: { value: newer } });
+      }
+      const blank = edit === "blank-reopened" || edit === "blank-next-save";
+      if (blank) {
+        await addFail();
+      }
+      await act(async () => first.release());
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+      if (conflict) {
+        await vi.waitFor(() => expect(text()).toHaveProperty("value", submittedText));
+        expect(screen.getByText("Changed since you opened it")).toBeTruthy();
+        expect(save.disabled).toBe(true);
+        expect(edit === "pass" ? pass().value : fail().value).toBe(newer);
+        expect(writes()).toHaveLength(1);
+        return;
+      }
+
+      await vi.waitFor(() => expect(save.disabled).toBe(false));
+      expect(text()).toHaveProperty("value", submittedText);
+      const expected = [
+        { kind: "pass", text: edit === "undo" ? originalPass : submittedPass },
+        { kind: "fail", text: edit === "undo" ? originalFail : newer },
+      ];
+      expect([pass().value, fail().value]).toEqual(expected.map((example) => example.text));
+      if (blank) {
+        expect(failRows().map(({ value }) => value)).toEqual([newer, ""]);
+      }
+      const second = holdResponse();
+      if (edit === "blank-next-save") {
+        reply = second;
+      }
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(writes()[1]?.body).toMatchObject({
+          confirm: { revision: advance ? 5 : 4 },
+          examples: expected,
+        }),
+      );
+      expect(writes()[1]?.body).not.toHaveProperty("text");
+
+      if (edit === "blank-next-save") {
+        await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await open();
+        expect(fail().value).toBe(originalFail);
+        const thirdPass = "The third, independently edited example.";
+        fireEvent.change(pass(), { target: { value: thirdPass } });
+        await act(async () => second.release());
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect([pass().value, fail().value]).toEqual([thirdPass, newer]);
+        expect(screen.queryByText("Changed since you opened it")).toBeNull();
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        await vi.waitFor(() =>
+          expect(writes()[2]?.body).toMatchObject({
+            confirm: { revision: 5 },
+            examples: [
+              { kind: "pass", text: thirdPass },
+              { kind: "fail", text: newer },
+            ],
+          }),
+        );
+      }
+    });
+
+    it("keeps a move back to the original position picked during a save", async () => {
+      const first = holdResponse();
+      written = async ({ body }) => {
+        await first.promise;
+        const worker = texts.worker as PartV1;
+        if (typeof body !== "object" || body === null || !("place" in body)) {
+          throw new Error("Expected a move");
+        }
+        const place = zRulePlaceV1.parse(body.place);
+        const revision = worker.part.revision + 1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision },
+            rules: worker.rules.map((r) => (r.id === "red-ci" ? { ...r, place } : r)),
+          },
+        };
+        return answered("worker", revision);
+      };
+      await pickRole("Worker");
+      await openPart("Worker");
+      await userEvent.click(await screen.findByRole("button", { name: "Edit rule red-ci" }));
+      const place = screen.getByRole("combobox", { name: "Read in the part" });
+      expect(place).toHaveProperty("value", "shipped");
+      await userEvent.selectOptions(place, "first");
+      const save = screen.getByRole("button", { name: "Save" });
+      await userEvent.click(save);
+      await vi.waitFor(() => expect(writes()[0]?.body).toMatchObject({ place: { at: "first" } }));
+
+      await userEvent.selectOptions(place, "shipped");
+      await act(async () => first.release());
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(place).toHaveProperty("value", "shipped");
+      expect(save).toHaveProperty("disabled", false);
+      expect(screen.queryByText("Changed since you opened it")).toBeNull();
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(writes()[1]).toMatchObject({
+          body: { confirm: { revision: 4 }, place: { at: "shipped" } },
+          path: "/api/parts/worker/rules/red-ci",
+        }),
+      );
+    });
+
     it("refuses a block's draft typed over a text saved since, and drops it on demand", async () => {
       await pickRole("Worker");
       await openPart("Worker");
@@ -684,6 +1080,86 @@ describe("Settings → Roles", () => {
       method: "POST",
       path: "/api/parts/worker/rules",
     });
+  });
+
+  it("locks only the new rule's form during a delayed add, then shows the saved rule", async () => {
+    const addResponse = holdResponse();
+    preview = ({ params }) => ({
+      ...blastOf(params.id ?? "", "cite-sources"),
+      confirm: { revision: 3, roles: ["worker"] },
+    });
+    written = async () => {
+      await addResponse.promise;
+      const worker = texts.worker as PartV1;
+      texts = {
+        ...texts,
+        worker: {
+          ...worker,
+          part: { ...worker.part, revision: 4 },
+          rules: [
+            ...worker.rules,
+            {
+              active: true,
+              baseMoved: false,
+              edited: false,
+              examples: [{ kind: "pass", text: "A link per claim." }],
+              generated: null,
+              id: "cite-sources",
+              origin: "workspace",
+              part: "worker",
+              place: { at: "shipped" },
+              repoTemplate: null,
+              template: "Cite your sources.",
+              text: "Cite your sources.",
+              when: "always",
+            },
+          ],
+        },
+      };
+      return answered("worker");
+    };
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Add a rule" }));
+    const id = screen.getByRole("textbox", { name: /^Id: lowercase/u });
+    const text = screen.getByRole("textbox", { name: "New rule: text" });
+    await userEvent.type(id, "cite-sources");
+    await userEvent.type(text, "Cite your sources.");
+    await userEvent.click(screen.getByRole("button", { name: "Add a pass example" }));
+    const example = screen.getByRole("textbox", { name: "Pass: the rule followed" });
+    await userEvent.type(example, "A link per claim.");
+    await userEvent.click(screen.getByRole("button", { name: "Add the rule" }));
+    await vi.waitFor(() => expect(writes()[0]?.path).toBe("/api/parts/worker/rules"));
+
+    await userEvent.type(text, " Newer text.");
+    expect(text).toHaveProperty("value", "Cite your sources.");
+    await userEvent.type(example, " Newer example.");
+    expect(example).toHaveProperty("value", "A link per claim.");
+    await userEvent.type(id, "-again");
+    expect(id).toHaveProperty("value", "cite-sources");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Read in the part" }),
+      "first",
+    );
+    expect(screen.getByRole("combobox", { name: "Read in the part" })).toHaveProperty(
+      "value",
+      "shipped",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(text).toBe(screen.getByRole("textbox", { name: "New rule: text" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+    expect(screen.getByRole("textbox", { name: "Rule ask: text" })).toBeTruthy();
+
+    await pickRole("Orchestrator");
+    await pickRole("Worker");
+    const reopened = await screen.findByRole("textbox", { name: "New rule: text" });
+    await userEvent.type(reopened, " After returning.");
+    expect(reopened).toHaveProperty("value", "Cite your sources.");
+
+    await act(async () => addResponse.release());
+    expect(await screen.findByRole("button", { name: "Add a rule" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit rule cite-sources" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "New rule: text" })).toBeNull();
   });
 
   it("lists, name by name, what a role is allowed and not: its servers and skills under their setting, then its verbs", async () => {
@@ -867,6 +1343,24 @@ describe("Settings → Roles", () => {
       await vi.waitFor(() =>
         expect(modelWrites().at(-1)?.body).toEqual({ effort: "xhigh", model: null }),
       );
+    });
+
+    it("leaves another workspace's cached roles alone when a model write lands", async () => {
+      const key = getApiRolesQueryKey({ query: { project: "/test/other" } });
+      const other = {
+        roles: ROLES.roles.map((r) =>
+          r.role === "worker" ? { ...r, model: { ...r.model, effort: "high" as const } } : r,
+        ),
+      };
+      queryClient.setQueryData(key, other);
+
+      const worker = await modelTab("Worker");
+      await pick(worker, "Model", /^Two/u);
+      await vi.waitFor(() => expect(shown(worker, "Model")).toBe("Two"));
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(queryClient.getQueryData(key)).toEqual(other);
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     });
 
     it("says a refused write and keeps the role's stored model", async () => {
@@ -1166,6 +1660,50 @@ describe("Settings → Roles", () => {
     expect(screen.queryByRole("textbox", { name: "Rule ask: text" })).toBeNull();
   });
 
+  it.each([
+    { label: "roles", holdRoles: true },
+    { label: "preview", holdRoles: false },
+  ])("cancels a promotion waiting for $label", async ({ holdRoles }) => {
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Make shared…" }));
+    const form = await screen.findByRole("dialog", { name: "Make part of “Worker” shared" });
+    await userEvent.click(await within(form).findByRole("checkbox", { name: "ask" }));
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Title/u }), {
+      target: { value: "Ask basics" },
+    });
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Id:/u }), {
+      target: { value: "ask-basics" },
+    });
+
+    const preflight = holdResponse();
+    const priorReads = rolesReads();
+    if (holdRoles) {
+      rolesAnswer = async () => {
+        await preflight.promise;
+        return { roles };
+      };
+    } else {
+      preview = async () => {
+        await preflight.promise;
+        return blastOf("worker", "ask");
+      };
+    }
+    await userEvent.click(within(form).getByRole("button", { name: "Preview" }));
+    await vi.waitFor(() =>
+      holdRoles
+        ? expect(rolesReads()).toBeGreaterThan(priorReads)
+        : expect(previews()).toHaveLength(1),
+    );
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    await act(async () => preflight.release());
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(previews()).toHaveLength(holdRoles ? 0 : 1);
+    expect(screen.queryByRole("dialog", { name: /^Make “Ask basics” a shared/u })).toBeNull();
+    expect(writes()).toHaveLength(0);
+  });
+
   it("places a promoted part from the stacks read right before its preview, not the ones on screen", async () => {
     await pickRole("Worker");
     await openPart("Worker");
@@ -1263,6 +1801,34 @@ describe("Settings → Roles", () => {
     expect(within(overview).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(row).getByRole("button", { name: "Delegate to omp" }));
     expect(await screen.findByRole("region", { name: "Delegate to omp" })).toBeTruthy();
+  });
+
+  it("does not create or open a shared part after cancelling its role lookup", async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "New shared part" }));
+    const form = await screen.findByRole("dialog", { name: "New shared part" });
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Id:/u }), {
+      target: { value: "house-style" },
+    });
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Title/u }), {
+      target: { value: "House style" },
+    });
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Worker" }));
+
+    const lookup = holdResponse();
+    const priorReads = rolesReads();
+    rolesAnswer = async () => {
+      await lookup.promise;
+      return { roles };
+    };
+    await userEvent.click(within(form).getByRole("button", { name: "Create" }));
+    await vi.waitFor(() => expect(rolesReads()).toBeGreaterThan(priorReads));
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    await act(async () => lookup.release());
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(writes()).toHaveLength(0);
+    expect(screen.queryByRole("dialog", { name: "New shared part" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "House style" })).toBeNull();
   });
 
   it("creates an empty shared part for the roles picked and opens its page", async () => {

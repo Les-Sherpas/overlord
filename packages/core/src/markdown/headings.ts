@@ -23,11 +23,30 @@ export function slugOf(words: string): string {
     .replace(/\s/gu, "-");
 }
 
-/** Marks each heading of a hast tree with its slug (`ANCHOR_ATTR`), in place. */
-export function markHeadings(node: HastNode): void {
-  if (node.type === "element" && /^h[1-6]$/u.test(node.tagName ?? "")) {
-    node.properties = { ...node.properties, dataAnchor: slugOf(textOf(node)) };
-    return;
+/** Marks each heading of a hast tree with a slug unique within that document, in place. */
+export function markHeadings(root: HastNode): void {
+  const headings: { node: HastNode; base: string }[] = [];
+  const nextSuffix = new Map<string, number>();
+  const collect = (node: HastNode): void => {
+    if (node.type === "element" && /^h[1-6]$/u.test(node.tagName ?? "")) {
+      const base = slugOf(textOf(node));
+      headings.push({ base, node });
+      nextSuffix.set(base, 0);
+      return;
+    }
+    node.children?.forEach(collect);
+  };
+  collect(root);
+  for (const { base, node } of headings) {
+    let slug = base;
+    let suffix = nextSuffix.get(base) ?? 0;
+    if (suffix > 0) {
+      // Reserve every literal fragment, including those from headings later in the document.
+      do {
+        slug = `${base}-${suffix++}`;
+      } while (nextSuffix.has(slug));
+    }
+    nextSuffix.set(base, suffix === 0 ? 1 : suffix);
+    node.properties = { ...node.properties, dataAnchor: slug };
   }
-  node.children?.forEach(markHeadings);
 }

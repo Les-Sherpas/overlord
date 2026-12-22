@@ -209,10 +209,11 @@ describe("the right dock", () => {
     const sockets: string[] = [];
     vi.stubGlobal(
       "WebSocket",
-      class {
+      class extends EventTarget {
         static readonly OPEN = 1;
         readyState = 0;
         constructor(url: string) {
+          super();
           sockets.push(url);
         }
         send() {}

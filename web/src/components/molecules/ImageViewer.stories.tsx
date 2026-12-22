@@ -1,11 +1,15 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useEffect, useState } from "react";
 import { expect, waitFor, within } from "storybook/test";
 import { ViewableImage } from "./ImageViewer";
 
-/** A picture of `w`×`h` as an SVG data URI: a gradient and its size written on it. */
+/** A picture of `w`×`h`: a gradient and its size written on it. */
+function svg(w: number, h: number): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><linearGradient id="g"><stop offset="0" stop-color="gray"/><stop offset="1" stop-color="silver"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><text x="5%" y="50%" font-size="${Math.round(Math.min(w, h) / 6)}" fill="white" font-family="sans-serif">${w}×${h}</text></svg>`;
+}
+
 function picture(w: number, h: number): string {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><linearGradient id="g"><stop offset="0" stop-color="gray"/><stop offset="1" stop-color="silver"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><text x="5%" y="50%" font-size="${Math.round(Math.min(w, h) / 6)}" fill="white" font-family="sans-serif">${w}×${h}</text></svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg(w, h))}`;
 }
 
 const meta = {
@@ -52,4 +56,26 @@ export const Small: Story = {
 /** A tall picture fits by its height. */
 export const Tall: Story = {
   args: { children: inline(picture(600, 2400)), name: "Long page", src: picture(600, 2400) },
+};
+
+/** An object URL like an artifact diagram: opens at its original size and downloads as SVG. */
+export const BlobDiagram: Story = {
+  args: Tall.args,
+  render: function BlobDiagram() {
+    const [src, setSrc] = useState<string | null>(null);
+    useEffect(() => {
+      const url = URL.createObjectURL(new Blob([svg(600, 2400)], { type: "image/svg+xml" }));
+      setSrc(url);
+      return () => URL.revokeObjectURL(url);
+    }, []);
+    return (
+      <>
+        {src !== null && (
+          <ViewableImage name="Project diagram" src={src}>
+            {inline(src)}
+          </ViewableImage>
+        )}
+      </>
+    );
+  },
 };

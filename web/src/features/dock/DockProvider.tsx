@@ -45,11 +45,13 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { FileOpener } from "@/components/atoms/FileLink";
+import { cancelHeldAnswers } from "@/features/readers/heldAnswers";
 import { browserStore } from "@/lib/storage";
 import { useIsMobile } from "@/lib/useIsMobile";
 import { useWidth } from "@/lib/useWidth";
@@ -143,6 +145,8 @@ export type DockApi = {
     readonly open: (item: DockItem) => void;
     /** Refreshes an open item's title and icons. */
     readonly sync: (item: DockItem) => void;
+    /** Replaces an open item's identity without revealing the dock or showing a background tab. */
+    readonly replace: (key: ItemTab, item: DockItem) => void;
     /** Closes the item's tab, and tells the page that opened it when it is the one it shows. */
     readonly close: (key: ItemTab) => void;
     /** Closes every tab of `kind`: its page is gone. */
@@ -318,6 +322,33 @@ export function useCiteSink(session: string): CiteSink | null {
   return useDockCites().citeChannels.get(session)?.cite ?? null;
 }
 
+/** Answers belong to open dock tabs, not to the column or sheet currently rendering them. */
+function useReaderHoldLifetime(
+  { mode, state, visible }: Pick<DockApi, "mode" | "state" | "visible">,
+  enabled: boolean,
+): void {
+  const blockersOpen = state.readers.blockers !== undefined;
+  const questionsOpen = state.readers.questions !== undefined;
+  const previous = useRef({ blockersOpen, mode, questionsOpen, visible });
+  useLayoutEffect(() => {
+    const was = previous.current;
+    previous.current = { blockersOpen, mode, questionsOpen, visible };
+    // A fit change also changes visibility, without dismissing the dock's work.
+    if (was.mode === mode && was.visible && !visible) {
+      cancelHeldAnswers();
+    } else {
+      if (was.blockersOpen && !blockersOpen) {
+        cancelHeldAnswers("blockers");
+      }
+      if (was.questionsOpen && !questionsOpen) {
+        cancelHeldAnswers("questions");
+      }
+    }
+  }, [blockersOpen, mode, questionsOpen, visible]);
+  // The shell's provider is keyed by workspace and outlives both dock presentations.
+  useLayoutEffect(() => (enabled ? () => cancelHeldAnswers() : undefined), [enabled]);
+}
+
 export function DockProvider({
   enabled = true,
   project,
@@ -365,6 +396,7 @@ export function DockProvider({
     url: { artifact: search.artifact ?? null, file: search.file, line: search.line },
     view: plugins.data,
   });
+  useReaderHoldLifetime(dock, enabled);
 
   const toggleFromKeyboard = useEffectEvent((event: KeyboardEvent) => {
     if (enabled && event.code === "KeyB" && event.altKey && (event.metaKey || event.ctrlKey)) {

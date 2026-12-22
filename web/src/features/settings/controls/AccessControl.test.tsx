@@ -104,6 +104,24 @@ describe("a role's MCP servers", () => {
     expect(screen.getByText(/Pick at least one server/u)).toBeTruthy();
   });
 
+  it("keeps the saved access when the last exception chip is removed", async () => {
+    mount("-slack");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove slack" }));
+    expect(writes).toEqual([]);
+    expect(
+      screen.getByText("Pick at least one server. The saved access still applies."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/every server is allowed/u)).toBeNull();
+  });
+
+  it("preserves stored exceptions when editing a mixed filter's allowed names", async () => {
+    mount("exa,-slack");
+    expect(await screen.findByRole("button", { name: "Remove slack" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("combobox", { name: /allowed/u }));
+    await userEvent.click(await screen.findByRole("option", { name: "hindsight" }));
+    expect(writes).toEqual(["exa,hindsight,-slack"]);
+  });
+
   it("turns allowed names into denied ones when the mode changes", async () => {
     mount("exa,slack");
     await userEvent.click(screen.getByRole("combobox", { name: /which/u }));

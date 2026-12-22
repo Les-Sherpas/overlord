@@ -30,14 +30,15 @@ function shownBy(filter: CentreFilter, entry: NoticeEntry): boolean {
   }
 }
 
-/** The centre's sections for `filter` at `now`, newest first: a receipt with no Details is never kept. */
+/** The centre's filtered sections, newest first; interacting rows can stay visible after they are read. */
 export function centreOf(
   entries: readonly NoticeEntry[],
   filter: CentreFilter,
   now: number,
+  keepVisible?: (id: number) => boolean,
 ): readonly CentreSection[] {
   const listed = entries
-    .filter((e) => !isFleeting(e) && shownBy(filter, e))
+    .filter((e) => !isFleeting(e) && (shownBy(filter, e) || keepVisible?.(e.id)))
     .toSorted((a, b) => b.last - a.last);
   const groups = new Map<
     string,

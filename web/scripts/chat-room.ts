@@ -9,6 +9,7 @@
  * Questions button, one tap to open the dock's Questions tab (beside the chat at the desk, measured again there) and one
  * back to the whole chat, which gets its width back. On a phone, with an iOS keyboard up, Send
  * stays above it, uncovered, with no tab bar, and one tap sends.
+ * A touch device with a wide screen also keeps the model glyph in a 320px composer column.
  * Exits non-zero naming every case and measure that failed.
  */
 import { join } from "node:path";
@@ -69,7 +70,8 @@ const FAKE_IOS_VIEWPORT = `(() => {
 async function keyboardUp(page: Page): Promise<string[]> {
   const box = page.locator("[data-composer] textarea");
   await box.tap();
-  await box.fill("Ship it");
+  const draft = "Send from the phone with the keyboard open.";
+  await box.fill(draft);
   // `__keyboard` is FAKE_IOS_VIEWPORT's, in the page: an expression, so no type is claimed for it here.
   await page.evaluate(`window.__keyboard(${KEYBOARD_PX})`);
   await page.waitForTimeout(300);
@@ -106,6 +108,14 @@ async function keyboardUp(page: Page): Promise<string[]> {
     const focused = await box.evaluate((el) => document.activeElement === el);
     if (!focused) {
       out.push("tapping Send took the focus from the message box");
+    }
+    const sent = page.getByRole("log").locator('[data-sent="sent"]').getByText(draft, {
+      exact: true,
+    });
+    try {
+      await sent.waitFor({ timeout: 5_000 });
+    } catch (error) {
+      out.push(`one tap did not send the typed message to the conversation: ${String(error)}`);
     }
   }
   return out;
@@ -348,11 +358,34 @@ async function afterwards(page: Page, touch: boolean): Promise<string[]> {
   return (await spinoffHoldsRoom(page)).map((p) => `with a spin-off open: ${p}`);
 }
 
+async function checkNarrowTouchModelChip(page: Page, url: URL): Promise<void> {
+  const name = "320px model chip on a wide touch viewport";
+  await page.goto(`${url}iframe.html?id=organisms-chat-modelchip--narrow&viewMode=story`);
+  if (!(await page.evaluate(() => matchMedia("(pointer: coarse)").matches))) {
+    throw new Error(`${name}: browser did not emulate a coarse pointer`);
+  }
+  const glyph = page
+    .getByRole("button", { name: /Change model and thinking/u })
+    .locator("svg.lucide-cpu");
+  await glyph.waitFor({ state: "visible", timeout: 5000 });
+  console.log(`ok   ${name}`);
+}
+
 async function main(dir: string): Promise<number> {
   const server = serveStorybook(dir);
   const browser = await chromium.launch();
   const failed: string[] = [];
   try {
+    const touchPage = await browser.newPage({
+      hasTouch: true,
+      isMobile: true,
+      viewport: { height: 900, width: 1024 },
+    });
+    try {
+      await checkNarrowTouchModelChip(touchPage, server.url);
+    } finally {
+      await touchPage.close();
+    }
     for (const { story, sizes, touch } of CASES) {
       for (const size of sizes) {
         const context = await browser.newContext({

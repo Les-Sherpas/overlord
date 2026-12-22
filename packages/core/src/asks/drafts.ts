@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { StringStore } from "../stringStore";
+import { z } from "zod";
 import { type AskPart, parseAsk } from "./parseForm";
 
 /**
@@ -21,6 +21,9 @@ export function dropSettledDrafts(project: string, live: readonly { readonly id:
       kept.delete(id);
     }
   }
+  if (kept.size === 0) {
+    drafts.delete(project);
+  }
 }
 
 /** The parts the owner left in ask `id`'s form, or undefined when none were touched. */
@@ -31,6 +34,20 @@ export function peekAskDraft(project: string, id: number): readonly AskPart[] | 
 /** Forgets every draft, as signing out does. */
 export function clearDrafts(): void {
   drafts.clear();
+}
+
+/** An edited ask form lives only in this page until carried. */
+export function hasAskDrafts(): boolean {
+  return drafts.size > 0;
+}
+
+function keep(project: string, id: number, parts: readonly AskPart[]): void {
+  let kept = drafts.get(project);
+  if (kept === undefined) {
+    kept = new Map();
+    drafts.set(project, kept);
+  }
+  kept.set(id, parts);
 }
 
 /**
@@ -57,49 +74,91 @@ export function useAskDraft(
   );
   const setPart = (at: number, next: AskPart) => {
     const nextParts = parts.map((p, i) => (i === at ? next : p));
-    let kept = drafts.get(project);
-    if (kept === undefined) {
-      kept = new Map();
-      drafts.set(project, kept);
-    }
-    kept.set(ask.id, nextParts);
+    keep(project, ask.id, nextParts);
     setParts(nextParts);
   };
   const drop = () => {
-    drafts.get(project)?.delete(ask.id);
+    const kept = drafts.get(project);
+    kept?.delete(ask.id);
+    if (kept?.size === 0) {
+      drafts.delete(project);
+    }
   };
   return { drop, parts, setPart };
 }
 
-/** Where `carryAskDrafts` writes in the tab's store. */
-const CARRY_KEY = "overlord.ask-carry";
+const zAskPart = z.discriminatedUnion("kind", [
+  z.object({
+    choices: z.array(
+      z.object({
+        checked: z.boolean(),
+        disabled: z.boolean(),
+        label: z.string(),
+        value: z.string(),
+      }),
+    ),
+    kind: z.literal("choice"),
+    label: z.string(),
+    multi: z.boolean(),
+    name: z.string(),
+    other: z.object({ checked: z.boolean(), text: z.string() }).exactOptional(),
+    preset: z.boolean().exactOptional(),
+    required: z.boolean(),
+    source: z.enum(["group", "select"]),
+  }),
+  z.object({
+    detail: z.string(),
+    kind: z.literal("card"),
+    label: z.string(),
+    name: z.string(),
+    value: z.boolean().nullable(),
+  }),
+  z.object({
+    kind: z.enum(["text", "number", "email", "url", "textarea"]),
+    label: z.string(),
+    max: z.number().nullable(),
+    maxlength: z.number().nullable(),
+    min: z.number().nullable(),
+    minlength: z.number().nullable(),
+    name: z.string(),
+    pattern: z.string().nullable(),
+    required: z.boolean(),
+    value: z.string(),
+  }),
+  z.object({ kind: z.literal("hidden"), name: z.string(), value: z.string() }),
+  z.object({
+    heading: z.boolean(),
+    kind: z.literal("prose"),
+    markdown: z.string().exactOptional(),
+    text: z.string(),
+  }),
+]);
 
-/** Writes every ask draft into `tab` (a store that lives as long as the tab) for the next page's `restoreAskDrafts`. */
-export function carryAskDrafts(tab: StringStore): boolean {
-  const all = [...drafts].flatMap(([project, asks]) =>
+type CarriedAsk = {
+  readonly id: number;
+  readonly parts: readonly AskPart[];
+  readonly project: string;
+};
+
+const zCarried = z.object({ id: z.int(), parts: z.array(zAskPart), project: z.string() });
+
+/** A snapshot of every edited ask form for the next page. */
+export function carryAskDrafts(): readonly CarriedAsk[] {
+  return [...drafts].flatMap(([project, asks]) =>
     [...asks].map(([id, parts]) => ({ id, parts, project })),
   );
-  return tab.write(CARRY_KEY, JSON.stringify(all));
 }
 
-/** Takes back the ask drafts the page before carried in `tab`, once. */
-export function restoreAskDrafts(tab: StringStore): void {
-  const raw = tab.read(CARRY_KEY);
-  tab.write(CARRY_KEY, null);
-  if (raw === null) {
+/** Restores valid forms, dropping incompatible or corrupted drafts rather than partially restoring a form. */
+export function restoreAskDrafts(value: unknown): void {
+  if (!Array.isArray(value)) {
     return;
   }
-  const carried = JSON.parse(raw) as {
-    readonly id: number;
-    readonly parts: AskPart[];
-    readonly project: string;
-  }[];
-  for (const { id, parts, project } of carried) {
-    let kept = drafts.get(project);
-    if (kept === undefined) {
-      kept = new Map();
-      drafts.set(project, kept);
+  for (const entry of value) {
+    const parsed = zCarried.safeParse(entry);
+    if (parsed.success) {
+      const { id, parts, project } = parsed.data;
+      keep(project, id, parts);
     }
-    kept.set(id, parts);
   }
 }

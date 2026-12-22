@@ -1,9 +1,14 @@
 import type { UsageStatus } from "@overlord/api/client/types.gen";
+import {
+  zPatchApiMimicAccountsByIdBody,
+  zPostApiMimicAccountsSignInFinishBody,
+  zPutApiMimicAccountsOrderBody,
+} from "@overlord/api/client/zod.gen";
 import { usageStatusQuery } from "@overlord/api/usage/query";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { QueryClient } from "@tanstack/react-query";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { NEVER_ANSWERED } from "../../../.storybook/app";
+import { type Api, NEVER_ANSWERED } from "../../../.storybook/app";
 import { Usage } from "./Usage";
 
 const PROJECT = "/test/workspace";
@@ -155,7 +160,7 @@ const FOUR: UsageStatus = {
  * scrolls inside the details while the line and the chart stay put.
  */
 const LABELS = ["Work", "Perso", "Acme team", "Lab", "Spare", "Night", "Ops", "Archive"];
-const POOL: UsageStatus = {
+const POOL = {
   at: NOW,
   status: {
     accounts: LABELS.map((label, i) => ({ enabled: label !== "Archive", id: `${i + 1}`, label })),
@@ -176,19 +181,87 @@ const POOL: UsageStatus = {
       projection: { at: NOW + 20 * HOUR, state: "ready", usedPctAtReset: 70 },
     },
   },
-};
+} satisfies UsageStatus;
+
+const POOL_USAGE = new Map(POOL.status.usage.accounts.map((row) => [row.key, row]));
+
+function poolStatus(accounts: typeof POOL.status.accounts): UsageStatus {
+  return {
+    ...POOL,
+    status: {
+      ...POOL.status,
+      accounts,
+      usage: {
+        ...POOL.status.usage,
+        accounts: accounts.flatMap(({ id, enabled, label }) => {
+          const row = POOL_USAGE.get(`acct-${id}`);
+          return enabled && row !== undefined ? [{ ...row, label }] : [];
+        }),
+      },
+    },
+  };
+}
+
+function manageAccountsApi(): Api {
+  let accounts = POOL.status.accounts.map((account) => ({
+    ...account,
+    label: POOL_USAGE.get(`acct-${account.id}`)?.label ?? account.label,
+  }));
+  let nextId = accounts.length + 1;
+  const current = () => Response.json(poolStatus(accounts));
+
+  function registerAccount(id: string): void {
+    const path = `/api/mimic/accounts/${id}`;
+    routes[`DELETE ${path}`] = () => {
+      accounts = accounts.filter((account) => account.id !== id);
+      delete routes[`DELETE ${path}`];
+      delete routes[`PATCH ${path}`];
+      return current();
+    };
+    routes[`PATCH ${path}`] = async (request: Request) => {
+      const { enabled, label } = zPatchApiMimicAccountsByIdBody.parse(await request.json());
+      accounts = accounts.map((account) =>
+        account.id === id
+          ? { id, enabled: enabled ?? account.enabled, label: label ?? account.label }
+          : account,
+      );
+      return current();
+    };
+  }
+
+  const routes: Record<string, unknown> = {
+    "GET /api/usage/status": current,
+    "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
+    "POST /api/mimic/accounts/sign-in/finish": async (request: Request) => {
+      const { label } = zPostApiMimicAccountsSignInFinishBody.parse(await request.json());
+      const id = String(nextId++);
+      accounts = [...accounts, { id, enabled: true, label: label ?? "Anthropic" }];
+      registerAccount(id);
+      return current();
+    },
+    "PUT /api/mimic/accounts/order": async (request: Request) => {
+      const { ids } = zPutApiMimicAccountsOrderBody.parse(await request.json());
+      const byId = new Map(accounts.map((account) => [account.id, account]));
+      const ordered = ids.flatMap((id) => {
+        const account = byId.get(id);
+        byId.delete(id);
+        return account === undefined ? [] : [account];
+      });
+      if (byId.size !== 0 || ordered.length !== ids.length) {
+        return Response.json({ error: "Expected each account once" }, { status: 400 });
+      }
+      accounts = ordered;
+      return current();
+    },
+  };
+  for (const { id } of accounts) {
+    registerAccount(id);
+  }
+  return routes;
+}
 
 export const ManageAccountsOpen: Story = {
-  parameters: {
-    api: {
-      "DELETE /api/mimic/accounts/:id": POOL,
-      "GET /api/usage/status": POOL,
-      "PATCH /api/mimic/accounts/:id": POOL,
-      "PUT /api/mimic/accounts/order": POOL,
-      "POST /api/mimic/accounts/sign-in": { url: "https://claude.example/oauth/authorize" },
-      "POST /api/mimic/accounts/sign-in/finish": POOL,
-    },
-  },
+  parameters: { api: manageAccountsApi },
   play: async ({ canvasElement }) => {
     await userEvent.click(
       await within(canvasElement).findByRole("button", { name: /Subscription Usage/u }),

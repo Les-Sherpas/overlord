@@ -5,9 +5,24 @@ import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { posted } from "@/test/notices";
 import { NotifyLayer } from "./NotifyLayer";
 import { NoPopUpOverChat } from "./PopUp";
+import { WorkSlot } from "./WorkSlot";
 
 const signOutFailed = () =>
   postFailure("Couldn't sign out", "The network dropped the request.", { area: "Account" });
+
+function workView(host: "floating" | "composer" | "modal") {
+  return (
+    <>
+      <section aria-label="Composer">{host === "floating" ? null : <WorkSlot />}</section>
+      {host === "modal" ? (
+        <section aria-label="Modal workspace">
+          <WorkSlot preferred />
+        </section>
+      ) : null}
+      <NotifyLayer />
+    </>
+  );
+}
 
 describe("what pops up", () => {
   it("shows a failure the owner caused as an alert, with its kind line, title and body", () => {
@@ -183,6 +198,84 @@ describe("the work lines", () => {
     act(() => void vi.advanceTimersByTime(1_300));
     expect(screen.queryByTestId("notify-receipt")).toBeNull();
     expect(posted()).toEqual([]);
+  });
+
+  it("expires a receipt on schedule even after moving through the composer", () => {
+    const mounted = render(workView("floating"));
+    act(() => void postNotice({ area: "Files", kind: "success", title: "Path copied" }));
+    act(() => void vi.advanceTimersByTime(600));
+    mounted.rerender(workView("composer"));
+    const host = screen.getByRole("region", { name: "Composer" });
+    expect(within(host).getByTestId("notify-receipt")).toBe(screen.getByTestId("notify-receipt"));
+    act(() => void vi.advanceTimersByTime(300));
+    mounted.rerender(workView("floating"));
+    expect(within(host).queryByTestId("notify-receipt")).toBeNull();
+    act(() => void vi.advanceTimersByTime(200));
+    expect(screen.getByTestId("notify-receipt")).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(150));
+    expect(screen.queryByTestId("notify-receipt")).toBeNull();
+  });
+
+  it("gives a repeated receipt a new display window", () => {
+    render(<NotifyLayer />);
+    const copied = { area: "Files", kind: "success", title: "Path copied" } as const;
+    act(() => void postNotice(copied));
+    act(() => void vi.advanceTimersByTime(900));
+    act(() => void postNotice(copied));
+    act(() => void vi.advanceTimersByTime(950));
+    expect(screen.getByTestId("notify-receipt").textContent).toContain("Path copied ×2");
+    act(() => void vi.advanceTimersByTime(350));
+    expect(screen.queryByTestId("notify-receipt")).toBeNull();
+  });
+
+  it("moves a paused Undo with the time it had left", async () => {
+    const mounted = render(workView("composer"));
+    act(() => {
+      postNotice({
+        area: "Todos",
+        kind: "success",
+        title: "Marked done",
+        undo: { ms: 10_000, run: () => undefined },
+      });
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    act(() => void vi.advanceTimersByTime(6_000));
+    await user.hover(screen.getByRole("button", { name: "Undo" }));
+    act(() => void vi.advanceTimersByTime(60_000));
+    mounted.rerender(workView("floating"));
+    act(() => void vi.advanceTimersByTime(3_900));
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(200));
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("keeps the fixed Undo deadline across hosts, including the preferred modal", async () => {
+    const run = vi.fn();
+    const mounted = render(workView("floating"));
+    const expiresAt = Date.now() + 6_000;
+    act(() => void vi.advanceTimersByTime(1_000));
+    act(() => {
+      postNotice({
+        area: "Answers",
+        kind: "success",
+        title: "Sending answer",
+        undo: { expiresAt, ms: 6_000, run },
+      });
+    });
+    act(() => void vi.advanceTimersByTime(2_000));
+    mounted.rerender(workView("composer"));
+    act(() => void vi.advanceTimersByTime(1_000));
+    mounted.rerender(workView("modal"));
+    const modal = screen.getByRole("region", { name: "Modal workspace" });
+    const undo = within(modal).getByRole("button", { name: "Undo" });
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).tab();
+    expect(document.activeElement).toBe(undo);
+    expect(screen.getAllByRole("button", { name: "Undo" })).toEqual([undo]);
+    act(() => void vi.advanceTimersByTime(1_900));
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(200));
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("draws work in flight as a line that its outcome replaces in place", () => {

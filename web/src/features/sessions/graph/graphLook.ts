@@ -51,12 +51,15 @@ export const LOOK_STROKE: Readonly<Record<DotLook, string>> = {
   warn: "var(--warn)",
 };
 
-/** The attention ring's colour; `info` (asking you) is drawn dashed, the others solid. */
-export const RING_STROKE: Readonly<Record<Attention, string>> = {
-  destructive: "var(--destructive)",
-  info: "var(--info)",
-  warn: "var(--warn)",
-};
+/** The attention rings drawn around tasks and shown in the legend. */
+export const ATTENTION_RINGS = {
+  destructive: { label: "down", stroke: "var(--destructive)", strokeDasharray: undefined },
+  info: { label: "asking you", stroke: "var(--info)", strokeDasharray: "3 2" },
+  warn: { label: "stuck", stroke: "var(--warn)", strokeDasharray: undefined },
+} satisfies Record<
+  Attention,
+  { readonly label: string; readonly stroke: string; readonly strokeDasharray?: string | undefined }
+>;
 
 /** Dash pattern per edge kind: a second cue besides the arrowhead. */
 export const EDGE_DASH: Readonly<Record<TaskGraphEdgeKind, string | undefined>> = {

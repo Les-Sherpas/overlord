@@ -2,8 +2,8 @@
  * Overlord's service worker: the app shell, and nothing else. `vite-plugin-pwa.ts` fills in the two placeholders for
  * each production build; the dev server never registers it.
  *
- * - `/api/*`, `/lavish/*` (an artifact's frame, whose load is a navigation), `/lens-frame.html` (a lens frame's shell,
- *   a navigation the SPA's `index.html` must never answer), `/healthz`, the worker itself and every
+ * - `/api/*`, `/lavish/*`, `/plugins/v/*` (artifact and plugin frames, whose loads are navigations),
+ *   `/lens-frame.html` (a lens frame's shell), `/healthz`, the worker itself and every
  *   path it does not know go to the network untouched: no read, no event stream, no auth answer is ever cached.
  * - A page load asks the network first, so a running Mac always serves the shell it has now; only when the Mac
  *   cannot be reached (or takes longer than `NAVIGATION_TIMEOUT_MS`) does this build's cached `index.html` answer.
@@ -29,6 +29,7 @@ function policy(pathname, mode) {
     pathname === "/api" ||
     pathname.startsWith("/api/") ||
     pathname.startsWith("/lavish/") ||
+    pathname.startsWith("/plugins/v/") ||
     pathname === "/lens-frame.html" ||
     pathname === "/healthz" ||
     pathname === "/sw.js"
@@ -88,7 +89,10 @@ async function shell(request) {
   if (first !== null) {
     return first;
   }
-  const cached = await (await caches.open(CACHE)).match("/index.html");
+  const cached = await caches
+    .open(CACHE)
+    .then((cache) => cache.match("/index.html"))
+    .catch(() => undefined);
   return cached ?? network;
 }
 
@@ -97,30 +101,38 @@ async function shell(request) {
  * network, kept when it is the file itself: the SPA's `index.html` answering a missing asset is never stored.
  */
 async function cached(request, pathname) {
-  const cache = await caches.open(CACHE);
-  const own = await cache.match(request);
+  // Runtime storage is optional; when it is unavailable the request still goes to the network.
+  const cache = await caches.open(CACHE).catch(() => undefined);
+  const own = await cache?.match(request).catch(() => undefined);
   if (own !== undefined) {
     return own;
   }
   if (pathname.startsWith("/assets/")) {
-    const older = await caches.match(request);
+    const older = await caches.match(request).catch(() => undefined);
     if (older !== undefined) {
       return older;
     }
   }
   const response = await fetch(request);
   const html = (response.headers.get("content-type") ?? "").startsWith("text/html");
-  if (response.ok && response.type === "basic" && !html) {
-    await cache.put(request, response.clone());
+  if (cache !== undefined && response.ok && response.type === "basic" && !html) {
+    await cache.put(request, response.clone()).catch(() => undefined);
   }
   return response;
 }
 
-/** The kill switch: no worker and no shell cache left, then the page as the network has it. */
+/** The kill switch: attempt all cleanup even if one operation fails, then load the network page. */
 async function reset(request) {
-  await self.registration.unregister();
-  const keys = await caches.keys();
-  await Promise.all(keys.filter((key) => key.startsWith(PREFIX)).map((key) => caches.delete(key)));
+  await Promise.allSettled([
+    self.registration.unregister(),
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.allSettled(
+          keys.filter((key) => key.startsWith(PREFIX)).map((key) => caches.delete(key)),
+        ),
+      ),
+  ]);
   return fetch(request);
 }
 

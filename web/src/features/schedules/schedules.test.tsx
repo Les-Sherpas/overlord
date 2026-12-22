@@ -1,6 +1,9 @@
-import type { Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import type { SchedulesList, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import { schedulesQuery } from "@overlord/api/schedules";
+import { snapshotQuery } from "@overlord/api/snapshot";
+import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import {
   explained,
   scheduleRun,
@@ -9,15 +12,30 @@ import {
 } from "@overlord/api/testing/schedules";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { View } from "@overlord/core/table/view";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
-import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
+import { DockFrame } from "@/features/dock/Dock";
+import { DockProvider, useDock } from "@/features/dock/DockProvider";
+import { usePanelSearch } from "@/features/table/panelRoute";
+import { closeOfTab } from "@/test/dockTabs";
+import { stubPaneWidth } from "@/test/paneWidth";
+import { SCHEDULES_VIEW, type SchedulePanelRoute, SchedulesPage } from "./SchedulesPage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const PROJECT = "/test/workspace";
 /** The clock the route hands the page: 2027-01-15T08:00:30Z, the age step it reads at. */
@@ -84,16 +102,31 @@ function snapshotWith(crons: readonly object[] | null): Snapshot {
 
 type Setup = {
   readonly schedules?: readonly UserSchedule[];
+  readonly live?: boolean;
   readonly error?: string | null;
   readonly shown?: string | null;
   readonly crons?: readonly object[] | null;
   readonly initial?: View;
 };
 
+function SnapshotReader() {
+  useQuery(snapshotQuery(PROJECT));
+  return null;
+}
+
 /** The page with its view and its open row held in state, as the route holds them in the URL. */
-function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
+function Harness({
+  crons,
+  schedules,
+  live,
+  error,
+  shown: open,
+  initial,
+  routePanel,
+}: Setup & { readonly routePanel?: SchedulePanelRoute }) {
   const [view, setView] = useState(initial ?? SCHEDULES_VIEW);
   const [shown, show] = useState<string | null>(open ?? null);
+  const mine = useQuery({ ...schedulesQuery(PROJECT), enabled: live === true });
   return (
     <SchedulesPage
       hrefOf={() => "#"}
@@ -101,12 +134,12 @@ function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
         error: error ?? null,
         retry: vi.fn(),
         roles: schedulesList([]).roles,
-        schedules: schedules ?? [],
+        schedules: mine.data?.schedules ?? schedules ?? [],
       }}
       now={NOW}
       onView={setView}
       open={vi.fn()}
-      panel={{ hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
+      panel={routePanel ?? { hrefOf: (id) => `/schedules?schedule=${id}`, show, shown }}
       project={PROJECT}
       snapshot={snapshotWith(crons === undefined ? SYSTEM : crons)}
       view={view}
@@ -114,7 +147,7 @@ function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
   );
 }
 
-function renderSchedules(setup: Setup = {}): Call[] {
+function serveSchedules(routes: Routes = {}): Call[] {
   window.localStorage.clear();
   const calls = serve({
     "GET /api/models": () => ({ models: ["mimic/claude-haiku-5-5"], no_tool_choice: [] }),
@@ -129,7 +162,13 @@ function renderSchedules(setup: Setup = {}): Call[] {
         "at 09:00, Monday to Friday",
         (body as { text: string }).text.includes("*") ? "cron" : "model",
       ),
+    ...routes,
   });
+  return calls;
+}
+
+function renderSchedules(setup: Setup = {}, routes?: Routes): Call[] {
+  const calls = serveSchedules(routes);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SidebarProvider>
@@ -138,6 +177,46 @@ function renderSchedules(setup: Setup = {}): Call[] {
     </QueryClientProvider>,
   );
   return calls;
+}
+
+function MeasuredPage(props: Setup) {
+  const panel = usePanelSearch("schedule");
+  return useDock().frameWidth === null ? null : <Harness {...props} routePanel={panel} />;
+}
+
+async function renderDockedSchedules(setup: Setup, routes?: Routes) {
+  stubPaneWidth(1440);
+  const calls = serveSchedules({
+    "GET /api/plugins": () => ({ ...REFERENCE_VIEW, plugins: [] }),
+    "GET /api/snapshot": () => fixture,
+    ...routes,
+  });
+  const router = createRouter({
+    history: createMemoryHistory({
+      initialEntries: [setup.shown ? `/?schedule=${encodeURIComponent(setup.shown)}` : "/"],
+    }),
+    routeTree: createRootRoute({
+      component: () => (
+        <DockProvider main={null} project={PROJECT}>
+          <DockFrame>
+            <MeasuredPage {...setup} />
+          </DockFrame>
+        </DockProvider>
+      ),
+    }),
+  });
+  await router.load();
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider delay={0}>
+        <SidebarProvider>
+          <RouterProvider router={router} />
+        </SidebarProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return { calls, client, router };
 }
 
 function table(): HTMLElement {
@@ -151,6 +230,17 @@ function row(name: string): HTMLElement {
     throw new Error(`${name} has no row`);
   }
   return found;
+}
+
+function holdResponse<T = UserSchedule>() {
+  let finish: (value: T) => void = () => {
+    throw new Error("Response was not deferred");
+  };
+  // The test lib predates Promise.withResolvers.
+  const pending = new Promise<T>((resolve) => {
+    finish = resolve;
+  });
+  return { finish, pending };
 }
 
 describe("the Schedules page", () => {
@@ -236,6 +326,139 @@ describe("the Schedules page", () => {
 });
 
 describe("a user schedule's panel", () => {
+  it("opens the existing schedule's values from its row actions menu", async () => {
+    const user = userEvent.setup();
+    renderSchedules({ schedules: [DIGEST, PAUSED] });
+    await user.click(
+      within(row(DIGEST.title)).getByRole("button", { name: `Actions for ${DIGEST.title}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+    const panel = await screen.findByRole("region", { name: DIGEST.title });
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
+    expect(within(panel).getByLabelText("Prompt")).toHaveProperty("value", DIGEST.prompt);
+    expect(within(panel).getByLabelText("When")).toHaveProperty("value", DIGEST.schedule);
+  });
+
+  it("keeps edits on open dock tabs and drops a draft when its tab closes", async () => {
+    const user = userEvent.setup();
+    await renderDockedSchedules({ schedules: [DIGEST, PAUSED], shown: "user:morning-digest" });
+    const first = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(first).getByRole("button", { name: "Edit" }));
+    await user.type(within(first).getByLabelText("Title"), " draft");
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    const second = await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(within(second).getByRole("button", { name: "Edit" }));
+    await user.type(within(second).getByLabelText("Title"), " notes");
+
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+    expect(within(first).getByLabelText("Title")).toHaveProperty("value", `${DIGEST.title} draft`);
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    expect(within(second).getByLabelText("Title")).toHaveProperty("value", `${PAUSED.title} notes`);
+
+    await user.click(await closeOfTab(DIGEST.title, `Close ${DIGEST.title} (Delete)`));
+    await user.click(within(row(DIGEST.title)).getByRole("link", { name: DIGEST.title }));
+    const reopened = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(reopened).getByRole("button", { name: "Edit" }));
+    expect(within(reopened).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
+  });
+
+  it("closes a live schedule's editor when a delayed deletion reaches the list", async () => {
+    const user = userEvent.setup();
+    const refresh = holdResponse<SchedulesList>();
+    let deleted = false;
+    const { calls } = await renderDockedSchedules(
+      { live: true },
+      {
+        "DELETE /api/schedules/:name": ({ params }) => {
+          deleted = true;
+          return { removed: params.name };
+        },
+        "GET /api/schedules": () => (deleted ? refresh.pending : schedulesList([DIGEST])),
+      },
+    );
+    await screen.findByRole("link", { name: DIGEST.title });
+    const actions = within(row(DIGEST.title)).getByRole("button", {
+      name: `Actions for ${DIGEST.title}`,
+    });
+    await user.click(actions);
+    await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+    const panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.type(within(panel).getByLabelText("Title"), " draft");
+
+    await user.click(actions);
+    await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", `${DIGEST.title} draft`);
+
+    refresh.finish(schedulesList([]));
+    await waitFor(() => expect(within(table()).queryByText(DIGEST.title)).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: DIGEST.title })).toBeNull());
+    expect(screen.queryByLabelText("Title")).toBeNull();
+  });
+
+  it("keeps a newer edit when an older save succeeds", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const calls = renderSchedules(
+      { schedules: [DIGEST], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByLabelText("Title"), " first");
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        title: `${DIGEST.title} first`,
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Title"), " and second");
+    finish({ ...DIGEST, title: `${DIGEST.title} first` });
+    await screen.findByRole("button", { name: "Save" });
+    expect(screen.getByLabelText("Title")).toHaveProperty(
+      "value",
+      `${DIGEST.title} first and second`,
+    );
+  });
+
+  it("does not interrupt the active editor when another tab finishes saving", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const { calls, client } = await renderDockedSchedules(
+      { schedules: [DIGEST, PAUSED], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    const first = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(first).getByRole("button", { name: "Edit" }));
+    await user.click(within(first).getByRole("button", { name: "Explain" }));
+    const save = within(first).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    const second = await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(within(second).getByRole("button", { name: "Edit" }));
+    await user.type(within(second).getByLabelText("Title"), " notes");
+
+    await act(async () => {
+      finish(DIGEST);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    });
+    expect(screen.getByRole("tab", { name: PAUSED.title }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+    expect(await within(first).findByRole("button", { name: "Edit" })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    expect(within(second).getByLabelText("Title")).toHaveProperty("value", `${PAUSED.title} notes`);
+  });
+
   it("shows when it runs, what it does and its runs with their ticket and session", () => {
     renderSchedules({ schedules: [DIGEST], shown: "user:morning-digest" });
     const panel = screen.getByRole("region", { name: "Morning digest" });
@@ -307,6 +530,13 @@ describe("the new schedule form", () => {
     await user.type(screen.getByLabelText("When"), "every weekday at 9am");
   }
 
+  async function submit(user: ReturnType<typeof userEvent.setup>, container: HTMLElement) {
+    await user.click(within(container).getByRole("button", { name: "Explain" }));
+    const save = within(container).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+  }
+
   it("keeps Save off until the preview matches the text, and again once the text changes", async () => {
     const user = userEvent.setup();
     renderSchedules({ shown: "new" });
@@ -342,6 +572,647 @@ describe("the new schedule form", () => {
       schedule: "0 9 * * 1-5",
       title: "Digest",
     });
+  });
+
+  it("updates the newly created schedule instead of creating it again after more typing", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const calls = renderSchedules(
+      { shown: "new" },
+      {
+        "POST /api/schedules": () => pending,
+        "PUT /api/schedules/:name": () => ({ ...created, title: "Digest revised" }),
+      },
+    );
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/schedules")).toBe(true));
+
+    await user.type(screen.getByLabelText("Title"), " revised");
+    finish(created);
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+        body: { title: "Digest revised" },
+        path: "/api/schedules/new-one",
+      }),
+    );
+  });
+
+  it.each(["active", "background", "folded"])(
+    "adopts a created schedule without losing its newer draft (%s dock tab)",
+    async (place) => {
+      const user = userEvent.setup();
+      const { finish, pending } = holdResponse();
+      const created = userSchedule({ name: "new-one", title: "Digest" });
+      const refresh = holdResponse<SchedulesList>();
+      let saved = false;
+      const { calls, router } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => (saved ? refresh.pending : schedulesList([PAUSED])),
+          "POST /api/schedules": () => pending,
+          "PUT /api/schedules/:name": () => ({ ...created, title: "Digest revised" }),
+        },
+      );
+      await screen.findByRole("tabpanel", { name: "New schedule" });
+      await fill(user);
+      await user.click(screen.getByRole("button", { name: "Explain" }));
+      const save = screen.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+      await user.click(save);
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === "POST" && call.path === "/api/schedules")).toBe(
+          true,
+        ),
+      );
+      await user.type(screen.getByLabelText("Title"), " revised");
+      if (place === "folded") {
+        await user.click(screen.getByRole("button", { name: "Hide panel" }));
+      }
+      if (place === "background") {
+        await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+        await screen.findByRole("tabpanel", { name: PAUSED.title });
+      }
+
+      saved = true;
+      finish(created);
+      if (place === "background") {
+        await screen.findByRole("tab", { name: created.title });
+        expect(screen.getByRole("tab", { name: PAUSED.title }).getAttribute("aria-selected")).toBe(
+          "true",
+        );
+        expect(router.state.location.search).toMatchObject({ schedule: "user:weekly" });
+      } else {
+        await waitFor(() =>
+          expect(router.state.location.search).toMatchObject({ schedule: "user:new-one" }),
+        );
+        if (place === "active") {
+          expect(await screen.findByRole("tabpanel", { name: created.title })).toBeTruthy();
+        } else {
+          expect(screen.queryByRole("complementary", { name: "Side panel" })).toBeNull();
+        }
+      }
+      refresh.finish(schedulesList([PAUSED, created]));
+      await waitFor(() => expect(row(created.title)).toBeTruthy());
+
+      await user.click(
+        within(row(created.title)).getByRole("button", { name: `Actions for ${created.title}` }),
+      );
+      await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      expect(within(panel).getByLabelText("Title")).toHaveProperty("value", "Digest revised");
+      expect(screen.queryByRole("tab", { name: "New schedule" })).toBeNull();
+
+      await user.click(within(panel).getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+          body: { title: "Digest revised" },
+          path: "/api/schedules/new-one",
+        }),
+      );
+    },
+  );
+
+  it("keeps the confirmed schedule open when leaving and reopening Edit before the list sees it", async () => {
+    const user = userEvent.setup();
+    const refresh = holdResponse<SchedulesList>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const updated = { ...created, title: "Digest updated" };
+    let accepted = false;
+    const { calls, router } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => (accepted ? refresh.pending : schedulesList([PAUSED])),
+        "POST /api/schedules": () => {
+          accepted = true;
+          return created;
+        },
+        "PUT /api/schedules/:name": () => updated,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+
+    const editor = await screen.findByRole("tabpanel", { name: created.title });
+    await user.type(within(editor).getByLabelText("Title"), " discarded");
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    const view = await screen.findByRole("tabpanel", { name: created.title });
+    expect(within(table()).queryByText(created.title)).toBeNull();
+    expect(router.state.location.search).toMatchObject({ schedule: "user:new-one" });
+
+    await user.click(within(view).getByRole("button", { name: "Edit" }));
+    const title = within(view).getByLabelText("Title");
+    expect(title).toHaveProperty("value", created.title);
+    refresh.finish(schedulesList([PAUSED]));
+    await user.type(title, " updated");
+    await user.click(within(view).getByRole("button", { name: "Explain" }));
+    const update = within(view).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(update).toHaveProperty("disabled", false));
+    await user.click(update);
+
+    const settled = await screen.findByRole("tabpanel", { name: updated.title });
+    expect(await within(settled).findByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(table()).queryByText(updated.title)).toBeNull();
+    expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+      body: { title: updated.title },
+      path: "/api/schedules/new-one",
+    });
+  });
+
+  it("closes a newly created schedule on confirmed deletion even before the list sees it", async () => {
+    const user = userEvent.setup();
+    const createRefresh = holdResponse<SchedulesList>();
+    const deletion = holdResponse<{ readonly removed: string }>();
+    const deleteRefresh = holdResponse<SchedulesList>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    let listed: SchedulesList | Promise<SchedulesList> = schedulesList([PAUSED]);
+    const { calls, router } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "DELETE /api/schedules/:name": () => deletion.pending,
+        "GET /api/schedules": () => listed,
+        "POST /api/schedules": () => {
+          listed = createRefresh.pending;
+          return created;
+        },
+      },
+    );
+    await screen.findByRole("link", { name: PAUSED.title });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    createRefresh.finish(schedulesList([PAUSED]));
+    await user.click(await within(panel).findByRole("button", { name: "Delete" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(
+        calls.some(({ method, path }) => method === "DELETE" && path === "/api/schedules/new-one"),
+      ).toBe(true),
+    );
+    expect(screen.getByRole("tab", { name: created.title })).toBeTruthy();
+    expect(within(table()).queryByText(created.title)).toBeNull();
+
+    listed = deleteRefresh.pending;
+    deletion.finish({ removed: created.name });
+    await waitFor(() => {
+      expect(screen.queryByRole("tab", { name: created.title })).toBeNull();
+      expect(router.state.location.search).not.toHaveProperty("schedule");
+    });
+    deleteRefresh.finish(schedulesList([PAUSED]));
+  });
+
+  it.each([
+    { action: "Pause", edit: "after acknowledgement" },
+    { action: "Resume", edit: "after acknowledgement" },
+    { action: "Pause", edit: "before acknowledgement" },
+    { action: "Resume", edit: "before acknowledgement" },
+  ] as const)(
+    "preserves the acknowledged $action when editing $edit before the list sees the schedule",
+    async ({ action, edit }) => {
+      const user = userEvent.setup();
+      const toggle = holdResponse();
+      const refresh = holdResponse<SchedulesList>();
+      const stale = schedulesList([PAUSED]);
+      const enabled = action === "Resume";
+      const created = userSchedule({ enabled: !enabled, name: "new-one", title: "Digest" });
+      const toggled = { ...created, enabled };
+      const title = "Digest updated";
+      const togglePath = `/api/schedules/new-one/${action.toLowerCase()}`;
+      let listed: SchedulesList | Promise<SchedulesList> = stale;
+      const { calls, client } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => listed,
+          "POST /api/schedules": () => created,
+          [`POST /api/schedules/:name/${action.toLowerCase()}`]: () => toggle.pending,
+          "PUT /api/schedules/:name": () => ({ ...toggled, title }),
+        },
+      );
+      await screen.findByRole("link", { name: PAUSED.title });
+      await fill(user);
+      const draft = screen.getByRole("tabpanel", { name: "New schedule" });
+      if (enabled) {
+        await user.click(within(draft).getByRole("switch", { name: "Start enabled" }));
+      }
+      await submit(user, draft);
+
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      expect(
+        calls.find(({ method, path }) => method === "POST" && path === "/api/schedules"),
+      ).toMatchObject({ body: { enabled: !enabled } });
+      await user.click(await within(panel).findByRole("button", { name: action }));
+      await waitFor(() =>
+        expect(calls.some(({ method, path }) => method === "POST" && path === togglePath)).toBe(
+          true,
+        ),
+      );
+      const openEdit = async () => {
+        await user.click(within(panel).getByRole("button", { name: "Edit" }));
+        await user.type(within(panel).getByLabelText("Title"), " updated");
+      };
+      if (edit === "before acknowledgement") {
+        await openEdit();
+        expect(within(panel).getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+          "ariaChecked",
+          String(!enabled),
+        );
+      }
+
+      const reads = () =>
+        calls.filter(({ method, path }) => method === "GET" && path === "/api/schedules").length;
+      const readsBeforeToggle = reads();
+      listed = refresh.pending;
+      toggle.finish(toggled);
+      try {
+        await waitFor(() => expect(reads()).toBeGreaterThan(readsBeforeToggle));
+        expect(within(table()).queryByText(created.title)).toBeNull();
+
+        if (edit === "after acknowledgement") {
+          await openEdit();
+        }
+        expect(within(panel).getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+          "ariaChecked",
+          String(enabled),
+        );
+        await submit(user, panel);
+        const write = () =>
+          calls.find(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
+        await waitFor(() => expect(write()).toBeDefined());
+        expect(write()?.body).toMatchObject({ enabled, title });
+      } finally {
+        refresh.finish(stale);
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+      }
+    },
+  );
+
+  it("keeps an explicit switch choice when sequential acknowledgements match and then disagree", async () => {
+    const user = userEvent.setup();
+    const pause = holdResponse();
+    const update = holdResponse();
+    const pauseRefresh = holdResponse<void>();
+    const stale = schedulesList([PAUSED]);
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const updated = { ...created, title: "Stored digest" };
+    let onRead: (() => void) | undefined;
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => {
+          onRead?.();
+          return stale;
+        },
+        "POST /api/schedules": () => created,
+        "POST /api/schedules/:name/pause": () => pause.pending,
+        "PUT /api/schedules/:name": () => update.pending,
+      },
+    );
+    await screen.findByRole("link", { name: PAUSED.title });
+    await fill(user);
+    await submit(user, screen.getByRole("tabpanel", { name: "New schedule" }));
+
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    await user.click(await within(panel).findByRole("button", { name: "Pause" }));
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    const form = within(panel);
+    const title = form.getByLabelText("Title");
+    await user.click(form.getByRole("switch", { name: "Start enabled" }));
+    await submit(user, panel);
+    await waitFor(() =>
+      expect(calls.find(({ method }) => method === "PUT")?.body).toMatchObject({ enabled: false }),
+    );
+    await user.type(title, " draft");
+
+    await act(async () => {
+      onRead = () => pauseRefresh.finish();
+      pause.finish({ ...created, enabled: false });
+      await pauseRefresh.pending;
+    });
+    expect(form.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+
+    update.finish(updated);
+    await form.findByRole("button", { name: "Save" });
+    expect(form.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    expect(form.getByLabelText("Title")).toHaveProperty("value", "Digest draft");
+    await user.click(form.getByRole("button", { name: "Cancel" }));
+
+    const settled = await screen.findByRole("tabpanel", { name: updated.title });
+    expect(within(settled).getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(within(table()).queryByText(updated.title)).toBeNull();
+  });
+
+  it("uses the first listed row over a create fallback arriving in the same commit", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const creation = holdResponse();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const listed = { ...created, enabled: false };
+    const calls = serveSchedules({ "POST /api/schedules": () => creation.pending });
+    const { rerender } = render(<Harness shown="new" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <SidebarProvider>{children}</SidebarProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await fill(user);
+    await submit(user, document.body);
+    await waitFor(() =>
+      expect(calls.some(({ method, path }) => method === "POST" && path === "/api/schedules")).toBe(
+        true,
+      ),
+    );
+    await user.type(screen.getByLabelText("Title"), " draft");
+
+    await act(async () => {
+      creation.finish(created);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      rerender(<Harness schedules={[listed]} shown="new" />);
+    });
+    expect(row(created.title).textContent).toContain("paused");
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    expect(screen.getByLabelText("Title")).toHaveProperty("value", "Digest draft");
+
+    rerender(<Harness schedules={[created]} shown="new" />);
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+  });
+
+  it("closes a saved editor when only the server rebases its switch during refresh", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const refresh = holdResponse<typeof fixture>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const listed = { ...created, enabled: false };
+    let snapshotReads = 0;
+    serveSchedules({
+      "GET /api/snapshot": () => (++snapshotReads === 1 ? fixture : refresh.pending),
+      "POST /api/schedules": () => created,
+    });
+
+    const { rerender } = render(<Harness shown="new" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <SidebarProvider>
+            <SnapshotReader />
+            {children}
+          </SidebarProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(client.getQueryData(snapshotQuery(PROJECT).queryKey)).toBeDefined());
+    await fill(user);
+    await submit(user, document.body);
+    await waitFor(() => expect(snapshotReads).toBe(2));
+
+    rerender(<Harness schedules={[listed]} shown="new" />);
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    refresh.finish(fixture);
+
+    await screen.findByRole("button", { name: "Resume" });
+    expect(screen.queryByLabelText("Title")).toBeNull();
+  });
+
+  it("returns to the latest acknowledged schedule when canceling a newer draft before list catch-up", async () => {
+    const user = userEvent.setup();
+    const update = holdResponse();
+    const updateRefresh = holdResponse<SchedulesList>();
+    const stale = schedulesList([PAUSED]);
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const acknowledged = { ...created, title: "Stored digest", prompt: "Stored prompt." };
+    let listed: SchedulesList | Promise<SchedulesList> = stale;
+    const { calls, client } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => listed,
+        "POST /api/schedules": () => created,
+        "PUT /api/schedules/:name": () => update.pending,
+      },
+    );
+    await screen.findByRole("link", { name: PAUSED.title });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    await user.click(await within(panel).findByRole("button", { name: "Edit" }));
+    const title = within(panel).getByLabelText("Title");
+    await user.type(title, " changed");
+    await user.click(within(panel).getByRole("button", { name: "Explain" }));
+    const edit = within(panel).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(edit).toHaveProperty("disabled", false));
+    await user.click(edit);
+    await waitFor(() =>
+      expect(calls.find(({ method }) => method === "PUT")?.body).toMatchObject({
+        title: "Digest changed",
+      }),
+    );
+    await user.type(title, " draft");
+
+    const reads = () =>
+      calls.filter(({ method, path }) => method === "GET" && path === "/api/schedules").length;
+    const readsBeforeUpdate = reads();
+    listed = updateRefresh.pending;
+    update.finish(acknowledged);
+    await waitFor(() => expect(reads()).toBeGreaterThan(readsBeforeUpdate));
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", "Digest changed draft");
+    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
+
+    const settled = await screen.findByRole("tabpanel", { name: acknowledged.title });
+    expect(within(settled).getByRole("heading", { name: acknowledged.title })).toBeTruthy();
+    expect(within(settled).getByText(acknowledged.prompt)).toBeTruthy();
+    updateRefresh.finish(stale);
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(screen.getByRole("tabpanel", { name: acknowledged.title })).toBeTruthy();
+    expect(within(table()).queryByText(acknowledged.title)).toBeNull();
+  });
+
+  it.each(["accepted", "refused", "not submitted"] as const)(
+    "reconciles a dismissed edit's late acknowledgement when its replacement is %s",
+    async (replacement) => {
+      const user = userEvent.setup();
+      const first = holdResponse();
+      const second = holdResponse<UserSchedule | Response>();
+      const created = userSchedule({ name: "new-one", title: "Digest" });
+      const earlier = { ...created, title: "Earlier digest", prompt: "Earlier prompt." };
+      const later = { ...created, title: "Later digest", prompt: "Later prompt." };
+      const { calls, client } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => schedulesList([PAUSED]),
+          "POST /api/schedules": () => created,
+          "PUT /api/schedules/:name": ({ body }) =>
+            body !== null &&
+            typeof body === "object" &&
+            "title" in body &&
+            body.title === earlier.title
+              ? first.pending
+              : second.pending,
+        },
+      );
+      await screen.findByRole("link", { name: PAUSED.title });
+      await fill(user);
+      const submit = async (container: HTMLElement) => {
+        await user.click(within(container).getByRole("button", { name: "Explain" }));
+        const save = within(container).getByRole("button", { name: "Save" });
+        await waitFor(() => expect(save).toHaveProperty("disabled", false));
+        await user.click(save);
+      };
+      await submit(await screen.findByRole("tabpanel", { name: "New schedule" }));
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      const cancel = () => user.click(within(panel).getByRole("button", { name: "Cancel" }));
+      const edit = async (title: string) => {
+        await user.click(await within(panel).findByRole("button", { name: "Edit" }));
+        const input = within(panel).getByLabelText("Title");
+        await user.clear(input);
+        await user.type(input, title);
+      };
+      const writes = () =>
+        calls.filter(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
+
+      await edit(earlier.title);
+      await submit(panel);
+      await waitFor(() => expect(writes()[0]?.body).toMatchObject({ title: earlier.title }));
+      await cancel();
+
+      if (replacement !== "not submitted") {
+        await edit(later.title);
+        await submit(panel);
+        await waitFor(() => expect(writes()[1]?.body).toMatchObject({ title: later.title }));
+        if (replacement === "accepted") {
+          second.finish(later);
+          const confirmed = await screen.findByRole("tabpanel", { name: later.title });
+          expect(await within(confirmed).findByRole("button", { name: "Edit" })).toBeTruthy();
+        } else {
+          second.finish(Response.json({ error: "Edit refused" }, { status: 422 }));
+          expect(await within(panel).findByText("Edit refused")).toBeTruthy();
+          await cancel();
+        }
+      }
+
+      first.finish(earlier);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      const expected = replacement === "accepted" ? later : earlier;
+      const settled = await screen.findByRole("tabpanel", { name: expected.title });
+      expect(within(settled).getByRole("heading", { name: expected.title })).toBeTruthy();
+      expect(within(settled).getByText(expected.prompt)).toBeTruthy();
+      expect(within(table()).queryByText(expected.title)).toBeNull();
+    },
+  );
+
+  it("stops using the create response after the live list has shown the schedule", async () => {
+    const user = userEvent.setup();
+    const creation = holdResponse();
+    const refresh = holdResponse<SchedulesList>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    let accepted = false;
+    let deleted = false;
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "DELETE /api/schedules/:name": ({ params }) => {
+          deleted = true;
+          return { removed: params.name };
+        },
+        "GET /api/schedules": () =>
+          deleted ? schedulesList([PAUSED]) : accepted ? refresh.pending : schedulesList([PAUSED]),
+        "POST /api/schedules": () => creation.pending,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.some((call) => call.path === "/api/schedules" && call.method === "POST")).toBe(
+        true,
+      ),
+    );
+    await user.type(screen.getByLabelText("Title"), " revised");
+
+    accepted = true;
+    creation.finish(created);
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", "Digest revised");
+    expect(within(table()).queryByText(created.title)).toBeNull();
+
+    refresh.finish(schedulesList([PAUSED, created]));
+    await waitFor(() => expect(row(created.title)).toBeTruthy());
+    await user.click(
+      within(row(created.title)).getByRole("button", { name: `Actions for ${created.title}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(within(table()).queryByText(created.title)).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: created.title })).toBeNull());
+    expect(screen.queryByLabelText("Title")).toBeNull();
+  });
+
+  it("does not replace a fresh new editor when a discarded one's creation succeeds", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    let listed = [PAUSED];
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => schedulesList(listed),
+        "POST /api/schedules": () => pending,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "POST" && call.path === "/api/schedules")).toBe(
+        true,
+      ),
+    );
+    await waitFor(() => expect(row(PAUSED.title)).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Add schedule" }));
+    await user.type(await screen.findByLabelText("Title"), "Unrelated new schedule");
+
+    listed = [PAUSED, created];
+    finish(created);
+    await waitFor(() => expect(row(created.title)).toBeTruthy());
+    expect(screen.getByLabelText("Title")).toHaveProperty("value", "Unrelated new schedule");
+    expect(screen.queryByRole("tab", { name: created.title })).toBeNull();
   });
 
   it("reads a crontab expression on its own once typing rests, without Explain", async () => {

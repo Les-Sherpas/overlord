@@ -11,20 +11,17 @@ import {
 import { clockTime } from "@overlord/core/time";
 import { cn } from "cn";
 import { ArrowUpRightIcon, QuoteIcon, XIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
 import { Tip } from "@/components/atoms/Tooltip";
 import { useArtifactOpener } from "@/features/artifacts/opener";
+import { useReading } from "@/features/reading/reading";
 import { scrollBehavior } from "@/lib/motion";
 import { ChipText } from "./Chip";
 import { flashRow } from "./flash";
 import { userScrolls } from "./useStickToBottom";
 import { revealRow } from "./useTranscriptWindow";
-
-/** Characters an excerpt shows before "More": in a sent message, and in the composer, where it is clamped tighter. */
-const CLAMP_CHARS = 240;
-const TIGHT_CHARS = 140;
 
 /** Scroll to the cited message and flash it, so the user sees which one it was: drawn first if the log left it out. */
 function showCited(key: string | null): void {
@@ -100,6 +97,67 @@ function Caption({
   return <span className="truncate">{source}</span>;
 }
 
+/** Measure the collapsed excerpt and note at their rendered width, not by character count. */
+function useCitationDisclosure(excerpt: string, note: string, tight: boolean) {
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const quoteRef = useRef<HTMLQuoteElement>(null);
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  const { font } = useReading();
+  // Text, the composer clamp and the reading face can change hidden lines without resizing the visible box.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: remeasure after the clamped content or its typography changes.
+  useLayoutEffect(() => {
+    if (open) {
+      return;
+    }
+    const quote = quoteRef.current;
+    const remark = noteRef.current;
+    const measure = () => {
+      setClipped(
+        (quote !== null && quote.scrollHeight > quote.clientHeight) ||
+          (remark !== null && remark.scrollHeight > remark.clientHeight),
+      );
+    };
+    measure();
+    if (quote === null && remark === null) {
+      return;
+    }
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (quote !== null) {
+      observer?.observe(quote);
+    }
+    if (remark !== null) {
+      observer?.observe(remark);
+    }
+    // A font swap can change what fits without resizing the clamp. Wait for layout with the loaded face.
+    const fonts = document.fonts;
+    let active = true;
+    let pending = false;
+    const onFontLoad = () => {
+      if (pending) {
+        return;
+      }
+      pending = true;
+      void fonts.ready.then(() => {
+        pending = false;
+        if (active) {
+          measure();
+        }
+      });
+    };
+    fonts?.addEventListener("loading", onFontLoad);
+    if (fonts?.status === "loading") {
+      onFontLoad();
+    }
+    return () => {
+      active = false;
+      observer?.disconnect();
+      fonts?.removeEventListener("loading", onFontLoad);
+    };
+  }, [open, excerpt, note, tight, font]);
+  return { canToggle: open || clipped, noteRef, open, quoteRef, setOpen };
+}
+
 /**
  * One cited excerpt: who said it and when, the excerpt, then the user's comment on it, both clamped with "More".
  * `remove` draws the composer's remove button and clamps the excerpt tighter; `onComment` makes the comment an editable
@@ -118,12 +176,13 @@ export function Cited({
   readonly onComment?: (comment: string) => void;
   readonly focusNote?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const comment = commentOf(citation);
   const tight = remove !== undefined;
-  const long =
-    citation.excerpt.length > (tight ? TIGHT_CHARS : CLAMP_CHARS) ||
-    (onComment === undefined && comment.length > TIGHT_CHARS);
+  const note = onComment === undefined ? commentOf(citation) : "";
+  const { canToggle, noteRef, open, quoteRef, setOpen } = useCitationDisclosure(
+    citation.excerpt,
+    note,
+    tight,
+  );
   const from = citation.source;
   let source: string;
   if (isArtifactSource(from)) {
@@ -147,15 +206,16 @@ export function Cited({
         value={citation.comment ?? ""}
       />
     );
-  } else if (comment !== "") {
+  } else if (note !== "") {
     remark = (
       <p
+        ref={noteRef}
         className={cn(
           "whitespace-pre-wrap text-foreground text-sm [overflow-wrap:anywhere]",
           !open && "line-clamp-2",
         )}
       >
-        <ChipText text={comment} />
+        <ChipText text={note} />
       </p>
     );
   }
@@ -179,6 +239,7 @@ export function Cited({
       </figcaption>
       {citation.excerpt === "" ? null : (
         <blockquote
+          ref={quoteRef}
           className={cn(
             "whitespace-pre-wrap text-foreground/80 [overflow-wrap:anywhere]",
             !open && (tight ? "line-clamp-2" : "line-clamp-3"),
@@ -188,12 +249,13 @@ export function Cited({
         </blockquote>
       )}
       {remark}
-      {long ? (
+      {canToggle ? (
         <Button
+          aria-expanded={open}
           className="w-fit pointer-coarse:py-2"
           size="flush"
           variant="subtle"
-          onClick={() => setOpen(!open)}
+          onClick={() => setOpen((was) => !was)}
         >
           {open ? "Less" : "More"}
         </Button>

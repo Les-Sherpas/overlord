@@ -56,7 +56,10 @@ describe("parseThemeYaml", () => {
       "#aabbccdd",
       "rgb(1, 2, 3)",
       "rgba(1 2 3 / 50%)",
+      "rgb(5% 2 3)",
+      "rgba(10%, 20%, 30%, .5)",
       "hsl(120deg 50% 40%)",
+      "hsla(120, 50%, 40%, 25%)",
       "oklch(.7 .1 150)",
     ]) {
       expect(
@@ -80,6 +83,16 @@ describe("parseThemeYaml", () => {
     ["a wrong hex length", "#12345"],
     ["too few numbers", "rgb(1 2)"],
     ["too many numbers", "rgb(1 2 3 4 5)"],
+    ["a repeated comma", "rgb(1,, 2, 3)"],
+    ["mixed separators", "rgb(1, 2 3)"],
+    ["alpha without a slash in modern syntax", "rgb(1 2 3 0.5)"],
+    ["a slash between channels", "rgb(1 / 2 3)"],
+    ["a mixed unit legacy RGB", "rgb(1, 20%, 3)"],
+    ["a hue unit on an RGB channel", "rgb(1deg 2 3)"],
+    ["missing HSL percentages", "hsl(120 50 40%)"],
+    ["an OKLCH legacy separator", "oklch(.7, .1, 150)"],
+    ["an incomplete decimal", "rgb(1. 2 3)"],
+    ["a non-CSS whitespace separator", "rgb(1\u00a02 3)"],
     ["an oversized value", `rgb(${"1".repeat(80)} 2 3)`],
   ])("refuses %s as a colour, naming the key and its line", (_what, value) => {
     const [first] = failures(

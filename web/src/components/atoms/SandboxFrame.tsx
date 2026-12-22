@@ -87,7 +87,8 @@ export function SandboxFrame<M>({
   /** Called with the `src` of a page that loaded without saying it was ready. */
   readonly onFailed: (failed: string) => void;
 }) {
-  const ready = useRef(new Set<string>());
+  // A document can announce readiness before its iframe's load event.
+  const earlyReady = useRef(new WeakSet<HTMLIFrameElement>());
   const timer = useRef<Timer>(null);
   const live = livePages(shown, src);
   useLayoutEffect(() => {
@@ -98,24 +99,28 @@ export function SandboxFrame<M>({
     const listen = (event: MessageEvent): void => {
       for (const from of livePages(shown, src)) {
         const element = pages.current.get(from);
-        const win = element?.contentWindow ?? null;
+        if (element === undefined) {
+          continue;
+        }
+        const win = element.contentWindow;
         const message = read(event, win, from);
         if (message === null) {
           continue;
         }
         if (isReady(message)) {
-          ready.current.add(from);
           if (timer.current?.src === from) {
             stopTimer(timer);
+          } else {
+            earlyReady.current.add(element);
           }
           onReady?.(from, win);
           return;
         }
         const key = keyOf(message);
         if (key === null) {
-          onMessage(message, from, element?.contentWindow ?? null);
+          onMessage(message, from, win);
         } else {
-          element?.dispatchEvent(
+          element.dispatchEvent(
             new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }),
           );
         }
@@ -126,14 +131,16 @@ export function SandboxFrame<M>({
     return () => window.removeEventListener("message", listen);
   }, [shown, src, pages, read, isReady, keyOf, onMessage, onReady]);
   const loaded = (page: string): void => {
-    onPageLoad?.(page, pages.current.get(page)?.contentWindow ?? null, shown);
+    const element = pages.current.get(page);
+    const alreadyReady = element !== undefined && earlyReady.current.delete(element);
+    onPageLoad?.(page, element?.contentWindow ?? null, shown);
     if (page !== src) {
       return;
     }
     onShown(page);
     onLoad?.();
     stopTimer(timer);
-    if (!ready.current.has(page)) {
+    if (!alreadyReady) {
       timer.current = { id: window.setTimeout(() => onFailed(page), READY_MS), src: page };
     }
   };

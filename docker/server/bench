@@ -84,7 +84,13 @@ side() {
       --entrypoint "$work/run" "$image" stack "$2" "$work"
   fi
 }
-timed() { local s e; s=$(date +%s.%N); side "$@"; e=$(date +%s.%N); python3 -c "print(f'{$e - $s:.1f}')"; }
+timed() {
+  local s e
+  s=$(date +%s.%N) || return
+  side "$@" || return
+  e=$(date +%s.%N) || return
+  python3 -c "print(f'{$e - $s:.1f}')"
+}
 
 results=$work/results.tsv
 : >"$results"

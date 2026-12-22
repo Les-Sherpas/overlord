@@ -33,7 +33,14 @@ fn shape(expr: &str) -> Option<String> {
                 return Some("every minute".to_owned());
             }
             if let Some(n) = step(minute) {
-                return Some(format!("every {n} minutes"));
+                if n >= 60 || 60_u32.is_multiple_of(n) {
+                    return Some(format!("every {n} minutes"));
+                }
+                let marks: Vec<String> = (0..60)
+                    .step_by(usize::try_from(n).ok()?)
+                    .map(|m| format!(":{m:02}"))
+                    .collect();
+                return Some(format!("every hour at {}", and_list(&marks)));
             }
             let m = number(minute, 59)?;
             return Some(format!("hourly at :{m:02}"));
@@ -51,7 +58,13 @@ fn shape(expr: &str) -> Option<String> {
             Some(match days.as_slice() {
                 [1, 2, 3, 4, 5] => format!("every weekday at {at}"),
                 [0, 6] => format!("every weekend day at {at}"),
-                _ => format!("every {} at {at}", and_list(&days)),
+                _ => {
+                    let names = days
+                        .iter()
+                        .map(|&d| DAYS.get(d).copied())
+                        .collect::<Option<Vec<_>>>()?;
+                    format!("every {} at {at}", and_list(&names))
+                }
             })
         }
         (dom, "*") => Some(format!("monthly on day {} at {at}", number(dom, 31)?)),
@@ -101,12 +114,11 @@ fn day(text: &str) -> Option<usize> {
     lower.parse().ok().filter(|d| *d <= 7)
 }
 
-fn and_list(days: &[usize]) -> String {
-    let names: Vec<&str> = days.iter().filter_map(|d| DAYS.get(*d).copied()).collect();
-    match names.as_slice() {
+fn and_list<T: std::borrow::Borrow<str>>(items: &[T]) -> String {
+    match items {
         [] => String::new(),
-        [one] => (*one).to_owned(),
-        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+        [one] => one.borrow().to_owned(),
+        [init @ .., last] => format!("{} and {}", init.join(", "), last.borrow()),
     }
 }
 
@@ -119,6 +131,10 @@ mod tests {
         for (expr, words) in [
             ("* * * * *", "every minute"),
             ("*/15 * * * *", "every 15 minutes"),
+            ("*/45 * * * *", "every hour at :00 and :45"),
+            ("*/22 * * * *", "every hour at :00, :22 and :44"),
+            ("*/59 * * * *", "every hour at :00 and :59"),
+            ("*/0 * * * *", "custom schedule: */0 * * * *"),
             ("5 * * * *", "hourly at :05"),
             ("30 */2 * * *", "every 2 hours at :30"),
             ("0 9 * * *", "every day at 09:00"),

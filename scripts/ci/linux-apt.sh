@@ -6,10 +6,10 @@
 #
 # The repository is the bucket APT_BUCKET (private, served through CloudFront). Its pool/<suite>/
 # holds the debs; this script syncs the pool down, adds the new debs, keeps the newest five versions per package and
-# architecture, rebuilds the indexes (Packages, Packages.gz per architecture; Release), has them signed (InRelease, and
-# Release.gpg detached and armored), then publishes in an order that never leaves cached indexes pointing at a missing
-# deb: the pool without --delete, dists/, a check, the invalidation (waited for), and only then the removal of the pruned
-# debs from the pool. A deb already in the pool is replaced, so re-running for the same tag is harmless.
+# architecture, rebuilds the indexes (Packages, Packages.gz per architecture; Release), and has them signed (InRelease,
+# and Release.gpg detached and armored). It uploads the pool and immutable by-hash indexes before publishing the new
+# signed metadata. Old by-hash index generations are kept. Then it checks the upload, waits for invalidation, and only
+# then removes the pruned debs from the pool.
 # Two publishes on the same suite at once can each upload indexes that lack the other's deb: after the dists upload the
 # script reads back each architecture's Packages from the bucket and fails if the new deb is not listed (a lost race is
 # then visible, and re-running the job fixes it).
@@ -153,6 +153,7 @@ done
     -o APT::FTPArchive::Release::Codename="$suite" \
     -o APT::FTPArchive::Release::Architectures="$arches" \
     -o APT::FTPArchive::Release::Components=main \
+    -o APT::FTPArchive::Release::Acquire-By-Hash=yes \
     release . > "$work/Release"
 )
 mv "$work/Release" "dists/$suite/Release"
@@ -174,7 +175,28 @@ ls -l "pool/$suite"
 # The pool first, without --delete: a client that reads the new indexes finds their debs already there, and the old
 # indexes still cached by CloudFront keep finding theirs.
 aws s3 sync --no-progress "pool/$suite/" "s3://$APT_BUCKET/pool/$suite/"
-aws s3 sync --no-progress "dists/$suite/" "s3://$APT_BUCKET/dists/$suite/" --delete
+dist="s3://$APT_BUCKET/dists/$suite"
+# Upload both hashes modern APT clients can select, without deleting objects a cached Release may still reference.
+for arch in $arches; do
+  dir="main/binary-$arch"
+  for name in Packages Packages.gz; do
+    index="dists/$suite/$dir/$name"
+    hash256=$(sha "$index")
+    hash512=$(sha512sum "$index" | awk '{ print $1 }')
+    aws s3 cp --no-progress "$index" "$dist/$dir/by-hash/SHA256/$hash256"
+    aws s3 cp --no-progress "$index" "$dist/$dir/by-hash/SHA512/$hash512"
+  done
+done
+# Keep the stable index URLs for clients that do not use by-hash. Publish the signed metadata last.
+for arch in $arches; do
+  dir="main/binary-$arch"
+  for name in Packages Packages.gz; do
+    aws s3 cp --no-progress "dists/$suite/$dir/$name" "$dist/$dir/$name"
+  done
+done
+for name in Release Release.gpg InRelease; do
+  aws s3 cp --no-progress "dists/$suite/$name" "$dist/$name"
+done
 # Another publish may have uploaded its own indexes in between: the bucket must list the new debs.
 for arch in $arches; do
   listed="$work/listed-$arch"

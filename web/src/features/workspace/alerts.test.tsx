@@ -1,130 +1,152 @@
-import { Ctx, type PanelContext } from "@overlord/core/panel/context";
+import { NO_VOCAB } from "@overlord/api/vocab";
+import { Ctx } from "@overlord/core/panel/context";
 import type { Alert } from "@overlord/core/workspace/alerts";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Alerts } from "./Alerts";
 
-const CTX: PanelContext = {
-  act: () => undefined,
-  openAsk: () => undefined,
-  hrefOf: () => "#",
-  open: () => undefined,
-  project: "/test/workspace",
-  prompt: () => undefined,
-  vocab: {},
+const stopped: Alert = {
+  clears: "Gus runs again",
+  detail: null,
+  keys: ["pane:Gus"],
+  remedy: null,
+  sessions: ["Gus"],
+  short: "Gus stopped",
+  since: null,
+  tasks: {},
+  what: "stopped",
+  why: "",
 };
 
-const NOW = Date.parse("2026-12-18T12:00:00Z");
+const panel = {
+  act: vi.fn(),
+  hrefOf: () => "#",
+  open: vi.fn(),
+  openAsk: vi.fn(),
+  project: "/test/workspace",
+  prompt: vi.fn(),
+  vocab: NO_VOCAB,
+};
 
-const HOST: Alert = {
-  clears: "the process that raised it clears it, or at 12:05 PM",
+const now = Date.parse("2026-12-18T12:00:00Z");
+const host: Alert = {
+  ...stopped,
+  clears: "memory pressure eases",
   detail: "rss 14.2 GiB of 16 GiB",
   keys: ["host:memory-pressure:1"],
-  remedy: null,
   sessions: [],
   short: "builds paused",
   since: "2026-12-18T11:48:00Z",
-  tasks: {},
   what: "builds paused",
   why: "memory at 82%: the oldest build keeps running",
 };
 
-const STOPPED: Alert = {
-  clears: "Fay runs again",
-  detail: null,
-  keys: ["pane:Fay"],
-  remedy: { message: "Restart Fay.", verb: "restart Fay" },
-  sessions: ["Fay"],
-  short: "Fay stopped",
-  since: null,
-  tasks: { Fay: "Fix the login redirect" },
-  what: "stopped",
-  why: "its session ended",
-};
-
-/** A session the host runs with no row of the workspace: no session link (nothing lists it), no remedy. */
-const GHOST: Alert = {
-  clears: "overlordd stops Ghost's child",
-  detail: null,
-  keys: ["unrecorded:Ghost"],
-  remedy: null,
-  sessions: [],
-  short: "Ghost has no record",
-  since: null,
-  tasks: {},
-  what: "Ghost runs with no session record",
-  why: "its sessions row was deleted, so it can do nothing: every call it makes is refused",
-};
-
 function draw(alerts: readonly Alert[]) {
   render(
-    <Ctx value={CTX}>
-      <Alerts alerts={alerts} main="Lead" now={NOW} readAt={NOW - 4_000} />
+    <Ctx value={panel}>
+      <Alerts alerts={alerts} main="Lead" now={now} readAt={now - 4_000} />
     </Ctx>,
   );
-  return screen.getByRole("region", { name: "Alerts" });
+  return within(screen.getByRole("region", { name: "Alerts" }));
 }
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
+it("names the stopped session and its current task in the desktop explanation", () => {
+  stubMatchMedia(false);
+  const band = draw([
+    { ...stopped, tasks: { Gus: "Fix the login redirect" }, why: "its session ended" },
+  ]);
+  expect(band.getByRole("link", { name: "Gus" })).toBeTruthy();
+  expect(band.getByText(/its session ended/u).textContent).toBe(
+    "Gus (Fix the login redirect) stopped: its session ended",
+  );
 });
 
-describe("Alerts", () => {
-  it("names the task each session runs beside its name", () => {
-    stubMatchMedia(false);
-    const band = draw([STOPPED]);
-    expect(within(band).getByText(/its session ended/u).textContent).toBe(
-      "Fay (Fix the login redirect) stopped: its session ended",
+it("shows what clears each desktop alert, when it was seen, and when it started if known", () => {
+  stubMatchMedia(false);
+  const band = draw([stopped, host]);
+  const [stoppedRow, hostRow] = band.getAllByRole("listitem");
+  if (stoppedRow === undefined || hostRow === undefined) throw new Error("Missing desktop alerts");
+  expect(within(stoppedRow).getByText("clears when Gus runs again")).toBeTruthy();
+  expect(within(stoppedRow).getByText("held 4s ago")).toBeTruthy();
+  expect(within(hostRow).getByText("clears when memory pressure eases")).toBeTruthy();
+  expect(within(hostRow).getByText("since 12m ago · held 4s ago")).toBeTruthy();
+});
+
+it("names an unrecorded session on desktop without inventing a chat link or remedy", () => {
+  stubMatchMedia(false);
+  const band = draw([
+    {
+      ...host,
+      clears: "overlordd stops Ghost's child",
+      detail: null,
+      keys: ["unrecorded:Ghost"],
+      short: "Ghost has no record",
+      since: null,
+      what: "Ghost runs with no session record",
+      why: "its session record was deleted",
+    },
+  ]);
+  expect(band.getByText(/Ghost runs with no session record/u)).toBeTruthy();
+  expect(band.queryByRole("link", { name: /Ghost/u })).toBeNull();
+  expect(band.queryByRole("button", { name: /^Ask/u })).toBeNull();
+});
+
+it("reveals the first phone alert's explanation and system details without unfolding the others", async () => {
+  stubMatchMedia(true);
+  const band = draw([host, stopped]);
+  const first = within(band.getByRole("listitem"));
+  const details = first.getByRole("button", { name: "Details" });
+  const explanation = "Memory at 82%: the oldest build keeps running.";
+  const system = "rss 14.2 GiB of 16 GiB";
+
+  expect(details.getAttribute("aria-expanded")).toBe("false");
+  expect(first.getByText(explanation).closest("[hidden]")).not.toBeNull();
+  expect(first.getByText(system).closest("[hidden]")).not.toBeNull();
+  await userEvent.click(details);
+  expect(details.getAttribute("aria-expanded")).toBe("true");
+  expect(first.getByText(explanation).closest("[hidden]")).toBeNull();
+  expect(first.getByText(system).closest("[hidden]")).toBeNull();
+  expect(band.getAllByRole("listitem")).toHaveLength(1);
+  expect(band.getByRole("button", { name: "Show every alert" })).toBeTruthy();
+  expect(band.getByText("builds paused · Gus stopped")).toBeTruthy();
+});
+
+it.each([false, true])(
+  "announces a recurring stopped session (other alert present: %s)",
+  (other) => {
+    const steady: Alert[] = other
+      ? [
+          {
+            ...stopped,
+            keys: ["host:paused"],
+            sessions: [],
+            short: "builds paused",
+            what: "builds paused",
+          },
+        ]
+      : [];
+    const view = (alerts: readonly Alert[], readAt: number) => (
+      <Ctx value={panel}>
+        <Alerts alerts={alerts} main={null} now={9_000} readAt={readAt} />
+      </Ctx>
     );
-  });
-
-  it("says what clears each alert and when its condition last held", () => {
-    stubMatchMedia(false);
-    const band = draw([STOPPED, HOST]);
-    const [stopped, host] = within(band).getAllByRole("listitem");
-    if (stopped === undefined || host === undefined) throw new Error("no alert rows");
-    expect(within(stopped).getByText("clears when Fay runs again")).toBeTruthy();
-    expect(within(stopped).getByText("held 4s ago")).toBeTruthy();
-    expect(
-      within(host).getByText("clears when the process that raised it clears it, or at 12:05 PM"),
-    ).toBeTruthy();
-    expect(within(host).getByText("since 12m ago · held 4s ago")).toBeTruthy();
-  });
-
-  it("draws a session with no record by its name, with no session link and no remedy", () => {
-    stubMatchMedia(false);
-    const band = draw([GHOST]);
-    expect(within(band).getByText(/Ghost runs with no session record/u)).toBeTruthy();
-    expect(within(band).queryByRole("link", { name: "Ghost" })).toBeNull();
-    expect(within(band).queryByRole("button", { name: /^Ask/u })).toBeNull();
-  });
-
-  it("on a phone shows the first alert's actions on one line, what it means behind Details, and folds the rest", async () => {
-    stubMatchMedia(true);
-    const band = draw([HOST, STOPPED]);
-    const [first] = within(band).getAllByRole("listitem");
-    if (first === undefined) throw new Error("no alert row");
-    expect(
-      within(first)
-        .getByText(/oldest build keeps running/u)
-        .closest("[hidden]"),
-    ).not.toBeNull();
-    const details = within(first).getByRole("button", { name: "Details" });
-    expect(details.getAttribute("aria-expanded")).toBe("false");
-    await userEvent.click(details);
-    expect(details.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      within(first)
-        .getByText(/oldest build keeps running/u)
-        .closest("[hidden]"),
-    ).toBeNull();
-    expect(within(first).getByText("Memory at 82%: the oldest build keeps running.")).toBeTruthy();
-    expect(within(first).getByText("rss 14.2 GiB of 16 GiB")).toBeTruthy();
-    // The second alert stays folded behind the band's control, named on its one line.
-    expect(within(band).getByRole("button", { name: "Show every alert" })).toBeTruthy();
-    expect(within(band).getByText("builds paused · Fay stopped")).toBeTruthy();
-  });
-});
+    const { container, rerender } = render(view(steady, 1_000));
+    const region = container.querySelector('[aria-live="polite"]');
+    expect(region?.textContent).toBe("");
+    rerender(view([...steady, stopped], 2_000));
+    const firstText = region?.textContent;
+    expect(firstText).toBe("New alert: Gus stopped");
+    const first = region?.firstChild;
+    rerender(view([...steady, { ...stopped }], 3_000));
+    expect(region?.firstChild).toBe(first);
+    expect(region?.textContent).toBe(firstText);
+    rerender(view(steady, 4_000));
+    expect(region?.textContent).toBe("");
+    rerender(view([...steady, stopped], 5_000));
+    expect(region?.textContent).toBe("New alert: Gus stopped");
+    rerender(view([...steady, { ...stopped, keys: ["new-episode"] }], 6_000));
+    expect(region?.textContent).toBe("New alert: Gus stopped\u00a0");
+  },
+);

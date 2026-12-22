@@ -123,6 +123,20 @@ describe("a schedule's line", () => {
     expect(within(line("digest")).getByText("Every weekday at 09:00")).toBeTruthy();
   });
 
+  it("keeps the imminent run in the row and editor until its minute begins", async () => {
+    vi.setSystemTime(Date.parse("2026-12-08T03:16:55Z"));
+    await mount();
+    const backup = within(line("backup"));
+    const dialog = within(await edit("backup"));
+
+    expect(backup.getByText(/^Next today 04:17,/u)).toBeTruthy();
+    expect(dialog.getByText("Today 04:17")).toBeTruthy();
+
+    vi.setSystemTime(Date.parse("2026-12-08T03:17:00Z"));
+    expect(await backup.findByText(/^Next tomorrow 04:17,/u, {}, { timeout: 2_500 })).toBeTruthy();
+    expect(dialog.getByText("Tomorrow 04:17")).toBeTruthy();
+  });
+
   it("folds the switch row into the line: one switch, no separate row, none for an off schedule's next run", async () => {
     await mount();
     expect(screen.queryByText("backup enabled")).toBeNull();
@@ -203,12 +217,14 @@ describe("the schedule editor", () => {
     await userEvent.click(within(dialog).getByRole("tab", { name: "Advanced" }));
     const text = within(dialog).getByLabelText("Cron expression");
     await userEvent.clear(text);
-    await userEvent.type(text, "*/10 * * * *");
-    expect(within(dialog).getByRole("status").textContent).toBe("Every 10 minutes");
+    await userEvent.type(text, "*/45 * * * *");
+    expect(within(dialog).getByRole("status").textContent).toBe("Every hour at :00 and :45");
     await userEvent.click(within(dialog).getByRole("tab", { name: "Guided" }));
-    expect((within(dialog).getByLabelText("Minutes between runs") as HTMLInputElement).value).toBe(
-      "10",
-    );
+    const step = within(dialog).getByRole<HTMLInputElement>("spinbutton", {
+      description: "minutes from :00 each hour",
+      name: "Minute step",
+    });
+    expect(step.value).toBe("45");
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Repeat" }));
     await userEvent.click(await screen.findByRole("option", { name: "Custom" }));
     expect(within(dialog).getByLabelText("Minute: how often")).toBeTruthy();

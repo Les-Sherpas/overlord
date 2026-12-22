@@ -9,6 +9,7 @@ import { type PanelLink, sessionLink, usePanel } from "@overlord/core/panel/cont
 import { sameFilters } from "@overlord/core/table/filters";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
+import { hashKey } from "@tanstack/react-query";
 import { cn } from "cn";
 import { CheckCheckIcon, InboxIcon, MailCheckIcon, PlusIcon } from "lucide-react";
 import { useRef } from "react";
@@ -168,9 +169,9 @@ export function InboxPage({
     return { follow: () => open(link), href: hrefOf(link) };
   };
   const list = useDataTable({
-    bulk: (chosen, clear, all) => (
+    bulk: (chosen, clear, canDispatch) => (
       <BulkTodoActions
-        all={all ? { total, view } : null}
+        all={canDispatch === null ? null : { canDispatch, total, view }}
         clear={clear}
         motion={motion}
         todos={chosen.map((r) => r.todo)}
@@ -220,6 +221,7 @@ export function InboxPage({
             icon: <CheckCheckIcon />,
             title: "Nothing to act on",
           },
+      selection: { ready: !paging.loading && error === null, scope: hashKey([project, view]) },
       total,
     },
     rowId: (r) => r.todo.id,

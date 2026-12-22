@@ -63,7 +63,7 @@ export function MetaChip({
   );
 }
 
-/** The chip's value: capped at 116px under 520px of bar, cut to what the row leaves it, gone under 300px, where the chip's glyph shows in its place. */
+/** The chip's value: truncated to fit. Under 345px of bar it gives way to the model chip's glyph. */
 export function ChipValue({
   children,
   className,

@@ -61,7 +61,7 @@ export function useSkillsPage() {
   const read = useSkills();
   const dropped = useDroppedSkillEntries();
   const dismiss = useDismissDroppedSkillEntries();
-  const setEnabled = useSetSkillsEnabled({
+  const { busy, setEnabled } = useSetSkillsEnabled({
     onFailed: (e) => setFailure(messageOf(e)),
     onSet: (names, enabled) => {
       setFailure(null);
@@ -69,16 +69,12 @@ export function useSkillsPage() {
     },
   });
   return {
-    busy: setEnabled.isPending,
+    busy,
     dismissDropped: () => dismiss.mutate(),
     dropped: dropped.data?.entries ?? [],
     failure,
     readError: read.error === null ? null : messageOf(read.error),
-    setEnabled: (names: string[], enabled: boolean) => {
-      if (names.length > 0) {
-        setEnabled.mutate({ enabled, names });
-      }
-    },
+    setEnabled,
     skills: read.data?.skills,
   };
 }

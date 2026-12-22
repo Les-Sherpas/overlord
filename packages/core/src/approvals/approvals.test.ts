@@ -27,6 +27,23 @@ describe("userApprovalCardView", () => {
     expect(card.outcome).toBeNull();
   });
 
+  it("keeps multiword, empty, quoted and redacted arguments separate", () => {
+    const card = userApprovalCardView(
+      approval({ argv: ["config", "set", "two words", "", 'say "hi"\\n', "[secret]"] }),
+    );
+    expect(card.command).toBe(
+      String.raw`overlord config set "two words" "" "say \"hi\"\\n" "[secret]"`,
+    );
+  });
+
+  it("reports consumption, not the execution result", () => {
+    const card = userApprovalCardView(approval({ state: "used" }));
+    expect(card.status).toEqual({ tone: "info", word: "Consumed" });
+    expect(card.outcome).toBe(
+      "The one-time approval was consumed. The execution result is not known here.",
+    );
+  });
+
   it("names a client token and the bearer rather than a session", () => {
     expect(userApprovalCardView(approval({ requester_kind: "user" })).requester).toBe(
       "A client token of yours",

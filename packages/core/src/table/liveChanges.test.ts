@@ -60,6 +60,48 @@ describe("useLiveChanges", () => {
     expect(view.result.current.size).toBe(0);
   });
 
+  it("expires each row from its own last change", () => {
+    const view = watch(rowsOf(2, "testing"));
+    view.rerender({
+      rows: [
+        { id: "r0", state: "merged" },
+        { id: "r1", state: "testing" },
+      ],
+    });
+    const halfHold = HOLD_MS / 2;
+    act(() => vi.advanceTimersByTime(halfHold));
+    view.rerender({ rows: rowsOf(2, "merged") });
+    expect([...view.result.current]).toEqual([
+      ["r0", "testing"],
+      ["r1", "testing"],
+    ]);
+
+    act(() => vi.advanceTimersByTime(halfHold));
+    expect([...view.result.current]).toEqual([["r1", "testing"]]);
+
+    act(() => vi.advanceTimersByTime(halfHold));
+    expect(view.result.current.size).toBe(0);
+  });
+
+  it("restarts only the changed row's hold if it changes again", () => {
+    const view = watch(rowsOf(2, "testing"));
+    view.rerender({ rows: rowsOf(2, "merged") });
+    const halfHold = HOLD_MS / 2;
+    act(() => vi.advanceTimersByTime(halfHold));
+    view.rerender({
+      rows: [
+        { id: "r0", state: "failed" },
+        { id: "r1", state: "merged" },
+      ],
+    });
+
+    act(() => vi.advanceTimersByTime(halfHold));
+    expect([...view.result.current]).toEqual([["r0", "merged"]]);
+
+    act(() => vi.advanceTimersByTime(halfHold));
+    expect(view.result.current.size).toBe(0);
+  });
+
   it("marks up to the cap and none past it", () => {
     const view = watch(rowsOf(BULK_CAP + 5, "testing"));
     view.rerender({

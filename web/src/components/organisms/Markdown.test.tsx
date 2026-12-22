@@ -74,12 +74,13 @@ describe("Markdown fences", () => {
         throw new Error("the fence has no code element");
       }
       const shown = (code.textContent ?? "").split("\n");
-      expect(shown).toHaveLength(BLOCK + 2);
+      expect(shown).toHaveLength(BLOCK + 3);
       expect(shown[0]).toBe("ONE");
       expect(shown[1]).toBe("l1");
       expect(shown[BLOCK - 1]).toBe(`l${BLOCK - 1}`);
       expect(shown[BLOCK]).toBe("TWO");
       expect(shown[BLOCK + 1]).toBe(`l${BLOCK + 1}`);
+      expect(shown[BLOCK + 2]).toBe("");
       const coloured = [...code.querySelectorAll('span[style*="--hl-token-keyword"]')];
       expect(coloured.map((span) => span.textContent)).toEqual(["ONE", "TWO"]);
     } finally {
@@ -115,6 +116,51 @@ describe("Markdown code blocks", () => {
     await user.click(screen.getByRole("button", { name: "Copy code" }));
     expect(writeText).toHaveBeenCalledWith("bun x\nbun y");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it.each([false, true])(
+    "shows and copies a trailing blank line (tokens ready: %s)",
+    async (ready) => {
+      const user = userEvent.setup();
+      const writeText = vi.spyOn(navigator.clipboard, "writeText");
+      answered.blocks = ready ? [[[["const x = 1;", 4]]]] : null;
+      try {
+        const { container } = render(
+          <Markdown highlight={true} image={Thumb} text={"```ts\nconst x = 1;\n\n\n```"} />,
+        );
+        expect(container.querySelector("pre code")?.textContent).toBe("const x = 1;\n\n\n");
+        await user.click(screen.getByRole("button", { name: "Copy code" }));
+        expect(writeText).toHaveBeenCalledWith("const x = 1;\n\n");
+      } finally {
+        answered.blocks = null;
+      }
+    },
+  );
+});
+
+describe("Markdown file fragments", () => {
+  it("scrolls to the duplicate heading named by the link, only in its own document", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <>
+        <Markdown dir="/first" image={Thumb} text={"## Part\n\n## Part-2"} />
+        <Markdown
+          dir="/second"
+          image={Thumb}
+          text={"[Second part](#part-2)\n\n## Part\n\n## Part-1\n\n## Part"}
+        />
+      </>,
+    );
+    const parts = screen.getAllByRole("heading", { name: /^Part$/u });
+    const target = parts[2];
+    if (target === undefined) {
+      throw new Error("the duplicate heading did not render");
+    }
+    const scroll = vi.fn();
+    Object.defineProperty(target, "scrollIntoView", { value: scroll });
+    await user.click(screen.getByRole("link", { name: "Second part" }));
+    expect(scroll).toHaveBeenCalledWith({ block: "start" });
+    expect(container.querySelectorAll('[data-anchor="part-2"]')).toHaveLength(2);
   });
 });
 

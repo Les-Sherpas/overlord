@@ -47,58 +47,64 @@ function dataBlob(src: string): Blob {
   const comma = src.indexOf(",");
   const header = src.slice(5, comma);
   const payload = src.slice(comma + 1);
-  const type = header.split(";")[0] ?? "";
-  if (header.endsWith(";base64")) {
-    return new Blob([Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))], { type });
+  if (/;base64$/iu.test(header)) {
+    return new Blob([Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))], {
+      type: header.slice(0, -7),
+    });
   }
-  return new Blob([decodeURIComponent(payload)], { type });
-}
-
-/**
- * The image's bytes behind an object URL, so no tab ever navigates to `data:` (Chromium blocks it): a data URI decoded,
- * an object URL as it is, the image route fetched (same origin). A refusal from the route (a gone file, a path outside
- * the roots) is no image: it is said, not saved.
- */
-async function blobUrl(
-  src: string,
-): Promise<{ readonly url: string; readonly type: string } | null> {
-  if (src.startsWith("blob:")) {
-    return { type: "", url: src };
-  }
-  try {
-    let blob: Blob;
-    if (src.startsWith("data:")) {
-      blob = dataBlob(src);
-    } else {
-      const res = await fetch(src);
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      blob = await res.blob();
-    }
-    return { type: blob.type, url: revokingUrl(blob) };
-  } catch {
-    postNotice({ area: "Files", kind: "error", title: "Couldn't read the image" });
-    return null;
-  }
+  return new Blob([decodeURIComponent(payload)], { type: header });
 }
 
 async function download(src: string, name: string): Promise<void> {
-  const blob = await blobUrl(src);
-  if (blob === null) {
-    return;
+  try {
+    const a = document.createElement("a");
+    if (src.startsWith("blob:")) {
+      // The browser knows the object's MIME type; fetching its URL here would be blocked by CSP.
+      a.href = src;
+      a.download = fileName(name, null);
+    } else {
+      let blob: Blob;
+      if (src.startsWith("data:")) {
+        blob = dataBlob(src);
+      } else {
+        const res = await fetch(src);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        blob = await res.blob();
+      }
+      a.href = revokingUrl(blob);
+      a.download = fileName(name, blob.type);
+    }
+    a.click();
+  } catch {
+    postNotice({ area: "Files", kind: "error", title: "Couldn't read the image" });
   }
-  const a = document.createElement("a");
-  a.href = blob.url;
-  a.download = fileName(name, blob.type);
-  a.click();
 }
 
-async function openOriginal(src: string): Promise<void> {
-  const blob = await blobUrl(src);
-  if (blob !== null) {
-    window.open(blob.url, "_blank", "noopener");
+/** Open on the click itself and keep the original bytes in an image, never as the new tab's document. */
+function openOriginal(src: string, name: string): void {
+  const tab = window.open("about:blank", "_blank");
+  if (tab === null) {
+    postNotice({ area: "Files", kind: "error", title: "Couldn't open a new tab" });
+    return;
   }
+  tab.opener = null;
+  const doc = tab.document;
+  doc.title = name;
+  const image = doc.createElement("img");
+  image.alt = name;
+  image.referrerPolicy = "no-referrer";
+  image.addEventListener(
+    "error",
+    () => {
+      tab.close();
+      postNotice({ area: "Files", kind: "error", title: "Couldn't read the image" });
+    },
+    { once: true },
+  );
+  image.src = new URL(src, document.baseURI).href;
+  doc.body.append(image);
 }
 
 /** The stage's size, live. */
@@ -362,7 +368,7 @@ function Viewer({
           <Button
             aria-label={`Open ${name} in a new tab`}
             className={action}
-            onClick={() => void openOriginal(src)}
+            onClick={() => openOriginal(src, name)}
             size="control"
             iconOnly
             title="Open original"

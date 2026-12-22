@@ -1,7 +1,11 @@
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { upgradeQuery } from "@overlord/api/upgrade/query";
+import { toPending } from "@overlord/core/chat/cite";
+import { draftKey } from "@overlord/core/chat/draft";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { composerDrafts } from "@/features/chat/drafts";
+import { lastReloadTarget, restoreAfterReload } from "@/lib/visitState";
 import {
   canPromptInstall,
   captureInstallPrompt,
@@ -55,6 +59,10 @@ describe("the update reload", () => {
       "GET /api/upgrade": () => Response.json({ ...UPGRADE, last_requested_ts: requested }),
     }) as const;
 
+  const chat = draftKey("test", "alpha");
+  const excerpt = toPending({ excerpt: "quoted", source: { at: null, author: "user", key: null } });
+  const draft = { caret: 0, cited: [excerpt], files: [], images: [], refs: [], text: "kept" };
+
   let queryClient: QueryClient;
 
   beforeEach(() => {
@@ -65,20 +73,23 @@ describe("the update reload", () => {
   it("reloads once onto a newer build and records the build it reloaded for", async () => {
     serve(upgrade(null));
     offerReload("a1", queryClient)(activated("b2"));
-    await vi.waitFor(() =>
-      expect(window.sessionStorage.getItem("overlord.reloaded-for")).toBe("b2"),
-    );
+    await vi.waitFor(() => expect(lastReloadTarget()).toBe("b2"));
     expect(posted()).toEqual([]);
   });
 
   it("does not reload when the page already runs the build the worker serves", async () => {
-    serve(upgrade(null));
-    offerReload("a1", queryClient)(activated("a1"));
-    offerReload("a1", queryClient)(message({ type: "something-else", version: "b2" }));
-    offerReload("a1", queryClient)(message("overlord-sw-activated"));
-    await new Promise((done) => setTimeout(done, 0));
-    expect(window.sessionStorage.getItem("overlord.reloaded-for")).toBeNull();
-    expect(posted()).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      serve(upgrade(null));
+      offerReload("a1", queryClient)(activated("a1"));
+      offerReload("a1", queryClient)(message({ type: "something-else", version: "b2" }));
+      offerReload("a1", queryClient)(message("overlord-sw-activated"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lastReloadTarget()).toBeNull();
+      expect(posted()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads the upgrade's status afresh, into the cache its other readers share", async () => {
@@ -100,6 +111,101 @@ describe("the update reload", () => {
     window.sessionStorage.setItem("overlord.reloaded-for", "b2");
     offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() => expect(lastNotice()).toMatchObject({ title: "Update available" }));
+  });
+
+  it("carries the draft when the owner takes the reload offered after a stale page", async () => {
+    serve(upgrade(null));
+    window.sessionStorage.setItem("overlord.reloaded-for", "b2");
+    composerDrafts.save(chat, draft);
+    offerReload("a1", queryClient)(activated("b2"));
+    await vi.waitFor(() => expect(lastNotice()?.action?.label).toBe("Reload"));
+    lastNotice()?.action?.run();
+    await vi.waitFor(() =>
+      expect(
+        JSON.parse(window.sessionStorage.getItem("overlord.composer-carry") ?? "null"),
+      ).toEqual([expect.objectContaining({ key: chat })]),
+    );
+
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: "kept",
+    });
+  });
+
+  it("does not reload a requested update while the new composer text cannot be read by an older build", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    serve(upgrade(Math.ceil(performance.timeOrigin / 1000)));
+    composerDrafts.save(chat, draft);
+    const setItem = Storage.prototype.setItem;
+    const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (this === window.localStorage && key === `overlord.composer-draft:${chat}`) {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    const updated = { ...draft, text: "edited since the last save" };
+    composerDrafts.save(chat, updated);
+    offerReload("a1", queryClient)(activated("b2"));
+
+    await vi.waitFor(() =>
+      expect(lastNotice()).toMatchObject({
+        action: { label: "Reload" },
+        body: "Reload paused to protect your drafts. Try Reload again.",
+      }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(lastReloadTarget()).toBeNull();
+    expect(composerDrafts.load(chat)).toEqual(updated);
+
+    reject.mockRestore();
+    lastNotice()?.action?.run();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(lastReloadTarget()).toBe("b2");
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: updated.text,
+    });
+  });
+
+  it("stays on this page when the tab refuses a requested update, then carries the draft on retry", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    serve(upgrade(Math.ceil(performance.timeOrigin / 1000)));
+    composerDrafts.save(chat, draft);
+    const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    offerReload("a1", queryClient)(activated("b2"));
+
+    await vi.waitFor(() =>
+      expect(lastNotice()).toMatchObject({
+        action: { label: "Reload" },
+        body: "Reload paused to protect your drafts. Try Reload again.",
+      }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(lastReloadTarget()).toBeNull();
+    expect(composerDrafts.load(chat)?.cited).toEqual([excerpt]);
+
+    reject.mockRestore();
+    lastNotice()?.action?.run();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(lastReloadTarget()).toBe("b2");
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: "kept",
+    });
   });
 });
 

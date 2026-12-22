@@ -301,6 +301,40 @@ describe("the Integrations section", () => {
     }
   });
 
+  it.each([
+    ["Plugins", "desktop"],
+    ["Plugins", "phone"],
+    ["Skills", "desktop"],
+    ["Skills", "phone"],
+  ] as const)(
+    "reveals Marketplaces from %s without leaving Integrations on %s",
+    async (origin, layout) => {
+      if (layout === "phone") {
+        cleanup();
+        stubMatchMedia(true);
+        mount();
+      }
+      await open(/^Integrations/u);
+      const pane = within(await screen.findByRole("region", { name: "Integrations and plugins" }));
+      const skills = pane.getByRole("region", { name: "Skills" });
+      const manage = pane
+        .getAllByRole("button", { name: "Manage marketplaces" })
+        .find((button) => skills.contains(button) === (origin === "Skills"));
+      if (manage === undefined) {
+        throw new Error(`Missing ${origin}' Manage marketplaces button`);
+      }
+      const target = pane.getByRole("heading", { name: "Marketplaces" });
+      const scroll = vi.fn();
+      Object.defineProperty(target, "scrollIntoView", { value: scroll });
+
+      await userEvent.click(manage);
+
+      expect(document.activeElement).toBe(target);
+      expect(scroll).toHaveBeenCalledWith({ block: "center" });
+      expect(target.closest("[hidden]")).toBeNull();
+    },
+  );
+
   it("keeps the section and its Vigie switch while Vigie is off, with no Scouts heading", async () => {
     cleanup();
     served = {
@@ -595,24 +629,47 @@ describe("the settings page", () => {
     cleanup();
     stubMatchMedia(true);
     try {
-      render(
-        <QueryClientProvider
-          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
-          <SidebarProvider>
-            <Harness />
-          </SidebarProvider>
-        </QueryClientProvider>,
-      );
+      mount();
       await open(/^Merge/u);
       expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
       expect(await screen.findByRole("switch", { name: "Auto merge" })).toBeTruthy();
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Merging and GitHub" }),
+      );
       await userEvent.click(screen.getByRole("button", { name: "All settings" }));
-      expect(await screen.findByRole("navigation", { name: "Settings sections" })).toBeTruthy();
+      const menu = await screen.findByRole("navigation", { name: "Settings sections" });
+      expect(document.activeElement).toBe(within(menu).getByRole("button", { name: /^Merge/u }));
     } finally {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(["Enter", "result button"] as const)(
+    "focuses the selected setting rather than its section heading on a phone (%s)",
+    async (via) => {
+      cleanup();
+      stubMatchMedia(true);
+      try {
+        mount();
+        const search = await screen.findByRole("searchbox", { name: "Search settings" });
+        await userEvent.type(search, "queued");
+        const result = await screen.findByRole("button", { name: "Vocabulary" });
+        if (via === "Enter") {
+          await userEvent.keyboard("{Enter}");
+        } else {
+          await userEvent.click(result);
+        }
+        const pane = await screen.findByRole("region", { name: "Vocabulary" });
+        await waitFor(() =>
+          expect(document.activeElement).toBe(
+            within(pane).getByLabelText("Task states · Queued, one"),
+          ),
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("edits a term as its two words, storing the plural only when it is not the word and an s", async () => {
     await open(/^Vocabulary/u);

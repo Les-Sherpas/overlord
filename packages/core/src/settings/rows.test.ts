@@ -160,6 +160,12 @@ describe("what a secret's readers are told", () => {
     );
   });
 
+  it("warns about unknown MCP readers even when the panel is a known reader", () => {
+    expect(loses(sealed({ refs: false, usedBy: [reader("panel", "overlord")] }))).toBe(
+      `Panel loses it at its next use. ${REFS_UNKNOWN}`,
+    );
+  });
+
   it("says on delete that nothing reads it, or that its readers are unknown", () => {
     expect(loses(sealed({}))).toBe("Nothing reads it.");
     expect(loses(sealed({ refs: false }))).toBe(REFS_UNKNOWN);

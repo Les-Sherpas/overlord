@@ -50,6 +50,22 @@ export function kept(box: Box, frame: { readonly width: number; readonly height:
   };
 }
 
+function resizeBox(
+  box: Box,
+  dx: number,
+  dy: number,
+  frame: { readonly width: number; readonly height: number },
+): Box {
+  const minWidth = Math.min(MIN_W, frame.width);
+  const minHeight = Math.min(MIN_H, frame.height);
+  // Only the bottom-left corner moves: constrain the size to the room below and left of the fixed edges.
+  const right = clamp(box.x + box.w, minWidth, frame.width);
+  const y = clamp(box.y, 0, frame.height - minHeight);
+  const w = clamp(box.w - dx, minWidth, right);
+  const h = clamp(box.h + dy, minHeight, frame.height - y);
+  return { h, w, x: right - w, y };
+}
+
 function frameSize(frame: RefObject<HTMLDivElement | null>) {
   const at = frame.current?.getBoundingClientRect();
   return { height: at?.height ?? 0, width: at?.width ?? 0 };
@@ -75,10 +91,13 @@ export function SpinoffWindow({
   readonly quote: Citation;
   readonly session: string;
 }) {
-  const { chat, close, error, ready, retry, send, stop } = useSpinoff(project, session);
+  const { chat, close, error, ready, retry, send, stop, submitting } = useSpinoff(project, session);
   const [box, setBox] = useState<Box | null>(null);
-  const [text, setText] = useState("");
-  const [quoted, setQuoted] = useState<Citation | null>(quote);
+  const [draft, setDraft] = useState<{ readonly text: string; readonly quoted: Citation | null }>({
+    quoted: quote,
+    text: "",
+  });
+  const { text, quoted } = draft;
   const drag = useRef<{
     readonly from: Box;
     readonly px: number;
@@ -128,14 +147,11 @@ export function SpinoffWindow({
     }
     const dx = event.clientX - d.px;
     const dy = event.clientY - d.py;
-    // The resize handle is the bottom-left corner: the window is anchored by its right edge and head.
+    const bounds = size();
     setBox(
-      kept(
-        d.resize
-          ? { ...d.from, h: d.from.h + dy, w: d.from.w - dx, x: d.from.x + dx }
-          : { ...d.from, x: d.from.x + dx, y: d.from.y + dy },
-        size(),
-      ),
+      d.resize
+        ? resizeBox(d.from, dx, dy, bounds)
+        : kept({ ...d.from, x: d.from.x + dx, y: d.from.y + dy }, bounds),
     );
   };
   const end = () => {
@@ -153,27 +169,24 @@ export function SpinoffWindow({
       return;
     }
     event.preventDefault();
+    const bounds = size();
     setBox(
-      kept(
-        resize
-          ? { ...box, h: box.h + dy, w: box.w - dx, x: box.x + dx }
-          : { ...box, x: box.x + dx, y: box.y + dy },
-        size(),
-      ),
+      resize
+        ? resizeBox(box, dx, dy, bounds)
+        : kept({ ...box, x: box.x + dx, y: box.y + dy }, bounds),
     );
   };
 
   const submit = async () => {
     const words = text.trim();
-    if (words === "" || !ready || chat.busy) {
+    if (words === "" || !ready || chat.busy || submitting) {
       return;
     }
     const message = quoted === null ? words : formatCited([quoted], words);
-    setText("");
-    setQuoted(null);
+    const cleared = { quoted: null, text: "" };
+    setDraft(cleared);
     if (!(await send(message))) {
-      setText(words);
-      setQuoted(quoted);
+      setDraft((current) => (current === cleared ? draft : current));
     }
   };
   const rows = drawnRows(chat);
@@ -201,7 +214,7 @@ export function SpinoffWindow({
               aria-hidden="true"
               className="size-4 shrink-0 text-muted-foreground"
             />
-            <span className="font-medium">Spin-off</span>
+            <span className="font-medium whitespace-nowrap">Spin-off</span>
             <span className="truncate text-muted-foreground text-xs">
               a copy of this session, discarded on close
             </span>
@@ -209,7 +222,8 @@ export function SpinoffWindow({
           <Button
             aria-label="Close the spin-off and discard it"
             onClick={() => {
-              void close().then(onClose);
+              void close();
+              onClose();
             }}
             size="inline"
             iconOnly
@@ -239,26 +253,39 @@ export function SpinoffWindow({
               </p>
             ) : null,
           )}
-          {error === null ? null : (
+          {error === null || ready ? null : (
             <ErrorLine>
               {error}{" "}
-              {ready ? null : (
-                <Button className="underline" onClick={retry} variant="bare">
-                  Try again
-                </Button>
-              )}
+              <Button className="underline" onClick={retry} variant="bare">
+                Try again
+              </Button>
             </ErrorLine>
           )}
         </div>
-        <div className="flex flex-col gap-1.5 border-t px-3 py-2">
-          {quoted === null ? null : <Cited citation={quoted} remove={() => setQuoted(null)} />}
-          <div className="flex items-end gap-1.5">
+        <div className="flex min-h-0 flex-col gap-1.5 border-t px-3 py-2">
+          {error !== null && ready ? (
+            <ErrorLine className="max-h-12 shrink-0 overflow-y-auto wrap-anywhere" size="xs">
+              {error}
+            </ErrorLine>
+          ) : null}
+          {quoted === null ? null : (
+            <div className="overflow-y-auto">
+              <Cited
+                citation={quoted}
+                remove={() => setDraft((now) => ({ ...now, quoted: null }))}
+              />
+            </div>
+          )}
+          <div className="flex shrink-0 items-end gap-1.5">
             <Textarea
               aria-label="Message to the spin-off"
               autoFocus
               className="max-h-32 min-h-0 flex-1 resize-none px-2.5 py-1.5 text-sm"
               disabled={!ready}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                const text = event.target.value;
+                setDraft((now) => ({ ...now, text }));
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -276,7 +303,7 @@ export function SpinoffWindow({
               </Button>
             ) : (
               <Button
-                disabled={!ready || text.trim() === ""}
+                disabled={!ready || submitting || text.trim() === ""}
                 onClick={() => void submit()}
                 size="dense"
               >

@@ -129,14 +129,20 @@ if [ "${VIGIE_ENABLED:-0}" = 1 ]; then
       echo "setup: no Vigie database at $vstate/vigie.db and VIGIE_INIT is not 1: copy the Vigie this host takes over first" >&2
       exit 1
     }
+    # Reserve age initialization before init writes its default recipient and database. On takeover,
+    # an existing vigie.json is not ours to mark, even if its database hasn't been copied yet.
+    if [ ! -e "$vconfig/vigie.json" ] && [ ! -L "$vconfig/vigie.json" ]; then
+      pending_age="$vconfig/.overlord-age-seed.pending"
+      as_overlord mkdir -p -m 0700 -- "$vconfig"
+      as_overlord touch -- "$pending_age"
+      sync -f "$pending_age"
+    fi
     as_overlord /usr/local/bin/vigie init >/dev/null
     say "made a fresh Vigie (vigie init)"
   fi
-  if [ ! -f "$vconfig/mcp.json" ]; then
-    out=$(as_overlord python3 "$lib/vigie-seed.py" "$vconfig" "$H/.local/share/overlord/agent/mcp.json" \
-      "$H/.config/sops/age/keys.txt")
-    [ -z "$out" ] || say "seeded Vigie's MCP servers and age recipient"
-  fi
+  out=$(as_overlord python3 "$lib/vigie-seed.py" "$vconfig" "$H/.local/share/overlord/agent/mcp.json" \
+    "$H/.config/sops/age/keys.txt")
+  [ -z "$out" ] || say "seeded Vigie: $(echo "$out" | tr '\n' ' ')"
   out=$(as_overlord python3 "$lib/vigie-pair.py" "$vstate" "$S")
   [ -z "$out" ] || say "paired overlordd with Vigie: $(echo "$out" | tr '\n' ' ')"
 fi

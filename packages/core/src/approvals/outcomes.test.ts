@@ -77,10 +77,17 @@ describe("approvalOutcomes", () => {
       [node({ state: "denied" })],
     );
     expect(answered.outcomes.map((o) => [o.key, o.kind, o.body])).toEqual([
-      ["user:3:used", "success", "It ran, once."],
+      [
+        "user:3:used",
+        "info",
+        "The one-time approval was consumed. The execution result is not known here.",
+      ],
       ["node:nd_1/ap_1:denied", "info", "Denied. It will not run."],
     ]);
-    expect(answered.outcomes[0]?.session).toBe("Lead");
+    expect(answered.outcomes[0]).toMatchObject({
+      session: "Lead",
+      title: "merge admin ask #3: consumed",
+    });
     expect(answered.live.size).toBe(0);
   });
 

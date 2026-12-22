@@ -158,6 +158,14 @@ describe("the navigator", () => {
     expect(ask.textContent).toBe("");
   });
 
+  it("does not keep requesting frames when the navigator has no frame to follow", () => {
+    measured(300);
+    // No motion column or hooks from a mounted minimap: the optional frame is the only possible request.
+    const request = vi.spyOn(window, "requestAnimationFrame");
+    navigator({ turns: [] });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("reaches down to the composer: the column runs as far below the log as the panel does", () => {
     measured(300);
     const panel = document.createElement("div");

@@ -277,6 +277,51 @@ describe("history across a reload", () => {
     expect(again.notify(fyi)).toBeGreaterThan(entries[0]?.id ?? 0);
   });
 
+  it("does not save in-flight work, but saves the failure it settles into", () => {
+    let saved: string | null = null;
+    const storage = {
+      read: () => saved,
+      write: (_key: string, value: string | null) => {
+        saved = value;
+        return true;
+      },
+    };
+    const options = { now: () => 5, store: storage, storageKey: "n" };
+    const original = createNotifyStore(options);
+    original.notify(fyi);
+    const id = original.notify({ ...base, kind: "loading", title: "Uploading…" });
+    expect(saved).not.toContain("Uploading…");
+    expect(
+      createNotifyStore(options)
+        .snapshot()
+        .entries.map((e) => e.notice.title),
+    ).toEqual([fyi.title]);
+    original.update(id, { kind: "error", title: "Upload failed" });
+    expect(
+      createNotifyStore(options)
+        .snapshot()
+        .entries.map((e) => e.notice.title),
+    ).toEqual(["Upload failed", fyi.title]);
+  });
+
+  it("drops in-flight rows saved by an older version", () => {
+    const stored = JSON.stringify([
+      {
+        id: 2,
+        live: false,
+        notice: { ...base, kind: "loading", title: "Uploading…" },
+        placement: "progress",
+      },
+      { id: 1, live: false, notice: fyi, placement: "centre" },
+    ]);
+    const restored = createNotifyStore({
+      now: () => 0,
+      store: { read: () => stored, write: () => true },
+      storageKey: "n",
+    });
+    expect(restored.snapshot().entries.map((e) => e.notice.title)).toEqual([fyi.title]);
+  });
+
   it("drops a stored entry of a kind no longer known: an ask's old pop-up", () => {
     const stored = JSON.stringify([
       { id: 1, live: false, notice: { ...fyi, kind: "decision" }, placement: "pop" },

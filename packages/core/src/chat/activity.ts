@@ -10,7 +10,13 @@ export function runningActivity(state: ChatState | null): string | null {
   if (state === null || !state.busy) {
     return null;
   }
-  const last = drawnRows(state).at(-1);
+  const rows = drawnRows(state);
+  // Only live passes are appended out of order. A committed, persisted line still ends the preceding activity.
+  const passesAt = rows.length - state.compactions.length;
+  const last = rows.findLast(
+    (row, index) =>
+      index < passesAt || row.kind !== "message" || row.entry.compaction?.outcome === undefined,
+  );
   if (last === undefined) {
     return null;
   }

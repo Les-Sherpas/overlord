@@ -349,9 +349,29 @@ describe("Composer", () => {
   });
 
   it("keeps each remaining citation's own expanded state when an earlier one is taken out", async () => {
-    const long = "x".repeat(300);
-    const main = { excerpt: long, source: { at: null, author: "Lead", key: null } };
-    const worker = { excerpt: long, source: { at: null, author: "w1", key: null } };
+    // jsdom does not wrap or measure the quotes, so supply their collapsed and content heights.
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "clientHeight",
+    )?.get;
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollHeight",
+    )?.get;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches("blockquote.line-clamp-2") ? 32 : (originalClientHeight?.call(this) ?? 0);
+    });
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches("blockquote") ? 48 : (originalScrollHeight?.call(this) ?? 0);
+    });
+    const main = {
+      excerpt: "Lead's first\nsecond\nthird line",
+      source: { at: null, author: "Lead", key: null },
+    };
+    const worker = {
+      excerpt: "Worker's first\nsecond\nthird line",
+      source: { at: null, author: "w1", key: null },
+    };
     const { user } = setup({ busy: false, cited: [main, worker] });
     const [, workerMore] = screen.getAllByRole("button", { name: "More" });
     if (workerMore === undefined) {

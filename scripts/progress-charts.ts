@@ -59,7 +59,10 @@ function fixed(n: number, digits = 2): string {
 
 /** The median of a non-empty list; NaN for an empty one, which no chart here draws. */
 export function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  return medianSorted([...values].sort((a, b) => a - b));
+}
+
+function medianSorted(sorted: readonly number[]): number {
   const mid = Math.floor(sorted.length / 2);
   const hi = sorted[mid];
   const lo = sorted[mid - 1];
@@ -191,7 +194,7 @@ export function calibration(buckets: readonly Bucket[]): string {
 <text x="${fixed(x(0.52))}" y="${fixed(y(0.52) - 10)}" text-anchor="middle" fill="${WARM}">calibrated: left = 1 − claimed</text>`;
   return frame(
     "Calibration: what the claim promised against what was left",
-    "a bar under the dashed line means the ticket had more clock left than its claim said",
+    "a bar under the dashed line means less time remained than the claim implied",
     body,
   );
 }
@@ -205,7 +208,7 @@ const MILESTONES = [
 
 /**
  * Where the facts that end the work fall on the clock, as the share of the ticket's duration elapsed at each (median,
- * with the quartiles), beside the clock share at the first 90% claim. The claim lands before the first fact does.
+ * with the quartiles), beside the clock share at the first 90% claim.
  */
 export function milestones(tickets: readonly Ticket[]): string {
   const rows = [
@@ -232,14 +235,21 @@ export function milestones(tickets: readonly Ticket[]): string {
   const band = 44;
   const body = rows
     .map((r, i) => {
-      const sorted = [...r.values].sort((a, b) => a - b);
-      const q = (p: number): number =>
-        sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
       const top = M.t + 20 + i * band;
-      return `<text x="${M.l + 100}" y="${top + 16}" text-anchor="end" fill="${INK}">${r.label}</text>
-<text x="${M.l + 104}" y="${top + 16}" fill="${MUTED}">${Math.round(median(r.values) * 100)}% · n=${r.values.length}</text>
-<rect x="${fixed(x(q(0.25)))}" y="${top + 4}" width="${fixed(Math.max(2, x(q(0.75)) - x(q(0.25))))}" height="20" fill="${i === 0 ? WARM : ACCENT}" fill-opacity="0.35"/>
-<line x1="${fixed(x(median(r.values)))}" x2="${fixed(x(median(r.values)))}" y1="${top}" y2="${top + 28}" stroke="${i === 0 ? WARM : ACCENT}" stroke-width="3"/>
+      const label = `<text x="${M.l + 100}" y="${top + 16}" text-anchor="end" fill="${INK}">${r.label}</text>`;
+      if (r.values.length === 0) {
+        return `${label}<text x="${M.l + 104}" y="${top + 16}" fill="${MUTED}">no observations</text>`;
+      }
+      const sorted = r.values.sort((a, b) => a - b);
+      function quartile(p: number): number {
+        return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
+      }
+      const mid = medianSorted(sorted);
+      const midX = fixed(x(mid));
+      return `${label}
+<text x="${M.l + 104}" y="${top + 16}" fill="${MUTED}">${Math.round(mid * 100)}% · n=${sorted.length}</text>
+<rect x="${fixed(x(quartile(0.25)))}" y="${top + 4}" width="${fixed(Math.max(2, x(quartile(0.75)) - x(quartile(0.25))))}" height="20" fill="${i === 0 ? WARM : ACCENT}" fill-opacity="0.35"/>
+<line x1="${midX}" x2="${midX}" y1="${top}" y2="${top + 28}" stroke="${i === 0 ? WARM : ACCENT}" stroke-width="3"/>
 `;
     })
     .join("");

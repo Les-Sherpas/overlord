@@ -1,5 +1,5 @@
-import type { ExampleKindV1, RuleV1 } from "@overlord/api/client/types.gen";
-import { pickedPlace, placeKey, placeOptions, type RuleDraft } from "@overlord/core/prompts/roles";
+import type { ExampleKindV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
+import { placeKey, placeOptions, type RuleDraft } from "@overlord/core/prompts/roles";
 import { cn } from "cn";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
@@ -18,6 +18,7 @@ export function RuleFields({
   rule,
   rules,
   draft,
+  onPlace,
   setDraft,
   describedBy,
 }: {
@@ -27,7 +28,8 @@ export function RuleFields({
   /** Every rule of the part, in reading order: where this one can be read after. */
   readonly rules: readonly RuleV1[];
   readonly draft: RuleDraft;
-  readonly setDraft: (d: RuleDraft) => void;
+  readonly onPlace: (place: RulePlaceV1) => void;
+  readonly setDraft: (d: RuleDraft, reshape?: "append" | "remove") => void;
   readonly describedBy: string | undefined;
 }) {
   const placeId = useId();
@@ -35,7 +37,7 @@ export function RuleFields({
   const setExample = (i: number, text: string) =>
     setDraft({ ...draft, examples: draft.examples.map((e, j) => (j === i ? { ...e, text } : e)) });
   const add = (kind: ExampleKindV1) =>
-    setDraft({ ...draft, examples: [...draft.examples, { kind, text: "" }] });
+    setDraft({ ...draft, examples: [...draft.examples, { kind, text: "" }] }, "append");
   return (
     <div className="flex flex-col gap-2">
       <Textarea
@@ -56,7 +58,7 @@ export function RuleFields({
           onChange={(e) => {
             const picked = places.find((p) => p.key === e.target.value);
             if (picked !== undefined) {
-              setDraft({ ...draft, place: pickedPlace(rule, picked.place) });
+              onPlace(picked.place);
             }
           }}
           value={placeKey(draft.place ?? rule?.place ?? { at: "shipped" })}
@@ -92,7 +94,7 @@ export function RuleFields({
               aria-label={`Remove the ${example.kind} example ${i + 1}`}
               className="mt-5"
               onClick={() =>
-                setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) })
+                setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) }, "remove")
               }
               size="dense"
               variant="ghost"

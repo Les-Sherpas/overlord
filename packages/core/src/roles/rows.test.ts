@@ -1,8 +1,69 @@
-import type { WatcherOut } from "@overlord/api/client/types.gen";
+import type { SlotRow, WatcherOut } from "@overlord/api/client/types.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { describe, expect, it } from "vitest";
-import { roleRows, watcherLines, watcherState } from "./rows";
+import { boardSlots, roleRows, watcherLines, watcherState } from "./rows";
+
+describe("the merge slots on Roles & jobs", () => {
+  it("keeps an uncarried slot without a PR while excluding the train's own PR and carriage", () => {
+    const slot: SlotRow = {
+      after: null,
+      age_seconds: 0,
+      areas: [],
+      base: "dev",
+      carried_by: null,
+      carries: [],
+      checks: { fail: [], head: null, ignored: 0, pass: 0, pending: 0, runs: [] },
+      default_base: "main",
+      depends: [],
+      eta_minutes: null,
+      expires: null,
+      head: "",
+      hold: null,
+      landed: null,
+      migrations: null,
+      off_default: true,
+      position: null,
+      pr: null,
+      repo: "o/r",
+      self_review: null,
+      session: "Ann",
+      size: "small",
+      slot: 1,
+      slug: "slot-without-pr",
+      state: "ordered",
+      train: null,
+      train_state: null,
+      waiting: "",
+    };
+    const assembling = {
+      base: "main",
+      carries: [],
+      created: null,
+      driver: "Ann",
+      id: 8,
+      note: null,
+      pr: null,
+      repo: "o/r",
+      slot: null,
+      stale: false,
+      state: "assembling" as const,
+      waiting: "",
+    };
+    expect(
+      boardSlots({
+        ...fixture.status,
+        merge_slots: [
+          slot,
+          { ...slot, base: "main", pr: 20, slot: 2 },
+          { ...slot, pr: 21, slot: 3, train: 8 },
+          { ...slot, pr: 20, repo: "o/other", slot: 4 },
+        ],
+        merge_trains: [assembling, { ...assembling, id: 9, pr: 20, slot: 2, state: "live" }],
+      }).map((row) => row.slot),
+    ).toEqual([1, 4]);
+  });
+});
 
 function watcher(over: Partial<WatcherOut>): WatcherOut {
   return { error: null, held: false, last_ok: null, stale: false, state: null, ...over };

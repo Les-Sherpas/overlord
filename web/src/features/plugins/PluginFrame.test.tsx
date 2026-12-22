@@ -681,12 +681,12 @@ describe("PluginFrame", () => {
 
 describe("PluginFrame following a session", () => {
   const MAIN_ONLY: Permission[] = [{ kind: "transcript.read", sessions: "main" }];
-  const follow = (id: number, session: string, after = "c1") => ({
+  const follow = (id: number, session: string, after = "c1", token = TOKEN) => ({
     after,
     id,
     kind: "follow",
     session,
-    token: TOKEN,
+    token,
     v: 1,
   });
 
@@ -758,6 +758,83 @@ describe("PluginFrame following a session", () => {
     expect(sent).toHaveBeenCalledWith({ kind: "changed", topics: ["sessions"], v: 1 }, "*");
     fireEvent.load(reloaded);
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a replacement that times out, and reloads without carrying its relays over", async () => {
+    const closeOriginal = vi.fn();
+    const closeReplacement = vi.fn();
+    const closeRetry = vi.fn();
+    vi.mocked(followSession)
+      .mockReturnValueOnce({ close: closeOriginal })
+      .mockReturnValueOnce({ close: closeReplacement })
+      .mockReturnValueOnce({ close: closeRetry });
+    const view = withPermissions([...MAIN_ONLY, { kind: "sessions.read" }]);
+    const replacementSrc = "/plugins/v/cap2/index.html?plugin_load_token=tok-next";
+    const retrySrc = "/plugins/v/cap3/index.html?plugin_load_token=tok-retry";
+    const sources = [REFERENCE_SRC, replacementSrc, retrySrc];
+    let minted = 0;
+    serve({
+      ...pluginRoutes(view),
+      "POST /api/plugins/:id/frame": () => ({ src: sources[minted++] }),
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    const queryClient = await renderFrame(view, "Lead");
+    const original = await frameEl();
+    fireEvent.load(original);
+    fromFrame(original, { kind: "ready", token: TOKEN, v: 1 });
+    fromFrame(original, follow(1, "Lead"));
+
+    await act(() => queryClient.refetchQueries());
+    const replacement = await vi.waitFor(() => {
+      const frame = screen
+        .getAllByTitle<HTMLIFrameElement>("Reference")
+        .find((one) => one.getAttribute("src") === replacementSrc);
+      if (frame === undefined) {
+        throw new Error("replacement frame is not mounted");
+      }
+      return frame;
+    });
+    const sent = vi.spyOn(replacement.contentWindow as Window, "postMessage");
+    fromFrame(replacement, follow(2, "Lead", "c2", "tok-next"));
+    fromFrame(replacement, {
+      id: 3,
+      kind: "subscribe",
+      token: "tok-next",
+      topics: ["sessions"],
+      v: 1,
+    });
+    expect(closeOriginal).not.toHaveBeenCalled();
+
+    fireEvent.load(replacement);
+    expect(closeOriginal).toHaveBeenCalledOnce();
+    expect(closeReplacement).not.toHaveBeenCalled();
+    act(() => publishStreamHeard({ kind: "resync" }));
+    expect(sent).toHaveBeenCalledWith({ kind: "changed", topics: ["sessions"], v: 1 }, "*");
+
+    await act(() => vi.advanceTimersByTimeAsync(READY_MS));
+    expect(screen.getByText("Reference didn't start")).toBeTruthy();
+    expect(screen.queryByTitle("Reference")).toBeNull();
+    expect(closeReplacement).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    const retry = await frameEl();
+    expect(retry.getAttribute("src")).toBe(retrySrc);
+    fireEvent.load(retry);
+    fromFrame(retry, { kind: "ready", token: "tok-retry", v: 1 });
+    const retried = vi.spyOn(retry.contentWindow as Window, "postMessage");
+    act(() => publishStreamHeard({ kind: "resync" }));
+    expect(retried).not.toHaveBeenCalled();
+    fromFrame(retry, follow(4, "Lead", "c3", "tok-retry"));
+    expect(retried).toHaveBeenCalledWith(
+      { id: 4, kind: "result", ok: true, v: 1, value: null },
+      "*",
+    );
+    expect(closeRetry).not.toHaveBeenCalled();
+
+    cleanup();
+    expect(closeOriginal).toHaveBeenCalledOnce();
+    expect(closeReplacement).toHaveBeenCalledOnce();
+    expect(closeRetry).toHaveBeenCalledOnce();
   });
 
   it("refuses to follow, or to read, a session the permission does not cover, with no stream and no request", async () => {

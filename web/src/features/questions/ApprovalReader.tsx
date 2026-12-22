@@ -11,14 +11,21 @@ import { waitedWords } from "./askKind";
 import type { QuestionEntry } from "./questionEntries";
 import { BOX, GoneActions, type ReaderContext } from "./ReaderParts";
 
-/** The exact call an approval asks to run, in mono with Copy: the one place the reader keeps a monospaced block. */
-function ExactCall({ command }: { readonly command: string }) {
+/** The call as shown on the approval, with a copy of the displayed text. */
+function ApprovalCall({
+  command,
+  redacted,
+}: {
+  readonly command: string;
+  readonly redacted: boolean;
+}) {
   const { copied, copy } = useCopy("Couldn't copy the call");
+  const label = redacted ? "Redacted call" : "Exact call";
   return (
-    <section aria-label="Exact call" className="flex min-w-0 flex-col gap-1.5">
+    <section aria-label={label} className="flex min-w-0 flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-          Exact call
+          {label}
         </h3>
         <Button onClick={() => copy(command)} size="inline" type="button" variant="ghost">
           {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
@@ -28,6 +35,11 @@ function ExactCall({ command }: { readonly command: string }) {
       <code className="block max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 font-mono text-xs break-all whitespace-pre-wrap">
         {command}
       </code>
+      {redacted ? (
+        <p className="text-xs text-muted-foreground">
+          Arguments shown for review, not for pasting into a shell.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -43,12 +55,16 @@ export function ApprovalBody({
   const failure = useHeldFailure("questions", entry.id);
   const { card } = entry;
   const stale = entry.requested !== null && askIsStale({ created: entry.requested }, context.now);
+  const egress = entry.kind === "user" && entry.card.commandKind === "egress";
   return (
     <div className="flex min-w-0 flex-col gap-4 font-sans text-sm leading-relaxed">
       {stale ? (
         <div className={cn(BOX, "border-warn-border bg-warn-soft text-warn")} data-stale="">
           Asked {waitedWords(entry.requested, context.now)} ago. {entry.asker} may have moved on
-          since; approving still lets the call run once.
+          since;{" "}
+          {egress
+            ? "allowing still grants access to the secret."
+            : "approving still lets the call run once."}
         </div>
       ) : null}
       {failure === null ? null : (
@@ -58,7 +74,11 @@ export function ApprovalBody({
         </Alert>
       )}
       {card.why === "" ? null : <p className="max-w-[68ch] text-pretty">{card.why}</p>}
-      <ExactCall command={card.command} />
+      {egress ? (
+        <p className="max-w-[68ch] text-pretty">{card.command}</p>
+      ) : (
+        <ApprovalCall command={card.command} redacted={entry.kind === "user"} />
+      )}
       {entry.kind === "node" && entry.card.outcome !== null ? (
         <p className="max-w-[68ch] text-pretty text-warn">{entry.card.outcome}</p>
       ) : null}
@@ -94,7 +114,7 @@ export function ApprovalActions({
   if (controls.gone) {
     return (
       <>
-        <GoneActions controls={controls} text={() => ""} />
+        <GoneActions controls={controls} />
         <CiteItem item={entry.item} />
       </>
     );

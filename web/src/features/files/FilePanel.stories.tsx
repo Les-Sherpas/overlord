@@ -7,7 +7,12 @@ import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
 import { FilePanel } from "./FilePanel";
 
 /** A file overlordd would answer with: its kind, its body, and whether the view is cut. */
-type Served = { readonly kind: string; readonly body: BlobPart; readonly truncated?: boolean };
+type Served = {
+  readonly kind: string;
+  readonly body: BlobPart;
+  readonly truncated?: boolean;
+  readonly oversized?: boolean;
+};
 
 /** `parameters.siblings`: what else the document's folder holds, by path. */
 type Siblings = Readonly<Record<string, Served>>;
@@ -101,14 +106,16 @@ const withServed: Decorator = (Story, { args, parameters }) => {
     const asked = new URL(String(input), "http://storybook.test").searchParams.get("path") ?? "";
     const file =
       asked === args.path || parameters.siblings === undefined ? served : siblings[asked];
+    const limit = 200 * 1024 * 1024;
     return Promise.resolve(
       file === undefined
         ? Response.json({ error: "denied: .env" }, { status: 403 })
         : new Response(file.body, {
             headers: {
               "last-modified": new Date(Date.UTC(2026, 10, 27, 10, 50)).toUTCString(),
+              "x-overlord-download-limit": String(limit),
               "x-overlord-kind": file.kind,
-              "x-overlord-size": String(new Blob([file.body]).size),
+              "x-overlord-size": String(file.oversized ? limit + 1 : new Blob([file.body]).size),
               "x-overlord-truncated": file.truncated === true ? "1" : "0",
             },
           }),
@@ -284,6 +291,18 @@ export const Picture: Story = {
 export const Binary: Story = {
   args: { path: "/tmp/overlord/report.pdf" },
   parameters: { served: { body: "%PDF-1.7\u0000", kind: "binary" } },
+};
+
+export const BinaryTooLarge: Story = {
+  args: { path: "/tmp/overlord/archive.tar.zst" },
+  parameters: { served: { body: "", kind: "binary", oversized: true } },
+  play: async ({ canvasElement }) => {
+    const panel = within(canvasElement);
+    await expect(
+      await panel.findByText("This file can't be shown here. It's too large to download."),
+    ).toBeInTheDocument();
+    await expect(panel.queryByRole("link", { name: /Download/u })).not.toBeInTheDocument();
+  },
 };
 
 export const Capped: Story = {

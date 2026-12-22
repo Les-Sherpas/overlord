@@ -253,6 +253,84 @@ describe("a calendar change", () => {
     });
   });
 
+  it("stalled create previews the event and sends the retry only on Confirm", async () => {
+    const stalled = followup({
+      ...CREATE,
+      dispatched_ts: Date.now() / 1000 - 601,
+      state: "sending",
+    });
+    calls = serve({
+      "POST /api/followups/:id/apply": () => ({ ...stalled, dispatched_ts: Date.now() / 1000 }),
+    });
+    list(stalled);
+    await userEvent.click(screen.getByRole("button", { name: "Create event again" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Sync on PR #4650")).toBeTruthy();
+    expect(posted("apply")).toEqual([]);
+    await userEvent.click(dialog.getByRole("button", { name: "Create event" }));
+    await waitFor(() =>
+      expect(posted("apply").map((call) => call.body)).toEqual([{ notify: true }]),
+    );
+  });
+
+  it.each(["panel", "row"] as const)(
+    "an earlier confirmation does not close the next opening of the same %s dialog",
+    async (surface) => {
+      let complete = () => {};
+      const gate = new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+      calls = serve({
+        "POST /api/followups/:id/apply": async () => {
+          await gate;
+          return { ...CREATE, scout: "overlord", state: "sending" };
+        },
+      });
+      const todo = { ...BASE, followups: [CREATE] };
+      render(
+        <Panel>
+          {surface === "panel" ? (
+            <FollowupList todo={todo} />
+          ) : (
+            <TodoActions todo={todo} variant="row" />
+          )}
+        </Panel>,
+      );
+      const open = async () => {
+        if (surface === "row") {
+          await userEvent.click(screen.getByRole("button", { name: /^Actions for/u }));
+        }
+        await userEvent.click(
+          await screen.findByRole(surface === "panel" ? "button" : "menuitem", {
+            name: "Create event…",
+          }),
+        );
+        return within(await screen.findByRole("dialog"));
+      };
+      try {
+        const first = await open();
+        await userEvent.click(first.getByRole("button", { name: "Create event" }));
+        await waitFor(() => expect(posted("apply")).toHaveLength(1));
+        await userEvent.click(first.getByRole("button", { name: "Cancel" }));
+
+        const second = await open();
+        await userEvent.click(second.getByRole("checkbox"));
+        complete();
+        await waitFor(() =>
+          expect(lastNotice()).toMatchObject({
+            kind: "success",
+            title: "Overlord is making the change on your work calendar",
+          }),
+        );
+        expect(
+          within(screen.getByRole("dialog")).getByRole("checkbox", { checked: false }),
+        ).toBeTruthy();
+      } finally {
+        complete();
+      }
+    },
+  );
+
   it("update has a scout find the event as it opens", async () => {
     calls = serve({
       "POST /api/followups/:id/lookup": () => ({ ...UPDATE, scout: "overlord", state: "looking" }),
@@ -405,6 +483,29 @@ describe("the row menu", () => {
         name: "Tell them it's done",
       }),
     ).toBeTruthy();
+  });
+
+  it("shows a sending done reply in the panel without offering to resend it in either surface", async () => {
+    calls = serve({});
+    const committed = {
+      commitment: "asked",
+      followups: [
+        { ...COMMITMENT, answer: "yes", state: "done" },
+        followup({ draft: "C'est fait.", id: 8, kind: "done", state: "sending" }),
+      ],
+      state: "done",
+    } satisfies Partial<TodoListed>;
+    render(
+      <Panel>
+        <FollowupList todo={{ ...BASE, ...committed }} />
+      </Panel>,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Sending…");
+    expect(screen.queryByRole("button", { name: "Tell them it's done…" })).toBeNull();
+    cleanup();
+
+    await openMenu(committed);
+    expect(screen.queryByRole("menuitem", { name: "Tell them it's done…" })).toBeNull();
   });
 
   it("offers nothing to follow up once every follow-up is done", async () => {

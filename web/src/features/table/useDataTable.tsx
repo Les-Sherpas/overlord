@@ -4,7 +4,11 @@
 // would memoize what the builder methods (`getRowModel`, `getIsSorted`…) returned and draw a stale table.
 
 import { pageFilters, setColumnFilter } from "@overlord/core/table/filters";
-import { useRowSelection } from "@overlord/core/table/selection";
+import {
+  type RowSelection,
+  type ServerSelection,
+  useRowSelection,
+} from "@overlord/core/table/selection";
 import type { SortKey, View } from "@overlord/core/table/view";
 import { viewTableOptions } from "@overlord/core/table/viewOptions";
 import { functionalUpdate, type RowData, useTable } from "@tanstack/react-table";
@@ -89,6 +93,8 @@ export type RemoteRows = {
   readonly none?: EmptyStateContent;
   readonly facets?: Facets | undefined;
   readonly total: number;
+  /** Binds selection to this server view, suspended while a different request's rows are on screen. */
+  readonly selection?: Omit<ServerSelection, "total">;
   /** The toolbar's count in the page's words ("312 todos · 121 closed hidden"), in place of "312 todos". */
   readonly count?: string;
   /**
@@ -115,10 +121,14 @@ export type DataTableOptions<T extends RowData> = {
   readonly noun: (count: number) => string;
   readonly selectable?: boolean;
   /**
-   * The selection bar's actions on the chosen rows. `all` is true once the reader chose every row the server's view
-   * matches (a remote list, its page all checked): the actions then reach past the rows handed here.
+   * The selection bar's actions on the chosen rows. A non-null `canDispatchAll` means every row the server's view
+   * matches is chosen; matching actions must call it at dispatch, since a later view or edit can revoke that choice.
    */
-  readonly bulk?: (rows: readonly T[], clear: () => void, all: boolean) => ReactNode;
+  readonly bulk?: (
+    rows: readonly T[],
+    clear: () => void,
+    canDispatchAll: (() => boolean) | null,
+  ) => ReactNode;
   /** Whether the count beside the filters counts a top row (a row standing for a group of others need not). */
   readonly counted?: (row: T) => boolean;
   /** How the data rows are drawn beyond their cells: their link, the current one, their hint, name and tints. */
@@ -170,14 +180,17 @@ export function useDataTable<T extends RowData>(options: DataTableOptions<T>): D
   const { all, drawn, filtered, onScreen, phone, table } = model;
   const { chosen, measureSelection, selection, selectionHeight } = useTableSelection(
     onScreen,
-    remote?.total,
+    remote?.selection === undefined ? undefined : { ...remote.selection, total: remote.total },
   );
   const { allOn, clear, everything, more } = selection;
+  const selectionReady = remote?.selection?.ready ?? true;
+  const showActions = selectionReady && chosen.length > 0 && bulk !== undefined;
   const filterable = columns.filter((c) => c.meta?.filter === true).map((c) => c.id);
   // A phone's Filter steps into View (`filterInView`), and the chips with it: a line over the rows says what holds.
   const mobile = useIsMobile();
   const held = filterInView && mobile && drawn.length > 0 ? heldFilters(table, view) : [];
-  const phoneSelectAll = selectable && phone && bulk !== undefined && !allOn && onScreen.length > 0;
+  const phoneSelectAll =
+    selectable && selectionReady && phone && bulk !== undefined && !allOn && onScreen.length > 0;
   const toolbar = (
     <Toolbar
       columns={{
@@ -235,25 +248,25 @@ export function useDataTable<T extends RowData>(options: DataTableOptions<T>): D
           rowOptions={rowOptions}
           selectable={selectable}
           selection={selection}
+          selectionReady={selectionReady}
           served={remote?.facets}
           view={view}
         />
       )}
       <SelectionBar
         actions={
-          chosen.length === 0 || bulk === undefined
-            ? null
-            : bulk(
+          showActions
+            ? bulk(
                 chosen.map((r) => r.original),
                 clear,
-                everything,
+                everything ? selection.canDispatchAll : null,
               )
+            : null
         }
         measure={measureSelection}
         state={
-          chosen.length === 0 || bulk === undefined
-            ? null
-            : {
+          showActions
+            ? {
                 all,
                 chosen: chosen.length,
                 clear,
@@ -264,6 +277,7 @@ export function useDataTable<T extends RowData>(options: DataTableOptions<T>): D
                 selectAll: phone && !allOn ? onScreen.length : null,
                 toggleEverything: selection.toggleEverything,
               }
+            : null
         }
       />
     </>
@@ -271,7 +285,7 @@ export function useDataTable<T extends RowData>(options: DataTableOptions<T>): D
   return {
     body,
     order: onScreen.map((r) => r.id),
-    selectionHeight: chosen.length > 0 && bulk !== undefined ? selectionHeight : 0,
+    selectionHeight: showActions ? selectionHeight : 0,
     toolbar,
   };
 }
@@ -407,14 +421,14 @@ type TableModel<T extends RowData> = ReturnType<typeof useTableModel<T>>;
 /** The ticks on the rows on screen, Escape clearing them, and the floating selection bar's measured height. */
 function useTableSelection<T extends RowData>(
   onScreen: TableModel<T>["onScreen"],
-  total: number | undefined,
+  server: ServerSelection | undefined,
 ) {
   const selection = useRowSelection(
     onScreen.map((r) => r.id),
-    total,
+    server,
   );
   // Escape clears the ticks, from a field too, unless something there or a dialog or menu over the page takes the key.
-  useHotkeys("escape", () => selection.setPicked([]), {
+  useHotkeys("escape", selection.clear, {
     enableOnContentEditable: true,
     enableOnFormTags: true,
     enabled: pageOwns,
@@ -436,6 +450,7 @@ function TableGrid<T extends RowData>({
   rowOptions,
   selectable,
   selection,
+  selectionReady,
   served,
   view,
 }: {
@@ -447,7 +462,8 @@ function TableGrid<T extends RowData>({
   readonly onView: (view: View) => void;
   readonly rowOptions: RowOptions<T>;
   readonly selectable: boolean;
-  readonly selection: ReturnType<typeof useTableSelection<T>>["selection"];
+  readonly selection: RowSelection;
+  readonly selectionReady: boolean;
   readonly served: Facets | undefined;
   readonly view: View;
 }) {
@@ -502,12 +518,17 @@ function TableGrid<T extends RowData>({
                   className={cn("w-10 pl-4 max-sm:w-9 max-sm:pl-3", !headless && STUCK_HEAD)}
                   scope="col"
                 >
-                  <Checkbox
-                    aria-label="Select all"
-                    checked={allOn}
-                    indeterminate={chosen > 0 && !allOn}
-                    onCheckedChange={selection.pickAll}
-                  />
+                  {headless ? (
+                    "Selection"
+                  ) : (
+                    <Checkbox
+                      aria-label="Select all"
+                      checked={allOn}
+                      disabled={!selectionReady}
+                      indeterminate={chosen > 0 && !allOn}
+                      onCheckedChange={selection.pickAll}
+                    />
+                  )}
                 </th>
               ) : null}
               {group.headers.map((header, i) => (
@@ -545,6 +566,7 @@ function TableGrid<T extends RowData>({
                 primary={primary}
                 row={row}
                 selectable={selectable}
+                selectionDisabled={!selectionReady}
                 tapToSelect={phone}
                 selected={picked.includes(row.id)}
               />

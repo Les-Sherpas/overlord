@@ -1,6 +1,7 @@
 import type { SessionStatus } from "@overlord/api/client/types.gen";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { initial } from "@overlord/core/chat/fold";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -17,6 +18,7 @@ import { DockProvider } from "@/features/dock/DockProvider";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { SessionChat } from "./SessionChat";
+import { conversations } from "./transcriptDepths";
 
 const PROJECT = "/test/workspace";
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   calls = serve({
     "POST /api/sessions/:id/composer-prediction": () => ({ choices: heldOffer, supported: true }),
     "POST /api/sessions/:id/prompt": (received) => onPrompt(received),
+    "POST /api/sessions/:id/queued/deliver": () => ({ delivered: true, session: "Ann" }),
     "GET /api/sessions": () => [],
     "GET /api/sessions/:id/commands": () => ({ commands: [] }),
     "GET /api/sessions/:id/files": () => ({ files: [] }),
@@ -180,6 +183,32 @@ describe("SessionChat", () => {
     await userEvent.click(screen.getByRole("button", { name: "Go to Bob" }));
     await waitFor(async () => expect((await messageBox()).value).toBe(""));
     expect(screen.getByRole("heading", { name: "Bob" })).toBeTruthy();
+  });
+
+  it("requires a fresh Stop and send confirmation after switching to a session with the same queued text", async () => {
+    const message = "Send the update";
+    for (const session of ["Ann", "Bob"]) {
+      conversations.keep(PROJECT, session, {
+        chat: { ...initial([]), queue: { followUp: [message], steering: [] } },
+        cursor: "0",
+        page: { above: 0, before: null, dropped: null, lines: 0 },
+      });
+    }
+    renderChat();
+    const user = userEvent.setup();
+    const stop = { name: `Stop and send: ${message}` };
+    const again = { name: `Press again to stop the turn and send: ${message}` };
+    await user.click(await screen.findByRole("button", stop));
+    expect(screen.getByRole("button", again)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Go to Bob" }));
+
+    await user.click(screen.queryByRole("button", stop) ?? screen.getByRole("button", again));
+    const deliveries = () => calls.filter((call) => call.path.endsWith("/queued/deliver"));
+    expect(deliveries()).toHaveLength(0);
+    await user.click(screen.getByRole("button", again));
+    await waitFor(() =>
+      expect(deliveries().map((call) => call.path)).toEqual(["/api/sessions/Bob/queued/deliver"]),
+    );
   });
 
   it("rewinding to an earlier message draws the conversation up to it and puts that message back in the box", async () => {
@@ -355,6 +384,34 @@ describe("SessionChat", () => {
       expect(prompts()[1]?.body).toEqual({ message: "Try me" });
       await waitFor(() => expect(screen.queryByText(/Not sent:/u)).toBeNull());
       expect(screen.getAllByText("Try me")).toHaveLength(1);
+    });
+
+    it("does not deliver a refused Stop & send, but delivers an admitted one", async () => {
+      onPrompt = () => Response.json({ error: "Cannot steer the running turn" }, { status: 409 });
+      renderChat();
+      const source = await stream();
+      act(() => source.emit("agent", JSON.stringify({ type: "agent_start" }), "1.1"));
+      const user = userEvent.setup();
+      const input = await messageBox();
+      await user.type(input, "Rejected steer");
+      await user.click(screen.getByRole("radio", { name: /^Stop & send:/u }));
+      await user.click(screen.getByRole("button", { name: "Stop & send" }));
+      expect((await screen.findByText(/Not sent:/u)).textContent).toContain(
+        "Cannot steer the running turn",
+      );
+      expect(screen.getByText("Rejected steer")).toBeTruthy();
+
+      onPrompt = () => ({ prompted: true, session: "Ann" });
+      await user.type(input, "Accepted steer");
+      await user.click(screen.getByRole("radio", { name: /^Stop & send:/u }));
+      await user.click(screen.getByRole("button", { name: "Stop & send" }));
+      const deliveries = () => calls.filter((call) => call.path.endsWith("/queued/deliver"));
+      await waitFor(() =>
+        expect(deliveries().map((call) => call.body)).toEqual([
+          { message: "Accepted steer", queue: "steering" },
+        ]),
+      );
+      expect(calls.some((call) => call.path.endsWith("/abort"))).toBe(false);
     });
 
     it("can be dropped once refused", async () => {

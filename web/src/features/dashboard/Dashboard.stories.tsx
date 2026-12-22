@@ -1,6 +1,12 @@
+import type { Lenses } from "@overlord/api/client/types.gen";
+import { dashboardLayoutQuery } from "@overlord/api/dashboard/layout";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/atoms/Button";
+import { useDock } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { DockHost, withDock } from "../../../.storybook/dock";
 import { Dashboard } from "./Dashboard";
@@ -128,6 +134,7 @@ const meta = {
       "GET /api/plugins": PLUGINS_OFF,
       "GET /api/snapshot": BUSY,
     },
+    docs: { story: { inline: false } },
     layout: "fullscreen",
   },
   title: "Organisms/Dashboard/Dashboard",
@@ -184,23 +191,26 @@ export const WithALargePluginCard: Story = {
 const LENSES = {
   lenses: [
     {
+      actions: [],
+      created_ts: 1_800_000_000,
       html: `<div style="display:flex;align-items:baseline;gap:.5rem"><span style="font-size:2rem;font-weight:600;color:var(--foreground)">14</span><span style="color:var(--muted-foreground)">deploys this week</span></div>`,
       id: "deploys",
       placement: "dashboard",
-      session: null,
-      template: null,
+      question: null,
       script: null,
+      session: null,
       set_by: "builder-2",
       set_ts: 1_800_000_000,
-      created_ts: 1_800_000_000,
+      template: null,
       title: "Deploys",
     },
     {
+      actions: [],
+      created_ts: 1_800_000_000,
       html: `<table style="width:100%;border-collapse:collapse;font-size:.85em"><thead><tr><th style="text-align:left">Service</th><th style="text-align:right">p95</th><th style="text-align:right">Errors</th></tr></thead><tbody><tr><td>api</td><td style="text-align:right">182 ms</td><td style="text-align:right">0.1%</td></tr><tr><td>front</td><td style="text-align:right">96 ms</td><td style="text-align:right">0%</td></tr><tr><td>worker</td><td style="text-align:right">1.4 s</td><td style="text-align:right">2.3%</td></tr></tbody></table>`,
       id: "latency",
       placement: "dashboard",
-      session: null,
-      template: null,
+      question: null,
       script: {
         error: null,
         every_s: 300,
@@ -208,13 +218,14 @@ const LENSES = {
         refreshed_ts: 1_800_000_000,
         review: "pending",
       },
+      session: null,
       set_by: "builder-2",
       set_ts: 1_800_000_000,
-      created_ts: 1_800_000_000,
+      template: null,
       title: "Latency by service",
     },
   ],
-};
+} satisfies Lenses;
 
 /** Lenses agents set: their HTML in the sandboxed lens frame, one still waiting for its script's review. */
 export const WithLens: Story = {
@@ -225,6 +236,12 @@ export const WithLens: Story = {
       "GET /api/plugins": PLUGINS_OFF,
       "GET /api/snapshot": QUIET,
     },
+  },
+  play: async ({ canvas }) => {
+    await Promise.all([
+      canvas.findByRole("region", { name: "Deploys" }),
+      canvas.findByRole("region", { name: "Latency by service" }),
+    ]);
   },
 };
 
@@ -271,6 +288,73 @@ export const Width1440 = atWidth(1440);
 
 /** Wide, in the dark. */
 export const Width1440Dark: Story = { ...Width1440, globals: { theme: "dark" } };
+
+function LayoutRefreshDashboard() {
+  const { project } = useDock();
+  const client = useQueryClient();
+  const [refresh, setRefresh] = useState<"idle" | "armed" | "sent">("idle");
+  useEffect(() => {
+    if (refresh !== "armed") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRefresh("sent");
+      void client.invalidateQueries(dashboardLayoutQuery(project));
+    }, 3_000);
+    return () => window.clearTimeout(timer);
+  }, [client, project, refresh]);
+  return (
+    <div className="flex h-[52rem] w-96 flex-col bg-card">
+      <div className="flex items-center gap-2">
+        <Button
+          disabled={refresh !== "idle"}
+          onClick={() => setRefresh("armed")}
+          size="dense"
+          variant="outline"
+        >
+          Refresh in 3 seconds
+        </Button>
+        <p aria-live="polite" className="text-muted-foreground text-xs">
+          {refresh === "armed"
+            ? "Drag Tasks now and keep holding."
+            : refresh === "sent"
+              ? "Refresh requested."
+              : ""}
+        </p>
+      </div>
+      <Dashboard />
+    </div>
+  );
+}
+
+/** Arm the refresh, then drag Tasks and hold until This week moves. Release to save against the refreshed layout. */
+export const LayoutRefreshDuringDrag: Story = {
+  parameters: {
+    api: () => {
+      let reads = 0;
+      let saved: unknown = ARRANGED;
+      return {
+        "GET /api/dashboard/layout": () => {
+          if (++reads === 2) {
+            saved = {
+              cards: ARRANGED.cards.map((cell) =>
+                cell.ref === "week" ? { ...cell, row: 6 } : cell,
+              ),
+            };
+          }
+          return Response.json(saved);
+        },
+        "GET /api/plugins": PLUGINS_OFF,
+        "GET /api/snapshot": BUSY,
+        "PUT /api/dashboard/layout": async (request: Request) => {
+          saved = await request.json();
+          return Response.json(saved);
+        },
+      };
+    },
+  },
+  render: () => <LayoutRefreshDashboard />,
+};
 
 /**
  * Cards reflow: the first card's grip moves it a row down with the keyboard, and the cards it passes glide to their new

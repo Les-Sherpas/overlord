@@ -97,7 +97,12 @@ export function ArtifactPanel({
   const agentationOn = useAgentationOn(project);
   const [annotating, setAnnotating] = useState(false);
   const [annotation, setAnnotation] = useState<MockupPick | null>(null);
-  const annotateNow = agentationOn && annotating;
+  const canAnnotate = agentationOn && state === "open";
+  if (!canAnnotate && annotating) {
+    setAnnotating(false);
+    setAnnotation(null);
+  }
+  const annotateNow = canAnnotate && annotating;
   const onMessage = useCallback(
     (message: FrameMessage, from: string) => {
       if (message.type === DOCUMENT_META) {
@@ -209,7 +214,7 @@ export function ArtifactPanel({
                     <span className="@max-[23rem]/row:hidden">Cite element</span>
                   </Toggle>
                 </Tip>
-                {agentationOn ? (
+                {canAnnotate ? (
                   <AnnotateToggle
                     onPressedChange={(on) => {
                       if (on) {
@@ -218,7 +223,7 @@ export function ArtifactPanel({
                       setAnnotating(on);
                       setAnnotation(null);
                     }}
-                    pressed={annotating}
+                    pressed={annotateNow}
                   />
                 ) : null}
                 <EndReviewButton onEnd={() => end.mutate()} pending={end.isPending} />
@@ -309,7 +314,7 @@ export function ArtifactPanel({
             src={view.frame.src}
             title={`Artifact: ${title ?? view.frame.title}`}
           />
-          {annotation === null ? null : (
+          {!annotateNow || annotation === null ? null : (
             <LazyMockupAnnotationPopup
               onDone={() => setAnnotation(null)}
               page={artifactPage(artifactId)}

@@ -1,5 +1,5 @@
 import type { Snapshot, TodoCounts, TodoListed } from "@overlord/api/client/types.gen";
-import { zTodos } from "@overlord/api/client/zod.gen";
+import { zBulkBody, zTodos } from "@overlord/api/client/zod.gen";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import many from "@overlord/api/testing/fixtures/todos-150.json";
 import { followup, OWN_COMMITMENT } from "@overlord/api/testing/followups";
@@ -11,8 +11,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ComponentProps, useState } from "react";
 import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import { BLOCKERS } from "@/features/blockers/fixtures";
+import { NotifyLayer } from "@/features/notify/NotifyLayer";
 import { withPage } from "../../../.storybook/app";
 import { withDock, withDockFrame } from "../../../.storybook/dock";
+import { withNotices } from "../../../.storybook/notify";
 import { HEADER_EDGE_API, withHeaderEdge } from "../../../.storybook/shell";
 import { InboxPage } from "./InboxPage";
 
@@ -192,6 +194,50 @@ export const SelectionDark: Story = { ...Selection, globals: { theme: "dark" } }
 export const SelectionOnAPhone: Story = {
   ...Selection,
   globals: { viewport: { value: "mobile1" } },
+};
+
+const BULK_UNDO_API = {
+  "GET /api/todos/ids": FEW.map(({ id, level, postponed_until, state }) => ({
+    id,
+    level,
+    postponed_until,
+    state,
+  })),
+  "POST /api/todos/bulk": async (request: Request) => {
+    const { action, ids } = zBulkBody.parse(await request.json());
+    return Response.json({
+      results: ids.map((id) => {
+        const todo = FEW.find((item) => item.id === id);
+        if (todo === undefined) return { error: "unknown task", id, ok: false, status: 404 };
+        if (action === "undo" && id === "F") return { error: "locked", id, ok: false, status: 409 };
+        return { id, ok: true, todo };
+      }),
+    });
+  },
+  "POST /api/todos/seen": { seen: 1 },
+};
+
+/** Undo reports the task it put back and the one it could not. */
+export const BulkUndoPartlyRefused: Story = {
+  args: { todos: all(FEW) },
+  decorators: [
+    withNotices,
+    (Story) => (
+      <>
+        <Story />
+        <NotifyLayer />
+      </>
+    ),
+  ],
+  parameters: { api: BULK_UNDO_API, docs: { story: { inline: false } } },
+};
+
+/** The same partial undo when one selected task was on another page. */
+export const MatchingUndoPartlyRefused: Story = {
+  ...BulkUndoPartlyRefused,
+  args: {
+    todos: listed({ counts: todosCounts(FEW), items: FEW.slice(0, 1), total: FEW.length }),
+  },
 };
 
 /** A page in the middle of the list: the pager's current page among its neighbours, First and Previous live. */

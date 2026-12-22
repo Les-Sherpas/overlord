@@ -5,13 +5,17 @@ import {
   zPutApiMimicAccountsOrderBody,
 } from "@overlord/api/client/zod.gen";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { usageStatusQuery } from "@overlord/api/usage/query";
+import { useMimicSignIn } from "@overlord/core/usage/accounts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Usage } from "./Usage";
 
 const NOW = Date.UTC(2026, 11, 13, 12);
+const PROJECT = "/test/workspace";
 
 interface Account {
   readonly id: string;
@@ -53,14 +57,39 @@ let calls: Call[];
 let refuse: string | null;
 /** While set, a rename or a reorder waits for it before Mimic answers: what the panel shows meanwhile. */
 let held: Promise<void> | null;
+let readHeld: Promise<void> | null;
+let startHeld: Promise<void> | null;
+let firstRenameHeld: Promise<void> | null;
+let renameReplyHeld: Promise<void> | null;
+let removeHeld: Promise<void> | null;
 
-function hold(): () => void {
-  // The web tsconfig's lib predates `Promise.withResolvers`.
+function gate() {
+  // The web tsconfig's lib predates Promise.withResolvers.
   let release: () => void = () => undefined;
-  held = new Promise<void>((resolve) => {
+  const ready = new Promise<void>((resolve) => {
     release = resolve;
   });
+  return { ready, release };
+}
+
+function hold(): () => void {
+  const { ready, release } = gate();
+  held = ready;
   return release;
+}
+
+function StartSignIn({ prepare }: { prepare: Parameters<typeof useMimicSignIn>[1] }) {
+  const flow = useMimicSignIn(PROJECT, prepare);
+  return (
+    <button onClick={flow.startSignIn} type="button">
+      Start sign-in
+    </button>
+  );
+}
+
+function NextPage({ onCommit }: { onCommit: () => void }) {
+  useLayoutEffect(onCommit, [onCommit]);
+  return <h1>Next page</h1>;
 }
 
 function refused(): Response | null {
@@ -74,34 +103,56 @@ beforeEach(() => {
   ];
   refuse = null;
   held = null;
+  readHeld = null;
+  startHeld = null;
+  firstRenameHeld = null;
+  renameReplyHeld = null;
+  removeHeld = null;
   calls = serve({
-    "DELETE /api/mimic/accounts/:id": ({ params }) => {
+    "DELETE /api/mimic/accounts/:id": async ({ params }) => {
+      await removeHeld;
       if (refuse === null) {
         pool = pool.filter((a) => a.id !== params.id);
       }
       return refused() ?? answerOf(pool);
     },
-    "GET /api/usage/status": () => answerOf(pool),
+    "GET /api/usage/status": async () => {
+      const answer = answerOf(pool);
+      await readHeld;
+      return answer;
+    },
     "PATCH /api/mimic/accounts/:id": async ({ params, body }) => {
       await held;
-      const account = pool.find((a) => a.id === params.id);
       const { enabled, label } = zPatchApiMimicAccountsByIdBody.parse(body);
+      if (label === "First") {
+        await firstRenameHeld;
+      }
+      const account = pool.find((a) => a.id === params.id);
       if (refuse === null && account !== undefined) {
         account.enabled = enabled ?? account.enabled;
         account.label = label ?? account.label;
       }
-      return refused() ?? answerOf(pool);
+      const answer = refused() ?? answerOf(pool);
+      if (label !== undefined) {
+        await renameReplyHeld;
+      }
+      return answer;
     },
     "PUT /api/mimic/accounts/order": async ({ body }) => {
       await held;
       const { ids } = zPutApiMimicAccountsOrderBody.parse(body);
       if (refuse === null) {
+        if (ids.length !== pool.length || pool.some(({ id }) => !ids.includes(id))) {
+          return Response.json({ error: "Expected each account once" }, { status: 400 });
+        }
         pool = ids.flatMap((id) => pool.filter((a) => a.id === id));
       }
       return refused() ?? answerOf(pool);
     },
-    "POST /api/mimic/accounts/sign-in": () =>
-      refused() ?? { url: "https://claude.example/oauth/authorize?state=s1" },
+    "POST /api/mimic/accounts/sign-in": async () => {
+      await startHeld;
+      return refused() ?? { url: "https://claude.example/oauth/authorize?state=s1" };
+    },
     "POST /api/mimic/accounts/sign-in/finish": ({ body }) => {
       const { code, label } = zPostApiMimicAccountsSignInFinishBody.parse(body);
       if (!code.endsWith("#s1")) {
@@ -127,7 +178,7 @@ async function openPanel() {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <Usage project="/test/workspace" />
+      <Usage project={PROJECT} />
     </QueryClientProvider>,
   );
   await userEvent.click(await screen.findByRole("button", { name: /^Subscription Usage/u }));
@@ -226,6 +277,96 @@ describe("the Usage panel's accounts", () => {
     expect(within(dialog).queryByLabelText("Code")).toBeNull();
   });
 
+  it("closes a pending sign-in tab without letting its late reply reopen the dialog", async () => {
+    const tab = { close: vi.fn(), location: { href: "" }, opener: {} };
+    vi.stubGlobal(
+      "open",
+      vi.fn(() => tab),
+    );
+    await openPanel();
+    const start = gate();
+    startHeld = start.ready;
+    await userEvent.click(screen.getByRole("button", { name: "Add account" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a Mimic account" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Open the sign-in page" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await userEvent.keyboard("{Escape}");
+    await screen.findByRole("button", { name: "Add account" });
+
+    await act(async () => start.release());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(tab.close).toHaveBeenCalledOnce();
+    expect(tab.location.href).toBe("");
+    expect(screen.queryByRole("dialog", { name: "Add a Mimic account" })).toBeNull();
+  });
+
+  it("cancels the prepared sign-in target during the navigation commit", async () => {
+    const user = userEvent.setup();
+    const start = gate();
+    startHeld = start.ready;
+    const target = { cancel: vi.fn(), show: vi.fn() };
+    const client = new QueryClient();
+
+    const canceledAtCommit = vi.fn();
+    const onCommit = () => {
+      canceledAtCommit(target.cancel.mock.calls.length);
+      start.release();
+    };
+    const prepare = () => target;
+    const wrap = (signingIn: boolean) => (
+      <QueryClientProvider client={client}>
+        {signingIn ? <StartSignIn prepare={prepare} /> : <NextPage onCommit={onCommit} />}
+      </QueryClientProvider>
+    );
+    const { rerender } = render(wrap(true));
+    await user.click(screen.getByRole("button", { name: "Start sign-in" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+
+    rerender(wrap(false));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(canceledAtCommit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(target.cancel).toHaveBeenCalledOnce();
+    expect(target.show).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Next page" })).toBeTruthy();
+  });
+
+  it.each(["toggle", "rename"])(
+    "keeps the %s result when an older GET answers later",
+    async (operation) => {
+      const list = await openPanel();
+      const write = gate();
+      held = write.ready;
+      if (operation === "toggle") {
+        await userEvent.click(within(list).getByRole("switch", { name: "Use Home" }));
+      } else {
+        await userEvent.click(within(list).getByRole("button", { name: "Rename Home" }));
+        await userEvent.type(within(list).getByRole("textbox"), " 2{Enter}");
+      }
+      // A stream refresh can enter after the mutation starts but still clone the old status.
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      const read = gate();
+      readHeld = read.ready;
+      const other = usageStatusQuery("/test/other");
+      const refreshDone = Promise.all([
+        queryClient.invalidateQueries(),
+        queryClient.prefetchQuery(other),
+      ]);
+      await waitFor(() => expect(calls.filter(({ method }) => method === "GET")).toHaveLength(3));
+      await act(async () => write.release());
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await act(async () => {
+        read.release();
+        await refreshDone;
+      });
+      expect(queryClient.getQueryData(usageStatusQuery(PROJECT).queryKey)).toEqual(answerOf(pool));
+      expect(queryClient.getQueryData(other.queryKey)).toEqual(answerOf(pool));
+      const name = operation === "toggle" ? "Use Home" : "Use Home 2";
+      expect((await within(list).findByRole("switch", { name })).getAttribute("aria-checked")).toBe(
+        operation === "toggle" ? "false" : "true",
+      );
+    },
+  );
+
   it("switches an account off: it stays listed, says it is off, and its switch reads off", async () => {
     const list = await openPanel();
     await userEvent.click(within(list).getByRole("switch", { name: "Use Home" }));
@@ -278,6 +419,67 @@ describe("the Usage panel's accounts", () => {
     expect(writes()).toEqual([["PATCH", "/api/mimic/accounts/2", { label: "Family" }]]);
     await refresh();
     expect(shown(list)).toEqual(["Work", "Family"]);
+  });
+
+  it("persists successive renames in edit order if the first request takes longer", async () => {
+    const list = await openPanel();
+    const first = gate();
+    firstRenameHeld = first.ready;
+    const rename = async (from: string, to: string) => {
+      await userEvent.click(within(list).getByRole("button", { name: `Rename ${from}` }));
+      const field = within(list).getByRole("textbox");
+      await userEvent.clear(field);
+      await userEvent.type(field, `${to}{Enter}`);
+    };
+    await rename("Work", "First");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await rename("First", "Second");
+    expect(shown(list)).toEqual(["Second", "Home"]);
+    await act(async () => first.release());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    await refresh();
+    expect(shown(list)).toEqual(["Second", "Home"]);
+    expect(pool.find(({ id }) => id === "1")?.label).toBe("Second");
+  });
+
+  it("does not undo a switch with an older rename snapshot", async () => {
+    const list = await openPanel();
+    const rename = gate();
+    renameReplyHeld = rename.ready;
+    await userEvent.click(within(list).getByRole("button", { name: "Rename Work" }));
+    await userEvent.type(within(list).getByRole("textbox"), " 2{Enter}");
+    await waitFor(() => expect(pool.find(({ id }) => id === "1")?.label).toBe("Work 2"));
+
+    await userEvent.click(within(list).getByRole("switch", { name: "Use Home" }));
+    await act(async () => rename.release());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(queryClient.getQueryData(usageStatusQuery(PROJECT).queryKey)).toEqual(answerOf(pool));
+    expect(await within(list).findByText("Off: Mimic sends it no request.")).toBeTruthy();
+    expect(shown(list)).toEqual(["Work 2", "Home"]);
+  });
+
+  it("rebases an order queued behind removal onto the surviving accounts", async () => {
+    pool = [...pool, { enabled: true, id: "3", label: "Spare" }];
+    const list = await openPanel();
+    const remove = gate();
+    removeHeld = remove.ready;
+    await userEvent.click(within(list).getByRole("button", { name: "Remove Spare" }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    within(list).getByRole("button", { name: "Move Work" }).focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(shown(list)).toEqual(["Home", "Work", "Spare"]);
+
+    await act(async () => remove.release());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(writes()).toEqual([
+      ["DELETE", "/api/mimic/accounts/3", null],
+      ["PUT", "/api/mimic/accounts/order", { ids: ["2", "1"] }],
+    ]);
+    expect(shown(list)).toEqual(["Home", "Work"]);
   });
 
   it("saves a name when the field is left, and changes nothing for an empty or unchanged one", async () => {
@@ -387,6 +589,53 @@ describe("the Usage panel's accounts", () => {
     expect(list.querySelector("[data-dragging]")).toBeNull();
     await refresh();
     expect(shown(list)).toEqual(["Home", "Spare", "Work"]);
+  });
+
+  it("keeps live membership in the order when the pool changes during a drag", async () => {
+    pool = [...pool, { enabled: true, id: "3", label: "Spare" }];
+    const list = await openPanel();
+    layOutRows();
+    const handle = within(list).getByRole("button", { name: "Move Work" });
+    fireEvent.pointerDown(handle, { button: 0, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 70, pointerId: 1 });
+    expect(shown(list)).toEqual(["Home", "Work", "Spare"]);
+
+    pool = [...pool.filter(({ id }) => id !== "3"), { enabled: true, id: "4", label: "New" }];
+    await refresh();
+    await within(list).findByRole("button", { name: "Rename New" });
+    expect(shown(list)).toEqual(["Home", "Work", "New"]);
+
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    await waitFor(() =>
+      expect(writes()).toEqual([["PUT", "/api/mimic/accounts/order", { ids: ["2", "1", "4"] }]]),
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(pool.map(({ id }) => id)).toEqual(["2", "1", "4"]);
+  });
+
+  it("abandons the drag when its account disappears and leaves the next drag usable", async () => {
+    pool = [...pool, { enabled: true, id: "3", label: "Spare" }];
+    const list = await openPanel();
+    layOutRows();
+    fireEvent.pointerDown(within(list).getByRole("button", { name: "Move Work" }), {
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(list, { clientY: 70, pointerId: 1 });
+
+    pool = pool.filter(({ id }) => id !== "1");
+    await refresh();
+    await waitFor(() => expect(shown(list)).toEqual(["Home", "Spare"]));
+    fireEvent.pointerUp(list, { pointerId: 1 });
+    expect(writes()).toEqual([]);
+
+    fireEvent.pointerDown(within(list).getByRole("button", { name: "Move Home" }), {
+      button: 0,
+      pointerId: 2,
+    });
+    fireEvent.pointerMove(list, { clientY: 70, pointerId: 2 });
+    fireEvent.pointerUp(list, { pointerId: 2 });
+    await waitFor(() => expect(pool.map(({ id }) => id)).toEqual(["3", "2"]));
   });
 
   it("sends nothing for a drag dropped where it started", async () => {

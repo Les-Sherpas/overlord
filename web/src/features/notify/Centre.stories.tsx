@@ -37,6 +37,31 @@ type Story = StoryObj<typeof meta>;
 /** The centre after a busy hour: what needs the owner first, then the rest by day. */
 export const BusyHour: Story = {};
 
+/** An unread failure with controls that remain usable after the row is read. */
+export const Actionable: Story = {
+  parameters: {
+    notices: () =>
+      postNotice({
+        action: {
+          label: "Retry upload",
+          run: () => {
+            postNotice({
+              area: "Files",
+              cause: "system",
+              kind: "info",
+              title: "Retry requested",
+            });
+          },
+        },
+        area: "Files",
+        cause: "system",
+        details: "Synthetic attachment rejected",
+        kind: "error",
+        title: "Couldn't upload the attachment",
+      }),
+  },
+};
+
 /** Nothing kept: the empty state. */
 export const Empty: Story = { parameters: { notices: () => undefined } };
 

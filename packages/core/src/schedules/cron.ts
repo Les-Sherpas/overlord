@@ -101,13 +101,25 @@ function weekdays(days: readonly number[]): string {
   return listed(days.map((d) => DAY_NAMES[d] ?? ""));
 }
 
+/** A step starts at :00 again each hour, so a non-divisor has a shorter final gap. */
+function minuteStepWords(step: number): string {
+  if (60 % step === 0) {
+    return `Every ${step} minutes`;
+  }
+  const minutes = Array.from(
+    { length: Math.ceil(60 / step) },
+    (_, i) => `:${String(i * step).padStart(2, "0")}`,
+  );
+  return `Every hour at ${listed(minutes)}`;
+}
+
 /** The sentence for fields a preset says completely. */
 function presetWords(f: Fields): string | null {
   const minute = single(f.minute) ?? 0;
   const hour = single(f.hour) ?? 0;
   switch (presetOf(f)) {
     case "minutes":
-      return f.minute.kind === "step" ? `Every ${f.minute.step} minutes` : "Every minute";
+      return f.minute.kind === "step" ? minuteStepWords(f.minute.step) : "Every minute";
     case "hourly":
       return minute === 0 ? "Every hour" : `Every hour at :${String(minute).padStart(2, "0")}`;
     case "daily":
@@ -156,38 +168,42 @@ export function describeSchedule(schedule: string): string | null {
   return words.every((w) => w !== null) ? words.join("; ") : null;
 }
 
+const RUN_PARTS = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  hour: "2-digit",
+  hour12: false,
+  minute: "2-digit",
+  month: "numeric",
+  timeZone: SCHEDULE_ZONE,
+  year: "numeric",
+});
+const RUN_DATE = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  timeZone: SCHEDULE_ZONE,
+  weekday: "short",
+});
+
 function zoned(ms: number): Record<string, string> {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    hour: "2-digit",
-    hour12: false,
-    minute: "2-digit",
-    month: "short",
-    timeZone: SCHEDULE_ZONE,
-    weekday: "short",
-    year: "numeric",
-  }).formatToParts(ms);
-  return Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return Object.fromEntries(RUN_PARTS.formatToParts(ms).map((part) => [part.type, part.value]));
 }
 
-function dayKey(ms: number): string {
-  const { year, month, day } = zoned(ms);
-  return `${year}-${month}-${day}`;
+/** A Paris calendar date encoded at UTC midnight so adding a day is independent of DST. */
+function civilMidnight({ year, month, day }: Record<string, string>): number {
+  return new Date(0).setUTCFullYear(Number(year), Number(month) - 1, Number(day));
 }
 
-/**
- * A fire time on the schedule's clock: `today 04:17`, `tomorrow 04:17`, else `Wed 9 Dec, 04:17`. A `Europe/Paris`
- * day is 23 to 25 hours, so tomorrow is the day of `now` plus 24 hours, which holds but an hour either side of a
- * clock change.
- */
+/** A fire time on the schedule's clock: `today 04:17`, `tomorrow 04:17`, else `Wed 9 Dec, 04:17`. */
 export function formatRun(ms: number, now: number): string {
-  const { weekday, day, month, hour, minute } = zoned(ms);
-  const time = `${hour}:${minute}`;
-  if (dayKey(ms) === dayKey(now)) {
+  const run = zoned(ms);
+  const time = `${run.hour}:${run.minute}`;
+  const delta = civilMidnight(run) - civilMidnight(zoned(now));
+  if (delta === 0) {
     return `today ${time}`;
   }
-  if (dayKey(ms) === dayKey(now + DAY_MS)) {
+  if (delta === DAY_MS) {
     return `tomorrow ${time}`;
   }
-  return `${weekday} ${day} ${month}, ${time}`;
+  const date = RUN_DATE.format(ms).replace(",", "");
+  return `${date}, ${time}`;
 }

@@ -8,7 +8,7 @@
 #
 # How it gets in: IAM user `loup` (access key + MFA OTP stored in 1Password item
 # "AWS - Sherpas - Loup") -> sts assume-role AdminAccessRole with the MFA serial.
-# Temporary credentials (1h) are cached in ~/.cache/aws-admin-run/env (mode 600)
+# Temporary credentials (1h) are cached per account and role in ~/.cache/aws-admin-run (mode 600)
 # and reused while more than 5 minutes remain, so repeated calls do not burn an OTP.
 # Nothing secret is ever printed.
 #
@@ -37,17 +37,27 @@ item=${AWS_ADMIN_OP_ITEM:-groj4kbktxxwkv5g5xwysbbs4e} # "AWS - Sherpas - Loup"
 mfa=${AWS_ADMIN_MFA_ARN:-arn:aws:iam::$account:mfa/1password}
 region=${AWS_ADMIN_REGION:-eu-west-3}
 cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/aws-admin-run
-cache_file=$cache_dir/env-$role
 
 die() { printf 'aws-admin-run: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
-# cache file format: first line "# expires <epoch>", then export lines
+validate_target() {
+  local LC_ALL=C
+  [[ $account =~ ^[0-9]{12}$ ]] || die "AWS_ADMIN_ACCOUNT must be a 12-digit AWS account ID"
+  [[ $role =~ ^[A-Za-z0-9_+=,.@-]{1,64}$ ]] || die "AWS_ADMIN_ROLE must be an IAM role name (not a path or ARN)"
+}
+validate_target
+role_arn="arn:aws:iam::$account:role/$role"
+# Use a prefix that cannot collide with any of the legacy role-only env-* files.
+cache_file=$cache_dir/session-$account-$role
+
+# Cache header: "# expires <epoch> <role ARN>", then credential export lines.
 cache_valid() {
   [ -f "$cache_file" ] || return 1
-  local exp
-  exp=$(sed -n '1s/^# expires //p' "$cache_file")
-  [ -n "$exp" ] && [ "$exp" -gt $(( $(date +%s) + 300 )) ]
+  local mark field exp cached_arn
+  IFS=' ' read -r mark field exp cached_arn < "$cache_file" || return 1
+  [[ $mark == '#' && $field == expires && $cached_arn == "$role_arn" && $exp =~ ^[0-9]+$ ]] &&
+    [ "$exp" -gt $(( $(date +%s) + 300 )) ]
 }
 
 login() {
@@ -61,14 +71,14 @@ login() {
     secret=$(op item get "$item" --fields label=secret --reveal)
     code=$(op item get "$item" --otp)
   fi
-  json=$(AWS_ACCESS_KEY_ID=$key AWS_SECRET_ACCESS_KEY=$secret AWS_SESSION_TOKEN= AWS_DEFAULT_REGION=$region \
+  json=$(AWS_ACCESS_KEY_ID=$key AWS_SECRET_ACCESS_KEY=$secret AWS_DEFAULT_REGION=$region AWS_REGION=$region \
     env -u AWS_SESSION_TOKEN -u AWS_PROFILE aws sts assume-role \
-      --role-arn "arn:aws:iam::$account:role/$role" --role-session-name "${USER:-agent}-aws-admin-run" \
+      --role-arn "$role_arn" --role-session-name "${USER:-agent}-aws-admin-run" \
       --serial-number "$mfa" --token-code "$code" --duration-seconds 3600 --output json) \
     || die "assume-role $role failed (OTP window reused? wait 30s and retry)"
   mkdir -p "$cache_dir"; chmod 700 "$cache_dir"
   umask 077
-  jq -r '"# expires \(.Credentials.Expiration | sub("(\\.[0-9]+)?(Z|\\+00:00)$";"Z") | fromdateiso8601)\nexport AWS_ACCESS_KEY_ID=\(.Credentials.AccessKeyId)\nexport AWS_SECRET_ACCESS_KEY=\(.Credentials.SecretAccessKey)\nexport AWS_SESSION_TOKEN=\(.Credentials.SessionToken)\nexport AWS_DEFAULT_REGION='"$region"'\nexport AWS_REGION='"$region"'"' \
+  jq -r --arg role_arn "$role_arn" '"# expires \(.Credentials.Expiration | sub("(\\.[0-9]+)?(Z|\\+00:00)$";"Z") | fromdateiso8601) \($role_arn)\nexport AWS_ACCESS_KEY_ID=\(.Credentials.AccessKeyId)\nexport AWS_SECRET_ACCESS_KEY=\(.Credentials.SecretAccessKey)\nexport AWS_SESSION_TOKEN=\(.Credentials.SessionToken)"' \
     <<<"$json" > "$cache_file"
   chmod 600 "$cache_file"
 }
@@ -78,6 +88,7 @@ load() {
   unset AWS_PROFILE AWS_ADMIN_ACCESS_KEY_ID AWS_ADMIN_SECRET_ACCESS_KEY AWS_ADMIN_OTP
   # shellcheck disable=SC1090
   . "$cache_file"
+  export AWS_DEFAULT_REGION="$region" AWS_REGION="$region"
 }
 
 resolve_instance() {
@@ -114,7 +125,8 @@ mode=$1; shift
 case "$mode" in
   ssm)    load; ssm_run "$@" ;;
   exec)   [ "${1:-}" = -- ] && shift; [ $# -ge 1 ] || usage; load; exec "$@" ;;
-  env)    cache_valid || login; grep '^export ' "$cache_file" ;;
+  env)    cache_valid || login; grep '^export ' "$cache_file"
+          printf 'export AWS_DEFAULT_REGION=%q\nexport AWS_REGION=%q\n' "$region" "$region" ;;
   whoami) load; aws sts get-caller-identity --query Arn --output text ;;
   *)      usage ;;
 esac

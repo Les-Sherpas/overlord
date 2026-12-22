@@ -9,7 +9,7 @@ import {
   usePromptWrites,
 } from "@overlord/api/prompts/roles";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { needsConfirm, refuses } from "./roles";
 
 /**
@@ -45,6 +45,31 @@ export function staleChange(
     : `This part changed since it was read (revision ${base}, now ${now}). It is read again: save once more.`;
 }
 
+/** Keeps an async preflight owned by the attempt that started it, not by a later open of the same view. */
+export function usePromptAttempt() {
+  const generation = useRef(0);
+  const cancel = useCallback(() => {
+    generation.current += 1;
+  }, []);
+  useLayoutEffect(() => cancel, [cancel]);
+
+  const begin = () => {
+    const started = ++generation.current;
+    return () => started === generation.current;
+  };
+
+  return { begin, cancel };
+}
+
+type Saved = (written: PromptWritten, change: PromptChange) => void;
+
+type Attempt = {
+  readonly active: () => boolean;
+  readonly onSaved: Saved | undefined;
+};
+
+type PendingSave = Pending & { readonly attempt: Attempt };
+
 /**
  * The one way Settings → Roles saves a change, from a shared part's page or in place in a role's stack: preview it,
  * then write it under the confirm the preview answered. A preview whose problems refuse the change stops there
@@ -63,14 +88,25 @@ export function usePromptSave({
 }: {
   readonly project: string;
   readonly confirmed: boolean;
-  readonly onSaved: (written: PromptWritten) => void;
+  readonly onSaved?: Saved | undefined;
 }) {
   const { preview, write } = usePromptWrites(project);
   const queryClient = useQueryClient();
-  const [pending, setPending] = useState<Pending | null>(null);
+  const attempt = usePromptAttempt();
+  const [pending, setPending] = useState<PendingSave | null>(null);
   const [refused, setRefused] = useState<readonly ProblemV1[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
+
+  const clearFeedback = () => {
+    setPending(null);
+    setError(null);
+    setRefused([]);
+  };
+  const begin = (): Attempt => {
+    clearFeedback();
+    return { active: attempt.begin(), onSaved };
+  };
 
   /** Refuses a change built over what moved since, and reads the prompts again; true when it did. */
   const refusedStale = (
@@ -88,45 +124,50 @@ export function usePromptSave({
     return true;
   };
 
-  const written = async (
-    change: PromptChange,
-    blast: BlastRadiusV1,
-    base: number | null,
-    note: string,
-  ) => {
+  const retryPreview = async ({ attempt, change, base }: PendingSave, failure: string) => {
+    if (!attempt.active()) {
+      return;
+    }
+    try {
+      const blast = await preview.mutateAsync(change);
+      if (attempt.active() && !refusedStale(change, blast, base)) {
+        setPending({ attempt, base, blast, change, failure });
+      }
+    } catch (again) {
+      if (attempt.active()) {
+        setPending(null);
+        setError(`${failure} ${messageOf(again)}`);
+      }
+    }
+  };
+
+  const written = async (reviewed: PendingSave, note: string) => {
+    const { attempt, change, blast } = reviewed;
     let answer: PromptWritten;
     try {
       answer = await write.mutateAsync({ change, confirm: blast.confirm, note });
     } catch (thrown) {
-      const failure = messageOf(thrown);
-      try {
-        const now = await preview.mutateAsync(change);
-        if (refusedStale(change, now, base)) {
-          return;
-        }
-        setPending({ base, blast: now, change, failure });
-      } catch (again) {
-        setPending(null);
-        setError(`${failure} ${messageOf(again)}`);
-      }
+      await retryPreview(reviewed, messageOf(thrown));
       return;
     }
-    setPending(null);
-    onSaved(answer);
+    if (attempt.active()) {
+      setPending(null);
+    }
+    // A dispatched write has landed even if its editor closed. Its callback owns the submitted snapshot.
+    attempt.onSaved?.(answer, change);
   };
 
-  /** Previews `change`, built over the part's revision `base` (null: none), then writes it or asks its confirm. */
-  const save = async (change: PromptChange, base: number | null = null) => {
-    setError(null);
-    setRefused([]);
+  const previewAndSave = async (attempt: Attempt, change: PromptChange, base: number | null) => {
     let blast: BlastRadiusV1;
     try {
       blast = await preview.mutateAsync(change);
     } catch (thrown) {
-      setError(messageOf(thrown));
+      if (attempt.active()) {
+        setError(messageOf(thrown));
+      }
       return;
     }
-    if (refusedStale(change, blast, base)) {
+    if (!attempt.active() || refusedStale(change, blast, base)) {
       return;
     }
     const refusing = blast.problems.filter(refuses);
@@ -134,12 +175,16 @@ export function usePromptSave({
       setRefused(refusing);
       return;
     }
+    const reviewed = { attempt, base, blast, change, failure: null };
     if (needsConfirm(blast, confirmed)) {
-      setPending({ base, blast, change, failure: null });
+      setPending(reviewed);
       return;
     }
-    await written(change, blast, base, "");
+    await written(reviewed, "");
   };
+
+  /** Previews `change`, then writes it or asks its confirm. */
+  const save = (change: PromptChange) => previewAndSave(begin(), change, null);
 
   /**
    * Saves a draft of part `part`: reads the part as overlordd has it now (the editor's cache takes it, so a text saved
@@ -147,30 +192,41 @@ export function usePromptSave({
    * answers null to save nothing: the draft was typed over a text that changed since, or changes nothing.
    */
   const saveDraft = async (part: string, edit: (now: PartV1) => PartEdit | null) => {
-    setError(null);
-    setRefused([]);
+    const attempt = begin();
     setReading(true);
     let now: PartV1;
     try {
       now = await freshPart(queryClient, project, part);
     } catch (thrown) {
-      setError(messageOf(thrown));
+      if (attempt.active()) {
+        setError(messageOf(thrown));
+      }
       return;
     } finally {
-      setReading(false);
+      if (attempt.active()) {
+        setReading(false);
+      }
+    }
+    if (!attempt.active()) {
+      return;
     }
     const change = edit(now);
     if (change !== null) {
-      await save({ change, on: "part", part }, now.part.revision);
+      await previewAndSave(attempt, { change, on: "part", part }, now.part.revision);
     }
   };
 
   return {
     busy: reading || preview.isPending || write.isPending,
-    cancel: () => setPending(null),
+    cancel: () => {
+      attempt.cancel();
+      clearFeedback();
+      setReading(false);
+      preview.reset();
+    },
     confirm: async (note: string) => {
-      if (pending !== null) {
-        await written(pending.change, pending.blast, pending.base, note);
+      if (pending?.attempt.active() && !write.isPending) {
+        await written(pending, note);
       }
     },
     error,

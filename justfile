@@ -250,18 +250,20 @@ role-eval *args:
 
 # ── the progress calibration (docs/reports/progress-calibration/) ───────────────────────────────────────────────
 
-# The live db is read through a copy: `cargo run --example` opens it read-write to migrate the copy, never the original.
-cal_db := "target/progress-calibration/state.db"
-
-[doc("Extract the progress calibration's table and charts from a COPY of the live state.db into docs/reports/progress-calibration/, and its real fixtures, scrubbed, into target/progress-calibration/fixtures.json (read-only on the live db)")]
+# Both extractors may migrate the snapshot; only SQLite's read-only backup opens the live db.
+[doc("Extract the progress calibration's table and charts from a snapshot of the live state.db into docs/reports/progress-calibration/, and its real fixtures, scrubbed, into target/progress-calibration/fixtures.json (read-only on the live db)")]
 progress-extract workspace="/perso/overlord":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/progress-calibration
-    cp "{{ env('OVERLORD_STATE_DIR', env('HOME') / '.local/state/overlord') }}/state.db" {{ quote(cal_db) }}
+    live_db={{ quote(env('OVERLORD_STATE_DIR', env('HOME') / '.local/state/overlord') / 'state.db') }}
+    case $live_db in /*) ;; *) live_db=$PWD/$live_db ;; esac
+    snapshot=$(mktemp -d "$PWD/target/progress-calibration/.snapshot.XXXXXX")
+    trap 'rm -rf "$snapshot"' EXIT
+    (cd "$snapshot" && sqlite3 -batch -bail -init /dev/null -readonly "$live_db" '.backup state.db')
     cargo build --locked -q --example progress_extract --example progress_fixtures
-    ./target/debug/examples/progress_extract {{ quote(cal_db) }} {{ quote(workspace) }} > target/progress-calibration/extraction.json
-    ./target/debug/examples/progress_fixtures {{ quote(cal_db) }} {{ quote(workspace) }} target/progress-calibration/raw
+    ./target/debug/examples/progress_extract "$snapshot/state.db" {{ quote(workspace) }} > target/progress-calibration/extraction.json
+    ./target/debug/examples/progress_fixtures "$snapshot/state.db" {{ quote(workspace) }} target/progress-calibration/raw
     cp target/progress-calibration/raw/fixtures.json target/progress-calibration/fixtures.json
     bun scripts/eval-scrub.ts target/progress-calibration/fixtures.json
     bun scripts/progress-charts.ts target/progress-calibration/extraction.json docs/reports/progress-calibration target/progress-calibration/eval-before.json target/progress-calibration/eval-after.json
@@ -316,7 +318,7 @@ web-gate: && web-chat-room
 [doc("DESIGN.md's rule one, measured: the static Storybook's home with everything pending, at 390×844, 360×740, 1024×768 and 1440×900 in Chromium (web/scripts/chat-room.ts); then the composer's type equals the chat's at every Reading size and face, phone and desk (web/scripts/composer-type.ts); then a long artifact, open or ended, scrolls in the dock by wheel, PageDown and swipe (web/scripts/artifact-scroll.ts); then the chat scrolls with the pointer over a lens, a wide table still scrolling sideways (web/scripts/lens-scroll.ts)")]
 web-chat-room:
     bunx playwright install chromium
-    bunx storybook build --quiet -o storybook-static
+    bun run build-storybook --quiet -o storybook-static
     bun scripts/chat-room.ts storybook-static
     bun scripts/composer-type.ts storybook-static
     bun scripts/artifact-scroll.ts storybook-static

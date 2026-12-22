@@ -1,6 +1,6 @@
-import { usePinMessage } from "@overlord/core/chat/useMessagePins";
+import { usePinMessage, useUnpinMessage } from "@overlord/core/chat/useMessagePins";
 import { cn } from "cn";
-import { PinIcon, PinOffIcon } from "lucide-react";
+import { LoaderCircleIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { Button } from "@/components/atoms/Button";
 import { useDockOrNull } from "@/features/dock/DockProvider";
 
@@ -59,27 +59,31 @@ function PinToggle({
   readonly className?: string | undefined;
   readonly project: string;
 }) {
-  const { pinOf, pin, unpin } = usePinMessage(project);
-  const pinned = pinOf(session, entryKey);
-  const label = pinned === undefined ? "Pin this message" : "Unpin this message";
+  const { isPinning, pin, pinned } = usePinMessage(project, session, entryKey);
+  const unpin = useUnpinMessage(project);
+  const label = isPinning
+    ? "Pinning this message"
+    : pinned === undefined
+      ? "Pin this message"
+      : "Unpin this message";
   return (
     <Button
+      aria-busy={isPinning}
       aria-label={label}
       aria-pressed={pinned !== undefined}
       className={cn(
-        pinned === undefined
+        pinned === undefined && !isPinning
           ? "opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 pointer-coarse:hidden"
           : "text-primary",
         className,
       )}
+      disabled={isPinning}
       onClick={() =>
         pinned === undefined
           ? pin({
               author,
-              entry_key: entryKey,
               lens_id: lensId ?? null,
               said_ts: at,
-              session,
               text,
             })
           : unpin(pinned.id)
@@ -89,7 +93,13 @@ function PinToggle({
       title={label}
       variant="outline"
     >
-      {pinned === undefined ? <PinIcon /> : <PinOffIcon />}
+      {isPinning ? (
+        <LoaderCircleIcon className="motion-safe:animate-spin" />
+      ) : pinned === undefined ? (
+        <PinIcon />
+      ) : (
+        <PinOffIcon />
+      )}
     </Button>
   );
 }

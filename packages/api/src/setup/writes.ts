@@ -27,6 +27,8 @@ async function recordedAfterRefusal(
   project: string,
 ): Promise<boolean | null> {
   try {
+    // Staleness alone still joins an in-flight read that may have started before the create.
+    await queryClient.cancelQueries({ queryKey: workspacesQuery.queryKey, exact: true });
     const after = await queryClient.fetchQuery({ ...workspacesQuery, staleTime: 0 });
     return after.some((r) => r.key === project);
   } catch {

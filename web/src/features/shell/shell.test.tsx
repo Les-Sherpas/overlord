@@ -1,5 +1,6 @@
 import type { WorkspaceListing } from "@overlord/api/client/types.gen";
 import { zTodos } from "@overlord/api/client/zod.gen";
+import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Call, notFound, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { todosPage } from "@overlord/api/testing/todos";
@@ -10,10 +11,12 @@ import {
   createRootRoute,
   createRouter,
   RouterProvider,
+  useRouterState,
 } from "@tanstack/react-router";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ThemeProvider } from "next-themes";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { FakeEventSource } from "@/test/fakeEventSource";
@@ -41,14 +44,25 @@ const axis = {
   total: 10_000,
 };
 
-/** The shell around a page body, for `project`, at `path`. */
-function renderShell(project: string, path = "/", setup = false): void {
+/** The shell around a page body, for the workspace in the URL or the given default. */
+function renderShell(
+  project: string,
+  path = "/",
+  setup = false,
+  Page: (props: { readonly project: string }) => ReactNode = () => <p>the page</p>,
+) {
   const root = createRootRoute({
-    component: () => (
-      <Shell project={project} setup={setup}>
-        <p>the page</p>
-      </Shell>
-    ),
+    component: function TestShell() {
+      const current = useRouterState({
+        select: ({ location }) =>
+          typeof location.search.project === "string" ? location.search.project : project,
+      });
+      return (
+        <Shell project={current} setup={setup}>
+          <Page project={current} />
+        </Shell>
+      );
+    },
   });
   const router = createRouter({
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -70,6 +84,7 @@ function renderShell(project: string, path = "/", setup = false): void {
       </TooltipProvider>
     </ThemeProvider>,
   );
+  return { queryClient, router };
 }
 
 const withProject = (path: string, project: string): string =>
@@ -148,6 +163,34 @@ describe("the signed-in shell", () => {
     expect(FakeEventSource.all.map((s) => s.url)).toEqual([
       "/api/stream?project=%2Ftest%2Fworkspace",
     ]);
+  });
+
+  it("clears a page error when a healthy workspace opens at the same path", async () => {
+    workspaces = [
+      { key: "/broken", name: "Broken" },
+      { key: "/healthy", name: "Healthy" },
+    ];
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { router } = renderShell(
+      "/broken",
+      withProject("/tasks", "/broken"),
+      false,
+      ({ project }) => {
+        if (project === "/broken") throw new Error("malformed tasks");
+        return <p>healthy tasks</p>;
+      },
+    );
+    expect(await screen.findByRole("heading", { name: "The page failed to load" })).toBeTruthy();
+
+    const filtered = `${withProject("/tasks", "/broken")}&q=pending`;
+    router.history.push(filtered);
+    await waitFor(() => expect(router.state.location.href).toBe(filtered));
+    expect(screen.getByRole("heading", { name: "The page failed to load" })).toBeTruthy();
+
+    router.history.push(withProject("/tasks", "/healthy"));
+
+    expect(await screen.findByText("healthy tasks")).toBeTruthy();
+    expect(screen.queryByText("malformed tasks")).toBeNull();
   });
 
   it("draws the page under a rail: the main session's chat as the home, then sessions, messages and settings", async () => {
@@ -443,6 +486,20 @@ describe("the signed-in shell", () => {
     expect(calls.map((c) => c.path)).not.toContain("/api/todos");
   });
 
+  it("hides an already loaded Messages count after the todos are switched off", async () => {
+    const project = "/test/workspace";
+    workspaces = [{ key: project, name: "Test" }];
+    const { queryClient } = renderShell(project, "/tasks");
+    const nav = await screen.findByRole("navigation", { name: "Primary" });
+    await within(nav).findByRole("link", { name: /^Messages\s*2$/u });
+
+    reshape = (snapshot) => ({ ...snapshot, sections: { ...snapshot.sections, todos: false } });
+    await act(() => queryClient.refetchQueries({ queryKey: snapshotQuery(project).queryKey }));
+
+    expect(await within(nav).findByRole("link", { name: "Messages" })).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: /^Messages\s*2$/u })).toBeNull();
+  });
+
   it("gives a phone no Messages tab while the todos are off", async () => {
     stubMatchMedia(true);
     reshape = (snapshot) => ({ ...snapshot, sections: { ...snapshot.sections, todos: false } });
@@ -552,6 +609,31 @@ describe("the signed-in shell", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("dismisses More and restores its focus when the current page is selected", async () => {
+    stubMatchMedia(true);
+    const project = "/test/workspace";
+    const path = withProject("/tasks", project);
+    workspaces = [{ key: project, name: "Test" }];
+    const user = userEvent.setup();
+    const { router } = renderShell(project, path);
+    await screen.findByText("the page");
+    const more = within(screen.getByRole("navigation", { name: "Sections" })).getByRole("button", {
+      name: "More",
+    });
+    await user.click(more);
+    const sheet = await screen.findByRole("dialog");
+    const tasks = within(sheet).getByRole("link", { name: /^Tasks/u });
+    expect(tasks.getAttribute("aria-current")).toBe("page");
+    tasks.focus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(more);
+    });
+    expect(router.state.location.href).toBe(path);
+  });
+
   it("goes to the settings page from the rail", async () => {
     workspaces = [{ key: "/test/workspace", name: "Test" }];
     const user = userEvent.setup();
@@ -589,7 +671,7 @@ describe("the signed-in shell", () => {
     const tasks = await within(tabs).findByRole("link", {
       name: /^Tasks, 1 running · 1 agent needs attention$/u,
     });
-    // The running count on the icon, in the danger tone while a session needs attention.
+    // The attention count on the icon takes precedence over the running count.
     expect(within(tasks).getByText("1").getAttribute("data-tone")).toBe("destructive");
     // The connection is a state, not a page: it is said at the foot of the rail's sheet, not in a tab.
     expect(within(tabs).queryByText(/Connected|Not answering/u)).toBeNull();
@@ -600,6 +682,36 @@ describe("the signed-in shell", () => {
     const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByRole("link", { name: /^Roles & jobs/u })).toBeTruthy();
     expect(more.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it.each([0, 2])("on a phone shows the attention badge with %d running", async (running) => {
+    stubMatchMedia(true);
+    workspaces = [{ key: "/test/workspace", name: "Test" }];
+    reshape = (snapshot) => ({
+      ...snapshot,
+      table: {
+        ...snapshot.table,
+        subjects:
+          running === 0
+            ? snapshot.table.subjects.filter((subject) => subject.session === "Bob")
+            : [
+                ...snapshot.table.subjects,
+                {
+                  ...snapshot.table.subjects[0],
+                  closed: null,
+                  id: "N",
+                  session: "Cy",
+                  slug: "new-one",
+                },
+              ],
+      },
+    });
+    renderShell("/test/workspace", "/tasks");
+    const tabs = await screen.findByRole("navigation", { name: "Sections" });
+    const tasks = await within(tabs).findByRole("link", {
+      name: `Tasks, ${running === 0 ? "" : `${running} running · `}1 agent needs attention`,
+    });
+    expect(within(tasks).getByText("1").getAttribute("data-tone")).toBe("destructive");
   });
 
   it("on a phone, More carries a warn dot and says so while overlordd is not answering", async () => {

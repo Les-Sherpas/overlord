@@ -34,10 +34,14 @@ const CARD_CLICK =
 /** A question's answer opens `the user answered "<title>":` (`answer_text` in `crates/overlord/src/lenses/questions.rs`). */
 const ASKED = /^the user answered "(.*)":/u;
 
+/** Only a dismissal's own opening, never words inside a question or card title. */
+const DISMISSED =
+  /^[Tt]he user dismissed your (?:ask without answering it\.|card "(.*)" without choosing\.|question "(.*)" without answering it\.)/u;
+
 /** One answer message read: the answer lines above its data, or a dismissal. */
 function answerOf(text: string): Answer {
   const body = text.replace(MARKER, "");
-  const dismissed = /^[^\n]*dismissed your (?:ask|card "(.*)"|question "(.*)")/u.exec(body);
+  const dismissed = DISMISSED.exec(body);
   if (dismissed !== null) {
     return { card: dismissed[1] ?? null, kind: "dismissed", question: dismissed[2] ?? null };
   }

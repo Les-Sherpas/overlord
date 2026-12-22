@@ -2,7 +2,7 @@ import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
@@ -22,43 +22,55 @@ type Entry = {
   readonly data?: unknown;
 };
 
-/** The Tasks page with `fix-login`'s panel open, its `history_head` and the history's pages routed. */
+/** The Tasks page with `fix-login`'s panel open; returns a way to publish the next snapshot. */
+function drawPanel(head?: number) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = (historyHead: number | undefined) => {
+    const subjects = fixture.table.subjects.map((s) =>
+      s.slug === "fix-login" ? { ...s, history_head: historyHead } : s,
+    );
+    const snapshot = snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
+    return (
+      <QueryClientProvider client={client}>
+        <SidebarProvider>
+          <TicketsPage
+            hrefOf={() => "#"}
+            hrefOfTicket={() => "#"}
+            now={NOW}
+            readAt={NOW}
+            onView={vi.fn()}
+            open={vi.fn()}
+            project="/test/workspace"
+            show={vi.fn()}
+            shown="fix-login"
+            snapshot={snapshot}
+            view={TICKETS_VIEW}
+          />
+        </SidebarProvider>
+      </QueryClientProvider>
+    );
+  };
+  const { rerender } = render(view(head));
+  return {
+    client,
+    moveHead: (next: number) => rerender(view(next)),
+    panel: screen.getByRole("region", { name: "Fix the login redirect" }),
+  };
+}
+
+/** Route history pages using the same numeric cursors as the pagination assertions. */
 function openPanel(pages: readonly Entry[][], head?: number): HTMLElement {
   serve({
     "GET /api/tickets/:slug/history": ({ query }) => {
-      const before = query.before;
-      const page = before === undefined ? (pages[0] ?? []) : (pages[1] ?? []);
+      const index = Number(query.before ?? 0);
       return {
-        entries: page,
+        entries: pages[index] ?? [],
         head: head ?? null,
-        next_before: before === undefined && pages.length > 1 ? "cursor-1" : null,
+        next_before: index + 1 < pages.length ? String(index + 1) : null,
       };
     },
   });
-  const subjects = fixture.table.subjects.map((s) =>
-    s.slug === "fix-login" ? { ...s, history_head: head as number } : s,
-  );
-  const snapshot = snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <SidebarProvider>
-        <TicketsPage
-          hrefOf={() => "#"}
-          hrefOfTicket={() => "#"}
-          now={NOW}
-          readAt={NOW}
-          onView={vi.fn()}
-          open={vi.fn()}
-          project="/test/workspace"
-          show={vi.fn()}
-          shown="fix-login"
-          snapshot={snapshot}
-          view={TICKETS_VIEW}
-        />
-      </SidebarProvider>
-    </QueryClientProvider>,
-  );
-  return screen.getByRole("region", { name: "Fix the login redirect" });
+  return drawPanel(head).panel;
 }
 
 const entry = (partial: Partial<Entry> & Pick<Entry, "id">): Entry => ({
@@ -378,6 +390,212 @@ describe("the ticket's history", () => {
       expect(within(status).queryByRole("button", { name: /new entr/u })).toBeNull(),
     );
     expect(list.scrollTop).toBe(0);
+  });
+
+  it.each([
+    { hadOlder: true, trigger: "a moved head" },
+    { hadOlder: true, trigger: "invalidation" },
+    { hadOlder: false, trigger: "a moved head" },
+    { hadOlder: false, trigger: "invalidation" },
+  ])(
+    "keeps the live and older entries when the reader reaches the end during $trigger (had older: $hadOlder)",
+    async ({ hadOlder, trigger }) => {
+      const refreshing = vi.fn();
+      let releaseRefresh: () => void = () => {
+        throw new Error("Missing history fixture resolver");
+      };
+      const pending = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      const original = entry({ id: 2, text: "Previously newest." });
+      const first = entry({ id: 1, text: "First entry." });
+      let head = 2;
+      const calls = serve({
+        "GET /api/tickets/:slug/history": async ({ query }) => {
+          if (query.before !== undefined) {
+            return {
+              entries: query.before === "3" ? [original, first] : [first],
+              head,
+              next_before: null,
+            };
+          }
+          if (head === 3) {
+            refreshing();
+            await pending;
+            return {
+              entries: [entry({ id: 3, text: "Arrived while reading." })],
+              head,
+              next_before: "3",
+            };
+          }
+          return {
+            entries: hadOlder ? [original] : [original, first],
+            head,
+            next_before: hadOlder ? "2" : null,
+          };
+        },
+      });
+      const { client, moveHead } = drawPanel(head);
+      const list = await screen.findByRole("region", { name: /History/u });
+      await within(list).findByText("Previously newest.");
+      head = 3;
+      if (trigger === "a moved head") {
+        moveHead(head);
+      } else {
+        act(() => {
+          void client.invalidateQueries();
+        });
+      }
+      await waitFor(() => expect(refreshing).toHaveBeenCalledOnce());
+      fireEvent.scroll(list);
+      fireEvent.scroll(list);
+      releaseRefresh();
+      await waitFor(() => {
+        expect(calls.map(({ query }) => query.before)).toEqual([undefined, undefined, "3"]);
+      });
+      expect(await within(list).findByText("First entry.")).toBeTruthy();
+      expect(within(list).getByText("Arrived while reading.")).toBeTruthy();
+      expect(within(list).getByText("Previously newest.")).toBeTruthy();
+    },
+  );
+
+  it("jumps to the actual start through three pages without more input", async () => {
+    const panel = openPanel(
+      [
+        [entry({ id: 3, text: "Newest entry." })],
+        [entry({ id: 2, text: "Middle entry." })],
+        [entry({ id: 1, text: "First entry." })],
+      ],
+      3,
+    );
+    const list = within(panel).getByRole("region", { name: /History/u });
+    await within(list).findByText("Newest entry.");
+    Object.defineProperty(list, "scrollHeight", {
+      get: () => (within(list).queryByText("First entry.") === null ? 600 : 1800),
+    });
+    await userEvent.click(within(panel).getByRole("button", { name: "Jump to start" }));
+    expect(await within(list).findByText(/^Start of the story,/u)).toBeTruthy();
+    expect(list.scrollTop).toBe(1800);
+  });
+
+  it("stops a jump when the reader goes back to the newest entries", async () => {
+    const loadingMiddle = vi.fn();
+    let finishMiddle: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finishMiddle = resolve;
+    });
+    const calls = serve({
+      "GET /api/tickets/:slug/history": async ({ query }) => {
+        if (query.before === "1") {
+          loadingMiddle();
+          await pending;
+          return {
+            entries: [entry({ id: 2, text: "Middle entry." })],
+            head: 3,
+            next_before: "2",
+          };
+        }
+        if (query.before === "2") {
+          return { entries: [entry({ id: 1, text: "First entry." })], head: 3, next_before: null };
+        }
+        return { entries: [entry({ id: 3, text: "Newest entry." })], head: 3, next_before: "1" };
+      },
+    });
+    const { panel } = drawPanel(3);
+    const list = within(panel).getByRole("region", { name: /History/u });
+    await within(list).findByText("Newest entry.");
+    Object.defineProperty(list, "scrollHeight", { value: 1600 });
+    await userEvent.click(within(panel).getByRole("button", { name: "Jump to start" }));
+    await waitFor(() => expect(loadingMiddle).toHaveBeenCalledOnce());
+    list.focus();
+    await userEvent.keyboard("{Home}");
+    finishMiddle?.();
+    await within(list).findByText("Middle entry.");
+    expect(list.scrollTop).toBe(0);
+    expect(calls.map(({ query }) => query.before)).toEqual([undefined, "1"]);
+  });
+
+  it("keeps an expanded routine run open when a new routine event joins it", async () => {
+    const routine = (id: number, text: string) => entry({ id, text, tier: "routine" });
+    let entries = [routine(2, "Prepared the build."), routine(1, "Queued the build.")];
+    serve({
+      "GET /api/tickets/:slug/history": () => ({
+        entries,
+        head: entries[0]?.id,
+        next_before: null,
+      }),
+    });
+    const { moveHead } = drawPanel(2);
+    const list = await screen.findByRole("region", { name: /History/u });
+    const expanded = await within(list).findByRole("button", { name: /^2 routine events/u });
+    await userEvent.click(expanded);
+    expect(within(list).getByText("Queued the build.")).toBeTruthy();
+    entries = [routine(3, "Started the build."), ...entries];
+    moveHead(3);
+    const fold = await within(list).findByRole("button", { name: /^3 routine events/u });
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getByText("Started the build.")).toBeTruthy();
+    expect(within(list).getByText("Queued the build.")).toBeTruthy();
+  });
+
+  it("keeps focused controls and expansion as an older page and a live refresh extend a run", async () => {
+    const routine = (id: number, text: string) => entry({ id, text, tier: "routine" });
+    let head = 3;
+    let newest = [
+      { ...routine(3, "Prepared the build."), detail: "Checked the inputs." },
+      routine(2, "Queued."),
+    ];
+    serve({
+      "GET /api/tickets/:slug/history": ({ query }) => ({
+        entries: query.before === undefined ? newest : [routine(1, "Received.")],
+        head,
+        next_before: query.before === undefined ? "1" : null,
+      }),
+    });
+    const { moveHead } = drawPanel(head);
+    const list = await screen.findByRole("region", { name: /History/u });
+    const fold = await within(list).findByRole("button", { name: /^2 routine events/u });
+    await userEvent.click(fold);
+    fireEvent.scroll(list);
+    expect(await within(list).findByRole("button", { name: /^3 routine events/u })).toBe(fold);
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getByText("Received.")).toBeTruthy();
+
+    const details = within(list).getByRole("button", { name: "More" });
+    await userEvent.click(details);
+    head = 4;
+    newest = [routine(4, "Started."), ...newest];
+    moveHead(head);
+    expect(await within(list).findByRole("button", { name: /^4 routine events/u })).toBe(fold);
+    expect(document.activeElement).toBe(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).getByText("Checked the inputs.")).toBeTruthy();
+    expect(within(list).getByText("Started.")).toBeTruthy();
+  });
+
+  it("keeps a focused fold open when a newer page clips its oldest member", async () => {
+    const routine = (id: number, text: string) => entry({ id, text, tier: "routine" });
+    const surviving = routine(2, "Prepared the build.");
+    let entries = [surviving, routine(1, "Queued.")];
+    serve({
+      "GET /api/tickets/:slug/history": () => ({
+        entries,
+        head: entries[0]?.id,
+        next_before: "1",
+      }),
+    });
+    const { moveHead } = drawPanel(2);
+    const list = await screen.findByRole("region", { name: /History/u });
+    const fold = await within(list).findByRole("button", { name: /^2 routine events/u });
+    await userEvent.click(fold);
+    entries = [routine(3, "Started."), surviving];
+    moveHead(3);
+    expect(await within(list).findByText("Started.")).toBeTruthy();
+    expect(document.activeElement).toBe(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(within(list).queryByText("Queued.")).toBeNull();
   });
 
   it("goes back to the newest entry with Home from the list", async () => {

@@ -20,7 +20,7 @@ use utoipa_axum::routes;
 
 use crate::api::actions::rpc_session;
 use crate::api::extract::{self, ANY, Json, Path, Query, RawBody};
-use crate::api::files::{HostRead, Mode, Readable};
+use crate::api::files::{DOWNLOAD_CAP, HostRead, Mode, Readable};
 use crate::api::gate::{BodyCap, audited, read};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
 use crate::swarm::panes::{session_dir, session_home};
@@ -139,7 +139,7 @@ struct FileQuery {
     tag = "files",
     params(FileQuery),
     responses(
-        (status = 200, description = "The file: a picture typed by its bytes, text and code as plain text, never HTML. `x-overlord-kind`, `x-overlord-size` and `x-overlord-truncated` say what it is; with `download=1` it comes as an attachment", content((schema::Binary = "application/json"), (schema::Binary = "application/octet-stream"), (schema::Binary = "image/gif"), (schema::Binary = "image/jpeg"), (schema::Binary = "image/png"), (schema::Binary = "image/webp"), (schema::Binary = "text/plain"))),
+        (status = 200, description = "The file: a picture typed by its bytes, text and code as plain text, never HTML. `x-overlord-kind`, `x-overlord-size` and `x-overlord-truncated` say what it is; `x-overlord-download-limit` gives the maximum attachment size in bytes. With `download=1` it comes as an attachment", content((schema::Binary = "application/json"), (schema::Binary = "application/octet-stream"), (schema::Binary = "image/gif"), (schema::Binary = "image/jpeg"), (schema::Binary = "image/png"), (schema::Binary = "image/webp"), (schema::Binary = "text/plain"))),
         (status = 304, description = "Unchanged since the `If-None-Match` etag"),
         (status = 400, description = "The path is not absolute", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
@@ -175,6 +175,11 @@ async fn file_read(
             set(&mut response, "last-modified", &http_date(file.mtime))?;
             set(&mut response, "x-overlord-kind", file.kind.as_str())?;
             set(&mut response, "x-overlord-size", &file.size.to_string())?;
+            set(
+                &mut response,
+                "x-overlord-download-limit",
+                &DOWNLOAD_CAP.to_string(),
+            )?;
             set(
                 &mut response,
                 "x-overlord-truncated",

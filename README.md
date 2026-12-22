@@ -7,3 +7,18 @@ secrets from a fork pull request's own runs by itself; `scripts/gha-trust.ts` ho
 boundary (AGENTS.md "CI"). `release / please` runs the release-please CLI at the version of the action it replaced,
 from the lockfile in `scripts/ci/release-please/`, with a token the App mints, so the pull request it opens carries
 CI.
+
+## Retry a release
+
+- To finish a release whose exact package is already served by apt and whose attested `IMAGES` is already
+  attached, run `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. This checks the published package and
+  image digests without rebuilding or re-signing anything. It can complete an older release, but only the
+  highest full version can move `latest`. Add `-F dry_run=true` to build and check without publishing instead.
+- If the package or `IMAGES` has not been published, rerun the original guarded release workflow's failed
+  jobs or dispatch on the matching tag **only if** it contains the release workflow with the global `release`
+  lock and guarded `promote` job: `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`. That ref is needed for
+  the apt signing oracle. If the original run and tag predate those guards and the main-ref retry cannot verify
+  the published files, release a new version instead.
+- Do not select an older workflow revision to retry. GitHub runs the YAML at the selected ref (including on
+  job reruns); an older revision can still use its historical publishing path and is not protected by the
+  current workflow or its lock.

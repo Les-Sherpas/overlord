@@ -32,6 +32,12 @@ describe("stopIosFocusZoom", () => {
     expect(meta.content).toBe(`${VIEWPORT}, maximum-scale=1`);
   });
 
+  it("leaves a Macintosh reporting exactly one touch point free to zoom", () => {
+    const meta = viewport();
+    stopIosFocusZoom(document, { maxTouchPoints: 1, userAgent: IPAD_AS_MAC });
+    expect(meta.content).toBe(VIEWPORT);
+  });
+
   it("leaves a Mac and an Android phone free to zoom", () => {
     const meta = viewport();
     stopIosFocusZoom(document, { maxTouchPoints: 0, userAgent: IPAD_AS_MAC });

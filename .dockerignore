@@ -6,3 +6,5 @@ docs
 bench
 .env*
 **/*.db
+**/credentials.json
+**/*.credentials.json

@@ -395,38 +395,58 @@ export function PluginsPane({
         open={removing !== null}
         title={`Remove ${removing?.name}?`}
       />
-      <PluginSettingsPane project={project} />
+      <PluginSettingsPane key={project} project={project} />
     </div>
   );
 }
 
-type Change = (key: string, value: SettingValue) => void;
+type Change = (key: string, value: SettingValue, onSaved?: () => void) => void;
+
+function useSettingDraft(decl: SettingDecl, value: unknown, onChange: Change) {
+  const stored = draftOf(decl, value);
+  // Compare edit identity, not text: a later edit may have come back to the same text.
+  const [edit, setEdit] = useState<{ readonly text: string } | null>(null);
+  const draft = edit?.text ?? stored;
+  const update = (text: string) => {
+    const next = { text };
+    setEdit(next);
+    return next;
+  };
+  return {
+    draft,
+    dirty: draft !== stored,
+    stored,
+    save: (value: SettingValue, submitted = edit) =>
+      onChange(decl.key, value, () =>
+        setEdit((current) => (current === submitted ? null : current)),
+      ),
+    update,
+  };
+}
 
 function TextField({
   decl,
   value,
   busy,
+  loading,
   onChange,
 }: {
   readonly decl: SettingDecl;
   readonly value: unknown;
   readonly busy: boolean;
+  readonly loading: boolean;
   readonly onChange: Change;
 }) {
-  const stored = draftOf(decl, value);
-  const [typed, setTyped] = useState<string | null>(null);
-  const draft = typed ?? stored;
+  const { dirty, draft, save, update } = useSettingDraft(decl, value, onChange);
   const parsed = parseDraft(decl, draft);
   const errorId = useId();
-  const dirty = draft !== stored;
   return (
     <form
       className="flex flex-col gap-1"
       onSubmit={(e) => {
         e.preventDefault();
-        if (parsed.ok && dirty) {
-          onChange(decl.key, parsed.value);
-          setTyped(null);
+        if (!busy && parsed.ok && dirty) {
+          save(parsed.value);
         }
       }}
     >
@@ -436,9 +456,9 @@ function TextField({
           aria-invalid={!parsed.ok}
           aria-label={decl.title}
           className="w-56 max-w-full"
-          disabled={busy}
+          disabled={loading}
           inputMode={decl.type === "number" ? "decimal" : undefined}
-          onChange={(e) => setTyped(e.target.value)}
+          onChange={(e) => update(e.target.value)}
           value={draft}
         />
         <Button
@@ -468,6 +488,7 @@ function SuggestField({
   decl,
   value,
   busy,
+  loading,
   onChange,
   project,
   pluginId,
@@ -480,18 +501,16 @@ function SuggestField({
   readonly project: string;
   readonly pluginId: string;
   readonly onUseToken: (() => void) | null;
+  readonly loading: boolean;
 }) {
-  const stored = draftOf(decl, value);
-  const [typed, setTyped] = useState<string | null>(null);
-  const draft = typed ?? stored;
+  const { dirty, draft, save, stored, update } = useSettingDraft(decl, value, onChange);
   const parsed = parseDraft(decl, draft);
   const errorId = useId();
   const read = useQuery(pluginSettingSuggestionsQuery(project, pluginId, decl.key));
   const offered = read.data?.suggestions ?? [];
-  const ranked = rankSuggestions(offered, draft === stored ? "" : draft);
-  const dirty = draft !== stored;
+  const ranked = rankSuggestions(offered, dirty ? draft : "");
   const named = suggestionOf(offered, draft);
-  // A draft that still matches suggestions is a search, not a value yet: its pattern error waits until none match.
+  // A draft that still matches suggestions is a search, not a value yet: its validation error waits until none match.
   const invalid = !parsed.ok && ranked.length === 0;
   const noMatch = read.isPending
     ? "Reading the projects…"
@@ -505,9 +524,8 @@ function SuggestField({
         className="flex flex-col gap-1"
         onSubmit={(e) => {
           e.preventDefault();
-          if (parsed.ok && dirty) {
-            onChange(decl.key, parsed.value);
-            setTyped(null);
+          if (!busy && parsed.ok && dirty) {
+            save(parsed.value);
           }
         }}
       >
@@ -518,15 +536,14 @@ function SuggestField({
             items={ranked}
             itemToStringLabel={(s) => s.value}
             onInputValueChange={(next, details) => {
-              // Closing the list resets the input to the picked item (here none): only typing edits the draft.
+              // Closing the list can report a reset to the selected item; that is not an edit.
               if (details.reason === "input-change") {
-                setTyped(next);
+                update(next);
               }
             }}
             onValueChange={(picked) => {
-              if (picked !== null) {
-                setTyped(null);
-                onChange(decl.key, picked.value);
+              if (!busy && picked !== null) {
+                save(picked.value, update(picked.value));
               }
             }}
             value={suggestionOf(offered, stored) ?? null}
@@ -538,7 +555,7 @@ function SuggestField({
               autoCapitalize="none"
               autoCorrect="off"
               className="w-56 max-w-full"
-              disabled={busy}
+              disabled={loading}
               placeholder="Search the projects"
               spellCheck={false}
             />
@@ -546,7 +563,7 @@ function SuggestField({
               <ComboboxEmpty>{noMatch}</ComboboxEmpty>
               <ComboboxList aria-label={`${decl.title} suggestions`}>
                 {(s: SettingSuggestion) => (
-                  <ComboboxItem key={s.value} value={s}>
+                  <ComboboxItem disabled={busy} key={s.value} value={s}>
                     <span className="flex min-w-0 flex-col">
                       <span>{s.label}</span>
                       <span className="font-mono text-muted-foreground text-xs [overflow-wrap:anywhere]">
@@ -636,6 +653,7 @@ function SettingRow({
   decl,
   value,
   busy,
+  loading,
   onChange,
   project,
   pluginId,
@@ -648,7 +666,9 @@ function SettingRow({
   readonly project: string;
   readonly pluginId: string;
   readonly onUseToken: (() => void) | null;
+  readonly loading: boolean;
 }) {
+  const disabled = busy || loading;
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
       <span className="min-w-0 flex-1 truncate font-medium">{decl.title}</span>
@@ -656,7 +676,7 @@ function SettingRow({
         <Switch
           aria-label={decl.title}
           checked={value === true}
-          disabled={busy}
+          disabled={disabled}
           onCheckedChange={(on) => onChange(decl.key, on)}
         />
       ) : decl.type === "choice" ? (
@@ -665,7 +685,7 @@ function SettingRow({
           onValueChange={(next) => onChange(decl.key, next ?? null)}
           value={typeof value === "string" ? value : null}
         >
-          <SelectTrigger aria-label={decl.title} className="w-44 max-w-full" disabled={busy}>
+          <SelectTrigger aria-label={decl.title} className="w-44 max-w-full" disabled={disabled}>
             <SelectValue placeholder="Not chosen" />
           </SelectTrigger>
           <SelectContent>
@@ -678,8 +698,9 @@ function SettingRow({
         </Select>
       ) : decl.type === "text" && decl.suggest != null ? (
         <SuggestField
-          busy={busy}
+          busy={disabled}
           decl={decl}
+          loading={loading}
           onChange={onChange}
           onUseToken={onUseToken}
           pluginId={pluginId}
@@ -687,7 +708,13 @@ function SettingRow({
           value={value}
         />
       ) : (
-        <TextField busy={busy} decl={decl} onChange={onChange} value={value} />
+        <TextField
+          busy={disabled}
+          decl={decl}
+          loading={loading}
+          onChange={onChange}
+          value={value}
+        />
       )}
     </li>
   );
@@ -721,16 +748,12 @@ function GithubTokenDialog({
 }) {
   const [token, setToken] = useState("");
   const formId = useId();
+  // Controlled closes (Cancel and save) need not notify the dialog's onOpenChange.
+  if (!open && token !== "") {
+    setToken("");
+  }
   return (
-    <Dialog
-      onOpenChange={(next) => {
-        if (!next) {
-          setToken("");
-        }
-        onOpenChange(next);
-      }}
-      open={open}
-    >
+    <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
@@ -902,7 +925,13 @@ function PluginSettings({
   // openSettings (contract 1.11) lands here with the plugin's anchor in the URL: its section is drawn once the plugin
   // list arrived, after the router's own scroll to the hash, so it scrolls itself into view.
   useEffect(() => {
-    if (decodeURIComponent(window.location.hash.slice(1)) === anchor) {
+    let linked: string;
+    try {
+      linked = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return; // A malformed fragment names no plugin.
+    }
+    if (linked === anchor) {
       document.getElementById(anchor)?.scrollIntoView({ block: "start" });
     }
   }, [anchor]);
@@ -921,14 +950,17 @@ function PluginSettings({
         <p className="text-muted-foreground text-sm">Settings not read: {messageOf(read.error)}</p>
       ) : null}
       <ul aria-label={`${plugin.name} settings`} className={ROW_LIST}>
-        {read.isError
+        {read.isError && read.data === undefined
           ? null
           : plugin.settings.map((decl) => (
               <SettingRow
-                busy={write.isPending || read.data === undefined}
+                busy={write.isPending}
                 decl={decl}
                 key={decl.key}
-                onChange={(key, value) => write.mutate({ key, value })}
+                loading={read.data === undefined}
+                onChange={(key, value, onSaved) =>
+                  write.mutate({ key, value }, { onSuccess: () => onSaved?.() })
+                }
                 onUseToken={github ? openToken : null}
                 pluginId={plugin.id}
                 project={project}

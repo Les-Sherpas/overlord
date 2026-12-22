@@ -1,269 +1,354 @@
-import { configureApi } from "@overlord/api/client";
-import type {
-  PluginGithubTokenView,
-  PluginsView,
-  SettingDecl,
-  SuggestionProblem,
-} from "@overlord/api/plugins/query";
+import type { PluginGithubTokenView, PluginsView, SettingDecl } from "@overlord/api/plugins/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW, REFERENCE_VIEW } from "@overlord/api/testing/plugins";
+import { pluginSettingsAnchor } from "@overlord/core/plugins/githubProblem";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { webPlatform } from "@/platform";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginsPane } from "./PluginsPane";
 
-const SETTINGS: SettingDecl[] = [
-  { key: "board", pattern: "^[^/]+/[0-9]+$", title: "Board", type: "text" },
-  { key: "dense", title: "Dense", type: "switch" },
-  { key: "sort", options: [{ label: "Newest", value: "new" }], title: "Sort", type: "choice" },
-];
+const PROJECT = "/test/workspace";
 
-const view = (settings: SettingDecl[]): PluginsView => ({
-  ...REFERENCE_VIEW,
-  plugins: REFERENCE_VIEW.plugins.map((plugin) => ({ ...plugin, settings })),
-});
-
-const writes = (calls: readonly Call[]) => calls.filter((call) => call.method === "PUT");
-
-const PROJECTS = [
-  { detail: "loup/2", label: "Home", value: "loup/2" },
-  { detail: "Les-Sherpas/4", label: "Product board", value: "Les-Sherpas/4" },
-  { detail: "Les-Sherpas/14", label: "Roadmap 2027", value: "Les-Sherpas/14" },
-];
-
-function routes(settings: SettingDecl[], values: Record<string, unknown>) {
-  return {
+function renderPane(view: PluginsView, routes: Parameters<typeof serve>[0]): Call[] {
+  const calls = serve({
     "GET /api/egress": () => ({ hosts: [], secrets: [] }),
-    "GET /api/plugins/:id/settings/:key/suggestions": () => ({
-      notes: [],
-      problems: [],
-      suggestions: PROJECTS,
-    }),
-    "GET /api/plugins": () => view(settings),
+    "GET /api/plugins": () => view,
     "GET /api/plugins/marketplaces": () => MARKETPLACES_VIEW,
     "GET /api/settings": () => ({ ...STORY_SETTINGS, rows: [] }),
-    "GET /api/plugins/:id/settings": () => ({ values }),
-    "PUT /api/plugins/:id/settings/:key": () => ({ values }),
-  };
-}
-
-function mount() {
+    ...routes,
+  });
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <PluginsPane onSection={() => undefined} project="/test/workspace" />
+      <PluginsPane onSection={vi.fn()} project={PROJECT} />
     </QueryClientProvider>,
   );
+  return calls;
 }
 
-beforeAll(() => {
-  configureApi(webPlatform, new QueryClient());
-});
-afterEach(cleanup);
+const PLUGIN_ID = "reference@overlord";
+const LABEL: SettingDecl = {
+  key: "label",
+  pattern: "(?i)^note [a-z]+$",
+  title: "Label",
+  type: "text",
+};
+const BOARD: SettingDecl = {
+  key: "board",
+  suggest: "github-projects",
+  title: "Board",
+  type: "text",
+};
+const PROJECTS = [
+  { detail: "acme/4", label: "Product board", value: "acme/4" },
+  { detail: "acme/12", label: "Platform board", value: "acme/12" },
+  { detail: "acme/14", label: "Roadmap", value: "acme/14" },
+];
+const UNSET_TOKEN: PluginGithubTokenView = {
+  classic: false,
+  hint: null,
+  login: null,
+  missing: [],
+  problem: null,
+  scopes: [],
+  secret: "perso/PLUGIN_EXAMPLE",
+  set: false,
+};
 
-describe("Settings → Plugins' settings of each plugin", () => {
-  it("offers the readable projects, narrows them as the user types and saves the picked owner/number", async () => {
-    const settings: SettingDecl[] = [
-      {
-        key: "board",
-        pattern: "^$|^[^/]+/[1-9][0-9]*$",
-        suggest: "github-projects",
-        title: "Board",
-        type: "text",
+function settingPlugin(settings: SettingDecl[], github = false): PluginsView {
+  return {
+    ...REFERENCE_VIEW,
+    plugins: REFERENCE_VIEW.plugins.map((plugin) => ({
+      ...plugin,
+      permissions: github ? [{ kind: "github.read", owners: ["acme"] }] : plugin.permissions,
+      settings,
+    })),
+  };
+}
+
+function renderBoard(saved: string) {
+  return renderPane(settingPlugin([BOARD]), {
+    "GET /api/plugins/:id/settings": () => ({ values: { board: null } }),
+    "GET /api/plugins/:id/settings/board/suggestions": () => ({
+      notes: [],
+      problems: [],
+      suggestions: PROJECTS,
+    }),
+    "PUT /api/plugins/:id/settings/board": () => ({ values: { board: saved } }),
+  });
+}
+
+async function expectAcknowledged(
+  input: HTMLInputElement,
+  save: HTMLButtonElement,
+  saved: string,
+  edit: string,
+) {
+  expect(input.value).toBe(saved);
+  // An unchanged draft and a pending write both disable Save. A fresh edit lets it
+  // re-enable only after settlement, and returning to the saved value makes it clean.
+  await userEvent.clear(input);
+  await userEvent.type(input, edit);
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await userEvent.clear(input);
+  await userEvent.type(input, saved);
+  expect(save.disabled).toBe(true);
+}
+
+afterEach(() => cleanup());
+
+describe("plugin settings", () => {
+  it("lets the daemon validate a Rust pattern and retains a refused label for correction", async () => {
+    let saved = "Note before";
+    const calls = renderPane(settingPlugin([LABEL]), {
+      "GET /api/plugins/:id/settings": () => ({ values: { label: saved } }),
+      "PUT /api/plugins/:id/settings/label": ({ body }) => {
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "value" in body &&
+          body.value === "NOTE draft"
+        ) {
+          saved = body.value;
+          return { values: { label: saved } };
+        }
+        return Response.json({ error: "The label must start with 'note'." }, { status: 400 });
       },
-    ];
-    const calls = serve(routes(settings, { board: null }));
-    mount();
-    const board = await screen.findByRole("combobox", { name: "Board" });
-    await waitFor(() => expect((board as HTMLInputElement).disabled).toBe(false));
+    });
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Label" });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await waitFor(() => expect(input.value).toBe("Note before"));
+    await userEvent.clear(input);
+    await userEvent.type(input, "draft");
+    await userEvent.click(save);
+    expect(await screen.findByText(/The label must start/u)).toBeTruthy();
+    expect(input.value).toBe("draft");
+    expect(save.disabled).toBe(false);
+
+    await userEvent.type(input, "NOTE ", { initialSelectionEnd: 0, initialSelectionStart: 0 });
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+        { value: "draft" },
+        { value: "NOTE draft" },
+      ]),
+    );
+    await expectAcknowledged(input, save, "NOTE draft", "Note another");
+    expect(screen.queryByText(/The label must start/u)).toBeNull();
+  });
+
+  it("keeps the submitted label visible while saving and does not erase subsequent typing", async () => {
+    let acknowledge!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    let saved = "Note before";
+    const calls = renderPane(settingPlugin([LABEL]), {
+      "GET /api/plugins/:id/settings": () => ({ values: { label: saved } }),
+      "PUT /api/plugins/:id/settings/label": async () => {
+        await pending;
+        saved = "Note submitted";
+        return { values: { label: saved } };
+      },
+    });
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Label" });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await waitFor(() => expect(input.value).toBe("Note before"));
+    await userEvent.clear(input);
+    await userEvent.type(input, "Note submitted");
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ value: "Note submitted" }),
+    );
+    expect(input.value).toBe("Note submitted");
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(input);
+    await userEvent.type(input, "Note next");
+    acknowledge();
+
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(input.value).toBe("Note next");
+  });
+
+  it("narrows the board suggestions as the user types and saves the keyboard pick", async () => {
+    const calls = renderBoard("acme/14");
+    const board = await screen.findByRole<HTMLInputElement>("combobox", { name: "Board" });
+    await waitFor(() => expect(board.disabled).toBe(false));
     await userEvent.click(board);
     expect(await screen.findAllByRole("option")).toHaveLength(3);
     await userEvent.type(board, "roadmap");
-    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    const options = screen.getAllByRole("option");
+    expect(options).toEqual([screen.getByRole("option", { name: /Roadmap/u })]);
     await userEvent.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]).toMatchObject({
-      body: { value: "Les-Sherpas/14" },
-      path: "/api/plugins/reference%40overlord/settings/board",
-    });
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: { value: "acme/14" },
+          path: "/api/plugins/reference%40overlord/settings/board",
+          query: { project: PROJECT },
+        }),
+      ]),
+    );
   });
 
-  it("still saves a typed owner/number that no suggestion lists", async () => {
-    const settings: SettingDecl[] = [
-      {
-        key: "board",
-        pattern: "^$|^[^/]+/[1-9][0-9]*$",
-        suggest: "github-projects",
-        title: "Board",
-        type: "text",
-      },
-    ];
-    const calls = serve(routes(settings, { board: null }));
-    mount();
-    const board = await screen.findByRole("combobox", { name: "Board" });
-    await waitFor(() => expect((board as HTMLInputElement).disabled).toBe(false));
+  it("saves a typed owner and board number that no suggestion lists", async () => {
+    const calls = renderBoard("other/7");
+    const board = await screen.findByRole<HTMLInputElement>("combobox", { name: "Board" });
+    await waitFor(() => expect(board.disabled).toBe(false));
     await userEvent.type(board, "other/7");
     await userEvent.tab();
     await userEvent.tab();
-    expect((board as HTMLInputElement).value).toBe("other/7");
+    expect(board.value).toBe("other/7");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]).toMatchObject({ body: { value: "other/7" } });
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT")).toEqual([
+        expect.objectContaining({
+          body: { value: "other/7" },
+          path: "/api/plugins/reference%40overlord/settings/board",
+        }),
+      ]),
+    );
   });
 
-  it("shows each declared setting with its value and writes a changed text, a switch and a choice", async () => {
-    const calls = serve(routes(SETTINGS, { board: "org/1", dense: false, sort: null }));
-    mount();
-    const board = (await screen.findByRole("textbox", { name: "Board" })) as HTMLInputElement;
-    await waitFor(() => expect(board.value).toBe("org/1"));
-    await userEvent.clear(board);
-    await userEvent.type(board, "org/9");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]).toMatchObject({
-      body: { value: "org/9" },
-      path: "/api/plugins/reference%40overlord/settings/board",
-      query: { project: "/test/workspace" },
-    });
-    await userEvent.click(screen.getByRole("switch", { name: "Dense" }));
-    await waitFor(() => expect(writes(calls)).toHaveLength(2));
-    expect(writes(calls)[1]).toMatchObject({ body: { value: true } });
-  });
-
-  it("refuses a text that breaks its pattern before any write, with the reason beside the field", async () => {
-    const calls = serve(routes(SETTINGS, { board: "org/1" }));
-    mount();
-    const board = (await screen.findByRole("textbox", { name: "Board" })) as HTMLInputElement;
-    await waitFor(() => expect(board.value).toBe("org/1"));
-    await userEvent.clear(board);
-    await userEvent.type(board, "no slash");
-    expect(screen.getByText(/Must match/u)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(writes(calls)).toEqual([]);
-  });
-
-  describe("a plugin that reads GitHub", () => {
-    const BOARD: SettingDecl = {
-      key: "board",
-      pattern: "^$|^[^/]+/[1-9][0-9]*$",
-      suggest: "github-projects",
-      title: "Board",
-      type: "text",
-    };
-    const githubView: PluginsView = {
-      ...REFERENCE_VIEW,
-      plugins: REFERENCE_VIEW.plugins.map((plugin) => ({
-        ...plugin,
-        permissions: [{ kind: "github.read", owners: ["acme"] }],
-        settings: [BOARD],
-      })),
-    };
-    const UNSET: PluginGithubTokenView = {
-      classic: false,
-      hint: null,
-      login: null,
-      missing: [],
-      problem: null,
-      scopes: [],
-      secret: "perso/PLUGIN_REFERENCE_OVERLORD_GITHUB_TOKEN",
-      set: false,
-    };
-    const SCOPE: SuggestionProblem = {
-      code: "permission_denied",
-      message: "The 'projectsV2' field requires one of the following scopes: ['read:project']",
-      github: {
-        granted: ["repo"],
-        kind: "missing_scope",
-        needed: ["read:project"],
-        token: { kind: "account", name: "octo-bot" },
+  it("keeps a picked board as a retryable draft when its write is refused", async () => {
+    let saved = "acme/4";
+    let refuse = true;
+    const calls = renderPane(settingPlugin([BOARD]), {
+      "GET /api/plugins/:id/settings": () => ({ values: { board: saved } }),
+      "GET /api/plugins/:id/settings/board/suggestions": () => ({
+        notes: [],
+        problems: [],
+        suggestions: [{ detail: "acme/12", label: "Platform board", value: "acme/12" }],
+      }),
+      "PUT /api/plugins/:id/settings/board": () => {
+        if (refuse) {
+          return Response.json({ error: "Board not available." }, { status: 409 });
+        }
+        saved = "acme/12";
+        return { values: { board: saved } };
       },
-      source: "gh account octo-bot",
-      token: { kind: "account", name: "octo-bot" },
+    });
+    const input = await screen.findByRole<HTMLInputElement>("combobox", { name: "Board" });
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await waitFor(() => expect(input.value).toBe("acme/4"));
+    await userEvent.click(screen.getByRole("button", { name: "Show options" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Platform board/u }));
+    expect(await screen.findByText(/Board not available/u)).toBeTruthy();
+    expect(input.value).toBe("acme/12");
+    expect(save.disabled).toBe(false);
+
+    refuse = false;
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+        { value: "acme/12" },
+        { value: "acme/12" },
+      ]),
+    );
+    await expectAcknowledged(input, save, "acme/12", "acme/13");
+    expect(screen.queryByText(/Board not available/u)).toBeNull();
+  });
+
+  it("opens a blank GitHub token field after Cancel and after a successful save", async () => {
+    let token = UNSET_TOKEN;
+    const calls = renderPane(settingPlugin([], true), {
+      "GET /api/plugins/:id/settings": () => ({ values: {} }),
+      "GET /api/plugins/:id/github-token": () => token,
+      "PUT /api/plugins/:id/github-token": () => {
+        token = { ...token, hint: "only", set: true };
+        return token;
+      },
+    });
+    const open = await screen.findByRole("button", { name: "Set token" });
+    await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(open);
+    const first = within(await screen.findByRole("dialog"));
+    const field = first.getByLabelText<HTMLInputElement>("Token");
+    expect(field.type).toBe("password");
+    await userEvent.type(field, "example only");
+    await userEvent.click(first.getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Set token" }));
+    const second = within(await screen.findByRole("dialog"));
+    const input = second.getByLabelText<HTMLInputElement>("Token");
+    const save = second.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(input.value).toBe("");
+    expect(save.disabled).toBe(true);
+    const submitted = "another example only";
+    await userEvent.type(input, submitted);
+    await userEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([
+      expect.objectContaining({
+        body: { token: submitted },
+        path: "/api/plugins/reference%40overlord/github-token",
+      }),
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+    const third = within(await screen.findByRole("dialog"));
+    expect(third.getByLabelText<HTMLInputElement>("Token").value).toBe("");
+    expect(third.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(true);
+  });
+
+  it("removes a set token only after confirming removal", async () => {
+    let token: PluginGithubTokenView = {
+      ...UNSET_TOKEN,
+      classic: true,
+      hint: "only",
+      login: "example-reader",
+      missing: ["read:project"],
+      scopes: ["repo"],
+      set: true,
     };
+    const calls = renderPane(settingPlugin([], true), {
+      "GET /api/plugins/:id/settings": () => ({ values: {} }),
+      "GET /api/plugins/:id/github-token": () => token,
+      "DELETE /api/plugins/:id/github-token": () => {
+        token = UNSET_TOKEN;
+        return token;
+      },
+    });
+    expect(await screen.findByText(/This token lacks read:project/u)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+    await userEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([
+      expect.objectContaining({ path: "/api/plugins/reference%40overlord/github-token" }),
+    ]);
+  });
 
-    function githubRoutes(token: PluginGithubTokenView, problems: SuggestionProblem[] = []) {
-      let current = token;
-      return {
-        ...routes([BOARD], { board: null }),
-        "GET /api/plugins": () => githubView,
-        "GET /api/plugins/:id/settings/:key/suggestions": () => ({
-          notes: problems.map((p) => p.message),
-          problems,
-          suggestions: [],
-        }),
-        "GET /api/plugins/:id/github-token": () => current,
-        "PUT /api/plugins/:id/github-token": () => {
-          current = { ...token, classic: true, hint: "WXYZ", login: "octo-bot", set: true };
-          return current;
-        },
-        "DELETE /api/plugins/:id/github-token": () => {
-          current = UNSET;
-          return current;
-        },
-      };
+  it.each([
+    { hash: "%E0%A4%A", scrolls: false },
+    { hash: encodeURIComponent(pluginSettingsAnchor(PLUGIN_ID)), scrolls: true },
+  ])("scrolls only for a valid settings anchor (#$hash)", async ({ hash, scrolls }) => {
+    const url = `${window.location.pathname}${window.location.search}`;
+    const scroll = vi.fn(function (this: Element) {
+      return this.id;
+    });
+    // jsdom does not expose scrollIntoView.
+    Reflect.set(Element.prototype, "scrollIntoView", scroll);
+    window.history.replaceState(null, "", `${url}#${hash}`);
+    try {
+      renderPane(settingPlugin([LABEL]), {
+        "GET /api/plugins/:id/settings": () => ({ values: { label: "Note before" } }),
+      });
+      const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Label" });
+      await waitFor(() => expect(input.value).toBe("Note before"));
+      if (scrolls) {
+        expect(scroll).toHaveReturnedWith(pluginSettingsAnchor(PLUGIN_ID));
+      } else {
+        expect(scroll).not.toHaveBeenCalled();
+      }
+    } finally {
+      window.history.replaceState(null, "", url);
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     }
-
-    it("sets the plugin's own token from a password field, and shows who it reads as, never the value", async () => {
-      const calls = serve(githubRoutes(UNSET));
-      mount();
-      expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
-      await userEvent.click(screen.getByRole("button", { name: "Set token" }));
-      const field = await screen.findByLabelText(/Token/u, { selector: "input" });
-      expect((field as HTMLInputElement).type).toBe("password");
-      await userEvent.type(field, "ghp_secretWXYZ");
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-      await waitFor(() =>
-        expect(calls.filter((c) => c.method === "PUT")).toEqual([
-          expect.objectContaining({
-            body: { token: "ghp_secretWXYZ" },
-            path: "/api/plugins/reference%40overlord/github-token",
-          }),
-        ]),
-      );
-      expect(await screen.findByText(/Reads as @octo-bot/u)).toBeTruthy();
-      expect(screen.queryByText(/ghp_secret/u)).toBeNull();
-      expect(screen.getByText("…WXYZ")).toBeTruthy();
-    });
-
-    it("says a set token lacks read:project and removes it only once confirmed", async () => {
-      const calls = serve(
-        githubRoutes({
-          ...UNSET,
-          classic: true,
-          hint: "WXYZ",
-          login: "octo-bot",
-          missing: ["read:project"],
-          scopes: ["repo"],
-          set: true,
-        }),
-      );
-      mount();
-      expect(await screen.findByText(/This token lacks read:project/u)).toBeTruthy();
-      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
-      expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
-      const confirm = await screen.findByRole("alertdialog");
-      await userEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
-      await waitFor(() => expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1));
-      expect(await screen.findByText("Uses Overlord's GitHub accounts")).toBeTruthy();
-    });
-
-    it("shows a scope failure repeated per field once, with its command, and opens the token dialog from it", async () => {
-      serve(githubRoutes(UNSET, [SCOPE, SCOPE]));
-      mount();
-      const titles = await screen.findAllByText("Can't list projects for octo-bot");
-      expect(titles).toHaveLength(1);
-      expect(
-        screen.getByText(
-          "gh auth switch -u octo-bot && gh auth refresh -h github.com -s read:project",
-        ),
-      ).toBeTruthy();
-      await userEvent.click(screen.getByRole("button", { name: "Use another token" }));
-      expect(await screen.findByRole("dialog")).toBeTruthy();
-      expect(screen.getByLabelText(/Token/u, { selector: "input" })).toBeTruthy();
-    });
   });
 });

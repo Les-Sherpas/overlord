@@ -25,8 +25,8 @@ export type RestartPhase =
 const CONFIRM: RestartPhase = { kind: "confirm" };
 
 /**
- * What one poll's answer means: a run that started later than `from` is the restarted overlordd; the old run still
- * answering, or none answering, is waiting until `timeoutMs` passed.
+ * Before the deadline, a different run means overlordd is back. At the deadline the observation ends, even if a
+ * different run answers later.
  */
 export function pollVerdict(
   from: number,
@@ -34,10 +34,44 @@ export function pollVerdict(
   elapsedMs: number,
   timeoutMs: number,
 ): "back" | "waiting" | "lost" {
-  if (answered !== null && answered !== from) {
-    return "back";
+  if (elapsedMs >= timeoutMs) {
+    return "lost";
   }
-  return elapsedMs >= timeoutMs ? "lost" : "waiting";
+  return answered !== null && answered !== from ? "back" : "waiting";
+}
+
+function observeRestart(
+  phase: Extract<RestartPhase, { kind: "restarting" }>,
+  { pollMs, timeoutMs }: RestartTiming,
+  finish: (verdict: "back" | "lost") => void,
+): () => void {
+  const observation = new AbortController();
+  let pollTimer: ReturnType<typeof setTimeout>;
+  const stop = () => {
+    observation.abort();
+    clearTimeout(pollTimer);
+    clearTimeout(deadlineTimer);
+  };
+  const complete = (verdict: "back" | "lost") => {
+    stop();
+    finish(verdict);
+  };
+  // A status read may never settle, so the phase owns its deadline independently of polling.
+  const deadlineTimer = setTimeout(() => complete("lost"), timeoutMs - (Date.now() - phase.since));
+  const poll = async (): Promise<void> => {
+    const answered = await answeringStart(observation.signal);
+    if (observation.signal.aborted) {
+      return;
+    }
+    const verdict = pollVerdict(phase.from, answered, Date.now() - phase.since, timeoutMs);
+    if (verdict === "waiting") {
+      pollTimer = setTimeout(() => void poll(), pollMs);
+    } else {
+      complete(verdict);
+    }
+  };
+  pollTimer = setTimeout(() => void poll(), pollMs);
+  return stop;
 }
 
 /**
@@ -64,30 +98,20 @@ export function useRestartDialog(
     if (phase.kind !== "restarting") {
       return;
     }
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async (): Promise<void> => {
-      const answered = await answeringStart();
-      if (stopped) {
-        return;
-      }
-      const verdict = pollVerdict(phase.from, answered, Date.now() - phase.since, timeoutMs);
-      if (verdict === "back") {
+    if (!open) {
+      setPhase(CONFIRM);
+      return;
+    }
+    return observeRestart(phase, { pollMs, timeoutMs }, (verdict) => {
+      if (verdict === "lost") {
+        setPhase({ from: phase.from, kind: "lost" });
+      } else {
         setPhase(CONFIRM);
         callbacks.current.onOpenChange(false);
         void queryClient.invalidateQueries();
-      } else if (verdict === "lost") {
-        setPhase({ from: phase.from, kind: "lost" });
-      } else {
-        timer = setTimeout(() => void poll(), pollMs);
       }
-    };
-    timer = setTimeout(() => void poll(), pollMs);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [phase, pollMs, timeoutMs, queryClient]);
+    });
+  }, [open, phase, pollMs, timeoutMs, queryClient]);
 
   const refusal = status.data?.refusal ?? null;
   return {

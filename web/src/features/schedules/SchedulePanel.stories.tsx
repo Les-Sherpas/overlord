@@ -68,6 +68,7 @@ const meta = {
     editing: false,
     now: NOW,
     onClose: fn(),
+    onDeleted: fn(),
     onEdit: fn(),
     onLeaveEdit: fn(),
     onSaved: fn(),

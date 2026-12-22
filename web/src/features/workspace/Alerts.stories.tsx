@@ -1,6 +1,7 @@
 import { stoppedRemedy, stoppedWhy } from "@overlord/core/workspace/alerts";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
+import { Button } from "@/components/atoms/Button";
 import { withPanel } from "../../../.storybook/app";
 import { Alerts } from "./Alerts";
 
@@ -56,6 +57,42 @@ export const Host: Story = { args: { alerts: [HOST] } };
 
 /** No main session yet: the alert offers only Dismiss. */
 export const NoMain: Story = { args: { main: null } };
+
+function AlertEpisodes(props: ComponentProps<typeof Alerts>) {
+  const [stopped, setStopped] = useState(false);
+  const [poll, setPoll] = useState(0);
+  return (
+    <div className="space-y-2 p-4">
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => setStopped(!stopped)} size="dense">
+          {stopped ? "Recover Gus" : "Stop Gus"}
+        </Button>
+        <Button onClick={() => setPoll(poll + 1)} size="dense" variant="outline">
+          Poll again
+        </Button>
+      </div>
+      <Alerts
+        {...props}
+        alerts={stopped ? [...props.alerts, STOPPED] : props.alerts}
+        readAt={props.readAt + poll}
+      />
+    </div>
+  );
+}
+
+/** Stop, recover and stop the same session again; an unchanged poll should stay quiet. */
+export const Recurring: Story = {
+  args: { alerts: [] },
+  parameters: { layout: "fullscreen" },
+  render: (args) => <AlertEpisodes {...args} />,
+};
+
+/** A persistent host alert must not mask a session's new episode. */
+export const RecurringBesideAnotherAlert: Story = {
+  args: { alerts: [HOST] },
+  parameters: { layout: "fullscreen" },
+  render: (args) => <AlertEpisodes {...args} />,
+};
 
 const CREW = ["Ann", "Bob", "Cleo", "Dov", "Eve", "Finn", "Gus", "Hal"];
 

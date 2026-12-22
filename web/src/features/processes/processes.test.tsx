@@ -483,6 +483,7 @@ describe("the Processes page", () => {
         entries: [
           entry({ id: "a", session: "Ann" }),
           entry({ id: "b", position: 1, running: false, session: "Bob" }),
+          entry({ command: "bun test foreign", id: "c", session: "Ann", workspace: "/other/ws" }),
         ],
       },
       {

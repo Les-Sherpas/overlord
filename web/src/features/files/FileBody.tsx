@@ -121,11 +121,12 @@ export function NumberedLines({
   readonly blocks?: TokenBlocks | null;
 }) {
   const target = useRef<HTMLDivElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replacement text can move or introduce the requested line.
   useEffect(() => {
     if (line !== null) {
       target.current?.scrollIntoView?.({ block: "center" });
     }
-  }, [line]);
+  }, [line, text]);
   const chunks = useMemo(() => {
     const lines = linesOf(text);
     return Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, b) =>
@@ -171,12 +172,15 @@ export function fileFacts(file: OpenFile): string {
     file.kind === "json" ? "JSON" : `${file.kind.slice(0, 1).toUpperCase()}${file.kind.slice(1)}`;
   const lines = file.text === null ? null : linesOf(file.text).length;
   const at = file.mtime === null ? null : fullDateTime(file.mtime);
+  const preview = file.downloadable
+    ? "first 2 MB shown, download for the rest"
+    : "first 2 MB shown, file too large to download";
   return [
     kind,
     sizeWords(file.size),
     lines === null ? null : `${lines} lines`,
     at === null ? null : `modified ${at}`,
-    file.truncated ? "first 2 MB shown, download for the rest" : null,
+    file.truncated ? preview : null,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -232,16 +236,30 @@ export function FileBody({
     );
   }
   if (file.kind === "json" && file.text !== null) {
-    return <Code lang="json" line={line} text={line === null ? pretty(file.text) : file.text} />;
+    return (
+      <Code
+        key={path}
+        lang="json"
+        line={line}
+        text={line === null ? pretty(file.text) : file.text}
+      />
+    );
   }
   if (file.kind === "code" && file.text !== null) {
-    return <Code lang={langOfPath(path)} line={line} text={file.text} />;
+    return <Code key={path} lang={langOfPath(path)} line={line} text={file.text} />;
   }
   if (file.text !== null) {
-    return <NumberedLines line={line} text={file.text} />;
+    return <NumberedLines key={path} line={line} text={file.text} />;
   }
   if (file.kind === "image") {
     return <Picture blob={file.blob} name={name} />;
+  }
+  if (!file.downloadable) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        This file can't be shown here. It's too large to download.
+      </p>
+    );
   }
   return (
     <div className="flex flex-col items-start gap-3 text-sm">

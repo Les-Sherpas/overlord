@@ -1,5 +1,5 @@
 import type { ReaderPlace, ReaderTab } from "@overlord/core/dock/readers";
-import { type RefObject, useCallback, useEffect } from "react";
+import { type KeyboardEventHandler, type RefObject, useCallback, useEffect } from "react";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { rowButton } from "./ReaderList";
 import { useReaderKeys } from "./readerKeys";
@@ -9,6 +9,7 @@ import type { ReaderSequence } from "./useReaderSequence";
 /** What the frame's controls and keys do to the tab's place. */
 export type ReaderActions = {
   readonly go: (patch: Partial<ReaderPlace>) => void;
+  readonly onKeyDown: KeyboardEventHandler<HTMLElement>;
   /** The reader of entry `id`; the list's scroll offset is saved first. */
   readonly openEntry: (id: string) => void;
   /** Back to the list, focus returning to the cursor row. */
@@ -27,6 +28,8 @@ export function useReaderActions<E extends ReaderEntry>({
   tab,
   place,
   sequence,
+  frameRef,
+  headingRef,
   scrollRef,
   regionRef,
   filterRef,
@@ -36,6 +39,8 @@ export function useReaderActions<E extends ReaderEntry>({
   readonly tab: ReaderTab;
   readonly place: ReaderPlace;
   readonly sequence: ReaderSequence<E>;
+  readonly frameRef: RefObject<HTMLElement | null>;
+  readonly headingRef: RefObject<HTMLElement | null>;
   readonly scrollRef: RefObject<HTMLElement | null>;
   readonly regionRef: RefObject<HTMLElement | null>;
   readonly filterRef: RefObject<HTMLInputElement | null>;
@@ -74,12 +79,16 @@ export function useReaderActions<E extends ReaderEntry>({
       go({ item: next.id });
     }
   };
-  useReaderKeys(
+  const onKeyDown = useReaderKeys(
+    frameRef,
     sequence.inReader,
     {
       back,
       blur: () => {
-        if (document.activeElement instanceof HTMLElement) {
+        const fallback = headingRef.current ?? rowButton(scrollRef.current, sequence.cursorId);
+        if (fallback !== null) {
+          fallback.focus({ preventScroll: true });
+        } else if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
         }
       },
@@ -103,5 +112,5 @@ export function useReaderActions<E extends ReaderEntry>({
       go({ view: "list" });
     }
   });
-  return { advance, back, go, move, openEntry };
+  return { advance, back, go, move, onKeyDown, openEntry };
 }

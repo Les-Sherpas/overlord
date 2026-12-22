@@ -327,9 +327,12 @@ export const FollowsThroughHistoryAndGrowth: Story = {
       frame = requestAnimationFrame(watch);
     };
     let frame = requestAnimationFrame(watch);
-    await canvas.findByText("Older question 0", {}, { timeout: 8_000 });
-    await canvas.findByText(/^Reply 6:/u, {}, { timeout: 8_000 });
-    cancelAnimationFrame(frame);
+    try {
+      await canvas.findByText("Older question 0", {}, { timeout: 8_000 });
+      await canvas.findByText(/^Reply 6:/u, {}, { timeout: 8_000 });
+    } finally {
+      cancelAnimationFrame(frame);
+    }
     await expect(lost).toBe(0);
     await waitFor(() => expect(atEnd()).toBe(true));
     scrollAsUser(log, log.scrollTop - 400);

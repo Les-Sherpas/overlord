@@ -373,6 +373,33 @@ describe("ArtifactPanel", () => {
     }
   });
 
+  it.each(["before", "after"])(
+    "consumes readiness received %s load and waits again on the same frame's next load",
+    async (timing) => {
+      routes();
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      await renderPanel();
+      const frame = await frameEl();
+      const ready = () =>
+        fromFrame(frame, { artifact_load_token: "tok-1", type: "overlord:ready" });
+      if (timing === "before") {
+        ready();
+      }
+      fireEvent.load(frame);
+      if (timing === "after") {
+        ready();
+      }
+      await act(() => vi.advanceTimersByTimeAsync(READY_MS));
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      fireEvent.load(frame);
+      await act(() => vi.advanceTimersByTimeAsync(READY_MS));
+      expect(screen.getByRole("alert").textContent).toContain("The page didn't load.");
+      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await frameEl()).not.toBe(frame);
+    },
+  );
+
   it("shows an ended review read-only: its banner, no End review, the page told so but never inert, so it scrolls", async () => {
     routes({ state: "ended" });
     await renderPanel();
@@ -683,6 +710,27 @@ describe("citing from the page", () => {
     expect(screen.queryByRole("button", { name: "Cite" })).toBeNull();
   });
 
+  it("exits annotation mode and discards the pending comment when the review ends", async () => {
+    routes({ agentation: true });
+    await renderPanel();
+    const frame = await pageEl();
+    const post = vi.spyOn(frame.contentWindow as Window, "postMessage");
+    await userEvent.click(await screen.findByRole("button", { name: "Annotate" }));
+    await say(frame, { ...PICKED, type: "overlord:element" }, () =>
+      expect(screen.getByRole("textbox")).toBeTruthy(),
+    );
+    post.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "End review" }));
+    await userEvent.click(screen.getByRole("button", { name: "End review?" }));
+    await screen.findByText(/This review has ended/u);
+
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(post).toHaveBeenCalledWith({ on: false, type: "overlord:citeElement" }, "*");
+    fromFrame(frame, { ...PICKED, artifact_load_token: "tok-1", type: "overlord:element" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(cite).not.toHaveBeenCalled();
+  });
+
   it("switches Cite element on and off in the page, again after a reload", async () => {
     routes();
     await renderPanel();
@@ -818,6 +866,24 @@ describe("a form's answer", () => {
     );
     expect(screen.queryByText(/Waiting for/u)).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("Added to Ann's next message.");
+  });
+
+  it("discards a waiting answer when the review ends before the chat mounts", async () => {
+    routes();
+    sink = null;
+    await renderPanel();
+    const frame = await pageEl();
+    await say(frame, { prompt: { prompt: "Yes" }, type: "lavish:queuePrompt" }, () =>
+      expect(screen.getByRole("button", { name: "Open Ann's chat" })).toBeTruthy(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "End review" }));
+    await userEvent.click(screen.getByRole("button", { name: "End review?" }));
+    await screen.findByText(/This review has ended/u);
+
+    expect(screen.queryByRole("button", { name: "Open Ann's chat" })).toBeNull();
+    mountChat();
+    expect(cite).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Added to Ann's next message/u)).toBeNull();
   });
 
   it("is dropped when Discard is pressed while it waits", async () => {

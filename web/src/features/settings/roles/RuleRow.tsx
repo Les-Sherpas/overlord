@@ -1,11 +1,12 @@
-import type { PartV1, RuleV1 } from "@overlord/api/client/types.gen";
+import type { ExampleV1, PartV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
-import { useDraft } from "@overlord/core/prompts/drafts";
 import {
   draftPlace,
   examplesText,
   firstLine,
   originText,
+  pickedPlace,
+  placeKey,
   type RuleEditDraft,
   ruleBase,
   ruleEdit,
@@ -17,8 +18,78 @@ import { Button } from "@/components/atoms/Button";
 import { Switch } from "@/components/atoms/Switch";
 import { Callout } from "@/components/molecules/Callout";
 import { RuleHistory } from "./PartHistory";
-import { DraftMoved, type Readers, SharedPanel, useField } from "./partFields";
+import { DraftMoved, type Readers, SharedPanel, useDraftField, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
+
+type RuleRowDraft = RuleEditDraft & {
+  /** Null if unchanged, the exact base if only appended to it, or ambiguous after a removal. */
+  readonly exampleShape: RuleEditDraft["base"] | "ambiguous" | null;
+  /** An explicit pick of the current position may undo a move that has not settled yet. */
+  readonly returnedTo: RulePlaceV1 | null;
+};
+
+function sameTrimmedExamples(a: readonly ExampleV1[], b: readonly ExampleV1[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((example, i) => {
+      const other = b[i];
+      return other?.kind === example.kind && other.text.trim() === example.text.trim();
+    })
+  );
+}
+
+/** Persisted rows still align when the only shape change was appending blanks that saves omit. */
+function hasAlignedExamples(draft: RuleRowDraft, length: number): boolean {
+  return (
+    (draft.exampleShape === null || draft.exampleShape === draft.base) &&
+    draft.examples.length >= length &&
+    draft.examples.every(({ text }, i) => (text.trim() === "") === i >= length)
+  );
+}
+
+function reconcileReopenedExamples(
+  current: RuleRowDraft,
+  submitted: RuleRowDraft,
+  acknowledged: readonly ExampleV1[],
+): { readonly examples: readonly ExampleV1[]; readonly conflicted: boolean } {
+  const { examples: beforeExamples } = current.base;
+  if (
+    sameTrimmedExamples(current.examples, beforeExamples) ||
+    sameTrimmedExamples(current.examples, acknowledged)
+  ) {
+    return { conflicted: false, examples: acknowledged };
+  }
+  const length = beforeExamples.length;
+  if (
+    acknowledged.length !== length ||
+    !hasAlignedExamples(current, length) ||
+    !hasAlignedExamples(submitted, length)
+  ) {
+    return { conflicted: true, examples: current.examples };
+  }
+
+  let conflicted = false;
+  let merged: ExampleV1[] | undefined;
+  for (const [i, before] of beforeExamples.entries()) {
+    const example = current.examples[i];
+    const after = acknowledged[i];
+    if (example?.kind !== before.kind || after?.kind !== before.kind) {
+      return { conflicted: true, examples: current.examples };
+    }
+    const localText = example.text.trim();
+    const beforeText = before.text.trim();
+    const afterText = after.text.trim();
+    if (localText === beforeText || localText === afterText) {
+      if (example.text !== after.text) {
+        merged ??= current.examples.slice();
+        merged[i] = after;
+      }
+    } else if (afterText !== beforeText) {
+      conflicted = true;
+    }
+  }
+  return { conflicted, examples: merged ?? current.examples };
+}
 
 /**
  * A rule Overlord writes (the peers text): its id, where it comes from and its text, never edited. An edit saved over
@@ -35,7 +106,7 @@ export function GeneratedRuleRow({
   readonly rule: RuleV1;
   readonly readers: Readers;
 }) {
-  const field = useField({ onSaved: () => undefined, part, project, readers });
+  const field = useField({ part, project, readers });
   const legacy = rule.origin === "repo" && rule.edited;
   const meta = [originText(rule), legacy ? "edited before Overlord wrote it" : ""].filter(
     (s) => s !== "",
@@ -89,10 +160,86 @@ export function RuleRow({
   readonly changed: boolean;
   readonly readers: Readers;
 }) {
-  const [draft, setDraft] = useDraft<RuleEditDraft>(part.id, `rule:${rule.id}`);
-  const field = useField({ onSaved: () => setDraft(null), part, project, readers });
+  const {
+    draft,
+    editor: field,
+    setDraft,
+  } = useDraftField<RuleRowDraft>({
+    field: `rule:${rule.id}`,
+    part,
+    project,
+    readers,
+    rebase: (current, submitted, written, change) => {
+      if (
+        change.on !== "part" ||
+        change.change.op !== "editRule" ||
+        current.base.revision >= written.revision ||
+        current.base.origin !== submitted.base.origin ||
+        ruleMoved(submitted.base, current.base)
+      ) {
+        return current;
+      }
+      // Same-editor edits can intentionally undo what was submitted. A reopened editor
+      // instead edited the old rule: preserve its changes without restoring untouched values.
+      const reopened = current.base !== submitted.base;
+      const acknowledgedExamples = change.change.examples ?? current.base.examples;
+      const { examples, conflicted: examplesConflicted } =
+        reopened && change.change.examples !== undefined
+          ? reconcileReopenedExamples(current, submitted, acknowledgedExamples)
+          : { conflicted: false, examples: current.examples };
+      const text = change.change.text ?? current.base.template;
+      const keepText = !reopened || current.text.trim() !== current.base.template.trim();
+      const textConflicted =
+        reopened && keepText && change.change.text !== undefined && current.text.trim() !== text;
+      const writtenPlace = change.change.place;
+      const picked = current.place ?? current.returnedTo;
+      const place =
+        writtenPlace === undefined
+          ? current.place === submitted.place
+            ? null
+            : current.place
+          : picked === null || placeKey(picked) === placeKey(writtenPlace)
+            ? null
+            : picked;
+      // Keep a conflicted field's old base so DraftMoved still requires an explicit decision.
+      const base = {
+        ...current.base,
+        examples: examplesConflicted ? current.base.examples : acknowledgedExamples,
+        revision: written.revision,
+        template: textConflicted ? current.base.template : text,
+      };
+      let exampleShape = current.exampleShape;
+      if (
+        examples === acknowledgedExamples ||
+        (change.change.examples !== undefined &&
+          current.examples === submitted.examples &&
+          current.examples.length === acknowledgedExamples.length)
+      ) {
+        exampleShape = null;
+      } else if (exampleShape === current.base && !examplesConflicted) {
+        const previousLength = current.base.examples.length;
+        if (
+          reopened ||
+          base.examples === current.base.examples ||
+          (acknowledgedExamples.length === previousLength &&
+            hasAlignedExamples(submitted, previousLength))
+        ) {
+          exampleShape = base;
+        }
+      }
+      return {
+        ...current,
+        base,
+        examples,
+        exampleShape,
+        place,
+        returnedTo: null,
+        text: keepText ? current.text : text,
+      };
+    },
+  });
   // The switch saves on its own: an open draft of the text stays open across it.
-  const toggle = useField({ onSaved: () => undefined, part, project, readers });
+  const toggle = useField({ part, project, readers });
   const [history, setHistory] = useState(false);
   const meta = [
     originText(rule),
@@ -142,8 +289,10 @@ export function RuleRow({
               onClick={() =>
                 setDraft({
                   base: ruleBase(rule, part.revision),
+                  exampleShape: null,
                   examples: rule.examples,
                   place: null,
+                  returnedTo: null,
                   text: rule.template,
                 })
               }
@@ -206,8 +355,8 @@ function RuleEditor({
   rule,
   rules,
 }: {
-  readonly draft: RuleEditDraft;
-  readonly setDraft: (draft: RuleEditDraft | null) => void;
+  readonly draft: RuleRowDraft;
+  readonly setDraft: (draft: RuleRowDraft | null) => void;
   readonly field: RuleField;
   readonly part: PartV1["part"];
   readonly readers: Readers;
@@ -222,9 +371,26 @@ function RuleEditor({
         describedBy={field.errorId}
         draft={{ ...draft, place: draftPlace(draft, rule) }}
         label={`Rule ${rule.id}`}
+        onPlace={(picked) => {
+          const place = pickedPlace(rule, picked);
+          setDraft({ ...draft, place, returnedTo: place === null ? picked : null });
+        }}
         rule={rule}
         rules={rules}
-        setDraft={(d) => setDraft({ ...d, base: draft.base })}
+        setDraft={({ examples, place, text }, reshape) =>
+          setDraft({
+            ...draft,
+            exampleShape:
+              reshape === "remove"
+                ? "ambiguous"
+                : reshape === "append"
+                  ? (draft.exampleShape ?? draft.base)
+                  : draft.exampleShape,
+            examples,
+            place,
+            text,
+          })
+        }
       />
       {moved ? (
         <DraftMoved

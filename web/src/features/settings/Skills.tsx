@@ -32,6 +32,7 @@ import { ROW_LIST } from "./Row";
 
 /** The filter over the skills: a source, words, and the switch of every shown skill at once. */
 function SkillsFilter({
+  busy,
   sources,
   source,
   onSource,
@@ -40,6 +41,7 @@ function SkillsFilter({
   shown,
   onAll,
 }: {
+  readonly busy: boolean;
   readonly sources: readonly string[];
   readonly source: string;
   readonly onSource: (source: string) => void;
@@ -89,7 +91,7 @@ function SkillsFilter({
       </Select>
       <Button
         aria-label={`Turn on the ${toOn.length} shown skills that are off`}
-        disabled={toOn.length === 0}
+        disabled={busy || toOn.length === 0}
         onClick={() => onAll(toOn, true)}
         size="dense"
         variant="outline"
@@ -98,7 +100,7 @@ function SkillsFilter({
       </Button>
       <Button
         aria-label={`Turn off the ${toOff.length} shown skills that are on`}
-        disabled={toOff.length === 0}
+        disabled={busy || toOff.length === 0}
         onClick={() => onAll(toOff, false)}
         size="dense"
         variant="outline"
@@ -210,6 +212,7 @@ export function Skills({ onSection }: { readonly onSection: (id: string) => void
       ) : (
         <div className="flex flex-col gap-2">
           <SkillsFilter
+            busy={busy}
             onAll={page.setEnabled}
             onQuery={setQuery}
             onSource={setSource}

@@ -53,7 +53,10 @@ export function paint<B>(context: Painter<B>, bitmap: B, size: ImageSize): void 
 /** `width`×`height` shrunk so the long edge is at most `LONG_EDGE`, never enlarged. */
 function scaled(width: number, height: number): { width: number; height: number } {
   const ratio = Math.min(1, LONG_EDGE / Math.max(width, height));
-  return { height: Math.round(height * ratio), width: Math.round(width * ratio) };
+  return {
+    height: Math.max(1, Math.round(height * ratio)),
+    width: Math.max(1, Math.round(width * ratio)),
+  };
 }
 
 async function base64(blob: Blob): Promise<string> {

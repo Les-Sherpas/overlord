@@ -5,7 +5,7 @@ import { userApprovalCardView } from "./approvals";
 
 /**
  * What came of an approval once it leaves the Brief: an approval shows there only while it waits, and its
- * outcome ("It ran, once.", "Denied.") goes to the notifications' centre instead, kept there as the record of it.
+ * approval outcome goes to the notifications' centre instead, kept there as the record of the decision or consumption.
  */
 
 /** The notice an approval's new state makes. */
@@ -28,7 +28,7 @@ const TONE_KIND: Readonly<Record<"info" | "neutral" | "ok" | "warn", NoticeKind>
   warn: "warning",
 };
 
-/** A user approval moves while it waits, and once approved until its call runs or the approval lapses. */
+/** A user approval moves while it waits, then until the grant is consumed or lapses. */
 const USER_LIVE: Readonly<Record<UserApproval["state"], boolean>> = {
   approved: true,
   denied: false,

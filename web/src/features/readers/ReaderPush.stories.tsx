@@ -1,9 +1,15 @@
+import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { askEntryId } from "@overlord/core/dock/readers";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ReactNode, useEffect, useState } from "react";
 import { expect, waitFor } from "storybook/test";
 import { Button } from "@/components/atoms/Button";
 import { Kbd } from "@/components/atoms/Kbd";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/molecules/Dialog";
+import { DockFrame } from "@/features/dock/Dock";
 import { useDockReaders } from "@/features/dock/DockProvider";
+import { FloatingWork, WorkSlot } from "@/features/notify/WorkSlot";
+import { TAB_ASKS } from "@/features/questions/fixtures";
 import { DOCK_API, withDock } from "../../../.storybook/dock";
 import { type ReaderEntry, ReaderPush } from "./ReaderPush";
 
@@ -250,6 +256,87 @@ export const StepThrough: Story = {
       expect(canvas.getByRole("heading", { level: 2 }).textContent).toBe(TITLES[2]),
     );
   },
+};
+
+function OpenDockQuestion() {
+  const { open } = useDockReaders();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: open once, like entering from the page header.
+  useEffect(() => open("questions", askEntryId(21)), []);
+  return null;
+}
+
+const DOCK_QUESTIONS_API = {
+  ...DOCK_API,
+  "GET /api/approvals": { approvals: [] },
+  "GET /api/node-approvals": { approvals: [] },
+  "GET /api/snapshot": { ...fixture, asks: TAB_ASKS },
+  "POST /api/asks/21/answer": () =>
+    Response.json({ error: "This synthetic answer was deliberately refused." }, { status: 400 }),
+};
+
+function DockQuestionStory({ phone = false }: { readonly phone?: boolean }) {
+  return (
+    <div className={`flex h-[52rem] max-w-full flex-col ${phone ? "w-[390px]" : "w-full"}`}>
+      <OpenDockQuestion />
+      <DockFrame>
+        <section aria-label="Workspace composer" className="min-w-0 flex-1">
+          <p>Workspace page</p>
+          <WorkSlot />
+        </section>
+      </DockFrame>
+      <FloatingWork />
+    </div>
+  );
+}
+
+/** The live keyboard map and modal Undo in the real mobile dock portal. */
+export const ReaderInDockSheet: Story = {
+  parameters: { api: DOCK_QUESTIONS_API },
+  render: () => <DockQuestionStory phone />,
+};
+
+/** A desktop column leaves Undo on the page rather than moving the composer's work surface. */
+export const ReaderInDockColumn: Story = {
+  parameters: { api: DOCK_QUESTIONS_API },
+  render: () => <DockQuestionStory />,
+};
+
+/** A stale full form keeps its explicit Send but shows no keyboard shortcut. */
+export const ReaderInDockStaleForm: Story = {
+  parameters: {
+    api: {
+      ...DOCK_QUESTIONS_API,
+      "GET /api/snapshot": {
+        ...fixture,
+        asks: TAB_ASKS.map((ask) =>
+          ask.id === 21
+            ? { ...ask, created: new Date(Date.now() - 27 * 3_600_000).toISOString() }
+            : ask,
+        ),
+      },
+    },
+  },
+  render: () => <DockQuestionStory />,
+};
+
+/** A separate modal in front of an open reader must keep the reader's send shortcut out. */
+export const ReaderBehindDialog: Story = {
+  args: { openAt: "ask:2" },
+  render: ({ entries, openAt, gone, width }) => (
+    <Column width={width}>
+      <Dialog>
+        <DialogTrigger render={<Button type="button" />}>Show another dialog</DialogTrigger>
+        <DialogContent>
+          <DialogTitle>Separate action</DialogTitle>
+          <label>
+            Note
+            <input name="overlay-note" />
+          </label>
+        </DialogContent>
+      </Dialog>
+      <Demo entries={entries} gone={gone} openAt={openAt} />
+    </Column>
+  ),
 };
 
 /** A row answered elsewhere fades out of the list and the rows below close up. */

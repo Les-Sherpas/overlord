@@ -40,6 +40,7 @@ const FOUND: UpgradeStatus = {
 
 let status: UpgradeStatus = CURRENT;
 let calls: Call[] = [];
+let statusAnswer: Handler = () => status;
 let checkAnswer: Handler = () => FOUND;
 /** What overlordd answers a taken upgrade. */
 const HANDED_OFF = {
@@ -61,29 +62,45 @@ function Harness() {
   const [open, setOpen] = useState(true);
   const { data } = useQuery(upgradeQuery);
   return data === undefined ? null : (
-    <UpgradeDialog onOpenChange={setOpen} open={open} status={data} />
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open upgrade
+      </button>
+      <UpgradeDialog onOpenChange={setOpen} open={open} status={data} />
+    </>
   );
 }
 
-function renderDialog(): void {
+function renderDialog(): QueryClient {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <Harness />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 beforeEach(() => {
   status = CURRENT;
+  statusAnswer = () => status;
   checkAnswer = () => FOUND;
   upgradeAnswer = () => HANDED_OFF;
   calls = serve({
-    "GET /api/upgrade": () => status,
+    "GET /api/upgrade": (received) => statusAnswer(received),
     "POST /api/upgrade": (received) => upgradeAnswer(received),
     "POST /api/upgrade/check": (received) => checkAnswer(received),
   });
 });
+
+function holdAnswer() {
+  // The test lib predates Promise.withResolvers.
+  let answer: (response: Response) => void = () => undefined;
+  const pending = new Promise<Response>((resolve) => {
+    answer = resolve;
+  });
+  return { answer, pending };
+}
 
 describe("Check now", () => {
   it("asks GitHub, is busy meanwhile, then shows the release it found and installs nothing", async () => {
@@ -114,6 +131,42 @@ describe("Check now", () => {
     expect(calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([
       "/api/upgrade/check",
     ]);
+  });
+
+  it("keeps the check result when an older status read answers later", async () => {
+    const user = userEvent.setup();
+    const queryClient = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
+    const check = holdAnswer();
+    const stale = holdAnswer();
+    const other = holdAnswer();
+    checkAnswer = () => check.pending;
+
+    await user.click(within(dialog).getByRole("button", { name: "Check now" }));
+    await within(dialog).findByRole("button", { name: "Checking…" });
+    statusAnswer = () => stale.pending;
+    const refreshing = queryClient.refetchQueries({ exact: true, queryKey: upgradeQuery.queryKey });
+    const unrelated = queryClient
+      .fetchQuery({
+        queryFn: () => other.pending,
+        queryKey: [...upgradeQuery.queryKey, "unrelated"],
+      })
+      .catch((error: unknown) => error);
+    try {
+      await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2));
+      check.answer(Response.json(FOUND));
+      await within(dialog).findByText("Release 0.5.0 is out; 0.4.0 is installed.");
+
+      stale.answer(Response.json(CURRENT));
+      await refreshing;
+      expect(queryClient.getQueryData(upgradeQuery.queryKey)).toEqual(FOUND);
+    } finally {
+      check.answer(Response.json(FOUND));
+      stale.answer(Response.json(CURRENT));
+      other.answer(Response.json(null));
+      await Promise.allSettled([refreshing, unrelated]);
+    }
+    await expect(unrelated).resolves.toBeInstanceOf(Response);
   });
 
   it("shows why a check failed", async () => {
@@ -188,6 +241,110 @@ describe("Upgrade now", () => {
       "the upgrade target moved to 0.5.1 since this page read it",
     );
     expect(screen.getByRole("dialog", { name: "Upgrade" })).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    "shows the handoff or refusal before the status refresh finishes (succeeds=%s)",
+    async (succeeds) => {
+      const user = userEvent.setup();
+      status = FOUND;
+      upgradeAnswer = () =>
+        succeeds ? HANDED_OFF : Response.json({ error: "upgrade refused" }, { status: 409 });
+      renderDialog();
+      const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
+      const refresh = holdAnswer();
+      statusAnswer = () => refresh.pending;
+      await user.click(within(dialog).getByRole("button", { name: "Upgrade now" }));
+
+      try {
+        if (succeeds) {
+          await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        } else {
+          expect((await within(dialog).findByRole("alert")).textContent).toBe("upgrade refused");
+          expect(disabled(within(dialog).getByRole("button", { name: "Upgrade now" }))).toBe(false);
+        }
+        await waitFor(() =>
+          expect(
+            calls.filter((call) => call.method === "GET" && call.path === "/api/upgrade"),
+          ).toHaveLength(2),
+        );
+      } finally {
+        refresh.answer(Response.json(FOUND));
+      }
+    },
+  );
+});
+
+describe("reopening during an action", () => {
+  it.each([
+    { action: "Check now", succeeds: false },
+    { action: "Check now", succeeds: true },
+    { action: "Upgrade now", succeeds: false },
+    { action: "Upgrade now", succeeds: true },
+  ])("ignores stale $action feedback when succeeds=$succeeds", async ({ action, succeeds }) => {
+    const user = userEvent.setup();
+    const checking = action === "Check now";
+    const path = checking ? "/api/upgrade/check" : "/api/upgrade";
+    status = checking ? CURRENT : FOUND;
+    const { answer, pending } = holdAnswer();
+    if (checking) {
+      checkAnswer = () => pending;
+    } else {
+      upgradeAnswer = () => pending;
+    }
+    const queryClient = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
+    await user.click(within(dialog).getByRole("button", { name: action }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(expect.objectContaining({ method: "POST", path })),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Open upgrade" }));
+    const reopened = await screen.findByRole("dialog", { name: "Upgrade" });
+    expect(disabled(within(reopened).getByRole("button", { name: action }))).toBe(false);
+
+    answer(
+      succeeds
+        ? Response.json(checking ? FOUND : HANDED_OFF)
+        : Response.json({ error: "refused before reopening" }, { status: 409 }),
+    );
+
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(screen.getByRole("dialog", { name: "Upgrade" })).toBe(reopened);
+    expect(within(reopened).queryByRole("alert")).toBeNull();
+    expect(disabled(within(reopened).getByRole("button", { name: action }))).toBe(false);
+    if (checking && succeeds) {
+      expect(await within(reopened).findByRole("button", { name: "Upgrade now" })).toBeTruthy();
+    }
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([path]);
+  });
+
+  it("keeps a newer refusal visible when an older upgrade is accepted", async () => {
+    const user = userEvent.setup();
+    status = FOUND;
+    const older = holdAnswer();
+    upgradeAnswer = () => older.pending;
+    const queryClient = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
+    await user.click(within(dialog).getByRole("button", { name: "Upgrade now" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({ method: "POST", path: "/api/upgrade" }),
+      ),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await user.click(await screen.findByRole("button", { name: "Open upgrade" }));
+    const reopened = await screen.findByRole("dialog", { name: "Upgrade" });
+    upgradeAnswer = () => Response.json({ error: "newer refusal" }, { status: 409 });
+    await user.click(within(reopened).getByRole("button", { name: "Upgrade now" }));
+    expect((await within(reopened).findByRole("alert")).textContent).toBe("newer refusal");
+    older.answer(Response.json(HANDED_OFF));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(within(reopened).getByRole("alert").textContent).toBe("newer refusal");
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([
+      "/api/upgrade",
+      "/api/upgrade",
+    ]);
   });
 });
 

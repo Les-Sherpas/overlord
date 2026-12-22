@@ -8,6 +8,9 @@ describe("describeSchedule", () => {
   it.each([
     ["* * * * *", "Every minute"],
     ["*/5 * * * *", "Every 5 minutes"],
+    ["*/45 * * * *", "Every hour at :00 and :45"],
+    ["*/22 * * * *", "Every hour at :00, :22 and :44"],
+    ["*/59 * * * *", "Every hour at :00 and :59"],
     ["0 * * * *", "Every hour"],
     ["7 * * * *", "Every hour at :07"],
     ["17 4 * * *", "Every day at 04:17"],
@@ -39,6 +42,7 @@ describe("describeSchedule", () => {
     expect(describeSchedule("")).toBeNull();
     expect(describeSchedule("0 9 * *")).toBeNull();
     expect(describeSchedule("61 * * * *")).toBeNull();
+    expect(describeSchedule("*/0 * * * *")).toBeNull();
   });
 });
 
@@ -121,5 +125,14 @@ describe("formatRun", () => {
 
   it("puts an instant after Paris midnight on the next day even while UTC is still on this one", () => {
     expect(formatRun(Date.parse("2026-12-08T23:30:00Z"), NOW)).toBe("tomorrow 00:30");
+  });
+
+  it.each([
+    ["2026-03-28T22:30:00Z", "2026-03-29T21:30:00Z", "tomorrow 23:30"],
+    ["2026-03-28T22:30:00Z", "2026-03-29T22:30:00Z", "Mon 30 Mar, 00:30"],
+    ["2026-10-24T22:30:00Z", "2026-10-25T23:30:00Z", "tomorrow 00:30"],
+    ["2026-12-31T23:00:00+01:00", "2027-01-01T04:17:00+01:00", "tomorrow 04:17"],
+  ])("labels %s to %s by the Paris calendar", (now, run, label) => {
+    expect(formatRun(Date.parse(run), Date.parse(now))).toBe(label);
   });
 });

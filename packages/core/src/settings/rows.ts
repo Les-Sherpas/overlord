@@ -403,10 +403,11 @@ export function loses(sealed: Sealed): string {
   if (sealed.scopeWide.length > 0) {
     parts.push(`${sealed.scopeWide.join(", ")} lose it from their env at their next start`);
   }
-  if (parts.length > 0) {
-    return `${capitalised(parts.join("; "))}.`;
+  if (parts.length === 0) {
+    return sealed.refs ? "Nothing reads it." : REFS_UNKNOWN;
   }
-  return sealed.refs ? "Nothing reads it." : REFS_UNKNOWN;
+  const impact = `${capitalised(parts.join("; "))}.`;
+  return sealed.refs ? impact : `${impact} ${REFS_UNKNOWN}`;
 }
 
 /** How a reader takes the secret, in words. */

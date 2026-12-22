@@ -69,15 +69,27 @@ describe("the charts", () => {
     expect(svg).toMatch(SVG);
     expect(svg).toContain("MAE 0.2");
     expect(svg).toContain("n=7");
+    expect(svg).toContain("under the dashed line means less time remained");
   });
 
-  it("puts the first 90% claim before the pull request on the milestones chart", () => {
+  it("shows elapsed time for each observed milestone", () => {
     const svg = milestones([ticket([[540, 0.9]])]);
     expect(svg).toMatch(SVG);
     expect(svg).toContain("first 90% claim");
     // The claim lands at 540 s of the 660 s clock (82%), after the pull request at 480 s (73%).
     expect(svg).toContain("82% · n=1");
     expect(svg).toContain("73% · n=1");
+  });
+
+  it("does not plot an unobserved event as a zero-time milestone", () => {
+    const sample = ticket([[0, 0.9]]);
+    const svg = milestones([
+      { ...sample, milestones: { ...sample.milestones, pr: null, reviewed: null, merged: null } },
+    ]);
+    expect(svg).toContain("0% · n=1");
+    expect(svg.match(/no observations/gu)).toHaveLength(4);
+    expect(svg.match(/stroke-width="3"/gu)).toHaveLength(1);
+    expect(svg).not.toContain("NaN");
   });
 
   it("splits the tickets into terciles by changed lines", () => {

@@ -1,5 +1,5 @@
+import type { DashboardCell } from "@overlord/api/dashboard/layout";
 import {
-  type Arrow,
   type Cell,
   cellAt,
   isArrow,
@@ -16,6 +16,7 @@ import {
   type RefObject,
   useCallback,
   useContext,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -30,8 +31,6 @@ export type CardChrome = {
   readonly dragging: boolean;
   readonly onHeadPointerDown: (e: PointerEvent<HTMLElement>) => void;
   readonly onResizePointerDown: (e: PointerEvent<HTMLElement>) => void;
-  readonly onPointerMove: (e: PointerEvent<HTMLElement>) => void;
-  readonly onPointerEnd: (e: PointerEvent<HTMLElement>) => void;
   readonly onGripKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
 };
 
@@ -41,14 +40,39 @@ export function useChrome(): CardChrome | null {
   return useContext(ChromeContext);
 }
 
+type GridLayout = {
+  readonly visible: Layout;
+  readonly reserved: readonly DashboardCell[];
+  readonly unplacedSaved: readonly DashboardCell[];
+};
+
+type Offset = { readonly x: number; readonly y: number };
+
 type Gesture = {
   readonly kind: "move" | "resize";
+  readonly pointerId: number;
   readonly ref: string;
-  readonly start: Layout;
+  readonly target: HTMLElement;
   readonly grab: { readonly col: number; readonly row: number };
   readonly metrics: { readonly width: number; readonly unit: number; readonly gap: number };
-  next: Layout;
+  offset: Offset | null;
 };
+
+function placeGesture(
+  { visible, reserved }: GridLayout,
+  { kind, ref, grab, metrics }: Gesture,
+  offset: Offset,
+): Layout {
+  const cell = visible[ref];
+  if (cell === undefined) {
+    return visible;
+  }
+  if (kind === "resize") {
+    return resizeCard(visible, ref, sizeTo(cell, offset, metrics), reserved);
+  }
+  const { col, row } = cellAt(offset, metrics);
+  return moveCard(visible, ref, { col: col - grab.col, row: row - grab.row }, reserved);
+}
 
 /** A press on a link, button or field inside a head is theirs, never the start of a drag (the grip is the exception). */
 function isOwnControl(target: EventTarget | null): boolean {
@@ -70,23 +94,48 @@ function offsetOf(e: PointerEvent<HTMLElement>, grid: HTMLElement) {
 export function useGridGestures({
   gridRef,
   layout,
+  getLayout,
   commit,
+  enabled,
   say,
 }: {
+  readonly getLayout: () => GridLayout;
   readonly gridRef: RefObject<HTMLElement | null>;
-  readonly layout: Layout;
-  readonly commit: (next: Layout) => void;
+  readonly layout: GridLayout;
+  readonly commit: (next: Layout, current: GridLayout) => void;
+  readonly enabled: boolean;
   readonly say: (message: string) => void;
 }) {
-  const [draft, setDraft] = useState<Layout | null>(null);
-  const [active, setActive] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    readonly drag: Gesture;
+    readonly offset: Offset | null;
+  } | null>(null);
   const gesture = useRef<Gesture | null>(null);
+
+  const clear = useCallback((g: Gesture) => {
+    gesture.current = null;
+    setDraft(null);
+    if (g.target.hasPointerCapture(g.pointerId)) {
+      g.target.releasePointerCapture(g.pointerId);
+    }
+  }, []);
+
+  const ownerPresent = draft === null || layout.visible[draft.drag.ref] !== undefined;
+  useLayoutEffect(() => {
+    const g = gesture.current;
+    if (g !== null && (!enabled || !ownerPresent)) {
+      clear(g);
+    }
+  }, [clear, enabled, ownerPresent]);
 
   const begin = useCallback(
     (kind: Gesture["kind"], ref: string, e: PointerEvent<HTMLElement>) => {
       const grid = gridRef.current;
-      const cell = layout[ref];
-      if (grid === null || cell === undefined || e.button !== 0) {
+      if (!enabled || gesture.current !== null || grid === null || e.button !== 0) {
+        return;
+      }
+      const cell = getLayout().visible[ref];
+      if (cell === undefined) {
         return;
       }
       const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -95,57 +144,54 @@ export function useGridGestures({
         unit: ROW_UNIT_REM * root,
         width: grid.clientWidth,
       };
-      const rect = grid.getBoundingClientRect();
-      const at = cellAt({ x: e.clientX - rect.left, y: e.clientY - rect.top }, metrics);
-      gesture.current = {
+      const at = cellAt(offsetOf(e, grid), metrics);
+      const g: Gesture = {
         grab: { col: at.col - cell.col, row: at.row - cell.row },
         kind,
         metrics,
-        next: layout,
+        offset: null,
+        pointerId: e.pointerId,
         ref,
-        start: layout,
+        target: grid,
       };
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setActive(ref);
+      // The grid survives when React reorders the card wrappers under the pointer.
+      grid.setPointerCapture(e.pointerId);
+      gesture.current = g;
+      setDraft({ drag: g, offset: null });
     },
-    [gridRef, layout],
+    [enabled, getLayout, gridRef],
   );
 
-  const move = useCallback(
-    (e: PointerEvent<HTMLElement>) => {
-      const g = gesture.current;
-      const grid = gridRef.current;
-      const cell = g?.start[g.ref];
-      if (g === null || grid === null || cell === undefined) {
-        return;
-      }
-      const offset = offsetOf(e, grid);
-      g.next =
-        g.kind === "move"
-          ? moveCard(g.start, g.ref, {
-              col: cellAt(offset, g.metrics).col - g.grab.col,
-              row: cellAt(offset, g.metrics).row - g.grab.row,
-            })
-          : resizeCard(g.start, g.ref, sizeTo(cell, offset, g.metrics));
-      setDraft(g.next);
-    },
-    [gridRef],
-  );
+  const move = useCallback((e: PointerEvent<HTMLElement>) => {
+    const g = gesture.current;
+    if (g !== null && g.target === e.currentTarget && g.pointerId === e.pointerId) {
+      const offset = offsetOf(e, g.target);
+      g.offset = offset;
+      setDraft({ drag: g, offset });
+    }
+  }, []);
 
   const end = useCallback(
     (e: PointerEvent<HTMLElement>) => {
       const g = gesture.current;
-      gesture.current = null;
-      setActive(null);
-      setDraft(null);
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+      if (
+        g === null ||
+        g.target !== e.currentTarget ||
+        g.pointerId !== e.pointerId ||
+        (e.type === "lostpointercapture" && e.target !== g.target)
+      ) {
+        return;
       }
-      if (g !== null && g.next !== g.start && e.type !== "pointercancel") {
-        commit(g.next);
+      clear(g);
+      if (e.type === "pointerup" && g.offset !== null) {
+        const current = getLayout();
+        const next = placeGesture(current, g, g.offset);
+        if (next !== current.visible) {
+          commit(next, current);
+        }
       }
     },
-    [commit],
+    [clear, commit, getLayout],
   );
 
   const keyed = useCallback(
@@ -154,29 +200,33 @@ export function useGridGestures({
         return;
       }
       e.preventDefault();
-      const next = keyCard(layout, ref, e.key as Arrow, e.shiftKey);
+      const current = getLayout();
+      const { visible, reserved } = current;
+      const next = keyCard(visible, ref, e.key, { reserved, resize: e.shiftKey });
       const cell = next[ref];
-      if (next !== layout && cell !== undefined) {
-        commit(next);
+      if (next !== visible && cell !== undefined) {
+        commit(next, current);
         say(`column ${cell.col + 1}, row ${cell.row + 1}, ${cell.w} by ${cell.h} cells`);
       }
     },
-    [commit, layout, say],
+    [commit, getLayout, say],
   );
 
   const chromeOf = (ref: string, cell: Cell): CardChrome => ({
     cell,
-    dragging: active === ref,
+    dragging: draft?.drag.ref === ref,
     onGripKeyDown: (e) => keyed(ref, e),
     onHeadPointerDown: (e) => {
       if (!isOwnControl(e.target)) {
         begin("move", ref, e);
       }
     },
-    onPointerEnd: end,
-    onPointerMove: move,
     onResizePointerDown: (e) => begin("resize", ref, e),
   });
 
-  return { chromeOf, shown: draft ?? layout };
+  const shown =
+    draft?.offset != null && enabled && ownerPresent
+      ? placeGesture(layout, draft.drag, draft.offset)
+      : layout.visible;
+  return { chromeOf, end, move, shown };
 }

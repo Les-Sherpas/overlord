@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sessionStatusQuery } from "../chat/query";
 import { configureApi } from "../client";
 import { processesQuery } from "../processes/query";
+import { schedulesQuery } from "../schedules";
 import { snapshotQuery } from "../snapshot";
 import { fakeEventStreams } from "../testing/fakeEventStream";
 import { testPlatform } from "../testing/platform";
@@ -16,6 +17,7 @@ const P = "/p";
 // A query's key holds the client's `baseUrl`, which `configureApi` sets: the keys are taken after it.
 let SNAPSHOT: QueryKey;
 let PROCESSES: QueryKey;
+let SCHEDULES: QueryKey;
 let STATUS: QueryKey;
 
 let streams: ReturnType<typeof fakeEventStreams>;
@@ -40,13 +42,14 @@ beforeEach(() => {
   );
   SNAPSHOT = snapshotQuery(P).queryKey;
   PROCESSES = processesQuery(P).queryKey;
+  SCHEDULES = schedulesQuery(P).queryKey;
   STATUS = sessionStatusQuery("w1:p1", P).queryKey;
 });
 
-/** The hook over a client holding three reads, none stale. */
+/** The hook over a client holding several reads, none stale. */
 function mount() {
   const queryClient = new QueryClient();
-  for (const key of [SNAPSHOT, PROCESSES, STATUS]) {
+  for (const key of [SNAPSHOT, PROCESSES, SCHEDULES, STATUS]) {
     queryClient.setQueryData(key, {});
   }
   const wrapper = ({ children }: { readonly children: ReactNode }) =>
@@ -83,6 +86,7 @@ describe("the change stream", () => {
       );
     });
     await waitFor(() => expect(stale(SNAPSHOT)).toBe(true));
+    expect(stale(SCHEDULES)).toBe(true);
     expect(stale(STATUS)).toBe(true);
     expect(stale(PROCESSES)).toBe(false);
   });
@@ -142,16 +146,46 @@ describe("the change stream", () => {
     expect(hook.result.current.lostSince).toBeNull();
   });
 
-  it("opens a new stream after a refusal, once RETRY_MS has passed", () => {
-    vi.useFakeTimers();
-    mount();
-    const first = streams.last();
-    act(() => first.fail(true));
-    expect(first.closed).toBe(true);
-    act(() => vi.advanceTimersByTime(RETRY_MS - 1));
-    expect(streams.all).toHaveLength(1);
-    act(() => vi.advanceTimersByTime(1));
-    expect(streams.all).toHaveLength(2);
+  it.each(["refusal", "silence"] as const)(
+    "resyncs after initial %s on the replacement stream",
+    (outage) => {
+      vi.useFakeTimers();
+      const { hook, stale } = mount();
+      const first = streams.last();
+      const heard = vi.fn<(event: StreamHeard) => void>();
+      const stop = onStreamHeard(heard);
+      try {
+        if (outage === "refusal") {
+          act(() => first.fail(true));
+        } else {
+          act(() => vi.advanceTimersByTime(SILENT_MS));
+        }
+        expect(first.closed).toBe(true);
+        expect(hook.result.current.lostSince).not.toBeNull();
+        act(() => vi.advanceTimersByTime(RETRY_MS - 1));
+        expect(streams.all).toHaveLength(1);
+        expect(stale(SNAPSHOT)).toBe(false);
+        act(() => vi.advanceTimersByTime(1));
+        expect(streams.all).toHaveLength(2);
+        act(() => streams.last().open());
+        expect(stale(SNAPSHOT)).toBe(true);
+        expect(hook.result.current.lostSince).toBeNull();
+        expect(heard.mock.calls).toEqual([[{ kind: "resync" }]]);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("resyncs when the transport recovers from an error before its first open", () => {
+    const { hook, stale } = mount();
+    const source = streams.last();
+    act(() => source.fail());
+    expect(source.closed).toBe(false);
+    expect(hook.result.current.lostSince).not.toBeNull();
+    act(() => source.open());
+    expect(stale(SNAPSHOT)).toBe(true);
+    expect(hook.result.current.lostSince).toBeNull();
   });
 
   it("drops a stream silent past SILENT_MS, a ping keeping it, and opens another", () => {

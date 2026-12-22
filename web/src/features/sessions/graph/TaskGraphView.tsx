@@ -36,6 +36,7 @@ import {
   hullPath,
   type LabelRequest,
   type Layout,
+  type Point,
   placeCard,
   placeLabels,
   radiusOf,
@@ -46,7 +47,7 @@ import {
   type View,
   zoomAbout,
 } from "./graphLayout";
-import { EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf, RING_STROKE } from "./graphLook";
+import { ATTENTION_RINGS, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
 import { clearPositions, readPositions, writePositions } from "./graphStore";
 
 /** Pixel width of one character of a label, where the browser cannot measure SVG text (a test's jsdom). */
@@ -71,6 +72,7 @@ const LABEL_MAX = 24;
 const LABEL_MAX_PHONE = 20;
 
 type Size = { readonly width: number; readonly height: number };
+type DotGesture = { id: string; moved: boolean; sx: number; sy: number };
 /** The SVG elements the simulation tick moves, by node, edge and hull id: React draws them once, the tick sets their geometry. */
 type Registry = {
   nodes: Map<string, SVGGElement>;
@@ -137,7 +139,7 @@ export function TaskGraphView({
   const [hover, setHover] = useState<string | null>(null);
   const [cardAt, setCardAt] = useState<{ x: number; y: number } | null>(null);
   const [epoch, setEpoch] = useState(0);
-  const [litIndex, setLitIndex] = useState(0);
+  const litCursor = useRef<string | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const world = useRef<SVGGElement>(null);
   const hullLayer = useRef<SVGGElement>(null);
@@ -153,7 +155,7 @@ export function TaskGraphView({
     nodes: new Map(),
   });
   const frame = useRef(0);
-  const drag = useRef<{ id: string; moved: boolean; sx: number; sy: number } | null>(null);
+  const drag = useRef<DotGesture | null>(null);
   const pan = useRef<{ x: number; y: number } | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<number | null>(null);
@@ -162,7 +164,7 @@ export function TaskGraphView({
   const widths = useRef(new Map<string, number>());
 
   const clusters = useMemo(() => clustersOf(graph, group), [graph, group]);
-  const signature = graphSignature(graph, clusters);
+  const signature = useMemo(() => graphSignature(graph, clusters), [graph, clusters]);
   const tasks = useMemo(
     () => graph.nodes.filter((n): n is TaskGraphTask => n.kind === "task"),
     [graph],
@@ -182,6 +184,7 @@ export function TaskGraphView({
     () => (lit === null ? [] : tasks.filter((t) => t.pulse.includes(lit)).map((t) => t.id)),
     [lit, tasks],
   );
+  const litMembership = useMemo(() => JSON.stringify(litIds.toSorted()), [litIds]);
   const litSet = useMemo<Set<string> | null>(() => {
     if (lit !== null) {
       return new Set(litIds);
@@ -508,20 +511,21 @@ export function TaskGraphView({
     }
   }, [pinned, phone]);
 
-  // Lighting a class fits the view to it.
+  // Lighting a class fits the view to it; a poll with the same members leaves the reader's camera alone.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `litMembership` tracks membership independently of array order and identity.
   useEffect(() => {
+    litCursor.current = null;
     const layout = layoutRef.current;
     if (lit === null || layout === null || size === null || phone) {
       return;
     }
-    const members = layout.nodes.filter((n) => litIds.includes(n.id));
+    const members = layout.nodes.filter((n) => litSet?.has(n.id) === true);
     if (members.length > 0) {
       viewRef.current = fitView(members, size, false);
       applyView();
       paintRef.current();
     }
-    setLitIndex(0);
-  }, [lit, litIds, size, phone, applyView]);
+  }, [lit, litMembership, size, phone, applyView]);
 
   const focusOn = (id: string) => {
     const layout = layoutRef.current;
@@ -547,11 +551,11 @@ export function TaskGraphView({
         litIds.length > 0 &&
         (ev.key === "ArrowRight" || ev.key === "ArrowLeft")
       ) {
-        const next =
-          (litIndex + (ev.key === "ArrowRight" ? 1 : -1) + litIds.length) % litIds.length;
-        setLitIndex(next);
+        const index = litCursor.current === null ? 0 : litIds.indexOf(litCursor.current);
+        const next = (index + (ev.key === "ArrowRight" ? 1 : -1) + litIds.length) % litIds.length;
         const id = litIds[next];
         if (id !== undefined) {
+          litCursor.current = id;
           focusOn(id);
         }
       }
@@ -570,32 +574,104 @@ export function TaskGraphView({
       ? (target.closest<SVGElement>("[data-node]")?.dataset.node ?? null)
       : null;
 
+  const movedFrom = (start: { sx: number; sy: number }, ev: React.PointerEvent<SVGSVGElement>) =>
+    Math.hypot(ev.clientX - start.sx, ev.clientY - start.sy) > 3;
+
+  // A pinch or a cancellation releases the drag just like pointerup, but cannot select a task.
+  const finishSinglePointer = (up?: React.PointerEvent<SVGSVGElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    pan.current = null;
+    if (d === null) {
+      return;
+    }
+    if (!d.moved) {
+      if (up !== undefined && !movedFrom(d, up) && graph.byId.get(d.id)?.kind === "task") {
+        onPin(d.id);
+      }
+      return;
+    }
+    const layout = layoutRef.current;
+    if (phone || layout === null) {
+      return;
+    }
+    const n = layout.nodes.find((m) => m.id === d.id);
+    if (n !== undefined) {
+      n.fx = null;
+      n.fy = null;
+    }
+    layout.sim.alphaTarget(0);
+    if (reduced) {
+      // A drag jumps: the rest is computed unseen.
+      layout.sim.alpha(ALPHA_REFRESH);
+      settle(layout, 60);
+      paintRef.current();
+      writePositions(workspace, layout.nodes);
+    }
+  };
+
   const onPointerDown = (ev: React.PointerEvent<SVGSVGElement>) => {
-    pointers.current.set(ev.pointerId, local(ev));
-    if (pointers.current.size === 2) {
-      const [a, b] = [...pointers.current.values()];
-      pinch.current = a !== undefined && b !== undefined ? Math.hypot(a.x - b.x, a.y - b.y) : null;
-      drag.current = null;
-      pan.current = null;
+    const p = local(ev);
+    const active = pointers.current;
+    active.set(ev.pointerId, p);
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+    if (active.size > 1) {
+      if (active.size === 2) {
+        finishSinglePointer();
+        const [a, b] = active.values();
+        pinch.current =
+          a !== undefined && b !== undefined ? Math.hypot(a.x - b.x, a.y - b.y) : null;
+      }
       return;
     }
     const id = slugOf(ev.target);
-    const p = local(ev);
     if (id !== null) {
       drag.current = { id, moved: false, sx: ev.clientX, sy: ev.clientY };
     } else if (!phone) {
       pan.current = { x: p.x - viewRef.current.x, y: p.y - viewRef.current.y };
     }
-    ev.currentTarget.setPointerCapture(ev.pointerId);
   };
-  const onPointerMove = (ev: React.PointerEvent<SVGSVGElement>) => {
-    const layout = layoutRef.current;
-    const p = local(ev);
-    if (pointers.current.has(ev.pointerId)) {
-      pointers.current.set(ev.pointerId, p);
+  const moveDot = (d: DotGesture, p: Point, ev: React.PointerEvent<SVGSVGElement>) => {
+    const starting = !d.moved;
+    if (starting) {
+      if (!movedFrom(d, ev)) {
+        return;
+      }
+      d.moved = true;
+      setHover(null);
+      setCardAt(null);
     }
-    if (pinch.current !== null && pointers.current.size === 2) {
-      const [a, b] = [...pointers.current.values()];
+    const layout = layoutRef.current;
+    if (phone || layout === null) {
+      return;
+    }
+    const n = layout.nodes.find((m) => m.id === d.id);
+    if (n === undefined) {
+      return;
+    }
+    if (starting && !reduced) {
+      layout.sim.alphaTarget(ALPHA_DRAG);
+      run();
+    }
+    const w = toWorld(viewRef.current, p);
+    n.fx = w.x;
+    n.fy = w.y;
+    if (reduced) {
+      n.x = w.x;
+      n.y = w.y;
+      paintRef.current();
+    }
+  };
+
+  const onPointerMove = (ev: React.PointerEvent<SVGSVGElement>) => {
+    const active = pointers.current;
+    if (!active.has(ev.pointerId)) {
+      return;
+    }
+    const p = local(ev);
+    active.set(ev.pointerId, p);
+    if (pinch.current !== null && active.size === 2) {
+      const [a, b] = active.values();
       if (a !== undefined && b !== undefined) {
         const d = Math.hypot(a.x - b.x, a.y - b.y);
         viewRef.current = zoomAbout(viewRef.current, d / (pinch.current || d), {
@@ -608,62 +684,18 @@ export function TaskGraphView({
       }
       return;
     }
-    const d = drag.current;
-    if (d !== null && layout !== null && !phone) {
-      if (!d.moved && Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) > 3) {
-        d.moved = true;
-        setHover(null);
-        setCardAt(null);
-        if (!reduced) {
-          layout.sim.alphaTarget(ALPHA_DRAG);
-          run();
-        }
-      }
-      const n = layout.nodes.find((m) => m.id === d.id);
-      if (d.moved && n !== undefined) {
-        const w = toWorld(viewRef.current, p);
-        n.fx = w.x;
-        n.fy = w.y;
-        if (reduced) {
-          n.x = w.x;
-          n.y = w.y;
-          paintRef.current();
-        }
-      }
+    if (drag.current !== null) {
+      moveDot(drag.current, p, ev);
     } else if (pan.current !== null) {
       viewRef.current = { k: viewRef.current.k, x: p.x - pan.current.x, y: p.y - pan.current.y };
       applyView();
       paintRef.current();
     }
   };
-  const onPointerUp = (ev: React.PointerEvent<SVGSVGElement>) => {
-    pointers.current.delete(ev.pointerId);
-    pinch.current = null;
-    const layout = layoutRef.current;
-    const d = drag.current;
-    drag.current = null;
-    pan.current = null;
-    if (d === null || layout === null) {
-      return;
-    }
-    const n = layout.nodes.find((m) => m.id === d.id);
-    if (!d.moved) {
-      if (n?.node.kind === "task") {
-        onPin(d.id);
-      }
-      return;
-    }
-    if (n !== undefined) {
-      n.fx = null;
-      n.fy = null;
-    }
-    layout.sim.alphaTarget(0);
-    if (reduced) {
-      // A drag jumps: the rest is computed unseen.
-      layout.sim.alpha(ALPHA_REFRESH);
-      settle(layout, 60);
-      paintRef.current();
-      writePositions(workspace, layout.nodes);
+  const endPointer = (ev: React.PointerEvent<SVGSVGElement>) => {
+    if (pointers.current.delete(ev.pointerId)) {
+      pinch.current = null;
+      finishSinglePointer(ev.type === "pointerup" ? ev : undefined);
     }
   };
   const onWheel = (ev: React.WheelEvent<SVGSVGElement>) => {
@@ -760,12 +792,16 @@ export function TaskGraphView({
         ) : (
           <svg
             aria-label={`Graph of ${tasks.length} open ${word(vocab, "ticket", { count: tasks.length })}`}
-            className={cn("block touch-none select-none", phone ? "w-full" : "size-full")}
+            className={cn(
+              "block select-none",
+              phone ? "w-full touch-pan-y" : "size-full touch-none",
+            )}
             height={size?.height ?? 0}
-            onPointerCancel={onPointerUp}
+            onLostPointerCapture={endPointer}
+            onPointerCancel={endPointer}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
+            onPointerUp={endPointer}
             onWheel={onWheel}
             ref={svg}
             width={size?.width ?? 0}
@@ -849,8 +885,8 @@ export function TaskGraphView({
                         <circle
                           fill="none"
                           r={r + 3}
-                          stroke={RING_STROKE[ring]}
-                          strokeDasharray={ring === "info" ? "3 2" : undefined}
+                          stroke={ATTENTION_RINGS[ring].stroke}
+                          strokeDasharray={ATTENTION_RINGS[ring].strokeDasharray}
                           strokeWidth={1.5}
                         />
                       )}
@@ -868,7 +904,7 @@ export function TaskGraphView({
                 >
                   {c.label} {c.members.length}
                   {c.loud > 0 && c.worst !== undefined ? (
-                    <tspan style={{ fill: RING_STROKE[c.worst] }}>
+                    <tspan style={{ fill: ATTENTION_RINGS[c.worst].stroke }}>
                       {` · ${c.loud} need${c.loud === 1 ? "s" : ""} a look`}
                     </tspan>
                   ) : null}

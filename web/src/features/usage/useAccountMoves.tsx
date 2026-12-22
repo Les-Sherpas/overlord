@@ -11,10 +11,66 @@ import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useStat
 /** How a row is moved: dragged by its handle, or the handle focused and moved with the arrow keys. */
 export interface RowMove {
   readonly onPointerDown: (e: PointerEvent<HTMLButtonElement>) => void;
-  readonly onPointerMove: (e: PointerEvent<HTMLButtonElement>) => void;
-  readonly onPointerUp: () => void;
-  readonly onPointerCancel: () => void;
   readonly onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => void;
+}
+
+function useAccountDrag(read: readonly MimicAccountRow[], accounts: MimicAccounts) {
+  // A row being dragged: the order it would drop into, over Mimic's, so a refresh meanwhile cannot snap it back.
+  const [drag, setDrag] = useState<{
+    readonly id: string;
+    readonly order: readonly string[];
+    readonly pointerId: number;
+  } | null>(null);
+  const rows = arrangedRows(read, drag?.order ?? accounts.order, accounts.labels);
+  const ids = accountIds(rows);
+  const list = useRef<HTMLUListElement>(null);
+  if (drag !== null && (ids.length < 2 || !ids.includes(drag.id))) {
+    setDrag(null);
+  }
+  const cancelDrag = (e: PointerEvent<HTMLUListElement>) => {
+    if (drag?.pointerId === e.pointerId) {
+      setDrag(null);
+    }
+  };
+  const listMove = {
+    onLostPointerCapture: (e: PointerEvent<HTMLUListElement>) => {
+      if (e.target === e.currentTarget) {
+        cancelDrag(e);
+      }
+    },
+    onPointerCancel: cancelDrag,
+    onPointerMove: (e: PointerEvent<HTMLUListElement>) => {
+      if (drag === null || drag.pointerId !== e.pointerId) {
+        return;
+      }
+      const others = [...e.currentTarget.querySelectorAll<HTMLElement>("li[data-account-id]")]
+        .filter((li) => li.dataset.accountId !== drag.id)
+        .map((li) => li.getBoundingClientRect());
+      const order = movedTo(ids, drag.id, dropIndex(e.clientY, others));
+      if (order !== ids) {
+        setDrag({ ...drag, order });
+      }
+    },
+    onPointerUp: (e: PointerEvent<HTMLUListElement>) => {
+      if (drag === null || drag.pointerId !== e.pointerId) {
+        return;
+      }
+      setDrag(null);
+      const before = accountIds(arrangedRows(read, accounts.order, accounts.labels));
+      if (ids.some((id, i) => id !== before[i])) {
+        accounts.reorder(ids);
+      }
+    },
+  };
+  const beginDrag = (id: string, e: PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || drag !== null) {
+      return;
+    }
+    // Capture on the list: the handle can move in the DOM when its row changes position, losing capture.
+    list.current?.setPointerCapture(e.pointerId);
+    setDrag({ id, order: ids, pointerId: e.pointerId });
+  };
+  return { beginDrag, dragging: drag?.id ?? null, ids, list, listMove, rows };
 }
 
 /**
@@ -22,18 +78,10 @@ export interface RowMove {
  * its handle, or stepped with the arrow keys, its handle keeping the focus and the move said in `moved`.
  */
 export function useAccountMoves(read: readonly MimicAccountRow[], accounts: MimicAccounts) {
-  // A row being dragged: the order it would drop into, over Mimic's, so a refresh meanwhile cannot snap it back.
-  const [drag, setDrag] = useState<{
-    readonly id: string;
-    readonly order: readonly string[];
-  } | null>(null);
-  const rows = arrangedRows(read, drag?.order ?? accounts.order, accounts.labels);
-  const ids = accountIds(rows);
-  const list = useRef<HTMLUListElement>(null);
-  // The handle a key moved: its row is moved in the page, which drops the focus; it gets it back once the row is drawn.
+  const { beginDrag, dragging, ids, list, listMove, rows } = useAccountDrag(read, accounts);
   const keyMoved = useRef<string | null>(null);
   const [moved, setMoved] = useState("");
-  // Every draw: the one after a key's move (the move and its announcement are one update) finds the ref set.
+  // Moving a focused row in the DOM can lose focus. Restore focus to the handle just moved with a key.
   useLayoutEffect(() => {
     const id = keyMoved.current;
     if (id === null) {
@@ -66,39 +114,8 @@ export function useAccountMoves(read: readonly MimicAccountRow[], accounts: Mimi
           accounts.reorder(next);
         }
       },
-      onPointerCancel: () => setDrag(null),
-      onPointerDown: (e) => {
-        if (e.button !== 0) {
-          return;
-        }
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDrag({ id, order: ids });
-      },
-      onPointerMove: (e) => {
-        if (drag?.id !== id) {
-          return;
-        }
-        const others = [
-          ...(list.current?.querySelectorAll<HTMLElement>("li[data-account-id]") ?? []),
-        ]
-          .filter((li) => li.dataset.accountId !== id)
-          .map((li) => li.getBoundingClientRect());
-        const next = movedTo(drag.order, id, dropIndex(e.clientY, others));
-        if (next !== drag.order) {
-          setDrag({ id, order: next });
-        }
-      },
-      onPointerUp: () => {
-        if (drag?.id !== id) {
-          return;
-        }
-        setDrag(null);
-        const before = accountIds(arrangedRows(read, accounts.order, accounts.labels));
-        if (drag.order.join("\n") !== before.join("\n")) {
-          accounts.reorder(drag.order);
-        }
-      },
+      onPointerDown: (e) => beginDrag(id, e),
     };
   };
-  return { drag, ids, list, moved, moveOf, rows };
+  return { dragging, ids, list, listMove, moved, moveOf, rows };
 }

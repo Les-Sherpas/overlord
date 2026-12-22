@@ -23,7 +23,15 @@ import {
 } from "@overlord/core/lenses/frame";
 import { THEME_TOKENS } from "@overlord/core/theme/themeTokens";
 import { cn } from "cn";
-import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/atoms/Button";
 import { ImageViewerDialog } from "@/components/molecules/ImageViewer";
 import { lensPage } from "@/features/agentation/agentationClient";
@@ -223,6 +231,7 @@ export function LensBody({
   lensId,
   annotate,
   onRequest,
+  onDocumentRetired,
   onOpen,
   onEscape,
 }: {
@@ -233,6 +242,8 @@ export function LensBody({
   readonly annotate?: string | undefined;
   readonly onOpen?: (() => void) | undefined;
   readonly onEscape?: (() => void) | undefined;
+  /** The iframe is detached, so no outstanding request can still be answered for that document. */
+  readonly onDocumentRetired?: () => void;
   /** Set for a lens: the frame gets `window.overlord`, and each request it posts is handed here with how to answer it. */
   readonly onRequest?: (
     request: LensRequest,
@@ -247,6 +258,18 @@ export function LensBody({
   escaper.current = onEscape;
   const bridged = onRequest !== undefined;
   const frame = useRef<HTMLIFrameElement>(null);
+  const retire = useRef(onDocumentRetired);
+  retire.current = onDocumentRetired;
+  const attachFrame = useCallback((element: HTMLIFrameElement | null) => {
+    frame.current = element;
+    if (element === null) {
+      return;
+    }
+    return () => {
+      frame.current = null;
+      retire.current?.();
+    };
+  }, []);
   // Each `html` (or bridge) gets a fresh shell: the frame is keyed by its generation, so the old document's scripts and
   // timers end with it.
   const annotatable = annotate !== undefined && lensId !== undefined;
@@ -316,7 +339,8 @@ export function LensBody({
     const watch = new MutationObserver(restyle);
     watch.observe(document.documentElement, { attributes: true });
     const heard = (event: MessageEvent) => {
-      const target = frame.current?.contentWindow;
+      const current = frame.current;
+      const target = current?.contentWindow;
       if (target === undefined || target === null || event.source !== target) {
         return;
       }
@@ -362,12 +386,14 @@ export function LensBody({
       }
       const request = lensRequestOf(event.data);
       if (request !== null) {
-        handler.current?.(request, (status, body, headers) =>
-          target.postMessage(
-            { body, call: request.call, headers, kind: LENS_RESPONSE, status },
-            "*",
-          ),
-        );
+        handler.current?.(request, (status, body, headers) => {
+          if (frame.current === current) {
+            target.postMessage(
+              { body, call: request.call, headers, kind: LENS_RESPONSE, status },
+              "*",
+            );
+          }
+        });
       }
     };
     window.addEventListener("message", heard);
@@ -418,7 +444,7 @@ export function LensBody({
             )}
             data-lens-id={lensId}
             key={drawn.generation}
-            ref={frame}
+            ref={attachFrame}
             referrerPolicy="no-referrer"
             sandbox="allow-scripts"
             src={LENS_FRAME_URL}

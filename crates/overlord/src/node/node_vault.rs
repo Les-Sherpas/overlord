@@ -51,6 +51,8 @@ use super::session::Outgoing;
 
 /// How often the node probes what it can open.
 pub const PROBE_EVERY: Duration = Duration::from_mins(5);
+/// A provider operation can outlast a probe; re-read its state without waiting for the normal interval.
+const PROBE_BUSY_RETRY: Duration = Duration::from_secs(2);
 /// How often an open 1Password window runs its keepalive ([`onepassword::keepalive`]): 1Password drops a session
 /// after 30 idle minutes.
 pub const KEEPALIVE_EVERY: Duration = Duration::from_mins(10);
@@ -142,6 +144,8 @@ enum VaultSession {
 #[derive(Debug, Default)]
 struct State {
     probed: Probed,
+    /// Presentation only. Operations use `probed`, which is cleared on contention until a definitive probe.
+    advertised_during_contention: Option<Probed>,
     /// The windows, by provider.
     windows: window::Windows<Arc<VaultSession>, VaultAnswer>,
 }
@@ -293,20 +297,23 @@ impl NodeVault {
     /// and the Mac's floor is not `off`) and the open windows. No secret in any.
     pub fn facts(&self) -> NodeVaultFacts {
         let state = self.state();
+        let advertised = state
+            .advertised_during_contention
+            .as_ref()
+            .unwrap_or(&state.probed);
         let mut capabilities: Vec<String> = Provider::ALL
             .into_iter()
-            .filter(|p| state.probed.window_account(*p).is_some())
+            .filter(|p| advertised.window_account(*p).is_some())
             .map(Provider::capability)
             .collect();
         if !capabilities.is_empty() {
             capabilities.push(CAPABILITY_UNLOCK.to_owned());
             capabilities.push(self.authenticate.capability());
         }
-        if state.probed.creatable() {
+        if advertised.creatable() {
             capabilities.push(CAPABILITY_CREATE.to_owned());
         }
-        if state
-            .probed
+        if advertised
             .host_exec
             .is_some_and(|floor| floor != HostExecMode::Off)
         {
@@ -322,12 +329,27 @@ impl NodeVault {
     /// `capabilities` answer on a biometric vault node; always on an SSH one), and the Mac's `host-exec` floor (none on
     /// an SSH one, which has no Mac helper).
     pub async fn probe(&self) {
-        let (unlockable, host_exec, create) = match self.authenticate {
+        let (host_exec, create) = match self.authenticate {
             Authenticate::Biometric => match self.platform.capabilities().await {
-                Some(caps) => (true, Some(caps.host_exec), caps.create),
-                None => (false, None, false),
+                Ok(Some(caps)) => (Some(caps.host_exec), caps.create),
+                Ok(None) => {
+                    // Without a helper no biometric operation is available. Revoke before any
+                    // account lookup can delay that decision.
+                    let mut state = self.state();
+                    state.probed = Probed::default();
+                    state.advertised_during_contention = None;
+                    return;
+                }
+                Err(_) => {
+                    let mut state = self.state();
+                    if state.advertised_during_contention.is_none() {
+                        state.advertised_during_contention =
+                            Some(std::mem::take(&mut state.probed));
+                    }
+                    return;
+                }
             },
-            Authenticate::Ssh => (true, None, false),
+            Authenticate::Ssh => (None, false),
         };
         let op = if self.clis.find(Tool::Op).is_some() {
             onepassword::account(&self.clis)
@@ -345,20 +367,27 @@ impl NodeVault {
         } else {
             None
         };
-        self.state().probed = Probed {
+        let mut state = self.state();
+        state.probed = Probed {
             op,
             bw,
-            unlockable,
+            unlockable: true,
             host_exec,
             create,
         };
+        state.advertised_during_contention = None;
     }
 
     /// Probe now and every [`PROBE_EVERY`], for ever: the node daemon spawns it.
     pub async fn run_probes(self: Arc<Self>) {
         loop {
             self.probe().await;
-            self.clock.sleep(PROBE_EVERY).await;
+            let delay = if self.state().advertised_during_contention.is_some() {
+                PROBE_BUSY_RETRY
+            } else {
+                PROBE_EVERY
+            };
+            self.clock.sleep(delay).await;
         }
     }
 
@@ -415,7 +444,13 @@ impl NodeVault {
             mode: None,
             detail,
         };
-        let floor = self.state().probed.host_exec;
+        let (floor, probing) = {
+            let state = self.state();
+            (
+                state.probed.host_exec,
+                state.advertised_during_contention.is_some(),
+            )
+        };
         match call {
             HostExecCall::Lock { .. } => self.platform.host_exec_lock().await,
             HostExecCall::Run {
@@ -435,6 +470,15 @@ impl NodeVault {
                     );
                 }
                 match floor {
+                    None if probing => {
+                        return refused(
+                            HostExecRefusal::Unavailable,
+                            format!(
+                                "{}'s Mac vault is busy; retry after its capability probe",
+                                self.node
+                            ),
+                        );
+                    }
                     None => {
                         return refused(
                             HostExecRefusal::Unavailable,

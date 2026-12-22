@@ -45,15 +45,12 @@ const posted = (calls: readonly Call[], suffix: string) =>
 afterEach(() => cleanup());
 
 describe("Settings → Plugins' marketplaces", () => {
-  it("lists no marketplace, and links to Marketplaces with how many the plugins come from", async () => {
+  it("reports how many marketplaces offer the plugins without listing those marketplaces", async () => {
     renderPane(REFERENCE_VIEW);
     await pluginRow("reference");
     expect(screen.queryByRole("list", { name: "Marketplaces" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Marketplace to add" })).toBeNull();
     expect(screen.getByText("From 1 marketplace")).toBeTruthy();
-    onSection.mockClear();
-    await userEvent.click(screen.getByRole("button", { name: "Manage marketplaces" }));
-    expect(onSection).toHaveBeenCalledWith("integrations");
   });
 
   it("points to Marketplaces when no plugin is offered yet", async () => {

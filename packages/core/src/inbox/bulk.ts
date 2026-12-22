@@ -14,6 +14,38 @@ import { levelName } from "./marks";
 /** What a bulk action reads of a todo: which it is, and whether the action would change it (a todo or a match). */
 type Target = Pick<TodoMatches[number], "id" | "state" | "postponed_until" | "level">;
 
+/** Undo only touches the original successes, and acknowledges each restored row before refetch. */
+function bulkUndo(project: string, ids: readonly string[], vocab: Vocab, motion?: RowMotion): Act {
+  const total = ids.length;
+  let restored = 0;
+  const refused: string[] = [];
+  let reason = "";
+  return {
+    failed: `undo the change to ${total} ${word(vocab, "todo", { count: total })}`,
+    label: "put back",
+    outcome: () => ({
+      label:
+        refused.length === 0
+          ? `${restored} ${word(vocab, "todo", { count: restored })} put back`
+          : `${restored} of ${total} put back; ${refused.length} refused (${refused.join(", ")}): ${reason}`,
+    }),
+    run: async () => {
+      for (const result of await writeTodosBulk(project, { action: "undo" }, ids)) {
+        if (result.ok) {
+          restored += 1;
+          motion?.restore(result.id);
+        } else {
+          refused.push(result.id);
+          reason ||= result.error;
+        }
+      }
+      if (restored === 0) {
+        throw new Error(`all refused: ${reason}`);
+      }
+    },
+  };
+}
+
 /**
  * One action over several todos, in one call to overlordd per 1000 of them, under one toast. A todo the action
  * would leave as it is (already done, already postponed for good) is not sent: overlordd journals even a call that
@@ -23,7 +55,7 @@ type Target = Pick<TodoMatches[number], "id" | "state" | "postponed_until" | "le
  * is the chosen ones, or how to read them when they reach past the page (every todo the view matches): `count` names
  * them until they are read.
  * The todos it changed are marked in `motion` as it ends, so the rows the refetch drops fade out and the others close
- * up, and Undo marks them again before it puts them back.
+ * up. Undo marks only the todos it put back, and reports any refusals separately.
  */
 export function bulkAct(args: {
   readonly todos: readonly Target[] | (() => Promise<readonly Target[]>);
@@ -43,22 +75,6 @@ export function bulkAct(args: {
   const changed: string[] = [];
   const refused: string[] = [];
   let reason = "";
-  const undo: Act = {
-    failed: `undo the change to ${count} ${noun(count)}`,
-    label: "put back",
-    outcome: () => ({ label: `${changed.length} ${noun(changed.length)} put back` }),
-    run: async () => {
-      for (const id of changed) {
-        motion?.restore(id);
-      }
-      const failed = (await writeTodosBulk(project, { action: "undo" }, changed)).find(
-        (r) => !r.ok,
-      );
-      if (failed !== undefined && !failed.ok) {
-        throw new Error(failed.error);
-      }
-    },
-  };
   return {
     failed: `change ${count} ${noun(count)}`,
     label: `${count} ${noun(count)} ${verb}`,
@@ -67,12 +83,12 @@ export function bulkAct(args: {
       if (refused.length === 0) {
         return {
           label: `${changed.length} ${noun(changed.length)} ${verb}${left}`,
-          ...(changed.length === 0 ? {} : { undo }),
+          ...(changed.length === 0 ? {} : { undo: bulkUndo(project, changed, vocab, motion) }),
         };
       }
       return {
         label: `${changed.length} of ${ids.length} ${verb}; ${refused.length} refused (${refused.join(", ")}): ${reason}${left}`,
-        undo,
+        undo: bulkUndo(project, changed, vocab, motion),
       };
     },
     run: async () => {
@@ -103,7 +119,11 @@ export type BulkTarget = {
   /** The list's marks: the rows these actions change leave it, and come back on Undo, in motion. */
   readonly motion: RowMotion | undefined;
   /** Set once the reader chose every todo the view matches, `total` of them, read from overlordd when the action runs. */
-  readonly all: { readonly view: View; readonly total: number } | null;
+  readonly all: {
+    readonly view: View;
+    readonly total: number;
+    readonly canDispatch: () => boolean;
+  } | null;
   /** Ends the selection once an action is sent. */
   readonly clear: () => void;
 };
@@ -122,6 +142,7 @@ export function useBulkTodoActions({ todos, all, motion, clear }: BulkTarget): {
   const count = all === null ? todos.length : all.total;
   const targets = all === null ? todos : () => matchingTodos(project, all.view);
   const run = (a: Act) => {
+    if (all !== null && !all.canDispatch()) return;
     act(a);
     clear();
   };

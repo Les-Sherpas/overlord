@@ -6,7 +6,7 @@
 
 import type { SettingRow } from "@overlord/api/client/types.gen";
 import { useSettingsRow } from "@overlord/api/settings/query";
-import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
+import { useMinuteNow } from "@overlord/core/now";
 import {
   checkSchedule,
   describeSchedule,
@@ -53,7 +53,7 @@ function ScheduleLine({
   readonly project: string;
   readonly toggle: Toggle | null;
 }) {
-  const now = useNowEvery(AGE_STEP_MS);
+  const now = useMinuteNow();
   const [editing, setEditing] = useState(false);
   const schedule = row.value ?? "";
   const words = describeSchedule(schedule);

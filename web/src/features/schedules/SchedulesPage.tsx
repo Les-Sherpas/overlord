@@ -1,18 +1,26 @@
 import type { ScheduleRole, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import { type DockItem, itemTabOf } from "@overlord/core/dock/state";
 import { type PanelLink, ticketLink } from "@overlord/core/panel/context";
 import {
   NEW_SCHEDULE_ID,
   type ScheduleTableRow,
   scheduleAttention,
+  scheduleId,
   scheduleRows,
+  userRow,
 } from "@overlord/core/schedules/rows";
+import {
+  createScheduleEditor,
+  type ScheduleEditor,
+} from "@overlord/core/schedules/useScheduleForm";
 import type { View } from "@overlord/core/table/view";
 import { CalendarClockIcon, PlusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { DropdownMenuItem } from "@/components/atoms/DropdownMenu";
 import { Callout } from "@/components/molecules/Callout";
 import { PageHeader } from "@/components/organisms/PageHeader";
+import { type DockApi, useDockOrNull } from "@/features/dock/DockProvider";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
 import { HeaderToolButton } from "@/features/table/HeaderToolButton";
@@ -21,6 +29,7 @@ import { useDataTable } from "@/features/table/useDataTable";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import type { InAppLink } from "@/lib/links";
 import { scheduleColumns } from "./columns";
+import { ScheduleEditorContext } from "./ScheduleForm";
 import { SchedulePanel } from "./SchedulePanel";
 
 /** The Schedules page's view with nothing in its URL: the user's schedules, then the system's, by name. */
@@ -33,6 +42,27 @@ export const SCHEDULES_VIEW: View = {
     { desc: false, id: "name" },
   ],
 };
+
+function scheduleTab(id: string, title: string): DockItem {
+  return { channels: [], id, key: itemTabOf("schedule", id), kind: "schedule", title };
+}
+
+type OpenEditor = {
+  readonly editor?: ScheduleEditor;
+  /** The latest acknowledged value of a new schedule, until it appears in the list. */
+  readonly awaitingList: { readonly schedule: UserSchedule; readonly order: number } | null;
+};
+
+function openDraft(
+  schedule: UserSchedule | null,
+  acknowledge: Parameters<typeof createScheduleEditor>[1],
+): OpenEditor {
+  return { awaitingList: null, editor: createScheduleEditor(schedule, acknowledge) };
+}
+
+function awaitingCreatedRow(entry: OpenEditor | undefined) {
+  return entry?.awaitingList ? userRow(entry.awaitingList.schedule) : null;
+}
 
 /** What the page knows of `GET /api/schedules`: the user's schedules and the roles, or why they could not be read. */
 export type UserSchedules = {
@@ -111,11 +141,122 @@ export function SchedulesPage({
   readonly panel: SchedulePanelRoute;
 }) {
   const { shown, show } = panel;
+  const dock = useDockOrNull();
+  const dockItems = dock?.state.items;
+  const current = useRef<{
+    dock: DockApi | null;
+    editors: ReadonlyMap<string, OpenEditor>;
+    selected: string | null;
+    show: typeof show;
+  } | null>(null);
+  // Bridge the render between the dock changing identities and the route committing the new URL.
+  const [promoted, setPromoted] = useState<string | null>(null);
+  const acknowledgeUpdate = useCallback((saved: UserSchedule, order: number) => {
+    const id = scheduleId("user", saved.name);
+    setEditors((was) => {
+      const entry = was.get(id);
+      // A late reply cannot replace a newer acknowledged write or a row already seen in the list.
+      if (!entry?.awaitingList || entry.awaitingList.order > order) {
+        return was;
+      }
+      return new Map(was).set(id, { ...entry, awaitingList: { schedule: saved, order } });
+    });
+  }, []);
+  const acknowledge = useCallback(
+    (saved: UserSchedule, editor: ScheduleEditor, created: boolean, order: number) => {
+      if (!created) {
+        acknowledgeUpdate(saved, order);
+        return;
+      }
+      const id = scheduleId("user", saved.name);
+      const active = current.current;
+      const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
+      if (
+        active?.editors.get(NEW_SCHEDULE_ID)?.editor !== editor ||
+        (active.dock !== null && !active.dock.state.items.some((item) => item.key === key))
+      ) {
+        return;
+      }
+      setEditors((was) => {
+        if (was.get(NEW_SCHEDULE_ID)?.editor !== editor) {
+          return was;
+        }
+        const next = new Map(was);
+        next.delete(NEW_SCHEDULE_ID);
+        return next.set(id, { awaitingList: { schedule: saved, order }, editor });
+      });
+      active.dock?.items.replace(key, scheduleTab(id, saved.title));
+      if (active.selected === NEW_SCHEDULE_ID) {
+        setPromoted(id);
+        active.show(id);
+      }
+    },
+    [acknowledgeUpdate],
+  );
+  const [editors, setEditors] = useState<ReadonlyMap<string, OpenEditor>>(() =>
+    shown === NEW_SCHEDULE_ID
+      ? new Map([[NEW_SCHEDULE_ID, openDraft(null, acknowledge)]])
+      : new Map(),
+  );
   const rows = scheduleRows(snapshot.crons, mine.schedules);
   const none = mine.schedules.length === 0 && mine.error === null && rows.length > 0;
-  const [editing, setEditing] = useState<string | null>(null);
-  const openRow = shown === null ? null : (rows.find((r) => r.id === shown) ?? null);
-  const adding = shown === NEW_SCHEDULE_ID;
+  const id = shown === NEW_SCHEDULE_ID ? (promoted ?? shown) : shown;
+  const entry = id === null ? undefined : editors.get(id);
+  const editor = entry?.editor;
+  const openRow = rows.find((row) => row.id === id) ?? awaitingCreatedRow(entry);
+  const adding = id === NEW_SCHEDULE_ID;
+  const selected = adding ? NEW_SCHEDULE_ID : (openRow?.id ?? null);
+  useLayoutEffect(() => {
+    current.current = { dock, editors, selected, show };
+    return () => {
+      current.current = null;
+    };
+  }, [dock, editors, selected, show]);
+  useLayoutEffect(() => {
+    if (shown !== NEW_SCHEDULE_ID) {
+      setPromoted(null);
+    }
+  }, [shown]);
+  useLayoutEffect(() => {
+    for (const { awaitingList, editor } of editors.values()) {
+      if (awaitingList !== null && editor !== undefined) {
+        const listed = mine.schedules.find(({ name }) => name === awaitingList.schedule.name);
+        editor.rebaseEnabled((listed ?? awaitingList.schedule).enabled);
+      }
+    }
+  }, [editors, mine.schedules]);
+  useLayoutEffect(() => {
+    setEditors((was) => {
+      let next: Map<string, OpenEditor> | undefined;
+      for (const [id, entry] of was) {
+        if (
+          id !== selected &&
+          !dockItems?.some((item) => item.kind === "schedule" && item.id === id)
+        ) {
+          next ??= new Map(was);
+          next.delete(id);
+          continue;
+        }
+        const awaitingList = entry.awaitingList;
+        if (
+          awaitingList !== null &&
+          mine.schedules.some(({ name }) => name === awaitingList.schedule.name)
+        ) {
+          next ??= new Map(was);
+          if (entry.editor === undefined) {
+            next.delete(id);
+          } else {
+            next.set(id, { ...entry, awaitingList: null });
+          }
+        }
+      }
+      if (selected === NEW_SCHEDULE_ID && !was.has(NEW_SCHEDULE_ID)) {
+        next ??= new Map(was);
+        next.set(NEW_SCHEDULE_ID, openDraft(null, acknowledge));
+      }
+      return next ?? was;
+    });
+  }, [acknowledge, dockItems, mine.schedules, selected]);
   const heading = useRef<HTMLHeadingElement>(null);
   const peek = usePanelFocus({
     drawn: openRow !== null || adding,
@@ -124,13 +265,76 @@ export function SchedulesPage({
     sheet: useDockSheet(),
     shown,
   });
+  const openEditor = (id: string, schedule: UserSchedule | null) => {
+    setEditors((was) => {
+      const currentEntry = was.get(id);
+      if (currentEntry?.editor !== undefined) {
+        return was;
+      }
+      return new Map(was).set(id, {
+        ...openDraft(schedule, acknowledge),
+        awaitingList: currentEntry?.awaitingList ?? null,
+      });
+    });
+    if (id === selected) {
+      // The URL already names this row; explicitly reveal it if the dock is folded or another tool shows.
+      dock?.items.open(scheduleTab(id, schedule?.title ?? "New schedule"));
+    } else {
+      show(id);
+    }
+  };
   const add = () => {
-    setEditing(null);
-    show(NEW_SCHEDULE_ID);
+    setPromoted(null);
+    openEditor(NEW_SCHEDULE_ID, null);
   };
   const edit = (id: string) => {
-    setEditing(id);
-    show(id);
+    const row = rows.find((r) => r.id === id) ?? awaitingCreatedRow(editors.get(id));
+    if (row?.kind === "user") {
+      openEditor(id, row.schedule);
+    }
+  };
+  const discard = (id: string, expected: ScheduleEditor | undefined) => {
+    setEditors((was) => {
+      const entry = was.get(id);
+      if (expected === undefined || entry?.editor !== expected) {
+        return was;
+      }
+      const next = new Map(was);
+      if (entry.awaitingList === null) {
+        next.delete(id);
+      } else {
+        next.set(id, { awaitingList: entry.awaitingList });
+      }
+      return next;
+    });
+  };
+  const forgetEditor = (id: string) => {
+    setEditors((was) => {
+      if (!was.has(id)) {
+        return was;
+      }
+      const next = new Map(was);
+      next.delete(id);
+      return next;
+    });
+  };
+  const close = () => {
+    if (selected !== null) {
+      forgetEditor(selected);
+    }
+    show(null);
+  };
+  const closeDeleted = (id: string) => {
+    const active = current.current;
+    if (active === null) {
+      return;
+    }
+    forgetEditor(id);
+    if (active.dock !== null) {
+      active.dock.items.close(itemTabOf("schedule", id));
+    } else if (active.selected === id) {
+      active.show(null);
+    }
   };
   const ticket = (slug: string): InAppLink => {
     const link = ticketLink(slug, project);
@@ -173,38 +377,36 @@ export function SchedulesPage({
     },
     view,
   });
-  const selected = adding ? NEW_SCHEDULE_ID : openRow === null ? null : openRow.id;
   return (
     <WorkspacePage hrefOf={hrefOf} open={open} project={project} vocab={snapshot.vocab}>
       <div className="flex min-h-full flex-col gap-4 tabular-nums">
         <ItemSlot
-          close={() => show(null)}
+          close={close}
           kind="schedule"
+          replaces={promoted !== null && promoted === selected ? NEW_SCHEDULE_ID : undefined}
           select={show}
           selected={selected}
           title={adding ? "New schedule" : (openRow?.label ?? "")}
         >
-          {selected === null ? null : (
-            <SchedulePanel
-              editing={adding || editing === selected}
-              key={`${selected}:${editing === selected}`}
-              now={now}
-              onClose={() => {
-                setEditing(null);
-                show(null);
-              }}
-              onEdit={() => edit(selected)}
-              onLeaveEdit={() => setEditing(null)}
-              onSaved={(saved) => {
-                setEditing(null);
-                show(`user:${saved.name}`);
-              }}
-              ref={peek}
-              roles={mine.roles}
-              row={openRow}
-              settings={{ search: { project, section: "automation" }, to: "/settings" }}
-              ticketLink={ticket}
-            />
+          {selected === null || (adding && editor === undefined) ? null : (
+            <ScheduleEditorContext value={editor}>
+              <SchedulePanel
+                editing={editor !== undefined}
+                key={`${selected}:${editor !== undefined}`}
+                now={now}
+                onClose={close}
+                onDeleted={() => closeDeleted(selected)}
+                onEdit={() => edit(selected)}
+                onLeaveEdit={() => discard(selected, editor)}
+                onSaved={(saved) => discard(scheduleId("user", saved.name), editor)}
+                onToggled={acknowledgeUpdate}
+                ref={peek}
+                roles={mine.roles}
+                row={openRow}
+                settings={{ search: { project, section: "automation" }, to: "/settings" }}
+                ticketLink={ticket}
+              />
+            </ScheduleEditorContext>
           )}
         </ItemSlot>
         <PageHeader headingRef={heading} title="Schedules" toolbar={list.toolbar} />

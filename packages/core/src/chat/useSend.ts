@@ -29,8 +29,7 @@ type Sending = {
   /** Why nothing can be sent now; null when it can. */
   readonly disabled: string | null;
   /**
-   * Posts the prompt. A message the agent echoes back (`echoes`) is drawn at once by the page, which keeps its failure and
-   * its retry: this never rejects for one. Any other rejects when the prompt is refused.
+   * Posts the prompt, rejecting on refusal. For an echoed message the page draws the refusal and the retry itself.
    */
   readonly prompt: (body: PromptBody) => Promise<unknown>;
   readonly setError: (error: string | null) => void;
@@ -142,7 +141,10 @@ export function useSend({
       clear();
       emptied();
       void prompt(body)
-        .then(() => admitted?.(body.message))
+        .then(
+          () => admitted?.(body.message),
+          () => undefined, // The optimistic row shows the refusal.
+        )
         .finally(done);
       return true;
     }

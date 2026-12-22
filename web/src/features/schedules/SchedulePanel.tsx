@@ -5,6 +5,7 @@
  */
 
 import type { ScheduleRole, ScheduleRun, UserSchedule } from "@overlord/api/client/types.gen";
+import type { ScheduleAcknowledgement } from "@overlord/api/schedules";
 import { type PanelLink, usePanel } from "@overlord/core/panel/context";
 import { checkSchedule, formatRun, nextRuns, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import type { ScheduleTableRow } from "@overlord/core/schedules/rows";
@@ -142,17 +143,21 @@ function UserView({
   schedule,
   roles,
   now,
+  onDeleted,
   onEdit,
+  onToggled,
   ticketLink,
 }: {
   readonly schedule: UserSchedule;
   readonly roles: readonly ScheduleRole[];
   readonly now: number;
+  readonly onDeleted: () => void;
   readonly onEdit: () => void;
+  readonly onToggled: ScheduleAcknowledgement | undefined;
   readonly ticketLink: (slug: string) => InAppLink;
 }) {
   const { project, hrefOf, open } = usePanel();
-  const actions = useScheduleActions(schedule);
+  const actions = useScheduleActions(schedule, onDeleted, onToggled);
   const proposal = schedule.proposed_by !== null;
   const role = roles.find((r) => r.id === schedule.profile);
   const sessionLink = (name: string): InAppLink => {
@@ -316,9 +321,11 @@ export function SchedulePanel({
   settings,
   ticketLink,
   onClose,
+  onDeleted,
   onEdit,
   onLeaveEdit,
   onSaved,
+  onToggled,
 }: {
   readonly row: ScheduleTableRow | null;
   readonly editing: boolean;
@@ -328,9 +335,11 @@ export function SchedulePanel({
   readonly settings: PanelLink;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly onClose: () => void;
+  readonly onDeleted: () => void;
   readonly onEdit: () => void;
   readonly onLeaveEdit: () => void;
   readonly onSaved: (saved: UserSchedule) => void;
+  readonly onToggled?: ScheduleAcknowledgement;
 }) {
   const { project } = usePanel();
   const focused = useFocusedRef(ref);
@@ -365,7 +374,9 @@ export function SchedulePanel({
       ) : row.kind === "user" ? (
         <UserView
           now={now}
+          onDeleted={onDeleted}
           onEdit={onEdit}
+          onToggled={onToggled}
           roles={roles}
           schedule={row.schedule}
           ticketLink={ticketLink}

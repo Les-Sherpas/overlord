@@ -7,7 +7,7 @@
 import type { HistoryEntry } from "@overlord/api/history/api";
 import { historyEntries, ticketHistoryQuery } from "@overlord/api/history/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { instant, LOCALE, spanShort } from "../time";
 
 /** A summary revision's data: what added, what dropped, and the progress before and after. */
@@ -113,11 +113,12 @@ export type HistoryRow =
   | { readonly kind: "entry"; readonly entry: HistoryEntry; readonly key: string }
   | {
       readonly kind: "run";
-      readonly entries: readonly HistoryEntry[];
+      readonly entries: readonly [HistoryEntry, ...HistoryEntry[]];
       /** What the run holds, oldest first (`Started, Merge ticket`). */
       readonly kinds: string;
       readonly span: string;
-      readonly key: string;
+      /** The ID of a current or former member anchoring this run. */
+      readonly key: number;
     };
 
 /** One calendar day of the history (`2026-12-08`) and its rows, newest first. */
@@ -127,10 +128,14 @@ export type HistoryDay = {
   readonly rows: readonly HistoryRow[];
 };
 
+function dayKey(date: Date): string {
+  return date.toLocaleDateString("en-CA");
+}
+
 /** The calendar day an instant falls on in the reader's zone, `2026-12-08`. */
 export function dayOf(at: string): string {
   const ms = instant(at);
-  return ms === null ? "" : new Date(ms).toLocaleDateString("en-CA");
+  return ms === null ? "" : dayKey(new Date(ms));
 }
 
 /** A day's header: `Today, Tue 8 Dec`, `Yesterday, Sun 6 Dec`, `Fri 7 Dec 2027`. */
@@ -140,16 +145,19 @@ export function dayLabel(day: string, now: number): string {
     return day;
   }
   const date = new Date(ms);
+  const today = new Date(now);
   const words = date.toLocaleDateString(LOCALE, {
     day: "numeric",
     month: "short",
     weekday: "short",
-    ...(date.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }),
+    ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
   });
-  if (day === dayOf(new Date(now).toISOString())) {
+  if (day === dayKey(today)) {
     return `Today, ${words}`;
   }
-  return day === dayOf(new Date(now - 86_400_000).toISOString()) ? `Yesterday, ${words}` : words;
+  today.setHours(12, 0, 0, 0);
+  today.setDate(today.getDate() - 1);
+  return day === dayKey(today) ? `Yesterday, ${words}` : words;
 }
 
 /** A time of day as the reader's zone writes it, `16:30`. */
@@ -196,30 +204,75 @@ function blockOn(e: HistoryEntry): string {
   return match?.[1] ?? "";
 }
 
+function runKeys(
+  entries: readonly HistoryEntry[],
+  previous: readonly HistoryDay[],
+): (run: readonly HistoryEntry[], fallback: number) => number {
+  let present: Set<number> | undefined;
+  const anchors = new Set<number>();
+  const detached = new Map<number, number>();
+  for (const day of previous) {
+    for (const row of day.rows) {
+      if (row.kind !== "run") {
+        continue;
+      }
+      present ??= new Set(entries.map(({ id }) => id));
+      if (present.has(row.key)) {
+        anchors.add(row.key);
+      } else {
+        for (const { id } of row.entries) {
+          detached.set(id, row.key);
+        }
+      }
+    }
+  }
+  const inherited = new Set<number>();
+  return (run, fallback) => {
+    const anchor = run.find(({ id }) => anchors.has(id));
+    if (anchor !== undefined) {
+      return anchor.id;
+    }
+    for (const { id } of run) {
+      const key = detached.get(id);
+      // A detached key can be claimed once. It cannot collide with a fallback, which is always in the new entries.
+      if (key !== undefined && !inherited.has(key)) {
+        inherited.add(key);
+        return key;
+      }
+    }
+    return fallback;
+  };
+}
+
 /**
- * The loaded entries by day, newest first: within a day, a run of two or more routine entries folds into one row (its
- * key `run:<newest id>`); a milestone, or a routine entry alone, stands as its own row.
+ * The loaded entries by day, newest first. A routine run keeps its key as pages extend it or a refresh clips
+ * its oldest members. If a run splits, at most one part inherits the key.
  */
-export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryDay[] {
+export function historyDays(
+  entries: readonly HistoryEntry[],
+  previous: readonly HistoryDay[] = [],
+): readonly HistoryDay[] {
+  const keyOf = runKeys(entries, previous);
   const days: { day: string; key: string; rows: HistoryRow[] }[] = [];
-  let run: HistoryEntry[] = [];
+  let run: [HistoryEntry, ...HistoryEntry[]] | undefined;
   const flush = () => {
     const rows = days.at(-1)?.rows;
-    const newest = run[0];
-    if (rows !== undefined && newest !== undefined) {
+    if (rows !== undefined && run !== undefined) {
+      const newest = run[0];
       if (run.length === 1) {
         rows.push({ entry: newest, key: `e:${newest.id}`, kind: "entry" });
       } else {
+        const oldest = run.at(-1) ?? newest;
         rows.push({
           entries: run,
-          key: `run:${newest.id}`,
+          key: keyOf(run, oldest.id),
           kind: "run",
           kinds: [...new Set(run.map((r) => kindLabel(r.kind)).reverse())].join(", "),
-          span: `${clockOf(run[run.length - 1]?.at ?? newest.at)}–${clockOf(newest.at)}`,
+          span: `${clockOf(oldest.at)}–${clockOf(newest.at)}`,
         });
       }
     }
-    run = [];
+    run = undefined;
   };
   for (const e of entries) {
     const at = dayOf(e.at);
@@ -228,7 +281,11 @@ export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryD
       days.push({ day: at, key: `d:${at}`, rows: [] });
     }
     if (e.tier === "routine") {
-      run.push(e);
+      if (run === undefined) {
+        run = [e];
+      } else {
+        run.push(e);
+      }
       continue;
     }
     flush();
@@ -252,7 +309,7 @@ export type TicketHistory = {
   readonly error: Error | null;
   /** Reads again what failed: the older page, else the pages already loaded. */
   readonly retry: () => void;
-  /** Reads the older page; a no-op at the start, and after a failure until `retry`. */
+  /** Reads one older page, after any current refresh; a no-op at the start or on failure until `retry`. */
   readonly older: () => void;
   readonly loadingOlder: boolean;
 };
@@ -269,27 +326,47 @@ export function useTicketHistory(
 ): TicketHistory {
   const query = useInfiniteQuery({ ...ticketHistoryQuery(project, slug), enabled });
   const readAt = useRef(head);
-  const { refetch } = query;
+  const olderAfterRefresh = useRef<{ project: string; slug: string } | null>(null);
+  const { fetchNextPage, fetchStatus, hasNextPage, isError, isFetchingNextPage, refetch } = query;
+  const idle = enabled && fetchStatus === "idle";
+  // Head and older reads share one query. A pending pagination gesture uses the cursor after the head refresh.
   useEffect(() => {
+    if (!idle) {
+      return;
+    }
     if (readAt.current !== head) {
       readAt.current = head;
-      void refetch();
+      void refetch({ cancelRefetch: false });
+      return;
     }
-  }, [head, refetch]);
-  const { entries, atStart } = historyEntries(query.data);
+    const pending = olderAfterRefresh.current;
+    olderAfterRefresh.current = null;
+    if (pending?.project === project && pending.slug === slug && hasNextPage && !isError) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [fetchNextPage, hasNextPage, head, idle, isError, project, refetch, slug]);
+  const older = useCallback(() => {
+    if (!enabled || isFetchingNextPage) {
+      return;
+    }
+    if (!idle || readAt.current !== head) {
+      olderAfterRefresh.current = { project, slug };
+    } else if (hasNextPage && !isError) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [enabled, fetchNextPage, hasNextPage, head, idle, isError, isFetchingNextPage, project, slug]);
+  const { entries, atStart } = useMemo(() => historyEntries(query.data), [query.data]);
   return {
     atStart,
     entries,
     error: query.error,
     loading: query.isPending,
     loadingOlder: query.isFetchingNextPage,
-    older: () => {
-      if (query.hasNextPage && !query.isFetchingNextPage && !query.isError) {
-        void query.fetchNextPage();
-      }
-    },
+    older,
     retry: () => {
-      void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch());
+      if (idle) {
+        void (query.isFetchNextPageError ? fetchNextPage : refetch)({ cancelRefetch: false });
+      }
     },
   };
 }

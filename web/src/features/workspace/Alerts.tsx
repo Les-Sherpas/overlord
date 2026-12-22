@@ -7,15 +7,7 @@ import { word } from "@overlord/core/vocab";
 import type { Alert, Remedy } from "@overlord/core/workspace/alerts";
 import { cn } from "cn";
 import { ChevronDownIcon, HourglassIcon, XIcon } from "lucide-react";
-import {
-  Fragment,
-  type ReactNode,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { SessionLink } from "@/components/atoms/SessionLink";
 import { NeedsBand } from "@/components/molecules/NeedsBand";
@@ -203,6 +195,16 @@ function AlertRow({
   );
 }
 
+function activeKeys(alerts: readonly Alert[]): Set<string> {
+  const keys = new Set<string>();
+  for (const alert of alerts) {
+    for (const key of alert.keys) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
 /**
  * The alerts that need the owner, in the warn band the home's Needs you strip is drawn in (`NeedsBand`), every alert
  * blocking, most severe first (`readAlerts`): the first open with its remedy, the rest folded on a phone to one line
@@ -222,32 +224,30 @@ export function Alerts({
   readonly now: number;
   readonly readAt: number;
 }) {
-  const heard = useRef(new Set(alerts.flatMap((a) => a.keys)));
+  const present = useRef<Set<string> | null>(null);
   const [announcement, announce] = useState("");
-  const keys = alerts.map((a) => a.keys.join(" ")).join("\n");
-  // The latest alerts, read when their keys change: `alerts` itself is rebuilt every render.
-  const hear = useEffectEvent(() => {
-    const fresh = alerts.filter((a) => a.keys.some((k) => !heard.current.has(k)));
-    for (const a of alerts) {
-      for (const k of a.keys) {
-        heard.current.add(k);
-      }
-    }
-    if (fresh.length > 0) {
-      announce(
-        `New ${fresh.length === 1 ? "alert" : "alerts"}: ${fresh.map((a) => a.short).join(", ")}`,
-      );
-    }
-  });
+  // Compare committed snapshots, including recovery; polling the same episode stays quiet.
   useEffect(() => {
-    // No key, nothing to hear.
-    if (keys !== "") {
-      hear();
+    const previous = present.current;
+    const next = activeKeys(alerts);
+    present.current = next;
+    if (previous === null) {
+      return;
     }
-  }, [keys]);
+    const fresh = alerts.filter((a) => a.keys.some((k) => !previous.has(k)));
+    if (fresh.length === 0) {
+      if (next.size < previous.size) {
+        announce("");
+      }
+    } else {
+      const text = `New ${fresh.length === 1 ? "alert" : "alerts"}: ${fresh.map((a) => a.short).join(", ")}`;
+      // Two successive new alerts can have different keys but the same spoken words.
+      announce((current) => (current === text ? `${text}\u00a0` : text));
+    }
+  }, [alerts]);
   return (
     <>
-      <p aria-live="polite" className="sr-only">
+      <p aria-atomic="true" aria-live="polite" className="sr-only">
         {announcement}
       </p>
       {alerts.length === 0 ? null : (

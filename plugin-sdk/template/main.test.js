@@ -4,7 +4,11 @@ import { start } from "./web/main.js";
 
 function page() {
   const elements = { "#workspace": { textContent: "" } };
-  return { elements, querySelector: (selector) => elements[selector] ?? null };
+  return {
+    elements,
+    querySelector: (/** @type {string} */ selector) =>
+      selector === "#workspace" ? elements["#workspace"] : null,
+  };
 }
 
 it("the screen names the workspace and sets its badge and subtitle", async () => {

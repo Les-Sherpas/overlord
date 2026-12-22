@@ -7,10 +7,15 @@
  */
 import type { Profile, RoleAccess, RoleVerb, SettingRow } from "@overlord/api/client/types.gen";
 
-/** `all`: no filter. `only`: just the names. `except`: everything but the names. */
-export type AccessMode = "all" | "only" | "except";
+export type Access =
+  | { readonly mode: "all" | "only" | "except"; readonly names: readonly string[] }
+  | {
+      readonly mode: "mixed";
+      readonly names: readonly string[];
+      readonly excluded: readonly string[];
+    };
 
-export type Access = { readonly mode: AccessMode; readonly names: readonly string[] };
+export type AccessMode = Access["mode"];
 
 /** What a row lists: the MCP servers or the skills a role starts with. */
 export type AccessKind = "mcp" | "skills";
@@ -27,38 +32,62 @@ export function accessWords(kind: AccessKind) {
   return WORDS[kind];
 }
 
-/** The setting's text as a mode and its names: entries allowing win over entries denying, as the daemon reads them. */
+/** The setting's text as a mode and its names. With both lists, exclusions narrow the allowed names. */
 export function parseAccess(spec: string): Access {
-  const entries = spec
-    .split(",")
-    .map((e) => e.trim())
-    .filter((e) => e !== "");
-  const allowed = entries.filter((e) => !e.startsWith("-"));
-  if (allowed.length > 0) {
-    return { mode: "only", names: unique(allowed) };
+  const allowed = new Set<string>();
+  const denied = new Set<string>();
+  for (const raw of spec.split(",")) {
+    const entry = raw.trim();
+    if (entry.startsWith("-")) {
+      const name = entry.slice(1).trim();
+      if (name !== "") {
+        denied.add(name);
+      }
+    } else if (entry !== "") {
+      allowed.add(entry);
+    }
   }
-  const denied = entries.map((e) => e.slice(1).trim()).filter((e) => e !== "");
-  return denied.length > 0 ? { mode: "except", names: unique(denied) } : { mode: "all", names: [] };
+  if (allowed.size > 0) {
+    return denied.size > 0
+      ? { excluded: [...denied], mode: "mixed", names: [...allowed] }
+      : { mode: "only", names: [...allowed] };
+  }
+  return denied.size > 0 ? { mode: "except", names: [...denied] } : { mode: "all", names: [] };
 }
 
 function unique(names: readonly string[]): string[] {
   return [...new Set(names)];
 }
 
-/** The text that says `access`: empty for `all`, a comma list for `only`, `-`-prefixed entries for `except`. */
-export function formatAccess({ mode, names }: Access): string {
-  switch (mode) {
-    case "all":
-      return "";
-    case "only":
-      return names.join(",");
-    case "except":
-      return names.map((n) => `-${n}`).join(",");
+/** Whether a selected mode is complete enough to replace the saved filter. */
+export function accessReady(access: Access): boolean {
+  return (
+    access.mode === "all" ||
+    (access.names.length > 0 && (access.mode !== "mixed" || access.excluded.length > 0))
+  );
+}
+
+/** The stored comma list, or null while a filtered mode still needs a name. */
+export function formatAccess(access: Access): string | null {
+  const { mode, names } = access;
+  if (!accessReady(access)) {
+    return null;
   }
+  if (mode === "all") {
+    return "";
+  }
+  if (mode === "only") {
+    return names.join(",");
+  }
+  const denied = (mode === "mixed" ? access.excluded : names).map((n) => `-${n}`).join(",");
+  return mode === "mixed" ? `${names.join(",")},${denied}` : denied;
 }
 
 /** Whether `name` matches an entry: a `*` stands for any run of characters, as omp's skill filter reads it. */
-export function entryMatches(entry: string, name: string): boolean {
+export function entryMatches(entry: string, name: string, kind: AccessKind = "skills"): boolean {
+  if (kind === "mcp") {
+    return entry.endsWith("*") ? name.startsWith(entry.slice(0, -1)) : name === entry;
+  }
   if (!entry.includes("*")) {
     return entry === name;
   }
@@ -67,15 +96,23 @@ export function entryMatches(entry: string, name: string): boolean {
 }
 
 /** What `access` lets through of the `installed` names. */
-export function allowedOf(access: Access, installed: readonly string[]): string[] {
-  switch (access.mode) {
-    case "all":
-      return [...installed];
-    case "only":
-      return installed.filter((n) => access.names.some((e) => entryMatches(e, n)));
-    case "except":
-      return installed.filter((n) => !access.names.some((e) => entryMatches(e, n)));
+export function allowedOf(
+  access: Access,
+  installed: readonly string[],
+  kind: AccessKind = "skills",
+): string[] {
+  if (access.mode === "all") {
+    return [...installed];
   }
+  const allowed = access.mode === "except" ? null : access.names;
+  const denied =
+    access.mode === "except" ? access.names : access.mode === "mixed" ? access.excluded : [];
+  return installed.filter(
+    (name) =>
+      (kind === "mcp" && name === "overlord") ||
+      ((allowed === null || allowed.some((entry) => entryMatches(entry, name, kind))) &&
+        !denied.some((entry) => entryMatches(entry, name, kind))),
+  );
 }
 
 /** A role's access to one kind, name by name; an installed name is in exactly one of the first three lists. */
@@ -95,16 +132,20 @@ export function allowanceOf(
   access: Access,
   installed: readonly string[],
   off: readonly string[],
+  kind: AccessKind = "skills",
 ): Allowance {
-  const through = allowedOf(access, installed);
+  const through = allowedOf(access, installed, kind);
+  const known = (entry: string) => installed.some((name) => entryMatches(entry, name, kind));
   return {
     allowed: through.filter((n) => !off.includes(n)),
     notAllowed: installed.filter((n) => !through.includes(n)),
     off: through.filter((n) => off.includes(n)),
-    unknown:
-      access.mode === "all"
-        ? []
-        : access.names.filter((e) => !installed.some((n) => entryMatches(e, n))),
+    unknown: [
+      ...access.names.filter((entry) => !known(entry)),
+      ...(access.mode === "mixed"
+        ? access.excluded.filter((entry) => !known(entry)).map((n) => `-${n}`)
+        : []),
+    ],
   };
 }
 
@@ -187,8 +228,8 @@ export function roleAllowance(
     }
     const access = parseAccess(row.value ?? "");
     return k === "mcp"
-      ? allowanceOf(access, read.servers, read.serversOff)
-      : allowanceOf(access, read.skills, read.skillsOff);
+      ? allowanceOf(access, read.servers, read.serversOff, k)
+      : allowanceOf(access, read.skills, read.skillsOff, k);
   };
   return {
     awaitingRestart: (read?.sessions ?? [])

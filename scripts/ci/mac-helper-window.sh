@@ -27,8 +27,8 @@ work=$(mktemp -d)
 
 # build <source> <binary> [swiftc flags...]
 build() {
-  swiftc -O "${@:3}" -o "$2" "$1"
-  codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
+  swiftc -O "${@:3}" -o "$2" "$1" &&
+    codesign --force --sign - --identifier io.spare-cycles.overlord.mac-helper "$2"
 }
 
 # windows <pid>: the count of on-screen windows the process owns; windows <pid> id: the first one's window number;
@@ -50,7 +50,7 @@ default:
 EOF
 swiftc -O -o "$work/windows" "$work/windows.swift"
 
-keys() { osascript -e "tell application \"System Events\" to $1"; sleep 0.4; }
+keys() { osascript -e "tell application \"System Events\" to $1" && sleep 0.4; }
 fail() {
   echo "FAIL: $*" >&2
   screencapture -x "$out/failure.png" || true
@@ -96,19 +96,27 @@ two_fields=(ask --title "Add your 1Password account" --timeout 60
   --message "For someone@example.com at example.1password.com. Overlord adds the account to its vault node."
   --field "key:Secret Key" --field "password:Master password")
 
-if [ -n "$before" ]; then
-  build "$before" "$work/before"
-  printf 'A3-PASTED-BEFORE' | pbcopy
+# Isolate fail's exit, screenshots, and any still-running helper from the current checks.
+record_before() (
+  local image=$out/before.png
+  local out=$work pid= rc
+  trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi' EXIT
+  build "$before" "$work/before" || fail "could not build or sign the baseline helper"
+  printf 'A3-PASTED-BEFORE' | pbcopy || fail "could not set the baseline clipboard"
   start "$work/before" ask --title "Add your 1Password account" --kind password --timeout 20 \
     --message "The helper before this change."
-  screencapture -x "$out/before.png" || true
-  keys 'keystroke "v" using command down'
-  keys 'key code 36'
+  screencapture -x "$image" || true
+  keys 'keystroke "v" using command down' || fail "could not send Cmd+V to the baseline helper"
+  keys 'key code 36' || fail "could not send Return to the baseline helper"
   finish
-  {
-    echo "exit $rc, stderr: $(cat "$work/stderr")"
-    if [ "$(cat "$work/stdout")" = A3-PASTED-BEFORE ]; then echo "Cmd+V pasted"; else echo "Cmd+V did not paste"; fi
-  } | tee "$out/before.txt"
+  pid=
+  echo "exit $rc, stderr: $(cat "$work/stderr")"
+  if [ "$(cat "$work/stdout")" = A3-PASTED-BEFORE ]; then echo "Cmd+V pasted"; else echo "Cmd+V did not paste"; fi
+)
+
+if [ -n "$before" ]; then
+  record_before >"$out/before.txt" 2>&1 || echo "Baseline helper attempt failed (optional)" >&2
+  cat "$out/before.txt" || true
 fi
 
 build "$src" "$work/helper"

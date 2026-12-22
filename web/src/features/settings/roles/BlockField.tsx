@@ -1,10 +1,9 @@
 import type { BlockNameV1, BlockV1, PartV1 } from "@overlord/api/client/types.gen";
-import { useDraft } from "@overlord/core/prompts/drafts";
 import type { BlockDraft } from "@overlord/core/prompts/roles";
 import { Button } from "@/components/atoms/Button";
 import { Textarea } from "@/components/atoms/Textarea";
 import { Callout } from "@/components/molecules/Callout";
-import { DraftMoved, FIELD, type Readers, SharedPanel, useField } from "./partFields";
+import { DraftMoved, FIELD, type Readers, SharedPanel, useDraftField } from "./partFields";
 
 const BLOCK_LABEL: Readonly<Record<BlockNameV1, string>> = {
   body: "Text",
@@ -31,8 +30,23 @@ export function BlockField({
   readonly readers: Readers;
   readonly readOnly: boolean;
 }) {
-  const [typed, setTyped] = useDraft<BlockDraft>(part.id, `block:${name}`);
-  const field = useField({ onSaved: () => setTyped(null), part, project, readers });
+  const {
+    draft: typed,
+    editor: field,
+    setDraft: setTyped,
+  } = useDraftField<BlockDraft>({
+    field: `block:${name}`,
+    part,
+    project,
+    readers,
+    rebase: (current, submitted, written, change) =>
+      change.on === "part" &&
+      change.change.op === "setBlock" &&
+      current.base.revision === submitted.base.revision &&
+      current.base.template === submitted.base.template
+        ? { ...current, base: { revision: written.revision, template: change.change.text } }
+        : current,
+  });
   const moved = typed !== null && typed.base.template !== block.template;
   const over = { revision: part.revision, template: block.template };
   const label = BLOCK_LABEL[name];
