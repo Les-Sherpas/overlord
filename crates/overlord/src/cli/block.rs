@@ -1238,14 +1238,18 @@ mod tests {
         api: String,
     }
 
-    /// A public API stand-in: `ticket-states/{slug}` answers for the seeded names, every other read is a 404. It
-    /// records the bearer tokens it saw, so a test can check they were the condition kind.
-    fn fake_api() -> (String, Arc<Mutex<Vec<String>>>) {
+    /// A loopback ticket-state reader. `after_read` can move the ticket after the observation but before the reply.
+    fn fake_api(
+        world: &World,
+        after_read: impl Fn(&overlord_db::Db, &str) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let path_to_db = overlord_db::path_in(&world.state_dir());
+        let env = world.env.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -1260,17 +1264,21 @@ mod tests {
                     log.lock().unwrap().push(auth.to_owned());
                 }
                 let route = path.split('?').next().unwrap_or("");
-                let (status, body) = match route {
-                    "/api/ticket-states/open-t" => (
-                        200,
-                        r#"{"slug":"open-t","open":true,"closed":null,"session":null}"#,
-                    ),
-                    "/api/ticket-states/done-t" => (
-                        200,
-                        r#"{"slug":"done-t","open":false,"closed":"2026-12-18T10:00:00Z","session":null}"#,
-                    ),
-                    _ => (404, r#"{"error":"no such thing"}"#),
-                };
+                let ticket = route.strip_prefix("/api/ticket-states/").and_then(|slug| {
+                    let db = overlord_db::Db::open(&path_to_db, &env).unwrap();
+                    let record = crate::store::tickets::record_of(&db, KEY, slug).ok()?;
+                    after_read(&db, slug);
+                    Some(serde_json::json!({
+                        "slug": record.slug,
+                        "open": record.is_open(),
+                        "closed": record.closed_ts,
+                        "session": record.session,
+                    }))
+                });
+                let (status, body) = ticket.map_or_else(
+                    || (404, r#"{"error":"no such thing"}"#.to_owned()),
+                    |ticket| (200, ticket.to_string()),
+                );
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -1307,11 +1315,12 @@ mod tests {
             let rpc = Arc::new(Mutex::new(rpc));
             let host =
                 verb_support::host(&world.state_dir(), Arc::new(FakeHost::of(Arc::clone(&rpc))));
+            let api = fake_api(&world, |_, _| {}).0;
             let s = Suite {
                 _host: host,
                 world,
                 rpc,
-                api: fake_api().0,
+                api,
             };
             assert_eq!(
                 s.run("", &["init", "--project", KEY, "--main", "Q"]).code,
@@ -1333,13 +1342,26 @@ mod tests {
                 );
                 assert_eq!(r.code, 0, "{}{}", r.out, r.err);
             }
-            for (slug, holder) in [("ann-work", "Ann"), ("bob-work", "Bob"), ("loose", "")] {
+            for (slug, holder) in [
+                ("ann-work", "Ann"),
+                ("bob-work", "Bob"),
+                ("loose", ""),
+                ("open-t", ""),
+                ("done-t", ""),
+            ] {
                 let mut args = vec!["subject", "add", "--project", KEY, "--slug", slug];
                 if !holder.is_empty() {
                     args.extend(["--session", holder]);
                 }
                 assert_eq!(s.run("", &args).code, 0);
             }
+            open_db(&s)
+                .conn()
+                .execute(
+                    "UPDATE subjects SET closed_ts=1 WHERE workspace=?1 AND slug='done-t'",
+                    [KEY],
+                )
+                .unwrap();
             s
         }
 
@@ -1825,6 +1847,25 @@ mod tests {
             ],
         );
         assert_eq!(free.code, 0, "{}{}", free.out, free.err);
+    }
+
+    #[test]
+    fn a_ticket_can_wait_for_its_own_ci_run() {
+        let s = Suite::new();
+        s.link("ann-work", "open", 5);
+        let target = "https://github.com/acme/app/actions/runs/99";
+        let r = s.verb(
+            "Ann",
+            "block",
+            &[
+                "--slug", "ann-work", "--case", "run-done", "--target", target,
+            ],
+        );
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+        assert_eq!(
+            stored_cards(&s, "ann-work")[0].target.as_deref(),
+            Some(target)
+        );
     }
 
     #[test]
@@ -2368,10 +2409,88 @@ mod tests {
         );
     }
 
+    fn wait_on_ticket(s: &Suite, parked: bool, target: &str) -> Ran {
+        let ticket = format!("ticket={target}");
+        if parked {
+            s.verb(
+                "Q",
+                "park",
+                &[
+                    "--slug",
+                    "ann-work",
+                    "--owner",
+                    "user",
+                    "--condition",
+                    "pending close",
+                    "--watch",
+                    "ticket-closed",
+                    "--arg",
+                    &ticket,
+                ],
+            )
+        } else {
+            s.verb(
+                "Ann",
+                "block",
+                &[
+                    "--slug",
+                    "ann-work",
+                    "--case",
+                    "probe",
+                    "--name",
+                    "ticket-closed",
+                    "--arg",
+                    &ticket,
+                ],
+            )
+        }
+    }
+
+    #[test]
+    fn neither_ticket_closed_verb_creates_a_hold_for_self_or_an_already_closed_target() {
+        let s = Suite::new();
+        let db = open_db(&s);
+        crate::daemon::events::drain(&db).unwrap();
+        for parked in [false, true] {
+            let r = wait_on_ticket(&s, parked, "ann-work");
+            assert!(r.error().contains("ann-work → ann-work"), "{}", r.out);
+            let held = wait_on_ticket(&s, parked, "done-t");
+            assert!(held.error().contains("already holds"), "{}", held.out);
+        }
+        assert_eq!(blockers::open_of(&db, KEY, "ann-work").unwrap(), []);
+        assert!(
+            crate::daemon::events::drain(&db)
+                .unwrap()
+                .into_iter()
+                .all(|event| event != crate::daemon::events::DaemonEvent::BlockerMoved)
+        );
+    }
+
+    #[test]
+    fn neither_ticket_closed_verb_persists_a_hold_when_the_target_closes_after_the_read() {
+        for parked in [false, true] {
+            let mut s = Suite::new();
+            s.api = fake_api(&s.world, |db, slug| {
+                assert_eq!(slug, "open-t");
+                db.conn()
+                    .execute(
+                        "UPDATE subjects SET closed_ts=1 WHERE workspace=?1 AND slug=?2",
+                        rusqlite::params![KEY, slug],
+                    )
+                    .unwrap();
+            })
+            .0;
+            let r = wait_on_ticket(&s, parked, "open-t");
+            assert!(r.error().contains("open-t is closed"), "{}", r.out);
+            let db = open_db(&s);
+            assert_eq!(blockers::open_of(&db, KEY, "ann-work").unwrap(), []);
+        }
+    }
+
     #[test]
     fn the_first_run_reads_the_api_with_a_condition_token_that_is_revoked_after() {
-        let (url, seen) = fake_api();
         let mut s = Suite::new();
+        let (url, seen) = fake_api(&s.world, |_, _| {});
         s.api = url;
         let ok = s.verb(
             "Ann",
