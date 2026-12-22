@@ -214,11 +214,51 @@ fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
 }
 
 /// Shared across daemon handlers and filesystem runners. Never unlink the lock file during queue cleanup.
-fn lock_admission(dir: &Path) -> std::io::Result<fs::File> {
+fn admission_file(dir: &Path) -> std::io::Result<fs::File> {
     ensure_dir(dir)?;
-    let guard = open_lock_file(&dir.join("admission.lock")).map_err(std::io::Error::other)?;
-    guard.lock()?;
-    Ok(guard)
+    open_lock_file(&dir.join("admission.lock")).map_err(std::io::Error::other)
+}
+
+fn lock_admission(dir: &Path) -> std::io::Result<AdmissionLock<'_>> {
+    let file = admission_file(dir)?;
+    file.lock()?;
+    Ok(AdmissionLock { dir, _file: file })
+}
+
+/// The periodic pass defers contested work rather than keeping the runtime alive while a runner holds the lock.
+pub(super) fn try_admission_lock(dir: &Path) -> std::io::Result<Option<AdmissionLock<'_>>> {
+    let file = admission_file(dir)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(AdmissionLock { dir, _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+pub(super) struct AdmissionLock<'a> {
+    dir: &'a Path,
+    _file: fs::File,
+}
+
+impl AdmissionLock<'_> {
+    /// `false` means another decision already won; do not extend the stale FIFO prefix.
+    pub(super) fn admit(&self, id: &str, admit: &Admit) -> std::io::Result<bool> {
+        let dir = self.dir;
+        if read_request(dir, id).is_none() || is_admitted(dir, id) || is_finished(dir, id) {
+            return Ok(false);
+        }
+        write_json(dir, &format!("{id}.admit"), admit)?;
+        Ok(true)
+    }
+
+    /// Remove the request before touching its permit, so another claimant cannot reopen the decision.
+    pub(super) fn remove(&self, id: &str) -> std::io::Result<()> {
+        remove_if_present(&self.dir.join(format!("{id}{REQUEST_SUFFIX}")))?;
+        for suffix in SIDES {
+            remove_if_present(&self.dir.join(format!("{id}{suffix}")))?;
+        }
+        Ok(())
+    }
 }
 
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
@@ -265,12 +305,7 @@ pub fn port_of(command: &str) -> Option<u16> {
 
 /// Admit from a snapshot only if the request is still waiting. `false` means another decision won the race.
 pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<bool> {
-    let _guard = lock_admission(dir)?;
-    if read_request(dir, id).is_none() || is_admitted(dir, id) || is_finished(dir, id) {
-        return Ok(false);
-    }
-    write_json(dir, &format!("{id}.admit"), admit)?;
-    Ok(true)
+    lock_admission(dir)?.admit(id, admit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,14 +473,15 @@ pub fn read_sample(dir: &Path, id: &str) -> Option<Sample> {
     parsed(&dir.join(format!("{id}.sample")))
 }
 
-/// Remove a request and its side files; never fails.
-pub fn remove_request(dir: &Path, id: &str) {
-    let Ok(_guard) = lock_admission(dir) else {
-        return;
-    };
-    let _ = fs::remove_file(dir.join(format!("{id}{REQUEST_SUFFIX}")));
-    for suffix in SIDES {
-        let _ = fs::remove_file(dir.join(format!("{id}{suffix}")));
+/// Confirm removal of the request and its side files. Absence is an idempotent success.
+pub(super) fn remove_request(dir: &Path, id: &str) -> std::io::Result<()> {
+    lock_admission(dir)?.remove(id)
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -500,6 +536,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_cannot_be_removed_does_not_lose_its_permit() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("a.request.json")).unwrap();
+        fs::write(dir.path().join("a.admit"), b"permit").unwrap();
+
+        assert!(remove_request(dir.path(), "a").is_err());
+        assert_eq!(fs::read(dir.path().join("a.admit")).unwrap(), b"permit");
+
+        fs::remove_dir(dir.path().join("a.request.json")).unwrap();
+        remove_request(dir.path(), "a").unwrap();
+        remove_request(dir.path(), "a").unwrap();
+        assert!(!dir.path().join("a.admit").exists());
+    }
+
+    #[test]
     fn a_request_its_admit_cancel_and_done_read_back() {
         let dir = TempDir::new().unwrap();
         write_request(dir.path(), "a.r1", &request()).unwrap();
@@ -533,7 +584,7 @@ mod tests {
                 untracked: None,
             }
         );
-        remove_request(dir.path(), "a.r1");
+        remove_request(dir.path(), "a.r1").unwrap();
         assert_eq!(list_requests(dir.path()), ListedDir::default());
     }
 

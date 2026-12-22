@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::files::{
-    Admit, Heartbeat, Listed, list_requests, remove_file, remove_request, write_admit,
+    AdmissionLock, Admit, Heartbeat, Listed, list_requests, remove_file, try_admission_lock,
     write_cancel, write_heartbeat,
 };
 use super::load::{Load, Priced, Ranked, load_of};
@@ -442,8 +442,30 @@ fn short_of(pool: &Pool, price: Res, id: &str) -> Held {
 
 /// Carry `plan` out; return the number of admissions written before the first failed or obsolete decision.
 pub(super) fn apply_plan(dir: &Path, plan: &QueuePlan, kill: &dyn Fn(u32)) -> usize {
+    let admitted = match try_admission_lock(dir) {
+        Ok(Some(locked)) => apply_locked(dir, &locked, plan, kill),
+        Ok(None) => 0,
+        Err(e) => {
+            tracing::info!("processes: admission lock: {e}");
+            0
+        }
+    };
+    if let Err(e) = write_heartbeat(dir, &plan.heartbeat) {
+        tracing::info!("processes: heartbeat: {e}");
+    }
+    admitted
+}
+
+fn apply_locked(
+    dir: &Path,
+    locked: &AdmissionLock<'_>,
+    plan: &QueuePlan,
+    kill: &dyn Fn(u32),
+) -> usize {
     for id in &plan.stale {
-        remove_request(dir, id);
+        if let Err(e) = locked.remove(id) {
+            tracing::info!("processes: remove stale request {id}: {e}");
+        }
     }
     for id in &plan.foreign {
         if let Err(e) = write_cancel(dir, id) {
@@ -452,14 +474,16 @@ pub(super) fn apply_plan(dir: &Path, plan: &QueuePlan, kill: &dyn Fn(u32)) -> us
     }
     for (id, pid) in &plan.kill {
         kill(*pid);
-        remove_request(dir, id);
+        if let Err(e) = locked.remove(id) {
+            tracing::info!("processes: remove stopped service {id}: {e}");
+        }
     }
     for name in &plan.orphans {
         remove_file(dir, name);
     }
     let mut admitted = 0;
     for Running { listed, admit } in &plan.admissions {
-        match write_admit(dir, &listed.id, admit) {
+        match locked.admit(&listed.id, admit) {
             Ok(true) => admitted += 1,
             // The plan's prefix was invalidated; the next pass rebuilds it from the winning decision.
             Ok(false) => break,
@@ -468,9 +492,6 @@ pub(super) fn apply_plan(dir: &Path, plan: &QueuePlan, kill: &dyn Fn(u32)) -> us
                 break;
             }
         }
-    }
-    if let Err(e) = write_heartbeat(dir, &plan.heartbeat) {
-        tracing::info!("processes: heartbeat: {e}");
     }
     admitted
 }

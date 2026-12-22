@@ -53,10 +53,7 @@ pub trait Queue: Send + Sync + std::fmt::Debug {
     fn remove(&self, id: &str);
     /// Remove a request whose runner rejected a dispatch claim. A transport uses only the supplied
     /// grace, rather than waiting for the claim itself or using the ordinary removal allowance.
-    fn remove_after_claim(&self, id: &str, _grace: Duration) -> bool {
-        self.remove(id);
-        true
-    }
+    fn remove_after_claim(&self, id: &str, grace: Duration) -> bool;
     /// The running command's output grew: its last lines, recorded with the time it was reported.
     fn output(&self, id: &str, tail: &[String]);
 }
@@ -83,6 +80,16 @@ impl FileQueue {
             Err(e) => {
                 tracing::info!("processes: dispatch of {id} not claimed: {e}");
                 None
+            }
+        }
+    }
+
+    pub(crate) fn remove_confirmed(&self, id: &str) -> bool {
+        match remove_request(&self.dir, id) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::info!("processes: removal of {id} not confirmed: {e}");
+                false
             }
         }
     }
@@ -142,7 +149,11 @@ impl Queue for FileQueue {
     }
 
     fn remove(&self, id: &str) {
-        remove_request(&self.dir, id);
+        self.remove_confirmed(id);
+    }
+
+    fn remove_after_claim(&self, id: &str, grace: Duration) -> bool {
+        !grace.is_zero() && self.remove_confirmed(id)
     }
 
     fn output(&self, id: &str, tail: &[String]) {

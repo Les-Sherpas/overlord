@@ -158,7 +158,7 @@ impl PassWork {
                 ranked_for: &|request| (self.ranked_for)(&db, request),
             })
         };
-        // Applying can wait on the runners' admission file lock and needs no database reads.
+        // Applying defers contended admissions and needs no database reads.
         apply_plan(&self.dir, &plan, &kill_group);
     }
 }
@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn admission_lock_does_not_hold_the_database_or_block_tokio() {
+    async fn contended_admission_pass_completes_and_retries_with_a_fresh_plan() {
         let dir = tempfile::tempdir().unwrap();
         let request = Request {
             session: None,
@@ -291,41 +291,31 @@ mod tests {
         };
         let admission_lock = open_lock_file(&dir.path().join("admission.lock")).unwrap();
         admission_lock.lock().unwrap();
-        let (release, released) = mpsc::channel();
-        // Always release the real lock, even if a regression prevents Tokio from scheduling the observer.
-        let watchdog = std::thread::spawn(move || {
-            let result = released.recv_timeout(Duration::from_secs(3));
-            drop(admission_lock);
-            result
+        // Create the runtime on a thread so a contended blocking task cannot stall the test itself.
+        let (finished, observed) = mpsc::channel();
+        let runtime = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(pass.pass()).unwrap();
+            drop(rt);
+            finished.send(pass).unwrap();
         });
-
-        let observer = tokio::spawn(async move {
-            // The foreign cancel precedes admission in apply_plan: planning is finished when this appears.
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while !is_cancelled(&work.dir, "foreign") {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .unwrap();
-            let db_available = work.db.try_lock().is_ok();
-            let admission_pending =
-                !is_admitted(&work.dir, "queued") && read_heartbeat(&work.dir).is_none();
-            release.send(()).unwrap();
-            (db_available, admission_pending)
-        });
-        let result = pass.pass().await;
-        let observed = observer.await;
-        assert!(
-            watchdog.join().unwrap().is_ok(),
-            "Tokio could not observe application while the admission lock was held"
-        );
-        let (db_available, admission_pending) = observed.unwrap();
-        assert!(db_available, "admission held the planning database guard");
-        assert!(admission_pending, "admission ignored the file lock");
-        result.unwrap();
+        let result = observed.recv_timeout(Duration::from_secs(2));
+        if result.is_ok() {
+            assert!(work.db.try_lock().is_ok());
+            assert!(!is_admitted(dir.path(), "queued"));
+            assert!(!is_cancelled(dir.path(), "foreign"));
+            assert!(read_heartbeat(dir.path()).unwrap().enabled);
+        }
+        drop(admission_lock);
+        runtime.join().unwrap();
+        assert!(result.is_ok(), "a locked queue delayed the daemon's pass");
+        let mut pass = result.unwrap();
+        pass.pass().await.unwrap();
         assert!(is_admitted(dir.path(), "queued"));
-        assert!(read_heartbeat(dir.path()).unwrap().enabled);
+        assert!(is_cancelled(dir.path(), "foreign"));
     }
 
     #[test]

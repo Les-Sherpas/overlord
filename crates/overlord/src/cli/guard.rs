@@ -462,7 +462,7 @@ fn guard_queue_mark(ctx: &Ctx) -> Result<Output, Error> {
     } else if ctx.args.flag("cancel") {
         queue.cancel(&id);
     } else if ctx.args.flag("remove") {
-        queue.remove(&id);
+        return Ok(Output::Json(json!({ "ok": queue.remove_confirmed(&id) })));
     } else if let Some(lines) = ctx.args.str("output") {
         let tail: Vec<String> = serde_json::from_str(lines).map_err(|e| {
             Error::refused(format!(

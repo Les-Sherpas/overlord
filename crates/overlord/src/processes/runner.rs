@@ -530,16 +530,22 @@ async fn wait_admission(
     }
     let since = (deps.now)();
     let elapsed_s = || ms_to_s((deps.now)() - since);
+    let expired = || abort.is_some_and(Abort::is_aborted) || elapsed_s().round() >= queued_s;
+    let mut claimed = false;
     loop {
-        let waited = elapsed_s().round();
-        if abort.is_some_and(Abort::is_aborted) || waited >= queued_s {
-            return Admission::Cancelled;
+        let refuse = if claimed {
+            Admission::ClaimRefused(CANCELLED_ADMISSION)
+        } else {
+            Admission::Cancelled
+        };
+        if expired() {
+            return refuse;
         }
         let Some(state) = settled_or_tick(deps, abort).await else {
-            return Admission::Cancelled;
+            return refuse;
         };
-        if state.cancelled {
-            return Admission::Cancelled;
+        if state.cancelled || expired() {
+            return refuse;
         }
         if state.admitted {
             return Admission::Admitted;
@@ -552,9 +558,10 @@ async fn wait_admission(
             if let Some(admission) = claim_admission(deps, abort, elapsed_s, queued_s).await {
                 return admission;
             }
+            claimed = true;
         }
         if let Some(update) = on_update {
-            update(&format!("queued, {waited}s"));
+            update(&format!("queued, {}s", elapsed_s().round()));
         }
     }
 }
@@ -766,7 +773,7 @@ mod tests {
 
     use super::{Outcome, Params, RunnerDeps, run_process, system_now_ms};
     use crate::processes::files::{Heartbeat, list_requests, write_cancel, write_heartbeat};
-    use crate::processes::queue::{FileQueue, Queue};
+    use crate::processes::queue::FileQueue;
 
     fn queue_on(dir: &Path) {
         write_heartbeat(
@@ -909,6 +916,14 @@ mod tests {
         availability: super::Availability,
         recorded: bool,
         advance_clock_on_claim: Option<Arc<AtomicBool>>,
+        recovery: Option<Arc<QueueRecovery>>,
+    }
+
+    #[derive(Debug, Default)]
+    struct QueueRecovery {
+        claimed: AtomicBool,
+        expired: AtomicBool,
+        cleanups: std::sync::atomic::AtomicUsize,
     }
 
     impl crate::processes::queue::Queue for UncertainQueue {
@@ -923,9 +938,23 @@ mod tests {
             self.recorded
         }
         fn state(&self, _: &str, _: Duration) -> super::QueueState {
+            if let Some(recovery) = &self.recovery
+                && recovery.claimed.load(Ordering::SeqCst)
+            {
+                recovery.expired.store(true, Ordering::SeqCst);
+                return super::QueueState {
+                    admitted: true,
+                    cancelled: false,
+                    queueing: true,
+                };
+            }
             super::QueueState::default()
         }
         fn claim_dispatch_within(&self, _: &str, _: Duration) -> Option<super::Dispatch> {
+            if let Some(recovery) = &self.recovery {
+                recovery.claimed.store(true, Ordering::SeqCst);
+                return Some(super::Dispatch::Waiting);
+            }
             self.advance_clock_on_claim.as_ref().map(|expired| {
                 expired.store(true, Ordering::SeqCst);
                 super::Dispatch::Admitted
@@ -934,6 +963,12 @@ mod tests {
         fn done(&self, _: &str, _: i32) {}
         fn cancel(&self, _: &str) {}
         fn remove(&self, _: &str) {}
+        fn remove_after_claim(&self, _: &str, _: Duration) -> bool {
+            if let Some(recovery) = &self.recovery {
+                recovery.cleanups.fetch_add(1, Ordering::SeqCst);
+            }
+            true
+        }
         fn output(&self, _: &str, _: &[String]) {}
     }
 
@@ -958,6 +993,7 @@ mod tests {
                     availability: super::Availability::ClaimDispatch,
                     recorded,
                     advance_clock_on_claim: None,
+                    recovery: None,
                 }),
                 ..base.clone()
             };
@@ -975,6 +1011,7 @@ mod tests {
                 availability: super::Availability::Legacy,
                 recorded: true,
                 advance_clock_on_claim: None,
+                recovery: None,
             }),
             ..base
         };
@@ -1002,6 +1039,7 @@ mod tests {
                 availability: super::Availability::ClaimDispatch,
                 recorded: true,
                 advance_clock_on_claim: Some(expired),
+                recovery: None,
             }),
             ..deps(&s, "e.late")
         };
@@ -1018,6 +1056,44 @@ mod tests {
             run_process(&deps, &params, None, None).await,
             Outcome::Refused("cancelled before admission".to_owned())
         );
+        assert!(!Path::new(&s.cwd).join("ran").exists());
+    }
+
+    #[tokio::test]
+    async fn recovered_queue_cannot_admit_at_the_rounded_deadline() {
+        let s = setup();
+        let recovery = Arc::new(QueueRecovery::default());
+        let clock = Arc::clone(&recovery);
+        let deps = RunnerDeps {
+            now: Arc::new(move || {
+                if clock.expired.load(Ordering::SeqCst) {
+                    500.0
+                } else {
+                    0.0
+                }
+            }),
+            queue: Arc::new(UncertainQueue {
+                availability: super::Availability::ClaimDispatch,
+                recorded: true,
+                advance_clock_on_claim: None,
+                recovery: Some(Arc::clone(&recovery)),
+            }),
+            ..deps(&s, "e.recovered")
+        };
+        let params = Params {
+            command: "touch ran".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: Some(1.0),
+            service: false,
+            port: None,
+            ticket: None,
+            on_move: None,
+        };
+        assert_eq!(
+            run_process(&deps, &params, None, None).await,
+            Outcome::Refused("cancelled before admission".to_owned())
+        );
+        assert_eq!(recovery.cleanups.load(Ordering::SeqCst), 1);
         assert!(!Path::new(&s.cwd).join("ran").exists());
     }
 
@@ -1053,6 +1129,10 @@ mod tests {
         fn remove(&self, id: &str) {
             self.removals.fetch_add(1, Ordering::SeqCst);
             self.file.remove(id);
+        }
+        fn remove_after_claim(&self, id: &str, grace: Duration) -> bool {
+            self.removals.fetch_add(1, Ordering::SeqCst);
+            self.file.remove_after_claim(id, grace)
         }
         fn output(&self, _: &str, _: &[String]) {}
     }
@@ -1123,10 +1203,10 @@ mod tests {
                 .expect("runner waited for the pending claim"),
             Outcome::Refused("cancelled before admission".to_owned())
         );
-        assert!(leftover(&s).is_empty());
+        assert_eq!(leftover(&s), Vec::<String>::new());
         release.send(()).unwrap();
         assert_eq!(finished.recv_timeout(WAIT).unwrap(), super::Dispatch::Gone);
-        assert!(leftover(&s).is_empty());
+        assert_eq!(leftover(&s), Vec::<String>::new());
         assert_eq!(queue.removals.load(Ordering::SeqCst), 1);
         assert!(!Path::new(&s.cwd).join("ran").exists());
         runner.join().unwrap();
@@ -1173,6 +1253,10 @@ mod tests {
         fn cancel(&self, _: &str) {}
         fn remove(&self, _: &str) {
             self.calls.lock().unwrap().push("remove");
+        }
+        fn remove_after_claim(&self, id: &str, _: Duration) -> bool {
+            self.remove(id);
+            true
         }
         fn output(&self, _: &str, _: &[String]) {
             self.calls.lock().unwrap().push("output");
