@@ -94,6 +94,24 @@ check_id() {
   fi
 }
 
+check_source_id() {
+  local database=$1 kind=$2 name=$3 source=$4 entries owner status
+  if entries=$(getent "$database" "$source"); then
+    while IFS=: read -r owner _; do
+      if [ "$owner" != "$name" ]; then
+        echo "renumber-accounts: source $kind $source (for $name) belongs to $owner; resolve the collision before rerunning --apply" >&2
+        exit 1
+      fi
+    done <<<"$entries"
+  else
+    status=$?
+    [ "$status" = 2 ] || {
+      echo "renumber-accounts: cannot look up source $kind $source (for $name)" >&2
+      exit 1
+    }
+  fi
+}
+
 skip=(\( -path /var/lib/docker -o -path /var/lib/containerd \) -prune -o)
 rewrite_owners() {
   local mp
@@ -109,7 +127,11 @@ for m in "${gid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
   cur=$(getent group "$n" | cut -d: -f3)
   check_id "group $n" "$cur" "$a" "$b"
-  if [ "$cur" = "$a" ]; then groupmod -g "$b" "$n"; fi
+  if [ "$cur" = "$a" ]; then
+    check_source_id group gid "$n" "$a"
+    groupmod -g "$b" "$n"
+  fi
+  check_source_id group gid "$n" "$a"
   rewrite_owners -gid "$a" chgrp "$b"
   echo "group $n is $b"
 done
@@ -117,7 +139,11 @@ for m in "${uid_moves[@]}"; do
   IFS=: read -r n a b <<<"$m"
   cur=$(id -u "$n")
   check_id "user $n" "$cur" "$a" "$b"
-  if [ "$cur" = "$a" ]; then usermod -u "$b" "$n"; fi
+  if [ "$cur" = "$a" ]; then
+    check_source_id passwd uid "$n" "$a"
+    usermod -u "$b" "$n"
+  fi
+  check_source_id passwd uid "$n" "$a"
   rewrite_owners -uid "$a" chown "$b"
   echo "user $n is $b"
 done

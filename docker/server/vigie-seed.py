@@ -63,10 +63,6 @@ if len(sys.argv) != 4:
     sys.exit("usage: vigie-seed.py <vigie config dir> <overlord agent mcp.json> <age keys.txt>")
 config, host_mcp, keys = sys.argv[1:]
 
-if not os.path.exists(keys):
-    os.makedirs(os.path.dirname(keys), mode=0o700, exist_ok=True)
-    subprocess.run(["age-keygen", "-o", keys], check=True, capture_output=True)
-    print("keys.txt")
 vigie_json = os.path.join(config, "vigie.json")
 pending_age = os.path.join(config, ".overlord-age-seed.pending")
 fresh = os.path.exists(pending_age)
@@ -76,6 +72,10 @@ age = settings.setdefault("age", {})
 recipient = age.get("recipient")
 # Even with a pending init, don't overwrite a recipient the operator has since supplied.
 if not recipient or (fresh and recipient == INIT_RECIPIENT):
+    if not os.path.exists(keys):
+        os.makedirs(os.path.dirname(keys), mode=0o700, exist_ok=True)
+        subprocess.run(["age-keygen", "-o", keys], check=True, capture_output=True)
+        print("keys.txt")
     recipients = subprocess.run(["age-keygen", "-y", keys], check=True, capture_output=True, text=True).stdout.split()
     if not recipients:
         sys.exit("vigie-seed.py: age-keygen returned no recipients")

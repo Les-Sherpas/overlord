@@ -253,7 +253,7 @@ exec "$HOME/tools/rm" "$@"`,
       `case "$3" in
   "$OVERLORD_MAC_VAULT_DIR/1password.identity") exit 1 ;;
   "$OVERLORD_MAC_VAULT_DIR/1password.recipient")
-    if [[ "$2" = */previous/recipient ]]; then exit 1; fi ;;
+    if [[ "$2" = */restore ]]; then exit 1; fi ;;
 esac
 exec "$HOME/tools/mv" "$@"`,
     );

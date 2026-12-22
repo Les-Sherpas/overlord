@@ -77,13 +77,17 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 # Hold a stable, provider-local lock through publication or rollback. Don't queue a new operation
 # behind an interactive prompt; contention is a failure, not a cancellation or a lost identity.
+try_lock_provider() {
+  exec 9>>"$dir/.$p.lock" || return 6
+  case $OSTYPE in
+    darwin*) lockf -s -t 0 9 ;;
+    *) flock -n -E 75 9 ;;
+  esac
+}
+
 lock_provider() {
   local status=0
-  exec 9>>"$dir/.$p.lock" || die 6 "failed: cannot open the vault lock for $p"
-  case $OSTYPE in
-    darwin*) lockf -s -t 0 9 || status=$? ;;
-    *) flock -n -E 75 9 || status=$? ;;
-  esac
+  try_lock_provider || status=$?
   case $status in
     0) ;;
     75) die 6 "failed: another vault operation for $p is running" ;;
@@ -177,8 +181,18 @@ host_exec_floor() {
   esac
 }
 
+provider_capabilities() (
+  local p=$1 state=$2 identity=false sealed=false rekey=false
+  if [ -d "$dir" ] && try_lock_provider && recover_keygen; then
+    [ -s "$dir/$p.identity" ] && identity=true
+    [ -s "$dir/$p.age" ] && sealed=true
+    [ $identity = true ] && [ -n "$state" ] && rekey_needed "$p" "$state" && rekey=true
+  fi
+  printf '{"identity":%s,"sealed":%s,"rekey":%s}' "$identity" "$sealed" "$rekey"
+)
+
 capabilities() {
-  local age=false plugin=false biometric=false pq=false state= q identity sealed rekey sep=
+  local age=false plugin=false biometric=false pq=false state='' q sep=''
   has age && age=true
   has age-plugin-se && plugin=true
   if state=$(biometry_state); then
@@ -190,11 +204,7 @@ capabilities() {
   printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"host_exec":"%s","create":true,"providers":{' $biometric $age $plugin $pq \
     "$(host_exec_floor)"
   for q in 1password bitwarden; do
-    identity=false sealed=false rekey=false
-    [ -s "$dir/$q.identity" ] && identity=true
-    [ -s "$dir/$q.age" ] && sealed=true
-    [ $identity = true ] && [ -n "$state" ] && rekey_needed "$q" "$state" && rekey=true
-    printf '%s"%s":{"identity":%s,"sealed":%s,"rekey":%s}' "$sep" "$q" $identity $sealed $rekey
+    printf '%s"%s":%s' "$sep" "$q" "$(provider_capabilities "$q" "$state")"
     sep=,
   done
   printf '}}\n'
@@ -202,34 +212,53 @@ capabilities() {
 
 key_records=(recipient biometry identity)
 
-# Restore the records installed before the failed operation. If the filesystem won't let us restore one,
-# leave its prior bytes in the private staging directory and name it for manual recovery.
+# With the provider lock held, recover an interrupted publication. Keep the backups intact
+# until the marker is retired, so interruption during recovery is safe to retry too.
+recover_keygen() {
+  local pending=$dir/.$p.keygen.pending stage=
+  [ -e "$pending" ] || return 0
+  if IFS= read -r stage <"$pending"; then
+    case $stage in
+      "$dir/.$p.keygen."??????)
+        if [ -d "$stage/previous" ] && restore_keygen "$stage" && rm -f "$pending"; then
+          rm -rf "$stage"
+          return 0
+        fi
+        say "failed: could not restore all key records; recovery directory: $stage/previous"
+        return 6
+        ;;
+    esac
+  fi
+  say "failed: cannot read the keygen transaction marker for $p: $pending"
+  return 6
+}
+
 restore_keygen() {
-  local stage=$1 stop=$2 record previous target failed=0
-  for record in "${key_records[@]}"; do
-    [ "$record" != "$stop" ] || break
+  local stage=$1 record previous target
+  for record in "${key_records[@]}" age; do
     previous=$stage/previous/$record
     target=$dir/$p.$record
+    [ ! -d "$target" ] || return 1
     if [ -e "$previous" ] || [ -L "$previous" ]; then
-      mv -f "$previous" "$target" || failed=1
-    else
-      rm -f "$target" || failed=1
+      # New records are regular files; a symlink can only be the original one.
+      [ -L "$previous" ] && [ -L "$target" ] && continue
+      [ ! -L "$previous" ] && [ "$previous" -ef "$target" ] && continue
+      rm -f "$stage/restore" && ln -P "$previous" "$stage/restore" &&
+        mv -f "$stage/restore" "$target" || return 1
+    elif [ -e "$target" ] || [ -L "$target" ]; then
+      rm -f "$target" || return 1
     fi
   done
-  if [ "$failed" = 0 ]; then
-    staging_cleanup=$stage
-  else
-    say "failed: could not restore all key records; recovery directory: $stage/previous"
-  fi
 }
 
 keygen() {
-  local state pq=false recipient out stage record target
+  local state pq=false recipient out stage record target pending=$dir/.$p.keygen.pending
   has age-plugin-se || die 4 "unavailable: age-plugin-se is not on PATH ($PATH): brew install age age-plugin-se"
   state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
   mkdir -p "$dir" || die 6 "failed: cannot create $dir"
   chmod 0700 "$dir" || die 6 "failed: cannot secure $dir"
   lock_provider
+  recover_keygen || exit 6
   pq_supported && pq=true
   stage=$(mktemp -d "$dir/.$p.keygen.XXXXXX") || die 6 "failed: cannot stage key records for $p"
   staging_cleanup=$stage
@@ -244,7 +273,7 @@ keygen() {
   printf '%s\n' "$state" >"$stage/biometry.new" || die 6 "failed: cannot stage biometry for $p"
 
   mkdir "$stage/previous" || die 6 "failed: cannot stage previous key records for $p"
-  for record in "${key_records[@]}"; do
+  for record in "${key_records[@]}" age; do
     target=$dir/$p.$record
     [ ! -d "$target" ] || die 6 "failed: $target is a directory"
     if [ -e "$target" ] || [ -L "$target" ]; then
@@ -252,18 +281,26 @@ keygen() {
     fi
   done
 
-  # The flat layout needs separate renames. Keep the saved records through the installation,
-  # even on interruption, and don't remove the old sealed file until all records are installed.
+  # Publish the marker before changing any live records. Its removal commits the new generation.
+  printf '%s\n' "$stage" >"$stage/pending" || die 6 "failed: cannot stage keygen marker for $p"
   staging_cleanup=
+  if ! mv -f "$stage/pending" "$pending"; then
+    [ -e "$pending" ] || staging_cleanup=$stage
+    die 6 "failed: cannot publish keygen marker for $p"
+  fi
   for record in "${key_records[@]}"; do
     if ! mv -f "$stage/$record.new" "$dir/$p.$record"; then
-      restore_keygen "$stage" "$record"
+      recover_keygen
       die 6 "failed: cannot install $record for $p"
     fi
   done
   if ! rm -f "$dir/$p.age"; then
-    restore_keygen "$stage" age
+    recover_keygen
     die 6 "failed: cannot remove previous sealed file for $p"
+  fi
+  if ! rm -f "$pending"; then
+    recover_keygen
+    die 6 "failed: cannot commit key records for $p"
   fi
   staging_cleanup=$stage
   printf '{"provider":"%s","recipient":"%s","pq":%s}\n' "$p" "$recipient" $pq
@@ -275,6 +312,7 @@ seal() {
   has age || die 4 "unavailable: age is not on PATH ($PATH): brew install age age-plugin-se"
   [ -d "$dir" ] || die 4 "unavailable: no identity for $p: keygen $p first"
   lock_provider
+  recover_keygen || exit 6
   [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.recipient" ] || die 4 "unavailable: no identity for $p: keygen $p first"
   recipient=$(cat "$dir/$p.recipient") || die 6 "failed: cannot read the recipient for $p"
   # The x keeps the password's trailing newlines from command substitution.
@@ -321,6 +359,7 @@ unlock() {
   has age && has age-plugin-se || die 4 "unavailable: age or age-plugin-se is not on PATH ($PATH)"
   [ -d "$dir" ] || die 4 "unavailable: nothing sealed for $p: keygen $p, then seal $p"
   lock_provider
+  recover_keygen || exit 6
   [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.age" ] || die 4 "unavailable: nothing sealed for $p: keygen $p, then seal $p"
   state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
   rekey_needed "$p" "$state" \
@@ -377,6 +416,7 @@ case $subcommand in
   forget)
     [ -e "$dir" ] || [ -L "$dir" ] || exit 0
     lock_provider
+    recover_keygen || exit 6
     rm -f "$dir/$p.age" || die 6 "failed: cannot delete $dir/$p.age"
     ;;
 esac
