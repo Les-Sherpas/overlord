@@ -23,9 +23,8 @@ use crate::config::stored::PANEL_INTERVAL;
 use crate::lavish::store::{self, ArtifactState};
 use crate::mimic::config::key_file;
 use crate::models_file::models_file;
-use crate::plugins::check::check_folder;
-use crate::plugins::dev::{change_print, dev_dirs, dev_id, topic_of};
-use crate::plugins::loader::PluginState;
+use crate::plugins::dev::{change_print, dev_dirs, topic_of};
+use crate::plugins::loader::{PluginState, dev_manifest_name, select_dev_folders};
 use crate::plugins::permission::Permission;
 use crate::plugins::{files, settings, storage};
 use crate::store::stored::{stored_int, stored_with_prefix};
@@ -234,19 +233,22 @@ fn skills_names(env: &overlord_core::Env) -> Value {
     json!(names)
 }
 
-/// One `plugin-dev:<id>` print per dev folder (`plugins.dev_dirs`): what a save under its `web/` or to its `plugin.json`
-/// changes. A setting that cannot be read, or a folder with no readable `plugin.json`, has no topic.
-fn dev_plugin_prints(env: &overlord_core::Env) -> Vec<(String, u64)> {
-    let Ok(dirs) = dev_dirs(env) else {
-        return Vec::new();
-    };
-    dirs.iter()
-        .filter_map(|dir| {
-            let report = check_folder(dir);
-            let id = dev_id(&report.name?);
-            Some((topic_of(&id), fingerprint(&Ok(change_print(dir)))))
-        })
-        .collect()
+/// One `plugin-dev:<id>` print for each selected dev folder: its root, `plugin.json` and `web/`. Installed collisions
+/// use the last listing, so a tick does not run omp.
+fn dev_plugin_prints(deps: &ApiDeps) -> impl Iterator<Item = (String, u64)> {
+    let selected = dev_dirs(&deps.env)
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .map_or_default(|dirs| {
+            select_dev_folders(dirs, &deps.plugins.listed.last(), |root| {
+                (dev_manifest_name(root), ())
+            })
+        });
+    selected.into_iter().map(|(id, folder)| {
+        let root = &folder.root;
+        let print = (root.to_string_lossy(), change_print(root));
+        (topic_of(&id), fingerprint(&Ok(print)))
+    })
 }
 
 /// The host's topics due at `tick`, each with its fingerprint.
@@ -271,7 +273,7 @@ pub async fn host_prints(deps: &Shared, tick: u64) -> Vec<(String, u64)> {
             fingerprint(&super::routes::approvals::approvals_view(deps)),
         ),
     ];
-    out.extend(dev_plugin_prints(&deps.env));
+    out.extend(dev_plugin_prints(deps));
     if due(tick, PREFLIGHT_EVERY) {
         out.push((PREFLIGHT.to_owned(), preflight_print(deps).await));
     }

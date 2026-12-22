@@ -3146,6 +3146,118 @@ fn a_dev_folder_is_listed_as_name_at_dev_and_a_broken_one_is_listed_invalid() {
     ));
 }
 
+async fn dev_topics(deps: &crate::api::Shared) -> Vec<(String, u64)> {
+    crate::api::topics::host_prints(deps, 1)
+        .await
+        .into_iter()
+        .filter(|(topic, _)| topic.starts_with("plugin-dev:"))
+        .collect()
+}
+
+#[tokio::test]
+async fn dev_topics_follow_only_the_first_configured_folder_of_a_duplicate_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut second_manifest = author_json("example", &block());
+    second_manifest["version"] = json!("2.0.0");
+    let winner = plugin_dir(
+        tmp.path(),
+        "z-first",
+        Some(&author_json("example", &block())),
+    );
+    let shadowed = plugin_dir(tmp.path(), "a-second", Some(&second_manifest));
+    let exec = Arc::new(omp_says(&json!({ "npm": [], "marketplace": [] })));
+    let f = Fixture::new();
+    let mut deps = f.deps();
+    deps.env = deps.env.with(
+        "OVERLORD_PLUGIN_DEV_DIRS",
+        format!("{}, {}", winner.display(), shadowed.display()),
+    );
+    deps.seams.plugins.exec = Some(exec.clone());
+    let deps = Arc::new(deps);
+    let listed = Loader::list(&deps.env, exec.as_ref()).unwrap();
+    let listed = listed.iter().find(|p| p.id == "example@dev").unwrap();
+    assert_eq!((&listed.root, listed.version.as_str()), (&winner, "1.0.0"));
+
+    let before = dev_topics(&deps).await;
+    assert_eq!(
+        before
+            .iter()
+            .map(|(topic, _)| topic.as_str())
+            .collect::<Vec<_>>(),
+        ["plugin-dev:example@dev"]
+    );
+    assert_eq!(dev_topics(&deps).await, before, "no edits");
+    std::fs::write(shadowed.join("web/main.js"), "console.log('shadowed save')").unwrap();
+    assert_eq!(
+        dev_topics(&deps).await,
+        before,
+        "only shadowed files changed"
+    );
+    std::fs::write(winner.join("web/main.js"), "console.log('winning save')").unwrap();
+    let after = dev_topics(&deps).await;
+    assert!(matches!(after.as_slice(), [(topic, _)] if topic == "plugin-dev:example@dev"));
+    assert_ne!(after, before);
+    assert_eq!(dev_topics(&deps).await, after, "no further edits");
+    assert_eq!(
+        exec.calls().len(),
+        1,
+        "only the explicit listing invokes omp"
+    );
+}
+
+#[tokio::test]
+async fn dev_topics_skip_an_installed_collision_but_follow_invalid_folders_as_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let installed = plugin_dir(
+        tmp.path(),
+        "installed",
+        Some(&manifest_json("example", &block())),
+    );
+    let shadowed = plugin_dir(
+        tmp.path(),
+        "shadowed",
+        Some(&author_json("example", &block())),
+    );
+    let broken = plugin_dir(tmp.path(), "broken", None);
+    std::fs::write(broken.join("plugin.json"), "{").unwrap();
+    let named_invalid = plugin_dir(tmp.path(), "incomplete", Some(&json!({ "name": "named" })));
+    let exec = omp_says(&json!({
+        "npm": [],
+        "marketplace": [marketplace("example@dev", &[("user", &installed, "1.0.0")])]
+    }));
+    let f = Fixture::new();
+    let mut deps = f.deps();
+    deps.env = deps.env.with(
+        "OVERLORD_PLUGIN_DEV_DIRS",
+        format!(
+            "{}, {}, {}",
+            shadowed.display(),
+            broken.display(),
+            named_invalid.display(),
+        ),
+    );
+    let listed = Loader::list(&deps.env, &exec).unwrap();
+    assert!(listed.iter().any(|p| p.id == "example@dev" && !p.dev));
+    deps.plugins.listed.put(deps.now(), &listed);
+    let deps = Arc::new(deps);
+
+    let before = dev_topics(&deps).await;
+    assert_eq!(
+        before
+            .iter()
+            .map(|(topic, _)| topic.as_str())
+            .collect::<Vec<_>>(),
+        ["plugin-dev:broken@dev", "plugin-dev:named@dev"]
+    );
+    std::fs::write(broken.join("plugin.json"), "{ still broken").unwrap();
+    let after = dev_topics(&deps).await;
+    assert!(matches!(
+        (before.as_slice(), after.as_slice()),
+        ([(broken_topic, before_broken), before_named], [after_broken, after_named])
+            if broken_topic == &after_broken.0 && *before_broken != after_broken.1 && before_named == after_named
+    ));
+}
+
 #[test]
 fn saving_a_file_under_web_or_plugin_json_moves_the_change_print() {
     let tmp = tempfile::tempdir().unwrap();

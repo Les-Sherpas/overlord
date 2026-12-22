@@ -11,7 +11,7 @@
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
     CheckState, Ci, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, checks_of,
-    ci_of, logins, repo_of, url_pr,
+    ci_of, logins, repo_of, url_pr, url_pr_with,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ impl crate::Exec for Scripted {
         let ran = self.inner.run(call);
         let tokened = matches!(&call.env, CallEnv::Add(v) if v.get("GH_TOKEN").is_some_and(|t| t == self.readable_by));
         if call.argv.get(1).is_some_and(|a| a == "pr") && !tokened {
-            return Ran::code(1).with_err("Could not resolve");
+            return Ran::code(1).with_err("GraphQL: Could not resolve to a PullRequest");
         }
         ran
     }
@@ -242,6 +242,75 @@ fn a_malformed_reply_is_an_internal_error_and_url_pr_reads_one() {
     );
     let pr = url_pr(&one, "https://github.com/Les-Sherpas/overlord/pull/215").unwrap();
     assert_eq!((pr.number, pr.checks), (215, PrChecks::Pass));
+}
+
+#[test]
+fn url_pr_distinguishes_gh_absence_from_operational_failures() {
+    let url = "https://github.com/o/r/pull/404";
+    for (reply, missing, detail) in [
+        (
+            Ran::code(1).with_err("GraphQL: Could not resolve to a PullRequest"),
+            true,
+            "Could not resolve to a PullRequest",
+        ),
+        (
+            Ran::code(1)
+                .with_err("GraphQL: Could not resolve to a PullRequest with the number of 404."),
+            true,
+            "with the number of 404",
+        ),
+        (
+            Ran::code(1)
+                .with_err("GraphQL: Could not resolve to a Repository with the name 'o/r'."),
+            true,
+            "with the name 'o/r'",
+        ),
+        (
+            Ran {
+                out: "gh: Not Found (HTTP 404)\n".to_owned(),
+                ..Ran::code(1)
+            },
+            true,
+            "HTTP 404",
+        ),
+        (
+            Ran::code(1).with_err(format!("Post {url}: could not resolve host")),
+            false,
+            "could not resolve host",
+        ),
+        (Ran::ok("not json"), false, "malformed gh reply"),
+    ] {
+        let fake = FakeExec::new().on("gh pr view", reply);
+        for err in [
+            url_pr(&fake, url).unwrap_err(),
+            url_pr_with(&fake, &[], url).unwrap_err(),
+        ] {
+            assert_eq!(matches!(&err, Error::NotFound(_)), missing, "{err}");
+            assert!(err.message().starts_with(&format!("gh pr view {url}: ")));
+            assert!(err.message().contains(detail), "{err}");
+        }
+    }
+}
+
+#[test]
+fn url_pr_tries_other_accounts_when_the_active_account_cannot_see_the_pull() {
+    let inner = FakeExec::new()
+        .on("gh auth status", Ran::ok(THREE_ACCOUNTS))
+        .on("gh auth token -u octocat-bot", Ran::ok("tok-bot\n"))
+        .on(
+            "gh pr view",
+            Ran::ok(
+                listed(&json!({}))
+                    .trim_start_matches('[')
+                    .trim_end_matches(']'),
+            ),
+        );
+    let fake = Scripted {
+        inner,
+        readable_by: "tok-bot",
+    };
+    let pr = url_pr(&fake, "https://github.com/Les-Sherpas/overlord/pull/215").unwrap();
+    assert_eq!(pr.number, 215);
 }
 
 #[test]

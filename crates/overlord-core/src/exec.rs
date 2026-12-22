@@ -3,12 +3,14 @@
 //! script for tests.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::JoinHandle;
+#[cfg(any(test, feature = "fakes"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
@@ -358,46 +360,54 @@ fn exit_code(status: ExitStatus) -> i32 {
         .unwrap_or(1)
 }
 
-/// A pipe read whole on its own thread, into bytes the run can take before the thread ends: a descendant the stop
-/// cannot reach may hold the pipe open past the run.
-struct Capture {
-    bytes: Arc<Mutex<Vec<u8>>>,
-    reader: JoinHandle<()>,
+/// Never let a pipe block the run. Failure to configure it ends that stream, like an I/O error.
+fn nonblocking<T: AsFd>(pipe: Option<T>) -> Option<T> {
+    pipe.filter(|fd| rustix::io::ioctl_fionbio(fd, true).is_ok())
 }
 
-fn capture(pipe: Option<impl Read + Send + 'static>) -> Option<Capture> {
-    pipe.map(|mut pipe| {
-        let bytes = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&bytes);
-        let reader = std::thread::spawn(move || {
-            let mut chunk = [0_u8; 8192];
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => kept
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(chunk.get(..n).unwrap_or_default()),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    // A read error ends the capture: what came before it is the output.
-                    Err(_) => break,
-                }
+/// Read a bounded batch so a busy pipe cannot starve the other streams or the stop sequence.
+fn read_pipe(pipe: &mut Option<impl Read>, chunk: &mut [u8], bytes: &mut Vec<u8>) -> bool {
+    let Some(reader) = pipe.as_mut() else {
+        return false;
+    };
+    let mut progress = false;
+    for _ in 0..16 {
+        match reader.read(chunk) {
+            Ok(n @ 1..) => {
+                bytes.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                progress = true;
             }
-        });
-        Capture { bytes, reader }
-    })
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            // On EOF or an error, keep what was read and close the pipe.
+            Ok(_) | Err(_) => {
+                *pipe = None;
+                break;
+            }
+        }
+    }
+    progress
 }
 
-/// True once the pipe was read to its end, or when there was none.
-fn closed(capture: Option<&Capture>) -> bool {
-    capture.is_none_or(|capture| capture.reader.is_finished())
-}
-
-/// What the pipe carried.
-fn bytes(capture: Option<Capture>) -> Vec<u8> {
-    capture.map_or_else(Vec::new, |capture| {
-        std::mem::take(&mut *capture.bytes.lock().unwrap_or_else(PoisonError::into_inner))
-    })
+/// Write once, closing stdin when the input ends or the child stops accepting it.
+fn write_pipe(pipe: &mut Option<(impl Write, &[u8])>) -> bool {
+    let Some((writer, remaining)) = pipe.as_mut() else {
+        return false;
+    };
+    match writer.write(remaining) {
+        Ok(n @ 1..) => {
+            *remaining = remaining.get(n..).unwrap_or_default();
+            if remaining.is_empty() {
+                *pipe = None;
+            }
+            true
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => false,
+        Ok(_) | Err(_) => {
+            *pipe = None;
+            false
+        }
+    }
 }
 
 /// Why the run stopped the child, if it did.
@@ -535,6 +545,50 @@ fn ran(status: ExitStatus, stop: Stop, call: &Call, out: Vec<u8>, err: &[u8]) ->
     }
 }
 
+#[derive(Default)]
+struct Captured {
+    status: Option<ExitStatus>,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+/// Own all three pipe ends here so every return, including the end of the drain grace, closes them.
+fn collect(
+    call: &Call,
+    stopping: &mut Stopping,
+    stdin: Option<impl AsFd + Write>,
+    stdout: Option<impl AsFd + Read>,
+    stderr: Option<impl AsFd + Read>,
+    mut try_wait: impl FnMut() -> io::Result<Option<ExitStatus>>,
+) -> io::Result<Captured> {
+    let mut stdin = nonblocking(stdin).zip(call.stdin.as_deref().filter(|bytes| !bytes.is_empty()));
+    let mut stdout = nonblocking(stdout);
+    let mut stderr = nonblocking(stderr);
+    let mut captured = Captured::default();
+    let mut chunk = [0_u8; 8192];
+    let mut pause = Duration::from_millis(1);
+    loop {
+        if captured.status.is_none() {
+            captured.status = try_wait()?;
+        }
+        let wrote = write_pipe(&mut stdin);
+        let read_out = read_pipe(&mut stdout, &mut chunk, &mut captured.out);
+        let read_err = read_pipe(&mut stderr, &mut chunk, &mut captured.err);
+        let reaped = captured.status.is_some();
+        if (reaped && stdout.is_none() && stderr.is_none())
+            || stopping.advance(Instant::now(), aborted(call), reaped)
+        {
+            return Ok(captured);
+        }
+        if wrote || read_out || read_err {
+            pause = Duration::from_millis(1);
+        } else {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Exec for RealExec {
     fn run(&self, call: &Call) -> Ran {
         let group = own_group();
@@ -545,42 +599,26 @@ impl Exec for RealExec {
             Ok(child) => child,
             Err(e) => return cannot_start(spawn_error(program(call), &e)),
         };
-        if let (Some(mut stdin), Some(bytes)) = (child.stdin.take(), call.stdin.clone()) {
-            // Not joined: a descendant that keeps stdin open without reading it would hold the run. A child that exits
-            // without reading its stdin closes the pipe: not the run's failure.
-            drop(std::thread::spawn(move || {
-                let _ = stdin.write_all(&bytes);
-            }));
-        }
-        let out = capture(child.stdout.take());
-        let err = capture(child.stderr.take());
         let deadline = Instant::now().checked_add(call.timeout);
         let mut stopping = Stopping::new(Some(child.id()), group, deadline);
-        let mut status = None;
-        let mut pause = Duration::from_millis(1);
-        loop {
-            if status.is_none() {
-                status = match child.try_wait() {
-                    Ok(status) => status,
-                    Err(e) => return wait_failed(&e),
-                };
-            }
-            if status.is_some() && closed(out.as_ref()) && closed(err.as_ref()) {
-                break;
-            }
-            if stopping.advance(Instant::now(), aborted(call), status.is_some()) {
-                break;
-            }
-            std::thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(10));
-        }
+        let Captured { status, out, err } = match collect(
+            call,
+            &mut stopping,
+            child.stdin.take(),
+            child.stdout.take(),
+            child.stderr.take(),
+            || child.try_wait(),
+        ) {
+            Ok(captured) => captured,
+            Err(e) => return wait_failed(&e),
+        };
         // Unreaped only past the SIGKILL: the wait is short.
         let status = match status.map_or_else(|| child.wait(), Ok) {
             Ok(status) => status,
             Err(e) => return wait_failed(&e),
         };
         stopping.settled = true;
-        ran(status, stopping.stop(), call, bytes(out), &bytes(err))
+        ran(status, stopping.stop(), call, out, &err)
     }
 
     #[cfg(feature = "rt")]
@@ -793,6 +831,69 @@ mod tests {
         }
         #[cfg(not(feature = "rt"))]
         vec![sync]
+    }
+
+    #[test]
+    fn sync_capture_returns_partial_output_and_closes_pipes_at_drain_grace() {
+        use std::io::{ErrorKind, Read, Write, pipe};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let (stdout, mut held_stdout) = pipe().unwrap();
+        let (stderr, mut held_stderr) = pipe().unwrap();
+        held_stdout.write_all(b"partial out").unwrap();
+        held_stderr.write_all(b"partial err").unwrap();
+
+        let (mut held_stdin, mut stdin) = pipe().unwrap();
+        rustix::io::ioctl_fionbio(&stdin, true).unwrap();
+        for chunk in [&[b'x'; 8192][..], b"x"] {
+            loop {
+                if let Err(e) = stdin.write_all(chunk) {
+                    assert_eq!(e.kind(), ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+        }
+
+        // No process is needed: simulate one already reaped with descendants holding all three other ends.
+        // On a blocking regression, timing out and dropping those ends also releases the test thread.
+        let (send, receive) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            let call = Call::new(["synthetic"]).stdin(b"pending".as_slice());
+            let mut stopping = super::Stopping::new(None, false, Some(Instant::now()));
+            let captured = super::collect(
+                &call,
+                &mut stopping,
+                Some(stdin),
+                Some(stdout),
+                Some(stderr),
+                || Ok(Some(ExitStatus::from_raw(0))),
+            )
+            .unwrap();
+            send.send(super::ran(
+                captured.status.unwrap(),
+                stopping.stop(),
+                &call,
+                captured.out,
+                &captured.err,
+            ))
+        });
+
+        let ran = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        run.join().unwrap().unwrap();
+        assert_eq!((ran.code, ran.timed_out), (0, true));
+        assert_eq!(ran.out, "partial out");
+        assert_eq!(ran.err, "partial err");
+        for mut writer in [held_stdout, held_stderr] {
+            assert_eq!(
+                writer.write(b"x").unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
+        }
+        rustix::io::ioctl_fionbio(&held_stdin, true).unwrap();
+        let mut input = Vec::new();
+        held_stdin.read_to_end(&mut input).unwrap();
+        assert!(!input.is_empty() && input.iter().all(|&byte| byte == b'x'));
     }
 
     #[test]

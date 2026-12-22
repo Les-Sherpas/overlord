@@ -74,9 +74,25 @@ pub fn enqueue(db: &Db, kind: &str, payload: &JobPayload, now: f64) -> Result<St
     Ok(db.conn().last_insert_rowid().to_string())
 }
 
-/// Move a job to the dead letters, keeping the newest [`DEAD_MAXLEN`].
-fn bury(db: &Db, job: &JobRow, error: &str, now: f64) -> Result<(), Error> {
-    db.tx(|conn| {
+/// Complete a delivery only if this consumer still holds it.
+fn delete_claim(
+    conn: &rusqlite::Connection,
+    job: &JobRow,
+    consumer: &str,
+) -> rusqlite::Result<bool> {
+    conn.execute(
+        "DELETE FROM jobs WHERE id=? AND claimed_by=? AND deliveries=?",
+        rusqlite::params![job.id, consumer, job.deliveries],
+    )
+    .map(|rows| rows != 0)
+}
+
+/// Move a delivery still held by `consumer` to the dead letters, keeping the newest [`DEAD_MAXLEN`].
+fn bury(db: &Db, job: &JobRow, consumer: &str, error: &str, now: f64) -> Result<bool, Error> {
+    let buried = db.tx(|conn| {
+        if !delete_claim(conn, job, consumer)? {
+            return Ok(false);
+        }
         conn.execute(
             "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES (?, ?, ?, ?, ?, ?)",
             rusqlite::params![
@@ -88,20 +104,21 @@ fn bury(db: &Db, job: &JobRow, error: &str, now: f64) -> Result<(), Error> {
                 slice_utf16(error, ERROR_TEXT_MAX)
             ],
         )?;
-        conn.execute("DELETE FROM jobs WHERE id=?", [job.id])?;
         conn.execute(
             "DELETE FROM jobs_dead WHERE id <= (SELECT MAX(id) FROM jobs_dead) - ?",
             [DEAD_MAXLEN],
         )?;
-        Ok::<(), Error>(())
+        Ok::<bool, Error>(true)
     })?;
-    let kind = if job.kind.is_empty() {
-        "None"
-    } else {
-        &job.kind
-    };
-    tracing::info!("jobs: {kind} {} dead: {}", job.id, slice_utf16(error, 200));
-    Ok(())
+    if buried {
+        let kind = if job.kind.is_empty() {
+            "None"
+        } else {
+            &job.kind
+        };
+        tracing::info!("jobs: {kind} {} dead: {}", job.id, slice_utf16(error, 200));
+    }
+    Ok(buried)
 }
 
 /// What one job's run came to.
@@ -143,8 +160,13 @@ fn workspace_of(payload: &str) -> Option<String> {
     }
 }
 
-/// One job run in its span (named after its type), timed into `overlord.job.duration` by outcome.
-async fn run_job(deps: &JobDeps, tables: &JobTables, job: &JobRow) -> Result<Outcome, Error> {
+/// One job run in its span (named after its type), timed into `overlord.job.duration` by accepted outcome.
+async fn run_job(
+    deps: &JobDeps,
+    tables: &JobTables,
+    job: &JobRow,
+    consumer: &str,
+) -> Result<Option<Outcome>, Error> {
     let mut attrs: Attrs = vec![
         (JOB_DELIVERIES, AttrValue::Int(job.deliveries)),
         (JOB_ID, AttrValue::Str(job.id.to_string())),
@@ -159,7 +181,9 @@ async fn run_job(deps: &JobDeps, tables: &JobTables, job: &JobRow) -> Result<Out
     }
     with_span(&job.kind, attrs, SpanKind::Internal, |span| async move {
         let start = deps.clock.monotonic();
-        let outcome = run_handler(deps, tables, job, &span).await?;
+        let Some(outcome) = run_handler(deps, tables, job, consumer, &span).await? else {
+            return Ok(None);
+        };
         set_attrs(
             &span,
             vec![(JOB_OUTCOME, AttrValue::Str(outcome.name().to_owned()))],
@@ -171,16 +195,16 @@ async fn run_job(deps: &JobDeps, tables: &JobTables, job: &JobRow) -> Result<Out
                 (JOB_TYPE, AttrValue::Str(job.kind.clone())),
             ],
         );
-        Ok(outcome)
+        Ok(Some(outcome))
     })
     .await
 }
 
-/// Renew `consumer`'s claim on `job`; false when the row is no longer its own (another consumer took it, or it is gone).
-fn renew(db: &Db, job: i64, consumer: &str, now: f64) -> Result<bool, Error> {
+/// Renew the same delivery, not a later claim even if it uses the same consumer name.
+fn renew(db: &Db, job: &JobRow, consumer: &str, now: f64) -> Result<bool, Error> {
     let renewed = db.conn().execute(
-        "UPDATE jobs SET claimed_ts=? WHERE id=? AND claimed_by=?",
-        rusqlite::params![now, job, consumer],
+        "UPDATE jobs SET claimed_ts=? WHERE id=? AND claimed_by=? AND deliveries=?",
+        rusqlite::params![now, job.id, consumer, job.deliveries],
     )?;
     Ok(renewed > 0)
 }
@@ -194,16 +218,16 @@ async fn run_claimed(
     consumer: &str,
     beat: Duration,
 ) -> Result<Option<Outcome>, Error> {
-    if !renew(&lock(&deps.db), job.id, consumer, deps.clock.now())? {
+    if !renew(&lock(&deps.db), job, consumer, deps.clock.now())? {
         return Ok(None);
     }
-    let run = run_job(deps, tables, job);
+    let run = run_job(deps, tables, job, consumer);
     tokio::pin!(run);
     loop {
         tokio::select! {
-            outcome = &mut run => return outcome.map(Some),
+            outcome = &mut run => return outcome,
             () = deps.clock.sleep(beat) => {
-                if !renew(&lock(&deps.db), job.id, consumer, deps.clock.now())? {
+                if !renew(&lock(&deps.db), job, consumer, deps.clock.now())? {
                     tracing::info!("jobs: {consumer} lost its claim on job {}", job.id);
                     return Ok(None);
                 }
@@ -225,13 +249,16 @@ async fn run_handler(
     deps: &JobDeps,
     tables: &JobTables,
     job: &JobRow,
+    consumer: &str,
     span: &Span,
-) -> Result<Outcome, Error> {
+) -> Result<Option<Outcome>, Error> {
     let msg_id = job.id.to_string();
     let Some(handler) = tables.get(&job.kind) else {
         let error = format!("no handler for type {}", repr(&job.kind));
-        bury(&lock(&deps.db), job, &error, deps.clock.now())?;
-        return Ok(Outcome::Dead);
+        return Ok(
+            bury(&lock(&deps.db), job, consumer, &error, deps.clock.now())?
+                .then_some(Outcome::Dead),
+        );
     };
     let mut payload = JobPayload::new();
     let ran = async {
@@ -242,29 +269,39 @@ async fn run_handler(
     }
     .await;
     let db = lock(&deps.db);
-    match ran {
+    db.tx(|conn| match ran {
         Ok(result) => {
+            if !delete_claim(conn, job, consumer)? {
+                return Ok(None);
+            }
             record_result(
-                &db,
+                conn,
                 &payload,
                 &msg_id,
                 &result_text(&result),
                 deps.clock.now(),
             );
-            db.conn().execute("DELETE FROM jobs WHERE id=?", [job.id])?;
-            Ok(Outcome::Done)
+            Ok(Some(Outcome::Done))
         }
         Err(e) => {
             let kind = type_word(&e);
-            fail_span(span, kind);
             let message = e.message();
             let stored = format!("{kind}: {message}");
-            db.conn().execute(
-                "UPDATE jobs SET error=? WHERE id=?",
-                rusqlite::params![slice_utf16(&stored, ERROR_TEXT_MAX), job.id],
+            let updated = conn.execute(
+                "UPDATE jobs SET error=? WHERE id=? AND claimed_by=? AND deliveries=?",
+                rusqlite::params![
+                    slice_utf16(&stored, ERROR_TEXT_MAX),
+                    job.id,
+                    consumer,
+                    job.deliveries,
+                ],
             )?;
+            if updated == 0 {
+                return Ok(None);
+            }
+            fail_span(span, kind);
             record_result(
-                &db,
+                conn,
                 &payload,
                 &msg_id,
                 &format!("error: {message}"),
@@ -274,9 +311,9 @@ async fn run_handler(
                 "jobs: {} {msg_id} failed, stays pending: {message}",
                 job.kind
             );
-            Ok(Outcome::Failed)
+            Ok(Some(Outcome::Failed))
         }
-    }
+    })
 }
 
 /// The longest `last_result` a cron row keeps (UTF-16 units).
@@ -297,13 +334,19 @@ fn result_text(value: &Value) -> String {
 /// slow job never overwrites a later firing. A job not queued by a cron row (no `cron` in its payload) writes nothing.
 /// Never fails: the job's own outcome stands whatever the db says (logged `cron: <key>#<cron> result of <job> not
 /// recorded: …`).
-fn record_result(db: &Db, payload: &JobPayload, job: &str, text: &str, now: f64) {
+fn record_result(
+    conn: &rusqlite::Connection,
+    payload: &JobPayload,
+    job: &str,
+    text: &str,
+    now: f64,
+) {
     let (Some(Value::String(key)), Some(Value::String(cron))) =
         (payload.get("key"), payload.get("cron"))
     else {
         return;
     };
-    if let Err(e) = db.conn().execute(
+    if let Err(e) = conn.execute(
         "UPDATE crons SET last_result=?, last_result_ts=? WHERE workspace=? AND name=? AND last_status=?",
         rusqlite::params![
             slice_utf16(text, RESULT_MAX),
@@ -387,7 +430,7 @@ pub struct Released {
     pub payload: String,
 }
 
-/// At boot, before any consumer runs: every claim `host`'s consumers hold (`<host>-…`, [`consumer_name`]) is the
+/// At boot, before any consumer runs: every claim `host`'s consumers hold (`<host>-<index>`, [`consumer_name`]) is the
 /// previous overlordd's, whose handlers died with it, so it is made stale at once (`claimed_ts` 0): the next pass's
 /// stale claim runs it again, or buries it once out of deliveries, instead of waiting out [`CLAIM_IDLE`]. A failed
 /// row waiting out its idle time is retried then too. Another host's consumers' claims are theirs and left alone.
@@ -397,7 +440,10 @@ pub fn release_claims(db: &Db, host: &str) -> Result<Vec<Released>, Error> {
     let prefix = format!("{host}-");
     let mut stmt = db.conn().prepare(
         "UPDATE jobs SET claimed_ts=0
-          WHERE claimed_ts > 0 AND substr(claimed_by, 1, length(?1))=?1
+          WHERE claimed_ts > 0
+            AND substr(claimed_by, 1, length(?1))=?1
+            AND length(claimed_by) > length(?1)
+            AND substr(claimed_by, length(?1) + 1) NOT GLOB '*[^0-9]*'
           RETURNING id, type, payload",
     )?;
     let mut rows = stmt
@@ -458,8 +504,9 @@ pub async fn work_once(
                 .as_deref()
                 .filter(|e| !e.is_empty())
                 .unwrap_or("out of deliveries");
-            bury(&lock(&deps.db), &job, error, deps.clock.now())?;
-            out.insert(job.id, Outcome::Dead);
+            if bury(&lock(&deps.db), &job, consumer, error, deps.clock.now())? {
+                out.insert(job.id, Outcome::Dead);
+            }
         } else if let Some(outcome) = run_claimed(deps, tables, &job, consumer, beat).await? {
             out.insert(job.id, outcome);
         }
@@ -579,21 +626,17 @@ fn js_integer(text: &str) -> Option<f64> {
 
 /// Put a dead job back on the queue under a new id; its dead letter goes in the same transaction.
 pub fn requeue(db: &Db, dead_id: &str, now: f64) -> Result<Value, Error> {
-    let row = match js_integer(dead_id) {
-        Some(id) => db
-            .conn()
+    let missing = || Error::refused(format!("no dead job {dead_id}"));
+    let id = js_integer(dead_id).ok_or_else(missing)?;
+    let id = db.tx(|conn| {
+        let row = conn
             .query_row(
                 &format!("SELECT {DEAD_COLUMNS} FROM jobs_dead WHERE id=?"),
                 [id],
                 dead_row,
             )
-            .optional()?,
-        None => None,
-    };
-    let Some(row) = row else {
-        return Err(Error::refused(format!("no dead job {dead_id}")));
-    };
-    let id = db.tx(|conn| {
+            .optional()?
+            .ok_or_else(missing)?;
         // `enqueue` refuses a type no handler runs, naming the ones that exist.
         let queued = enqueue(db, &row.kind, &parse_payload(&row.payload)?, now)?;
         conn.execute("DELETE FROM jobs_dead WHERE id=?", [row.id])?;
