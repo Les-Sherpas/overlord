@@ -164,11 +164,22 @@ export function TriageProgress({ cards }: { readonly cards: readonly CardControl
   );
 }
 
+function onInlineSendChord(event: React.KeyboardEvent<HTMLFormElement>) {
+  if (
+    !event.defaultPrevented &&
+    !event.repeat &&
+    isSendChord(event) &&
+    event.target instanceof Node &&
+    event.currentTarget.contains(event.target)
+  ) {
+    event.preventDefault();
+    event.currentTarget.requestSubmit();
+  }
+}
+
 /**
- * The fields of an ask's form, drawn from `state` (one `useAskForm` result, which the caller owns so its Send can sit
- * elsewhere): the session's prose, its controls and a booldeck's progress, then the answer's trouble and `children`.
- * `formId` lets a button outside the form submit it (`form={formId}`); `locked` shows the answers read-only and
- * sends nothing, for an ask that was settled elsewhere.
+ * The fields alone: prose, controls, progress and reply trouble. With an external action bar (`formId`) the reader
+ * owns the send chord. `locked` keeps a settled reply read-only.
  */
 export function AskFormFields({
   ask,
@@ -187,7 +198,8 @@ export function AskFormFields({
   readonly children?: ReactNode;
 }) {
   const form = useRef<HTMLFormElement>(null);
-  const { lead, parts, problemOf, setPart, submit, tried, trouble } = state;
+  const { lead, parts, problemOf, sending, setPart, submit, tried, trouble } = state;
+  const disabled = locked || sending !== null;
   const cards = cardsOf(parts);
   const firstCard = parts.findIndex((part) => part.kind === "card");
   const headline = headlineShown ? headlinePartIndex(parts) : -1;
@@ -197,15 +209,10 @@ export function AskFormFields({
       className="flex min-w-0 flex-col gap-3"
       id={formId}
       noValidate
-      onKeyDown={(event) => {
-        if (!locked && isSendChord(event)) {
-          event.preventDefault();
-          event.currentTarget.requestSubmit();
-        }
-      }}
+      onKeyDown={formId === undefined && !disabled ? onInlineSendChord : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (locked) {
+        if (disabled) {
           return;
         }
         const bad = submit();
@@ -221,7 +228,7 @@ export function AskFormFields({
           <div className="min-w-0" data-part={at} key={at}>
             {at === firstCard ? <TriageProgress cards={cards} /> : null}
             <AskPartView
-              disabled={locked}
+              disabled={disabled}
               session={ask.session}
               lead={at === lead}
               onChange={(next) => setPart(at, next)}

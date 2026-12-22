@@ -205,7 +205,9 @@ function CardView({ control, disabled, onChange }: Omit<ControlProps<CardControl
         }
         if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
           e.preventDefault();
-          set(e.key === "ArrowRight");
+          if (!e.repeat) {
+            set(e.key === "ArrowRight");
+          }
         }
       }}
     >

@@ -26,7 +26,7 @@ import { useListMotion } from "@/components/atoms/AnimatedList";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { useAnnouncer } from "@/lib/announce";
 import { useReducedMotion } from "@/lib/motion";
-import { useHeldIds } from "./heldAnswers";
+import { cancelHeldAnswers, useHeldIds } from "./heldAnswers";
 import { ReaderHead, ReaderRegion } from "./ReaderBody";
 import { ReaderList, type ReaderListProps } from "./ReaderList";
 import type { ReaderControls, ReaderEntry, ReaderPushProps } from "./readerTypes";
@@ -123,10 +123,7 @@ function useReaderArrival(
 ): string {
   const [said, say] = useAnnouncer();
   const openId = sequence.open?.id ?? null;
-  const spoken =
-    openId === null || sequence.walk.length === 0
-      ? null
-      : `${noun} ${Math.max(sequence.at, 0) + 1} of ${sequence.walk.length}`;
+  const spoken = sequence.at < 0 ? null : `${noun} ${sequence.at + 1} of ${sequence.walk.length}`;
   useLayoutEffect(() => {
     if (openId !== null) {
       headingRef.current?.focus({ preventScroll: true });
@@ -143,6 +140,7 @@ function useReaderArrival(
 /** The DOM nodes and flags the frame's parts share. */
 function useFrameRefs() {
   const filter = useRef<HTMLInputElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const region = useRef<HTMLElement>(null);
   // Set by `back`: the list takes focus to its cursor row once it mounts.
@@ -150,7 +148,7 @@ function useFrameRefs() {
   // The key that last acted is held down: the item cross-fade is skipped.
   const repeating = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
-  return { filter, heading, region, repeating, restoreFocus, scroll };
+  return { filter, frame, heading, region, repeating, restoreFocus, scroll };
 }
 
 /** The list surface's list, holding the frame's scroll box and filter field only while it is the surface shown. */
@@ -162,6 +160,7 @@ function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
 
 function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly place: ReaderPlace }) {
   const { tab, noun, place } = props;
+  useLayoutEffect(() => () => cancelHeldAnswers(tab), [tab]);
   const readers = useDockReaders();
   const sequence = useReaderSequence(props.entries, useHeldIds(tab), place);
   const { open, shown } = sequence;
@@ -169,8 +168,10 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
   const refs = useFrameRefs();
   const said = useReaderArrival(sequence, noun, refs.heading);
 
-  const { go, openEntry, back, advance, move } = useReaderActions({
+  const { go, openEntry, back, advance, move, onKeyDown } = useReaderActions({
     filterRef: refs.filter,
+    frameRef: refs.frame,
+    headingRef: refs.heading,
     place,
     regionRef: refs.region,
     repeating: refs.repeating,
@@ -181,8 +182,12 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
   });
 
   return (
-    // The box both surfaces share while one pushes over the other: the one leaving sits over it, clipped to it.
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    // biome-ignore lint/a11y/noStaticElementInteractions: keyboard events from focused controls must reach the reader before the enclosing sheet handles Escape.
+    <div
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      onKeyDown={onKeyDown}
+      ref={refs.frame}
+    >
       <AnimatePresence initial={false}>
         {open === null ? (
           <Surface key="list" view="list">

@@ -11,8 +11,14 @@ import { waitedWords } from "./askKind";
 import type { QuestionEntry } from "./questionEntries";
 import { BOX, GoneActions, type ReaderContext } from "./ReaderParts";
 
-/** The exact call an approval asks to run, in mono with Copy: the one place the reader keeps a monospaced block. */
-function ExactCall({ command }: { readonly command: string }) {
+/** The call as shown on the approval, with a copy of the displayed text. */
+function ApprovalCall({
+  command,
+  redacted,
+}: {
+  readonly command: string;
+  readonly redacted: boolean;
+}) {
   const { copied, copy } = useCopy("Couldn't copy the call");
   const label = redacted ? "Redacted call" : "Exact call";
   return (
@@ -29,6 +35,11 @@ function ExactCall({ command }: { readonly command: string }) {
       <code className="block max-h-48 overflow-y-auto rounded-md bg-muted px-3 py-2 font-mono text-xs break-all whitespace-pre-wrap">
         {command}
       </code>
+      {redacted ? (
+        <p className="text-xs text-muted-foreground">
+          Arguments shown for review, not for pasting into a shell.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -50,7 +61,10 @@ export function ApprovalBody({
       {stale ? (
         <div className={cn(BOX, "border-warn-border bg-warn-soft text-warn")} data-stale="">
           Asked {waitedWords(entry.requested, context.now)} ago. {entry.asker} may have moved on
-          since; approving still lets the call run once.
+          since;{" "}
+          {egress
+            ? "allowing still grants access to the secret."
+            : "approving still lets the call run once."}
         </div>
       ) : null}
       {failure === null ? null : (
@@ -100,7 +114,7 @@ export function ApprovalActions({
   if (controls.gone) {
     return (
       <>
-        <GoneActions controls={controls} text={() => ""} />
+        <GoneActions controls={controls} />
         <CiteItem item={entry.item} />
       </>
     );

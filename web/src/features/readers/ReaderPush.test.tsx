@@ -1,11 +1,15 @@
 import { LIST_PLACE, type ReaderPlace, type ReaderTab } from "@overlord/core/dock/readers";
 import { MOTION_PUSH_PX } from "@overlord/core/tokens/motion";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { domMax, LazyMotion } from "motion/react";
 import { type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { notifications } from "@/lib/notify";
+import { Button } from "@/components/atoms/Button";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/molecules/Dialog";
+import { Sheet, SheetContent, SheetTitle } from "@/components/molecules/Sheet";
+import { FloatingWork } from "@/features/notify/WorkSlot";
+import { notifications, postNotice } from "@/lib/notify";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { ANSWER_HOLD_MS, holdAnswer, resetHeldAnswers, useHeldFailure } from "./heldAnswers";
 import { type ReaderEntry, ReaderPush } from "./ReaderPush";
@@ -85,6 +89,7 @@ function Harness({
 beforeEach(() => {
   stubMatchMedia(false);
   close.mockClear();
+  notifications.clear();
 });
 afterEach(() => {
   resetHeldAnswers();
@@ -230,6 +235,60 @@ describe("ReaderPush reader", () => {
     expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
   });
 
+  it("leaves the send chord to an open dialog, even before focus moves inside it", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Harness entries={ENTRIES} initial={open} />
+        <Dialog>
+          <DialogTrigger render={<Button />}>Open confirmation</DialogTrigger>
+          <DialogContent>
+            <DialogTitle>Confirm change</DialogTitle>
+            <input aria-label="Confirmation" />
+          </DialogContent>
+        </Dialog>
+      </>,
+    );
+    const heading = screen.getByRole("heading", { name: "Merge billing?" });
+    await user.click(screen.getByRole("button", { name: "Open confirmation" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirm change" });
+    fireEvent.keyDown(heading, { ctrlKey: true, key: "Enter" });
+    await user.type(within(dialog).getByRole("textbox"), "confirm", { skipClick: true });
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    expect(heading.closest("section")?.isConnected).toBe(true);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("heading", { name: "Merge billing?" }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
+  });
+
+  it("keeps navigation, field Escape and the send chord in the dock's own sheet", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    render(
+      <Sheet onOpenChange={onOpenChange} open>
+        <SheetContent data-dock="" showCloseButton={false}>
+          <SheetTitle>Side panel</SheetTitle>
+          <Harness entries={ENTRIES} initial={open} />
+        </SheetContent>
+      </Sheet>,
+    );
+    const dock = await screen.findByRole("dialog", { name: "Side panel" });
+    await user.click(within(dock).getByRole("heading", { name: "Merge billing?" }));
+    await user.keyboard("{ArrowDown}");
+    expect(within(dock).getByRole("region", { name: "Triage tests?" })).toBeTruthy();
+    await user.type(within(dock).getByRole("textbox", { name: "Answer" }), "k");
+    await user.keyboard("{ArrowUp}{Escape}");
+    expect(within(dock).getByRole("region", { name: "Triage tests?" })).toBeTruthy();
+    expect(document.activeElement).not.toBe(within(dock).getByRole("textbox", { name: "Answer" }));
+    await user.click(within(dock).getByRole("heading", { name: "Triage tests?" }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(within(dock).getByRole("region", { name: "Run sudo" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(within(dock).getByRole("list", { name: "Questions" })).toBeTruthy();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
   it("advance skips answered entries and returns to the list after the last", async () => {
     const entries = ENTRIES.map((e) => (e.id === "ask:3" ? { ...e, unanswered: false } : e));
     const user = userEvent.setup();
@@ -242,6 +301,35 @@ describe("ReaderPush reader", () => {
     const second = render(<Harness entries={only} initial={{ item: "ask:1", view: "reader" }} />);
     await user.click(within(second.container).getByRole("button", { name: "Send" }));
     expect(within(second.container).getByRole("list", { name: "Questions" })).toBeTruthy();
+  });
+
+  it("steps from a gone filtered entry to its filtered neighbor", async () => {
+    const user = userEvent.setup();
+    const filtered = { ...open, filter: "match" };
+    const entries = ENTRIES.map((entry, at) =>
+      at === 1 || at === 3 ? { ...entry, filterText: "match" } : entry,
+    );
+    const { rerender } = render(<Harness entries={entries} initial={filtered} />);
+    rerender(<Harness entries={entries.filter((e) => e.id !== "ask:2")} initial={filtered} />);
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("region", { name: "Run sudo" })).toBeTruthy();
+  });
+
+  it("continues from the surviving successor when earlier rows disappear with the open one", async () => {
+    const user = userEvent.setup();
+    const later = { filterText: "later", group: "approvals", id: "user:10", title: "Later" };
+    const entries = [...ENTRIES, later];
+    const { rerender } = render(<Harness entries={entries} initial={open} />);
+    rerender(<Harness entries={entries.slice(2)} initial={open} />);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
+  });
+
+  it("advances from a filtered reader at its actual position in the full list", async () => {
+    const user = userEvent.setup();
+    render(<Harness entries={ENTRIES} initial={{ ...open, filter: "billing" }} />);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
   });
 
   it("keeps the last seen entry with a status banner when it leaves the live list", () => {
@@ -314,6 +402,121 @@ describe("ReaderPush push", () => {
 });
 
 describe("held answers", () => {
+  it("offers two rapid answers their own Undo in order, and neither sends after cancellation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const timerUser = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    render(
+      <>
+        <Harness entries={ENTRIES} />
+        <FloatingWork />
+      </>,
+    );
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
+    });
+    expect(screen.getByRole("toolbar", { name: "Sent" }).textContent).toContain("First answer");
+    await timerUser.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("Which plan?")).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "Sent" }).textContent).toContain("Second answer");
+    await timerUser.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("Merge billing?")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it("gives a queued answer its full Undo window after the preceding answer is sent", async () => {
+    vi.useFakeTimers();
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    expect(second).toHaveBeenCalledOnce();
+  });
+
+  it("drops both an active and a queued answer when their dock closes", async () => {
+    vi.useFakeTimers();
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(<Harness entries={ENTRIES} />);
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
+    });
+    unmount();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
+    expect(notifications.snapshot().entries.some((entry) => entry.placement === "undo")).toBe(
+      false,
+    );
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it("drops an answer waiting behind unrelated work when its dock closes", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(<Harness entries={ENTRIES} />);
+    const occupied = postNotice({
+      area: "Tests",
+      kind: "success",
+      title: "Another change",
+      undo: { ms: Infinity, run: vi.fn() },
+    });
+    act(() => holdAnswer({ id: "ask:1", label: "Waiting answer", send, tab: "questions" }));
+    expect(notifications.snapshot().entries.find((entry) => entry.placement === "undo")?.id).toBe(
+      occupied,
+    );
+    unmount();
+    notifications.remove(occupied);
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
+    expect(notifications.snapshot().entries).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver an answer whose Undo was replaced by other work", async () => {
+    vi.useFakeTimers();
+    const first = vi.fn().mockResolvedValue(undefined);
+    const second = vi.fn().mockResolvedValue(undefined);
+    render(<Harness entries={ENTRIES} />);
+    let replacement = 0;
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
+      replacement = postNotice({
+        area: "Tests",
+        kind: "success",
+        title: "Another change",
+        undo: { ms: Infinity, run: vi.fn() },
+      });
+    });
+    expect(screen.getByText("Which plan?")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    act(() => notifications.remove(replacement));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    expect(second).toHaveBeenCalledOnce();
+  });
+
+  it("advances a newly held filtered entry without jumping to an earlier nonmatching row", () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValue(undefined);
+    render(
+      <Harness entries={ENTRIES} initial={{ filter: "billing", item: "ask:2", view: "reader" }} />,
+    );
+    act(() => holdAnswer({ id: "ask:2", label: "Merge now", send, tab: "questions" }));
+    expect(screen.getByRole("region", { name: "Triage tests?" })).toBeTruthy();
+  });
+
   it("hides the entry at once, advances the open reader and sends after the hold", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const send = vi.fn().mockResolvedValue(undefined);

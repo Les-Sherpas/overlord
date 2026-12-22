@@ -41,9 +41,11 @@ import { useSidebarOrNull } from "@/components/organisms/Sidebar";
 import { BlockersTab } from "@/features/blockers/BlockersTab";
 import { BrowserLiveView } from "@/features/browser/BrowserLiveView";
 import { Dashboard } from "@/features/dashboard/Dashboard";
+import { WorkSlot } from "@/features/notify/WorkSlot";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { QuestionsTab } from "@/features/questions/QuestionsTab";
+import { cancelHeldAnswers, useHeldIds } from "@/features/readers/heldAnswers";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useReducedMotion } from "@/lib/motion";
 import { useDock } from "./DockProvider";
@@ -335,6 +337,19 @@ export function DockColumn() {
 /** The sheet, for a frame narrower than `DOCK_FITS_PX` and for a phone: the same strip as its one head. */
 function DockSheet() {
   const dock = useDock();
+  const blockers = useHeldIds("blockers");
+  const questions = useHeldIds("questions");
+  const open = dock.state.sheetOpen;
+  useLayoutEffect(() => {
+    if (!open) {
+      cancelHeldAnswers();
+    }
+  }, [open]);
+  const readerWork =
+    dock.active === "blockers" ||
+    dock.active === "questions" ||
+    blockers.size > 0 ||
+    questions.size > 0;
   return (
     // Closed by Escape, Close or the backdrop, the focus goes to the page head's dock button (`hide`), not the dialog's
     // own guess: the element focused before it opened may be gone. Over an item's panel it goes back to the item's row
@@ -349,7 +364,7 @@ function DockSheet() {
           dock.fold();
         }
       }}
-      open={dock.state.sheetOpen}
+      open={open}
     >
       <SheetContent
         className="gap-0 bg-sidebar data-[side=right]:max-md:w-full data-[side=right]:sm:max-w-lg"
@@ -360,6 +375,12 @@ function DockSheet() {
       >
         <SheetTitle className="sr-only">Side panel</SheetTitle>
         <DockContent edge="close" />
+        {/* A modal makes the composer and floating host outside it inaccessible. */}
+        {open && readerWork ? (
+          <div className="shrink-0 px-3">
+            <WorkSlot preferred />
+          </div>
+        ) : null}
       </SheetContent>
     </Sheet>
   );

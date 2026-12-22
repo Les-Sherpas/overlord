@@ -3,7 +3,7 @@ import { clearDrafts } from "@overlord/core/asks/drafts";
 import type { PendingAsk } from "@overlord/core/asks/reply";
 import type { Act } from "@overlord/core/panel/actions";
 import { Ctx, type PanelContext } from "@overlord/core/panel/context";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AskForm } from "./AskForm";
@@ -79,6 +79,43 @@ describe("AskForm", () => {
     await userEvent.type(screen.getByRole("textbox", { name: /note/iu }), "sent");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByText("Sent to Cid.")).toBeDefined();
+  });
+
+  it("locks the exact submitted values until a refusal lets the owner edit again", async () => {
+    const user = userEvent.setup();
+    let finish: (reply: Response) => void = () => undefined;
+    const response = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const calls = serve({ "POST /api/asks/:id/answer": () => response });
+    draw(NOTE, { id: 7 });
+    const note = screen.getByRole("textbox", { name: /note/iu });
+    await user.type(note, "original");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
+    expect(note).toHaveProperty("disabled", true);
+    await user.type(note, " extra");
+    expect(note).toHaveProperty("value", "original");
+    expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({
+      data: { note: "original" },
+    });
+    finish(Response.json({ error: "invalid note" }, { status: 400 }));
+    expect(await screen.findByText("Not sent; your answers are still here.")).toBeDefined();
+    await user.type(note, " revised");
+    expect(note).toHaveProperty("value", "original revised");
+  });
+
+  it("answers one booldeck card on an arrow press, not on its auto-repeat", () => {
+    draw("<form><booldeck><card name='first'><p>First decision</p></card></booldeck></form>");
+    const yes = screen.getByRole("button", { name: "Yes" });
+    yes.focus();
+    fireEvent.keyDown(yes, { key: "ArrowRight" });
+    expect(yes.getAttribute("aria-pressed")).toBe("true");
+    expect(fireEvent.keyDown(yes, { key: "ArrowRight", repeat: true })).toBe(false);
+    expect(yes.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyUp(yes, { key: "ArrowRight" });
+    fireEvent.keyDown(yes, { key: "ArrowRight" });
+    expect(yes.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("asks before it declines the ask, then declines", async () => {
