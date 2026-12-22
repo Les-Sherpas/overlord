@@ -1,5 +1,10 @@
 import type { ProcessEntry } from "@overlord/api/client/types.gen";
-import { useCancelEntry, useForceEntry, useUntrackEntry } from "@overlord/api/processes/query";
+import {
+  useCancelEntry,
+  useForceEntry,
+  useRemoveQueuedEntry,
+  useUntrackEntry,
+} from "@overlord/api/processes/query";
 import { postFailure, postNotice } from "@/lib/notify";
 
 /**
@@ -8,35 +13,36 @@ import { postFailure, postNotice } from "@/lib/notify";
  * command, `failed` is the failure's title.
  */
 function notices(verb: string | ((entry: ProcessEntry) => string), failed: string) {
-  const said = (entry: ProcessEntry) => (typeof verb === "string" ? verb : verb(entry));
   return {
-    onDone: (entry: ProcessEntry) =>
-      void postNotice({
+    onDone: (entry: ProcessEntry) => {
+      const title = typeof verb === "string" ? verb : verb(entry);
+      postNotice({
         area: "Processes",
         body: entry.command,
         details: entry.command,
-        key: `process:${said(entry)}:${entry.command}`,
+        key: `process:${title}:${entry.command}`,
         kind: "success",
         mono: true,
-        title: said(entry),
-      }),
+        title,
+      });
+    },
     onError: (reason: string) => void postFailure(failed, reason, { area: "Processes" }),
   };
 }
 
-/** End one entry, and say how it went: a queued one is removed from the queue (it never started), a running one is killed. */
+/** Stop a service or kill a running process, and say how it went. */
 export function useCancelProcess(project: string): (entry: ProcessEntry) => Promise<void> {
   return useCancelEntry(
     project,
-    notices(
-      (entry) =>
-        !entry.running && !entry.service
-          ? "Removed from queue"
-          : entry.service
-            ? "Stopped service"
-            : "Killed",
-      "Couldn't stop it",
-    ),
+    notices((entry) => (entry.service ? "Stopped service" : "Killed"), "Couldn't stop it"),
+  );
+}
+
+/** Remove an entry only while it is queued, and say how it went. */
+export function useRemoveQueuedProcess(project: string): (entry: ProcessEntry) => Promise<void> {
+  return useRemoveQueuedEntry(
+    project,
+    notices("Removed from queue", "Couldn't remove it from the queue"),
   );
 }
 

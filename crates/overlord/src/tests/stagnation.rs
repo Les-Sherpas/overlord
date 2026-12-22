@@ -161,6 +161,7 @@ impl Fixture {
                 ticket: None,
                 workspace: KEY.to_owned(),
                 on_move: None,
+                claim_dispatch: false,
             },
         )
         .unwrap();

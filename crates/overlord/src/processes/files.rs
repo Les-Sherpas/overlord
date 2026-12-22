@@ -6,11 +6,12 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use overlord_core::state::open_lock_file;
 use serde::{Deserialize, Serialize};
 
-use super::load::Load;
+use super::load::{Load, load_of};
 
-/// A heartbeat older than this means no overlordd admits: runners stop queueing and run directly.
+/// A heartbeat older than this means no overlordd admits. A new caller runs directly; an enrolled caller claims first.
 pub const FRESH_MS: f64 = 30_000.0;
 /// The longest command a request carries, in UTF-16 code units.
 pub const MAX_COMMAND: usize = 8192;
@@ -61,6 +62,9 @@ pub struct Request {
     /// `node::r#move::OnMove` reads it); none declared is `restart`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_move: Option<String>,
+    /// This runner obtains a daemon permit before dispatch, including when a previously enabled queue goes off.
+    #[serde(default)]
+    pub claim_dispatch: bool,
 }
 
 /// The price the pass charged, and when it admitted.
@@ -197,11 +201,64 @@ pub fn list_requests(dir: &Path) -> ListedDir {
     ListedDir { requests, orphans }
 }
 
+fn ensure_dir(dir: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(dir)?;
+    ensure_dir(dir)?;
     crate::atomic_file::write(&dir.join(name), body, Some(0o600))
+}
+
+/// Shared across daemon handlers and filesystem runners. Never unlink the lock file during queue cleanup.
+fn admission_file(dir: &Path) -> std::io::Result<fs::File> {
+    ensure_dir(dir)?;
+    open_lock_file(&dir.join("admission.lock")).map_err(std::io::Error::other)
+}
+
+fn lock_admission(dir: &Path) -> std::io::Result<AdmissionLock<'_>> {
+    let file = admission_file(dir)?;
+    file.lock()?;
+    Ok(AdmissionLock { dir, _file: file })
+}
+
+/// The periodic pass defers contested work rather than keeping the runtime alive while a runner holds the lock.
+pub(super) fn try_admission_lock(dir: &Path) -> std::io::Result<Option<AdmissionLock<'_>>> {
+    let file = admission_file(dir)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(AdmissionLock { dir, _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+pub(super) struct AdmissionLock<'a> {
+    dir: &'a Path,
+    _file: fs::File,
+}
+
+impl AdmissionLock<'_> {
+    /// `false` means another decision already won; do not extend the stale FIFO prefix.
+    pub(super) fn admit(&self, id: &str, admit: &Admit) -> std::io::Result<bool> {
+        let dir = self.dir;
+        if read_request(dir, id).is_none() || is_admitted(dir, id) || is_finished(dir, id) {
+            return Ok(false);
+        }
+        write_json(dir, &format!("{id}.admit"), admit)?;
+        Ok(true)
+    }
+
+    /// Remove the request before touching its permit, so another claimant cannot reopen the decision.
+    pub(super) fn remove(&self, id: &str) -> std::io::Result<()> {
+        remove_if_present(&self.dir.join(format!("{id}{REQUEST_SUFFIX}")))?;
+        for suffix in SIDES {
+            remove_if_present(&self.dir.join(format!("{id}{suffix}")))?;
+        }
+        Ok(())
+    }
 }
 
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
@@ -211,6 +268,7 @@ fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Resul
 /// Queue a request: whole or not at all, since the pass lists `*.request.json` only. A failed write is the caller's
 /// to report.
 pub fn write_request(dir: &Path, id: &str, request: &Request) -> std::io::Result<()> {
+    let _guard = lock_admission(dir)?;
     write_json(dir, &format!("{id}{REQUEST_SUFFIX}"), request)
 }
 
@@ -245,9 +303,78 @@ pub fn port_of(command: &str) -> Option<u16> {
         .map(|(port, _)| port)
 }
 
-/// The pass's (or the panel's force) admit; a failed write is the caller's to report.
-pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<()> {
-    write_json(dir, &format!("{id}.admit"), admit)
+/// Admit from a snapshot only if the request is still waiting. `false` means another decision won the race.
+pub fn write_admit(dir: &Path, id: &str, admit: &Admit) -> std::io::Result<bool> {
+    lock_admission(dir)?.admit(id, admit)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dispatch {
+    Waiting,
+    Admitted,
+    Cancelled,
+    Gone,
+}
+
+/// Arbitrate queue-off fallback at the same boundary as normal admission. No runner using this protocol starts
+/// without an admit on disk. A request still on the enabled queue must wait for the next pass as usual.
+pub fn claim_dispatch(dir: &Path, id: &str, now: f64) -> std::io::Result<Dispatch> {
+    let _guard = lock_admission(dir)?;
+    let Some(request) = read_request(dir, id).filter(|r| r.claim_dispatch && !r.service) else {
+        return Ok(Dispatch::Gone);
+    };
+    if is_finished(dir, id) {
+        return Ok(Dispatch::Cancelled);
+    }
+    if is_admitted(dir, id) {
+        return Ok(Dispatch::Admitted);
+    }
+    if queueing(dir, now) {
+        return Ok(Dispatch::Waiting);
+    }
+    let priced = load_of(&request.command, &[]);
+    write_json(
+        dir,
+        &format!("{id}.admit"),
+        &Admit {
+            at: now,
+            by: priced.by,
+            load: priced.load,
+        },
+    )?;
+    Ok(Dispatch::Admitted)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedRemoval {
+    Removed,
+    Started,
+    Unsupported,
+    Gone,
+}
+
+/// Cancel only a not-yet-admitted runner which promised to obtain a dispatch permit.
+pub fn remove_queued(dir: &Path, id: &str) -> std::io::Result<QueuedRemoval> {
+    let _guard = lock_admission(dir)?;
+    let Some(request) = read_request(dir, id) else {
+        return Ok(QueuedRemoval::Gone);
+    };
+    if is_admitted(dir, id) || request.service {
+        return Ok(QueuedRemoval::Started);
+    }
+    if !request.claim_dispatch {
+        return Ok(QueuedRemoval::Unsupported);
+    }
+    if is_finished(dir, id) {
+        return Ok(QueuedRemoval::Gone);
+    }
+    write_cancel(dir, id)?;
+    Ok(QueuedRemoval::Removed)
+}
+
+fn is_finished(dir: &Path, id: &str) -> bool {
+    is_cancelled(dir, id) || dir.join(format!("{id}.done")).exists()
 }
 
 /// The panel's cancel; a failed write is the caller's to report.
@@ -346,11 +473,15 @@ pub fn read_sample(dir: &Path, id: &str) -> Option<Sample> {
     parsed(&dir.join(format!("{id}.sample")))
 }
 
-/// Remove a request and its side files; never fails.
-pub fn remove_request(dir: &Path, id: &str) {
-    let _ = fs::remove_file(dir.join(format!("{id}{REQUEST_SUFFIX}")));
-    for suffix in SIDES {
-        let _ = fs::remove_file(dir.join(format!("{id}{suffix}")));
+/// Confirm removal of the request and its side files. Absence is an idempotent success.
+pub(super) fn remove_request(dir: &Path, id: &str) -> std::io::Result<()> {
+    lock_admission(dir)?.remove(id)
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -400,7 +531,23 @@ mod tests {
             ticket: None,
             workspace: "/test/x".to_owned(),
             on_move: None,
+            claim_dispatch: false,
         }
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_removed_does_not_lose_its_permit() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("a.request.json")).unwrap();
+        fs::write(dir.path().join("a.admit"), b"permit").unwrap();
+
+        assert!(remove_request(dir.path(), "a").is_err());
+        assert_eq!(fs::read(dir.path().join("a.admit")).unwrap(), b"permit");
+
+        fs::remove_dir(dir.path().join("a.request.json")).unwrap();
+        remove_request(dir.path(), "a").unwrap();
+        remove_request(dir.path(), "a").unwrap();
+        assert!(!dir.path().join("a.admit").exists());
     }
 
     #[test]
@@ -437,8 +584,92 @@ mod tests {
                 untracked: None,
             }
         );
-        remove_request(dir.path(), "a.r1");
+        remove_request(dir.path(), "a.r1").unwrap();
         assert_eq!(list_requests(dir.path()), ListedDir::default());
+    }
+
+    #[test]
+    fn queued_removal_prevents_admission_and_fallback_dispatch() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.waiting";
+        let opted_in = Request {
+            claim_dispatch: true,
+            ..request()
+        };
+        write_request(dir.path(), id, &opted_in).unwrap();
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Removed
+        );
+        assert!(is_cancelled(dir.path(), id));
+        assert!(
+            !write_admit(
+                dir.path(),
+                id,
+                &Admit {
+                    at: 1200.0,
+                    by: None,
+                    load: Load::Heavy,
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1200.0).unwrap(),
+            Dispatch::Cancelled
+        );
+        assert!(!is_admitted(dir.path(), id));
+    }
+
+    #[test]
+    fn queue_off_dispatch_cannot_be_cancelled_by_queued_only_removal() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.waiting";
+        write_request(
+            dir.path(),
+            id,
+            &Request {
+                claim_dispatch: true,
+                ..request()
+            },
+        )
+        .unwrap();
+        write_heartbeat(
+            dir.path(),
+            &Heartbeat {
+                at_ms: 1000.0,
+                enabled: true,
+                sessions: 1.0,
+                host: crate::processes::measure::HostLoad::Unsampled,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1200.0).unwrap(),
+            Dispatch::Waiting
+        );
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1000.0 + FRESH_MS + 1.0).unwrap(),
+            Dispatch::Admitted
+        );
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Started
+        );
+        assert!(!is_cancelled(dir.path(), id));
+        assert!(is_admitted(dir.path(), id));
+    }
+
+    #[test]
+    fn legacy_queue_entry_is_never_cancelled_by_queued_only_removal() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.legacy";
+        write_request(dir.path(), id, &request()).unwrap();
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Unsupported
+        );
+        assert!(!is_cancelled(dir.path(), id));
     }
 
     #[test]

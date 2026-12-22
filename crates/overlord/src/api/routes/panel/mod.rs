@@ -166,6 +166,10 @@ pub fn router() -> OpenApiRouter<Shared> {
                 .on(routes!(processes::process_cancel).layer(processes.clone())),
         )
         .routes(
+            audited("processes.remove-queued", Target::Param("id"))
+                .on(routes!(processes::process_remove_queued)),
+        )
+        .routes(
             audited("processes.untrack", Target::Param("id"))
                 .on(routes!(processes::process_untrack).layer(processes.clone())),
         )

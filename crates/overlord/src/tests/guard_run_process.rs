@@ -8,6 +8,7 @@ use crate::tests::verb_support;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use overlord_core::exec::Abort;
 use overlord_core::{Env, Error, clock_from_env};
@@ -22,6 +23,7 @@ use crate::cli::guard::run_process_request;
 const NOW: &str = "1764000000";
 const ID: &str = "0b6c2f3e-1d2a-4c5b-9e8f-7a6b5c4d3e2f.r1";
 const KEY: &str = "/test/queue";
+const TEST_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A world whose workspace `KEY` has the main session `Q`, the session each session runs as.
 fn world() -> World {
@@ -107,7 +109,14 @@ impl Runner {
 
     /// The run's result and every line it emitted (`run-process` emits one per report, then the answer).
     fn finish(&self, running: Running) -> (Result<(), Error>, Vec<Value>) {
-        let result = self.runtime.block_on(running.task).unwrap();
+        let result = self
+            .runtime
+            .block_on(async {
+                tokio::time::timeout(TEST_DEADLINE, running.task)
+                    .await
+                    .expect("guard runner did not settle")
+            })
+            .unwrap();
         let lines = running.lines.lock().unwrap().clone();
         (result, lines)
     }
@@ -120,8 +129,10 @@ impl Runner {
 /// Blocks until the runner has queued its request (it writes the file before it waits for an admit).
 fn wait_for_request(dir: &Path) {
     let file = dir.join(format!("{ID}.request.json"));
+    let deadline = Instant::now() + TEST_DEADLINE;
     while !file.exists() {
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(Instant::now() < deadline, "guard runner did not enqueue");
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -129,6 +140,7 @@ fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "admission.lock")
         .collect();
     names.sort();
     names
@@ -172,6 +184,36 @@ fn an_abort_cancels_a_queued_request_with_an_answer_and_removes_its_files() {
     assert_eq!(
         lines.last().unwrap(),
         &json!({ "text": "cancelled before admission", "is_error": true })
+    );
+    assert_eq!(names_in(&dir), ["daemon.json"]);
+}
+
+#[test]
+fn the_remote_runner_claims_dispatch_if_the_queue_turns_off() {
+    use crate::processes::files::{Heartbeat, write_heartbeat};
+
+    let world = world();
+    fresh_heartbeat(&world);
+    let dir = processes(&world);
+    let runner = Runner::new(&world);
+    let running = runner.start(&json!({ "id": ID, "command": "echo claimed" }));
+    wait_for_request(&dir);
+    assert_eq!(recorded_request(&world)["claim_dispatch"], true);
+    write_heartbeat(
+        &dir,
+        &Heartbeat {
+            enabled: false,
+            sessions: 1.0,
+            at_ms: NOW.parse::<f64>().unwrap() * 1000.0,
+            host: crate::processes::measure::HostLoad::Unsampled,
+        },
+    )
+    .unwrap();
+    let (result, lines) = runner.finish(running);
+    result.unwrap();
+    assert_eq!(
+        lines.last().unwrap(),
+        &json!({ "text": "claimed\nexit code: 0", "is_error": false })
     );
     assert_eq!(names_in(&dir), ["daemon.json"]);
 }

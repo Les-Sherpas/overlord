@@ -26,7 +26,7 @@ use crate::guard::facts::{facts_of, protected_branches};
 use crate::guard::session::identity;
 use crate::processes::files::{self, port_of, processes_dir, valid_id};
 use crate::processes::host::leads_group;
-use crate::processes::queue::{FileQueue, Queue as _, RemoteQueue};
+use crate::processes::queue::{Availability, FileQueue, Queue as _, RemoteQueue};
 use crate::processes::runner::{Outcome, Params, RunnerDeps, Update, answer_text, run_process};
 
 fn read_request(
@@ -295,7 +295,8 @@ pub(crate) async fn run_process_request(
 
 /// Whether overlordd's queue is on, as overlordd answers; the reply is `{"queueing": bool}`.
 fn guard_queueing(ctx: &Ctx) -> Output {
-    Output::Json(json!({ "queueing": remote_queue(&ctx.env).queueing() }))
+    let on = remote_queue(&ctx.env).availability() != Availability::Off;
+    Output::Json(json!({ "queueing": on }))
 }
 
 /// Cancel a request still outstanding when the session ends (stdin: `{"id": …}`), on overlordd's queue.
@@ -384,6 +385,7 @@ fn queued_request(ctx: &Ctx, at: f64) -> Result<files::Request, Error> {
         ticket,
         workspace: key,
         on_move: on_move_of("guard queue-request", ctx.args.str("on-move"))?,
+        claim_dispatch: !service && ctx.args.flag("claim-dispatch"),
     })
 }
 
@@ -460,7 +462,7 @@ fn guard_queue_mark(ctx: &Ctx) -> Result<Output, Error> {
     } else if ctx.args.flag("cancel") {
         queue.cancel(&id);
     } else if ctx.args.flag("remove") {
-        queue.remove(&id);
+        return Ok(Output::Json(json!({ "ok": queue.remove_confirmed(&id) })));
     } else if let Some(lines) = ctx.args.str("output") {
         let tail: Vec<String> = serde_json::from_str(lines).map_err(|e| {
             Error::refused(format!(
@@ -477,10 +479,24 @@ fn guard_queue_mark(ctx: &Ctx) -> Result<Output, Error> {
     Ok(Output::Json(json!({ "ok": true })))
 }
 
-/// `guard queue-on`, on overlordd: whether its heartbeat says the queue is on.
-fn guard_queue_on(ctx: &Ctx) -> Result<Output, Error> {
+/// `guard queue-claim`, on overlordd: the authoritative answer when an enrolled runner cannot see admission.
+fn guard_queue_claim(ctx: &Ctx) -> Result<Output, Error> {
+    let queue = file_queue(ctx)?;
+    let id = queue_id(ctx)?;
+    own_request(ctx, &queue, &id)?;
+    let dispatch = queue
+        .claim_dispatch(&id)
+        .ok_or_else(|| Error::internal(format!("could not claim dispatch for {id}")))?;
     Ok(Output::Json(
-        json!({ "queueing": file_queue(ctx)?.queueing() }),
+        serde_json::to_value(dispatch).map_err(Error::internal)?,
+    ))
+}
+
+/// `guard queue-on`, on overlordd: its heartbeat and the dispatch protocol this daemon supports.
+fn guard_queue_on(ctx: &Ctx) -> Result<Output, Error> {
+    let on = file_queue(ctx)?.availability() != Availability::Off;
+    Ok(Output::Json(
+        json!({ "queueing": on, "claim_dispatch": true }),
     ))
 }
 
@@ -569,6 +585,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::int("port"),
             Opt::flag("service"),
             Opt::string("on-move"),
+            Opt::flag("claim-dispatch"),
         ],
         Handler::sync(|ctx| guard_queue_request(&ctx)),
     )?;
@@ -591,6 +608,13 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
             Opt::string("output"),
         ],
         Handler::sync(|ctx| guard_queue_mark(&ctx)),
+    )?;
+    registry.add_hidden(
+        "guard queue-claim",
+        LeafKind::Keyed,
+        "on overlordd: claim dispatch for an enrolled request when admission is unavailable",
+        vec![Opt::string("id").required()],
+        Handler::sync(|ctx| guard_queue_claim(&ctx)),
     )?;
     registry.add_hidden(
         "guard queue-on",
