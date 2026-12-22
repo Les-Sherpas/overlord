@@ -46,7 +46,14 @@ export function ItemSlot({
   const register = items?.register;
   const drop = items?.drop;
   useEffect(() => register?.(kind, { close: onClose, select: onSelect }), [register, kind]);
-  useEffect(() => () => drop?.(kind), [drop, kind]);
+  useEffect(
+    () => () => {
+      // The selected row has no tab after cleanup, including during StrictMode's effect replay.
+      opened.current = null;
+      drop?.(kind);
+    },
+    [drop, kind],
+  );
   // Effect events read the dock's latest calls, so the effect below runs on the row's changes alone, never on the dock's.
   const sync = useEffectEvent((id: string, open: boolean) => {
     const item = { channels, id, key: itemTabOf(kind, id), kind, title };
@@ -69,7 +76,7 @@ export function ItemSlot({
     } else if (before !== null) {
       closeTab(before);
     }
-  }, [selected, title, channelsKey, inShell]);
+  }, [selected, title, channelsKey, inShell, drop, kind]);
   if (items === null) {
     return children;
   }

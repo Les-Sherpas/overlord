@@ -494,12 +494,17 @@ describe("prompt tabs", () => {
     expect(run([openPrompt("Ann", "sheet")]).sheetOpen).toBe(true);
   });
 
-  it("closing the shown prompt shows the Dashboard; closing another leaves the shown tab", () => {
-    const both = run([openPrompt("Ann"), openPrompt("Bob")]);
-    expect(dockReducer(both, { key: "prompt:Bob", type: "close-prompt" }).active).toBe("dashboard");
+  it("keeps Full screen when closing a background prompt but leaves it when closing the shown prompt", () => {
+    const both = run([
+      openPrompt("Ann"),
+      openPrompt("Bob"),
+      { fill: true, full: true, type: "set-full" },
+    ]);
     const other = dockReducer(both, { key: "prompt:Ann", type: "close-prompt" });
-    expect(other.active).toBe("prompt:Bob");
-    expect(other.prompts).toEqual(["Bob"]);
+    expect(other).toMatchObject({ active: "prompt:Bob", full: true, prompts: ["Bob"] });
+
+    const closed = dockReducer(other, { key: "prompt:Bob", type: "close-prompt" });
+    expect(closed).toMatchObject({ active: "dashboard", full: false, prompts: [] });
   });
 
   it("remembers its sessions across a reload, once each, and a dock stored before them has none", () => {

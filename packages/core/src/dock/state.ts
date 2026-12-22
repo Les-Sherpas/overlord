@@ -587,6 +587,7 @@ export function dockReducer(state: DockState, action: DockAction): DockState {
       return {
         ...state,
         active: state.active === action.key ? "dashboard" : state.active,
+        full: state.active === action.key ? false : state.full,
         prompts: state.prompts.filter((session) => promptTabOf(session) !== action.key),
       };
     case "open-screen": {
