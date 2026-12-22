@@ -219,11 +219,12 @@ export function SchedulesPage({
   }, [shown]);
   useLayoutEffect(() => {
     for (const { awaitingList, editor } of editors.values()) {
-      if (awaitingList !== null) {
-        editor?.rebaseEnabled(awaitingList.schedule.enabled);
+      if (awaitingList !== null && editor !== undefined) {
+        const listed = mine.schedules.find(({ name }) => name === awaitingList.schedule.name);
+        editor.rebaseEnabled((listed ?? awaitingList.schedule).enabled);
       }
     }
-  }, [editors]);
+  }, [editors, mine.schedules]);
   useLayoutEffect(() => {
     setEditors((was) => {
       let next: Map<string, OpenEditor> | undefined;

@@ -524,6 +524,13 @@ describe("the new schedule form", () => {
     await user.type(screen.getByLabelText("When"), "every weekday at 9am");
   }
 
+  async function submit(user: ReturnType<typeof userEvent.setup>, container: HTMLElement) {
+    await user.click(within(container).getByRole("button", { name: "Explain" }));
+    const save = within(container).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+  }
+
   it("keeps Save off until the preview matches the text, and again once the text changes", async () => {
     const user = userEvent.setup();
     renderSchedules({ shown: "new" });
@@ -790,17 +797,11 @@ describe("the new schedule form", () => {
       );
       await screen.findByRole("link", { name: PAUSED.title });
       await fill(user);
-      const submit = async (container: HTMLElement) => {
-        await user.click(within(container).getByRole("button", { name: "Explain" }));
-        const save = within(container).getByRole("button", { name: "Save" });
-        await waitFor(() => expect(save).toHaveProperty("disabled", false));
-        await user.click(save);
-      };
       const draft = screen.getByRole("tabpanel", { name: "New schedule" });
       if (enabled) {
         await user.click(within(draft).getByRole("switch", { name: "Start enabled" }));
       }
-      await submit(draft);
+      await submit(user, draft);
 
       const panel = await screen.findByRole("tabpanel", { name: created.title });
       expect(
@@ -836,7 +837,11 @@ describe("the new schedule form", () => {
         if (edit === "after acknowledgement") {
           await openEdit();
         }
-        await submit(panel);
+        expect(within(panel).getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+          "ariaChecked",
+          String(enabled),
+        );
+        await submit(user, panel);
         const write = () =>
           calls.find(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
         await waitFor(() => expect(write()).toBeDefined());
@@ -847,6 +852,109 @@ describe("the new schedule form", () => {
       }
     },
   );
+
+  it("keeps an explicit switch choice when sequential acknowledgements match and then disagree", async () => {
+    const user = userEvent.setup();
+    const pause = holdResponse();
+    const update = holdResponse();
+    const pauseRefresh = holdResponse<void>();
+    const stale = schedulesList([PAUSED]);
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const updated = { ...created, title: "Stored digest" };
+    let onRead: (() => void) | undefined;
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "GET /api/schedules": () => {
+          onRead?.();
+          return stale;
+        },
+        "POST /api/schedules": () => created,
+        "POST /api/schedules/:name/pause": () => pause.pending,
+        "PUT /api/schedules/:name": () => update.pending,
+      },
+    );
+    await screen.findByRole("link", { name: PAUSED.title });
+    await fill(user);
+    await submit(user, screen.getByRole("tabpanel", { name: "New schedule" }));
+
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    await user.click(await within(panel).findByRole("button", { name: "Pause" }));
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    const form = within(panel);
+    const title = form.getByLabelText("Title");
+    await user.click(form.getByRole("switch", { name: "Start enabled" }));
+    await submit(user, panel);
+    await waitFor(() =>
+      expect(calls.find(({ method }) => method === "PUT")?.body).toMatchObject({ enabled: false }),
+    );
+    await user.type(title, " draft");
+
+    await act(async () => {
+      onRead = () => pauseRefresh.finish();
+      pause.finish({ ...created, enabled: false });
+      await pauseRefresh.pending;
+    });
+    expect(form.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+
+    update.finish(updated);
+    await form.findByRole("button", { name: "Save" });
+    expect(form.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    expect(form.getByLabelText("Title")).toHaveProperty("value", "Digest draft");
+    await user.click(form.getByRole("button", { name: "Cancel" }));
+
+    const settled = await screen.findByRole("tabpanel", { name: updated.title });
+    expect(within(settled).getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(within(table()).queryByText(updated.title)).toBeNull();
+  });
+
+  it("uses the first listed row over a create fallback arriving in the same commit", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const creation = holdResponse();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const listed = { ...created, enabled: false };
+    const calls = serveSchedules({ "POST /api/schedules": () => creation.pending });
+    const { rerender } = render(<Harness shown="new" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <SidebarProvider>{children}</SidebarProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await fill(user);
+    await submit(user, document.body);
+    await waitFor(() =>
+      expect(calls.some(({ method, path }) => method === "POST" && path === "/api/schedules")).toBe(
+        true,
+      ),
+    );
+    await user.type(screen.getByLabelText("Title"), " draft");
+
+    await act(async () => {
+      creation.finish(created);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      rerender(<Harness schedules={[listed]} shown="new" />);
+    });
+    expect(row(created.title).textContent).toContain("paused");
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    expect(screen.getByLabelText("Title")).toHaveProperty("value", "Digest draft");
+
+    rerender(<Harness schedules={[created]} shown="new" />);
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+  });
 
   it("returns to the latest acknowledged schedule when canceling a newer draft before list catch-up", async () => {
     const user = userEvent.setup();

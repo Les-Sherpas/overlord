@@ -40,6 +40,7 @@ export type ScheduleFormState = {
 
 type EditorState = {
   readonly draft: ScheduleDraft;
+  readonly enabledTouched: boolean;
   readonly preview: Preview | null;
   readonly reading: { readonly text: string } | null;
   readonly refusal: { readonly text: string; readonly error: string } | null;
@@ -51,7 +52,7 @@ type EditorState = {
 /** One form's state, held by its open item when moving the view would otherwise unmount it. */
 export type ScheduleEditor = {
   readonly acknowledge: (saved: UserSchedule, order: number) => void;
-  /** Follow an acknowledged fallback's enabled value unless the draft changed it. */
+  /** Follow the enabled value until the form's switch has been explicitly set. */
   readonly rebaseEnabled: (enabled: boolean) => void;
   readonly read: () => EditorState;
   readonly update: (change: Partial<EditorState>) => void;
@@ -69,6 +70,7 @@ export function createScheduleEditor(
 ): ScheduleEditor {
   let state: EditorState = {
     draft: draftOf(schedule),
+    enabledTouched: false,
     preview: null,
     reading: null,
     refusal: null,
@@ -76,22 +78,16 @@ export function createScheduleEditor(
     saving: false,
     schedule,
   };
-  let enabledSeed = state.draft.enabled;
   const listeners = new Set<() => void>();
   const editor: ScheduleEditor = {
     acknowledge: (saved, order) => {
       const created = state.schedule === null;
-      if (created) {
-        enabledSeed = saved.enabled;
-      }
       editor.update({ schedule: saved });
       onAcknowledged?.(saved, editor, created, order);
     },
     read: () => state,
     rebaseEnabled: (enabled) => {
-      const previous = enabledSeed;
-      enabledSeed = enabled;
-      if (state.draft.enabled === previous && previous !== enabled) {
+      if (!state.enabledTouched && state.draft.enabled !== enabled) {
         editor.update({ draft: { ...state.draft, enabled } });
       }
     },
@@ -201,7 +197,13 @@ export function useScheduleForm({
     },
     saveError,
     saving,
-    set: (change) => editor.update({ draft: { ...editor.read().draft, ...change } }),
+    set: (change) => {
+      const current = editor.read();
+      editor.update({
+        draft: { ...current.draft, ...change },
+        enabledTouched: current.enabledTouched || change.enabled !== undefined,
+      });
+    },
     stale: preview !== null && !previewFresh(preview, draft.when),
   };
 }
