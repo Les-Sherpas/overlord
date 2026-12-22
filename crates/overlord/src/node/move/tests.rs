@@ -1219,7 +1219,10 @@ async fn a_local_home_reopened_during_copy_is_neither_bounced_nor_placed_remotel
         local.specs.is_empty(),
         "the move must not recover into the new home"
     );
-    assert!(laptop.rpc.lock().unwrap().specs.is_empty());
+    assert_eq!(
+        laptop.rpc.lock().unwrap().specs,
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(rig.links.placed.get("S"), None);
     assert_eq!(rig.lease_holder(), None);
 }

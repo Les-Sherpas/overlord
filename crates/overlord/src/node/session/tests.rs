@@ -793,7 +793,7 @@ async fn kill_and_quiet_return_the_same_backend_stop_error() {
     ));
     assert_eq!(killed.await, failure);
     assert_eq!(waiting.await, failure);
-    assert!(node.sent.events().is_empty());
+    assert_eq!(node.sent.events(), [] as [(String, u64, &str); 0]);
 }
 
 #[tokio::test]
