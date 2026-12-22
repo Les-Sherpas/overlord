@@ -2,8 +2,17 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
-## [17.9.0](https://github.com/Les-Sherpas/overlord/compare/v17.8.2...v17.9.0) (2026-12-22)
+## [17.9.1](https://github.com/Les-Sherpas/overlord/compare/v17.8.2...v17.9.1) (2026-12-22)
 
+
+### Bug Fixes
+
+* Show how to resume a stopped session without replacing the conversation. ([#472](https://github.com/Les-Sherpas/overlord/issues/472)) ([cb46b16](https://github.com/Les-Sherpas/overlord/commit/cb46b16ed84bd069e696b095daacfb93e237fff4))
+* **packaging:** pin OMP 19.8.6-spare.3 ([#471](https://github.com/Les-Sherpas/overlord/issues/471)) ([f4ee8c2](https://github.com/Les-Sherpas/overlord/commit/f4ee8c2802be40c43dc1231af2ad54f0aaae85f8))
+* **release:** verify exact tag refs before and after the cut ([#470](https://github.com/Les-Sherpas/overlord/issues/470)) ([1375d25](https://github.com/Les-Sherpas/overlord/commit/1375d2565341871d1ec86099c9b18a31b12f50a3))
+* **watchers:** run the exact configured OMP model ([#448](https://github.com/Les-Sherpas/overlord/issues/448)) ([0f0ba98](https://github.com/Les-Sherpas/overlord/commit/0f0ba9856bd0a2fa6811724f72e32d9f1f72bc06))
+
+### Carried forward from the unpublished 17.9.0 candidate
 
 ### Features
 
