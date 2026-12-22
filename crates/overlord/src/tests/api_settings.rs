@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use crate::api::setup::CatalogFn;
 use crate::api::{ApiDeps, Verbs};
-use crate::catalog::CatalogEntry;
 use crate::config::row::{VALUE, is_changed, visible_rows};
 use crate::config::settings;
 use crate::secrets::age::tests::throwaway_recipient;
@@ -97,16 +96,14 @@ fn api(setup: Setup) -> Api {
     let catalog: CatalogFn = Arc::new(move || {
         *reads.lock().unwrap() += 1;
         Box::pin(async {
-            Ok(vec![
-                CatalogEntry {
-                    thinking: vec!["low".to_owned()],
-                    ..CatalogEntry::new("p", "a")
-                },
-                CatalogEntry {
-                    supports_tool_choice: false,
-                    ..CatalogEntry::new("q", "b")
-                },
-            ])
+            Ok(crate::catalog::parse(
+                r#"{"models":[
+                    {"provider":"p","id":"a:batch","thinking":["low","not-an-effort"]},
+                    {"provider":"q","id":"b","thinking":null,"compat":{"supportsToolChoice":false}},
+                    {"provider":"mimic","id":"one"}
+                ]}"#,
+            )
+            .unwrap())
         })
     });
     match &setup.agent_dir {
@@ -1150,11 +1147,14 @@ async fn a_bad_scope_is_400_and_a_bad_name_409_neither_echoing_the_value() {
 async fn models_reads_the_catalog_once_a_minute() {
     let a = api(Setup::default());
     let first = a.call(Method::GET, "/models", None, false).await;
-    assert_eq!(
-        first.json(),
-        json!({"models": ["p/a", "q/b"], "no_tool_choice": ["q/b"]})
-    );
-    a.call(Method::GET, "/models", None, false).await;
+    let expected = json!({
+        "models": ["p/a:batch", "q/b", "mimic/one"],
+        "no_tool_choice": ["q/b"],
+        "thinking": {"p/a:batch": ["low"], "mimic/one": ["low", "medium", "high", "xhigh", "max"]},
+    });
+    assert_eq!(first.json(), expected);
+    let cached = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(cached.json(), expected);
     assert_eq!(*a.catalog_reads.lock().unwrap(), 1);
     a.clock.advance(Duration::from_secs(61));
     a.call(Method::GET, "/models", None, false).await;

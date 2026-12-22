@@ -1,4 +1,4 @@
-import type { SettingRow } from "@overlord/api/client/types.gen";
+import type { Models, SettingRow } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { modelsQuery } from "@overlord/api/models";
 import { useQuery } from "@tanstack/react-query";
@@ -17,10 +17,26 @@ function emptySays(row: SettingRow, inherited: string | null): string {
     : `Default: ${modelName(row.default)}`;
 }
 
+/** Retain a watcher effort only when both IDs advertise it and the resulting ID is not a different literal model. */
+function watcherPick(stored: string, next: string, catalog: Models | undefined): string {
+  const suffix = levelOf(stored);
+  if (suffix === "" || catalog === undefined || catalog.models.includes(stored)) {
+    return next;
+  }
+  const base = stored.slice(0, -suffix.length);
+  const effort = suffix.slice(1);
+  const candidate = `${next}${suffix}`;
+  return catalog.thinking?.[base]?.includes(effort) &&
+    catalog.thinking[next]?.includes(effort) &&
+    !catalog.models.includes(candidate)
+    ? candidate
+    : next;
+}
+
 /**
  * A model id's state: picked from the catalog's models (`GET /api/models`), the row's explicit Off where it has one, or
- * typed in full, a `:level` suffix included. Picking a listed model keeps the current `:level`, as the panel's picker
- * did, and writes it at once, as a switch or a choice does; typing one sets it, and `submit` writes what was typed.
+ * typed in full, a `:level` suffix included. A listed pick is written at once, as a switch or a choice is. It retains
+ * the current `:level`, except for watchers when the catalog does not support carrying it. `submit` writes typed text.
  * `revert` puts back the stored id; an emptied field shows the model it falls back to. A typed id the list does not
  * hold is said before Save (`hint`), since the row's session restarts on it. `picked`: the field holds the last pick,
  * already sent, so the view offers Save for it only once that write is refused.
@@ -68,9 +84,15 @@ export function useModelField({
     named: value === "" || value === off ? null : modelName(value),
     off,
     placeholder: emptySays(row, inherited),
-    /** A model picked from the list keeps the current `:level` and is written at once; Off too. Typed text waits. */
+    /** A model picked from the list is written at once; Off too. Typed text waits. */
     pick: (next: string, fromList: boolean) => {
-      const v = fromList && next !== off ? `${next}${levelOf(stored)}` : next;
+      let v = next;
+      if (fromList && next !== off) {
+        v =
+          row.id === "watchers.model"
+            ? watcherPick(stored, next, models.data)
+            : `${next}${levelOf(stored)}`;
+      }
       setTyped(v);
       if (!fromList) {
         setSent(null);

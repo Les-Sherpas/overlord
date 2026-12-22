@@ -464,10 +464,11 @@ export function history(sealed: Sealed): string {
   return capitalised([...changes, read].join(" · "));
 }
 
-/** Model rows with a default of their own, not the main session's: the fallback, and the model that orders commands. */
+/** Model rows that use their own backend default, not the main session's model, when empty. */
 const OWN_DEFAULT: Readonly<Record<string, true>> = {
   "footprint.model": true,
   "model.fallback": true,
+  "watchers.model": true,
 };
 
 /**

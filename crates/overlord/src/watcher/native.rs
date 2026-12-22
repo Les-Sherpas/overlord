@@ -85,6 +85,14 @@ struct Frame {
     body: Value,
 }
 
+/// Effort suffixes that the exact gateway can interpret rather than treating as part of a literal model ID.
+pub(crate) fn is_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+    )
+}
+
 fn read_reply(model: &str, bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() > MAX_REPLY_BYTES {
         return Err("OMP reply exceeds the watcher output limit".to_owned());
@@ -112,13 +120,9 @@ fn read_reply(model: &str, bytes: &[u8]) -> Result<Value, String> {
     }
     let answered_model = body.get("model").and_then(Value::as_str);
     // Exact stdio splits only OMP's canonical THINKING_EFFORTS, never literal suffixes such as :batch.
-    let matched_effort = model.rsplit_once(':').is_some_and(|(base, suffix)| {
-        answered_model == Some(base)
-            && matches!(
-                suffix,
-                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
-            )
-    });
+    let matched_effort = model
+        .rsplit_once(':')
+        .is_some_and(|(base, suffix)| answered_model == Some(base) && is_effort(suffix));
     if answered_model != Some(model) && !matched_effort {
         return Err("OMP gateway answered with a different model".to_owned());
     }

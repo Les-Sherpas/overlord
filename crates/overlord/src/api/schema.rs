@@ -1586,11 +1586,14 @@ pub struct SettingsSection {
     pub lead: String,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Models {
     pub models: Vec<String>,
     /// The enabled models whose provider cannot force a tool call; still offered, marked "validated after the call"
     pub no_tool_choice: Vec<String>,
+    /// Watcher effort suffixes, by exact model ID. An absent key advertises no supported effort.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub thinking: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
