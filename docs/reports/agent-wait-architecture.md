@@ -1,19 +1,21 @@
 # Agent wait architecture audit
 
-**Baseline:** `0d985e31e004c331dbedc52cf85e6d695fc764d2` on `main`. Relative source links use line
-numbers from that revision. This is a source audit, not a change to runtime behavior or a report of
-production incidents. Independent reviewers checked the three findings and the cited assertions;
-those tests were read, not run.
+**Baseline:** [`0d985e31e004c331dbedc52cf85e6d695fc764d2`](https://github.com/Les-Sherpas/overlord/tree/0d985e31e004c331dbedc52cf85e6d695fc764d2)
+on `main`. Line ranges in relative source links refer to that revision. This is a source audit, not
+a change to runtime behavior or a report of production incidents. Independent reviewers checked the
+three findings and the cited assertions; those tests were read, not run.
 
 ## Findings, in priority order
 
 ### High: the ticket dependency graph covers one declaration path
 
-[`task_deps::link`](../../crates/overlord/src/store/task_deps.rs#L49-L131) validates both tickets in
-one workspace, requires live endpoints, rejects duplicates, and checks reverse reachability inside
-an immediate SQLite transaction. Self-wait is the length-one case of the same acyclicity invariant;
-the [store test](../../crates/overlord/src/store/task_deps.rs#L288-L323) asserts length one, two, and
-three. Concurrent ordinary declarations through this store path serialize the check and write.
+[`task_deps::declare`](https://github.com/Les-Sherpas/overlord/blob/0d985e31e004c331dbedc52cf85e6d695fc764d2/crates/overlord/src/store/task_deps.rs#L78-L131)
+validates both tickets in one workspace, requires live endpoints, rejects duplicates, and checks
+reverse reachability inside an [immediate SQLite transaction](../../crates/overlord-db/src/lib.rs#L423-L435).
+Self-wait is the length-one case of the same acyclicity invariant; it is refused before opening the
+transaction. The [store test](../../crates/overlord/src/store/task_deps.rs#L288-L323) asserts
+refusal of length-one, length-two, and length-three cycles. Concurrent ordinary declarations
+through this store path serialize the graph check and write.
 
 The `ticket-closed` catalog watcher checks whether a named ticket is still open. Both watched
 blocker and watched park admit `NotYet`, persist a blocker row, and do not enter that graph. A ticket
@@ -43,7 +45,7 @@ between settlement and send has the same gap. The migration-specific scan is not
 Merge-slot events have a separate journal, and reconcile's `lost-wake` case diagnoses a stalled
 holder only after a **positive** prior wake stamp. Neither replays failed normal delivery. Intentionally
 quiet exits, such as closing the waiter before the dependency resolves, must remain quiet.
-[Native/probe/dependency](../../crates/overlord/src/idleness/engine.rs#L977-L1001) ·
+[Native terminal transition](../../crates/overlord/src/idleness/engine.rs#L977-L1001) ·
 [probe and dependency transitions](../../crates/overlord/src/idleness/engine.rs#L1219-L1340) ·
 [migration](../../crates/overlord/src/idleness/engine.rs#L541-L556) ·
 [reconcile](../../crates/overlord/src/swarm/reconcile.rs#L354-L373) ·
@@ -88,7 +90,8 @@ The supervisor's red-check timeout audit is a separate narrow guard, not a gener
 | --- | --- | --- |
 | Ticket dependency, native wait, watched park/probe | Workspace ticket identity, link/card, target and applicable due time. Daemon reads stored facts, observes external facts or runs an admitted probe; terminal result releases the hold. | A due time is not a universally enforced deadline. Closing the waiter can intentionally cancel silently. Native settlement and positive delivery are different facts. |
 | Plain park and hand-clear | Ticket/card; user or an authorized actor releases it. | The ordinary scheduler cannot infer when the user has done the work. Panel and CLI persistence agree; their wake behavior differs. |
-| Question or explicit message wait | Question record or per-session message-wait state; user answer or a matching incoming message/expiry resumes the session. | The actor being asked is an external input, not a mandatory agent edge. An answer or message uses a different delivery path from a blocker. |
+| Question | Overlord records a user question; its CLI tells the caller to end the turn and expect an answer message. [Question binding](../../crates/overlord/src/cli/question.rs#L139-L153) | User decision, not a mandatory agent edge. |
+| Ordinary peer IRC | Send the request and end the turn; Overlord's contract is that a later peer message can wake the session. There is no ticket blocker for the peer's turn. [Declared behavior](https://github.com/Les-Sherpas/overlord/blob/0d985e31e004c331dbedc52cf85e6d695fc764d2/crates/overlord/src/cli/tree.rs#L223-L229) | Distinct from any optional recipient-side OMP message wait. Recipient-side matching, persistence, and expiry are not established by this repository audit. |
 | Slot/review, approval, CI, release and external run | Slot/review/check facts or external run identity. Merge and approval policies decide when actions become available; observers read terminal outcomes. | A wait must not bypass owner approval, current-head CI or Écluse. A notification of tooling readiness is not a merge authorization. |
 | Local jobs and `run_process` | Runtime job/agent observation, plus a durable `local-jobs-done` card when declared. | A foreground tool retaining a live child is not a durable agent park. Active jobs protect against the stalled-output recovery heuristic; this does not prove scheduler fairness. |
 
