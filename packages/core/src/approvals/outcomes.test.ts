@@ -37,6 +37,37 @@ function node(over: Partial<NodeApproval> = {}): NodeApproval {
 }
 
 describe("approvalOutcomes", () => {
+  it("reports a later refusal even after displaying the node's receipt", () => {
+    const waiting = approvalOutcomes(null, [], [node()]);
+    const sent = approvalOutcomes(waiting.live, [], [node({ state: "approved" })]);
+    expect(sent.outcomes.map((o) => o.key)).toEqual(["node:nd_1/ap_1:approved"]);
+    const refused = approvalOutcomes(sent.live, [], [node({ state: "refused" })]);
+    expect(refused.outcomes.map((o) => [o.key, o.kind, o.body])).toEqual([
+      [
+        "node:nd_1/ap_1:refused",
+        "warning",
+        "laptop refused the run. It did not run on this answer.",
+      ],
+    ]);
+    expect(approvalOutcomes(refused.live, [], [node({ state: "refused" })]).outcomes).toEqual([]);
+  });
+
+  it("reports local cancellation after the node's receipt without saying the command ran", () => {
+    const waiting = approvalOutcomes(null, [], [node()]);
+    const sent = approvalOutcomes(waiting.live, [], [node({ state: "approved" })]);
+    const cancelled = approvalOutcomes(sent.live, [], [node({ state: "cancelled" })]);
+    expect(cancelled.outcomes.map((o) => [o.key, o.kind, o.body])).toEqual([
+      [
+        "node:nd_1/ap_1:cancelled",
+        "info",
+        "Local confirmation on laptop did not complete. The command did not run.",
+      ],
+    ]);
+    expect(approvalOutcomes(cancelled.live, [], [node({ state: "cancelled" })]).outcomes).toEqual(
+      [],
+    );
+  });
+
   it("tells what came of an approval that was waiting and has been answered", () => {
     const waiting = approvalOutcomes(null, [user()], [node()]);
     expect([...waiting.live.keys()]).toEqual(["user:3", "node:nd_1/ap_1"]);
