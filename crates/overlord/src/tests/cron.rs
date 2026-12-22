@@ -656,22 +656,168 @@ fn insert_cron(db: &Db, name: &str, action: &str) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_recreated_user_schedule_can_fire_with_a_predecessors_job_still_pending() {
-    use crate::cron::user::{self, Author, RepoLookup, ScheduleDraft};
-    use overlord_core::exec::FakeExec;
-
-    let fx = Fx::new();
-    let draft = ScheduleDraft {
+fn digest_draft(name: &str) -> crate::cron::user::ScheduleDraft {
+    crate::cron::user::ScheduleDraft {
         title: "Digest".to_owned(),
-        name: Some("digest".to_owned()),
+        name: Some(name.to_owned()),
         schedule: "* * * * *".to_owned(),
         profile: "documentalist".to_owned(),
         model: None,
         prompt: "Summarise the work.".to_owned(),
         repo: None,
         enabled: true,
+    }
+}
+
+#[tokio::test]
+async fn stale_timer_cannot_fire_or_advance_an_edited_or_recreated_user_schedule() {
+    use crate::cron::user::{self, Author, RepoLookup, ScheduleChange};
+    use overlord_core::exec::FakeExec;
+
+    let fx = Fx::new();
+    let exec = FakeExec::new();
+    let repos = RepoLookup {
+        exec: &exec,
+        env: &fx.world.env,
     };
+    let edited = digest_draft("edited");
+    let recreated = digest_draft("recreated");
+    for draft in [&edited, &recreated] {
+        user::add(&fx.db, repos, KEY, draft, &Author::User, T0).unwrap();
+    }
+    assert_eq!(fx.apply(), 2);
+    let old_due = fx.stored("recreated")[0].unwrap();
+    let schedule = "1 * * * *";
+    let edited_due = trigger(schedule)
+        .unwrap()
+        .next_epoch(old_due, None)
+        .unwrap();
+    assert!(edited_due > old_due);
+    user::edit(
+        &fx.db,
+        repos,
+        KEY,
+        "edited",
+        &ScheduleChange {
+            schedule: Some(schedule.to_owned()),
+            ..ScheduleChange::default()
+        },
+        &Author::User,
+        T0,
+    )
+    .unwrap();
+    user::remove(&fx.db(), KEY, "recreated").unwrap();
+    user::add(&fx.db, repos, KEY, &recreated, &Author::User, T0).unwrap();
+
+    // A reconciler can already have stored the new timers even though this scheduler has not read its feed.
+    reconcile(&fx.db(), &fx.scheduler(), T0).unwrap();
+    assert_eq!(fx.stored("edited"), [Some(edited_due)]);
+    assert_eq!(fx.stored("recreated"), [Some(old_due)]);
+    fx.sched.tick(old_due).await;
+    none(&fx.queued());
+    assert_eq!(fx.stored("edited"), [Some(edited_due)]);
+    assert_eq!(fx.stored("recreated"), [Some(old_due)]);
+    for name in ["edited", "recreated"] {
+        let row = crate::cron::row::get_row(&fx.db(), KEY, name).unwrap();
+        assert_eq!((row.last_run_ts, row.last_status), (None, None));
+    }
+
+    assert_eq!(apply_changes(&fx.db(), &fx.sched, old_due).unwrap(), 3);
+    fx.sched.tick(old_due).await;
+    let queued = fx.queued();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].2["cron"], "recreated");
+
+    fx.sched.tick(edited_due).await;
+    let queued = fx.queued();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[1].2["cron"], "edited");
+
+    let (_, manual_job) = user::run_now(&fx.db, KEY, "edited", &Author::User, &fx.deps())
+        .await
+        .unwrap();
+    let queued = fx.queued();
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[2].0, manual_job);
+    assert_eq!(queued[2].2["cron"], "edited");
+}
+
+#[tokio::test]
+async fn a_due_slot_rechecks_its_expression_in_the_enqueue_transaction() {
+    let fx = Fx::new();
+    let schedule = "* * * * *";
+    let name = "edited";
+    fx.add(name, schedule, "backup.run", &json!({}));
+    fx.apply();
+    let old_due = fx.stored(name)[0].unwrap();
+
+    // Commit a retiming as the cursor advances, after the first row check but before the enqueue transaction.
+    fx.db()
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER retime_due_schedule AFTER UPDATE ON cron_schedule
+             WHEN OLD.name = 'edited' AND NEW.schedule = '* * * * *'
+             BEGIN
+                 UPDATE crons SET schedule = '1 * * * *'
+                 WHERE workspace = NEW.workspace AND name = NEW.name;
+                 INSERT INTO cron_changes (workspace, name) VALUES (NEW.workspace, NEW.name);
+             END;",
+        )
+        .unwrap();
+    fx.sched.tick(old_due).await;
+    none(&fx.queued());
+
+    assert_eq!(apply_changes(&fx.db(), &fx.sched, old_due).unwrap(), 1);
+    let new_due = fx.stored(name)[0].unwrap();
+    assert!(new_due > old_due);
+    fx.sched.tick(new_due).await;
+    assert_eq!(fx.types(), ["backup.run"]);
+}
+
+#[tokio::test]
+async fn a_legacy_user_schedule_fires_its_persisted_slot_with_a_durable_incarnation() {
+    use crate::cron::row::get_row;
+    use crate::cron::user::SCHEDULE_ACTION;
+
+    let fx = Fx::new();
+    let name = "legacy";
+    let schedule = "* * * * *";
+    fx.add(
+        name,
+        schedule,
+        SCHEDULE_ACTION,
+        &json!({
+            "title": "Digest",
+            "profile": "documentalist",
+            "prompt": "Summarise the work."
+        }),
+    );
+    let due = trigger(schedule).unwrap().next_epoch(T0, None).unwrap();
+    fx.leave(name, schedule, due);
+    assert_eq!(
+        get_row(&fx.db(), KEY, name).unwrap().schedule_incarnation,
+        None
+    );
+    reconcile(&fx.db(), &fx.sched, due + 1.0).unwrap();
+    let incarnation = get_row(&fx.db(), KEY, name)
+        .unwrap()
+        .schedule_incarnation
+        .unwrap();
+
+    fx.sched.tick(due + 1.0).await;
+    let queued = fx.queued();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, SCHEDULE_ACTION);
+    assert_eq!(queued[0].2["_schedule_incarnation"], incarnation);
+}
+
+#[tokio::test]
+async fn an_event_can_fire_a_recreated_user_schedule_before_the_feed_applies() {
+    use crate::cron::user::{self, Author, RepoLookup};
+    use overlord_core::exec::FakeExec;
+
+    let fx = Fx::new();
+    let draft = digest_draft("digest");
     let exec = FakeExec::new();
     let repos = RepoLookup {
         exec: &exec,
@@ -684,9 +830,7 @@ async fn a_recreated_user_schedule_can_fire_with_a_predecessors_job_still_pendin
         .unwrap()
         .unwrap();
     user::remove(&fx.db(), KEY, "digest").unwrap();
-    fx.apply();
     user::add(&fx.db, repos, KEY, &draft, &Author::User, T0).unwrap();
-    fx.apply();
     assert_eq!(fx.sched.fire_now("digest").await, 1);
     let queued = fx.queued();
     assert_eq!(queued.len(), 2);

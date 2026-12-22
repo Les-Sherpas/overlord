@@ -45,6 +45,13 @@ pub fn undeletable(source: &str) -> Option<&'static str> {
     }
 }
 
+/// A page's rows, its match count before pagination, and the workspace's indexed row count.
+pub struct Page {
+    pub rows: Vec<StoredDoc>,
+    pub total: usize,
+    pub docs: usize,
+}
+
 /// The workspace's docs matching `filter`, newest first: one page from `offset`, and how many match in all.
 pub fn list(
     db: &Db,
@@ -52,7 +59,7 @@ pub fn list(
     filter: &Filter,
     limit: usize,
     offset: usize,
-) -> Result<(Vec<StoredDoc>, usize), Error> {
+) -> Result<Page, Error> {
     let mut clause = String::from("workspace = ?");
     let mut args: Vec<Box<dyn ToSql>> = vec![Box::new(key.to_owned())];
     if !filter.sources.is_empty() {
@@ -70,24 +77,30 @@ pub fn list(
         clause.push_str(" AND ts <= ?");
         args.push(Box::new(until));
     }
-    let total: i64 = db.conn().query_row(
-        &format!("SELECT count(*) FROM memory_docs WHERE {clause}"),
-        params_from_iter(args.iter().map(AsRef::as_ref)),
-        |r| r.get(0),
-    )?;
+    let (docs, total) = if args.len() == 1 {
+        store::browse_doc_counts(db, key)?
+    } else {
+        let docs = store::indexed_doc_count(db, key)?;
+        let total: i64 = db.conn().query_row(
+            &format!("SELECT count(*) FROM memory_docs WHERE {clause}"),
+            params_from_iter(args.iter().map(AsRef::as_ref)),
+            |r| r.get(0),
+        )?;
+        (docs, usize::try_from(total).unwrap_or(0))
+    };
     args.push(Box::new(i64::try_from(limit).unwrap_or(i64::MAX)));
     args.push(Box::new(i64::try_from(offset).unwrap_or(i64::MAX)));
     let mut stmt = db.conn().prepare(&format!(
         "SELECT id, source, ref, text, tags, ts FROM memory_docs
          WHERE {clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
     ))?;
-    let docs = stmt
+    let rows = stmt
         .query_map(
             params_from_iter(args.iter().map(AsRef::as_ref)),
             store::decode_doc,
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((docs, usize::try_from(total).unwrap_or(0)))
+    Ok(Page { rows, total, docs })
 }
 
 /// `req`'s query through the recall every memory surface shares, reading its full candidate list, then keeping the
@@ -188,28 +201,31 @@ mod tests {
     #[test]
     fn with_no_query_the_newest_rows_come_first_under_the_source_and_time_filter() {
         let (db, key) = seeded();
-        let (all, total) = list(&db, &key, &Filter::default(), 10, 0).unwrap();
-        assert_eq!(total, 3);
+        let all = list(&db, &key, &Filter::default(), 10, 0).unwrap();
+        assert_eq!((all.docs, all.total), (3, 3));
         assert_eq!(
-            all.iter().map(|d| d.source.as_str()).collect::<Vec<_>>(),
+            all.rows
+                .iter()
+                .map(|d| d.source.as_str())
+                .collect::<Vec<_>>(),
             ["retain", "subject", "note"]
         );
         let only = Filter {
             sources: vec![Source::Note, Source::Retain],
             ..Filter::default()
         };
-        let (rows, total) = list(&db, &key, &only, 10, 0).unwrap();
-        assert_eq!((rows.len(), total), (2, 2));
+        let page = list(&db, &key, &only, 10, 0).unwrap();
+        assert_eq!((page.rows.len(), page.total), (2, 2));
         let window = Filter {
             since: Some(15.0),
             until: Some(25.0),
             ..Filter::default()
         };
-        let (rows, _) = list(&db, &key, &window, 10, 0).unwrap();
-        assert_eq!(rows[0].source, "subject");
-        assert_eq!(rows.len(), 1);
-        let (page, total) = list(&db, &key, &Filter::default(), 1, 1).unwrap();
-        assert_eq!((page[0].source.as_str(), total), ("subject", 3));
+        let page = list(&db, &key, &window, 10, 0).unwrap();
+        assert_eq!(page.rows[0].source, "subject");
+        assert_eq!(page.rows.len(), 1);
+        let page = list(&db, &key, &Filter::default(), 1, 1).unwrap();
+        assert_eq!((page.rows[0].source.as_str(), page.total), ("subject", 3));
     }
 
     #[test]
@@ -230,11 +246,12 @@ mod tests {
             since: Some(20.0),
             until: Some(20.0),
         };
-        let (page, total) = list(&db, &key, &filter, 2, 1).unwrap();
-        assert_eq!(total, 3);
-        assert!(page[0].id > page[1].id);
+        let page = list(&db, &key, &filter, 2, 1).unwrap();
+        assert_eq!(page.total, 3);
+        assert!(page.rows[0].id > page.rows[1].id);
         assert_eq!(
-            page.iter()
+            page.rows
+                .iter()
                 .map(|d| (d.reference.as_str(), d.text.as_str(), d.ts))
                 .collect::<Vec<_>>(),
             [
@@ -242,11 +259,13 @@ mod tests {
                 ("2#0", "A note for 2#0", 20.0)
             ]
         );
-        for doc in page {
+        for doc in page.rows {
             assert_eq!(doc.source, "note");
             assert_eq!(doc.tags, ["subject:my-ticket", "session:Ann"]);
         }
-        assert_eq!(list(&db, &key, &filter, 2, 3).unwrap(), (vec![], 3));
+        let empty = list(&db, &key, &filter, 2, 3).unwrap();
+        assert!(empty.rows.is_empty());
+        assert_eq!(empty.total, 3);
     }
 
     #[tokio::test]
@@ -283,7 +302,7 @@ mod tests {
     #[test]
     fn only_a_retained_row_is_deleted_and_a_derived_one_is_refused_with_its_reason() {
         let (db, key) = seeded();
-        let (rows, _) = list(&db, &key, &Filter::default(), 10, 0).unwrap();
+        let rows = list(&db, &key, &Filter::default(), 10, 0).unwrap().rows;
         for row in rows.iter().filter(|d| d.source != "retain") {
             let refused = delete(&db, &key, row.id).unwrap_err();
             assert!(

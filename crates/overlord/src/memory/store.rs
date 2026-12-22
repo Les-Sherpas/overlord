@@ -273,6 +273,35 @@ pub(super) fn decode_doc(row: &Row<'_>) -> rusqlite::Result<StoredDoc> {
     })
 }
 
+fn indexed_count_params(key: &str) -> impl rusqlite::Params {
+    let [a, b, c, d] = Source::ALL.map(Source::as_str);
+    rusqlite::params_from_iter([key, a, b, c, d])
+}
+
+/// Count the workspace's indexed rows, with the same source fence as [`counts`].
+pub(crate) fn indexed_doc_count(db: &Db, key: &str) -> Result<usize, Error> {
+    let count: i64 = db.conn().query_row(
+        "SELECT count(*) FROM memory_docs WHERE workspace = ?1 AND source IN (?2, ?3, ?4, ?5)",
+        indexed_count_params(key),
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// Unfiltered browse sees every row, including historic pins that [`counts`] excludes.
+pub(super) fn browse_doc_counts(db: &Db, key: &str) -> Result<(usize, usize), Error> {
+    let (total, excluded): (i64, i64) = db.conn().query_row(
+        "SELECT count(*), count(CASE WHEN source NOT IN (?2, ?3, ?4, ?5) THEN 1 END)
+         FROM memory_docs WHERE workspace = ?1",
+        indexed_count_params(key),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok((
+        usize::try_from(total - excluded).unwrap_or(0),
+        usize::try_from(total).unwrap_or(0),
+    ))
+}
+
 /// Per source: the workspace's docs and how many of them carry a vector by `model`.
 pub fn counts(
     db: &Db,

@@ -19,7 +19,7 @@ use crate::memory::corpus::Source;
 use crate::memory::embed::{embedder_for, reranker_for};
 use crate::memory::index::open_db;
 use crate::memory::recall::{Hit, Request, Stage};
-use crate::memory::store::StoredDoc;
+use crate::memory::store::{StoredDoc, indexed_doc_count};
 use crate::memory::{Backend, backend, refused_off};
 use crate::store::workspaces::assert_workspace;
 
@@ -149,24 +149,21 @@ async fn memory_read(call: Call, Query(q): Query<MemoryQuery>) -> Result<Reply, 
         }
         Backend::Local => {}
     }
-    let docs: usize = crate::memory::store::counts(&db, &key, None)?
-        .iter()
-        .map(|c| c.1)
-        .sum();
     if query.is_empty() {
-        let (found, total) = browse::list(&db, &key, &filter, limit, offset)?;
-        let rows: Vec<_> = found.iter().map(|d| row(d, None)).collect();
+        let page = browse::list(&db, &key, &filter, limit, offset)?;
+        let rows = page.rows.iter().map(|d| row(d, None)).collect();
         return ok(schema::MemoryPage {
             backend: schema::MemoryBackendName::Local,
             reason: None,
             query: String::new(),
-            docs,
-            total,
+            docs: page.docs,
+            total: page.total,
             vector: None,
             rerank: None,
             rows,
         });
     }
+    let docs = indexed_doc_count(&db, &key)?;
     let request = Request {
         key: key.clone(),
         query: query.clone(),

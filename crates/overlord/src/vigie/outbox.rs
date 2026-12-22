@@ -104,21 +104,32 @@ pub fn ticket_opened(
     enqueue(conn, now, "ticket.opened", &data, None).map(Some)
 }
 
-/// `ticket.closed`: ticket `slug` of `workspace` closed at `closed_ts`. Queued only while Vigie is on; one undelivered row
-/// per ticket, so the close hook and the reconcile pass never pile up the same close.
+/// Queue `ticket.closed` in `conn`'s transaction. With no recorded closure time, use `now` for a new event.
+/// An undelivered close keeps its ID and retry state unless the ticket's record shows a distinct close.
+/// Returns the new row's ID, or `None` if the existing row was kept or Vigie is off.
 pub fn ticket_closed(
     conn: &Connection,
     env: &Env,
     now: f64,
     workspace: &str,
     slug: &str,
-    closed_ts: f64,
+    recorded_closed_ts: Option<f64>,
 ) -> Result<Option<String>, Error> {
     if !config::enabled(env)? {
         return Ok(None);
     }
-    let data = json!({"workspace": workspace, "slug": slug, "closed_ts": closed_ts});
     let key = format!("ticket.closed:{workspace}:{slug}");
+    let already_queued: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM vigie_outbox WHERE coalesce_key = ?1 AND delivered_ts IS NULL
+          AND (?2 IS NULL OR json_extract(payload, '$.closed_ts') = ?2))",
+        params![key, recorded_closed_ts],
+        |r| r.get(0),
+    )?;
+    if already_queued {
+        return Ok(None);
+    }
+    let closed_ts = recorded_closed_ts.unwrap_or(now);
+    let data = json!({"workspace": workspace, "slug": slug, "closed_ts": closed_ts});
     enqueue(conn, now, "ticket.closed", &data, Some(&key)).map(Some)
 }
 
