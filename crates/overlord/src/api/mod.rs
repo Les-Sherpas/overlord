@@ -50,6 +50,7 @@ use crate::swarm::Swarm;
 pub use self::http::{ApiError, Call, Principal, Reply, Shared, Target, ok};
 pub use self::session_auth::WebGuards;
 pub use self::verbs::{ChildVerbs, Ran, Verbs};
+pub(crate) use self::verbs::{VerbAdmission, VerbIntake};
 pub use self::web::WebDeps;
 
 /// The largest body a route takes but the secrets': 64 KiB.
@@ -184,7 +185,18 @@ impl ApiDeps {
         token: impl Into<String>,
         nodes: Arc<crate::node::link::Links>,
     ) -> ApiDeps {
-        let verbs: Arc<dyn Verbs> = Arc::new(ChildVerbs::of(&swarm.env, Arc::clone(&rpc)));
+        Self::with_verb_admission(swarm, rpc, token, nodes, None)
+    }
+
+    fn with_verb_admission(
+        swarm: Swarm,
+        rpc: Arc<dyn Backend>,
+        token: impl Into<String>,
+        nodes: Arc<crate::node::link::Links>,
+        admission: Option<VerbAdmission>,
+    ) -> ApiDeps {
+        let verbs: Arc<dyn Verbs> =
+            Arc::new(ChildVerbs::of(&swarm.env, Arc::clone(&rpc)).with_admission(admission));
         let lavish = Arc::new(Lavish::new(&swarm.env, Arc::clone(&swarm.clock)));
         let started_ts = swarm.clock.now();
         let mcp_probes = Arc::new(crate::mcp_auth::McpProbes::new(
@@ -378,7 +390,11 @@ pub fn serve_app(deps: ApiDeps, commit: Option<&str>) -> Router {
 /// file (enrolled when that home has none), the web app over `db`, the SPA bundle when one is installed, the
 /// footprint runner's running analyses, the MCP analytics `/api/mcp` reports to, and `/healthz` reading omp's last
 /// readiness ([`crate::omp::ready`]).
-pub fn daemon_app(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit daemon composition seams"
+)]
+pub(crate) fn daemon_app(
     swarm: Swarm,
     rpc: Arc<dyn Backend>,
     commit: Option<&str>,
@@ -386,13 +402,14 @@ pub fn daemon_app(
     lavish: Arc<Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
     nodes: Arc<crate::node::link::Links>,
+    admission: Option<VerbAdmission>,
 ) -> Result<DaemonApp, Error> {
     let dir = overlord_core::state::StateDir::resolve(&swarm.env)?;
     let api_token = token::ensure_api_token(&dir)?;
     crate::cli::enroll::enroll_host(&swarm.db(), &swarm.env, swarm.clock.now())?;
     let web = web::web_deps(&swarm.env);
     let web_dist = static_files::web_dist(&swarm.env);
-    let mut deps = ApiDeps::new(swarm, rpc, api_token, nodes);
+    let mut deps = ApiDeps::with_verb_admission(swarm, rpc, api_token, nodes, admission);
     deps.web = Some(web);
     deps.web_dist = web_dist;
     deps.lavish = lavish;

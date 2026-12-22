@@ -148,7 +148,7 @@ async fn a_node_linked_through_the_apis_uplink_route_is_online_in_the_session_ho
     )
     .unwrap();
     let lavish = Arc::new(crate::lavish::Lavish::new(&fixture.env, Arc::clone(&clock)));
-    let router = daemon::api_router(&rt, None, None, lavish, None)
+    let router = daemon::api_router(&rt, None, None, lavish, None, None)
         .unwrap()
         .router;
     let (streams, accepted) = unbounded_channel();
