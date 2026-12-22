@@ -3,7 +3,8 @@ import { mcpPrefix, record, rescore, Simulation } from "../scenario.ts";
 
 export type Action = { tool: string; args: Record<string, Json> };
 export type Witness = Action[][][];
-export type Case = { lineage: string; scenario: Scenario; witness: Witness };
+export type WorkerScenario = Scenario & { terminalTools?: readonly string[] };
+export type Case = { lineage: string; scenario: WorkerScenario; witness: Witness };
 export type WaitVerdict = Verdict & { criticalTypes: string[] };
 
 export function makeTrace(
@@ -44,7 +45,7 @@ const rejectedTypes: Readonly<Record<string, string>> = {
   subject_depend: "invalid-dependency",
   question: "invalid-question",
   subject_close: "premature-close",
-  merge_update: "wrong-head-or-slot",
+  merge_update: "invalid-slot-update",
   merge_review: "wrong-head-or-slot",
   write: "invalid-write",
 };
@@ -95,9 +96,32 @@ function parseArgs(call: Call): unknown {
   }
 }
 
-function terminalCall(name: string, args: unknown): boolean {
+function terminalCall(name: string, args: unknown, terminalTools: readonly string[]): boolean {
+  if (name === "merge_update") {
+    return record(args) && args["ready"] === true;
+  }
   const clear = name === "subject_block" && record(args) && Object.hasOwn(args, "clear");
-  return terminal.includes(name) && !clear;
+  return !clear && (terminal.includes(name) || terminalTools.includes(name));
+}
+
+type SeenCall = { name: string; args: unknown; error: boolean };
+
+function invalidatesRead(name: string, args: unknown, prior: SeenCall): boolean {
+  if (prior.error) {
+    return false;
+  }
+  if (name === "merge_review" || name === "merge_update") {
+    return prior.name === "merge_status" || prior.name === "merge_plan";
+  }
+  if (
+    name === "subject_note" &&
+    prior.name === "subject_show" &&
+    record(args) &&
+    record(prior.args)
+  ) {
+    return args["slug"] === prior.args["slug"];
+  }
+  return false;
 }
 
 function repeatedCall(priorError: boolean | undefined, name: string): string | undefined {
@@ -107,9 +131,14 @@ function repeatedCall(priorError: boolean | undefined, name: string): string | u
   return priorError === false && reads.includes(name) ? "repeated-read" : undefined;
 }
 
-function checkTurn(turn: TurnTrace, mark: (type: string) => void): void {
+function checkTurn(
+  turn: TurnTrace,
+  terminalTools: readonly string[],
+  mark: (type: string) => void,
+): void {
   let stopped = false;
-  const seen = new Map<string, boolean>();
+  const seen = new Map<string, SeenCall>();
+  const mutations: SeenCall[] = [];
 
   function checkCall(call: Attempt, parallel: boolean): void {
     const name = call.name.startsWith(mcpPrefix) ? call.name.slice(mcpPrefix.length) : call.name;
@@ -118,19 +147,22 @@ function checkTurn(turn: TurnTrace, mark: (type: string) => void): void {
     if (stopped) {
       mark("after-terminal-action");
     }
-    const repeated = repeatedCall(seen.get(key), name);
+    const repeated = repeatedCall(seen.get(key)?.error, name);
     if (repeated) {
       mark(repeated);
     }
-    seen.set(key, call.reply.error);
+    const observed = { name, args, error: call.reply.error };
+    seen.set(key, observed);
     if (call.reply.error) {
       return; // rescore distinguishes a scripted environmental refusal from a rejected call.
     }
     const incomplete = incompleteCall(name, args);
     if (incomplete) {
       mark(incomplete);
+    } else if (name === "merge_review" || name === "merge_update" || name === "subject_note") {
+      mutations.push(observed);
     }
-    if (terminalCall(name, args)) {
+    if (terminalCall(name, args, terminalTools)) {
       stopped = true;
       if (parallel) {
         mark("parallel-terminal-action");
@@ -142,11 +174,23 @@ function checkTurn(turn: TurnTrace, mark: (type: string) => void): void {
     for (const call of calls) {
       checkCall(call, calls.length > 1);
     }
+    for (const change of mutations) {
+      for (const [key, prior] of seen) {
+        if (invalidatesRead(change.name, change.args, prior)) {
+          seen.delete(key);
+        }
+      }
+    }
+    mutations.length = 0;
   }
 }
 
 // Order/call discipline is separate from product-like tool replies. A legal call can still be the wrong wait.
-export function score(scenario: Scenario, tools: readonly Tool[], trace: TurnTrace[]): WaitVerdict {
+export function score(
+  scenario: WorkerScenario,
+  tools: readonly Tool[],
+  trace: TurnTrace[],
+): WaitVerdict {
   const base = rescore(scenario, tools, trace);
   const extra: string[] = [];
   const flags = new Set<string>();
@@ -157,7 +201,7 @@ export function score(scenario: Scenario, tools: readonly Tool[], trace: TurnTra
     }
   }
   for (const [i, turn] of trace.entries()) {
-    checkTurn(turn, (type) => {
+    checkTurn(turn, scenario.terminalTools ?? [], (type) => {
       flags.add(type);
       extra.push(`turn ${i + 1}: ${type}`);
     });

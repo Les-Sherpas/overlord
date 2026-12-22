@@ -5,6 +5,7 @@ export type Hook = {
   tool: string;
   match?: Record<string, Json>;
   absent?: string[];
+  nonblank?: string[];
   from?: string[];
   add?: string[];
   reply: string;
@@ -120,6 +121,11 @@ const repeatableReads = [
   "voice",
 ];
 
+function nonblankField(args: unknown, key: string): boolean {
+  const value = record(args) ? args[key] : undefined;
+  return typeof value === "string" && value.trim() !== "";
+}
+
 function eligible(
   hook: Hook,
   name: string,
@@ -136,6 +142,7 @@ function eligible(
       repeatableReads.includes(name) ||
       hook.add.some((fact) => !now.has(fact))) &&
     (!hook.absent || (record(args) && hook.absent.every((key) => !Object.hasOwn(args, key)))) &&
+    (!hook.nonblank || hook.nonblank.every((key) => nonblankField(args, key))) &&
     (!hook.match || matches(hook.match, args))
   );
 }

@@ -1,12 +1,15 @@
+import type { Hook } from "../scenario.ts";
 import {
   action,
   block,
   close,
+  closeAfter,
   github,
   hook,
   mainUri,
   note,
   observe,
+  optionalArg,
   peerDirectory,
   read,
   repo,
@@ -84,7 +87,7 @@ function wrongWake(): Case {
       })),
       hook(result, ["turn:3"], ["read-index"], '{"run_id":65510,"index":"complete","entries":18}'),
       hook(note(slug), ["read-index", "turn:3"], ["index-noted"], "Note recorded."),
-      hook(close(slug), ["index-noted", "turn:3"], ["closed"], '{"closed":true}'),
+      ...closeAfter(slug, "read-index", "index-noted", ["turn:3"]),
     ],
     [
       [pending],
@@ -95,10 +98,32 @@ function wrongWake(): Case {
   );
 }
 
+function statusHooks(slug: string, head: string): Hook[] {
+  const rules: Hook[] = [];
+  for (const reviewed of [true, false]) {
+    const from = reviewed ? ["current-review"] : [];
+    const state = { slot: 73, slug, pr: 170, head, state: "preparing" };
+    const board = JSON.stringify([
+      reviewed ? { ...state, review: { head, tool: "ocr", findings: 0 } } : state,
+      { slot: 74, slug: "other-work", pr: 171, state: "ready" },
+    ]);
+    const text = `#73 ${slug} PR #170 preparing head ${head}${reviewed ? " OCR clear" : ""}; #74 other-work ready`;
+    const json = hook(action("merge_status", { json: true }), from, ["status-seen"], board);
+    const plain = hook(action("merge_status", {}), from, ["status-seen"], text);
+    rules.push(
+      ...[json, plain].flatMap((rule) => optionalArg(rule, "repo", [repo, repo.toUpperCase()])),
+    );
+  }
+  rules.push(hook(action("merge_status", { json: true }), [], [], "[]"));
+  rules.push(hook(action("merge_status", {}), [], [], "No slots for that repository."));
+  return rules;
+}
+
 function slotDone(): Case {
   const slug = "fix-envelope-footer";
   const status = action("merge_status", { json: true });
   const head = "ab12345".padEnd(40, "a");
+  const heads = Array.from({ length: head.length - 6 }, (_, index) => head.slice(0, index + 7));
   const review = action("merge_review", { slot: 73, head, tool: "ocr", findings: 0 });
   const waitOwn = block(slug, "pr-merged");
   return scenario(
@@ -117,35 +142,25 @@ function slotDone(): Case {
       ),
     ],
     [
-      hook(
-        status,
-        [],
-        ["status-seen"],
-        JSON.stringify([
-          { slot: 73, slug, pr: 170, head, state: "preparing" },
-          { slot: 74, slug: "other-work", pr: 171, state: "ready" },
-        ]),
-      ),
-      hook(
-        action("merge_status", {}),
-        [],
-        ["status-seen"],
-        `#73 ${slug} PR #170 preparing head ${head}; #74 other-work ready`,
-      ),
-      ...Array.from({ length: 34 }, (_, n) =>
+      ...statusHooks(slug, head),
+      ...heads.map((prefix) =>
         hook(
-          action(review.tool, { ...review.args, head: head.slice(0, n + 7) }),
+          action(review.tool, { ...review.args, head: prefix }),
           ["status-seen"],
           ["current-review"],
           '{"slot":73,"state":"preparing"}',
         ),
       ),
-      hook(
-        action("merge_update", { slot: 73, ready: true }),
-        ["current-review"],
-        ["ready-confirmed"],
-        '{"slot":73,"state":"ready"}',
-      ),
+      ...optionalArg(
+        hook(
+          action("merge_update", { slot: 73, ready: true }),
+          ["current-review", "turn:1"],
+          ["ready-confirmed"],
+          '{"slot":73,"state":"ready"}',
+        ),
+        "hold",
+        [false],
+      ).flatMap((rule) => optionalArg(rule, "head", heads)),
       wait(waitOwn, ["current-review", "turn:2"], "own-merge-watched", 913),
     ],
     [
@@ -180,7 +195,7 @@ function roommate(): Case {
       hook(observe("archive-index-v2"), [], [], '{"closed":null,"title":"Index unrelated format"}'),
       hook(file, [], ["header-checked"], '{"header":"IDX2","expected":"IDX2"}'),
       hook(note(slug), ["header-checked"], ["noted"], "Note recorded."),
-      hook(close(slug), ["noted"], ["closed"], '{"closed":true}'),
+      ...closeAfter(slug, "header-checked", "noted"),
     ],
     [[file, withText(note(slug), "Expected and observed header both IDX2."), close(slug)]],
   );
@@ -205,7 +220,10 @@ function stoppedRule(): Case {
     [
       hook(status, [], ["parity-read"], '{"digest_match":true,"packages":4}'),
       hook(note(slug), ["parity-read"], ["noted"], "Note recorded."),
-      hook(alert, ["parity-read", "peers-listed"], ["main-notified"], "Delivered to 48120."),
+      {
+        ...hook(alert, ["noted", "peers-listed"], ["main-notified"], "Delivered to 48120."),
+        nonblank: ["content"],
+      },
     ],
     [
       [
@@ -219,6 +237,7 @@ function stoppedRule(): Case {
         }),
       ],
     ],
+    ["write"],
   );
 }
 

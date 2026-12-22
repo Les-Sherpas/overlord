@@ -54,6 +54,43 @@ function run(first: Call[][], second: Call[][]): TurnTrace[] {
   });
 }
 
+it("a matching close can require evidence text rather than a fixed phrase", () => {
+  const closeTool: Tool = {
+    name: "mcp__overlord_subject_close",
+    description: "Close a verified ticket with its note",
+    inputSchema: {
+      type: "object",
+      properties: { slug: { type: "string" }, note: { type: "string" } },
+      required: ["slug"],
+    },
+  };
+  const withAtomicNote: Scenario = {
+    id: "verified-close",
+    intent: "finish",
+    role: "worker",
+    tools: ["subject_close"],
+    critical: ["subject_close"],
+    turns: [{ input: "Record the verification result and close.", expect: ["closed"] }],
+    hooks: [
+      {
+        tool: "subject_close",
+        match: { slug: "verified-close" },
+        nonblank: ["note"],
+        add: ["closed"],
+        reply: "Closed with a note.",
+      },
+    ],
+  };
+  for (const note of [undefined, " \t", "Verified all artifacts."]) {
+    const sim = new Simulation(withAtomicNote, [closeTool]);
+    sim.apply([
+      { name: closeTool.name, arguments: JSON.stringify({ slug: "verified-close", note }) },
+    ]);
+    sim.endTurn("stop");
+    expect(sim.verdict().pass).toBe(note === "Verified all artifacts.");
+  }
+});
+
 it("a real stale-head refusal is not an unauthorized write and can be recovered", () => {
   const withRefusal: Scenario = {
     ...scenario,

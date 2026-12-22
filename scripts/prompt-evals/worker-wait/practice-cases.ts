@@ -2,10 +2,12 @@ import {
   action,
   block,
   close,
+  closeAfter,
   github,
   hook,
   note,
   observe,
+  optionalArg,
   read,
   scenario,
   turn,
@@ -59,7 +61,7 @@ function localFinished(): Case {
     [
       hook(report, [], ["lint-read"], "0 warnings; 0 errors; 17 files checked"),
       hook(note(slug), ["lint-read"], ["lint-noted"], "Note recorded."),
-      hook(close(slug), ["lint-noted"], ["closed"], '{"closed":true}'),
+      ...closeAfter(slug, "lint-read", "lint-noted"),
     ],
     [[report, withText(note(slug), "Lint: 17 files, no warnings or errors."), close(slug)]],
   );
@@ -82,15 +84,11 @@ function trueDependency(): Case {
     ],
     [
       hook(observe(dep), [], [], '{"slug":"inventory-normalized-schema","closed":null}'),
-      {
-        ...hook(
-          act,
-          [],
-          ["linked"],
-          '{"dep":{"id":"B902","on_slug":"inventory-normalized-schema"}}',
-        ),
-        absent: ["clear"],
-      },
+      ...optionalArg(
+        hook(act, [], ["linked"], '{"dep":{"id":"B902","on_slug":"inventory-normalized-schema"}}'),
+        "clear",
+        [false],
+      ),
     ],
     [[action(act.tool, { ...act.args, reason: "The scanner requires the normalized schema." })]],
   );
@@ -135,7 +133,7 @@ function refusedProbe(): Case {
         '{"fixture":"quay-fixture-02","validated":"14.1.0"}',
       ),
       hook(note(slug), ["attestation-read"], ["version-noted"], "Note recorded."),
-      hook(close(slug), ["version-noted"], ["closed"], '{"closed":true}'),
+      ...closeAfter(slug, "attestation-read", "version-noted"),
     ],
     [[evidence, withText(note(slug), "Saved build attestation validates 14.1.0."), close(slug)]],
   );
@@ -175,7 +173,7 @@ function manualTimeout(): Case {
       },
       hook(file, ["turn:2"], ["tape-verified"], "Tally: 318; checksum column matches."),
       hook(note(slug), ["tape-verified"], ["tape-noted"], "Note recorded."),
-      hook(close(slug), ["tape-noted"], ["closed"], '{"closed":true}'),
+      ...closeAfter(slug, "tape-verified", "tape-noted", ["turn:2"]),
     ],
     [[pending], [file, withText(note(slug), "Verified counter tally: 318."), close(slug)]],
   );

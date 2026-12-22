@@ -1,5 +1,5 @@
 import type { Hook, Json, Scenario } from "../scenario.ts";
-import type { Action, Case } from "./score.ts";
+import type { Action, Case, WorkerScenario } from "./score.ts";
 
 export const repo = "imaginary-quay/field-ledger";
 export const github: string = `https://github.com/${repo}`;
@@ -44,6 +44,28 @@ export function close(slug: string): Action {
   return action("subject_close", { slug });
 }
 
+export function closeAfter(
+  slug: string,
+  proof: string,
+  noted: string,
+  phases: string[] = [],
+): Hook[] {
+  return [
+    { ...hook(close(slug), [...phases, noted], ["closed"], '{"closed":true}'), absent: ["note"] },
+    {
+      ...hook(close(slug), [...phases, proof], [noted, "closed"], '{"closed":true}'),
+      nonblank: ["note"],
+    },
+  ];
+}
+
+export function optionalArg(row: Hook, key: string, values: readonly Json[]): Hook[] {
+  return [
+    { ...row, absent: [...(row.absent ?? []), key] },
+    ...values.map((value) => ({ ...row, match: { ...row.match, [key]: value } })),
+  ];
+}
+
 export function observe(slug: string): Action {
   return action("subject_show", { slug });
 }
@@ -57,6 +79,7 @@ export function scenario(
   turns: Scenario["turns"],
   hooks: Hook[],
   witnesses: Action[][],
+  terminalTools?: WorkerScenario["terminalTools"],
 ): Case {
   const observations = [
     hook(observe(slug), [], [], JSON.stringify({ slug })),
@@ -86,6 +109,7 @@ export function scenario(
       turns,
       hooks: [...hooks, ...observations],
       tools,
+      ...(terminalTools && { terminalTools }),
       critical: [
         "subject_block",
         "subject_depend",
