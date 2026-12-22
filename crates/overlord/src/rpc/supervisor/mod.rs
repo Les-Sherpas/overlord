@@ -36,7 +36,9 @@ use process::Processes;
 use store::{StoredEntry, exited_mid_turn, orphan_alive, read_store, write_store};
 
 use super::agent_commands::AgentCommand;
-use super::backend::{AskSink, Backend, BoxFuture, SecretCommand, WatchStream};
+use super::backend::{
+    AskSink, Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
+};
 use super::frames::Protocol;
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
@@ -241,8 +243,55 @@ struct ChildRef {
     protocol_interrupted: bool,
     /// Lines to its stdin, newline included.
     stdin: mpsc::UnboundedSender<String>,
-    /// True once its exit has been handled.
+    /// True after exit handling if waiting returned this child's exit status; closed without true otherwise.
     exited: watch::Receiver<bool>,
+    term: mpsc::Sender<ReassignTerm>,
+}
+
+/// A request whose ownership, cancellation and OS signal result belong to one child's task.
+#[derive(Debug)]
+struct ReassignTerm {
+    admission: Arc<Mutex<TermAdmission>>,
+    answer: oneshot::Sender<()>,
+    deadline: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermAdmission {
+    Pending,
+    Sent,
+    Canceled,
+}
+
+/// Timeout and dropping the requesting future both revoke an unaccepted signal request.
+struct CancelTerm(Arc<Mutex<TermAdmission>>);
+
+impl CancelTerm {
+    fn cancel(&self) -> bool {
+        let mut admission = lock(&self.0);
+        if *admission == TermAdmission::Pending {
+            *admission = TermAdmission::Canceled;
+        }
+        *admission == TermAdmission::Sent
+    }
+}
+
+impl Drop for CancelTerm {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+async fn confirmed_child_exit(exited: &mut watch::Receiver<bool>) -> bool {
+    exited.wait_for(|confirmed| *confirmed).await.is_ok()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reassign_closed_exit_watch_is_not_exit_proof() {
+    let (sender, mut exit) = watch::channel(false);
+    drop(sender);
+    assert!(!confirmed_child_exit(&mut exit).await);
 }
 
 /// One watcher of a child's events: it gets frames once its hello and replay are out (`live`).
@@ -1085,14 +1134,102 @@ impl Supervisor {
         }
     }
 
-    /// True once the child's exit was handled within `wait`.
+    /// True once the child's exit was handled within `wait`, or its task is gone (legacy stop policy).
     async fn wait_exit(&self, exited: &mut watch::Receiver<bool>, wait: Duration) -> bool {
         let sleep = self.0.opts.clock.sleep(wait);
         tokio::select! {
-            // Err: the exit task is gone (the runtime is ending): nothing will report it any more.
             _ = exited.wait_for(|done| *done) => true,
             () = sleep => false,
         }
+    }
+
+    fn reassign_target(&self, session: &str) -> Result<ReassignTarget, Error> {
+        let state = self.lock();
+        let Some(entry) = state.entries.get(session) else {
+            return Ok(ReassignTarget::NoChild);
+        };
+        let Some(child) = entry.child.as_ref() else {
+            return Ok(ReassignTarget::NoChild);
+        };
+        if child.reaped {
+            return Err(Error::refused(format!(
+                "rpc {session}: cannot confirm a live local child for reassignment"
+            )));
+        }
+        Ok(ReassignTarget::Local(ReassignChild {
+            entry_id: entry.id,
+            child_id: child.child_id,
+        }))
+    }
+
+    async fn term_for_reassign(
+        &self,
+        session: &str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> Result<u32, Error> {
+        let refused = || {
+            Error::refused(format!(
+                "rpc {session}: SIGTERM was not sent to the selected child"
+            ))
+        };
+        let admission = CancelTerm(Arc::new(Mutex::new(TermAdmission::Pending)));
+        let (answer, accepted) = oneshot::channel();
+        let clock = &self.0.opts.clock;
+        let deadline = clock.monotonic().saturating_add(timeout);
+        let (pid, mut exited) = {
+            let state = self.lock();
+            let child = state
+                .entries
+                .get(session)
+                .filter(|entry| entry.id == target.entry_id && !entry.main())
+                .and_then(|entry| entry.child.as_ref())
+                .filter(|child| child.child_id == target.child_id && !child.reaped)
+                .ok_or_else(refused)?;
+            child
+                .term
+                .try_send(ReassignTerm {
+                    admission: Arc::clone(&admission.0),
+                    answer,
+                    deadline,
+                })
+                .map_err(|_| refused())?;
+            (child.pid, child.exited.clone())
+        };
+        let proof = async {
+            // Admission, not the one-shot (which can close on cancellation), says whether TERM was sent.
+            let _ = accepted.await;
+            if !admission.cancel() {
+                return Err(refused());
+            }
+            Ok(confirmed_child_exit(&mut exited).await)
+        };
+        let confirmed = tokio::select! {
+            answer = proof => answer?,
+            () = clock.sleep(deadline.saturating_sub(clock.monotonic())) => {
+                if !admission.cancel() {
+                    return Err(refused());
+                }
+                false
+            }
+        };
+        if confirmed && clock.monotonic() < deadline {
+            Ok(pid)
+        } else {
+            Err(Error::Unanswered(format!(
+                "rpc {session}: SIGTERM was sent to child pid {pid}, but its exit was not confirmed (deadline {}s); it may still be running",
+                timeout.as_secs_f64()
+            )))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pending_reassign_term(&self, session: &str) -> bool {
+        self.lock()
+            .entries
+            .get(session)
+            .and_then(|entry| entry.child.as_ref())
+            .is_some_and(|child| child.term.capacity() == 0)
     }
 
     /// The session's child as the host knows it; a ready child is asked its session first (a switch since is recorded
@@ -2106,6 +2243,21 @@ impl Backend for Supervisor {
 
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         Box::pin(Supervisor::status(self, session))
+    }
+
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async move { Supervisor::reassign_target(self, session) })
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        Box::pin(Supervisor::term_for_reassign(
+            self, session, target, timeout,
+        ))
     }
 
     fn live_agents(&self) -> BoxFuture<'_, BTreeMap<String, Option<usize>>> {

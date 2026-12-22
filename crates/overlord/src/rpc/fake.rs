@@ -13,7 +13,9 @@ use overlord_core::Error;
 use serde_json::{Value, json};
 
 use super::agent_commands::AgentCommand;
-use super::backend::{Backend, BoxFuture, SecretCommand, WatchStream};
+use super::backend::{
+    Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
+};
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{Queue, WatchCursor, WatchFrame};
@@ -98,6 +100,8 @@ pub struct FakeRpc {
     pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
     /// The sessions `node_of` reports on a node, as sessions placed there are.
     pub placed: BTreeSet<String>,
+    /// TERM is accepted but does not yield exit proof.
+    pub unanswered_reassign_term: bool,
     pids: u32,
 }
 
@@ -123,6 +127,7 @@ impl FakeRpc {
             prompt_error: None,
             watchers: BTreeMap::new(),
             placed: BTreeSet::new(),
+            unanswered_reassign_term: false,
             pids: 500,
         }
     }
@@ -451,6 +456,51 @@ impl FakeHost {
 }
 
 impl Backend for FakeHost {
+    fn reassign_target<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        self.reply("reassign target", |r| {
+            if r.placed.contains(session) {
+                return Ok(ReassignTarget::Remote(
+                    r.sessions
+                        .get(session)
+                        .filter(|child| child.running)
+                        .map(|child| child.pid),
+                ));
+            }
+            Ok(r.sessions
+                .get(session)
+                .filter(|child| child.running)
+                .map_or(ReassignTarget::NoChild, |child| {
+                    ReassignTarget::Local(ReassignChild {
+                        entry_id: 0,
+                        child_id: u64::from(child.pid),
+                    })
+                }))
+        })
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        session: &'a str,
+        target: ReassignChild,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        self.reply("reassign TERM", |r| {
+            let pid = r
+                .sessions
+                .get(session)
+                .filter(|child| child.running && u64::from(child.pid) == target.child_id)
+                .map(|child| child.pid)
+                .ok_or_else(|| Error::refused("SIGTERM was not sent to the selected child"))?;
+            if r.unanswered_reassign_term {
+                r.calls.push(format!("term {session}"));
+                return Err(Error::Unanswered(format!(
+                    "no confirmed exit of child pid {pid} after SIGTERM"
+                )));
+            }
+            r.kill(pid).map_err(Error::refused)?;
+            Ok(pid)
+        })
+    }
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         self.reply("home", |r| {
             r.home(session, cwd, label);

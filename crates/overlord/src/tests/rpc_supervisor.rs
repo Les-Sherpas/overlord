@@ -7,6 +7,7 @@
 use crate::tests::rpc_support as support;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::poll_fn;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::ExitStatusExt as _;
@@ -17,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::mesh::{Irc, RecordingIrc};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
+use crate::rpc::backend::{ReassignChild, ReassignTarget};
 use crate::rpc::hosting::records_on;
 use crate::rpc::on_runtime::OnRuntime;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
@@ -40,6 +42,8 @@ use support::{
     AskAnswer, Asks, Fake, Logs, SESSION, T0, argvs, from_mode, recorded, sleepers_above, spec,
     supervisor, until_logged,
 };
+use tokio::io::{AsyncReadExt as _, DuplexStream};
+use tokio::sync::oneshot;
 
 fn clock() -> FakeClock {
     FakeClock::new(T0)
@@ -449,6 +453,234 @@ impl Processes for ExitCodeOnTerm {
     fn signal(&self, pid: u32, signal: Signal) -> bool {
         self.0.signal(pid, signal)
     }
+}
+
+/// Script failures and observe the actual signals attempted by the supervisor.
+#[derive(Debug)]
+struct ReassignProcesses {
+    process: Arc<FakeProcesses>,
+    signals: Mutex<Vec<(u32, Signal)>>,
+    reject_term: bool,
+    wait_fails: bool,
+    drain: Mutex<Option<(DuplexStream, oneshot::Sender<()>)>>,
+}
+
+impl ReassignProcesses {
+    fn new(fake: &Fake) -> Self {
+        Self {
+            process: Arc::clone(&fake.processes),
+            signals: Mutex::default(),
+            reject_term: false,
+            wait_fails: false,
+            drain: Mutex::default(),
+        }
+    }
+}
+
+impl ProcessReader for ReassignProcesses {
+    fn argv(&self, pid: u32) -> Option<Vec<String>> {
+        self.process.argv(pid)
+    }
+}
+
+impl Processes for ReassignProcesses {
+    fn spawn(&self, launch: &Launch<'_>) -> io::Result<Spawned> {
+        let Spawned {
+            pid,
+            stdin,
+            mut stdout,
+            stderr,
+            exit,
+        } = self.process.spawn(launch)?;
+        let drained = self.drain.lock().unwrap().take();
+        let reaped = if let Some((tail, reaped)) = drained {
+            stdout = Box::new(stdout.chain(tail));
+            Some(reaped)
+        } else {
+            None
+        };
+        let wait_fails = self.wait_fails;
+        let exit = Box::pin(async move {
+            let status = exit.await?;
+            if let Some(reaped) = reaped {
+                let _ = reaped.send(());
+            }
+            if wait_fails {
+                Err(io::Error::other("synthetic wait failure after TERM"))
+            } else {
+                Ok(status)
+            }
+        });
+        Ok(Spawned {
+            pid,
+            stdin,
+            stdout,
+            stderr,
+            exit,
+        })
+    }
+
+    fn signal(&self, pid: u32, signal: Signal) -> bool {
+        self.signals.lock().unwrap().push((pid, signal));
+        !(self.reject_term && signal == Signal::TERM) && self.process.signal(pid, signal)
+    }
+}
+
+async fn selected_child(sup: &Supervisor) -> ReassignChild {
+    let ReassignTarget::Local(child) = sup.reassign_target(SESSION).await.unwrap() else {
+        panic!("no local child");
+    };
+    child
+}
+
+#[tokio::test]
+async fn reassign_stale_generation_cannot_signal_the_replacement() {
+    let fake = Fake::new();
+    let clock = clock();
+    let processes = Arc::new(ReassignProcesses::new(&fake));
+    let (sup, _, _) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+    sup.start(&spec(&fake)).await.unwrap();
+    let stale = selected_child(&sup).await;
+
+    sup.stop_for_relaunch(SESSION).await.unwrap();
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    processes.signals.lock().unwrap().clear();
+
+    let result = sup.term_for_reassign(SESSION, stale, ms(1000)).await;
+    assert!(matches!(result, Err(Error::Refused { .. })));
+    assert!(processes.signals.lock().unwrap().is_empty());
+    assert_eq!(pid_of(&sup).await, pid);
+
+    let child = selected_child(&sup).await;
+    assert_eq!(
+        sup.term_for_reassign(SESSION, child, ms(1000)).await,
+        Ok(pid)
+    );
+    assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
+}
+
+#[tokio::test]
+async fn reassign_cannot_signal_a_reaped_child_while_stdout_still_drains() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (keep_stdout_open, tail) = tokio::io::duplex(16);
+    let (reaped, wait_returned) = oneshot::channel();
+    let processes = Arc::new(ReassignProcesses {
+        drain: Mutex::new(Some((tail, reaped))),
+        ..ReassignProcesses::new(&fake)
+    });
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+    sup.start(&spec(&fake)).await.unwrap();
+    let child = selected_child(&sup).await;
+    fake.kill(pid_of(&sup).await, Signal::TERM);
+    wait_returned.await.unwrap();
+
+    let result = sup.term_for_reassign(SESSION, child, ms(1000)).await;
+    assert!(matches!(result, Err(Error::Refused { .. })));
+    assert!(processes.signals.lock().unwrap().is_empty());
+    drop(keep_stdout_open);
+    assert_eq!(exits.next().await, SESSION);
+}
+
+#[tokio::test]
+async fn reassign_unsent_when_signal_is_rejected_unknown_when_exit_wait_fails() {
+    for reject_term in [true, false] {
+        let fake = Fake::new();
+        let clock = clock();
+        let processes = Arc::new(ReassignProcesses {
+            reject_term,
+            wait_fails: true,
+            ..ReassignProcesses::new(&fake)
+        });
+        let (sup, _, mut exits) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+        sup.start(&spec(&fake)).await.unwrap();
+        let pid = pid_of(&sup).await;
+        let child = selected_child(&sup).await;
+        let result = sup.term_for_reassign(SESSION, child, ms(1000)).await;
+        if reject_term {
+            assert!(matches!(result, Err(Error::Refused { .. })));
+            assert_eq!(pid_of(&sup).await, pid);
+            fake.kill(pid, Signal::TERM);
+        } else {
+            assert!(matches!(result, Err(Error::Unanswered(_))));
+        }
+        assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
+        assert_eq!(exits.next().await, SESSION);
+    }
+}
+
+async fn consume_reassign_request(sup: &Supervisor) {
+    tokio::time::timeout(ms(1000), async {
+        while sup.has_pending_reassign_term(SESSION) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("child task did not consume the TERM request");
+}
+
+#[tokio::test]
+async fn reassign_canceling_or_expiring_while_queued_never_sends_late_term() {
+    let fake = Fake::new();
+    let clock = clock();
+    let processes = Arc::new(ReassignProcesses::new(&fake));
+    let (sup, _, _) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+    sup.start(&spec(&fake)).await.unwrap();
+    let child = selected_child(&sup).await;
+    let pid = pid_of(&sup).await;
+    // Poll once on the current thread without letting the child task consume either request.
+    let mut canceled = sup.term_for_reassign(SESSION, child, ms(1000));
+    poll_fn(|cx| {
+        assert!(canceled.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(canceled);
+    consume_reassign_request(&sup).await;
+
+    let mut expiring = sup.term_for_reassign(SESSION, child, ms(1000));
+    poll_fn(|cx| {
+        assert!(expiring.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    clock.advance(ms(1000));
+    consume_reassign_request(&sup).await;
+    let result = expiring.await;
+    assert!(matches!(result, Err(Error::Refused { .. })));
+    assert!(processes.signals.lock().unwrap().is_empty());
+
+    assert_eq!(
+        sup.term_for_reassign(SESSION, child, ms(1000)).await,
+        Ok(pid)
+    );
+    assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
+}
+
+#[tokio::test]
+async fn reassign_admitted_then_timed_out_does_not_escalate_or_claim_a_late_exit() {
+    let fake = Fake::new().with("FAKE_AGENT_IGNORE_SIGNALS", "term");
+    let clock = clock();
+    let processes = Arc::new(ReassignProcesses::new(&fake));
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |o| o.processes = processes.clone());
+    sup.start(&spec(&fake)).await.unwrap();
+    let child = selected_child(&sup).await;
+    let pid = pid_of(&sup).await;
+    let mut stopping = sup.term_for_reassign(SESSION, child, ms(1000));
+    poll_fn(|cx| {
+        assert!(stopping.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    consume_reassign_request(&sup).await;
+    assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
+    clock.advance(ms(1000));
+    assert!(matches!(stopping.await, Err(Error::Unanswered(_))));
+    assert_eq!(pid_of(&sup).await, pid);
+    fake.kill(pid, Signal::KILL);
+    assert_eq!(exits.next().await, SESSION);
+    assert_eq!(*processes.signals.lock().unwrap(), [(pid, Signal::TERM)]);
 }
 
 #[tokio::test]

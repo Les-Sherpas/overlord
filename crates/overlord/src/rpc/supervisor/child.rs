@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, State, Supervisor, exited_mid_turn, str_of,
+    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, State, Supervisor, TermAdmission, exited_mid_turn,
+    str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -175,6 +176,7 @@ struct ChildIo {
     stderr: Box<dyn AsyncRead + Send + Unpin>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     exited: watch::Sender<bool>,
+    terms: mpsc::Receiver<ReassignTerm>,
 }
 
 /// What a dialog frame asks of the ask sink, done once the lock is released.
@@ -492,6 +494,7 @@ impl Supervisor {
         } = spawned;
         let (lines, queued) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
+        let (term, terms) = mpsc::channel(1);
         let (ready_tx, ready) = oneshot::channel();
         let stderr_ring = Arc::new(Mutex::new(VecDeque::new()));
         entry.child = Some(ChildRef {
@@ -501,6 +504,7 @@ impl Supervisor {
             protocol_interrupted: false,
             stdin: lines,
             exited,
+            term,
         });
         entry.pid = Some(pid);
         entry.argv = argv;
@@ -521,6 +525,7 @@ impl Supervisor {
             stderr,
             stderr_ring,
             exited: exited_tx,
+            terms,
         };
         (io, ready)
     }
@@ -535,6 +540,7 @@ impl Supervisor {
             stderr,
             stderr_ring,
             exited,
+            terms,
         } = io;
         let log = Arc::clone(&self.0.opts.log);
         tokio::spawn(pump_stdin(
@@ -545,10 +551,14 @@ impl Supervisor {
         ));
         let reader = tokio::spawn(self.clone().read_frames(session.to_owned(), ids, stdout));
         tokio::spawn(collect_stderr(session.to_owned(), stderr, stderr_ring, log));
-        tokio::spawn(
-            self.clone()
-                .await_exit(session.to_owned(), ids, process, reader, exited),
-        );
+        tokio::spawn(self.clone().await_exit(
+            session.to_owned(),
+            ids,
+            process,
+            reader,
+            exited,
+            terms,
+        ));
     }
 
     /// The child's stdout, line by line, decoded into frames until it ends or breaks the protocol.
@@ -590,26 +600,67 @@ impl Supervisor {
         self,
         name: String,
         ids: ChildIds,
-        process: Exit,
+        mut process: Exit,
         reader: tokio::task::JoinHandle<()>,
         exited: watch::Sender<bool>,
+        mut terms: mpsc::Receiver<ReassignTerm>,
     ) {
         let ChildIds {
             entry_id,
             child_id,
             pid,
         } = ids;
-        let status = process.await;
+        // Only this task can spend a reassign TERM request. Once the owned wait completes (or
+        // this task is dropped), no request is polled again, even before `reaped` is published.
+        let status = loop {
+            let request = tokio::select! {
+                biased;
+                status = &mut process => break status,
+                request = terms.recv() => request,
+            };
+            let Some(request) = request else {
+                break process.await;
+            };
+            self.accept_reassign_term(&name, ids, request);
+        };
+        drop(terms);
         // Its pid is free for another process from now on: never signalled again.
         self.reaped(&name, entry_id, child_id);
         // What the child wrote before it ended (the answer to a request, its last events) is handled first.
         let _ = tokio::time::timeout(STDOUT_DRAIN, reader).await;
         self.exited(&name, entry_id, child_id, pid, &status);
         // After the state update: `stop()` returning means the entry is gone.
-        let _ = exited.send(true);
+        if status.is_ok() {
+            let _ = exited.send(true);
+        }
+        drop(exited);
         if let Some(on_exit) = &self.0.opts.on_exit {
             on_exit(&name);
         }
+    }
+
+    fn accept_reassign_term(&self, session: &str, ids: ChildIds, request: ReassignTerm) {
+        let state = self.lock();
+        let mut admission = lock(&request.admission);
+        let sent = *admission == TermAdmission::Pending
+            && self.0.opts.clock.monotonic() < request.deadline
+            && state.entries.get(session).is_some_and(|entry| {
+                entry.id == ids.entry_id
+                    && !entry.main()
+                    && entry
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.child_id == ids.child_id && !child.reaped)
+            })
+            && self.0.opts.processes.signal(ids.pid, Signal::TERM);
+        *admission = if sent {
+            TermAdmission::Sent
+        } else {
+            TermAdmission::Canceled
+        };
+        drop(admission);
+        drop(state);
+        let _ = request.answer.send(());
     }
 
     /// The child `child_id` was waited on: its pid may name another process from now on.

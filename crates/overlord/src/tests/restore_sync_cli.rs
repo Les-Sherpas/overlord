@@ -1121,9 +1121,56 @@ async fn reassign_refuses_to_stop_an_agent_whose_holder_is_no_longer_a_session()
 }
 
 #[tokio::test]
-async fn reassign_stops_the_holders_agent_and_reports_its_pid() {
+async fn reassign_stops_the_exact_local_child_and_reports_its_pid() {
     let f = reassign_fixture();
     let pid = f.rpc.lock().unwrap().sessions["Ann"].pid;
+    let to = ReassignTo {
+        session: "Bob",
+        reason: None,
+    };
+    let no_pid_fallback = |_| panic!("local stop must not signal a raw PID");
+    let out = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_pid_fallback)
+        .await
+        .unwrap();
+    assert_eq!(out["stopped"], json!(pid));
+    assert!(f.rpc.lock().unwrap().calls.contains(&"kill Ann".to_owned()));
+    assert_eq!(holder(&f).as_deref(), Some("Bob"));
+}
+
+#[tokio::test]
+async fn reassign_local_unknown_does_not_move_the_ticket_even_if_the_child_exits_later() {
+    let f = reassign_fixture();
+    let pid = {
+        let mut rpc = f.rpc.lock().unwrap();
+        rpc.unanswered_reassign_term = true;
+        rpc.sessions["Ann"].pid
+    };
+    let to = ReassignTo {
+        session: "Bob",
+        reason: None,
+    };
+    let no_pid_fallback = |_| panic!("local stop must not signal a raw PID");
+    let e = reassign_ticket(&f.swarm, KEY, "s1", to, Duration::ZERO, &no_pid_fallback)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Unanswered(why) if why.contains("s1 not moved")));
+    assert_eq!(holder(&f).as_deref(), Some("Ann"));
+    {
+        let mut rpc = f.rpc.lock().unwrap();
+        assert_eq!(rpc.calls, ["term Ann"]);
+        rpc.kill(pid).unwrap();
+    }
+    assert_eq!(holder(&f).as_deref(), Some("Ann"));
+}
+
+#[tokio::test]
+async fn reassign_remote_retains_the_legacy_stop_adapter() {
+    let f = reassign_fixture();
+    let pid = {
+        let mut rpc = f.rpc.lock().unwrap();
+        rpc.placed.insert("Ann".to_owned());
+        rpc.sessions["Ann"].pid
+    };
     let to = ReassignTo {
         session: "Bob",
         reason: None,
@@ -1133,14 +1180,17 @@ async fn reassign_stops_the_holders_agent_and_reports_its_pid() {
         .await
         .unwrap();
     assert_eq!(out["stopped"], json!(pid));
-    assert!(f.rpc.lock().unwrap().calls.contains(&"kill Ann".to_owned()));
     assert_eq!(holder(&f).as_deref(), Some("Bob"));
 }
 
 #[tokio::test]
-async fn reassign_refuses_when_the_holders_agent_outlives_the_timeout() {
+async fn reassign_refuses_when_the_remote_holders_agent_outlives_the_timeout() {
     let f = reassign_fixture();
-    let pid = f.rpc.lock().unwrap().sessions["Ann"].pid;
+    let pid = {
+        let mut rpc = f.rpc.lock().unwrap();
+        rpc.placed.insert("Ann".to_owned());
+        rpc.sessions["Ann"].pid
+    };
     let to = ReassignTo {
         session: "Bob",
         reason: None,

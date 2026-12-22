@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_core::state::iso;
@@ -16,7 +17,7 @@ use crate::locks::lock;
 use crate::node::link::LiveNode;
 use crate::node::offline::{ParkReason, Parked};
 use crate::rpc::agent_commands::AgentCommand;
-use crate::rpc::backend::{Backend, BoxFuture};
+use crate::rpc::backend::{Backend, BoxFuture, ReassignChild, ReassignTarget};
 use crate::session_files::session::SessionModel;
 use crate::store::sessions::is_main_pane;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
@@ -156,6 +157,27 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     /// Stop the session of `pane` to start it again on the same session file: what the host keeps for the session
     /// (its temp directory) stays; the host's error message, or `None`.
     fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>>;
+    fn reassign_target<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: no proved reassignment stop target"
+            )))
+        })
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        pane: &'a str,
+        _target: ReassignChild,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "{pane}: no exact local stop operation"
+            )))
+        })
+    }
+
     /// Submit `text` to the session of `pane`.
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()>;
     /// The pane, or `None` when the host knows no such home.
@@ -375,6 +397,19 @@ impl SessionHost for RpcHost {
 
     fn stop_for_relaunch<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
         self.backend.stop_for_relaunch(pane)
+    }
+
+    fn reassign_target<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, ReassignTarget> {
+        self.backend.reassign_target(pane)
+    }
+
+    fn term_for_reassign<'a>(
+        &'a self,
+        pane: &'a str,
+        target: ReassignChild,
+        timeout: Duration,
+    ) -> BoxFuture<'a, u32> {
+        self.backend.term_for_reassign(pane, target, timeout)
     }
 
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
