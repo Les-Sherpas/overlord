@@ -258,6 +258,7 @@ struct Config {
     context: Option<Value>,
     v2: bool,
     refuse_v2: bool,
+    legacy_thinking: bool,
     entries_bytes: Option<usize>,
 }
 
@@ -296,6 +297,7 @@ impl Config {
                 .and_then(|json| serde_json::from_str(json).ok()),
             v2: env.raw("FAKE_AGENT_V2") == Some("1"),
             refuse_v2: env.raw("FAKE_AGENT_V2_REFUSE") == Some("1"),
+            legacy_thinking: env.raw("FAKE_AGENT_LEGACY_THINKING") == Some("1"),
             entries_bytes: env
                 .raw("FAKE_AGENT_ENTRIES_BYTES")
                 .and_then(|n| n.parse().ok()),
@@ -312,7 +314,7 @@ struct State {
     filter: Option<HashSet<String>>,
     /// `{id, name, provider}`, as `get_state` and `get_model_picker` shape it.
     model: Value,
-    thinking: String,
+    thinking: Option<String>,
     asked: bool,
     next_message: u64,
     /// The next scripted turn a prompt plays (`On::Prompt`).
@@ -325,6 +327,19 @@ struct State {
     protocol: u8,
     /// Chunk ids handed out (`rpc-<n>`), as the agent's own counter.
     chunks: u64,
+}
+
+impl State {
+    fn set_thinking(&mut self, level: &str) {
+        self.thinking = (level != "inherit").then(|| level.to_owned());
+    }
+
+    fn effective_thinking(&self) -> Option<&str> {
+        match self.thinking.as_deref() {
+            Some("auto") => Some("medium"),
+            level => level,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -446,7 +461,7 @@ impl Fake {
                 session: env.raw("FAKE_AGENT_SESSION").map(str::to_owned),
                 filter: None,
                 model: json!({ "id": "one", "name": "Fake One", "provider": "fake" }),
-                thinking: "off".to_owned(),
+                thinking: Some("off".to_owned()),
                 asked: false,
                 next_message: 0,
                 next_turn: 0,
@@ -872,7 +887,7 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
         }
         "get_state" => {
             let state = lock(&fake.state);
-            let data = json!({
+            let mut data = json!({
                 "hasPendingAsyncWork": false,
                 "isSettled": config.settled,
                 "isCompacting": config.compacting,
@@ -881,13 +896,20 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
                 "sessionFile": state.session,
                 "sessionId": "fake",
                 "model": state.model,
-                "thinkingLevel": state.thinking,
                 "queuedMessages": {
                     "steering": &state.steering,
                     "followUp": &state.follow_up,
                     "liveSteered": 0,
                 },
             });
+            if let Some(level) = state.effective_thinking() {
+                data["thinkingLevel"] = Value::from(level);
+            }
+            if !config.legacy_thinking
+                && let Some(level) = state.thinking.as_deref()
+            {
+                data["configuredThinkingLevel"] = Value::from(level);
+            }
             drop(state);
             fake.reply(id, &kind, Some(data), None);
         }
@@ -983,8 +1005,8 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
                 "name": model_id,
                 "provider": js_string(command.get("provider")),
             });
-            if let Some(level) = command.get("thinkingLevel") {
-                state.thinking = js_string(Some(level));
+            if let Some(level) = command.get("thinkingLevel").and_then(Value::as_str) {
+                state.set_thinking(level);
             }
             drop(state);
             let data = present(&[
@@ -994,7 +1016,7 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
             fake.reply(id, &kind, Some(data), None);
         }
         "set_thinking_level" => {
-            lock(&fake.state).thinking = js_string(command.get("level"));
+            lock(&fake.state).set_thinking(&js_string(command.get("level")));
             fake.reply(id, &kind, Some(json!({})), None);
         }
         "get_model_picker" => {
@@ -1002,10 +1024,9 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
             let mut row = state.model.clone();
             if let Some(map) = row.as_object_mut() {
                 map.insert("current".to_owned(), Value::Bool(true));
-                map.insert(
-                    "thinkingLevel".to_owned(),
-                    Value::from(state.thinking.clone()),
-                );
+                if let Some(level) = state.effective_thinking() {
+                    map.insert("thinkingLevel".to_owned(), Value::from(level));
+                }
             }
             drop(state);
             fake.reply(

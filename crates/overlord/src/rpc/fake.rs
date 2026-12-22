@@ -226,6 +226,9 @@ impl FakeRpc {
         if let Some(model) = &spec.model {
             argv.extend(["--model".to_owned(), model.clone()]);
         }
+        if let Some(thinking) = &spec.thinking {
+            argv.extend(["--thinking".to_owned(), thinking.clone()]);
+        }
         for overlay in &spec.config {
             argv.extend(["--config".to_owned(), overlay.clone()]);
         }

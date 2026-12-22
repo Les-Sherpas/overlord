@@ -579,7 +579,8 @@ fn leave_session(db: &Db, key: &str, record: &TicketRecord, now: f64) -> Result<
 /// A new ticket, open. With a session (live, not retired) it joins that session's queue as its newest; without one it
 /// waits for the main session to assign it. Takes the workspace's next id.
 pub fn add(db: &Db, key: &str, ticket: &NewTicket<'_>, now: f64) -> Result<Ticket, Error> {
-    add_with(db, key, ticket, now, |_| Ok(()))
+    let (ticket, ()) = add_with(db, key, ticket, now, |_| Ok(()))?;
+    Ok(ticket)
 }
 
 /// Record what ticket `slug` asked of placement, in its dispatch's transaction; nothing asked leaves the column null.
@@ -599,17 +600,17 @@ pub fn record_placement(
     Ok(())
 }
 
-/// [`add`], with `also` run in the ticket's own transaction: what must land with the ticket or not at all (the
-/// `ticket.opened` event of `dispatch --todo`).
-pub fn add_with(
+/// [`add`], with `also` run before the ticket is read back, in the same transaction. Both results are returned only
+/// after commit; a failed readback rolls back the insert and everything `also` wrote.
+pub fn add_with<T>(
     db: &Db,
     key: &str,
     ticket: &NewTicket<'_>,
     now: f64,
-    also: impl FnOnce(&rusqlite::Connection) -> Result<(), Error>,
-) -> Result<Ticket, Error> {
+    also: impl FnOnce(&rusqlite::Connection) -> Result<T, Error>,
+) -> Result<(Ticket, T), Error> {
     let session = ticket.session.filter(|a| !a.is_empty());
-    db.tx(|conn| -> Result<(), Error> {
+    db.tx(|conn| {
         assert_workspace(db, key)?;
         if let Some(session) = session {
             require_live(db, key, session)?;
@@ -660,9 +661,9 @@ pub fn add_with(
             made = made.by(by);
         }
         crate::store::history::append(conn, key, ticket.slug, &made)?;
-        also(conn)
-    })?;
-    get(db, key, ticket.slug)
+        let extra = also(conn)?;
+        Ok((get(db, key, ticket.slug)?, extra))
+    })
 }
 
 /// The open ticket, refused when it is closed.

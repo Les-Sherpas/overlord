@@ -49,7 +49,7 @@ pub struct LaunchOptions {
     pub key: String,
     pub name: String,
     pub label: String,
-    pub model: Option<String>,
+    pub model: Option<SessionModel>,
     /// The workspace's directory a special role starts in; a session starts in its own (`session_dir`).
     pub cwd: Option<String>,
     /// The workspace row; read when none.
@@ -156,7 +156,8 @@ pub async fn launch_session(
                 profile: Some(o.profile.profile()),
                 main: false,
                 brief: Some(&brief),
-                model: o.model.clone(),
+                model: o.model.as_ref().map(|m| m.model.clone()),
+                thinking: o.model.as_ref().and_then(|m| m.thinking.clone()),
                 cwd: is_session.then(|| dir.clone()),
                 restore: None,
             },
@@ -178,7 +179,7 @@ pub struct Spawnable {
     /// The main session's name: the one every spawn serves.
     pub main: String,
     pub cwd: String,
-    pub model: String,
+    pub model: Option<SessionModel>,
 }
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
@@ -205,9 +206,9 @@ pub async fn spawnable(
     };
     let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
         return Err(Error::refused(format!(
-            "workspace {key} has no model/home recorded: run `overlord create` or `overlord restart`"
+            "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
         )));
-    };
+    }
     let cwd = workspace_cwd(key, r.cwd.as_deref(), state.path())?;
     Ok(Spawnable {
         workspace: r,
@@ -297,7 +298,7 @@ pub async fn spawn_special(
             key: key.to_owned(),
             name: name.to_owned(),
             label,
-            model: Some(model.clone()),
+            model: model.clone(),
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
             node: None,
@@ -316,7 +317,8 @@ pub async fn spawn_special(
                         pane: Some(&home.pane),
                         home: Some(&home.home),
                         brief: Some(brief),
-                        model: Some(&model),
+                        model: model.as_ref().map(|m| m.model.as_str()),
+                        model_effort: model.as_ref().and_then(|m| m.thinking.as_deref()),
                     },
                     now,
                 )?;
@@ -333,7 +335,7 @@ pub async fn spawn_special(
     );
     Ok(SpawnedSpecial {
         brief: launched.brief,
-        model,
+        model: model.as_ref().map_or_else(String::new, SessionModel::label),
         name,
         pane: launched.home.pane,
         home: launched.home.home,

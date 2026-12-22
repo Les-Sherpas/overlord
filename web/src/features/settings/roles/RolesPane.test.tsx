@@ -121,6 +121,7 @@ let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let rolesAnswer: Handler;
+let listedModels: string[];
 let queryClient: QueryClient;
 let parts: readonly PartSummaryV1[];
 let texts: Readonly<Record<string, PartV1 | undefined>>;
@@ -254,16 +255,17 @@ beforeEach(() => {
     role: params.role,
   });
   modelWritten = ({ body, params }) => {
-    const sent = body as { model: string | null; effort: RoleV1["model"]["effort"] };
+    const sent = body as Omit<RoleV1["model"], "startsOn">;
     const model = {
       ...sent,
-      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.effort ?? "medium"}`,
+      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.configuredEffort ?? sent.effort ?? "medium"}`,
     };
     roles = roles.map((r) => (r.role === params.role ? { ...r, model } : r));
     return model;
   };
   roles = ROLES.roles;
   rolesAnswer = () => ({ roles });
+  listedModels = ["mimic/one", "mimic/two"];
   parts = PARTS;
   texts = PART_TEXTS;
   calls = serve({

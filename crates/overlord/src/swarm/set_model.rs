@@ -23,7 +23,7 @@ use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
 use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
-use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model};
+use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model, argv_value};
 use crate::store::overrides::drop_override;
 use crate::store::sessions;
 use crate::store::sessions::{
@@ -72,6 +72,8 @@ impl CatalogSource for LiveCatalog {
 /// `SetModelOptions`.
 #[derive(Clone, Default)]
 pub struct SetModelOptions {
+    /// An already resolved effort for the exact `model` argument, never a selector suffix.
+    pub exact_effort: Option<String>,
     /// Seconds to wait for an agent to stop and to come back; [`STOP_TIMEOUT`](crate::rpc::supervisor::STOP_TIMEOUT)
     /// when none.
     pub timeout: Option<f64>,
@@ -275,8 +277,12 @@ async fn live_target(
         )));
     }
     let target = relaunch_target(&s.db(), key, name, s.now())?;
-    let named = match &options.catalog {
-        Some(catalog) if !model.is_empty() => {
+    let named = match (&options.exact_effort, &options.catalog) {
+        (Some(effort), _) => Some(SessionModel {
+            model: model.to_owned(),
+            thinking: Some(effort.clone()),
+        }),
+        (None, Some(catalog)) if !model.is_empty() => {
             Some(resolve_enabled(model, &catalog.catalog().await?)?)
         }
         _ => None,
@@ -358,7 +364,7 @@ async fn switch_in_place(
 async fn stop_and_relaunch(
     s: &Swarm,
     run: &Running<'_>,
-    launched: &str,
+    launch: &SessionModel,
     want: Option<&SessionModel>,
     record: Option<&str>,
     timeout: f64,
@@ -381,7 +387,8 @@ async fn stop_and_relaunch(
         pane: &run.pane_id,
         session: &run.session,
     };
-    let (back, recorded) = relaunch(s, &seat, launched, timeout, want).await?;
+    let (back, recorded) = relaunch(s, &seat, launch, timeout, want).await?;
+    let launched = &launch.model;
     tracing::info!(
         "set-model {} in {} to {}, pid {}",
         run.name,
@@ -459,28 +466,28 @@ async fn relaunch_model(
         session,
         pid,
     };
-    let launched = if keep {
+    let launch = if keep {
         running
             .as_ref()
-            .and_then(|r| argv_model(&r.argv))
-            .unwrap_or_else(|| model.to_owned())
+            .and_then(|r| argv_selection(&r.argv))
+            .unwrap_or_else(|| legacy_selection(model.to_owned()))
     } else if model.is_empty() {
         // No model of its own: it runs on the one it inherits, not on the agent's default.
         inherited_model(s, key, name, &run.target)
             .await?
             .unwrap_or_default()
     } else {
-        model.to_owned()
+        legacy_selection(model.to_owned())
     };
-    let want = resolve_named(s, &launched, named.filter(|_| launched == model)).await?;
+    let want = resolve_launch(s, &launch, named.filter(|_| launch.model == model)).await?;
     if !keep && let Some(want) = &want {
-        return switch_in_place(s, &run, model, &launched, want, temporary).await;
+        return switch_in_place(s, &run, model, &launch.model, want, temporary).await;
     }
     let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
     stop_and_relaunch(
         s,
         &run,
-        &launched,
+        &launch,
         want.as_ref(),
         if keep || temporary { None } else { Some(model) },
         options.timeout.unwrap_or_else(stop_timeout),
@@ -608,12 +615,12 @@ pub async fn restart_session(
                 None => recorded_model(s, key, name, &run.target).await?,
             },
         };
-        let want = resolve_named(s, &launched, named).await?;
+        let want = resolve_launch(s, &launch, named).await?;
         let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
         return stop_and_relaunch(
             s,
             &run,
-            &launched,
+            &launch,
             want.as_ref(),
             model,
             options.timeout.unwrap_or_else(stop_timeout),
@@ -637,7 +644,7 @@ pub async fn restart_session(
         Some(m) => m.to_owned(),
         None => recorded_model(s, key, name, &target).await?,
     };
-    let want = resolve_named(s, &launched, named).await?;
+    let want = resolve_launch(s, &launch, named).await?;
     record_model(s, key, name, model)?;
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
     let seat = Seat {
@@ -647,7 +654,8 @@ pub async fn restart_session(
         pane: &pane_id,
         session: &session,
     };
-    let (back, recorded) = relaunch(s, &seat, &launched, timeout, want.as_ref()).await?;
+    let (back, recorded) = relaunch(s, &seat, &launch, timeout, want.as_ref()).await?;
+    let launched = &launch.model;
     tracing::info!(
         "restart {name} in {pane_id} on {}, pid {}",
         if launched.is_empty() {
@@ -668,15 +676,18 @@ pub async fn restart_session(
 }
 
 /// Reuse the validated name, otherwise resolve an inherited or recorded selector before anything stops.
-async fn resolve_named(
+async fn resolve_launch(
     s: &Swarm,
-    model: &str,
+    launch: &SessionModel,
     named: Option<SessionModel>,
 ) -> Result<Option<SessionModel>, Error> {
-    if named.is_some() || model.is_empty() {
+    if named.is_some() || launch.model.is_empty() {
         return Ok(named);
     }
-    Ok(Some(s.models.resolve(model).await?))
+    if launch.thinking.is_some() {
+        return Ok(Some(launch.clone()));
+    }
+    Ok(Some(s.models.resolve(&launch.model).await?))
 }
 
 /// Tell the main session when a launch went wrong where the panel cannot see it: each failed launch is one call, told
@@ -716,7 +727,7 @@ struct Seat<'a> {
 async fn relaunch(
     s: &Swarm,
     seat: &Seat<'_>,
-    model: &str,
+    selection: &SessionModel,
     timeout: f64,
     want: Option<&SessionModel>,
 ) -> Result<(AgentProcess, Vec<String>), Error> {
@@ -730,6 +741,7 @@ async fn relaunch(
     // The agent writes no session file before its first assistant message, so a session path can name a file that was
     // never there: nothing can resume from it, and it has no model to record.
     let missing = !Path::new(session).exists();
+    let model = selection.model.as_str();
     let recorded = match want {
         Some(want) if !missing => s.models.record(Path::new(session), want, s.now()),
         _ => Ok(Vec::new()),
@@ -737,7 +749,7 @@ async fn relaunch(
     start_session(
         s,
         pane,
-        &start_launch(s, key, name, target, model, Some(session))?,
+        &start_launch(s, key, name, target, selection, Some(session))?,
     )
     .await?;
     let window = if missing {
@@ -755,7 +767,12 @@ async fn relaunch(
             tracing::info!(
                 "set-model {name}: {session} is gone, starting a fresh session in {pane}"
             );
-            start_session(s, pane, &start_launch(s, key, name, target, model, None)?).await?;
+            start_session(
+                s,
+                pane,
+                &start_launch(s, key, name, target, selection, None)?,
+            )
+            .await?;
             match await_relaunch(s, pane, None, model, timeout).await {
                 Ok(back) => back,
                 Err(again) => {
@@ -798,7 +815,7 @@ fn start_launch(
     key: &str,
     name: &str,
     target: &Target,
-    model: &str,
+    selection: &SessionModel,
     session: Option<&str>,
 ) -> Result<Launch, Error> {
     let state = s.state_dir()?;
@@ -825,7 +842,8 @@ fn start_launch(
             profile: Some(target.session_profile()),
             main: false,
             brief: brief.as_deref(),
-            model: Some(model.to_owned()).filter(|m| !m.is_empty()),
+            model: (!selection.model.is_empty()).then(|| selection.model.clone()),
+            thinking: selection.thinking.clone(),
             cwd,
             restore: session.map(str::to_owned),
         },

@@ -354,7 +354,12 @@ fn node_session_spec(
     let token = issue_session_token(db, key, session, now)?;
     let mut spec = SpawnSpec::blank(session);
     spec.label = Some(session.to_owned());
-    spec.model = model.map(str::to_owned);
+    if let Some(choice) = inherited {
+        spec.model = Some(choice.model);
+        spec.thinking = choice.thinking;
+    } else {
+        spec.model = model.map(str::to_owned);
+    }
     spec.env = crate::bind::session_layer(session, Some(Profile::Worker), false, key, &token);
     Ok((spec, token))
 }
@@ -560,8 +565,8 @@ fn movable(db: &Db, key: &str, session: &str) -> Result<Session, Error> {
     }
 }
 
-/// What a moved session starts with: its row's profile and model, and its session layer with a token issued for that
-/// start. As in `node spawn`, the node completes the layer with the central's URL as it reaches it, without the
+/// What a moved session starts with: its row's profile, model and effort, and its session layer with a fresh token.
+/// As in `node spawn`, the node completes the layer with the central's URL as it reaches it, without the
 /// central's system prompt files. Here the layer also gets `OVERLORD_URL` (`bind::session_env`): without it the MCP entry
 /// (`${OVERLORD_URL}/api/mcp`) is no URL, and the session has no `mcp__overlord_*` tool.
 struct RowLaunches {
@@ -587,6 +592,7 @@ impl Launches for RowLaunches {
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
         spec.model = model;
+        spec.thinking = thinking;
         spec.env = match on {
             Place::Central => crate::bind::session_env(
                 session,
@@ -755,7 +761,9 @@ mod tests {
     use crate::profile::Profile;
     use crate::rpc::fake::{FakeHost, FakeRpc};
     use crate::rpc::remote::Routed;
-    use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
+    use crate::store::sessions::{
+        NewSession, add_session, node_sessions, read_session, retire_node_session, write_model,
+    };
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use overlord_node_proto::NodeId;
@@ -833,8 +841,12 @@ mod tests {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
         let (spec, token) =
-            node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
-        assert_eq!(spec.model.as_deref(), Some("p/m"));
+            node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m:high"), 1.0).unwrap();
+        assert_eq!(spec.model.as_deref(), Some("p/m:high"));
+        assert_eq!(spec.thinking, None, "an explicit selector stays legacy");
+        let row = read_session(&db, KEY, "Remote").unwrap().unwrap();
+        assert_eq!(row.model.as_deref(), Some("p/m:high"));
+        assert_eq!(row.model_effort, None);
         assert_eq!(
             spec.env,
             crate::bind::session_layer(
@@ -877,11 +889,10 @@ mod tests {
         retire_node_session(&db, KEY, "Lead", 3.0).unwrap();
         assert!(crate::store::sessions::is_member(&db, KEY, "Lead").unwrap());
 
-        // Spawned again with no model named: the worker role's; a new token proves it, the earlier stays dead.
-        crate::role_models::write_role_model(
+        // Spawned again with no model named: the worker follows the Lead's literal model and effort.
+        crate::role_models::write_lead_model(
             &db,
             KEY,
-            Profile::Worker,
             &crate::role_models::RoleModel {
                 model: Some("p/w".to_owned()),
                 effort: Some("low".to_owned()),
@@ -928,6 +939,16 @@ mod tests {
     fn a_move_that_fails_retires_every_token_it_minted_but_the_last() {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        crate::role_models::write_lead_model(
+            &db,
+            KEY,
+            &crate::role_models::RoleModel {
+                model: Some("p/fallback:high".to_owned()),
+                effort: Some(crate::model::thinking::ThinkingLevel::Low),
+            },
+            0.0,
+        )
+        .unwrap();
         add_session(
             &db,
             KEY,
@@ -957,7 +978,10 @@ mod tests {
         let restart = launches.launch("Remote", &Place::Central).unwrap();
         let tokens = launches.tokens.lock().unwrap().clone();
         assert_eq!(tokens.len(), 2, "one per start the move tried");
-        let _ = (destination, restart);
+        for spec in [destination, restart] {
+            assert_eq!(spec.model.as_deref(), Some("p/fallback:high"));
+            assert_eq!(spec.thinking.as_deref(), Some("low"));
+        }
 
         // The retirement the verb runs whatever the move's outcome: the last token is the session's, the first is not.
         let db = launches.db.lock().unwrap();
@@ -1068,11 +1092,12 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_session_starts_on_its_row_s_model_with_a_fresh_token_and_its_row_says_where_it_runs()
-    {
+    fn a_moved_session_starts_on_its_live_model_and_effort_with_a_fresh_token_and_records_its_holder()
+     {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
         node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
+        write_model(&db, KEY, "Remote", Some("p/live:high"), Some("medium")).unwrap();
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
@@ -1087,7 +1112,8 @@ mod tests {
             .retain("Remote", &Place::Central, "/agent/sessions/--w--/a.jsonl")
             .unwrap();
         let token = launches.tokens.lock().unwrap().last().unwrap().clone();
-        assert_eq!(spec.model.as_deref(), Some("p/m"));
+        assert_eq!(spec.model.as_deref(), Some("p/live:high"));
+        assert_eq!(spec.thinking.as_deref(), Some("medium"));
         let mut want =
             crate::bind::session_layer("Remote", Some(Profile::Worker), false, KEY, &token);
         want.insert(
@@ -1111,6 +1137,8 @@ mod tests {
             name: "desk".to_owned(),
         };
         let on_node = launches.launch("Remote", &node).unwrap();
+        assert_eq!(on_node.model.as_deref(), Some("p/live:high"));
+        assert_eq!(on_node.thinking.as_deref(), Some("medium"));
         launches
             .retain("Remote", &node, "/node/home/x.jsonl")
             .unwrap();

@@ -376,6 +376,7 @@ async fn rescue(
             slug: Some(card.slug.clone()),
             configured: row.model,
             back,
+            back_effort,
             model: model.clone(),
             reason: "idleness rescue".to_owned(),
             since: now,

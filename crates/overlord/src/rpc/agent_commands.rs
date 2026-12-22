@@ -12,8 +12,17 @@ use serde_json::{Map, Value};
 use overlord_node_proto::session::ImageContent;
 
 /// The agent's `ConfiguredThinkingLevel`: what `set_thinking_level` takes.
-pub const THINKING_LEVELS: [&str; 9] = [
-    "inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+pub const THINKING_LEVELS: [&str; 10] = [
+    "inherit",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "persistent",
+    "auto",
 ];
 
 /// One allowlisted agent command.

@@ -147,7 +147,7 @@ struct Session {
     /// The profile it launches with: none for a bare session, which reads the common prompt alone.
     profile: Option<Profile>,
     name: String,
-    model: Option<String>,
+    model: Option<SessionModel>,
     pane: Option<String>,
     home: Option<String>,
     brief: Option<String>,

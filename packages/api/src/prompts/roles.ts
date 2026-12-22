@@ -39,6 +39,7 @@ import type {
   PartWrittenV1,
   PositionV1,
   Profile,
+  RoleModelBodyV1,
   RoleModelV1,
   RolesV1,
   StackIncludeBodyV1,
@@ -390,10 +391,10 @@ export function useRoleModelWrite(project: string) {
   const queryKey = getApiRolesQueryKey({ query: { project } });
   return useMutation({
     mutationKey: queryKey,
-    mutationFn: async ({ role, model, effort }: RoleModelChange): Promise<RoleModelV1> =>
+    mutationFn: async ({ role, ...body }: RoleModelChange): Promise<RoleModelV1> =>
       (
         await putApiRolesByRoleModel({
-          body: { effort, model },
+          body,
           path: { role },
           query: { project },
           throwOnError: true,

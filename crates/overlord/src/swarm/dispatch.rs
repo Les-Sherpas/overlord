@@ -25,11 +25,12 @@ use super::panes::session_dir;
 use super::repo::{clone_of, workspace_repo};
 use super::sessions_life::{TicketPlacing, retire, spawn_ticket_session};
 use super::spawn::NodePlace;
-use super::start::{clear_starting, mark_starting, set_pending, start_prompt, undelivered};
+use super::start::{Checkpoint, DispatchMarker, PendingStart, start_prompt};
 use super::worktree::{Worktree, discard_worktree, ticket_worktree};
 use crate::locks::lock;
 use crate::merge::policy::gh_account;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::projects::{ProjectPick, check_pick, project_of_ticket};
 use crate::store::sessions::{require_live, session_load};
 use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
@@ -289,16 +290,25 @@ async fn ready_now(s: &Swarm, key: &str, to: &str, pane: &str, slug: &str) -> bo
 
 /// Send a ticket to a session and record it. The worktree first; then the session: `--to`'s, which must hold no other
 /// open ticket, else a freshly spawned one. When the session can start the ticket now, it is moved into that worktree
-/// and prompted with its [`start_prompt`]. When it
-/// cannot yet (a spawned session still booting), the ticket's text waits in the ticket (`swarm::start`) and the
-/// supervisor's pass starts it. The session is marked starting (`swarm::start::mark_starting`) from before the move
-/// until the prompt was tried or the text stored, and on every error. A failed move or context leaves no worktree, and
-/// no session this dispatch spawned.
+/// and prompted with its [`start_prompt`]. The start is recorded with the ticket; if the session cannot start yet,
+/// the supervisor's pass claims it later. The session's dispatch marker protects the pre-record move and is removed
+/// when the queued start commits or the dispatch fails. A failed move or context leaves no worktree, and no session
+/// this dispatch spawned.
 pub async fn dispatch(
     s: &Swarm,
     exec: &dyn Exec,
     key: &str,
     d: &Dispatch<'_>,
+) -> Result<Value, Error> {
+    dispatch_with_model(s, exec, key, d, None).await
+}
+
+pub(crate) async fn dispatch_with_model(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    d: &Dispatch<'_>,
+    model: Option<&SessionModel>,
 ) -> Result<Value, Error> {
     let repo = validate_dispatch(s, exec, key, d)?;
     let todos = if d.todos.is_empty() {
@@ -342,6 +352,7 @@ pub async fn dispatch(
         exec,
         key,
         d,
+        model,
         todos: &todos,
         handoff: &handoff,
     };
@@ -387,6 +398,7 @@ struct Job<'j> {
     exec: &'j dyn Exec,
     key: &'j str,
     d: &'j Dispatch<'j>,
+    model: Option<&'j SessionModel>,
     /// The Vigie todos the ticket links ([`resolved_todos`]).
     todos: &'j [String],
     /// The handoff of the ticket it follows, at the end of the start prompt.
@@ -455,9 +467,14 @@ async fn session_for(
         inputs: d.placement,
         replica,
     };
-    let model = d
-        .model
-        .or_else(|| d.custom.and_then(|c| c.model.as_deref()));
+    let model = job.model.cloned().or_else(|| {
+        d.model
+            .or_else(|| d.custom.and_then(|c| c.model.as_deref()))
+            .map(|model| SessionModel {
+                model: model.to_owned(),
+                thinking: None,
+            })
+    });
     match spawn_ticket_session(s, key, model, d.profile, d.custom, Some(placing)).await {
         Ok(spawned) => {
             let on_node = spawned.node.map(|node| NodePlace {
@@ -524,10 +541,13 @@ async fn dispatch_to(job: Job<'_>, to: &str, placed: Placed<'_>) -> Result<Value
     };
     // Before the move: the minute pass leaves a session marked starting where it is (`swarm::start`), so it never
     // takes this one home between the move and the ticket's record.
-    if let Err(e) = mark_starting(&s.db(), key, to, d.slug, s.now()) {
-        discard(exec, worktree);
-        return Err(e);
-    }
+    let marker = match DispatchMarker::insert(&s.db(), key, to, s.now()) {
+        Ok(marker) => marker,
+        Err(e) => {
+            discard(exec, worktree);
+            return Err(e);
+        }
+    };
     let prepared = Prepared {
         worktree,
         on_node: on_node.is_some(),
@@ -535,11 +555,17 @@ async fn dispatch_to(job: Job<'_>, to: &str, placed: Placed<'_>) -> Result<Value
         notice,
         head,
     };
-    let started = start(job, to, &prepared).await;
-    let cleared = clear_starting(&s.db(), key, to, d.slug);
-    let out = started?;
-    cleared?;
-    Ok(out)
+    let outcome = start(job, to, &prepared, &marker).await;
+    if outcome.is_err()
+        && let Err(e) = marker.clear(s.db().conn())
+    {
+        tracing::info!(
+            "dispatch {key} {}: {to}: marker cleanup: {}",
+            d.slug,
+            e.message()
+        );
+    }
+    outcome
 }
 
 /// Nothing reached the agent: it goes home, and the worktree and branch go too, so the same dispatch can run again. A
@@ -568,15 +594,16 @@ async fn or_undo<T>(
     result
 }
 
-/// The ticket's record: the ticket, the `ticket.opened` event that links its todos in Vigie, the brief notice it carried
-/// as delivered. The ticket goes first,
-/// the one step that can be refused.
+/// Publish the ticket, prepared start and Vigie links together, and end this dispatch's pre-record protection.
+/// Neither the direct path nor the periodic pass can try this start until the transaction commits.
 fn record(
     job: Job<'_>,
     to: &str,
     worktree: &Worktree,
     notice: Option<&Notice>,
-) -> Result<Ticket, Error> {
+    prompt: &str,
+    marker: &DispatchMarker<'_>,
+) -> Result<(Ticket, Checkpoint), Error> {
     let Job {
         s, key, d, todos, ..
     } = job;
@@ -605,17 +632,18 @@ fn record(
         project,
         follows: d.follows,
     };
-    let subject = add_with(&db, key, &new, s.now(), |conn| {
+    add_with(&db, key, &new, s.now(), |conn| {
         record_placement(conn, key, d.slug, d.placement)?;
         if !todos.is_empty() {
             crate::vigie::outbox::ticket_opened(conn, &s.env, s.now(), key, d.slug, todos)?;
         }
-        Ok(())
-    })?;
-    if let Some(notice) = notice {
-        notice_delivered(&db, key, to, Some(notice))?;
-    }
-    Ok(subject)
+        if let Some(notice) = notice {
+            notice_delivered(&db, key, to, Some(notice))?;
+        }
+        let checkpoint = Checkpoint::queue_new(conn, key, d.slug, prompt)?;
+        marker.clear(conn)?;
+        Ok(checkpoint)
+    })
 }
 
 /// Move `to` into its worktree before anything is typed. A move that does not take leaves it where it was, so nothing
@@ -644,10 +672,14 @@ async fn move_into_worktree(
     )))
 }
 
-/// A dispatch from its [`mark_starting`] on: the move, the ticket's record and its prompt. Every error leaves the
-/// session at home and no worktree, but a session that cannot leave one it may run in. A session on a node
-/// (`p.on_node`) started in its replica: it is never moved.
-async fn start(job: Job<'_>, to: &str, p: &Prepared<'_>) -> Result<Value, Error> {
+/// Before the record commits, a failure takes the session home and discards the worktree if it can leave it.
+/// A session on a node started in its replica and is never moved.
+async fn start(
+    job: Job<'_>,
+    to: &str,
+    p: &Prepared<'_>,
+    marker: &DispatchMarker<'_>,
+) -> Result<Value, Error> {
     let Job {
         s,
         key,
@@ -683,48 +715,17 @@ async fn start(job: Job<'_>, to: &str, p: &Prepared<'_>) -> Result<Value, Error>
     .await;
     let body = or_undo(job, to, moved, worktree, body).await?;
     let text = start_prompt(d.slug, d.title, &body);
-    let recorded = record(job, to, worktree, p.notice.as_ref());
-    let subject = or_undo(job, to, moved, worktree, recorded).await?;
-    let started = deliver_start(job, to, ready, &text).await?;
-    start_result(subject, started, to, todos)
-}
-
-/// Prompt the session on `ready`'s pane with the start `text`: whether it started. Not started now, or a prompt refused
-/// (a turn began in between): it waits, and the minute pass starts it. A lost answer may hide a delivered prompt, so
-/// that one never waits: a second start would drop the first's session.
-async fn deliver_start(
-    job: Job<'_>,
-    to: &str,
-    ready: Option<&str>,
-    text: &str,
-) -> Result<bool, Error> {
-    let Job { s, key, d, .. } = job;
-    let tried = match ready {
-        Some(pane) => Some(s.host.prompt(pane, text).await),
-        None => None,
-    };
-    let started = matches!(tried, Some(Ok(())));
-    let waits = match &tried {
-        Some(Ok(())) => false,
-        Some(Err(e)) => {
-            tracing::info!(
-                "dispatch {key} {}: {to}: the start {}: {}",
-                d.slug,
-                if undelivered(e) {
-                    "waits"
-                } else {
-                    "may have taken"
-                },
-                e.message()
-            );
-            undelivered(e)
+    let recorded = record(job, to, worktree, p.notice.as_ref(), &text, marker);
+    let (subject, checkpoint) = or_undo(job, to, moved, worktree, recorded).await?;
+    let started = match ready {
+        Some(pane) => {
+            PendingStart::new(key, to, d.slug, &text, checkpoint)
+                .prompt(s.host.as_ref(), &s.db, pane, s.now())
+                .await?
         }
-        None => true,
+        None => false,
     };
-    if waits {
-        set_pending(&s.db(), key, d.slug, text)?;
-    }
-    Ok(started)
+    start_result(subject, started, to, todos)
 }
 
 /// What a dispatch answers: the ticket, whether it started, the session, and the todos it links.

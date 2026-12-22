@@ -41,6 +41,7 @@ use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
 use crate::role_models::RoleLaunch;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
+use crate::session_files::session::SessionModel;
 use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
 use crate::store::sessions;
@@ -278,6 +279,7 @@ struct Session {
     home: Option<String>,
     /// The model recorded on its row, none when it runs its role's.
     model: Option<String>,
+    thinking: Option<String>,
 }
 
 /// Every session overlord relaunches, never the main session: the sessions, then the special sessions.
@@ -287,15 +289,15 @@ fn sessions_of(db: &Db, key: &str, now: f64, main_session: &str) -> Result<Vec<S
         .map(|w| w.session)
         .map(|w| {
             let profile = w.profile.unwrap_or(Profile::Worker);
-            (w.name, profile, w.pane, w.home, w.model)
+            (w.name, profile, w.pane, w.home, w.model, w.model_effort)
         });
     let special = standing_sessions(db, key)?.into_iter().map(|a| {
         let profile = a.profile.unwrap_or(Profile::Worker);
-        (a.name, profile, a.pane, a.home, a.model)
+        (a.name, profile, a.pane, a.home, a.model, a.model_effort)
     });
     Ok(plain
         .chain(special)
-        .filter_map(|(name, profile, pane, home, model)| {
+        .filter_map(|(name, profile, pane, home, model, thinking)| {
             let pane = pane?;
             (name != main_session).then_some(Session {
                 name,
@@ -303,6 +305,7 @@ fn sessions_of(db: &Db, key: &str, now: f64, main_session: &str) -> Result<Vec<S
                 pane,
                 home,
                 model,
+                thinking,
             })
         })
         .collect())
@@ -340,7 +343,13 @@ pub trait FallbackOps: PaneReader {
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String>;
     /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
     /// logged for the main session, and nothing moves that refusal again.
-    fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()>;
+    fn move_to<'a>(
+        &'a self,
+        key: &'a str,
+        name: &'a str,
+        model: &'a str,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, ()>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -598,7 +607,14 @@ impl Run<'_> {
             r.model
         );
         let words = Wording::of(thread.as_ref(), fallback);
-        Ok(moved_episode(key, agent, r, fallback, &back, &words))
+        Ok(moved_episode(
+            key,
+            agent,
+            r,
+            fallback,
+            &back.label(),
+            &words,
+        ))
     }
 
     /// Moves `agent` to `fallback` under an override that takes it `back` at its ticket's (`thread`) boundary. The
@@ -609,7 +625,7 @@ impl Run<'_> {
         agent: &Session,
         r: &Refusal,
         fallback: &str,
-        back: &str,
+        back: &SessionModel,
         thread: Option<&SubjectThread>,
     ) -> Result<Result<(), String>, Error> {
         let key = self.key;
@@ -620,13 +636,14 @@ impl Run<'_> {
                 session: agent.name.clone(),
                 slug: thread.map(|t| t.slug.clone()),
                 configured: agent.model.clone(),
-                back: back.to_owned(),
+                back: back.model.clone(),
+                back_effort: back.thinking.clone(),
                 model: fallback.to_owned(),
                 reason: format!("{}: {}", r.kind.words(), r.message),
                 since: self.now,
             },
         )?;
-        if let Err(e) = self.ops.move_to(key, &agent.name, fallback).await {
+        if let Err(e) = self.ops.move_to(key, &agent.name, fallback, None).await {
             let why = e.message().to_owned();
             tracing::info!(
                 "provider-fallback: {key} {}: move to {fallback} failed: {why}",
@@ -704,7 +721,15 @@ impl Run<'_> {
             return Ok(());
         }
         if live.is_some()
-            && let Err(e) = self.ops.move_to(self.key, &agent.name, &over.back).await
+            && let Err(e) = self
+                .ops
+                .move_to(
+                    self.key,
+                    &agent.name,
+                    &over.back,
+                    over.back_effort.as_deref(),
+                )
+                .await
         {
             // It still runs the fallback: keep the override, and try again on the next tick.
             tracing::info!(
@@ -720,7 +745,9 @@ impl Run<'_> {
         // A row that still records the fallback the override names is one an earlier fallback rewrote (migration 20's
         // backfill): it takes back what it held before the move, its own model or none when it inherits, so the next
         // ticket starts on that model and not on the fallback again.
-        if recorded_model(&db, self.key, &agent.name)?.as_deref() == Some(over.model.as_str()) {
+        if agent.thinking.is_none()
+            && recorded_model(&db, self.key, &agent.name)?.as_deref() == Some(over.model.as_str())
+        {
             sessions::set_model(&db, self.key, &agent.name, over.configured.as_deref())?;
         }
         drop_override(&db, self.key, &agent.name)?;
@@ -879,11 +906,18 @@ impl FallbackOps for SwarmFallback<'_> {
         Box::pin(async move { Ok(self.swarm.models.resolve(selector).await?.model) })
     }
 
-    fn move_to<'a>(&'a self, key: &'a str, name: &'a str, model: &'a str) -> BoxFuture<'a, ()> {
+    fn move_to<'a>(
+        &'a self,
+        key: &'a str,
+        name: &'a str,
+        model: &'a str,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let options = SetModelOptions {
                 // Temporary: the session's row keeps its own model, and `model_overrides` says why it runs this one.
                 temporary: true,
+                exact_effort: effort.map(str::to_owned),
                 catalog: Some(Arc::new(LiveCatalog {
                     env: self.swarm.env.clone(),
                 })),
@@ -934,6 +968,7 @@ mod tests {
             pane: "%3".to_owned(),
             home: None,
             model: None,
+            thinking: None,
         }
     }
 

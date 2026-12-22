@@ -58,7 +58,9 @@ for d in "$H" "$H/.local" "$H/.local/share" "$H/.local/share/overlord" "$H/.loca
   "$S/sessions" "$S/workspaces"; do
   dir "$d" overlord overlord 0750
 done
-for d in "$H/.ssh" "$H/.config/gh" "$H/.config/sops" "$S/node-transcripts"; do dir "$d" overlord overlord 0700; done
+for d in "$H/.ssh" "$H/.config/gh" "$H/.config/sops" "$S/node-transcripts" "$S/vigie-inference"; do
+  dir "$d" overlord overlord 0700
+done
 if_present "$H/.config/sops/age" overlord 0700
 if_present "$H/.config/sops/age/keys.txt" overlord 0600
 if_present "$H/.config/gh/hosts.yml" overlord 0600

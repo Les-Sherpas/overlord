@@ -990,7 +990,7 @@ pub const STORED: &[StoredSpec] = &[
             StoredOption {
                 value: "api",
                 label: "API",
-                description: "Mimic's /v1/embeddings",
+                description: "An authenticated OMP embedding model or Mimic",
             },
             StoredOption {
                 value: "off",

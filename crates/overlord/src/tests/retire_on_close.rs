@@ -25,7 +25,7 @@ use crate::rpc::remote::{RemoteBackend, Routed};
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
 use crate::store::sessions::{
-    NewSession, add_node_session, add_worker, node_sessions, read_session,
+    NewSession, RecordedModel, add_node_session, add_worker, node_sessions, read_session,
 };
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -284,7 +284,15 @@ impl RemoteRetirement {
         let identity = NodeIdentity::new("http://central.test", node.clone(), &key).unwrap();
         let link_db = testdb();
         init_workspace(&link_db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
-        add_node_session(&link_db, KEY, "Ann", "test-node", Some("test/model"), T0).unwrap();
+        add_node_session(
+            &link_db,
+            KEY,
+            "Ann",
+            "test-node",
+            Some(RecordedModel::Legacy("test/model")),
+            T0,
+        )
+        .unwrap();
         let link_db = Arc::new(Mutex::new(link_db));
         let clock = FakeClock::new(1_000.0);
         let links = Links::new(

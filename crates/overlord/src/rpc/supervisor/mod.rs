@@ -329,6 +329,15 @@ struct Reply {
     tx: oneshot::Sender<Result<Value, Error>>,
 }
 
+/// The child's configured selector, or its effective level on older OMP releases.
+pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
+    state
+        .get("configuredThinkingLevel")
+        .and_then(Value::as_str)
+        .or_else(|| state.get("thinkingLevel").and_then(Value::as_str))
+        .filter(|level| *level != "inherit")
+}
+
 /// One agent: what to start it on, and the child that runs it.
 #[allow(
     clippy::struct_excessive_bools,
@@ -1772,8 +1781,7 @@ impl Supervisor {
         }))
     }
 
-    /// OMP records the live switch, including its quick role, in the session. The start spec retains the selector
-    /// for crash restarts; role state stays in OMP.
+    /// OMP records the live switch and its role in the session. The start spec retains the active model for restarts.
     pub async fn set_model(
         &self,
         session: &str,
@@ -1804,15 +1812,22 @@ impl Supervisor {
         }
         self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
             .await?;
-        let mut state = self.lock();
-        if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
-            entry.spec.model = Some(match thinking {
-                Some(level) => format!("{model}:{level}"),
-                None => model.to_owned(),
-            });
-        }
-        self.persist(&state);
+        let state = self.get_state(session, id).await?;
+        self.persist_selection(session, id, model.to_owned(), configured_thinking(&state));
         Ok(())
+    }
+
+    fn persist_selection(&self, session: &str, id: u64, model: String, thinking: Option<&str>) {
+        let mut state = self.lock();
+        if let Some(entry) = state
+            .entries
+            .get_mut(session)
+            .filter(|entry| entry.id == id)
+        {
+            entry.spec.model = Some(model);
+            entry.spec.thinking = thinking.map(str::to_owned);
+            self.persist(&state);
+        }
     }
 
     /// One allowlisted agent command to the running child, answered with its `data`; a summarizing one gets
@@ -1824,8 +1839,25 @@ impl Supervisor {
             COMMAND_TIMEOUT
         };
         let id = self.ready_awake(session, command.kind()).await?;
-        self.request(session, Some(id), command.to_json(), timeout)
-            .await
+        let answer = self
+            .request(session, Some(id), command.to_json(), timeout)
+            .await?;
+        if matches!(command, AgentCommand::SetThinkingLevel { .. }) {
+            // Replace any legacy model selector, without interpreting a potentially literal suffix.
+            let state = self.get_state(session, id).await?;
+            if let Some(provider) = state.pointer("/model/provider").and_then(Value::as_str)
+                && let Some(model) = state.pointer("/model/id").and_then(Value::as_str)
+            {
+                self.persist_selection(
+                    session,
+                    id,
+                    format!("{provider}/{model}"),
+                    configured_thinking(&state),
+                );
+            }
+            return Ok(state);
+        }
+        Ok(answer)
     }
 
     /// A vault value to the running child, or one taken back. A `register_secret` wakes a hibernated child (its

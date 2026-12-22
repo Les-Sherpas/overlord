@@ -12,6 +12,7 @@ use rusqlite::OptionalExtension as _;
 use crate::catalog::{self, resolve_key};
 use crate::model::thinking::ThinkingLevel;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::main_model;
 
 /// A role's setting: its `provider/id` and its effort, each `None` for the main session's (the main session's own
@@ -630,6 +631,21 @@ mod tests {
                 Some(effort)
             );
         }
+    }
+
+    #[test]
+    fn a_live_exact_lead_id_with_no_effort_is_not_a_legacy_selector() {
+        let db = workspace(None);
+        let id = "openrouter/other/model:high";
+        crate::store::sessions::write_model(&db, KEY, "Lead", Some(id), None).unwrap();
+        let inherited = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(inherited.model, id);
+        assert_eq!(inherited.thinking, None);
+
+        crate::store::sessions::set_model(&db, KEY, "Lead", Some(id)).unwrap();
+        let legacy = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(legacy.model, "openrouter/other/model");
+        assert_eq!(legacy.thinking.as_deref(), Some("high"));
     }
 
     #[test]

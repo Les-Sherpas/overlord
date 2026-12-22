@@ -43,7 +43,7 @@ fn list_verb(ctx: &Ctx) -> Result<Output, Error> {
     answer(&user::list(ctx.db()?, ctx.key()?)?)
 }
 
-fn add_verb(mut ctx: Ctx) -> Result<Output, Error> {
+async fn add_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let draft = ScheduleDraft {
         title: ctx.required("title")?.to_owned(),
         name: ctx.args.str("name").map(str::to_owned),
@@ -60,17 +60,10 @@ fn add_verb(mut ctx: Ctx) -> Result<Output, Error> {
         enabled: !ctx.args.flag("paused"),
     };
     let db = Mutex::new(ctx.take_db()?);
-    answer(&user::add(
-        &db,
-        repos(&ctx),
-        ctx.key()?,
-        &draft,
-        &author(&ctx),
-        ctx.now,
-    )?)
+    answer(&user::add(&db, repos(&ctx), ctx.key()?, &draft, &author(&ctx), ctx.now).await?)
 }
 
-fn edit_verb(mut ctx: Ctx) -> Result<Output, Error> {
+async fn edit_verb(mut ctx: Ctx) -> Result<Output, Error> {
     let change = ScheduleChange {
         title: ctx.args.str("title").map(str::to_owned),
         schedule: ctx.args.str("schedule").map(str::to_owned),
@@ -85,15 +78,18 @@ fn edit_verb(mut ctx: Ctx) -> Result<Output, Error> {
         enabled: None,
     };
     let db = Mutex::new(ctx.take_db()?);
-    answer(&user::edit(
-        &db,
-        repos(&ctx),
-        ctx.key()?,
-        ctx.required("name")?,
-        &change,
-        &author(&ctx),
-        ctx.now,
-    )?)
+    answer(
+        &user::edit(
+            &db,
+            repos(&ctx),
+            ctx.key()?,
+            ctx.required("name")?,
+            &change,
+            &author(&ctx),
+            ctx.now,
+        )
+        .await?,
+    )
 }
 
 fn pause_verb(ctx: &Ctx) -> Result<Output, Error> {
@@ -145,8 +141,8 @@ async fn explain_verb(mut ctx: Ctx) -> Result<Output, Error> {
 /// Replace the stubs of the `schedule` verbs.
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("schedule list", Handler::sync(|ctx| list_verb(&ctx)))?;
-    registry.set("schedule add", Handler::sync(add_verb))?;
-    registry.set("schedule edit", Handler::sync(edit_verb))?;
+    registry.set("schedule add", Handler::async_fn(add_verb))?;
+    registry.set("schedule edit", Handler::async_fn(edit_verb))?;
     registry.set("schedule pause", Handler::sync(|ctx| pause_verb(&ctx)))?;
     registry.set("schedule resume", Handler::sync(|ctx| resume_verb(&ctx)))?;
     registry.set("schedule rm", Handler::sync(|ctx| rm_verb(&ctx)))?;

@@ -29,6 +29,7 @@ use crate::profile::Profile;
 use crate::role_models::{RoleCatalog, RoleLaunch};
 use crate::store::workspaces::{assert_workspace, read_workspace};
 use crate::swarm::dispatch::ticket_repo;
+use crate::swarm::models::check_launch_selector;
 
 /// The job a user schedule's firing queues.
 pub const SCHEDULE_ACTION: &str = "schedule.dispatch";
@@ -596,8 +597,8 @@ fn authored(who: &Author, enabled: bool) -> (bool, Option<&str>) {
 
 /// Add a schedule. Refused in this order: unknown workspace, bad title, bad or taken name, bad cron, unknown role,
 /// bad repository (`RepoAsk::resolve`), bad model, empty prompt. The db is not locked while `git` resolves the
-/// repository.
-pub fn add(
+/// repository or while OMP lists its models.
+pub async fn add(
     db: &Mutex<Db>,
     repos: RepoLookup<'_>,
     key: &str,
@@ -633,10 +634,14 @@ pub fn add(
         (title, name, ask)
     };
     let repo = ask.resolve(repos, key)?;
+    let model = check_model(draft.model.as_deref())?;
+    if let Some(selector) = model.as_deref() {
+        check_launch_selector(repos.env, selector).await?;
+    }
     let args = ScheduleArgs {
         title: title.to_owned(),
         profile: draft.profile.clone(),
-        model: check_model(draft.model.as_deref())?,
+        model,
         prompt: draft.prompt.clone(),
         repo,
     };
@@ -644,7 +649,7 @@ pub fn add(
     let (enabled, proposer) = authored(who, draft.enabled);
     let db = lock(db);
     db.tx(|conn| -> Result<(), Error> {
-        // Taken while `git` ran: refused as before, never a constraint error.
+        // Taken during validation: refused as before, never a constraint error.
         check_free(&db, key, &name)?;
         let incarnation = new_schedule_incarnation(&db, key, &name)?;
         let args = stored_args(&args, incarnation)?;
@@ -680,9 +685,9 @@ fn edited_args(mut args: ScheduleArgs, change: &ScheduleChange) -> ScheduleArgs 
 }
 
 /// Change a schedule; its name stays. An agent's edit pauses it until the user enables it. Its role and repository
-/// are checked again whatever changed (`RepoAsk`): an edit never keeps a schedule whose runs would be refused. The db
-/// is not locked while `git` resolves the repository.
-pub fn edit(
+/// are checked again whatever changed (`RepoAsk`). The db is not locked while `git` resolves the repository or while
+/// OMP lists its models. Editing another field does not require the unchanged model's provider to still be connected.
+pub async fn edit(
     db: &Mutex<Db>,
     repos: RepoLookup<'_>,
     key: &str,
@@ -711,8 +716,12 @@ pub fn edit(
     let model = change
         .model
         .as_ref()
-        .map(|m| check_model(m.as_deref()))
+        .filter(|model| model.as_deref().map(str::trim) != validated.model.as_deref())
+        .map(|model| check_model(model.as_deref()))
         .transpose()?;
+    if let Some(Some(selector)) = model.as_ref() {
+        check_launch_selector(repos.env, selector).await?;
+    }
     if let Some(prompt) = &change.prompt {
         check_prompt(prompt)?;
     }
