@@ -182,14 +182,13 @@ async fn prompt_ack_a_timed_out_wake_handshake_refuses_before_sending_the_prompt
     synced(&sup).await;
     clock.advance(idle);
     assert_eq!(sup.hibernate_idle().await, [SESSION]);
-    let initial = recorded(&fake);
     let mut prompt = Box::pin(sup.prompt(SESSION, HELD_PROMPT, None, &[]));
     tokio::select! {
         biased;
         result = &mut prompt => panic!("the wake handshake did not finish: {result:?}"),
-        _ = until_logged(&sup, SESSION, &fake, |line| {
-            line["type"] == "get_state" && !initial.iter().any(|e| e["id"] == line["id"])
-        }) => {}
+        read = tokio::time::timeout(ms(3_000), fake.processes.withheld_resume_state()) => {
+            read.expect("the resumed child never read get_state");
+        }
     }
     clock.advance(COMMAND_TIMEOUT);
     let error = prompt.await.unwrap_err();

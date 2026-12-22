@@ -51,7 +51,7 @@ use overlord_core::Env;
 use overlord_core::json::js_string;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::locks::lock;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
@@ -76,6 +76,7 @@ pub struct FakeProcesses {
     next_pid: AtomicU32,
     running: Arc<Mutex<HashMap<u32, Running>>>,
     script: Mutex<Option<Arc<Script>>>,
+    withheld_resume_state: Arc<Notify>,
 }
 
 #[derive(Debug)]
@@ -92,7 +93,13 @@ impl FakeProcesses {
             next_pid: AtomicU32::new(FIRST_PID),
             running: Arc::new(Mutex::new(HashMap::new())),
             script: Mutex::new(None),
+            withheld_resume_state: Arc::new(Notify::new()),
         })
+    }
+
+    /// Wait for a resumed child to read a deliberately unanswered `get_state`.
+    pub async fn withheld_resume_state(&self) {
+        self.withheld_resume_state.notified().await;
     }
 
     /// Every agent spawned from now on plays `script`.
@@ -169,10 +176,18 @@ impl Processes for FakeProcesses {
         let (ended, exit) = oneshot::channel();
         let running = Arc::clone(&self.running);
         let script = lock(&self.script).clone();
+        let withheld_resume_state = Arc::clone(&self.withheld_resume_state);
         thread::Builder::new()
             .name(format!("fake-agent-{pid}"))
             .spawn(move || {
-                let code = run(&fake, &env, &argv, stdin_agent, script);
+                let code = run(
+                    &fake,
+                    &env,
+                    &argv,
+                    stdin_agent,
+                    script,
+                    &withheld_resume_state,
+                );
                 fake.close_pipes();
                 let status = match fake.killed_by() {
                     Some(signal) => ExitStatus::from_raw(signal),
@@ -703,6 +718,7 @@ fn run(
     argv: &[String],
     input: UnixStream,
     script: Option<Arc<Script>>,
+    withheld_resume_state: &Notify,
 ) -> i32 {
     // The missing-session exit and the interrupted marker come before the argv is logged. The agent exits 1 before its
     // ready frame when `--resume` names a file that does not exist.
@@ -790,6 +806,7 @@ fn run(
             && resumed.is_some()
             && env.raw("FAKE_AGENT_HANG_STATE_ON_RESUME") == Some("1")
         {
+            withheld_resume_state.notify_one();
             continue;
         }
         if command["type"] == "prompt"
