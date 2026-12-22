@@ -416,14 +416,15 @@ impl RemoteRetirement {
 #[tokio::test]
 async fn exact_retirement_refuses_running_stopped_and_parked_node_placements_without_a_stop_frame()
 {
-    let mut fx = RemoteRetirement::new().await;
-    let (claim, _) = fx.links.placed.claimed("Ann").unwrap();
+    for parked in [None, Some(false), Some(true)] {
+        let mut fx = RemoteRetirement::new().await;
+        let (claim, _) = fx.links.placed.claimed("Ann").unwrap();
 
-    for step in 0..3 {
-        if step == 1 {
+        if let Some(parked) = parked {
             fx.status(2, false).await;
-        } else if step == 2 {
-            fx.links.placed.park_node(&fx.node, ParkReason::Silent, T0);
+            if parked {
+                fx.links.placed.park_node(&fx.node, ParkReason::Silent, T0);
+            }
         }
         let error = close(&fx.swarm, fx.exec.clone()).await.unwrap_err();
         assert_eq!(
