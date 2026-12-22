@@ -24,6 +24,7 @@ import { Callout } from "@/components/molecules/Callout";
 import { useAnnouncer } from "@/lib/announce";
 import { revokingUrl } from "@/lib/blobUrl";
 import {
+  colourThemesNow,
   keepColourTheme,
   removeColourTheme,
   selectColourTheme,
@@ -78,6 +79,7 @@ function download(name: string, text: string): void {
 export function ThemeSection() {
   const { active, customs } = useColourThemes();
   const input = useRef<HTMLInputElement>(null);
+  const latestRead = useRef(0);
   const id = useId();
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [replacing, setReplacing] = useState<Theme | null>(null);
@@ -100,19 +102,35 @@ export function ThemeSection() {
   };
 
   const read = async (file: File) => {
+    const selection = ++latestRead.current;
     setReplacing(null);
+    setRefusal(null);
     if (file.size > MAX_FILE_BYTES) {
       setRefusal({ file: file.name, issues: [`The file is ${file.size} bytes, over the limit.`] });
       return;
     }
-    const result = parseThemeYaml(await file.text());
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (selection === latestRead.current) {
+        setRefusal({
+          file: file.name,
+          issues: ["This browser could not read the file. Try selecting it again."],
+        });
+      }
+      return;
+    }
+    if (selection !== latestRead.current) {
+      return;
+    }
+    const result = parseThemeYaml(text);
     if (!result.ok) {
       setRefusal({
         file: file.name,
         issues: result.issues.map((i: ThemeIssue) => describeIssue(i)),
       });
-    } else if (replacesCustom(customs, result.theme)) {
-      setRefusal(null);
+    } else if (replacesCustom(colourThemesNow().customs, result.theme)) {
       setReplacing(result.theme);
     } else {
       keep(result.theme, file.name);
@@ -205,7 +223,7 @@ export function ThemeSection() {
             // The same file picked again is a change too.
             event.currentTarget.value = "";
             if (file !== undefined) {
-              read(file);
+              void read(file);
             }
           }}
           ref={input}

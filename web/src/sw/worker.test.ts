@@ -222,6 +222,27 @@ describe("the service worker", () => {
     expect(worker.caches.stores.get(`${CACHE_PREFIX}abc123`)?.has("/assets/page-c3.js")).toBe(true);
   });
 
+  it("serves a fetched asset when runtime cache persistence is refused", async () => {
+    const worker = boot();
+    const cache = await worker.caches.open(`${CACHE_PREFIX}abc123`);
+    vi.spyOn(cache, "put").mockRejectedValue(new DOMException("Cache full", "QuotaExceededError"));
+    vi.spyOn(worker.caches, "open").mockResolvedValue(cache);
+
+    const path = "/assets/page-c3.js";
+    expect(await (await worker.request(path))?.text()).toBe(`network ${path}`);
+    expect(await cache.match(path)).toBeUndefined();
+  });
+
+  it("fetches a shell asset when cache storage cannot be opened", async () => {
+    const worker = boot();
+    vi.spyOn(worker.caches, "open").mockRejectedValue(
+      new DOMException("Unavailable", "InvalidStateError"),
+    );
+
+    const path = "/assets/index-a1.js";
+    expect(await (await worker.request(path))?.text()).toBe(`network ${path}`);
+  });
+
   it("never keeps the SPA's index.html answering for a missing asset", async () => {
     const worker = boot();
     await worker.request("/assets/gone");
@@ -256,6 +277,43 @@ describe("the service worker", () => {
     await worker.lifecycle("activate");
     down = true;
     expect(await (await worker.request("/assets/old-page.js"))?.text()).toBe("old chunk");
+  });
+
+  it("loads /sw-reset and removes accessible shell caches even if another cannot be deleted", async () => {
+    const worker = boot();
+    const blocked = `${CACHE_PREFIX}blocked`;
+    const removable = `${CACHE_PREFIX}removable`;
+    await worker.caches.open(blocked);
+    await worker.caches.open(removable);
+    await worker.caches.open("someone-else");
+    const remove = worker.caches.delete.bind(worker.caches);
+    vi.spyOn(worker.caches, "delete").mockImplementation((name) =>
+      name === blocked ? Promise.reject(new Error("Cache deletion refused")) : remove(name),
+    );
+
+    const page = await worker.request("/sw-reset", { mode: "navigate" });
+    expect(await page?.text()).toBe("<html>network</html>");
+    expect(worker.scope.registration.unregister).toHaveBeenCalledOnce();
+    expect([...worker.caches.stores.keys()]).toEqual([blocked, "someone-else"]);
+  });
+
+  it("loads /sw-reset even if shell caches cannot be listed", async () => {
+    const worker = boot();
+    vi.spyOn(worker.caches, "keys").mockRejectedValue(new Error("Cache listing refused"));
+
+    const page = await worker.request("/sw-reset", { mode: "navigate" });
+    expect(await page?.text()).toBe("<html>network</html>");
+    expect(worker.scope.registration.unregister).toHaveBeenCalledOnce();
+  });
+
+  it("loads /sw-reset and removes shell caches even if unregistration fails", async () => {
+    const worker = boot();
+    await worker.caches.open(`${CACHE_PREFIX}abc123`);
+    worker.scope.registration.unregister.mockRejectedValue(new Error("Unregistration refused"));
+
+    const page = await worker.request("/sw-reset", { mode: "navigate" });
+    expect(await page?.text()).toBe("<html>network</html>");
+    expect([...worker.caches.stores.keys()]).toEqual([]);
   });
 
   it("at /sw-reset unregisters itself and drops every shell cache before loading the page", async () => {

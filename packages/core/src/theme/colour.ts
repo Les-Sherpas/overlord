@@ -7,8 +7,35 @@
 
 const MAX_LENGTH = 64;
 const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu;
-const FUNCTION = /^(rgba?|hsla?|oklch)\(([0-9a-z.%\s,/+-]*)\)$/iu;
-const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:%|deg)?$/iu;
+const FUNCTION = /^([a-zA-Z]+)\(([^()]*)\)$/u;
+const WHITESPACE = String.raw`[ \t\n\f\r]`;
+const SPACE = `${WHITESPACE}+`;
+const WS = `${WHITESPACE}*`;
+const COMMA = `${WS},${WS}`;
+const NUMBER = String.raw`[+-]?(?:\d+(?:\.\d+)?|\.\d+)`;
+const PERCENT = `${NUMBER}%`;
+const NUMBER_OR_PERCENT = `${NUMBER}%?`;
+const HUE = `${NUMBER}(?:deg|grad|rad|turn)?`;
+
+function modern(first: string, second: string, third: string): string {
+  return `${first}${SPACE}${second}${SPACE}${third}(?:${WS}/${WS}${NUMBER_OR_PERCENT})?`;
+}
+
+function legacy(first: string, second: string, third: string): string {
+  return `${first}${COMMA}${second}${COMMA}${third}(?:${COMMA}${NUMBER_OR_PERCENT})?`;
+}
+
+function argumentsPattern(...alternatives: readonly string[]): RegExp {
+  return new RegExp(`^${WS}(?:${alternatives.join("|")})${WS}$`, "iu");
+}
+
+const RGB = argumentsPattern(
+  modern(NUMBER_OR_PERCENT, NUMBER_OR_PERCENT, NUMBER_OR_PERCENT),
+  legacy(NUMBER, NUMBER, NUMBER),
+  legacy(PERCENT, PERCENT, PERCENT),
+);
+const HSL = argumentsPattern(modern(HUE, PERCENT, PERCENT), legacy(HUE, PERCENT, PERCENT));
+const OKLCH = argumentsPattern(modern(NUMBER_OR_PERCENT, NUMBER_OR_PERCENT, HUE));
 
 /** Why `value` is not a colour literal; null when it is one. */
 export function colourFault(value: string): string | null {
@@ -20,14 +47,19 @@ export function colourFault(value: string): string | null {
     return null;
   }
   const call = FUNCTION.exec(text);
-  if (call === null) {
+  const name = call?.[1]?.toLowerCase();
+  const pattern =
+    name === "rgb" || name === "rgba"
+      ? RGB
+      : name === "hsl" || name === "hsla"
+        ? HSL
+        : name === "oklch"
+          ? OKLCH
+          : null;
+  if (pattern === null) {
     return "not a hex colour or an rgb(), hsl() or oklch() literal";
   }
-  const parts = (call[2] ?? "").trim().split(/[\s,/]+/u);
-  if (parts.length < 3 || parts.length > 4 || !parts.every((part) => NUMBER.test(part))) {
-    return `${call[1]?.toLowerCase()}() takes 3 or 4 plain numbers`;
-  }
-  return null;
+  return pattern.test(call?.[2] ?? "") ? null : `invalid channels or separators in ${name}()`;
 }
 
 export function isColourLiteral(value: string): boolean {
@@ -55,11 +87,12 @@ export function rgbaOf(value: string): Rgba | null {
     const n = (i: number) => Number.parseInt(digits.slice(i, i + 2), 16);
     return { alpha: digits.length === 8 ? n(6) / 255 : 1, rgb: [n(0), n(2), n(4)] };
   }
-  const call = /^rgba?\((.*)\)$/iu.exec(text);
-  if (call === null) {
+  const call = /^rgba?\(([^()]*)\)$/iu.exec(text);
+  const args = call?.[1];
+  if (args === undefined || !RGB.test(args)) {
     return null;
   }
-  const parts = (call[1] ?? "").trim().split(/[\s,/]+/u);
+  const parts = args.trim().split(/[\s,/]+/u);
   const [r = "0", g = "0", b = "0", a] = parts;
   const alpha = a === undefined ? 1 : Number.parseFloat(a) / (a.endsWith("%") ? 100 : 1);
   return { alpha: Math.min(1, Math.max(0, alpha)), rgb: [channel(r), channel(g), channel(b)] };
