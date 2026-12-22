@@ -40,6 +40,7 @@ export type ScheduleFormState = {
 
 type EditorState = {
   readonly draft: ScheduleDraft;
+  readonly draftVersion: number;
   readonly enabledTouched: boolean;
   readonly preview: Preview | null;
   readonly reading: { readonly text: string } | null;
@@ -70,6 +71,7 @@ export function createScheduleEditor(
 ): ScheduleEditor {
   let state: EditorState = {
     draft: draftOf(schedule),
+    draftVersion: 0,
     enabledTouched: false,
     preview: null,
     reading: null,
@@ -188,7 +190,7 @@ export function useScheduleForm({
       }).then(
         (saved) => {
           editor.update({ saving: false });
-          if (editor.read().draft === current.draft) {
+          if (editor.read().draftVersion === current.draftVersion) {
             onSaved(saved);
           }
         },
@@ -201,6 +203,7 @@ export function useScheduleForm({
       const current = editor.read();
       editor.update({
         draft: { ...current.draft, ...change },
+        draftVersion: current.draftVersion + 1,
         enabledTouched: current.enabledTouched || change.enabled !== undefined,
       });
     },

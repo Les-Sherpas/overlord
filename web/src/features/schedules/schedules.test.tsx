@@ -1,5 +1,6 @@
 import type { SchedulesList, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
 import { schedulesQuery } from "@overlord/api/schedules";
+import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
@@ -107,6 +108,11 @@ type Setup = {
   readonly crons?: readonly object[] | null;
   readonly initial?: View;
 };
+
+function SnapshotReader() {
+  useQuery(snapshotQuery(PROJECT));
+  return null;
+}
 
 /** The page with its view and its open row held in state, as the route holds them in the URL. */
 function Harness({
@@ -954,6 +960,44 @@ describe("the new schedule form", () => {
       "ariaChecked",
       "false",
     );
+  });
+
+  it("closes a saved editor when only the server rebases its switch during refresh", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const refresh = holdResponse<typeof fixture>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const listed = { ...created, enabled: false };
+    let snapshotReads = 0;
+    serveSchedules({
+      "GET /api/snapshot": () => (++snapshotReads === 1 ? fixture : refresh.pending),
+      "POST /api/schedules": () => created,
+    });
+
+    const { rerender } = render(<Harness shown="new" />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <SidebarProvider>
+            <SnapshotReader />
+            {children}
+          </SidebarProvider>
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(client.getQueryData(snapshotQuery(PROJECT).queryKey)).toBeDefined());
+    await fill(user);
+    await submit(user, document.body);
+    await waitFor(() => expect(snapshotReads).toBe(2));
+
+    rerender(<Harness schedules={[listed]} shown="new" />);
+    expect(screen.getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+      "ariaChecked",
+      "false",
+    );
+    refresh.finish(fixture);
+
+    await screen.findByRole("button", { name: "Resume" });
+    expect(screen.queryByLabelText("Title")).toBeNull();
   });
 
   it("returns to the latest acknowledged schedule when canceling a newer draft before list catch-up", async () => {
