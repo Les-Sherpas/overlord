@@ -446,6 +446,49 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
 }
 
 #[test]
+fn an_explicit_stop_can_recover_a_move_stop_interrupted_by_central_restart() {
+    const WORKSPACE: &str = "/test/workspace";
+    let db = Arc::new(Mutex::new(testdb()));
+    {
+        let conn = db.lock().unwrap();
+        init_workspace(&conn, WORKSPACE, "Lead", 1.0, &WorkspaceFields::default()).unwrap();
+        add_node_session(&conn, WORKSPACE, "A", "laptop", None, 1.0).unwrap();
+    }
+    let node = laptop();
+    let before = reloaded(&db);
+    before.place("A", &node, "laptop", "folders/a").unwrap();
+    let (claim, _) = before.claimed("A").unwrap();
+    assert!(before.stopping_if("A", AfterStop::Keep, Some(claim)));
+    assert!(before.begin_node_stop("A", claim).is_err());
+
+    let placed = reloaded(&db);
+    let (claim, _) = placed.claimed("A").unwrap();
+    placed.event(
+        &node,
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(8, true),
+            },
+        ),
+    );
+    assert!(placed.unplace("A").is_err());
+
+    let retry = placed.begin_node_stop("A", claim).unwrap();
+    placed.with_node_stop("A", claim, || Ok(())).unwrap();
+    placed.event(&node, "laptop", not_running(2));
+    retry.admitted(WORKSPACE, 2.0).unwrap();
+    assert!(reloaded(&db).get("A").is_none());
+    assert_eq!(
+        node_sessions(&db.lock().unwrap(), WORKSPACE)
+            .unwrap()
+            .get("A"),
+        None
+    );
+}
+
+#[test]
 fn a_move_stop_cannot_enqueue_for_a_replacement_on_the_same_node() {
     let placed = fresh();
     let node = laptop();

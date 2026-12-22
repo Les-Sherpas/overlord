@@ -104,6 +104,8 @@ struct Placed {
     status: Option<SessionStatus>,
     /// A legacy stop the central sent: it ends when the node reports the child not running.
     stopping: Option<AfterStop>,
+    /// A recovered move stop still protects its placement but has no in-process caller to finish it.
+    stop_started_here: bool,
     stop_admission: Option<StopAdmission>,
     /// Its node went silent or was revoked.
     parked: Option<Parked>,
@@ -128,6 +130,7 @@ impl Placed {
             label: String::new(),
             status: None,
             stopping: None,
+            stop_started_here: false,
             stop_admission: None,
             parked: None,
             events_through: 0,
@@ -690,6 +693,7 @@ impl PlacedSessions {
             return false;
         };
         placed.stopping = Some(after);
+        placed.stop_started_here = true;
         self.persist_one(session, placed);
         true
     }
@@ -708,7 +712,12 @@ impl PlacedSessions {
             .ok_or_else(|| {
                 Error::refused(format!("{session}: placement changed before the node stop"))
             })?;
-        if placed.stopping.is_some() || placed.stop_admission.is_some() {
+        let live_stop = match placed.stopping {
+            Some(AfterStop::Keep) => placed.stop_started_here,
+            Some(AfterStop::Forget) => true,
+            None => false,
+        };
+        if live_stop || placed.stop_admission.is_some() {
             return Err(Error::refused(format!(
                 "{session}: a node stop is already in progress"
             )));
