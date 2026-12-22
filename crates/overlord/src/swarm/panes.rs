@@ -96,19 +96,8 @@ pub async fn close_home(
     let Some(pane) = pane.filter(|p| !p.is_empty()) else {
         return Ok("already gone".to_owned());
     };
-    if !host.homes().await?.contains_key(pane) {
-        return Ok("already gone".to_owned());
-    }
     if !closable_home(Some(pane), main_home) {
         return Err(Error::refused("refused: main session home"));
     }
-    if let Some(error) = host.stop(pane).await? {
-        return Err(Error::refused(format!("{pane}: stop refused: {error}")));
-    }
-    if host.homes().await?.contains_key(pane) {
-        return Err(Error::refused(format!(
-            "{pane}: home still open after stop"
-        )));
-    }
-    Ok("ok".to_owned())
+    host.close_home(pane).await.map(str::to_owned)
 }

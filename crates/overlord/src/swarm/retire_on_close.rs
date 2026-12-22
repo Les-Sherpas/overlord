@@ -74,18 +74,18 @@ async fn retire_holder(swarm: &Swarm, key: &str, closed: &Closed) -> Result<bool
     let Some(name) = closed.ticket.session.as_deref() else {
         return Ok(true);
     };
-    let Some(s) = read_session(&swarm.db(), key, name)? else {
-        return Ok(true);
-    };
-    if s.retired_ts.is_some() {
-        return Ok(true);
-    }
-    let worker = s.profile.is_none_or(Profile::is_ticket_session);
-    if s.main || !worker {
-        return Ok(false);
-    }
-    if !session_load(&swarm.db(), key, name, swarm.now())?.idle {
-        return Ok(false);
+    {
+        let db = swarm.db();
+        let Some(s) = read_session(&db, key, name)? else {
+            return Ok(true);
+        };
+        if s.retired_ts.is_some() {
+            return Ok(true);
+        }
+        let worker = s.profile.is_none_or(Profile::is_ticket_session);
+        if s.main || !worker || !session_load(&db, key, name, swarm.now())?.idle {
+            return Ok(false);
+        }
     }
     retire(swarm, key, name).await?;
     Ok(true)

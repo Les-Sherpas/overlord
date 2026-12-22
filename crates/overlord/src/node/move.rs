@@ -32,12 +32,14 @@ use std::time::Duration;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
-use overlord_node_proto::{Body, NodeId, SessionBody, SessionFile, SessionOp};
+use overlord_node_proto::{
+    Body, NodeId, SendBody, SendMessage, SessionBody, SessionFile, SessionOp,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::lease::{self, Holder};
 use super::link::{LOAD_STALE, Links};
-use super::placed::{PlacedView, PlacementId};
+use super::placed::{AfterStop, PlacedView, PlacementId};
 use super::transcript::{self, Receiver, Tree};
 use crate::processes::files::{self, Request};
 use crate::rpc::backend::Backend;
@@ -290,22 +292,31 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
     };
     // A confirmed start and an unanswered start both keep the destination. Neither permits rollback on a row
     // write failure, and a replacement placement must not inherit the moved transcript's policy.
-    let recorded = deps
-        .links
-        .placed
-        .record_if_claimed(session, placement.destination, || {
-            deps.launches.retain(session, &to, &file)
-        });
+    let retain = || deps.launches.retain(session, &to, &file);
+    let placed = &deps.links.placed;
+    let claim = placement.destination;
+    let changed = || format!("{session}'s placement changed during the move");
     if let Some(why) = unanswered {
-        let detail = match recorded {
-            Ok(()) => "Its placement and lease stay there".to_owned(),
-            Err(record) => format!("Its row could not be updated: {}", record.message()),
+        let detail = match placed.with_claim(session, claim, retain) {
+            Some(Ok(())) => "Its placement and lease stay there".to_owned(),
+            Some(Err(record)) => format!("Its row could not be updated: {}", record.message()),
+            None => changed(),
         };
         return Err(Error::Unanswered(format!(
             "{session}: its start on {} could not be confirmed: {why}. {detail}; it was not restarted on {}",
             to.name(),
             from.name()
         )));
+    }
+    let (recorded, (stopped, kept, restart)) = placed
+        .with_claim(session, claim, || {
+            (retain(), settle_services(deps, &services))
+        })
+        .ok_or_else(|| Error::refused(changed()))?;
+    if !restart.is_empty()
+        && let Place::Node { id, name } = &to
+    {
+        notify_service_restart(deps, session, id, name, claim, &restart).await;
     }
     recorded.map_err(|e| {
         Error::refused(format!(
@@ -314,7 +325,6 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
             e.message()
         ))
     })?;
-    let (stopped, kept, restart) = settle_services(deps, session, &to, &services).await;
     Ok(Moved {
         session: session.to_owned(),
         from: from.name().to_owned(),
@@ -664,7 +674,7 @@ async fn stop_and_copy_transcript(
             let mut inbox = deps.links.transfer_inbox(session, id)?;
             let remote = RemoteBackend::new(Arc::clone(&deps.links));
             let stopped = async {
-                remote.stop_claimed(session, claim).await?;
+                remote.stop_claimed(session, claim, AfterStop::Keep).await?;
                 wait_stopped(deps, session, name, claim).await
             }
             .await;
@@ -1172,12 +1182,9 @@ async fn back(
     }
 }
 
-/// Carry out each service's policy now the session runs on `to`; `restart`'s are ended here and the session is told
-/// to start them again there. The commands stopped, kept and to restart.
-async fn settle_services(
+/// End the services the move owns and collect the commands stopped, kept and to restart.
+fn settle_services(
     deps: &MoveDeps,
-    session: &str,
-    to: &Place,
     services: &[(Request, OnMove)],
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut stopped, mut kept, mut restart) = (Vec::new(), Vec::new(), Vec::new());
@@ -1194,24 +1201,45 @@ async fn settle_services(
             }
         }
     }
-    if !restart.is_empty() {
-        let text = format!(
-            "This session moved to {}. Its services were ended on the machine it left; start each again here with `run_process` (service: true): {}",
-            to.name(),
-            restart
-                .iter()
-                .map(|c| format!("`{c}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        if let Err(e) = deps.rpc.notify(session, &text).await {
-            tracing::warn!(
-                "move: {session} not told its services to restart: {}",
-                e.message()
-            );
-        }
-    }
     (stopped, kept, restart)
+}
+
+async fn notify_service_restart(
+    deps: &MoveDeps,
+    session: &str,
+    node: &NodeId,
+    node_name: &str,
+    claim: Option<PlacementId>,
+    restart: &[String],
+) {
+    let text = format!(
+        "This session moved to {node_name}. Its services were ended on the machine it left; start each again here with `run_process` (service: true): {}",
+        restart
+            .iter()
+            .map(|c| format!("`{c}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let sent = match require_claim(deps, session, claim) {
+        Ok(()) => {
+            deps.links
+                .call(
+                    node,
+                    Body::Send(SendBody {
+                        session: session.to_owned(),
+                        message: SendMessage::Notice { text },
+                    }),
+                )
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = sent {
+        tracing::warn!(
+            "move: {session} not told its services to restart: {}",
+            e.message()
+        );
+    }
 }
 
 #[cfg(test)]

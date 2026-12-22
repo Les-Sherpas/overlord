@@ -131,7 +131,9 @@ impl RemoteBackend {
             .claimed(session)
             .filter(|(id, _)| *id == claim)
             .ok_or_else(|| {
-                Error::refused(format!("{session}'s placement changed during the move"))
+                Error::refused(format!(
+                    "{session}'s placement changed before its node request"
+                ))
             })?;
         Self::require_awake(session, placed)
     }
@@ -143,8 +145,29 @@ impl RemoteBackend {
         claim: PlacementId,
     ) -> Result<(), Error> {
         let placed = self.awake_claimed(&spec.session, claim)?;
-        let body = self.spawn_body(spec, &placed)?;
-        self.links.call(&placed.node, body).await
+        self.start_on(spec, claim, &placed).await
+    }
+
+    async fn start_on(
+        &self,
+        spec: &SpawnSpec,
+        claim: PlacementId,
+        placed: &PlacedView,
+    ) -> Result<(), Error> {
+        let session = &spec.session;
+        let body = self.spawn_body(spec, placed)?;
+        let attempt = self.links.placed.reserve_spawn(session, claim)?;
+        let sent = self.links.call(&placed.node, body).await;
+        // A pre-send unavailability or a refusal of this frame means no spawn reached its node host.
+        if let Err(Error::Refused { .. } | Error::Unavailable(_)) = &sent {
+            self.links.placed.spawn_refused(
+                session,
+                claim,
+                attempt,
+                matches!(&sent, Err(Error::Refused { .. })),
+            );
+        }
+        sent
     }
 
     fn spawn_body(&self, spec: &SpawnSpec, placed: &PlacedView) -> Result<Body, Error> {
@@ -293,13 +316,74 @@ impl RemoteBackend {
         self.stop_on(session, &placed.node, after, None).await
     }
 
+    /// Send a stop for the exact remote claim, without routing to a local home.
     pub(crate) async fn stop_claimed(
         &self,
         session: &str,
         claim: PlacementId,
+        after: AfterStop,
     ) -> Result<(), Error> {
         let placed = self.awake_claimed(session, claim)?;
-        self.stop_on(session, &placed.node, AfterStop::Keep, Some(claim))
+        self.stop_on(session, &placed.node, after, Some(claim))
+            .await
+    }
+
+    /// A retirement needs the terminal status of this exact placement, not the stop frame's receipt.
+    pub(crate) async fn retire_placed(
+        &self,
+        session: &str,
+        claim: PlacementId,
+    ) -> Result<(), Error> {
+        let (_, placed) = self
+            .links
+            .placed
+            .claimed(session)
+            .filter(|(id, _)| *id == claim)
+            .ok_or_else(|| Error::refused(format!("{session}: home changed before retirement")))?;
+        let placed = Self::require_awake(session, placed)?;
+        let receipt = self.links.placed.begin_retirement(session, claim)?;
+        let unanswered = match self
+            .links
+            .call_retirement_stop(&placed.node, session, claim, STOP_DEADLINE_SECS)
+            .await
+        {
+            Ok(()) => None,
+            Err(error @ Error::Unanswered(_)) => Some(error),
+            Err(error) => {
+                self.links.placed.cancel_retirement(session, claim);
+                return Err(error);
+            }
+        };
+
+        let within = std::time::Duration::from_secs(u64::from(STOP_DEADLINE_SECS))
+            + super::supervisor::STOP_TIMEOUT
+            + super::supervisor::KILL_TIMEOUT
+            + crate::node::run::POLL_EVERY;
+        match tokio::time::timeout(within, receipt).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err(Error::refused(format!(
+                "{session}: home changed before its closure was confirmed"
+            ))),
+            Err(_) => Err(unanswered.unwrap_or_else(|| {
+                Error::Unanswered(format!(
+                    "{session}: node {} did not confirm home closure within {} s",
+                    placed.node_name,
+                    within.as_secs()
+                ))
+            })),
+        }
+    }
+
+    async fn send_quiet_stop(&self, session: &str, node: &NodeId) -> Result<(), Error> {
+        self.links
+            .call(
+                node,
+                Body::Stop(StopBody {
+                    session: session.to_owned(),
+                    mode: StopMode::Quiet,
+                    deadline_secs: STOP_DEADLINE_SECS,
+                }),
+            )
             .await
     }
 
@@ -313,17 +397,7 @@ impl RemoteBackend {
         if !self.links.placed.stopping_if(session, after, claim) {
             return Err(not_placed(session));
         }
-        let sent = self
-            .links
-            .call(
-                node,
-                Body::Stop(StopBody {
-                    session: session.to_owned(),
-                    mode: StopMode::Quiet,
-                    deadline_secs: STOP_DEADLINE_SECS,
-                }),
-            )
-            .await;
+        let sent = self.send_quiet_stop(session, node).await;
         if sent.is_err() && (claim.is_none() || !matches!(&sent, Err(Error::Unanswered(_)))) {
             if let Some(claim) = claim {
                 self.links.placed.stop_failed_if(session, Some(claim));
@@ -370,16 +444,13 @@ impl Backend for RemoteBackend {
 
     fn start<'a>(&'a self, spec: &'a SpawnSpec) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            let session = &spec.session;
-            let placed = self.awake(session)?;
-            let body = self.spawn_body(spec, &placed)?;
-            let sent = self.links.call(&placed.node, body).await;
-            // A refusal is the node's `error` naming the frame: it did not take it. Any other failure leaves the
-            // spawn possibly under way, so the placement waits for the node's status.
-            if let Err(Error::Refused { .. }) = &sent {
-                self.links.placed.not_started(session);
-            }
-            sent
+            let (claim, placed) = self
+                .links
+                .placed
+                .claimed(&spec.session)
+                .ok_or_else(|| not_placed(&spec.session))?;
+            let placed = Self::require_awake(&spec.session, placed)?;
+            self.start_on(spec, claim, &placed).await
         })
     }
 

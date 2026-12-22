@@ -45,7 +45,7 @@ use overlord_node_proto::vault::{
 use overlord_node_proto::{
     AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
     ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
-    NodeUpgradeState, SessionBody, UpgradeBody, decode,
+    NodeUpgradeState, SessionBody, StopBody, StopMode, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -57,7 +57,7 @@ use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{Answers, EXEC_ANSWER_GRACE, exec_problem};
 use super::offline::ParkReason;
-use super::placed::{EventTaken, PlacedSessions};
+use super::placed::{EventTaken, PlacedSessions, PlacementId};
 use super::wire::Wire;
 use super::{enroll, registry};
 use crate::vault::{CentralVault, CentralWindow};
@@ -621,6 +621,33 @@ impl Links {
         body: Body,
         sent: impl FnOnce(&FrameId),
     ) -> Result<(), Error> {
+        self.call_frame(node, body, sent, None).await
+    }
+
+    /// Enqueue a retirement stop only while its exact placement still owns the receipt. Delivery itself remains an ACK.
+    pub(crate) async fn call_retirement_stop(
+        &self,
+        node: &NodeId,
+        session: &str,
+        claim: PlacementId,
+        deadline_secs: u32,
+    ) -> Result<(), Error> {
+        let stop = StopBody {
+            session: session.to_owned(),
+            mode: StopMode::Quiet,
+            deadline_secs,
+        };
+        self.call_frame(node, Body::Stop(stop), |_| {}, Some((session, claim)))
+            .await
+    }
+
+    async fn call_frame(
+        &self,
+        node: &NodeId,
+        body: Body,
+        sent: impl FnOnce(&FrameId),
+        retirement: Option<(&str, PlacementId)>,
+    ) -> Result<(), Error> {
         let t = body.frame_type().as_str();
         let unavailable =
             |why: &str| Error::Unavailable(format!("node_unavailable: node {}: {why}", node.0));
@@ -630,9 +657,15 @@ impl Links {
                 .get_mut(node)
                 .filter(|link| link.conn.is_some())
                 .ok_or_else(|| unavailable("not connected"))?;
-            let frame = self
-                .send_on(link, node, body)
-                .ok_or_else(|| unavailable("its connection closed"))?;
+            let send = || {
+                self.send_on(link, node, body)
+                    .ok_or_else(|| unavailable("its connection closed"))
+            };
+            // Incoming status takes these same locks in the same order. Nothing awaits under either one.
+            let frame = match retirement {
+                Some((session, claim)) => self.placed.with_retirement(session, claim, send)?,
+                None => send()?,
+            };
             sent(&frame.id);
             let (tx, rx) = oneshot::channel();
             link.waiting.insert(frame.seq, (frame.id, tx));

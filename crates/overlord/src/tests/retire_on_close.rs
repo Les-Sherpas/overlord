@@ -3,13 +3,22 @@
 //! works on another ticket or whose home closure failed is left alone.
 
 use std::collections::BTreeMap;
-use std::future::ready;
+use std::future::{Future, poll_fn, ready};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
 use crate::future::BoxFuture;
+use crate::node::enroll::{issue, redeem};
+use crate::node::identity::{NodeIdentity, generate_key, public_key};
+use crate::node::link::Links;
+use crate::node::wire::Wire;
+use crate::rpc::backend::Backend;
 use crate::rpc::fake::FakeHost;
+use crate::rpc::remote::Routed;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
 use crate::store::sessions::{NewSession, add_worker, read_session};
@@ -19,9 +28,13 @@ use crate::swarm::Swarm;
 use crate::swarm::retire_on_close::RetireSession;
 use crate::swarm::tickets::CloseHook;
 use crate::trim::{CACHEDIR_SIGNATURE, CACHEDIR_TAG};
+use overlord_core::clock::FakeClock;
 use overlord_core::exec::{Call, Exec, FakeExec, Ran};
 use overlord_core::{Env, Error, FixedClock, RealExec};
 use overlord_db::testdb;
+use overlord_node_proto::enroll::ChallengeOffer;
+use overlord_node_proto::session::SessionStatus;
+use overlord_node_proto::{AckBody, Body, EventBody, Frame, FrameId, NodeId, SessionEvent, decode};
 
 const KEY: &str = "/test/workspace";
 const T0: f64 = 1_800_000_000.0;
@@ -58,7 +71,12 @@ fn cargo_target(dir: &Path) {
     std::fs::write(dir.join(CACHEDIR_TAG), format!("{CACHEDIR_SIGNATURE}\n")).unwrap();
 }
 
-fn worker_swarm(home: &Path, repo: &Path, worktree: &Path, host: FakeHost) -> (Swarm, PathBuf) {
+fn worker_swarm(
+    home: &Path,
+    repo: &Path,
+    worktree: &Path,
+    host: impl Backend + 'static,
+) -> (Swarm, PathBuf) {
     std::fs::create_dir_all(home).unwrap();
     let brief = home.join("ann.md");
     std::fs::write(&brief, "synthetic brief\n").unwrap();
@@ -211,6 +229,306 @@ async fn a_worktree_whose_holder_still_works_on_another_ticket_is_left_alone() {
     assert!(fx.brief.exists());
     assert!(fx.listed());
     assert!(fx.worktree.join("target").is_dir());
+}
+
+/// An authenticated, in-memory node whose delivery ACK and terminal status the test sends separately.
+struct RemoteRetirement {
+    _tmp: tempfile::TempDir,
+    swarm: Swarm,
+    brief: PathBuf,
+    target: PathBuf,
+    exec: Arc<FakeExec>,
+    links: Arc<Links>,
+    node: NodeId,
+    wire: Wire,
+}
+
+const SYNTHETIC_REPLY: Duration = Duration::from_secs(3);
+
+impl RemoteRetirement {
+    async fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let worktree = dir.join("worktrees/repo/fix");
+        let target = worktree.join("target");
+        cargo_target(&target);
+        let exec = Arc::new(
+            FakeExec::new()
+                .on(
+                    "worktree list --porcelain",
+                    Ran::ok(format!("worktree {}\n", worktree.display())),
+                )
+                .on("status --porcelain", Ran::ok("?? notes.txt\n")),
+        );
+
+        let registry = testdb();
+        let key = generate_key().unwrap();
+        let code = issue(&registry, "test-node", 100.0).unwrap();
+        let node = redeem(
+            &registry,
+            &code.code,
+            &public_key(&key).unwrap(),
+            "hub-instance",
+            101.0,
+        )
+        .unwrap();
+        let identity = NodeIdentity::new("http://central.test", node.clone(), &key).unwrap();
+        let links = Links::on_testdb(Arc::new(FakeClock::new(1_000.0)));
+        let (mut wire, central) = Wire::pair();
+        let registry = Arc::new(Mutex::new(registry));
+        let served = Arc::clone(&links);
+        tokio::spawn(async move { served.serve(&registry, central).await });
+
+        let offer: ChallengeOffer = serde_json::from_str(
+            &tokio::time::timeout(SYNTHETIC_REPLY, wire.rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(wire.send(serde_json::to_string(&identity.answer(&offer.challenge)).unwrap()));
+        links
+            .placed
+            .place("Ann", &node, "test-node", "repo")
+            .unwrap();
+        let (swarm, brief) = worker_swarm(
+            &dir.join("home"),
+            &dir.join("repo"),
+            &worktree,
+            Routed::new(Arc::new(FakeHost::new()), Arc::clone(&links)),
+        );
+        let mut fixture = Self {
+            _tmp: tmp,
+            swarm,
+            brief,
+            target,
+            exec,
+            links,
+            node,
+            wire,
+        };
+        assert_eq!(
+            fixture.frame().await.body,
+            Body::Ack(AckBody { through: 0 })
+        );
+        fixture.status(1, true).await;
+        fixture
+    }
+
+    async fn frame(&mut self) -> Frame {
+        decode(
+            &tokio::time::timeout(SYNTHETIC_REPLY, self.wire.rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn send(&self, seq: u64, body: Body) {
+        let frame = Frame::new(FrameId(format!("n{seq}")), seq, self.node.clone(), body);
+        assert!(self.wire.send(serde_json::to_string(&frame).unwrap()));
+    }
+
+    async fn status(&mut self, seq: u64, running: bool) {
+        let mut status = SessionStatus::not_running(None);
+        status.running = running;
+        status.pid = running.then_some(501);
+        self.send(
+            seq,
+            Body::Event(EventBody {
+                session: "Ann".to_owned(),
+                seq,
+                event: SessionEvent::Status { status },
+            }),
+        );
+        assert_eq!(self.frame().await.body, Body::Ack(AckBody { through: seq }));
+    }
+
+    async fn acknowledge_stop(
+        &mut self,
+        closing: Pin<&mut impl Future<Output = Result<(), Error>>>,
+    ) {
+        let frame = tokio::select! {
+            result = closing => panic!("closed before stop delivery: {result:?}"),
+            frame = self.frame() => frame,
+        };
+        assert!(matches!(frame.body, Body::Stop(stop) if stop.session == "Ann"));
+        self.send(2, Body::Ack(AckBody { through: frame.seq }));
+        assert_eq!(self.frame().await.body, Body::Ack(AckBody { through: 2 }));
+    }
+
+    async fn assert_waiting(closing: Pin<&mut impl Future<Output = Result<(), Error>>>) {
+        let mut closing = closing;
+        assert!(
+            poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+    }
+
+    fn assert_preserved(&self) {
+        assert!(!retired(&self.swarm));
+        assert!(self.brief.is_file());
+        assert!(self.target.join("debug/libx.rlib").is_file());
+        assert!(self.exec.calls().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_remote_delivery_ack_does_not_retire_until_the_terminal_status_arrives() {
+    let mut fx = RemoteRetirement::new().await;
+    let swarm = fx.swarm.clone();
+    let closing = close(&swarm, fx.exec.clone());
+    tokio::pin!(closing);
+    fx.acknowledge_stop(closing.as_mut()).await;
+    fx.status(3, true).await;
+    RemoteRetirement::assert_waiting(closing.as_mut()).await;
+    fx.assert_preserved();
+
+    fx.status(4, false).await;
+    tokio::time::timeout(SYNTHETIC_REPLY, closing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(retired(&fx.swarm));
+    assert!(!fx.brief.exists());
+    assert!(!fx.target.exists());
+}
+
+#[tokio::test]
+async fn a_retirement_stop_is_not_sent_after_its_placement_was_replaced() {
+    let mut fx = RemoteRetirement::new().await;
+    let claim = fx.links.placed.get("Ann").unwrap().id;
+    let receipt = fx.links.placed.begin_retirement("Ann", claim).unwrap();
+    // The old home terminates on its own while the stop is about to be enqueued.
+    fx.status(2, false).await;
+    fx.links
+        .placed
+        .place("Ann", &fx.node, "test-node", "replacement")
+        .unwrap();
+
+    let result = fx.links.call_retirement_stop(&fx.node, "Ann", claim, 1);
+    let error = tokio::time::timeout(SYNTHETIC_REPLY, result)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error,
+        Error::refused("Ann: home changed before the retirement stop was sent")
+    );
+    assert!(matches!(
+        fx.wire.rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    tokio::time::timeout(SYNTHETIC_REPLY, receipt)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_old_terminal_receipt_does_not_retire_a_replacement() {
+    let mut fx = RemoteRetirement::new().await;
+    let swarm = fx.swarm.clone();
+    let closing = close(&swarm, fx.exec.clone());
+    tokio::pin!(closing);
+    fx.acknowledge_stop(closing.as_mut()).await;
+    fx.status(3, false).await;
+    // The old stop has completed, but its caller has not yet consumed the receipt.
+    fx.links
+        .placed
+        .place("Ann", &fx.node, "test-node", "replacement")
+        .unwrap();
+
+    let error = tokio::time::timeout(SYNTHETIC_REPLY, closing)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, Error::refused("Ann: home changed during retirement"));
+    assert_eq!(fx.links.placed.get("Ann").unwrap().replica, "replacement");
+    fx.assert_preserved();
+}
+
+#[tokio::test]
+async fn forgetting_a_placement_is_not_a_terminal_receipt() {
+    let mut fx = RemoteRetirement::new().await;
+    let swarm = fx.swarm.clone();
+    let closing = close(&swarm, fx.exec.clone());
+    tokio::pin!(closing);
+    fx.acknowledge_stop(closing.as_mut()).await;
+    RemoteRetirement::assert_waiting(closing.as_mut()).await;
+
+    fx.links.placed.forget("Ann");
+    let error = tokio::time::timeout(SYNTHETIC_REPLY, closing)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error,
+        Error::refused("Ann: home changed before its closure was confirmed")
+    );
+    fx.assert_preserved();
+}
+
+#[tokio::test]
+async fn a_terminal_receipt_does_not_retire_the_worker_of_a_new_open_ticket() {
+    let mut fx = RemoteRetirement::new().await;
+    let swarm = fx.swarm.clone();
+    let closing = close(&swarm, fx.exec.clone());
+    tokio::pin!(closing);
+    fx.acknowledge_stop(closing.as_mut()).await;
+    RemoteRetirement::assert_waiting(closing.as_mut()).await;
+    tickets::add(
+        &fx.swarm.db(),
+        KEY,
+        &NewTicket {
+            slug: "next",
+            title: "Assigned during the stop",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+
+    fx.status(3, false).await;
+    let error = tokio::time::timeout(SYNTHETIC_REPLY, closing)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.message().contains("Ann still holds next"));
+    fx.assert_preserved();
+}
+
+#[tokio::test]
+async fn a_terminal_receipt_does_not_clean_up_a_home_now_recorded_as_main() {
+    let mut fx = RemoteRetirement::new().await;
+    let swarm = fx.swarm.clone();
+    let closing = close(&swarm, fx.exec.clone());
+    tokio::pin!(closing);
+    fx.acknowledge_stop(closing.as_mut()).await;
+    init_workspace(
+        &fx.swarm.db(),
+        KEY,
+        "Lead",
+        T0,
+        &WorkspaceFields {
+            pane: Some("Ann"),
+            home: Some("Ann"),
+            ..WorkspaceFields::default()
+        },
+    )
+    .unwrap();
+
+    fx.status(3, false).await;
+    let error = tokio::time::timeout(SYNTHETIC_REPLY, closing)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, Error::refused("refused: main session home"));
+    fx.assert_preserved();
 }
 
 #[derive(Debug, Clone, Copy)]

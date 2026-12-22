@@ -8,6 +8,7 @@ use std::time::Duration;
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::placement::PlacementInputs;
+use overlord_db::Db;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
@@ -22,8 +23,8 @@ use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_laun
 use crate::profile::Profile;
 use crate::session_host::Home;
 use crate::store::sessions::{
-    ListOptions, NewSession, add_session, list_sessions, main_session, refuse_retiring_main,
-    retire_worker, session_load, set_session_node,
+    ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
+    refuse_retiring_main, retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
     Workspace, WorkspaceFields, check_name, init_workspace, list_workspaces, workspace_label,
@@ -367,8 +368,36 @@ pub async fn create(
 /// Scale in one agent: close its home, delete its brief. Only a session whose tickets are
 /// all closed; the main session closes or reassigns each first, explicitly.
 pub async fn retire(s: &Swarm, key: &str, name: &str) -> Result<Value, Error> {
-    refuse_retiring_main(&s.db(), key, name)?;
-    let session = session_load(&s.db(), key, name, s.now())?;
+    let (session, main_home) = {
+        let db = s.db();
+        let session = retirable_worker(&db, key, name, s.now())?;
+        let main_home = checked_main_home(&db, key, session.pane.as_deref())?;
+        (session, main_home)
+    };
+    let pane = session.pane.as_deref();
+    let home_close = close_home(s.host.as_ref(), pane, main_home.as_deref()).await?;
+
+    let db = s.db();
+    let now = s.now();
+    let current = retirable_worker(&db, key, name, now)?;
+    if current.created_ts.to_bits() != session.created_ts.to_bits()
+        || current.pane != session.pane
+        || current.home != session.home
+        || current.brief != session.brief
+    {
+        return Err(Error::refused(format!(
+            "{name}: session changed during retirement"
+        )));
+    }
+    checked_main_home(&db, key, pane)?;
+    let steps = retirement_steps(home_close, session.brief.as_deref())?;
+    retire_worker(&db, key, name, now, false)?;
+    Ok(json!({ "name": name, "steps": steps }))
+}
+
+fn retirable_worker(db: &Db, key: &str, name: &str, now: f64) -> Result<Session, Error> {
+    refuse_retiring_main(db, key, name)?;
+    let session = session_load(db, key, name, now)?;
     if session.session.retired_ts.is_some() {
         return Err(Error::refused(format!("{name} is already retired")));
     }
@@ -379,15 +408,17 @@ pub async fn retire(s: &Swarm, key: &str, name: &str) -> Result<Value, Error> {
             session.open_subjects
         )));
     }
-    let steps = retire_home(
-        s,
-        key,
-        session.session.pane.as_deref(),
-        session.session.brief.as_deref(),
-    )
-    .await?;
-    retire_worker(&s.db(), key, name, s.now(), false)?;
-    Ok(json!({ "name": name, "steps": steps }))
+    Ok(session.session)
+}
+
+fn checked_main_home(db: &Db, key: &str, pane: Option<&str>) -> Result<Option<String>, Error> {
+    let home = main_session(db, key)?.home;
+    if let Some(pane) = pane.filter(|pane| !pane.is_empty())
+        && (home.as_deref() == Some(pane) || is_main_pane(db, pane)?)
+    {
+        return Err(Error::refused("refused: main session home"));
+    }
+    Ok(home)
 }
 
 /// The session-side half of a retirement, for a session or a special role. Delete its brief only after confirming
@@ -398,8 +429,13 @@ pub async fn retire_home(
     pane: Option<&str>,
     brief: Option<&str>,
 ) -> Result<Map<String, Value>, Error> {
-    let main_home = main_session(&s.db(), key)?.home;
+    let main_home = checked_main_home(&s.db(), key, pane)?;
     let home_close = close_home(s.host.as_ref(), pane, main_home.as_deref()).await?;
+    checked_main_home(&s.db(), key, pane)?;
+    retirement_steps(home_close, brief)
+}
+
+fn retirement_steps(home_close: String, brief: Option<&str>) -> Result<Map<String, Value>, Error> {
     if let Some(brief) = brief.filter(|b| !b.is_empty()) {
         match std::fs::remove_file(brief) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
