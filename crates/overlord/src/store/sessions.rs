@@ -22,6 +22,7 @@ use crate::config::stored::CAPACITY_SCALE_IN;
 use crate::merge::slots::Slot;
 use crate::merge::train::Train;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 
 /// The default idle minutes before scale-in; a workspace's `capacity.scale-in` setting overrides it.
 pub const SCALE_IN_MINUTES: i64 = 15;
@@ -590,6 +591,7 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
              ON CONFLICT(workspace, name) DO UPDATE SET pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
                brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
                model_effort=CASE WHEN excluded.model IS NULL THEN model_effort ELSE excluded.model_effort END,
+               model_exact=CASE WHEN excluded.model IS NULL THEN model_exact ELSE 0 END,
                retired_ts=NULL, node=CASE WHEN retired_ts IS NULL THEN node END",
             rusqlite::params![
                 key,
@@ -626,19 +628,31 @@ pub fn name_held_elsewhere(
         .optional()?)
 }
 
+/// A supplied legacy selector, or a separately selected model ID and effort. `effort: None` on an exact ID
+/// still preserves the ID even when its last segment ends in a thinking suffix.
+#[derive(Clone, Copy)]
+pub(crate) enum RecordedModel<'a> {
+    Legacy(&'a str),
+    Exact {
+        model: &'a str,
+        effort: Option<&'a str>,
+    },
+}
+
 /// Record `name` as a worker of `key` running on the node named `node` (`overlord node spawn`), in one transaction
 /// with its checks, so two spawns of one name never both pass: refused for a name another workspace holds or a case
 /// variant of it ([`name_held_elsewhere`]), for a live session of `key` of that name, and for a retired one of another
 /// profile. A retired worker of that name comes back on the node. Restore never starts it on this machine
 /// ([`node_sessions`]); [`retire_node_session`] ends it.
-pub fn add_node_session(
+pub(crate) fn add_node_session(
     db: &Db,
     key: &str,
     name: &str,
     node: &str,
-    model: Option<&str>,
+    model: Option<RecordedModel<'_>>,
     now: f64,
 ) -> Result<(), Error> {
+    let (model, effort, exact) = model_columns(model);
     assert_workspace(db, key)?;
     db.tx(|conn| -> Result<(), Error> {
         if let Some(other) = name_held_elsewhere(conn, key, name)? {
@@ -666,16 +680,19 @@ pub fn add_node_session(
             Some(_) | None => {}
         }
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, model, node, created_ts, joined_ts)
-             VALUES (?,?,?,0,?,?,?,?,?)
+            "INSERT INTO sessions (workspace, name, profile, main, pane, model, model_effort, model_exact, node, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?,?)
              ON CONFLICT(workspace, name) DO UPDATE SET pane=excluded.pane, model=excluded.model,
-               model_effort=NULL, node=excluded.node, retired_ts=NULL",
+               model_effort=excluded.model_effort, model_exact=excluded.model_exact,
+               node=excluded.node, retired_ts=NULL",
             rusqlite::params![
                 key,
                 name,
                 Profile::Worker.name(),
                 name,
                 model,
+                effort,
+                exact,
                 node,
                 now,
                 now
@@ -906,7 +923,7 @@ pub fn record_standing(
         rename_session(conn, key, name, s.name, now)?;
     }
     let renamed = conn.execute(
-        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, model_effort=?, session_file=NULL, joined_ts=?,
+        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, model_effort=?, model_exact=0, session_file=NULL, joined_ts=?,
            last_activity_ts=NULL, gone_ts=NULL
          WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         rusqlite::params![
@@ -1008,7 +1025,7 @@ pub fn live_session_file_of(
 
 /// `None` gives the session no model of its own: it runs on the workspace's.
 pub fn set_model(db: &Db, key: &str, name: &str, model: Option<&str>) -> Result<(), Error> {
-    write_model(db, key, name, model, None)
+    update_model(db, key, name, model.map(RecordedModel::Legacy))
 }
 
 /// Store the exact model and its configured effort, without constructing a selector a literal model could shadow.
@@ -1019,9 +1036,32 @@ pub(crate) fn write_model(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(), Error> {
+    update_model(
+        db,
+        key,
+        name,
+        model.map(|model| RecordedModel::Exact { model, effort }),
+    )
+}
+
+fn model_columns(model: Option<RecordedModel<'_>>) -> (Option<&str>, Option<&str>, bool) {
+    match model {
+        None => (None, None, false),
+        Some(RecordedModel::Legacy(model)) => (Some(model), None, false),
+        Some(RecordedModel::Exact { model, effort }) => (Some(model), effort, true),
+    }
+}
+
+fn update_model(
+    db: &Db,
+    key: &str,
+    name: &str,
+    model: Option<RecordedModel<'_>>,
+) -> Result<(), Error> {
+    let (model, effort, exact) = model_columns(model);
     db.conn().execute(
-        "UPDATE sessions SET model=?, model_effort=? WHERE workspace=? AND name=?",
-        rusqlite::params![model, effort, key, name],
+        "UPDATE sessions SET model=?, model_effort=?, model_exact=? WHERE workspace=? AND name=?",
+        rusqlite::params![model, effort, exact, key, name],
     )?;
     Ok(())
 }
@@ -1076,21 +1116,18 @@ pub fn pane_gone(db: &Db, key: &str, name: &str, absent: bool, now: f64) -> Resu
     Ok(since.is_some_and(|since| now - since >= GONE_SECONDS))
 }
 
-/// The model the main session's own row records, when the workspace has one.
-pub fn main_model(
-    db: &Db,
-    key: &str,
-) -> Result<Option<crate::session_files::session::SessionModel>, Error> {
+/// The Lead's own recorded model and whether its ID is already exact, rather than a legacy selector.
+pub(crate) fn main_model(db: &Db, key: &str) -> Result<Option<(SessionModel, bool)>, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT model, model_effort FROM sessions WHERE workspace=? AND main=1",
+            "SELECT model, model_effort, model_exact FROM sessions WHERE workspace=? AND main=1",
             [key],
             |r| {
                 let model: Option<String> = r.get(0)?;
-                let thinking = r.get(1)?;
-                Ok(model
-                    .map(|model| crate::session_files::session::SessionModel { model, thinking }))
+                let thinking: Option<String> = r.get(1)?;
+                let exact = r.get::<_, bool>(2)? || thinking.is_some();
+                Ok(model.map(|model| (SessionModel { model, thinking }, exact)))
             },
         )
         .optional()?

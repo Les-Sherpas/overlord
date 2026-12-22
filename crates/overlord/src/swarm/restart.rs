@@ -289,7 +289,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         let db = s.db();
         let workspace = read_workspace(&db, key)?;
         let model = match sessions::main_model(&db, key)? {
-            Some(model) => Some(model),
+            Some((model, _)) => Some(model),
             None => launch_choice(&db, key, Profile::Lead)?,
         };
         (workspace, model)

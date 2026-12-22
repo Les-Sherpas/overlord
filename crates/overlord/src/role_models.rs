@@ -187,9 +187,15 @@ pub(crate) fn launch_choice(
 ) -> Result<Option<SessionModel>, Error> {
     let lead = read_role_model(db, key, Profile::Lead)?;
     let recorded = if lead.model.is_none() || lead.effort.is_none() {
-        main_model(db, key)?.map(|m| match m.thinking {
-            Some(effort) => (m.model, ThinkingLevel::parse(&effort)),
-            None => split_selector(&m.model),
+        main_model(db, key)?.map(|(m, exact)| {
+            if exact {
+                (
+                    m.model,
+                    m.thinking.as_deref().and_then(ThinkingLevel::parse),
+                )
+            } else {
+                split_selector(&m.model)
+            }
         })
     } else {
         None
@@ -337,6 +343,21 @@ mod tests {
             launch_model(&db, KEY, Profile::Lead).unwrap().as_deref(),
             Some("mimic/claude-opus-5-5:max")
         );
+    }
+
+    #[test]
+    fn a_live_exact_lead_id_with_no_effort_is_not_a_legacy_selector() {
+        let db = workspace(None);
+        let id = "openrouter/other/model:high";
+        crate::store::sessions::write_model(&db, KEY, "Lead", Some(id), None).unwrap();
+        let inherited = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(inherited.model, id);
+        assert_eq!(inherited.thinking, None);
+
+        crate::store::sessions::set_model(&db, KEY, "Lead", Some(id)).unwrap();
+        let legacy = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        assert_eq!(legacy.model, "openrouter/other/model");
+        assert_eq!(legacy.thinking.as_deref(), Some("high"));
     }
 
     #[test]
