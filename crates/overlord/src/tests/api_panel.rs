@@ -933,6 +933,54 @@ mod processes {
     }
 
     #[tokio::test]
+    async fn only_removes_before_admission_and_preserves_a_running_command() {
+        use crate::processes::files::is_cancelled;
+
+        let t = T::new();
+        ask(&t, "a.queued", "bun test", 1.0);
+        ask(&t, "a.running", "bun test", 2.0);
+        assert!(
+            write_admit(
+                &dir(&t),
+                "a.running",
+                &Admit {
+                    at: 5.0,
+                    by: None,
+                    load: Load::Heavy,
+                }
+            )
+            .unwrap()
+        );
+
+        let refused = t
+            .post(&format!("/processes/a.queued/remove-queued?{P}"), &empty())
+            .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert!(!is_cancelled(&dir(&t), "a.queued"));
+
+        let running = t
+            .as_user(&format!("/processes/a.running/remove-queued?{P}"), &empty())
+            .await;
+        assert_eq!(running.status, StatusCode::CONFLICT);
+        assert!(!is_cancelled(&dir(&t), "a.running"));
+
+        let queued = t
+            .as_user(&format!("/processes/a.queued/remove-queued?{P}"), &empty())
+            .await;
+        assert_eq!(queued.status, StatusCode::OK, "{}", queued.text);
+        assert_eq!(queued.json(), json!({"ok": true}));
+        assert!(is_cancelled(&dir(&t), "a.queued"));
+        assert_eq!(
+            t.last_audit(),
+            (
+                "processes.remove-queued".into(),
+                Some("a.queued".into()),
+                "ok".into()
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn untracks_a_session_s_process_for_user() {
         let t = T::new();
         ask(&t, "a.r1", "bun test", 1.0);

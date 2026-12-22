@@ -170,6 +170,18 @@ impl RemoteQueue {
     }
 }
 
+fn queue_availability(reply: Option<&Value>) -> Availability {
+    let Some(reply) = reply.filter(|v| v.get("queueing").and_then(Value::as_bool) == Some(true))
+    else {
+        return Availability::Off;
+    };
+    if reply.get("claim_dispatch").and_then(Value::as_bool) == Some(true) {
+        Availability::ClaimDispatch
+    } else {
+        Availability::Legacy
+    }
+}
+
 impl Queue for RemoteQueue {
     fn request(&self, id: &str, request: &Request) -> bool {
         let mut more = vec![

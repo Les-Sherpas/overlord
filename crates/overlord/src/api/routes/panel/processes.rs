@@ -261,6 +261,45 @@ pub(super) struct RemovedQueuedProcess {
 
 #[utoipa::path(
     post,
+    path = "/processes/{id}/remove-queued",
+    tag = "panel",
+    params(("id" = String, Path, pattern = r"^[A-Za-z0-9._-]{1,128}$"), Project),
+    responses(
+        (status = 200, description = "Removed before admission; the command won't start", body = RemovedQueuedProcess),
+        (status = 400, description = "The path or the query does not fit", body = schema::Error),
+        (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 404, description = "No such process is queued", body = schema::Error),
+        (status = 409, description = "Already admitted, or this runner does not support queued-only removal", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
+    )
+)]
+pub(super) async fn process_remove_queued(
+    call: Call,
+    Query(Project { project: key }): Query<Project>,
+    Path(ProcessPath { id }): Path<ProcessPath>,
+) -> Result<Reply, ApiError> {
+    assert_workspace(&call.deps.db(), &key)?;
+    call.user_only(
+        "only the user's panel removes a queued process; sessions abort their own requests",
+    )?;
+    let dir = processes_dir(state_dir(&call.deps)?.path());
+    match remove_queued(&dir, &id).map_err(Error::internal)? {
+        QueuedRemoval::Removed => ok(RemovedQueuedProcess { ok: true }),
+        QueuedRemoval::Started => {
+            Err(Error::refused("This process was admitted already. It was not stopped.").into())
+        }
+        QueuedRemoval::Unsupported => Err(Error::refused(
+            "This runner does not support removal before admission. It was not stopped.",
+        )
+        .into()),
+        QueuedRemoval::Gone => Err(Error::NotFound(format!("no process {id} is queued")).into()),
+    }
+}
+
+#[utoipa::path(
+    post,
     path = "/processes/{id}/untrack",
     tag = "panel",
     params(("id" = String, Path, pattern = r"^[A-Za-z0-9._-]{1,128}$"), Project),

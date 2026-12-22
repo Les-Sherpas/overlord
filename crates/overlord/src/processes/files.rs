@@ -201,6 +201,13 @@ pub fn list_requests(dir: &Path) -> ListedDir {
     ListedDir { requests, orphans }
 }
 
+fn ensure_dir(dir: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 fn write_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
     ensure_dir(dir)?;
     crate::atomic_file::write(&dir.join(name), body, Some(0o600))
@@ -528,6 +535,90 @@ mod tests {
         );
         remove_request(dir.path(), "a.r1");
         assert_eq!(list_requests(dir.path()), ListedDir::default());
+    }
+
+    #[test]
+    fn queued_removal_prevents_admission_and_fallback_dispatch() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.waiting";
+        let opted_in = Request {
+            claim_dispatch: true,
+            ..request()
+        };
+        write_request(dir.path(), id, &opted_in).unwrap();
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Removed
+        );
+        assert!(is_cancelled(dir.path(), id));
+        assert!(
+            !write_admit(
+                dir.path(),
+                id,
+                &Admit {
+                    at: 1200.0,
+                    by: None,
+                    load: Load::Heavy,
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1200.0).unwrap(),
+            Dispatch::Cancelled
+        );
+        assert!(!is_admitted(dir.path(), id));
+    }
+
+    #[test]
+    fn queue_off_dispatch_cannot_be_cancelled_by_queued_only_removal() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.waiting";
+        write_request(
+            dir.path(),
+            id,
+            &Request {
+                claim_dispatch: true,
+                ..request()
+            },
+        )
+        .unwrap();
+        write_heartbeat(
+            dir.path(),
+            &Heartbeat {
+                at_ms: 1000.0,
+                enabled: true,
+                sessions: 1.0,
+                host: crate::processes::measure::HostLoad::Unsampled,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1200.0).unwrap(),
+            Dispatch::Waiting
+        );
+        assert_eq!(
+            claim_dispatch(dir.path(), id, 1000.0 + FRESH_MS + 1.0).unwrap(),
+            Dispatch::Admitted
+        );
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Started
+        );
+        assert!(!is_cancelled(dir.path(), id));
+        assert!(is_admitted(dir.path(), id));
+    }
+
+    #[test]
+    fn legacy_queue_entry_is_never_cancelled_by_queued_only_removal() {
+        let dir = TempDir::new().unwrap();
+        let id = "a.legacy";
+        write_request(dir.path(), id, &request()).unwrap();
+        assert_eq!(
+            remove_queued(dir.path(), id).unwrap(),
+            QueuedRemoval::Unsupported
+        );
+        assert!(!is_cancelled(dir.path(), id));
     }
 
     #[test]

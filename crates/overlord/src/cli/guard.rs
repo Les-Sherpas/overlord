@@ -492,6 +492,14 @@ fn guard_queue_claim(ctx: &Ctx) -> Result<Output, Error> {
     ))
 }
 
+/// `guard queue-on`, on overlordd: its heartbeat and the dispatch protocol this daemon supports.
+fn guard_queue_on(ctx: &Ctx) -> Result<Output, Error> {
+    let on = file_queue(ctx)?.availability() != Availability::Off;
+    Ok(Output::Json(
+        json!({ "queueing": on, "claim_dispatch": true }),
+    ))
+}
+
 /// Add the hidden guard verbs: absent from help and from the verb tree.
 pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.add_hidden(
