@@ -40,7 +40,7 @@ use crate::processes::tree::ProcessTrees;
 use crate::profile::Profile;
 use crate::role_models::lead_selector;
 use crate::rpc::Backend;
-use crate::session_files::entry::{last_successful_turn, tail_error};
+use crate::session_files::entry::tail_error;
 use crate::store::blockers::{self, BlockerKind, PROVIDER_REFUSAL, RefusalTurn};
 use crate::store::job_state::mark_end;
 use crate::store::sessions::{
@@ -48,7 +48,7 @@ use crate::store::sessions::{
     standing_sessions,
 };
 use crate::store::tickets::open_of_session;
-use crate::swarm::fallback::refusal_at;
+use crate::swarm::fallback::refusal_card_evidence;
 use crate::vocab::{Say, TermId, Vocabulary, vocabulary, word};
 
 /// `supervisor.incident-window-seconds`'s code default in seconds: how long a provider error stays live with a
@@ -272,8 +272,10 @@ fn sync_refusal_cards(
     session: &Session,
     now: f64,
 ) -> Result<(), Error> {
-    let path = session.session_file.as_deref().map(Path::new);
-    let refusal = path.and_then(|path| refusal_at(path, now));
+    let (refusal, success) = session
+        .session_file
+        .as_deref()
+        .map_or_default(|file| refusal_card_evidence(Path::new(file), now));
     let open = blockers::open_of(db, key, slug)?;
     let mut cards = open
         .iter()
@@ -284,12 +286,11 @@ fn sync_refusal_cards(
     }
 
     let declared = covered(db, key, slug, Some(&session.name), now)?.declared();
-    let success = if !declared && cards.peek().is_some() {
-        path.and_then(last_successful_turn)
-    } else {
-        None
-    };
     for card in cards {
+        if declared {
+            blockers::clear(db, key, card.id, "overlord", "cleared", now)?;
+            continue;
+        }
         let turn = card
             .target
             .as_deref()
@@ -303,9 +304,7 @@ fn sync_refusal_cards(
         }
         // Cards without a recorded turn predate provenance. Only a success after the card was observed is proof.
         let since = turn.as_ref().map_or(card.raised_ts, |turn| turn.since);
-        let outcome = if declared {
-            "cleared"
-        } else if success.is_some_and(|at| at > since) {
+        let outcome = if success.is_some_and(|at| at > since) {
             "session completed a turn after the provider refusal"
         } else if refusal.as_ref().is_some_and(|r| r.since > since) {
             "superseded by a later provider refusal"

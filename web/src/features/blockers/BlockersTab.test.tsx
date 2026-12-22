@@ -12,8 +12,9 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DockProvider, useDockReaders } from "@/features/dock/DockProvider";
+import { FloatingWork } from "@/features/notify/WorkSlot";
 import { ANSWER_HOLD_MS, resetHeldAnswers } from "@/features/readers/heldAnswers";
-import { notifications } from "@/lib/notify";
+import { notifications, postNotice } from "@/lib/notify";
 import { BlockersButton } from "./BlockersButton";
 import { BlockersTab } from "./BlockersTab";
 import { BLOCKERS, TICKET_CLOSED_WAIT } from "./fixtures";
@@ -77,6 +78,7 @@ async function renderTab(item: string | null = null) {
         <Opener item={item} />
         <BlockersButton />
         <BlockersTab />
+        <FloatingWork />
       </DockProvider>
     ),
   });
@@ -327,6 +329,27 @@ describe("clearing and allowing", () => {
     expect(await screen.findByText("2 open")).toBeTruthy();
     expect(screen.getByText("B52")).toBeTruthy();
     expect(screen.queryByText("B51")).toBeNull();
+  });
+
+  it("keeps Clear Undo reachable after closing the dock even when another action owns Undo", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    blockers = [refusal, TICKET_CLOSED_WAIT];
+    await renderTab(refusal.id);
+    act(() => {
+      postNotice({
+        area: "Tests",
+        kind: "success",
+        title: "Another change",
+        undo: { ms: Infinity, run: vi.fn() },
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: /^Clear: Ann/u }));
+    await user.click(screen.getByRole("button", { name: "2 blockers" }));
+    expect(screen.getByRole("toolbar", { name: "Another change" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Undo answer" }));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
   });
 
   it("restores a refused Clear with the reason and a retry instruction", async () => {

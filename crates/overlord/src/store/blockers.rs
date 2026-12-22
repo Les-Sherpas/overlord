@@ -129,8 +129,8 @@ pub(crate) struct RefusalTurn<'a> {
     pub since: f64,
 }
 
-/// Record a refused turn only once, including cards that already ended. A pre-existing card predating turn identities
-/// can be bound when its exact sentence matches and it was raised no earlier than the turn.
+/// Record a refused turn only once, even after its card or ticket is gone. A legacy card can be bound when its exact
+/// sentence matches and it was raised no earlier than the turn.
 pub(crate) fn raise_provider_refusal(
     db: &Db,
     key: &str,
@@ -142,14 +142,12 @@ pub(crate) fn raise_provider_refusal(
 ) -> Result<(), Error> {
     let target = serde_json::to_string(turn)?;
     let fresh = db.tx(|conn| -> Result<bool, Error> {
-        let known: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM blockers WHERE workspace=?1 AND kind='broken-agent' AND name=?2 AND target=?3",
-                params![key, PROVIDER_REFUSAL, target],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if known.is_some() {
+        let new_turn = conn.execute(
+            "INSERT INTO provider_refusal_turns (workspace, session, entry, occurred_ts) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
+            params![key, turn.session.as_ref(), turn.entry.as_ref(), turn.since],
+        )?;
+        if new_turn == 0 {
             return Ok(false);
         }
         let legacy = conn.execute(

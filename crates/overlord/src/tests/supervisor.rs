@@ -359,6 +359,46 @@ async fn a_declared_wait_ends_the_refusal_but_not_the_wait_and_does_not_reraise_
 }
 
 #[tokio::test]
+async fn reassignment_does_not_prevent_a_declared_wait_from_ending_the_old_refusal() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[error_entry(t0 + 1.0, "provider returned error")],
+    );
+    fx.pass(t0 + 2.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
+    );
+    {
+        let db = fx.db.lock().unwrap();
+        add_worker(
+            &db,
+            KEY,
+            NewSession {
+                name: "AgentB",
+                ..NewSession::default()
+            },
+            t0,
+        )
+        .unwrap();
+        crate::store::tickets::assign(&db, KEY, "a", "AgentB", t0 + 3.0).unwrap();
+    }
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'a', 'parked', 'parked', 'waits on Lead', 'Lead', 'AgentB', 0)",
+        &[&KEY],
+    );
+    fx.pass(t0 + 4.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("parked".to_owned(), "parked".to_owned())]
+    );
+}
+
+#[tokio::test]
 async fn a_manually_cleared_legacy_refusal_is_not_raised_again_after_upgrade() {
     let fx = Fixture::new();
     let t0 = t0();

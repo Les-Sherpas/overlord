@@ -1606,6 +1606,18 @@ END;",
     &ticket_assignments,
     // 145: distinguish consecutive pending-start checkpoints even when their brief and timestamp repeat.
     &ticket_start_revision,
+    // 146: provider-refusal turns already shown or dismissed, even if the original ticket is deleted.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE provider_refusal_turns (
+                workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+                session TEXT NOT NULL,
+                entry TEXT NOT NULL,
+                occurred_ts REAL NOT NULL,
+                PRIMARY KEY (workspace, session, entry, occurred_ts)
+             ) WITHOUT ROWID;",
+        )
+    },
 ];
 
 /// Count checkpoint writes, not just value changes: a writer with the same brief or clock value still replaces the

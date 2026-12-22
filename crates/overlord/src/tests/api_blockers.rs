@@ -313,14 +313,41 @@ async fn panel_clear_ends_only_the_exact_refusal_across_supervisor_passes() {
         "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Resumed."}]}
     });
     let later = refusal("refusal-2", T0 + 14.0);
+    let wake = json!({"type": "custom_message", "timestamp": iso_millis(T0 + 14.5).unwrap()});
     std::fs::write(
         &transcript,
-        format!("{first}\n{model_change}\n{success}\n{later}\n"),
+        format!("{first}\n{model_change}\n{success}\n{later}\n{wake}\n"),
     )
     .unwrap();
     t.pass(T0 + 15.0).await;
     let next = open_refusal(t.snapshot().await).expect("the later refusal is still open");
     assert_ne!(next["id"], card["id"]);
+
+    tickets::add(
+        &t.db,
+        KEY,
+        &NewTicket {
+            slug: "queued",
+            session: Some("Bob"),
+            ..NewTicket::default()
+        },
+        T0 + 16.0,
+    )
+    .unwrap();
+    let next_id = next["id"].as_str().unwrap()[1..].parse::<i64>().unwrap();
+    let next_path = format!("/api/blockers/{next_id}/clear?{P}");
+    assert_eq!(
+        send(&t.app, Method::POST, &next_path, &signed_in, None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    tickets::remove_deallocating(&t.db, KEY, "refused", T0 + 17.0).unwrap();
+    t.pass(T0 + 18.0).await;
+    assert!(
+        open_refusal(t.snapshot().await).is_none(),
+        "deleting an ended refusal's ticket does not resurrect it on the next ticket"
+    );
     assert!(
         blockers::get(&t.db, KEY, wait)
             .unwrap()

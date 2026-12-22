@@ -45,8 +45,8 @@ import { WorkSlot } from "@/features/notify/WorkSlot";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { QuestionsTab } from "@/features/questions/QuestionsTab";
+import { HeldAnswerActions } from "@/features/readers/HeldAnswerActions";
 import { useHeldIds } from "@/features/readers/heldAnswers";
-import { HeldAnswerActions } from "@/features/readers/ReaderPush";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useReducedMotion } from "@/lib/motion";
 import { useDock } from "./DockProvider";
@@ -304,7 +304,7 @@ function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
           </div>
         ))}
       </div>
-      <HeldAnswerActions />
+      <HeldAnswerActions place="dock" />
     </>
   );
 }
@@ -332,6 +332,11 @@ export function DockColumn() {
     >
       {full ? null : <ResizeHandle onDrag={setDrag} width={width} />}
       <DockContent edge="fold" />
+      {full ? (
+        <div className="shrink-0 px-3">
+          <WorkSlot preferred />
+        </div>
+      ) : null}
     </aside>
   );
 }
