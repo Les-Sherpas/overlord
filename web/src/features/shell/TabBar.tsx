@@ -8,6 +8,7 @@ import { useEffect } from "react";
 import { Badge } from "@/components/atoms/Badge";
 import { Button } from "@/components/atoms/Button";
 import { StatusDot } from "@/components/atoms/StatusDot";
+import { SheetTrigger } from "@/components/molecules/Sheet";
 import { useSidebar } from "@/components/organisms/Sidebar";
 import { asksWord } from "./asksWord";
 import { MAIN_DOT } from "./RailDot";
@@ -33,8 +34,8 @@ function tabIcon(current: boolean): string {
 
 /**
  * A phone's tabs along the bottom, in the thumb's reach: the main session's chat under the vocabulary's word for it
- * (its state on the icon's dot), the sessions and the inbox with the counts the rail gives them (the count turns danger
- * while a session needs attention, the item's name says so), then More, which opens
+ * (its state on the icon's dot), the sessions and the inbox with the counts the rail gives them (the attention count
+ * takes precedence on the icon; the item's name says both counts), then More, which opens
  * the rail's sheet with the other pages. A tab is current on its page and on the pages under it (`section`: Sessions
  * on another session's chat). Whether overlordd answers is no page: More carries a warn dot while it does not, the
  * sheet it opens says it in words, and so does the not-answering banner. From `md` up the rail is always there and the
@@ -60,7 +61,7 @@ export function TabBar({
   /** Whether the todos are on: their tab goes while they are not. */
   readonly todosOn: boolean;
 }) {
-  const { openMobile, setOpenMobile } = useSidebar();
+  const { mobileSheet, openMobile } = useSidebar();
   const silent = useNotAnswering() !== null;
   // This bar stands down while the composer's box has the focus: a tap on a control keeps it there (`steadyTaps`), so
   // the bar does not come back and slide the control out from under the finger.
@@ -111,7 +112,8 @@ export function TabBar({
       </Link>
       {tabs.map((link) => {
         const current = section === link.to;
-        const count = link.count ?? 0;
+        const attention = link.alarm > 0;
+        const count = attention ? link.alarm : (link.count ?? 0);
         const said = link.words ?? (count === 0 ? null : String(count));
         return (
           <Link
@@ -129,11 +131,8 @@ export function TabBar({
               <RailIcon to={link.to} />
               {count === 0 ? null : (
                 <Badge
-                  className={cn(
-                    TAB_COUNT,
-                    link.alarm === 0 && "bg-card font-normal text-foreground",
-                  )}
-                  variant={link.alarm === 0 ? "outline" : "destructive"}
+                  className={cn(TAB_COUNT, !attention && "bg-card font-normal text-foreground")}
+                  variant={attention ? "destructive" : "outline"}
                 >
                   {count}
                 </Badge>
@@ -144,13 +143,12 @@ export function TabBar({
           </Link>
         );
       })}
-      <Button
+      <SheetTrigger
         aria-expanded={openMobile}
-        aria-haspopup="dialog"
         className={cn(TAB, openMobile && "text-accent-foreground")}
         data-active={openMobile || undefined}
-        onClick={() => setOpenMobile(true)}
-        variant="bare"
+        handle={mobileSheet}
+        render={<Button variant="bare" />}
       >
         <span aria-hidden="true" className={tabIcon(openMobile)}>
           <MenuIcon />
@@ -166,7 +164,7 @@ export function TabBar({
         </span>
         <span className="max-w-full truncate">More</span>
         {silent ? <span className="sr-only">, overlord isn't answering</span> : null}
-      </Button>
+      </SheetTrigger>
     </nav>
   );
 }

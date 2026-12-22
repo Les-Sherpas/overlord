@@ -194,8 +194,8 @@ export function Shell({
               />
             }
           >
-            {/* A page's bad payload loses the page, not the rail; a new route clears the error. */}
-            <ErrorBoundary key={pathname} label="page">
+            {/* Isolate page errors to the route and workspace that produced them. */}
+            <ErrorBoundary key={JSON.stringify([project, pathname])} label="page">
               <CatFloorClaim value={setCatFloor}>{page}</CatFloorClaim>
             </ErrorBoundary>
           </ShellLayout>

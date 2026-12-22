@@ -1,3 +1,4 @@
+import { Dialog } from "@base-ui/react/dialog";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import {
@@ -45,6 +46,8 @@ type SidebarContextProps = {
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
+  mobileSheet: Dialog.Handle<unknown>;
+  closeOnMobileLink: React.MouseEventHandler<HTMLElement> | undefined;
   toggleSidebar: () => void;
 };
 
@@ -89,6 +92,25 @@ function SidebarProvider({
 }) {
   const isMobile = useIsMobile();
   const [openMobile, setOpenMobile] = React.useState(false);
+  // More lives outside the Sheet; registering it as the trigger lets Base UI restore focus on close.
+  const [mobileSheet] = React.useState(() => Dialog.createHandle());
+  const closeOnMobileLink = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
+    const link = event.currentTarget;
+    if (
+      link instanceof HTMLAnchorElement &&
+      link.hasAttribute("href") &&
+      !link.hasAttribute("download") &&
+      (link.target === "" || link.target === "_self") &&
+      !event.defaultPrevented &&
+      event.button === 0 &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      setOpenMobile(false);
+    }
+  }, []);
 
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
@@ -145,11 +167,13 @@ function SidebarProvider({
       open,
       setOpen,
       isMobile,
+      mobileSheet,
+      closeOnMobileLink: isMobile ? closeOnMobileLink : undefined,
       openMobile,
       setOpenMobile,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar],
+    [state, open, setOpen, isMobile, mobileSheet, closeOnMobileLink, openMobile, toggleSidebar],
   );
 
   const [stored, setStored] = useStoredSizes(RAIL_WIDTH_KEY);
@@ -198,7 +222,7 @@ function Sidebar({
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon" | "none";
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const { isMobile, mobileSheet, state, openMobile, setOpenMobile } = useSidebar();
 
   if (collapsible === "none") {
     return (
@@ -217,7 +241,7 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
+      <Sheet handle={mobileSheet} open={openMobile} onOpenChange={setOpenMobile} {...props}>
         <SheetContent
           dir={dir}
           data-sidebar="sidebar"
@@ -604,12 +628,13 @@ function SidebarMenuButton({
     childCurrent?: boolean;
     tooltip?: string | React.ComponentProps<typeof TooltipContent>;
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
-  const { isMobile, state } = useSidebar();
+  const { closeOnMobileLink, isMobile, state } = useSidebar();
   const comp = useRender({
     defaultTagName: "button",
     props: mergeProps<"button">(
       {
         className: cn(sidebarMenuButtonVariants({ variant, size }), className),
+        onClick: closeOnMobileLink,
       },
       props,
     ),
@@ -686,10 +711,12 @@ function SidebarMenuSubButton({
     size?: "sm" | "md";
     isActive?: boolean;
   }) {
+  const { closeOnMobileLink } = useSidebar();
   return useRender({
     defaultTagName: "a",
     props: mergeProps<"a">(
       {
+        onClick: closeOnMobileLink,
         className: cn(
           "flex h-rail-item min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground ring-sidebar-ring outline-hidden group-data-[collapsible=icon]:hidden hover:bg-muted hover:text-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:bg-sidebar-accent data-active:rounded-l-none data-active:shadow-active-bar data-active:font-medium data-active:text-sidebar-accent-foreground [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
           className,

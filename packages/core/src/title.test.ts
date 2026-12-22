@@ -11,6 +11,7 @@ describe("a page's title", () => {
     ["/processes", "Processes"],
     ["/browser", "Browser"],
     ["/schedules", "Schedules"],
+    ["/memory", "Memory"],
     ["/settings", "Settings"],
     ["/", "Chat"],
   ])("%s names its own page", (pathname, page) => {

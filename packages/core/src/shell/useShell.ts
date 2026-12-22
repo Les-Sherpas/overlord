@@ -131,7 +131,7 @@ function useRailLinks(
     },
     {
       alarm: 0,
-      count: todos.data ?? null,
+      count: todosOn ? (todos.data ?? null) : null,
       label: "Messages",
       tip: null,
       to: "/messages",
