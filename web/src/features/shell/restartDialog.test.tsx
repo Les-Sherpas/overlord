@@ -11,6 +11,16 @@ const TIMING = { pollMs: 10, timeoutMs: 300 };
 const OLD_RUN = 1_800_000_000;
 const NEW_RUN = 1_800_000_090;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, reject, resolve };
+}
+
 /** What `GET /api/restart` answers now: a run's start, a refusal, or a closed port (null). */
 let answering: RestartStatus | null = null;
 /** What `POST /api/restart` answers: 202 with the run that goes down, or a refusal's body. */
@@ -132,7 +142,7 @@ describe("the restart confirmation", () => {
     const user = userEvent.setup();
     renderDialog();
     await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
-    const poll = Promise.withResolvers<AbortSignal>();
+    const poll = deferred<AbortSignal>();
     probe = (signal) => {
       poll.resolve(signal);
       return new Promise<RestartStatus>(() => {});
@@ -153,13 +163,13 @@ describe("the restart confirmation", () => {
       const user = userEvent.setup();
       renderDialog();
       await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
-      const first = Promise.withResolvers<RestartStatus>();
+      const first = deferred<RestartStatus>();
       probe = () => first.promise;
       await user.click(screen.getByRole("button", { name: "Restart overlord" }));
       expect(await screen.findByText("overlord did not come back")).toBeTruthy();
 
-      const second = Promise.withResolvers<RestartStatus>();
-      const secondStarted = Promise.withResolvers<void>();
+      const second = deferred<RestartStatus>();
+      const secondStarted = deferred<void>();
       probe = () => {
         secondStarted.resolve();
         return second.promise;
@@ -184,8 +194,8 @@ describe("the restart confirmation", () => {
     const user = userEvent.setup();
     const setVisible = renderDialog();
     await waitFor(() => expect(calls.some((call) => call.method === "GET")).toBe(true));
-    const poll = Promise.withResolvers<AbortSignal>();
-    const late = Promise.withResolvers<RestartStatus>();
+    const poll = deferred<AbortSignal>();
+    const late = deferred<RestartStatus>();
     probe = (signal) => {
       poll.resolve(signal);
       return late.promise;
