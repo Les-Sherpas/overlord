@@ -994,7 +994,7 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     assert!(handoff_answer_sent(&fx.db(), next, T0 + 290.0).unwrap());
     fx.gate(T0 + 340.0).await;
     none(&fx.cards("a")); // A slow worker wake is still in flight.
-    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0).unwrap();
+    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0, true).unwrap();
     fx.gate(T0 + 351.0).await;
     none(&fx.cards("a"));
     fx.gate(T0 + 380.0).await;
@@ -1003,6 +1003,38 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
         ["broken-agent/undeclared-stop"],
         "a wake that never led to a turn does not hold the ticket"
     );
+}
+
+#[tokio::test]
+async fn clearing_a_main_managed_handoff_after_clear_without_a_new_turn_is_undeclared_again() {
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.gate(T0 + 130.0).await;
+    let original = fx.card("a", "undeclared-stop").unwrap();
+    blockers::clear(&fx.db(), KEY, original.id, "Lead", "cleared", T0 + 135.0).unwrap();
+    let (watch, _) = blockers::raise(
+        &fx.db(),
+        KEY,
+        &NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Parked,
+            name: "probe:synthetic-result-reported",
+            target: None,
+            prose: "Wait for the synthetic result",
+            detail: None,
+            raised_by: "Lead",
+            owner: Some("Lead"),
+            next_ts: Some(T0 + 140.0),
+            every_s: Some(300.0),
+        },
+        T0 + 140.0,
+    )
+    .unwrap();
+    fx.gate(T0 + 170.0).await;
+    assert_eq!(fx.cards("a"), ["parked/probe:synthetic-result-reported"]);
+
+    blockers::clear(&fx.db(), KEY, watch, "user", "cleared", T0 + 175.0).unwrap();
+    fx.gate(T0 + 180.0).await;
+    assert_ne!(fx.card("a", "undeclared-stop").unwrap().id, original.id);
 }
 
 /// A head ticket counts from when it started on its session, not from its creation: a queued ticket that only just

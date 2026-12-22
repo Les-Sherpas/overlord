@@ -12,7 +12,7 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
-use super::records::{Covered, clear_broken, covered, open_broken};
+use super::records::{Covered, clear_broken, covered, main_watch_abandoned_at, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
 use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -198,24 +198,30 @@ async fn gate_session(
         return Ok(());
     };
     let idle = live == Live::Idle;
-    let (mut cov, handoff_end) = {
+    let (mut cov, handoff_end, abandoned_watch) = {
         let db = s.db();
         let cov = covered(&db, key, &slug, Some(&h.name), now)?;
-        let end = if idle && !cov.ask {
-            handoff_end_since(&db, key, &slug, last)?
+        let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
+            (
+                handoff_end_since(&db, key, &slug, last)?,
+                main_watch_abandoned_at(&db, key, &slug, last)?,
+            )
         } else {
-            None
+            (None, None)
         };
-        (cov, end)
+        (cov, end, watch)
     };
     // A handoff that ended since the last turn is a new actionable stop, not the one a manual Clear covered.
     // Give an answer the ordinary wake grace; an abandoned handoff has no wake to wait for.
-    let stop = handoff_end.as_ref().map_or(last, |end| end.at);
+    let stop = handoff_end
+        .as_ref()
+        .map_or(last, |end| end.at)
+        .max(abandoned_watch.unwrap_or(last));
     let grace_from = handoff_end
         .as_ref()
-        .filter(|end| end.answered)
+        .filter(|end| end.answered && abandoned_watch.is_none_or(|abandoned| end.at >= abandoned))
         .map_or(last, |end| end.at);
-    if handoff_end.is_some() {
+    if handoff_end.is_some() || abandoned_watch.is_some() {
         cov.merge_closes = false;
     }
     let settled = idle.then_some(grace_from);

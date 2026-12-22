@@ -624,9 +624,53 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
     assert!(
         handoff_end_since(&db, KEY, "fix-it", T0 + 6.5)
             .unwrap()
-            .is_none(),
-        "a turn after the wake started counts even if its receipt arrives later"
+            .is_some(),
+        "activity during an interrupted wake does not count as seeing the answer"
     );
+}
+
+#[test]
+fn deleting_a_handoff_ticket_preserves_another_workspaces_legacy_question() {
+    let db = world();
+    hold(&db, "Ann", "fix-it");
+    let own = raise_question(&db, KEY, "Ann", &go("result", "Result?"), None, T0).unwrap();
+    let other = "/test/other";
+    init_workspace(&db, other, "Other", T0, &WorkspaceFields::default()).unwrap();
+    add_worker(
+        &db,
+        other,
+        NewSession {
+            name: "Ann",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    tickets::add(
+        &db,
+        other,
+        &NewTicket {
+            slug: "fix-it",
+            title: "Other fix",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let handoff = crate::store::asks::raise_handoff_question(
+        &db,
+        other,
+        "Other",
+        &go("other-result", "Result?"),
+        None,
+        "fix-it",
+        T0,
+    )
+    .unwrap();
+    tickets::remove_deallocating(&db, other, "fix-it", T0 + 1.0).unwrap();
+    assert_eq!(ask_of(&db, handoff).unwrap().unwrap().state, AskState::Gone);
+    assert_eq!(ask_of(&db, own).unwrap().unwrap().state, AskState::Pending);
 }
 
 #[test]

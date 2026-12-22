@@ -108,6 +108,24 @@ pub fn covered(
     })
 }
 
+/// Manual removal of a main-managed probe is a new actionable stop, not the stop covered by an earlier Clear.
+pub(crate) fn main_watch_abandoned_at(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    since: f64,
+) -> Result<Option<f64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(b.cleared_ts) FROM blockers b
+           JOIN sessions m ON m.workspace=b.workspace AND m.main=1
+           WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts>=?3
+             AND b.kind IN ('wait', 'parked') AND b.name LIKE 'probe:%'
+             AND b.cleared_by<>'overlord' AND (b.raised_by=m.name OR b.owner=m.name)",
+        (key, slug, since),
+        |r| r.get(0),
+    )?)
+}
+
 /// Open the broken-infra or broken-agent card `cause` on `slug`, raised by Overlord. Idempotent on
 /// `(slug, kind, cause)`: the open card's id comes back.
 #[allow(

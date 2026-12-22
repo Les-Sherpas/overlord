@@ -839,7 +839,7 @@ pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
 /// "closed" entries would shadow the new ones), and a note, a card or a slot that outlived it would read as the next
 /// ticket's. Every delete of a ticket goes through here.
 fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
-    crate::store::asks::gone_ticket_asks(db, key, slug)?;
+    crate::store::asks::gone_ticket_handoffs(db, key, slug)?;
     for table in [
         "subject_notes",
         "subject_alerts",

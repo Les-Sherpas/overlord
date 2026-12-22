@@ -468,14 +468,20 @@ pub(crate) fn handoff_answer_sent(db: &Db, id: i64, now: f64) -> Result<bool, Er
     )? == 1)
 }
 
-/// Release the hold after notification (or cancellation). Never discard a confirmed answer to main or replay an
-/// unconfirmed one.
-pub(crate) fn finish_handoff_dispatch(db: &Db, id: i64, now: f64) -> Result<(), Error> {
+/// Release the hold, keeping a confirmed answer to main even if the worker wake was not accepted. Only a wake
+/// accepted by the transport can credit worker activity before the attempt finished.
+pub(crate) fn finish_handoff_dispatch(
+    db: &Db,
+    id: i64,
+    now: f64,
+    accepted: bool,
+) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END, answered_ts=?2
+        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END, answered_ts=?2,
+             handoff_sent_ts=CASE WHEN ?3 THEN handoff_sent_ts END
            WHERE id=?1 AND handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled')
              AND answered_ts IS NULL",
-        (id, now),
+        (id, now, accepted),
     )?;
     Ok(())
 }
@@ -819,8 +825,8 @@ pub fn withdraw_ask(
 pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Error> {
     match child {
         None => db.conn().execute(
-            "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END, answered_ts=?2
-              WHERE (state=?3 AND kind=?4)
+            "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END,
+                 answered_ts=?2, handoff_sent_ts=NULL WHERE (state=?3 AND kind=?4)
                 OR (handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled') AND answered_ts IS NULL)",
             rusqlite::params![
                 AskState::Gone.as_str(),
@@ -852,15 +858,24 @@ fn is_main(db: &Db, key: Option<&str>, session: &str) -> Result<bool, Error> {
     })
 }
 
-/// The pending questions (and `tool` asks) raised for ticket `slug` of `key`, by whichever session held it then, once
-/// the ticket closed: gone, never answered, since an answer would reach nobody working on it.
-pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+/// Retire the handoffs of this ticket incarnation. Historical worker asks are not safe to match by a deleted slug.
+pub(crate) fn gone_ticket_handoffs(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END,
-             answered_ts=handoff_sent_ts WHERE slug=?2 AND kind IN (?3,?4) AND (
-            (handoff_incarnation=(SELECT incarnation FROM ticket_assignments WHERE workspace=?6 AND slug=?2)
-             AND (state=?5 OR (state IN ('answered', 'cancelled') AND answered_ts IS NULL)))
-            OR (handoff_incarnation IS NULL AND state=?5 AND session IN (SELECT name FROM sessions WHERE workspace=?6)))",
+        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END,
+             answered_ts=handoff_sent_ts
+           WHERE handoff_incarnation=(SELECT incarnation FROM ticket_assignments WHERE workspace=?1 AND slug=?2)
+             AND (state='pending' OR (state IN ('answered', 'cancelled') AND answered_ts IS NULL))",
+        (key, slug),
+    )?;
+    Ok(())
+}
+
+/// Retire the ticket's pending asks when it closes.
+pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    gone_ticket_handoffs(db, key, slug)?;
+    db.conn().execute(
+        "UPDATE asks SET state=?1 WHERE slug=?2 AND kind IN (?3,?4) AND state=?5
+           AND handoff_incarnation IS NULL AND session IN (SELECT name FROM sessions WHERE workspace=?6)",
         rusqlite::params![
             AskState::Gone.as_str(),
             slug,
@@ -877,7 +892,8 @@ pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
 pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END,
-             answered_ts=CASE WHEN handoff_incarnation IS NOT NULL THEN unixepoch('subsec') ELSE answered_ts END
+             answered_ts=CASE WHEN handoff_incarnation IS NOT NULL THEN unixepoch('subsec') ELSE answered_ts END,
+             handoff_sent_ts=NULL
            WHERE session=?2 AND kind IN (?3,?4) AND (state=?5 OR
              (handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled') AND answered_ts IS NULL))",
         rusqlite::params![
