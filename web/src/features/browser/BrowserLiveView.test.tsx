@@ -1,27 +1,31 @@
+import type { BrowserTab } from "@overlord/api/browser/browser";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BrowserLiveView } from "./BrowserLiveView";
+import { BrowserLiveSocket, BrowserLiveView } from "./BrowserLiveView";
 
-class FakeSocket {
-  static readonly OPEN = 1;
+class FakeSocket extends EventTarget {
   static readonly all: FakeSocket[] = [];
-  readyState = 0;
+  readyState: WebSocket["readyState"] = WebSocket.CONNECTING;
   readonly sent: Record<string, unknown>[] = [];
-  closed = false;
-  onopen: (() => void) | null = null;
-  onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
   constructor(readonly url: string) {
+    super();
     FakeSocket.all.push(this);
   }
   send(data: string) {
     this.sent.push(JSON.parse(data));
   }
+  open() {
+    this.readyState = WebSocket.OPEN;
+    this.dispatchEvent(new Event("open"));
+  }
   close() {
-    this.closed = true;
+    this.readyState = WebSocket.CLOSED;
+    this.dispatchEvent(new Event("close"));
   }
 }
+
+const connect = (url: string) => new FakeSocket(url);
 
 const last = () => {
   const socket = FakeSocket.all.at(-1);
@@ -31,9 +35,7 @@ const last = () => {
   return socket;
 };
 
-const tab = (
-  over: Partial<{ held: boolean; owner: string | null; title: string; url: string }> = {},
-) => ({
+const tab = (over: Partial<BrowserTab> = {}): BrowserTab => ({
   held: false,
   id: "T1",
   owner: "Ann",
@@ -43,17 +45,21 @@ const tab = (
 });
 
 function say(socket: FakeSocket, message: unknown) {
-  act(() => socket.onmessage?.({ data: JSON.stringify(message) }));
+  act(() => socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) })));
 }
 
 /** The socket as the server leaves it: open, one state and one frame of a 1000 x 500 page. */
 function openView(state = tab()) {
-  render(<BrowserLiveView id="T1" />);
+  render(
+    <>
+      <BrowserLiveSocket value={connect}>
+        <BrowserLiveView id="T1" />
+      </BrowserLiveSocket>
+      <button type="button">After browser</button>
+    </>,
+  );
   const socket = last();
-  act(() => {
-    socket.readyState = FakeSocket.OPEN;
-    socket.onopen?.();
-  });
+  act(() => socket.open());
   say(socket, { tab: state, type: "state" });
   say(socket, { data: "QUJD", height: 500, type: "frame", width: 1000 });
   return socket;
@@ -62,7 +68,6 @@ function openView(state = tab()) {
 /** The picture is drawn 500 x 250 at (100, 40): half the page's size. */
 beforeEach(() => {
   FakeSocket.all.length = 0;
-  vi.stubGlobal("WebSocket", FakeSocket);
   vi.spyOn(HTMLImageElement.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(100, 40, 500, 250),
   );
@@ -213,31 +218,89 @@ describe("the live view of a server-browser tab", () => {
     expect(document.activeElement).toBe(screen.getByRole("application"));
   });
 
-  it("says why a tab is gone, stops taking input, and opens the socket again on Reconnect", async () => {
+  it("lets Tab and Shift+Tab leave the remote page without forwarding either key", async () => {
+    const user = userEvent.setup();
+    const socket = openView(tab({ held: true }));
+    const handBack = screen.getByRole("button", { name: "Hand back" });
+    const page = screen.getByRole("application");
+    page.focus();
+
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(handBack);
+    await user.tab();
+    expect(document.activeElement).toBe(page);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "After browser" }));
+    expect(socket.sent.filter(({ key }) => key === "Tab")).toEqual([]);
+  });
+
+  it("lets Escape focus Hand back without sending Escape or releasing the remote tab", async () => {
+    const user = userEvent.setup();
+    const socket = openView(tab({ held: true }));
+    const page = screen.getByRole("application");
+    page.focus();
+
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hand back" }));
+    expect(socket.sent).toEqual([]);
+    await user.keyboard("{Enter}");
+    expect(socket.sent).toEqual([{ type: "release" }]);
+  });
+
+  it.each(["gone", "closed"])("releases local input and focus when a held stream is %s", (end) => {
+    const socket = openView(tab({ held: true }));
+    const page = screen.getByRole("application");
+    fireEvent.mouseDown(page, { button: 0, clientX: 350, clientY: 165 });
+    expect(document.activeElement).toBe(page);
+    socket.sent.length = 0;
+
+    if (end === "gone") {
+      say(socket, { reason: "the tab was closed", type: "gone" });
+    } else {
+      act(() => socket.close());
+    }
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reconnect" }));
+    expect(page.tabIndex).toBe(-1);
+    expect(screen.queryByText("Held by you")).toBeNull();
+    expect(fireEvent.keyDown(page, { code: "KeyA", key: "a" })).toBe(true);
+    expect(fireEvent.contextMenu(page)).toBe(true);
+    expect(fireEvent.wheel(page, { clientX: 350, clientY: 165, deltaY: 100 })).toBe(true);
+    expect(fireEvent.paste(page, { clipboardData: { getData: () => "local" } })).toBe(true);
+    fireEvent.mouseLeave(page);
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("says why a tab is gone and opens the socket again on Reconnect", async () => {
     const socket = openView(tab({ held: true }));
     say(socket, { reason: "the tab was closed", type: "gone" });
-    act(() => socket.onclose?.());
+    act(() => socket.close());
     expect(screen.getByRole("status").textContent).toContain(
       "This tab is gone: the tab was closed",
     );
-    expect((screen.getByRole("button", { name: "Hand back" }) as HTMLButtonElement).disabled).toBe(
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Take over" }).disabled).toBe(
       true,
     );
 
     const before = FakeSocket.all.length;
     await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(FakeSocket.all).toHaveLength(before + 1);
-    expect(socket.closed).toBe(true);
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("says a dropped socket was closed, and hands the tab back by closing its socket when the tab leaves", () => {
+  it("says when the socket drops", () => {
     const socket = openView();
-    act(() => socket.onclose?.());
+    act(() => socket.close());
     expect(screen.getByRole("status").textContent).toContain("The stream was closed.");
-    cleanup();
-    expect(socket.closed).toBe(true);
   });
+
+  it("closes a live socket to hand the tab back when the view is removed", () => {
+    const socket = openView(tab({ held: true }));
+    cleanup();
+    expect(socket.readyState).toBe(WebSocket.CLOSED);
+  });
+
   it("shows the dialog the page waits on and answers it, taking the tab over first when it is not held", async () => {
     const socket = openView();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -254,6 +317,42 @@ describe("the live view of a server-browser tab", () => {
 
     say(socket, { tab: tab({ held: true }), type: "state" });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([" café ", ""])("accepts the exact edited prompt response %j", async (response) => {
+    const user = userEvent.setup();
+    const dialog = { defaultPrompt: "Reader", kind: "prompt", message: "Your name?" };
+    const socket = openView(tab({ dialog }));
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Prompt response" });
+    expect(input.value).toBe("Reader");
+    await user.clear(input);
+    if (response !== "") {
+      await user.type(input, response);
+    }
+    say(socket, { tab: tab({ dialog, title: "New title" }), type: "state" });
+    await user.keyboard("{Enter}");
+    expect(socket.sent).toEqual([
+      { type: "take" },
+      { accept: true, promptText: response, type: "dialog" },
+    ]);
+  });
+
+  it("cancels a prompt without sending text and starts the next prompt at its own default", async () => {
+    const user = userEvent.setup();
+    const dialog = { defaultPrompt: "First", kind: "prompt", message: "Which label?" };
+    const socket = openView(tab({ dialog, held: true }));
+    await user.type(screen.getByRole("textbox", { name: "Prompt response" }), " edit");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(socket.sent).toEqual([{ accept: false, type: "dialog" }]);
+
+    say(socket, { tab: tab({ held: true }), type: "state" });
+    say(socket, {
+      tab: tab({ dialog: { ...dialog, defaultPrompt: "Second" }, held: true }),
+      type: "state",
+    });
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Prompt response" }).value).toBe(
+      "Second",
+    );
   });
 
   it("stops the page's script on the user's word, taking the tab over first", async () => {
