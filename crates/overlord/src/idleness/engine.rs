@@ -1658,6 +1658,7 @@ mod tests {
     use super::fixture::{Fixture, KEY, T0};
     use super::*;
     use crate::store::blockers::BlockerRow;
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use rusqlite::params;
 
     fn facts(slug: &str, target: Option<&str>) -> CaseFacts {
@@ -2666,6 +2667,7 @@ mod tests {
                 .declared()
         );
         assert!(fx.sent().is_empty());
+        init_workspace(&fx.db(), KEY, "Next", T0 + 2.0, &WorkspaceFields::default()).unwrap();
         round(&fx, &ops, &mut memory, T0 + 302.0).await;
         assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
         assert!(

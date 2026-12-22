@@ -203,7 +203,7 @@ async fn gate_session(
         let cov = covered(&db, key, &slug, Some(&h.name), now)?;
         let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
             (
-                handoff_end_since(&db, key, &slug, last)?,
+                Some(handoff_end_since(&db, key, &slug, last)?),
                 main_watch_clear_since(&db, key, &slug, last, now)?,
             )
         } else {
@@ -219,21 +219,21 @@ async fn gate_session(
     }
     // A handoff that ended since the last turn is a new actionable stop. A delivered wake gets
     // ordinary grace from acceptance; a quiet clear or withdrawal gets no new grace.
-    let question_stop = handoff_end.as_ref().map_or(last, |end| end.at);
+    let question_stop = handoff_end.as_ref().and_then(|end| end.latest_at);
     let watch_stop = abandoned_watch.as_ref().map_or(last, |watch| {
         watch.wake_accepted_at.unwrap_or(last).max(watch.cleared_at)
     });
-    let stop = question_stop.max(watch_stop);
+    let stop = question_stop.unwrap_or(last).max(watch_stop);
     let answer_grace = handoff_end
         .as_ref()
-        .filter(|end| end.answered)
-        .map_or(last, |end| end.at);
+        .and_then(|end| end.answer_at)
+        .unwrap_or(last);
     let watch_grace = abandoned_watch
         .as_ref()
         .and_then(|watch| watch.wake_accepted_at)
         .unwrap_or(last);
     let grace_from = answer_grace.max(watch_grace);
-    if handoff_end.is_some() || abandoned_watch.is_some() {
+    if question_stop.is_some() || abandoned_watch.is_some() {
         cov.merge_closes = false;
     }
     let settled = idle.then_some(grace_from);

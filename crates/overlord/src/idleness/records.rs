@@ -109,7 +109,7 @@ pub fn covered(
     })
 }
 
-/// A manual clear of a Main-managed probe; only its exact holder assignment can inherit an in-flight wake.
+/// A terminal Main-managed probe; only its exact holder assignment can inherit the stop or wake.
 pub(crate) struct ManagedWatchClear {
     pub cleared_at: f64,
     pub wake_pending: bool,
@@ -129,14 +129,11 @@ pub(crate) fn main_watch_clear_since(
                   CASE WHEN b.woken_incarnation=a.incarnation AND b.woken_epoch=a.epoch
                        THEN b.woken_ts END AS accepted_at
              FROM blockers b
-             JOIN sessions m ON m.workspace=b.workspace AND m.main=1
-             JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug
+             JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug AND a.epoch=b.managed_clear_epoch
              LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
                AND w.incarnation=a.incarnation AND w.epoch=a.epoch
             WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
-              AND b.kind IN ('wait', 'parked') AND b.name LIKE 'probe:%'
-              AND (b.cleared_by<>'overlord' OR w.card_id IS NOT NULL OR b.woken_incarnation IS NOT NULL)
-              AND (b.raised_by=m.name OR b.owner=m.name)
+              AND b.main_managed_probe
          )
          SELECT MAX(cleared_ts), COALESCE(MAX(wake_pending), 0), MAX(accepted_at)
            FROM clears WHERE cleared_ts>=?3 OR accepted_at>=?3 OR wake_pending",
@@ -311,7 +308,7 @@ pub(crate) fn clear_managed_watch(
     who: Clearer<'_>,
     clear: LinkClear<'_>,
 ) -> Result<Option<ClearedLink>, Error> {
-    if !is_main_managed_probe(db, key, row)? {
+    if !row.main_managed_probe {
         return Ok(None);
     }
     may_clear(db, key, row, who)?;
@@ -339,18 +336,6 @@ pub(crate) fn clear_managed_watch(
         .ok_or_else(|| Error::refused(format!("B{} has already ended", row.id)))
 }
 
-fn is_main_managed_probe(db: &Db, key: &str, row: &BlockerRow) -> Result<bool, Error> {
-    if !matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked)
-        || !row.name.starts_with("probe:")
-    {
-        return Ok(false);
-    }
-    let main = crate::store::sessions::recorded_main_name(db, key)?;
-    Ok(main
-        .as_deref()
-        .is_some_and(|main| row.raised_by == main || row.owner.as_deref() == Some(main)))
-}
-
 pub(crate) enum ProbeEnd {
     AlreadyEnded,
     Ordinary,
@@ -371,7 +356,7 @@ pub(crate) fn end_probe_for_wake(
         if blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0 {
             return Ok(ProbeEnd::AlreadyEnded);
         }
-        if !is_main_managed_probe(db, key, row)? {
+        if !row.main_managed_probe {
             return Ok(ProbeEnd::Ordinary);
         }
         require_handoff_close(db, key, &row.slug)?;

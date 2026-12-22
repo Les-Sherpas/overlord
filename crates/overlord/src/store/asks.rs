@@ -451,7 +451,8 @@ pub(crate) fn claim_user_answer(
         .conn()
         .query_row(
             "UPDATE asks SET state=?2, answer=?3, answered_by=?4,
-             answered_ts=CASE WHEN handoff_incarnation IS NULL THEN ?5 END
+             answered_ts=CASE WHEN handoff_incarnation IS NULL THEN ?5 END,
+             handoff_epoch=(SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation)
            WHERE id=?1 AND state='pending' RETURNING handoff_incarnation IS NOT NULL",
             (id, state.as_str(), answer, by, now),
             |r| r.get(0),
@@ -470,7 +471,7 @@ pub(crate) fn handoff_answer_sent(db: &Db, id: i64, now: f64) -> Result<bool, Er
         if confirmed {
             db.conn().execute(
                 "UPDATE ticket_assignments SET handoff_close_epoch=epoch
-                  WHERE incarnation=(SELECT handoff_incarnation FROM asks WHERE id=?1)",
+                  WHERE (incarnation, epoch)=(SELECT handoff_incarnation, handoff_epoch FROM asks WHERE id=?1)",
                 [id],
             )?;
         }
@@ -609,17 +610,18 @@ pub(crate) fn pending_handoff(db: &Db, key: &str, slug: &str) -> Result<bool, Er
         "SELECT EXISTS(SELECT 1 FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
            JOIN sessions m ON m.workspace=t.workspace AND m.main=1 AND m.name=a.session
            WHERE t.workspace=?1 AND t.slug=?2
-             AND (a.state='pending' OR (a.state IN ('answered', 'cancelled') AND a.answered_ts IS NULL)))",
+             AND (a.state='pending' OR
+                  (a.state IN ('answered', 'cancelled') AND a.answered_ts IS NULL AND a.handoff_epoch=t.epoch)))",
         (key, slug),
         |r| r.get(0),
     )?)
 }
 
-/// A handoff that ended since the holder last took a turn.
+/// Terminal events of the current assignment; a later abandonment cannot erase an earlier wake's grace.
 pub(crate) struct HandoffEnd {
-    pub at: f64,
-    /// An actual user answer or dismissal, not a withdrawal or an interrupted dispatch.
-    pub answered: bool,
+    pub latest_at: Option<f64>,
+    pub answer_at: Option<f64>,
+    pub abandoned_at: Option<f64>,
 }
 
 pub(crate) fn handoff_end_since(
@@ -627,23 +629,16 @@ pub(crate) fn handoff_end_since(
     key: &str,
     slug: &str,
     since: f64,
-) -> Result<Option<HandoffEnd>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT a.answered_ts, a.state IN ('answered', 'cancelled')
-           FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
-           WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts>=?3
-           ORDER BY a.answered_ts DESC, a.id DESC LIMIT 1",
-            (key, slug, since),
-            |r| {
-                Ok(HandoffEnd {
-                    at: r.get(0)?,
-                    answered: r.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+) -> Result<HandoffEnd, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(a.answered_ts),
+                MAX(CASE WHEN a.state IN ('answered','cancelled') THEN a.answered_ts END),
+                MAX(CASE WHEN a.state IN ('gone','superseded') THEN a.answered_ts END)
+           FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation AND t.epoch=a.handoff_epoch
+          WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts>=?3",
+        (key, slug, since),
+        |r| Ok(HandoffEnd { latest_at: r.get(0)?, answer_at: r.get(1)?, abandoned_at: r.get(2)? }),
+    )?)
 }
 
 /// Whether a handoff without a confirmed answer ended since the holder last took a turn.
@@ -658,7 +653,9 @@ pub(crate) fn handoff_end_unseen(
         Some(last) => last,
         None => record_of(db, key, slug)?.started(),
     };
-    Ok(handoff_end_since(db, key, slug, since)?.is_some_and(|end| !end.answered))
+    Ok(handoff_end_since(db, key, slug, since)?
+        .abandoned_at
+        .is_some())
 }
 
 /// The current holder to wake after a main question settles. An ordinary worker question wakes its own asker.
@@ -670,7 +667,8 @@ pub(crate) fn handoff_holder(db: &Db, id: i64) -> Result<Option<(String, String)
                FROM asks a JOIN ticket_assignments i ON i.incarnation=a.handoff_incarnation
                JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
                JOIN sessions s ON s.workspace=t.workspace AND s.name=t.session
-               WHERE a.id=?1 AND a.state IN ('answered', 'cancelled') AND t.closed_ts IS NULL AND s.main=0
+               WHERE a.id=?1 AND a.handoff_epoch=i.epoch AND a.state IN ('answered', 'cancelled')
+                 AND t.closed_ts IS NULL AND s.main=0
                  AND s.retired_ts IS NULL AND s.gone_ts IS NULL",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -708,7 +706,9 @@ fn open_question(db: &Db, session: &str, id: &str) -> Result<Option<AskRow>, Err
 /// Answers whether one was open.
 pub fn withdraw_question(db: &Db, session: &str, id: &str, now: f64) -> Result<bool, Error> {
     let changed = db.conn().execute(
-        "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND kind=? AND state=? AND request=?",
+        "UPDATE asks SET state=?, answered_ts=?,
+             handoff_epoch=(SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation)
+           WHERE session=? AND kind=? AND state=? AND request=?",
         rusqlite::params![
             AskState::Superseded.as_str(),
             now,
@@ -895,7 +895,9 @@ pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END,
              answered_ts=CASE WHEN handoff_incarnation IS NOT NULL THEN unixepoch('subsec') ELSE answered_ts END,
-             handoff_sent_ts=NULL
+             handoff_sent_ts=NULL,
+             handoff_epoch=CASE WHEN state='pending' THEN (
+                SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation) ELSE handoff_epoch END
            WHERE session=?2 AND kind IN (?3,?4) AND (state=?5 OR
              (handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled') AND answered_ts IS NULL))",
         rusqlite::params![

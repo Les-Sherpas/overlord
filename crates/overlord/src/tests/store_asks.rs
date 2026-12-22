@@ -607,10 +607,8 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
     );
     ask(&db, "Lead", "ship-it", T0 + 2.0).unwrap();
     reopen_ask(&db, failed, T0 + 3.0).unwrap();
-    let end = handoff_end_since(&db, KEY, "fix-it", T0 + 1.0)
-        .unwrap()
-        .unwrap();
-    assert_eq!((end.answered, end.at), (false, T0 + 3.0));
+    let end = handoff_end_since(&db, KEY, "fix-it", T0 + 1.0).unwrap();
+    assert_eq!((end.answer_at, end.abandoned_at), (None, Some(T0 + 3.0)));
 
     let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "fix-it", T0 + 4.0).unwrap();
     assert_eq!(
@@ -624,8 +622,53 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
     assert!(
         handoff_end_since(&db, KEY, "fix-it", T0 + 6.5)
             .unwrap()
+            .answer_at
             .is_some(),
         "activity during an interrupted wake does not count as seeing the answer"
+    );
+}
+
+#[test]
+fn a_claimed_handoff_does_not_cover_wake_or_delay_a_successor_assignment() {
+    use crate::store::asks::{
+        claim_user_answer, finish_handoff_dispatch, handoff_answer_sent, handoff_end_since,
+        handoff_holder, pending_handoff, raise_handoff_question,
+    };
+
+    let db = world();
+    hold(&db, "Ann", "fix-it");
+    add_worker(
+        &db,
+        KEY,
+        NewSession {
+            name: "Bob",
+            ..NewSession::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let id = raise_handoff_question(
+        &db,
+        KEY,
+        "Lead",
+        &go("result", "Result?"),
+        None,
+        "fix-it",
+        T0,
+    )
+    .unwrap();
+    claim_user_answer(&db, id, AskState::Cancelled, None, "user", T0 + 1.0).unwrap();
+    assert!(pending_handoff(&db, KEY, "fix-it").unwrap());
+
+    tickets::assign(&db, KEY, "fix-it", "Bob", T0 + 2.0).unwrap();
+    assert!(!pending_handoff(&db, KEY, "fix-it").unwrap());
+    assert!(handoff_answer_sent(&db, id, T0 + 3.0).unwrap());
+    assert_eq!(handoff_holder(&db, id).unwrap(), None);
+    finish_handoff_dispatch(&db, id, T0 + 4.0).unwrap();
+    assert!(!tickets::needs_handoff_close(&db, KEY, "fix-it").unwrap());
+    assert_eq!(
+        handoff_end_since(&db, KEY, "fix-it", T0).unwrap().latest_at,
+        None
     );
 }
 

@@ -995,8 +995,15 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     fx.gate(T0 + 340.0).await;
     none(&fx.cards("a")); // A slow worker wake is still in flight.
     finish_handoff_dispatch(&fx.db(), next, T0 + 350.0).unwrap();
-    fx.gate(T0 + 351.0).await;
-    none(&fx.cards("a"));
+    let mut later = question;
+    later.id = "second-result".to_owned();
+    raise_handoff_question(&fx.db(), KEY, "Lead", &later, None, "a", T0 + 351.0).unwrap();
+    assert!(withdraw_question(&fx.db(), "Lead", &later.id, T0 + 352.0).unwrap());
+    fx.gate(T0 + 353.0).await;
+    assert!(
+        fx.cards("a").is_empty(),
+        "a later withdrawal cannot erase answer wake grace"
+    );
     fx.gate(T0 + 380.0).await;
     assert_eq!(
         fx.cards("a"),
@@ -1080,7 +1087,15 @@ async fn clearing_a_main_managed_handoff_waits_for_a_real_wake_but_not_for_a_qui
             )
             .unwrap();
             blockers::clear(&fx.db(), KEY, later, "user", "cleared", T0 + 185.0).unwrap();
-            // Transport has not returned, even though the normal stop grace would have elapsed.
+            init_workspace(
+                &fx.db(),
+                KEY,
+                "Next",
+                T0 + 190.0,
+                &WorkspaceFields::default(),
+            )
+            .unwrap();
+            // Neither a later quiet clear nor Main's rename erases this in-flight wake.
             fx.gate(T0 + 235.0).await;
             none(&fx.cards("a"));
             assert_eq!(

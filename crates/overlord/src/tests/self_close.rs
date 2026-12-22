@@ -896,10 +896,15 @@ async fn reconcile_after_manual_wake(
             &db,
             KEY,
             "work",
-            T0 + 10.0,
+            T0 - 1.0,
             clock.now(),
         )
         .unwrap();
+        assert_eq!(
+            clear.is_some(),
+            same_assignment,
+            "a stale clear is not a successor's stop"
+        );
         assert_eq!(
             clear.and_then(|c| c.wake_accepted_at).is_some(),
             same_assignment
@@ -917,7 +922,7 @@ async fn reconcile_after_manual_wake(
     if managed_probe {
         fx.sql(
             "UPDATE sessions SET last_activity_ts=?, pane=NULL, home=NULL WHERE workspace=? AND name='Ann'",
-            rusqlite::params![T0 + 130.0, KEY],
+            rusqlite::params![T0 - 1.0, KEY],
         );
         let closes = fx.close(T0 + 320.0).await;
         if matches!(reassign_at, ReassignAt::Never) {

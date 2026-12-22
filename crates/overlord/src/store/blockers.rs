@@ -65,6 +65,7 @@ pub struct BlockerRow {
     pub cleared_by: Option<String>,
     pub outcome: Option<String>,
     pub woken_ts: Option<f64>,
+    pub(crate) main_managed_probe: bool,
 }
 
 /// What [`raise`] records.
@@ -83,7 +84,7 @@ pub struct NewBlocker<'a> {
 }
 
 const COLUMNS: &str = "id, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts, next_ts, every_s, \
-                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts";
+                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts, main_managed_probe";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     let kind: String = r.get(2)?;
@@ -114,6 +115,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
         cleared_by: r.get(17)?,
         outcome: r.get(18)?,
         woken_ts: r.get(19)?,
+        main_managed_probe: r.get(20)?,
     })
 }
 
@@ -249,8 +251,10 @@ fn insert(
 ) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
-                               next_ts, every_s)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                               next_ts, every_s, main_managed_probe)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?3 IN ('wait','parked') AND ?4 LIKE 'probe:%' AND EXISTS (
+                SELECT 1 FROM sessions WHERE workspace=?1 AND main=1 AND name IN (?8,?9)))",
         params![
             key,
             b.slug,
@@ -311,7 +315,9 @@ pub(crate) fn clear_on(
     now: f64,
 ) -> Result<usize, rusqlite::Error> {
     conn.execute(
-        "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5
+        "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5,
+             managed_clear_epoch=CASE WHEN main_managed_probe THEN (
+                SELECT epoch FROM ticket_assignments a WHERE a.workspace=?1 AND a.slug=blockers.slug) END
          WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
         params![key, id, now, by, outcome],
     )

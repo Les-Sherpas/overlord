@@ -1625,9 +1625,16 @@ END;",
         c.execute_batch(
             "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
              ALTER TABLE asks ADD COLUMN handoff_sent_ts REAL;
+             ALTER TABLE asks ADD COLUMN handoff_epoch INTEGER;
+             ALTER TABLE blockers ADD COLUMN main_managed_probe INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE blockers ADD COLUMN managed_clear_epoch INTEGER;
              ALTER TABLE blockers ADD COLUMN woken_incarnation INTEGER;
              ALTER TABLE blockers ADD COLUMN woken_epoch INTEGER;
              ALTER TABLE ticket_assignments ADD COLUMN handoff_close_epoch INTEGER;
+             UPDATE blockers SET main_managed_probe=1
+               WHERE cleared_ts IS NULL AND kind IN ('wait','parked') AND name LIKE 'probe:%'
+                 AND EXISTS (SELECT 1 FROM sessions s WHERE s.workspace=blockers.workspace AND s.main=1
+                             AND s.name IN (blockers.raised_by, blockers.owner));
              CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
                WHERE handoff_incarnation IS NOT NULL;",
         )
