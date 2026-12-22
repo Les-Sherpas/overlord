@@ -1561,30 +1561,38 @@ async fn an_approved_runs_late_failure_refuses_only_the_card_of_the_run_it_names
 }
 
 #[test]
-fn a_replayed_refusal_keeps_the_users_decision_time_after_the_receipt_was_lost() {
-    let approvals = Approvals::default();
+fn a_replayed_refusal_uses_the_matching_runs_decision_time_with_or_without_a_retry() {
     let node = laptop();
-    approvals
-        .requested(&node, LAPTOP, approval("ap_1", "S", INSTALL), 0.0)
-        .unwrap();
-    approvals
-        .settle_pending(&node, "ap_1", CardState::Approving, 1_001.0, |_| Ok(()))
-        .unwrap();
-    let frame = FrameId("run".to_owned());
-    approvals.sent(&node, "ap_1", &frame, Some(1_001.0));
-    assert!(approvals.advance(
-        &node,
-        "ap_1",
-        CardState::Approving,
-        CardState::Pending,
-        None
-    ));
-    approvals.run_refused(&node, &frame);
-    let card = approvals.get(&node, "ap_1").unwrap();
-    assert_eq!(
-        (card.state, card.decided_ts),
-        (CardState::Refused, Some(1_001.0))
-    );
+    for retry in [false, true] {
+        let approvals = Approvals::default();
+        approvals
+            .requested(&node, LAPTOP, approval("ap_1", "S", INSTALL), 0.0)
+            .unwrap();
+        approvals
+            .settle_pending(&node, "ap_1", CardState::Approving, 1_001.0, |_| Ok(()))
+            .unwrap();
+        let frame = FrameId("run".to_owned());
+        approvals.sent(&node, "ap_1", &frame, Some(1_001.0));
+        assert!(approvals.advance(
+            &node,
+            "ap_1",
+            CardState::Approving,
+            CardState::Pending,
+            None
+        ));
+        if retry {
+            approvals
+                .settle_pending(&node, "ap_1", CardState::Approving, 1_002.0, |_| Ok(()))
+                .unwrap();
+        }
+        approvals.run_refused(&node, &frame);
+        let card = approvals.get(&node, "ap_1").unwrap();
+        assert_eq!(
+            (card.state, card.decided_ts),
+            (CardState::Refused, Some(1_001.0)),
+            "retry={retry}"
+        );
+    }
 }
 
 #[tokio::test]

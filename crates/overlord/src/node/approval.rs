@@ -461,7 +461,7 @@ impl Approvals {
             )
         {
             card.state = CardState::Refused;
-            card.decided_ts.get_or_insert(decided_ts);
+            card.decided_ts = Some(decided_ts);
         }
     }
 
