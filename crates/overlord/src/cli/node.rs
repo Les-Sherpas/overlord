@@ -38,10 +38,11 @@ use crate::role_models::RoleLaunch;
 use crate::rpc::backend::Backend;
 use crate::rpc::remote::RemoteBackend;
 use crate::rpc::remote::reply::{Delivery, reply_target, send};
+use crate::session_files::session::SessionModel;
 use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::{
-    Session, add_node_session, node_sessions, read_session, retire_node_session, set_session_file,
-    set_session_node,
+    RecordedModel, Session, add_node_session, node_sessions, read_session, retire_node_session,
+    set_session_file, set_session_node,
 };
 use crate::store::tokens::{issue_session_token, retire_session_tokens};
 use crate::swarm::names::reserve;
@@ -269,11 +270,11 @@ async fn spawn_verb(ctx: Ctx) -> Result<Output, Error> {
     let rpc = ctx.rpc()?;
     let inherited;
     let model = if let Some(model) = ctx.args.str("model") {
-        Some(model)
+        Some(RecordedModel::Legacy(model))
     } else {
         let launch = RoleLaunch::read(ctx.db()?, key, Profile::Worker)?;
         inherited = launch.launch(&ctx.env).await?;
-        inherited.as_deref()
+        inherited.as_ref().map(RecordedModel::from)
     };
     let (spec, token) = node_session_spec(ctx.db()?, key, node, session, model, ctx.now)?;
     // The error, whether this call placed the session, and whether its child surely never started: a placement or home
@@ -346,7 +347,7 @@ fn node_session_spec(
     key: &str,
     node: &str,
     session: &str,
-    model: Option<&str>,
+    model: Option<RecordedModel<'_>>,
     now: f64,
 ) -> Result<(SpawnSpec, String), Error> {
     add_node_session(db, key, session, node, model, now)?;
@@ -354,11 +355,13 @@ fn node_session_spec(
     let token = issue_session_token(db, key, session, now)?;
     let mut spec = SpawnSpec::blank(session);
     spec.label = Some(session.to_owned());
-    if let Some(choice) = inherited {
-        spec.model = Some(choice.model);
-        spec.thinking = choice.thinking;
-    } else {
-        spec.model = model.map(str::to_owned);
+    match model {
+        Some(RecordedModel::Exact { model, effort }) => {
+            spec.model = Some(model.to_owned());
+            spec.thinking = effort.map(str::to_owned);
+        }
+        Some(RecordedModel::Legacy(model)) => spec.model = Some(model.to_owned()),
+        None => {}
     }
     spec.env = crate::bind::session_layer(session, Some(Profile::Worker), false, key, &token);
     Ok((spec, token))
@@ -575,7 +578,7 @@ struct RowLaunches {
     /// overlordd's environment, which names the URL a session on this machine reaches it at.
     env: Env,
     now: f64,
-    inherited_model: Option<String>,
+    inherited_model: Option<SessionModel>,
     /// Every token issued, the last the one the session runs on.
     tokens: Mutex<Vec<String>>,
 }
@@ -587,7 +590,15 @@ impl Launches for RowLaunches {
             .filter(|row| row.retired_ts.is_none() && !row.main)
             .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
         let profile = row.profile.unwrap_or(Profile::Worker);
-        let model = row.model.or_else(|| self.inherited_model.clone());
+        let (model, thinking) = match row.model {
+            Some(model) => (Some(model), row.model_effort),
+            None => self
+                .inherited_model
+                .as_ref()
+                .map_or((None, None), |choice| {
+                    (Some(choice.model.clone()), choice.thinking.clone())
+                }),
+        };
         let token = issue_session_token(&db, &self.key, session, self.now)?;
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
@@ -754,7 +765,7 @@ mod tests {
     use overlord_core::exec::FakeExec;
     use overlord_db::testdb;
 
-    use super::{RoleLaunch, RowLaunches, movable, node_session_spec, stop_verb};
+    use super::{RecordedModel, RoleLaunch, RowLaunches, movable, node_session_spec, stop_verb};
     use crate::cli::{Ctx, Inputs, LeafKind};
     use crate::node::link::Links;
     use crate::node::r#move::{Launches, Place};
@@ -776,7 +787,15 @@ mod tests {
         for has_placement in [false, true] {
             let db = testdb();
             init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
-            node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
+            node_session_spec(
+                &db,
+                KEY,
+                LAPTOP,
+                "Remote",
+                Some(RecordedModel::Legacy("p/m")),
+                1.0,
+            )
+            .unwrap();
             let clock = Arc::new(FakeClock::new(1.0));
             let links = Links::on_testdb(clock.clone());
             if has_placement {
@@ -835,13 +854,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_node_session_is_a_worker_of_the_workspace_on_its_node_and_starts_on_a_token_that_proves_it()
+    #[tokio::test]
+    async fn a_node_session_is_a_worker_of_the_workspace_on_its_node_and_starts_on_a_token_that_proves_it()
      {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
-        let (spec, token) =
-            node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m:high"), 1.0).unwrap();
+        let (spec, token) = node_session_spec(
+            &db,
+            KEY,
+            LAPTOP,
+            "Remote",
+            Some(RecordedModel::Legacy("p/m:high")),
+            1.0,
+        )
+        .unwrap();
         assert_eq!(spec.model.as_deref(), Some("p/m:high"));
         assert_eq!(spec.thinking, None, "an explicit selector stays legacy");
         let row = read_session(&db, KEY, "Remote").unwrap().unwrap();
@@ -890,21 +916,37 @@ mod tests {
         assert!(crate::store::sessions::is_member(&db, KEY, "Lead").unwrap());
 
         // Spawned again with no model named: the worker follows the Lead's literal model and effort.
-        crate::role_models::write_lead_model(
+        crate::role_models::write_role_model(
             &db,
             KEY,
+            Profile::Lead,
             &crate::role_models::RoleModel {
-                model: Some("p/w".to_owned()),
+                model: Some("p/w:high".to_owned()),
                 effort: Some("low".to_owned()),
             },
             4.0,
         )
         .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("picker.json");
+        std::fs::write(&catalog, r#"{"efforts":{"p/w":[],"p/w:high":["low"]}}"#).unwrap();
+        let env = Env::empty().with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
         let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
-        let model = launch.selector(&crate::role_models::RoleCatalog::default());
-        let (again, next) =
-            node_session_spec(&db, KEY, LAPTOP, "Remote", model.as_deref(), 4.0).unwrap();
-        assert_eq!(again.model.as_deref(), Some("p/w:low"));
+        let model = launch.launch(&env).await.unwrap();
+        let (again, next) = node_session_spec(
+            &db,
+            KEY,
+            LAPTOP,
+            "Remote",
+            model.as_ref().map(RecordedModel::from),
+            4.0,
+        )
+        .unwrap();
+        assert_eq!(again.model.as_deref(), Some("p/w:high"));
+        assert_eq!(again.thinking.as_deref(), Some("low"));
+        let row = read_session(&db, KEY, "Remote").unwrap().unwrap();
+        assert_eq!(row.model.as_deref(), Some("p/w:high"));
+        assert_eq!(row.model_effort.as_deref(), Some("low"));
         retire_session_tokens(&db, KEY, "Remote", &next, 4.0).unwrap();
         assert_eq!(token_owner(&db, &token).unwrap(), None);
         assert!(token_owner(&db, &next).unwrap().is_some());
@@ -935,16 +977,17 @@ mod tests {
         assert_eq!(reserved, 1, "the name is reserved for good");
     }
 
-    #[test]
-    fn a_move_that_fails_retires_every_token_it_minted_but_the_last() {
+    #[tokio::test]
+    async fn a_move_that_fails_retires_every_token_it_minted_but_the_last() {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
-        crate::role_models::write_lead_model(
+        crate::role_models::write_role_model(
             &db,
             KEY,
+            Profile::Lead,
             &crate::role_models::RoleModel {
                 model: Some("p/fallback:high".to_owned()),
-                effort: Some(crate::model::thinking::ThinkingLevel::Low),
+                effort: Some("low".to_owned()),
             },
             0.0,
         )
@@ -960,12 +1003,20 @@ mod tests {
             1.0,
         )
         .unwrap();
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(fixture.path(), r#"{"efforts":{"p/fallback:high":["low"]}}"#).unwrap();
+        let env = Env::empty().with(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_str().unwrap(),
+        );
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let inherited_model = launch.launch(&env).await.unwrap();
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
-            env: Env::empty(),
+            env,
             now: 5.0,
-            inherited_model: None,
+            inherited_model,
             tokens: Mutex::new(Vec::new()),
         };
 
@@ -1096,7 +1147,15 @@ mod tests {
      {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
-        node_session_spec(&db, KEY, LAPTOP, "Remote", Some("p/m"), 1.0).unwrap();
+        node_session_spec(
+            &db,
+            KEY,
+            LAPTOP,
+            "Remote",
+            Some(RecordedModel::Legacy("p/m")),
+            1.0,
+        )
+        .unwrap();
         write_model(&db, KEY, "Remote", Some("p/live:high"), Some("medium")).unwrap();
         let launches = RowLaunches {
             db: Mutex::new(db),

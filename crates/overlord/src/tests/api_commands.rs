@@ -472,7 +472,11 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
             {"provider":"openrouter","id":"other/gpt-6.2-sol"},
             {"provider":"openrouter","id":"native/model:high"}
-        ]}"#,
+        ],"efforts":{
+            "openai-codex/gpt-6.2-sol":["persistent"],
+            "openrouter/other/gpt-6.2-sol":[],
+            "openrouter/native/model:high":[]
+        }}"#,
     )
     .unwrap();
     f.env = f
@@ -542,6 +546,18 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
 #[tokio::test]
 async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_sessions_row() {
     let (f, api, _) = world(None);
+    script(
+        &f.rpc,
+        &[(
+            "get_model_picker",
+            json!({
+                "rows": [{
+                    "id": "one", "provider": "fake", "role": "smol", "thinkingLevel": "persistent",
+                }],
+                "recent": 0, "total": 1
+            }),
+        )],
+    );
     let res = post(
         &api,
         &format!("/api/sessions/{WORKER}/model"),
@@ -580,7 +596,7 @@ async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids(
                 "rows": [
                     {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
                     {"provider":"openrouter","id":"gpt-6.2-sol","thinking":["high"]},
-                    {"provider":"openrouter","id":"other/model"},
+                    {"provider":"openrouter","id":"other/model","thinking":["high"]},
                     {"provider":"openrouter","id":"other/model:high"}
                 ],
                 "recent": 0, "total": 4
@@ -593,6 +609,19 @@ async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids(
         "openai-codex/gpt-6.2-sol:high",
     ] {
         let refused = post(&api, &path, &json!({ "model": invalid })).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    for (provider, model, effort) in [
+        ("openai-codex", "gpt-6.2-sol", "off"),
+        ("openrouter", "other/model:high", "high"),
+        ("openrouter", "removed", "high"),
+    ] {
+        let refused = post(
+            &api,
+            &path,
+            &json!({ "provider": provider, "modelId": model, "thinkingLevel": effort }),
+        )
+        .await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     }
     assert!(f.rpc.calls().iter().all(|call| call[0] != "set_model"));

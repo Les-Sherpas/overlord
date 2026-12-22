@@ -6,6 +6,7 @@ import type {
   PartSummaryV1,
   PartV1,
   RoleAccess,
+  RoleModelBodyV1,
   RoleV1,
   SettingRow,
   Settings,
@@ -20,6 +21,7 @@ import {
   ROLES,
   ROLES_WITH_MISSING_PART,
 } from "@overlord/api/testing/roles";
+import { modelSelection } from "@overlord/core/models";
 import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -121,7 +123,7 @@ let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let rolesAnswer: Handler;
-let listedModels: string[];
+let modelEfforts: Record<string, readonly string[]>;
 let queryClient: QueryClient;
 let parts: readonly PartSummaryV1[];
 let texts: Readonly<Record<string, PartV1 | undefined>>;
@@ -255,36 +257,45 @@ beforeEach(() => {
     role: params.role,
   });
   modelWritten = ({ body, params }) => {
-    const sent = body as Omit<RoleV1["model"], "startsOn">;
+    const sent = body as RoleModelBodyV1;
+    const lead = roles.find((r) => r.role === "lead")?.model;
+    const startsOnModel =
+      sent.model ?? (params.role === "lead" ? null : (lead?.startsOnModel ?? lead?.model ?? null));
+    const inheritedEffort = lead?.startsOnEffort ?? lead?.configuredEffort ?? lead?.effort;
+    const startsOnEffort =
+      startsOnModel === null
+        ? null
+        : (sent.configuredEffort ??
+          sent.effort ??
+          (inheritedEffort != null && modelEfforts[startsOnModel]?.includes(inheritedEffort)
+            ? inheritedEffort
+            : null));
     const model = {
       ...sent,
-      startsOn: `${sent.model ?? "mimic/claude-opus-5-5"}:${sent.configuredEffort ?? sent.effort ?? "medium"}`,
+      startsOn: startsOnModel === null ? null : modelSelection(startsOnModel, startsOnEffort),
+      ...(startsOnModel === null ? {} : { startsOnModel }),
+      ...(startsOnEffort === null ? {} : { startsOnEffort }),
     };
     roles = roles.map((r) => (r.role === params.role ? { ...r, model } : r));
     return model;
   };
   roles = ROLES.roles;
   rolesAnswer = () => ({ roles });
-  listedModels = ["mimic/one", "mimic/two"];
+  modelEfforts = {
+    "mimic/claude-opus-5-5": ["auto", "off", "medium", "xhigh"],
+    "mimic/claude-sonnet-5-5": ["low", "high"],
+    "mimic/two": ["xhigh", "high", "persistent"],
+    "openai-codex/gpt-6.1-terra": ["auto", "high", "persistent"],
+  };
   parts = PARTS;
   texts = PART_TEXTS;
   calls = serve({
     "DELETE /api/parts/:id": (r) => written(r),
     "DELETE /api/parts/:id/rules/:rule": (r) => written(r),
     "GET /api/models": () => ({
-      models: [
-        "mimic/claude-opus-5-5",
-        "mimic/claude-sonnet-5-5",
-        "mimic/two",
-        "openai-codex/gpt-6.1-terra",
-      ],
+      efforts: modelEfforts,
+      models: Object.keys(modelEfforts),
       no_tool_choice: [],
-      efforts: {
-        "mimic/claude-opus-5-5": ["auto", "off", "medium", "xhigh"],
-        "mimic/claude-sonnet-5-5": ["low", "high"],
-        "mimic/two": ["xhigh"],
-        "openai-codex/gpt-6.1-terra": ["auto", "high", "persistent"],
-      },
     }),
     "GET /api/parts": () => ({ parts }),
     "GET /api/parts/:id": ({ params }) => texts[params.id ?? ""],
@@ -1325,6 +1336,20 @@ describe("Settings → Roles", () => {
       expect(shown(orchestrator, "Effort")).toBe("high");
     });
 
+    it("keeps a removed model visible so the user knows what a replacement will change", async () => {
+      delete modelEfforts["mimic/claude-sonnet-5-5"];
+      const orchestrator = await modelTab("Orchestrator");
+      expect(shown(orchestrator, "Model")).toBe("Claude Sonnet 5.5");
+      expect(
+        within(orchestrator).getByText(
+          "Saved model “mimic/claude-sonnet-5-5” is no longer listed. Search to replace it.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(orchestrator).getByText("Effort “high” is unavailable for this model."),
+      ).toBeTruthy();
+    });
+
     it("says the main session's model and effort are not set when it has none", async () => {
       roles = ROLES.roles.map((r) =>
         r.role === "lead" ? { ...r, model: { effort: null, model: null, startsOn: null } } : r,
@@ -1348,7 +1373,8 @@ describe("Settings → Roles", () => {
           { body: { effort: null, model: "mimic/two" }, path: "/api/roles/worker/model" },
         ]),
       );
-      await vi.waitFor(() => expect(shown(worker, "Model")).toBe("Two"));
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(shown(worker, "Model")).toBe("Two");
       await pick(worker, "Effort", /^xhigh$/u);
       await vi.waitFor(() =>
         expect(modelWrites().at(-1)).toEqual({
@@ -1356,9 +1382,159 @@ describe("Settings → Roles", () => {
           path: "/api/roles/worker/model",
         }),
       );
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
       await pick(worker, "Model", /^Same as the main session/u);
       await vi.waitFor(() =>
         expect(modelWrites().at(-1)?.body).toEqual({ effort: "xhigh", model: null }),
+      );
+    });
+
+    it("only offers new persistent effort for a model that advertises it", async () => {
+      const worker = await modelTab("Worker");
+      await userEvent.click(within(worker).getByRole("combobox", { name: "Effort" }));
+      await screen.findByRole("option", { name: "auto" });
+      expect(screen.queryByRole("option", { name: "persistent" })).toBeNull();
+      await userEvent.keyboard("{Escape}");
+
+      await pick(worker, "Model", /^Two/u);
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      await pick(worker, "Effort", /^persistent$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({
+          configuredEffort: "persistent",
+          effort: null,
+          model: "mimic/two",
+        }),
+      );
+    });
+
+    it("uses the exact inherited model and lets its effort coexist with a literal ID", async () => {
+      modelEfforts["mimic/two:high"] = ["low"];
+      roles = ROLES.roles.map((r) =>
+        r.role === "worker" || r.role === "lead"
+          ? {
+              ...r,
+              model: {
+                effort: r.role === "lead" ? ("high" as const) : null,
+                model: r.role === "lead" ? "mimic/two" : null,
+                startsOn: "mimic/two:high",
+                startsOnEffort: "high",
+                startsOnModel: "mimic/two",
+              },
+            }
+          : r,
+      );
+      const worker = await modelTab("Worker");
+      expect(shown(worker, "Effort")).toBe("Inherited when supported");
+      await pick(worker, "Effort", /^persistent$/u);
+      await within(worker).findByText(
+        "A new worker starts on Two at persistent effort; a live one keeps the model it runs.",
+      );
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(shown(worker, "Effort")).toBe("persistent");
+
+      await pick(worker, "Effort", /^high$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().map(({ body }) => body)).toEqual([
+          { configuredEffort: "persistent", effort: null, model: null },
+          { effort: "high", model: null },
+        ]),
+      );
+    });
+
+    it.each([
+      { effort: null, label: "Inherited when supported" },
+      { effort: "high", label: "high" },
+    ])(
+      "keeps persistent on a model-only write, then allows choosing $label",
+      async ({ effort, label }) => {
+        roles = ROLES.roles.map((r) =>
+          r.role === "worker"
+            ? {
+                ...r,
+                model: {
+                  configuredEffort: "persistent",
+                  effort: null,
+                  model: "openai-codex/gpt-6.1-terra",
+                  startsOn: "openai-codex/gpt-6.1-terra:persistent",
+                  startsOnEffort: "persistent",
+                  startsOnModel: "openai-codex/gpt-6.1-terra",
+                },
+              }
+            : r,
+        );
+        const worker = await modelTab("Worker");
+        expect(shown(worker, "Effort")).toBe("persistent");
+
+        await pick(worker, "Model", /^Two/u);
+        await vi.waitFor(() =>
+          expect(modelWrites()).toEqual([
+            {
+              body: { configuredEffort: "persistent", effort: null, model: "mimic/two" },
+              path: "/api/roles/worker/model",
+            },
+          ]),
+        );
+        await within(worker).findByText(
+          "A new worker starts on Two at persistent effort; a live one keeps the model it runs.",
+        );
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(shown(worker, "Effort")).toBe("persistent");
+
+        await pick(worker, "Effort", label === "high" ? /^high$/u : /^Inherited when supported$/u);
+        await vi.waitFor(() =>
+          expect(modelWrites().at(-1)?.body).toEqual({ effort, model: "mimic/two" }),
+        );
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(shown(worker, "Effort")).toBe(label);
+      },
+    );
+
+    it("keeps a model change local until the user replaces an incompatible override", async () => {
+      const orchestrator = await modelTab("Orchestrator");
+      await pick(orchestrator, "Model", /^Claude Opus 5\.5/u);
+      expect(
+        within(orchestrator).getByText("Effort “high” is unavailable for this model."),
+      ).toBeTruthy();
+      expect(modelWrites()).toEqual([]);
+
+      await pick(orchestrator, "Effort", /^xhigh$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites()).toEqual([
+          {
+            body: { effort: "xhigh", model: "mimic/claude-opus-5-5" },
+            path: "/api/roles/orchestrator/model",
+          },
+        ]),
+      );
+    });
+
+    it("lets a role clear a saved effort when it no longer inherits a model", async () => {
+      roles = ROLES.roles.map((r) =>
+        r.role === "lead" || r.role === "worker"
+          ? {
+              ...r,
+              model: {
+                ...(r.role === "worker" ? { configuredEffort: "persistent" } : {}),
+                effort: null,
+                model: null,
+                startsOn: null,
+              },
+            }
+          : r,
+      );
+      const worker = await modelTab("Worker");
+      expect(shown(worker, "Model")).toBe("Same as the main session");
+      expect(
+        within(worker).getByText("Effort “persistent” is unavailable for this model."),
+      ).toBeTruthy();
+      await userEvent.click(
+        await within(worker).findByRole("button", { name: "Clear effort override" }),
+      );
+      await vi.waitFor(() =>
+        expect(modelWrites()).toEqual([
+          { body: { effort: null, model: null }, path: "/api/roles/worker/model" },
+        ]),
       );
     });
 
@@ -1380,6 +1556,7 @@ describe("Settings → Roles", () => {
           },
         ]),
       );
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
       await userEvent.click(await within(lead).findByRole("combobox", { name: "Effort" }));
       expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
         "auto",
@@ -1390,7 +1567,8 @@ describe("Settings → Roles", () => {
       await userEvent.click(screen.getByRole("option", { name: "persistent" }));
       await vi.waitFor(() =>
         expect(modelWrites().at(-1)?.body).toEqual({
-          effort: "persistent",
+          configuredEffort: "persistent",
+          effort: null,
           model: "openai-codex/gpt-6.1-terra",
         }),
       );

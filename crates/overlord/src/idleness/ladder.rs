@@ -355,8 +355,8 @@ async fn rescue(
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };
-    let back = if let Some(m) = &row.model {
-        m.clone()
+    let (back, back_effort) = if let Some(m) = &row.model {
+        (m.clone(), row.model_effort)
     } else {
         let launch = crate::role_models::RoleLaunch::read(
             &s.db(),
@@ -366,7 +366,7 @@ async fn rescue(
         launch
             .launch(&s.env)
             .await?
-            .unwrap_or_else(|| model.clone())
+            .map_or_else(|| (model.clone(), None), |m| (m.model, m.thinking))
     };
     put_override(
         &s.db(),

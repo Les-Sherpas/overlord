@@ -29,6 +29,7 @@ use crate::cli::tools::{Tool, for_role, tools};
 use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
 use crate::role_models::{RoleCatalog, RoleLaunch, RoleModel};
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::assembly::{
@@ -630,11 +631,26 @@ fn role_v1(
 }
 
 fn role_model_v1(launch: &RoleLaunch, catalog: &RoleCatalog) -> schema::RoleModelV1 {
-    let RoleModel { model, effort } = launch.setting().clone();
+    let setting = launch.setting();
+    let effort = setting
+        .effort
+        .as_deref()
+        .and_then(schema::EffortV1::from_name);
+    let choice = launch.choice(catalog);
+    let starts_on = choice.as_ref().map(SessionModel::label);
+    let (starts_on_model, starts_on_effort) =
+        choice.map_or((None, None), |choice| (Some(choice.model), choice.thinking));
     schema::RoleModelV1 {
-        model,
+        model: setting.model.clone(),
         effort,
-        starts_on: launch.selector(catalog),
+        configured_effort: if effort.is_none() {
+            setting.effort.clone()
+        } else {
+            None
+        },
+        starts_on,
+        starts_on_model,
+        starts_on_effort,
     }
 }
 
@@ -1046,7 +1062,7 @@ async fn stack_reset(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose a catalog model without an appended effort and an effort supported by that model (including an inherited model). A combined selector cannot name a different catalog model", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose an exact catalog model without an appended effort and an effort supported by that model (including an inherited model). Supply either effort or configuredEffort, not both", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -1058,7 +1074,14 @@ async fn role_model_set(
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
     call.user_only(MODEL_WRITE)?;
-    let setting = RoleModel::from_fields(body.model, body.effort.map(|effort| effort.0))?;
+    let effort = match (body.effort, body.configured_effort) {
+        (Some(legacy), None) => Some(legacy.name().to_owned()),
+        (None, configured) => configured,
+        (Some(_), Some(_)) => {
+            return Err(Error::refused("set effort or configuredEffort, not both").into());
+        }
+    };
+    let setting = RoleModel::from_fields(body.model, effort)?;
     let proposed = {
         let db = call.deps.db();
         assert_workspace(&db, &project)?;

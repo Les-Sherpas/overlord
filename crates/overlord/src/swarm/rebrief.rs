@@ -17,7 +17,7 @@ use super::launch::{
 };
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{
@@ -363,13 +363,16 @@ async fn start_in_shell(
     target: &RebriefTarget,
     pane: &str,
 ) -> Result<(), Error> {
-    let model = match &target.model {
-        Some(model) => Some(SessionModel {
+    let model = if let Some(model) = &target.model {
+        Some(SessionModel {
             model: model.clone(),
             thinking: target.thinking.clone(),
-        }),
-        None => launch_choice(&s.db(), key, target.profile)?,
+        })
+    } else {
+        let launch = RoleLaunch::read(&s.db(), key, target.profile)?;
+        launch.launch(&s.env).await?
     };
+    let (model, thinking) = model.map_or((None, None), |m| (Some(m.model), m.thinking));
     let launch = launch_for(
         s,
         key,
@@ -378,8 +381,8 @@ async fn start_in_shell(
             profile: Some(target.profile),
             main: target.main,
             brief: Some(&target.brief),
-            model: model.as_ref().map(|m| m.model.clone()),
-            thinking: model.and_then(|m| m.thinking),
+            model,
+            thinking,
             cwd: target.cwd.clone(),
             restore: None,
         },

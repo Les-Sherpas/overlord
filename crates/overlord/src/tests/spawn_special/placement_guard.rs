@@ -419,14 +419,11 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
         .await
         .unwrap();
     assert_eq!(listing.0.load(Ordering::Relaxed), 2);
-    assert_eq!(
-        crate::store::sessions::read_session(&fx.db(), KEY, name)
-            .unwrap()
-            .unwrap()
-            .model
-            .as_deref(),
-        Some(selector),
-    );
+    let recorded = crate::store::sessions::read_session(&fx.db(), KEY, name)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded.model.as_deref(), Some("openai-codex/gpt-6.2-sol"));
+    assert_eq!(recorded.model_effort.as_deref(), Some("high"));
 }
 
 #[tokio::test]
@@ -445,7 +442,10 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
         r#"{"models":[
             {"provider":"anthropic","id":"claude-opus-5.5","thinking":["high"]},
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}
-        ]}"#,
+        ],"efforts":{
+            "anthropic/claude-opus-5.5":["high"],
+            "openai-codex/gpt-6.2-sol":["persistent"]
+        }}"#,
     )
     .unwrap();
     fx.swarm.env = fx
@@ -485,6 +485,7 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
 
     let moved = fallback_idle(
         &fx.swarm.db,
+        &fx.swarm.env,
         KEY,
         T,
         fx.notices.as_ref(),
@@ -515,6 +516,7 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     std::fs::write(&file, format!("{}\n", own("stop", T + 1.0))).unwrap();
     fallback_idle(
         &fx.swarm.db,
+        &fx.swarm.env,
         KEY,
         T + 1.0,
         fx.notices.as_ref(),

@@ -1,3 +1,4 @@
+import { sessionModelsQuery } from "@overlord/api/chat/query";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import type { ChipServed } from "@overlord/core/chat/served";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -116,6 +117,7 @@ function draw(
       />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 const switches = () => calls.filter((call) => call.method === "POST");
@@ -203,6 +205,42 @@ describe("the model picker", () => {
     );
     await act(async () => land());
     expect(switches()).toHaveLength(1);
+  });
+
+  it("blocks a removed draft effort after refetch until the user picks a replacement", async () => {
+    const client = draw();
+    const user = userEvent.setup();
+    const model = await screen.findByRole("option", { name: /^M3/u });
+    await user.click(model);
+    await user.click(effort());
+    await user.click(await screen.findByRole("option", { name: "persistent" }));
+    listModels = () => ({
+      recent: 0,
+      rows: [{ ...ROWS[2], thinking: ["high"] }, ROWS[0]],
+      total: 2,
+    });
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: sessionModelsQuery({
+          path: { id: "q" },
+          query: { project: "/test/workspace", query: "" },
+        }).queryKey,
+      });
+    });
+
+    await screen.findByText("Effort “persistent” is unavailable for this model.");
+    await user.click(screen.getByRole("combobox", { name: "Search models" }));
+    await user.keyboard("{Enter}");
+    expect(switches()).toEqual([]);
+    await user.click(effort());
+    await user.click(await screen.findByRole("option", { name: /^high$/u }));
+    await user.click(screen.getByRole("button", { name: "Switch model" }));
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "m3", provider: "b", thinkingLevel: "high" },
+      ]),
+    );
+    await act(async () => land());
   });
 
   it("does not turn a stale model preview or a different model's effort draft into an override", async () => {

@@ -7,7 +7,7 @@ const meta = {
   title: "Organisms/Settings/RoleModel",
   component: RoleModel,
   args: {
-    leadSelector: roleOf("lead").model.startsOn,
+    leadModel: roleOf("lead").model,
     project: "/test/workspace",
     role: roleOf("worker"),
   },
@@ -32,9 +32,11 @@ export const MainSession: Story = {
     role: {
       ...roleOf("lead"),
       model: {
-        model: "openai-codex/gpt-6.1-terra",
         effort: "high",
+        model: "openai-codex/gpt-6.1-terra",
         startsOn: "openai-codex/gpt-6.1-terra:high",
+        startsOnEffort: "high",
+        startsOnModel: "openai-codex/gpt-6.1-terra",
       },
     },
   },

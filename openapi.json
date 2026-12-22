@@ -19216,7 +19216,7 @@
             }
           },
           "409": {
-            "description": "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose a catalog model without an appended effort and an effort supported by that model (including an inherited model). A combined selector cannot name a different catalog model",
+            "description": "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose an exact catalog model without an appended effort and an effort supported by that model (including an inherited model). Supply either effort or configuredEffort, not both",
             "content": {
               "application/json": {
                 "schema": {
@@ -24123,7 +24123,17 @@
       },
       "EffortV1": {
         "type": "string",
-        "description": "An exact effort value advertised by OMP for the selected or inherited model."
+        "description": "A thinking level known to the original v1 role settings API.",
+        "enum": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "auto"
+        ]
       },
       "EgressAccess": {
         "type": "object",
@@ -32802,7 +32812,7 @@
       },
       "RoleModelBodyV1": {
         "type": "object",
-        "description": "A role's model and effort as a write sets them; null follows the main session's",
+        "description": "A role's model and effort as a write sets them; null follows the main session's compatible setting.",
         "required": [
           "model",
           "effort"
@@ -32820,7 +32830,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "Null: follow the main session's effort if supported, otherwise use the model's default"
+                "description": "Null: use `configuredEffort`, if present; otherwise inherit a compatible effort or use the model's default."
               },
               {
                 "type": "null"
@@ -32832,7 +32842,7 @@
               "string",
               "null"
             ],
-            "description": "A newer OMP effort, supplied with `effort: null`."
+            "description": "An exact OMP picker effort, supplied with `effort: null`."
           }
         },
         "additionalProperties": false
@@ -32854,25 +32864,43 @@
             "description": "A `provider/id`; null: the main session's (for the main session: the model its own session records, else the\nagent's default)"
           },
           "effort": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The model's exact OMP effort value; null: follow the main session's effort if supported, otherwise use the\nmodel's default"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EffortV1",
+                "description": "A legacy effort. Null follows the main session's effort if supported, unless `configuredEffort` is present."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "configuredEffort": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Configured OMP effort, when it is not part of the legacy v1 enum."
+            "description": "A configured effort outside the legacy enum, as advertised by OMP for the model."
           },
           "startsOn": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The model selector a new session of the role starts on, with `:effort` when applicable; null: the agent's\ndefault model"
+            "description": "Display selector with `:effort` when applicable; null: the agent's default model."
+          },
+          "startsOnModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective provider/id, independent of any effort suffix in the display selector."
+          },
+          "startsOnEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective configured effort, if any."
           }
         }
       },

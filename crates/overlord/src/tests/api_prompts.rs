@@ -1606,33 +1606,29 @@ fn role_of<'v>(roles: &'v Value, role: &str) -> &'v Value {
         .unwrap()
 }
 
+fn api_with_role_efforts(efforts: &Value) -> Api {
+    let mut f = Fixture::new();
+    let catalog = f.world.state_dir().join("role-catalog.json");
+    std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
+    api_with(f)
+}
+
 /// Each role lists its model and effort and what a new session of it starts on; a write sets one role's, a role
 /// following the main session's picks up a change of the main session's, and a refused model saves nothing.
 #[tokio::test]
 async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
-    let mut f = Fixture::new();
-    let catalog = f.world.state_dir().join("role-catalog.json");
-    std::fs::write(
-        &catalog,
-        json!({
-            "models": [
-                {"provider": "p", "id": "main"},
-                {"provider": "p", "id": "main:high"},
-                {"provider": "p", "id": "none"}
-            ],
-            "efforts": {
-                "p/main": ["medium", "xhigh", "high"],
-                "p/main:high": ["super-fast"],
-                "p/none": []
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    f.env = f
-        .env
-        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
-    let a = api_with(f);
+    let a = api_with_role_efforts(&json!({
+        "p/main": ["medium", "xhigh", "high"],
+        "p/main:high": ["super-fast"],
+        "p/none": []
+    }));
+    assert_eq!(
+        role_of(&a.get("/roles").await, "worker")["model"],
+        json!({ "model": null, "effort": null, "startsOn": null })
+    );
     a.ok(
         Method::PUT,
         "/roles/lead/model",
@@ -1642,19 +1638,28 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     let roles = a.get("/roles").await;
     assert_eq!(
         role_of(&roles, "worker")["model"],
-        json!({ "model": null, "effort": null, "startsOn": "p/main:medium" })
+        json!({
+            "model": null, "effort": null, "startsOn": "p/main:medium",
+            "startsOnModel": "p/main", "startsOnEffort": "medium"
+        })
     );
 
     let set = a
         .ok(
             Method::PUT,
             "/roles/orchestrator/model",
-            Some(json!({ "model": "p/main:high", "effort": "super-fast" })),
+            Some(
+                json!({ "model": "p/main:high", "effort": null, "configuredEffort": "super-fast" }),
+            ),
         )
         .await;
     assert_eq!(
         set,
-        json!({ "model": "p/main:high", "effort": "super-fast", "startsOn": "p/main:high:super-fast" })
+        json!({
+            "model": "p/main:high", "effort": null, "configuredEffort": "super-fast",
+            "startsOn": "p/main:high:super-fast", "startsOnModel": "p/main:high",
+            "startsOnEffort": "super-fast"
+        })
     );
     let (_, verb, target, _, _) = audit_rows(&a.f.open_db()).remove(0);
     assert_eq!(
@@ -1662,30 +1667,36 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
         ("role.model.set", Some("orchestrator"))
     );
 
-    a.ok(
-        Method::PUT,
-        "/roles/worker/model",
-        Some(json!({ "model": null, "effort": "xhigh" })),
-    )
-    .await;
+    let choice = a
+        .ok(
+            Method::PUT,
+            "/roles/worker/model",
+            Some(json!({ "model": null, "effort": "high" })),
+        )
+        .await;
+    assert_eq!(choice["startsOn"], "p/main:high");
+    assert_eq!(choice["startsOnModel"], "p/main");
+    assert_eq!(choice["startsOnEffort"], "high");
 
-    for (role, model, effort) in [
-        ("worker", None, Some("super-fast")),
-        ("worker", None, Some("high")),
-        ("orchestrator", Some("p/main:medium"), None),
-        ("orchestrator", Some("p/main:high"), Some("medium")),
-        ("orchestrator", Some("p/main:high"), Some("inherit")),
-        ("documentalist", Some("p/removed"), None),
+    for body in [
+        json!({ "model": null, "effort": null, "configuredEffort": "super-fast" }),
+        json!({ "model": "p/main:medium", "effort": null }),
+        json!({ "model": "p/main:high", "effort": "medium" }),
+        json!({ "model": "p/main:high", "effort": null, "configuredEffort": "inherit" }),
+        json!({ "model": "p/removed", "effort": null }),
     ] {
-        let refused = a
-            .call(
-                Method::PUT,
-                &format!("/roles/{role}/model"),
-                Some(json!({ "model": model, "effort": effort })),
-            )
-            .await;
+        let refused = a.call(Method::PUT, "/roles/worker/model", Some(body)).await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     }
+
+    let invalid_legacy = a
+        .call(
+            Method::PUT,
+            "/roles/orchestrator/model",
+            Some(json!({ "model": "p/main:high", "effort": "super-fast" })),
+        )
+        .await;
+    assert_eq!(invalid_legacy.status, StatusCode::BAD_REQUEST);
 
     a.ok(
         Method::PUT,
@@ -1695,10 +1706,7 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     .await;
     let roles = a.get("/roles").await;
     assert_eq!(role_of(&roles, "orchestrator")["model"], set);
-    assert_eq!(
-        role_of(&roles, "worker")["model"]["startsOn"],
-        "p/main:xhigh"
-    );
+    assert_eq!(role_of(&roles, "worker")["model"], choice);
     assert_eq!(
         role_of(&roles, "documentalist")["model"]["startsOn"],
         "p/none"
@@ -1713,14 +1721,17 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     let roles = a.get("/roles").await;
     assert_eq!(
         role_of(&roles, "worker")["model"],
-        json!({ "model": null, "effort": "xhigh", "startsOn": "p/none:xhigh" }),
+        json!({
+            "model": null, "effort": "high", "startsOn": "p/none:high",
+            "startsOnModel": "p/none", "startsOnEffort": "high"
+        }),
         "changing the inherited model must not silently rewrite an existing explicit effort"
     );
 }
 
 #[tokio::test]
 async fn role_effort_persistent_round_trips_without_extending_the_legacy_enum() {
-    let a = api();
+    let a = api_with_role_efforts(&json!({ "openai-codex/gpt-6.2-sol": ["persistent"] }));
     let body = json!({
         "model": "openai-codex/gpt-6.2-sol", "effort": null, "configuredEffort": "persistent"
     });

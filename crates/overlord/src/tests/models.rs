@@ -139,7 +139,15 @@ async fn catalog_models_preserve_effort_for_omp_and_drop_inherit() {
             {"provider":"mimic","id":"alias/mimic/opus:max","thinking":[]},
             {"provider":"mimic","id":"variant","thinking":["persistent"]},
             {"provider":"mimic","id":"variant:persistent","thinking":[]},
-            {"provider":"mimic","id":"plain","thinking":[]}]}"#,
+            {"provider":"mimic","id":"plain","thinking":[]}],
+            "efforts":{
+                "mimic/opus":["low","medium","high","xhigh","persistent","synthetic-extra"],
+                "mimic/alias/mimic/opus:persistent":[],
+                "mimic/alias/mimic/opus:max":[],
+                "mimic/variant":["persistent"],
+                "mimic/variant:persistent":[],
+                "mimic/plain":[]
+            }}"#,
     )
     .unwrap();
     let models = CatalogModels {
@@ -149,7 +157,11 @@ async fn catalog_models_preserve_effort_for_omp_and_drop_inherit() {
         model: model.to_owned(),
         thinking: thinking.map(str::to_owned),
     };
-    // Overlord records the requested effort, not a local guess at what OMP will run.
+    // Overlord records the requested effort, including levels absent from the legacy CLI listing.
+    assert_eq!(
+        models.resolve("mimic/opus:synthetic-extra").await.unwrap(),
+        run("mimic/opus", Some("synthetic-extra"))
+    );
     assert_eq!(
         models.resolve("mimic/opus:max").await.unwrap(),
         run("mimic/opus", Some("max"))

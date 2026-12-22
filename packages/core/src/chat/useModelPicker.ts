@@ -32,6 +32,15 @@ function pickerRows(data: GetApiSessionsByIdModelsResponse) {
   return { ...data, rows: zRows.parse(data.rows) };
 }
 
+function sameChoice(a: ModelRow, b: ModelRow): boolean {
+  return (
+    a.provider === b.provider &&
+    a.id === b.id &&
+    a.role === b.role &&
+    (a.role === undefined || a.thinkingLevel === b.thinkingLevel)
+  );
+}
+
 function bodyOf(row: ModelRow, chosenLevel: string | undefined): ModelBody {
   // A regular row's level is a preview, not an instruction. Only a quick role's explicit effort or the user's
   // own choice goes back to OMP; otherwise its set_model decides the level.
@@ -57,7 +66,7 @@ export function useModelPicker(
   project: string,
   { disabled, open, onOpenChange, onQueryChange, query }: ModelPickerSettings,
 ) {
-  const [draft, setDraft] = useState<{ at: number; row: ModelRow; level?: string }>();
+  const [draft, setDraft] = useState<{ row: ModelRow; level?: string }>();
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
@@ -70,12 +79,14 @@ export function useModelPicker(
       ? picker.data
       : undefined;
   const rows = data?.rows ?? NO_ROWS;
-  // A new server result can replace the model or effort at the same position.
-  const currentDraft = draft !== undefined && rows[draft.at] === draft.row ? draft : undefined;
-  const at = currentDraft?.at ?? 0;
+  // Refetches may reorder rows or remove a choice; never substitute the first result for the draft.
+  const at = draft === undefined ? 0 : rows.findIndex((row) => sameChoice(row, draft.row));
   const row = rows[at];
   const levels = row && (row.role === undefined ? (row.thinking ?? NO_LEVELS) : NO_LEVELS);
-  const chosenLevel = currentDraft?.level;
+  const chosenLevel = draft?.level;
+  const removedChoice = data !== undefined && at === -1;
+  const removedEffort =
+    row !== undefined && chosenLevel !== undefined && !levels?.includes(chosenLevel);
   const preview = row?.thinkingLevel;
   const switchModel = useSwitchModel(session, project, () => {
     setDraft(undefined);
@@ -88,7 +99,7 @@ export function useModelPicker(
   const stageAt = (index: number) => {
     const next = rows[index];
     if (!pending && index !== at && next !== undefined) {
-      setDraft({ at: index, row: next });
+      setDraft({ row: next });
     }
   };
 
@@ -102,13 +113,20 @@ export function useModelPicker(
     loaded: data !== undefined,
     switchError: switchModel.error,
     pending,
+    removedChoice,
+    removedEffort,
+    clearEffort: () => {
+      if (row !== undefined && !pending && removedEffort) {
+        setDraft({ row });
+      }
+    },
     chooseLevel: (level: string | null) => {
       if (row !== undefined && !pending && level !== null && levels?.includes(level)) {
-        setDraft({ at, row, level });
+        setDraft({ row, level });
       }
     },
     pickHighlighted: () => {
-      if (row === undefined || pending) {
+      if (row === undefined || pending || removedEffort) {
         return;
       }
       switchModel.mutate({
@@ -121,7 +139,10 @@ export function useModelPicker(
     rows,
     total: data?.total ?? 0,
     stage: (next: ModelRow) => stageAt(rows.indexOf(next)),
-    moveHighlight: (step: 1 | -1) => stageAt(nextHighlight(at, step, rows.length)),
+    moveHighlight: (step: 1 | -1) =>
+      stageAt(
+        at === -1 ? (step === 1 ? 0 : rows.length - 1) : nextHighlight(at, step, rows.length),
+      ),
     changeOpen: (next: boolean) => {
       if (next && !pending) {
         switchModel.reset();

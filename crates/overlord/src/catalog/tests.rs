@@ -30,8 +30,16 @@ fn catalog() -> Catalog {
 }
 
 fn resolved(selector: &str) -> (String, Option<String>) {
-    let r = resolve(&catalog(), selector).unwrap();
-    (format!("{}/{}", r.provider, r.id), r.level)
+    resolve(&catalog(), selector).unwrap()
+}
+
+fn resolve(catalog: &Catalog, selector: &str) -> Result<(String, Option<String>), CatalogError> {
+    let keys = keys(catalog);
+    let entries = keys
+        .iter()
+        .zip(&catalog.entries)
+        .map(|(key, entry)| (key.as_str(), entry.thinking.as_slice()));
+    resolve_key(entries, selector).map(|(key, level)| (key.to_owned(), level.map(str::to_owned)))
 }
 
 #[test]
@@ -123,15 +131,6 @@ fn a_tail_resolves_when_unique_and_a_bare_unknown_or_ambiguous_one_is_refused() 
     );
 }
 
-#[test]
-fn an_empty_selector_is_the_first_model_of_the_first_provider() {
-    assert_eq!(resolved(""), ("mimic/claude-opus-5-5".to_owned(), None));
-    assert_eq!(
-        resolve(&Catalog::default(), " "),
-        Err(CatalogError::NoModel)
-    );
-}
-
 /// OMP JSON fixture: a native provider, a reasoning model, and a model without tool choice.
 const OMP_LISTING: &str = r#"{"models":[{"provider":"apple","kind":"chat","id":"on-device","selector":"apple/on-device","name":"Apple AFM 3 Core Advanced","contextWindow":8192,"maxTokens":8192,"reasoning":false,"thinking":null,"input":["text","image"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":null},{"provider":"fake","kind":"chat","id":"m","selector":"fake/m","name":"m","contextWindow":128000,"maxTokens":16384,"reasoning":true,"thinking":["off","minimal","low","medium","high","xhigh","auto"],"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":null},{"provider":"fake","kind":"chat","id":"plain","selector":"fake/plain","name":"plain","contextWindow":128000,"maxTokens":16384,"reasoning":false,"thinking":null,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"pricingStatus":"unknown","compat":{"supportsToolChoice":false}}]}"#;
 
@@ -180,11 +179,11 @@ fn an_exact_advertised_effort_wins_over_a_legacy_abbreviation() {
         .unwrap(),
     };
     assert_eq!(
-        resolve(&catalog, "synthetic/one:hi").unwrap().level,
+        resolve(&catalog, "synthetic/one:hi").unwrap().1,
         Some("hi".to_owned())
     );
     assert_eq!(
-        resolve(&catalog, "synthetic/one:xh").unwrap().level,
+        resolve(&catalog, "synthetic/one:xh").unwrap().1,
         Some("xhigh".to_owned())
     );
 }
@@ -288,11 +287,6 @@ async fn the_catalog_is_what_omp_lists_run_contained_even_without_models_yml() {
     let exec = FakeExec::new().on("models --json", Ran::ok(OMP_LISTING));
     let catalog = load_with(&env, &exec).await.unwrap();
     assert_eq!(keys(&catalog), ["apple/on-device", "fake/m", "fake/plain"]);
-    assert_eq!(
-        resolve(&catalog, "").unwrap().provider,
-        "apple",
-        "the empty selector uses OMP's first row"
-    );
     let calls = exec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].timeout, Duration::from_secs(15));
@@ -338,10 +332,6 @@ async fn a_mimic_only_or_empty_models_file_does_not_limit_the_catalog() {
         std::fs::write(dir.path().join("models.yml"), contents).unwrap();
         let catalog = load_with(&env, &exec).await.unwrap();
         assert_eq!(keys(&catalog), ["mimic/auto", "openai-codex/gpt-5.5"]);
-        assert_eq!(
-            resolve(&catalog, "openai-codex/gpt-5.5").unwrap().provider,
-            "openai-codex"
-        );
     }
 }
 

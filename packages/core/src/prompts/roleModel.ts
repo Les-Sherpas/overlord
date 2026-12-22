@@ -5,30 +5,42 @@ import { useRoleModelWrite } from "@overlord/api/prompts/roles";
 import { useQuery } from "@tanstack/react-query";
 import { modelName, splitModelSelection } from "../models";
 
+/** Prefer the exact launch pair; only an older daemon's display selector needs to be split. */
+function launchChoice(config: RoleV1["model"] | null, listed: readonly string[] | undefined) {
+  if (config?.startsOnModel != null) {
+    return { effort: config.startsOnEffort ?? null, model: config.startsOnModel };
+  }
+  return config?.startsOn == null
+    ? { effort: null, model: null }
+    : splitModelSelection(config.startsOn, listed);
+}
+
 /** Say what a new session starts on, not what a live one runs. */
 export function roleModelSummary(role: RoleV1, listed: readonly string[] | undefined): string {
-  const starts = splitModelSelection(role.model.startsOn ?? "", listed);
+  const { model, effort } = launchChoice(role.model, listed);
   const on =
-    starts.model === ""
+    model === null
       ? "the agent's default model"
-      : `${modelName(starts.model)}${starts.effort === null ? "" : ` at ${starts.effort} effort`}`;
+      : `${modelName(model)}${effort === null ? "" : ` at ${effort} effort`}`;
   return `A new ${role.word} starts on ${on}; a live one keeps the model it runs.`;
 }
 
-export function useRoleModel(project: string, role: RoleV1, leadSelector: string | null) {
+export function useRoleModel(project: string, role: RoleV1, leadModel: RoleV1["model"] | null) {
   const models = useQuery(modelsQuery);
   const write = useRoleModelWrite(project);
   const listed = models.data?.models;
-  const stored = write.isPending ? write.variables : role.model;
+  const pending = write.isPending ? write.variables : undefined;
   const inherited =
-    role.role === "lead" ? (role.model.model === null ? role.model.startsOn : null) : leadSelector;
+    role.model.model === null ? role.model : role.role === "lead" ? null : leadModel;
+  const effort =
+    pending === undefined ? (role.model.configuredEffort ?? role.model.effort) : pending.effort;
   return {
+    effort,
     efforts: models.data?.efforts,
     error: write.isError ? messageOf(write.error) : null,
-    inheritedModel: inherited === null ? null : splitModelSelection(inherited, listed).model,
+    inheritedModel: launchChoice(inherited, listed).model,
     listed,
-    model: stored.model,
-    effort: stored.effort,
+    model: pending === undefined ? role.model.model : pending.model,
     modelsError: models.isError ? messageOf(models.error) : null,
     pending: models.isPending,
     saving: write.isPending,

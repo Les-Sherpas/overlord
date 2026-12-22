@@ -328,7 +328,7 @@ function RolePage({
         <TabsContent className="pt-3" value="model">
           <RoleModel
             key={role.role}
-            leadSelector={roles.find((r) => r.role === "lead")?.model.startsOn ?? null}
+            leadModel={roles.find((r) => r.role === "lead")?.model ?? null}
             project={project}
             role={role}
           />

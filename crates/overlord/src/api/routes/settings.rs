@@ -26,7 +26,10 @@ use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Ver
 use crate::catalog::{load_gateway_no_tools, load_native_embedding_models, load_picker_efforts};
 use crate::config::layout::arrange;
 use crate::config::row::{AllowlistSource, Section, SettingRow, is_changed, visible_rows};
-use crate::config::stored::MEMORY_API_MODEL;
+use crate::config::stored::{
+    FALLBACK_OFF, FALLBACK_SETTING, FOOTPRINT_MODEL, MEMORY_API_MODEL, SCHEDULES_MODEL,
+    TITLES_MODEL, WATCHERS_MODEL,
+};
 use crate::config::{
     OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
     settings, user_decides, written_detail,
@@ -39,7 +42,9 @@ use crate::store::workspaces::assert_workspace;
 use crate::vigie::client::{Request, Timeout};
 use crate::vigie::config;
 use crate::vigie::forward;
-use crate::vigie::merge::{health, health_row, in_workspace_row, merge, omp_model_selectors};
+use crate::vigie::merge::{
+    MODEL_ROWS, health, health_row, in_workspace_row, merge, omp_model_selectors,
+};
 use crate::watcher::{call as watcher_call, is_native_effort};
 
 /// How long one catalog read answers `GET /models`, in seconds.
@@ -315,19 +320,22 @@ struct SecretPath {
 }
 
 pub fn router() -> OpenApiRouter<Shared> {
+    let models_cache = Models::default();
     let embeddings = EmbeddingModels::default();
     OpenApiRouter::new()
         .routes(read().on(routes!(settings_read)))
         .routes(
             read().on(routes!(models)
-                .layer::<_, std::convert::Infallible>(Extension(Models::default()))
+                .layer::<_, std::convert::Infallible>(Extension(models_cache.clone()))
                 .layer(Extension(embeddings.clone()))),
         )
         .routes(read().on(routes!(allowlist_read)))
         .routes(
             audited("setting.set", Target::Params(setting_target))
                 .cap(BodyCap::setting())
-                .on(routes!(setting_set).layer(Extension(embeddings))),
+                .on(routes!(setting_set)
+                    .layer::<_, std::convert::Infallible>(Extension(models_cache))
+                    .layer(Extension(embeddings))),
         )
         .routes(
             audited("setting.remove", Target::Params(setting_target)).on(routes!(setting_remove)),
@@ -533,6 +541,59 @@ async fn allowlist_read(call: Call, Path(name): Path<String>) -> Result<Reply, A
         .reply::<schema::Allowlist>()
 }
 
+/// Model rows shown by the signed-in panel use the exact catalog and the same route as their picker.
+/// Config files, CLI and bearer clients retain their original textual setting contract.
+async fn check_panel_model(
+    call: &Call,
+    models: &Models,
+    id: &str,
+    value: &str,
+    vigie: bool,
+) -> Result<(), Error> {
+    let is_model = if vigie {
+        MODEL_ROWS.contains(&id)
+    } else {
+        matches!(
+            id,
+            FOOTPRINT_MODEL | SCHEDULES_MODEL | TITLES_MODEL | WATCHERS_MODEL
+        ) || (id == FALLBACK_SETTING && value != FALLBACK_OFF)
+    };
+    if !is_model {
+        return Ok(());
+    }
+
+    let catalog = chat_models(call, models).await?;
+    let levels = match id {
+        FALLBACK_SETTING => &catalog.efforts,
+        WATCHERS_MODEL => &catalog.thinking,
+        _ if vigie => &catalog.thinking,
+        _ => &catalog.command_efforts,
+    };
+    let (model, valid_effort) = if catalog.efforts.contains_key(value) {
+        (value, true)
+    } else if let Some((model, effort)) = value.rsplit_once(':') {
+        (
+            model,
+            levels
+                .get(model)
+                .is_some_and(|levels| levels.iter().any(|level| level == effort)),
+        )
+    } else {
+        (value, false)
+    };
+
+    let mimic = model.starts_with(watcher_call::PREFIX);
+    let usable = catalog.efforts.contains_key(model)
+        && (id != WATCHERS_MODEL || !catalog.no_tools.iter().any(|key| key == model))
+        && (!vigie || mimic || omp_model_selectors(&call.deps.env).await);
+    if usable && valid_effort {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "{id} needs an available model and effort supported by its execution route"
+    )))
+}
+
 /// A setting's body: a default prompt's override (`prompt.<id>`) may be as long as its text, any other setting's is
 /// held to the standard cap.
 fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
@@ -567,6 +628,7 @@ async fn setting_set(
     call: Call,
     Query(Project { project }): Query<Project>,
     Path(SettingId { id }): Path<SettingId>,
+    Extension(models): Extension<Models>,
     Extension(embeddings): Extension<EmbeddingModels>,
     RawBody(body): RawBody,
 ) -> Result<Reply, ApiError> {
@@ -577,7 +639,11 @@ async fn setting_set(
         let detail = written_detail(false, control_kind(&answer.row.control), &value);
         return Ok(ok(answer)?.detail(detail));
     }
-    if vigie_owns(&call, &project, &id).await? {
+    let vigie = vigie_owns(&call, &project, &id).await?;
+    if call.from_web_session() {
+        check_panel_model(&call, &models, &id, &value, vigie).await?;
+    }
+    if vigie {
         let path = format!("/settings/{}", encode_uri_component(&id));
         let request = Request {
             body: Some(json!({ "value": value }).to_string()),

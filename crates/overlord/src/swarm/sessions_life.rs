@@ -22,7 +22,8 @@ use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
 use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
-use crate::role_models::RoleCatalog;
+use crate::role_models::RoleModel;
+use crate::session_files::session::SessionModel;
 use crate::session_host::Home;
 use crate::store::sessions::{
     ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
@@ -78,14 +79,13 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the role's: a session never inherits the agent's configured
-/// default.
+/// `model` when given, else the role's. When neither names a model, OMP uses its own default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
     let model = model.map(|model| SessionModel {
         model: model.to_owned(),
         thinking: None,
     });
-    spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
+    spawn_ticket(s, key, model, Profile::Worker, None, None, false).await
 }
 
 /// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist), placed first: on the central,
@@ -101,6 +101,19 @@ pub async fn spawn_ticket_session(
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
+    spawn_ticket(s, key, model, profile, custom, ticket, true).await
+}
+
+async fn spawn_ticket(
+    s: &Swarm,
+    key: &str,
+    model: Option<SessionModel>,
+    profile: Profile,
+    custom: Option<&crate::roles::CustomRole>,
+    ticket: Option<TicketPlacing<'_>>,
+    explicit_exact: bool,
+) -> Result<Spawned, Error> {
+    let exact = model.is_none() || explicit_exact;
     let workspace = spawnable(s, key, profile, model).await?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
@@ -157,6 +170,7 @@ pub async fn spawn_ticket_session(
                     brief: Some(brief),
                     model: chosen.as_ref().map(|m| m.model.as_str()),
                     model_effort: chosen.as_ref().and_then(|m| m.thinking.as_deref()),
+                    model_exact: chosen.is_some() && exact,
                     ..NewSession::default()
                 },
                 s.now(),
@@ -269,9 +283,11 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         name,
         restore,
     } = m;
-    let setting = if restore.is_none() && !overlord_core::json::js_trim(model).is_empty() {
-        let catalog = RoleCatalog::for_selector(&s.env, model).await;
-        Some(catalog.legacy_setting(model))
+    let setting = if restore.is_none() {
+        model.map(|model| RoleModel {
+            model: Some(model.model.clone()),
+            effort: model.thinking.clone(),
+        })
     } else {
         None
     };

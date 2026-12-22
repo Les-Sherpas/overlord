@@ -179,13 +179,11 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     let catalog = f.world.root().join("fallback-models.json");
     std::fs::write(
         &catalog,
-        json!({"models": [{
-            "provider": "openai-codex", "id": "gpt-6.1-terra", "thinking": ["high"]
-        }, {
-            "provider": "openrouter", "id": "other/base", "thinking": ["high"]
-        }, {
-            "provider": "openrouter", "id": "other/base:high", "thinking": []
-        }]})
+        json!({"efforts": {
+            "openai-codex/gpt-6.1-terra": ["high"],
+            "openrouter/other/base": ["high"],
+            "openrouter/other/base:high": []
+        }})
         .to_string(),
     )
     .unwrap();

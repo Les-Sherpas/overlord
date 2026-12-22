@@ -160,23 +160,46 @@ function Row({ index, row }: { readonly index: number; readonly row: ModelRow })
 
 function PickerFooter({
   chooseLevel,
+  clearEffort,
   levels,
   pending,
   pickHighlighted,
   pickedLevel,
+  removedChoice,
+  removedEffort,
 }: {
   readonly chooseLevel: (level: string | null) => void;
+  readonly clearEffort: () => void;
   readonly levels: readonly string[] | undefined;
   readonly pending: boolean;
   readonly pickHighlighted: () => void;
   readonly pickedLevel: string | null;
+  readonly removedChoice: boolean;
+  readonly removedEffort: boolean;
 }) {
   return (
     <div className="flex shrink-0 flex-col gap-1.25 border-t border-border-faint px-2 py-1.5 text-xs">
-      <EffortPicker disabled={pending} levels={levels} onPick={chooseLevel} value={pickedLevel} />
+      {removedChoice ? (
+        <p className="text-muted-foreground" role="status">
+          The selected model is no longer available. Pick another model.
+        </p>
+      ) : (
+        <EffortPicker disabled={pending} levels={levels} onPick={chooseLevel} value={pickedLevel} />
+      )}
+      {removedEffort ? (
+        <Button
+          className="self-start"
+          disabled={pending}
+          onClick={clearEffort}
+          size="dense"
+          variant="outline"
+        >
+          Use model default
+        </Button>
+      ) : null}
       <Button
         className="self-end"
-        disabled={pending}
+        disabled={pending || removedChoice || removedEffort}
         onClick={pickHighlighted}
         size="dense"
         variant="default"
@@ -242,7 +265,7 @@ export function ModelChip({
   });
   const { at, pending, recent, row, rows, total } = models;
   const list = useId();
-  const active = rows.length === 0 ? undefined : `${list}-${at}`;
+  const active = row === undefined ? undefined : `${list}-${at}`;
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (open && active !== undefined) {
@@ -436,7 +459,7 @@ export function ModelChip({
                 Showing {rows.length} of {total}. Search to narrow the list.
               </p>
             ) : null}
-            {rows.length > 0 ? <PickerFooter {...models} /> : null}
+            {rows.length > 0 || models.removedChoice ? <PickerFooter {...models} /> : null}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

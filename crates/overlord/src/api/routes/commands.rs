@@ -285,13 +285,14 @@ async fn picker_row(
     rpc: &dyn Backend,
     session: &str,
     selector: &str,
+    role: Option<&str>,
 ) -> Result<Option<Value>, Error> {
     let (provider, id) = selector
         .split_once('/')
         .filter(|(provider, id)| !provider.is_empty() && !id.is_empty())
         .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(selector))))?;
     let command = AgentCommand::GetModelPicker {
-        query: Some(selector.to_owned()),
+        query: Some(role.map_or_else(|| selector.to_owned(), |role| format!("@{role}"))),
         limit: Some(500),
     };
     let data = rpc.command(session, &command).await?;
@@ -299,7 +300,17 @@ async fn picker_row(
     Ok(picker.rows.into_iter().find(|row| {
         row.get("provider").and_then(Value::as_str) == Some(provider)
             && row.get("id").and_then(Value::as_str) == Some(id)
+            && row.get("role").and_then(Value::as_str) == role
     }))
+}
+
+fn picker_offers(row: &Value, effort: &str, role: Option<&str>) -> bool {
+    if role.is_some() {
+        return row.get("thinkingLevel").and_then(Value::as_str) == Some(effort);
+    }
+    row.get("thinking")
+        .and_then(Value::as_array)
+        .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
 }
 
 /// A whole selector can be an exact id containing `:` or an id with an `:effort` suffix, in that order.
@@ -308,22 +319,21 @@ async fn selector_from_text<'s>(
     session: &str,
     text: &'s str,
 ) -> Result<(&'s str, Option<&'s str>), Error> {
-    if picker_row(rpc, session, text).await?.is_some() {
+    if picker_row(rpc, session, text, None).await?.is_some() {
         return Ok((text, None));
     }
     if let Some((id, suffix)) = text.rsplit_once(':')
         && !suffix.is_empty()
         && !suffix.contains('/')
         && id.split_once('/').is_some_and(|(_, id)| !id.is_empty())
-        && let Some(row) = picker_row(rpc, session, id).await?
+        && let Some(row) = picker_row(rpc, session, id, None).await?
     {
-        let effort = ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name());
-        if matches!(effort, "auto" | "inherit" | "off")
-            || row
-                .get("thinking")
-                .and_then(Value::as_array)
-                .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
-        {
+        let effort = if picker_offers(&row, suffix, None) {
+            suffix
+        } else {
+            ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name())
+        };
+        if effort == "inherit" || picker_offers(&row, effort, None) {
             return Ok((id, Some(effort)));
         }
         return Err(Error::refused(format!(
@@ -422,6 +432,25 @@ async fn session_model(
         (Cow::Borrowed(model), effort)
     } else {
         let (model, effort) = selector_from_row(&body)?;
+        // A picker can outlive a provider sign-out or a reconfigured quick role. OMP's
+        // live picker is the authority for the target session before storing an effort.
+        if let Some(level) = effort
+            && !picker_row(
+                call.deps.rpc.as_ref(),
+                &rec.name,
+                &model,
+                body.role.as_deref(),
+            )
+            .await?
+            .is_some_and(|row| picker_offers(&row, level, body.role.as_deref()))
+        {
+            return Err(Error::refused(format!(
+                "model {} does not offer effort {}",
+                repr(&model),
+                repr(level)
+            ))
+            .into());
+        }
         (Cow::Owned(model), effort)
     };
     call.deps

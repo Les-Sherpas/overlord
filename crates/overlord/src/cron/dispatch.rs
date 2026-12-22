@@ -20,6 +20,7 @@ use super::trigger::format_paris_iso;
 use super::user::{RunOutcome, SCHEDULE_ACTION, ScheduleArgs, record_run};
 use crate::daemon::boot::OpenSwarm;
 use crate::jobs::{JobHandler, JobPayload, handler, payload_key};
+use crate::role_models::RoleLaunch;
 use crate::store::tickets::TITLE_MAX;
 use crate::swarm::Swarm;
 use crate::swarm::dispatch::{Dispatch, dispatch_with_model};
@@ -189,7 +190,7 @@ async fn run(
                     .as_ref()
                     .is_none_or(|custom| custom.model.is_none());
             let default = if inherits {
-                crate::role_models::launch_choice(&db, key, role.profile)?
+                Some(RoleLaunch::read(&db, key, role.profile)?)
             } else {
                 None
             };
@@ -202,11 +203,14 @@ async fn run(
         });
         let choice = if let Some(selector) = model {
             Some(check_launch_selector(&s.env, selector).await?)
-        } else {
-            if let Some(default) = &default {
-                check_launch_choice(&s.env, default).await?;
+        } else if let Some(launch) = default {
+            let choice = launch.launch(&s.env).await?;
+            if let Some(choice) = &choice {
+                check_launch_choice(&s.env, choice).await?;
             }
-            default
+            choice
+        } else {
+            None
         };
         let body = format!(
             "{}\n\n---\nScheduled run of `{name}` (`{schedule}`), fired {}.",

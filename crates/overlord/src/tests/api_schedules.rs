@@ -45,7 +45,8 @@ impl T {
         let catalog = f.world.root().join("models.json");
         std::fs::write(
             &catalog,
-            r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}]}"#,
+            r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}],
+                "efforts":{"openai-codex/gpt-6.2-sol":["persistent"]}}"#,
         )
         .unwrap();
         f.env = f

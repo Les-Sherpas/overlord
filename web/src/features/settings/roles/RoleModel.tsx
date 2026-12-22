@@ -1,5 +1,4 @@
 import type { RoleV1 } from "@overlord/api/client/types.gen";
-import { splitModelSelection } from "@overlord/core/models";
 import { useRoleModel } from "@overlord/core/prompts/roleModel";
 import { MainModel } from "@overlord/core/settings/control";
 import { word } from "@overlord/core/vocab";
@@ -9,17 +8,17 @@ import { ModelPicker } from "@/components/organisms/ModelPicker";
 import { ROW_COLUMNS, ROW_LIST } from "../Row";
 
 export function RoleModel({
-  leadSelector,
+  leadModel,
   project,
   role,
 }: {
-  readonly leadSelector: string | null;
+  readonly leadModel: RoleV1["model"] | null;
   readonly project: string;
   readonly role: RoleV1;
 }) {
   const { vocab } = useContext(MainModel);
   const main = word(vocab, "main-session");
-  const form = useRoleModel(project, role, leadSelector);
+  const form = useRoleModel(project, role, leadModel);
   const modelId = useId();
   const isLead = role.role === "lead";
   return (
@@ -34,18 +33,13 @@ export function RoleModel({
             disabled={form.saving}
             efforts={form.efforts}
             effortUnsetLabel={isLead ? "Not set" : "Inherited when supported"}
+            explicitEffort={form.effort}
             fallback={isLead ? "Not set" : `Same as the ${main}`}
-            inherited={{ model: form.inheritedModel, onPick: (effort) => form.save(null, effort) }}
+            inherited={{ model: form.inheritedModel }}
             listed={form.listed}
-            onPick={(next: string | null) => {
-              if (next !== null) {
-                const { model, effort } = splitModelSelection(next, form.listed);
-                form.save(model, effort);
-              }
-            }}
+            onPickPair={form.save}
             pending={form.pending}
             value={form.model}
-            explicitEffort={form.effort}
           />
         </div>
       </div>

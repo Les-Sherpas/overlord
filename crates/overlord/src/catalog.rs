@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::model::failure_reason;
 use crate::omp::{Contained, OVERLAY, contained, omp_program};
 
-pub use resolve::{resolve, resolve_key, split};
+pub use resolve::{resolve_key, split};
 
 /// `$OVERLORD_MODEL_CATALOG` names a file holding `omp models --json`'s output: the catalog [`load`] reads instead of
 /// omp's. Tests and the web e2e stack set it.
@@ -65,8 +65,6 @@ pub enum CatalogError {
     Unknown { selector: String },
     /// A selector several models' keys end with.
     Ambiguous { selector: String, keys: Vec<String> },
-    /// An empty selector, and no model to default to.
-    NoModel,
     /// `omp models --json` failed, timed out, or printed no catalog: the text says so, naming omp.
     Unreadable(String),
 }
@@ -92,7 +90,6 @@ impl std::fmt::Display for CatalogError {
                 repr(selector),
                 keys.join(", ")
             ),
-            CatalogError::NoModel => f.write_str("no model to run: OMP lists no available models"),
         }
     }
 }
@@ -103,13 +100,6 @@ impl std::error::Error for CatalogError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
     pub entries: Vec<CatalogEntry>,
-}
-
-impl Catalog {
-    /// The `provider/id` keys, in catalog order.
-    pub fn keys(&self) -> impl Iterator<Item = String> + '_ {
-        self.entries.iter().map(CatalogEntry::key)
-    }
 }
 
 /// The `$OVERLORD_MODEL_CATALOG` file when set; otherwise the current contained OMP listing.

@@ -2930,6 +2930,50 @@ pub struct RoleV1 {
     pub model: RoleModelV1,
 }
 
+/// A thinking level known to the original v1 role settings API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortV1 {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Auto,
+}
+
+impl EffortV1 {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Off,
+            Self::Minimal,
+            Self::Low,
+            Self::Medium,
+            Self::High,
+            Self::Xhigh,
+            Self::Max,
+            Self::Auto,
+        ]
+        .into_iter()
+        .find(|legacy| legacy.name() == name)
+    }
+}
+
 /// A role's model and effort: what a new session of the role starts on. A live session keeps the model it runs
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -2938,12 +2982,13 @@ pub struct RoleModelV1 {
     /// agent's default)
     #[schema(required = true)]
     pub model: Option<String>,
-    /// The model's exact OMP effort value; null: follow the main session's effort if supported, otherwise use the
-    /// model's default
+    /// A legacy effort. Null follows the main session's effort if supported, unless `configuredEffort` is present.
     #[schema(required = true)]
-    pub effort: Option<String>,
-    /// The model selector a new session of the role starts on, with `:effort` when applicable; null: the agent's
-    /// default model
+    pub effort: Option<EffortV1>,
+    /// A configured effort outside the legacy enum, as advertised by OMP for the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_effort: Option<String>,
+    /// Display selector with `:effort` when applicable; null: the agent's default model.
     #[schema(required = true)]
     pub starts_on: Option<String>,
     /// Effective provider/id, independent of any effort suffix in the display selector.
@@ -2954,22 +2999,17 @@ pub struct RoleModelV1 {
     pub starts_on_effort: Option<String>,
 }
 
-/// An exact effort value advertised by OMP for the selected or inherited model.
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(transparent)]
-pub struct EffortV1(pub String);
-
-/// A role's model and effort as a write sets them; null follows the main session's
+/// A role's model and effort as a write sets them; null follows the main session's compatible setting.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleModelBodyV1 {
     /// A catalog `provider/id`, without an appended effort; null: the main session's model
     #[schema(required = true, min_length = 1)]
     pub model: Option<String>,
-    /// Null: follow the main session's effort if supported, otherwise use the model's default
+    /// Null: use `configuredEffort`, if present; otherwise inherit a compatible effort or use the model's default.
     #[schema(required = true)]
     pub effort: Option<EffortV1>,
-    /// A newer OMP effort, supplied with `effort: null`.
+    /// An exact OMP picker effort, supplied with `effort: null`.
     pub configured_effort: Option<String>,
 }
 

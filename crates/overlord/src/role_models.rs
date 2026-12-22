@@ -15,8 +15,8 @@ use crate::profile::Profile;
 use crate::session_files::session::SessionModel;
 use crate::store::sessions::main_model;
 
-/// A role's setting: its `provider/id` and its effort, each `None` for the main session's (the main session's own
-/// `None`s: the main session's recorded model, else the agent's default).
+/// A role's setting: a model ID and an exact OMP effort, saved independently.
+/// Unset values follow the main session, but only a compatible effort is inherited.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoleModel {
     pub model: Option<String>,
@@ -29,12 +29,13 @@ impl RoleModel {
         model: Option<String>,
         effort: Option<String>,
     ) -> Result<Self, Error> {
-        let model = model.map(|mut model| {
+        let model = model.map(|model| {
             let trimmed = js_trim(&model);
-            if trimmed.len() != model.len() {
-                model = trimmed.to_owned();
+            if trimmed.len() == model.len() {
+                model
+            } else {
+                trimmed.to_owned()
             }
-            model
         });
         if let Some(model) = &model
             && (model.contains(char::is_whitespace)
@@ -63,7 +64,7 @@ fn suffix(selector: &str) -> Option<(&str, &str)> {
         .filter(|(base, effort)| !base.is_empty() && !effort.is_empty() && !effort.contains('/'))
 }
 
-/// The selector omp's `--model` takes for `model` at `effort`: `p/m:high`, or `p/m` with no effort.
+/// A display selector: `p/m:high`, or `p/m` with no effort. Never used to launch an exact choice.
 fn selector(model: &str, effort: Option<&str>) -> String {
     match effort {
         Some(level) => format!("{model}:{level}"),
@@ -105,6 +106,15 @@ pub(crate) fn write_role_model(
     Ok(())
 }
 
+/// Store a legacy workspace initializer's selector. Real launches with a resolved choice store the pair directly.
+pub fn write_lead_selector(db: &Db, key: &str, model: &str, now: f64) -> Result<(), Error> {
+    let setting = RoleCatalog::default().legacy_setting(model);
+    if setting.model.is_some() {
+        write_role_model(db, key, Profile::Lead, &setting, now)?;
+    }
+    Ok(())
+}
+
 /// The main session's own setting as a selector: none when it names no model.
 pub fn lead_selector(db: &Db, key: &str) -> Result<Option<String>, Error> {
     let lead = read_role_model(db, key, Profile::Lead)?;
@@ -133,9 +143,7 @@ impl Selection<'_> {
             let level = source.effort?;
             let model = model?;
             match catalog.efforts_for(model) {
-                Some(efforts) => (efforts.iter().any(|e| e == level)
-                    && catalog.collision(model, level).is_none())
-                .then_some(level),
+                Some(efforts) => efforts.iter().any(|e| e == level).then_some(level),
                 // A legacy selector still runs on its original model without catalog discovery. Never transfer its
                 // effort to a different model without affirmative support.
                 None if catalog.0.is_empty() => (Some(model) == source.model).then_some(level),
@@ -143,6 +151,13 @@ impl Selection<'_> {
             }
         });
         Self { model, effort }
+    }
+
+    fn into_choice(self) -> Option<SessionModel> {
+        self.model.map(|model| SessionModel {
+            model: model.to_owned(),
+            thinking: self.effort.map(str::to_owned),
+        })
     }
 }
 
@@ -152,7 +167,7 @@ pub(crate) struct RoleLaunch {
     role: Profile,
     setting: RoleModel,
     lead: RoleModel,
-    recorded: Option<String>,
+    recorded: Option<(SessionModel, bool)>,
 }
 
 impl RoleLaunch {
@@ -165,7 +180,7 @@ impl RoleLaunch {
             } else {
                 read_role_model(db, key, Profile::Lead)?
             },
-            recorded: main_model(db, key)?.filter(|m| !m.is_empty()),
+            recorded: main_model(db, key)?.filter(|(choice, _)| !choice.model.is_empty()),
         })
     }
 
@@ -196,10 +211,15 @@ impl RoleLaunch {
         })
     }
 
-    fn recorded<'a>(&'a self, catalog: &RoleCatalog) -> Selection<'a> {
-        self.recorded
-            .as_deref()
-            .map_or_else(Selection::default, |model| catalog.decode(model))
+    fn recorded<'a>(&'a self, catalog: &'a RoleCatalog) -> Selection<'a> {
+        match self.recorded.as_ref() {
+            Some((choice, true)) => Selection {
+                model: Some(&choice.model),
+                effort: choice.thinking.as_deref(),
+            },
+            Some((legacy, false)) => catalog.decode(&legacy.model),
+            None => Selection::default(),
+        }
     }
 
     pub(crate) fn setting(&self) -> &RoleModel {
@@ -213,17 +233,27 @@ impl RoleLaunch {
             || lead.effort.is_some()
             || lead.model.and_then(suffix).is_some()
             || ((lead.model.is_none() || lead.effort.is_none())
-                && self.recorded.as_deref().and_then(suffix).is_some())
+                && self.recorded.as_ref().is_some_and(|(choice, _)| {
+                    choice.thinking.is_some() || suffix(&choice.model).is_some()
+                }))
     }
 
     /// Check the submitted exact pair, including a model followed from the main session. No stored values are changed.
     fn check(&self, catalog: &RoleCatalog) -> Result<(), Error> {
         let explicit = self.setting.model.as_deref();
         if let Some(model) = explicit
-            && let (_, Some(effort)) = catalog.resolve(model)?
+            && !catalog.0.contains_key(model)
         {
+            if suffix(model).is_some()
+                && let Some((_, Some(effort))) = catalog.resolve(model)
+            {
+                return Err(Error::refused(format!(
+                    "model {} carries the effort {effort}: give the model alone and the effort apart",
+                    repr(model)
+                )));
+            }
             return Err(Error::refused(format!(
-                "model {} carries the effort {effort}: give the model alone and the effort apart",
+                "unknown model {}: no exact provider/id in OMP's picker",
                 repr(model)
             )));
         }
@@ -241,7 +271,7 @@ impl RoleLaunch {
         Ok(())
     }
 
-    fn effective<'a>(&'a self, catalog: &RoleCatalog) -> Selection<'a> {
+    fn effective<'a>(&'a self, catalog: &'a RoleCatalog) -> Selection<'a> {
         let lead = self.lead();
         let lead = if lead.model.is_none() || lead.effort.is_none() {
             lead.follow(self.recorded(catalog), catalog)
@@ -255,13 +285,19 @@ impl RoleLaunch {
         }
     }
 
-    /// The model selector a fresh session starts with. Explicit settings are never rewritten to a different effort.
+    /// The display selector for a fresh session. Explicit settings are never rewritten to a different effort.
     pub(crate) fn selector(&self, catalog: &RoleCatalog) -> Option<String> {
         let current = self.effective(catalog);
         current.model.map(|m| selector(m, current.effort))
     }
 
-    pub(crate) async fn launch(&self, env: &Env) -> Result<Option<String>, Error> {
+    /// The exact model and effort shown in settings, before runtime validation of any saved explicit effort.
+    pub(crate) fn choice(&self, catalog: &RoleCatalog) -> Option<SessionModel> {
+        self.effective(catalog).into_choice()
+    }
+
+    /// Resolve a fresh launch's model and effort separately. None leaves the model to OMP.
+    pub(crate) async fn launch(&self, env: &Env) -> Result<Option<SessionModel>, Error> {
         let catalog = if self.setting.effort.is_some() {
             RoleCatalog::load(env).await?
         } else {
@@ -269,7 +305,9 @@ impl RoleLaunch {
         };
         let current = self.effective(&catalog);
         if let Some(model) = current.model
-            && let Ok((_, Some(_))) = catalog.resolve(model)
+            && suffix(model).is_some()
+            && !catalog.0.contains_key(model)
+            && let Some((_, Some(_))) = catalog.resolve(model)
         {
             return Err(Error::refused(format!(
                 "saved model {} is no longer a literal catalog id",
@@ -286,7 +324,7 @@ impl RoleLaunch {
             })?;
             catalog.check_effort(model, effort)?;
         }
-        Ok(current.model.map(|m| selector(m, current.effort)))
+        Ok(current.into_choice())
     }
 }
 
@@ -295,36 +333,25 @@ impl RoleLaunch {
 pub(crate) struct RoleCatalog(BTreeMap<String, Vec<String>>);
 
 impl RoleCatalog {
-    fn resolve<'a, 's>(&'a self, model: &'s str) -> Result<(&'a str, Option<&'s str>), Error> {
+    fn resolve<'a, 's>(&'a self, model: &'s str) -> Option<(&'a str, Option<&'s str>)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        if !model.contains('/') {
+            let mut keys = self
+                .0
+                .keys()
+                .filter(|key| key.split_once('/').is_some_and(|(_, id)| id == model));
+            let key = keys.next()?;
+            return keys.next().is_none().then_some((key.as_str(), None));
+        }
         resolve_key(
             self.0
                 .iter()
                 .map(|(key, levels)| (key.as_str(), levels.as_slice())),
             model,
         )
-        .or_else(|e| {
-            if !model.contains('/') {
-                let mut keys = self
-                    .0
-                    .keys()
-                    .filter(|key| key.split_once('/').is_some_and(|(_, id)| id == model));
-                if let Some(key) = keys.next()
-                    && keys.next().is_none()
-                {
-                    return Ok((key.as_str(), None));
-                }
-            }
-            Err(e)
-        })
-        .map_err(|e| Error::refused(e.to_string()))
-    }
-
-    fn collision(&self, model: &str, effort: &str) -> Option<String> {
-        let (key, None) = self.resolve(model).ok()? else {
-            return None;
-        };
-        let encoded = selector(key, Some(effort));
-        self.0.contains_key(&encoded).then_some(encoded)
+        .ok()
     }
 
     fn check_effort(&self, model: &str, effort: &str) -> Result<(), Error> {
@@ -338,48 +365,35 @@ impl RoleCatalog {
                 repr(effort)
             )));
         }
-        if let Some(literal) = self.collision(model, effort) {
-            return Err(Error::refused(format!(
-                "model {} with effort {} would select the literal model {}",
-                repr(model),
-                repr(effort),
-                repr(&literal)
-            )));
-        }
         Ok(())
     }
 
     fn efforts_for(&self, model: &str) -> Option<&[String]> {
-        if self.0.is_empty() {
-            return None;
-        }
-        let (key, None) = self.resolve(model).ok()? else {
-            return None;
-        };
-        self.0.get(key).map(Vec::as_slice)
+        self.0.get(model).map(Vec::as_slice)
     }
 
-    fn decode<'s>(&self, model: &'s str) -> Selection<'s> {
+    fn decode<'a>(&'a self, model: &'a str) -> Selection<'a> {
         let Some((base, suffix)) = suffix(model) else {
             return Selection {
                 model: Some(model),
                 effort: None,
             };
         };
-        let effort = match self.resolve(model) {
-            Ok((_, level)) => level,
+        let (id, effort) = match self.resolve(model) {
+            Some((key, level)) => (key, level),
             // Bare and fuzzy legacy selectors predate the catalog-facing settings UI.
-            Err(_) => ThinkingLevel::parse(suffix).map(ThinkingLevel::name),
+            None => ThinkingLevel::parse(suffix)
+                .map_or((model, None), |level| (base, Some(level.name()))),
         };
         Selection {
-            model: Some(if effort.is_some() { base } else { model }),
+            model: Some(id),
             effort: effort.filter(|level| *level != "inherit"),
         }
     }
 
     /// Decode a legacy selector once, before persisting its model and effort independently. A later catalog removal
     /// must never reinterpret a selected literal id as an effort suffix.
-    pub(crate) fn legacy_setting(&self, raw: &str) -> RoleModel {
+    fn legacy_setting(&self, raw: &str) -> RoleModel {
         let raw = js_trim(raw);
         if raw.is_empty() {
             return RoleModel::default();
@@ -388,14 +402,6 @@ impl RoleCatalog {
         RoleModel {
             model: selected.model.map(str::to_owned),
             effort: selected.effort.map(str::to_owned),
-        }
-    }
-
-    pub(crate) async fn for_selector(env: &Env, raw: &str) -> Self {
-        if suffix(raw).is_some() {
-            Self::for_legacy_launch(env).await
-        } else {
-            Self::default()
         }
     }
 
@@ -503,10 +509,12 @@ mod tests {
         let stored = read_role_model(&db, KEY, Profile::Worker).unwrap();
         assert_eq!(stored.model.as_deref(), Some("p/main:high"));
         assert_eq!(stored.effort.as_deref(), Some("super-fast"));
-        assert_eq!(
-            starts_on(&db, Profile::Worker, &catalog).as_deref(),
-            Some("p/main:high:super-fast")
-        );
+        let choice = RoleLaunch::read(&db, KEY, Profile::Worker)
+            .unwrap()
+            .choice(&catalog)
+            .unwrap();
+        assert_eq!(choice.model, "p/main:high");
+        assert_eq!(choice.thinking.as_deref(), Some("super-fast"));
     }
 
     #[test]
@@ -562,8 +570,7 @@ mod tests {
                 .is_refusal()
         );
         assert!(validate(Some("p/stale"), None).unwrap_err().is_refusal());
-        let collision = validate(Some("p/main"), Some("high")).unwrap_err();
-        assert!(collision.message().contains("literal model 'p/main:high'"));
+        assert!(validate(Some("p/main"), Some("high")).is_ok());
     }
 
     #[test]
@@ -607,7 +614,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_role_with_a_saved_effort_that_can_no_longer_launch_is_refused_not_rewritten() {
+    async fn a_launch_checks_the_saved_effort_without_rewriting_its_model_or_effort() {
         let db = workspace(Some("p/main"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("catalog.json");
@@ -618,19 +625,23 @@ mod tests {
         .unwrap();
         let env = Env::empty().with(catalog::CATALOG_ENV, path.to_str().unwrap());
 
-        for (effort, message) in [("slow", "does not support"), ("high", "literal model")] {
-            set(&db, Profile::Worker, None, Some(effort));
-            let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
-            let refused = launch.launch(&env).await.unwrap_err();
-            assert!(refused.message().contains(message), "{refused}");
-            assert_eq!(
-                read_role_model(&db, KEY, Profile::Worker)
-                    .unwrap()
-                    .effort
-                    .as_deref(),
-                Some(effort)
-            );
-        }
+        set(&db, Profile::Worker, None, Some("slow"));
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let refused = launch.launch(&env).await.unwrap_err();
+        assert!(refused.message().contains("does not support"), "{refused}");
+        assert_eq!(
+            read_role_model(&db, KEY, Profile::Worker)
+                .unwrap()
+                .effort
+                .as_deref(),
+            Some("slow")
+        );
+
+        set(&db, Profile::Worker, None, Some("high"));
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let choice = launch.launch(&env).await.unwrap().unwrap();
+        assert_eq!(choice.model, "p/main", "not the literal p/main:high");
+        assert_eq!(choice.thinking.as_deref(), Some("high"));
     }
 
     #[test]
@@ -638,12 +649,23 @@ mod tests {
         let db = workspace(None);
         let id = "openrouter/other/model:high";
         crate::store::sessions::write_model(&db, KEY, "Lead", Some(id), None).unwrap();
-        let inherited = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        let no_catalog = RoleCatalog::default();
+        let choice = |catalog: &RoleCatalog| {
+            RoleLaunch::read(&db, KEY, Profile::Worker)
+                .unwrap()
+                .choice(catalog)
+                .unwrap()
+        };
+        let inherited = choice(&no_catalog);
         assert_eq!(inherited.model, id);
         assert_eq!(inherited.thinking, None);
 
+        crate::store::sessions::write_model(&db, KEY, "Lead", Some(id), Some("super-fast"))
+            .unwrap();
+        assert_eq!(choice(&no_catalog).thinking.as_deref(), Some("super-fast"));
+
         crate::store::sessions::set_model(&db, KEY, "Lead", Some(id)).unwrap();
-        let legacy = launch_choice(&db, KEY, Profile::Worker).unwrap().unwrap();
+        let legacy = choice(&no_catalog);
         assert_eq!(legacy.model, "openrouter/other/model");
         assert_eq!(legacy.thinking.as_deref(), Some("high"));
     }

@@ -32,6 +32,7 @@ use crate::daemon::boot::{Restore, RestoreOutcome};
 use crate::future::BoxFuture;
 use crate::profile::{Profile, profile_mark};
 use crate::role_models::RoleLaunch;
+use crate::session_files::session::SessionModel;
 use crate::session_host::{Launch, SessionPane};
 use crate::store::sessions::{
     ListOptions, ListScope, main_session, node_sessions, sessions, set_session_file,
@@ -461,6 +462,7 @@ async fn restore_session(
         let launch = RoleLaunch::read(&s.db(), key, agent.role)?;
         launch.launch(&s.env).await?
     };
+    let (model, thinking) = model.map_or((None, None), |m| (Some(m.model), m.thinking));
     // Minted only for an agent restore starts: a new token revokes the session's earlier one, which a running agent
     // holds.
     let spec = launch_for(
@@ -472,8 +474,9 @@ async fn restore_session(
             main: agent.role == Profile::Lead,
             brief: brief.as_deref(),
             model,
-            cwd: Some(home.clone()),
-            restore: session.clone(),
+            thinking,
+            cwd: Some(home),
+            restore: session,
         },
     )?;
     let target = p.pane_id.clone();
@@ -512,7 +515,10 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: w.profile,
                 session: w.session_file,
-                model: w.model,
+                model: w.model.map(|model| SessionModel {
+                    model,
+                    thinking: w.model_effort,
+                }),
                 pane: w.pane,
                 home: w.home,
                 brief: w.brief,
@@ -528,7 +534,10 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: Some(role),
                 name: a.name,
-                model: a.model,
+                model: a.model.map(|model| SessionModel {
+                    model,
+                    thinking: a.model_effort,
+                }),
                 pane: a.pane,
                 home: a.home,
                 brief: a.brief,
@@ -541,7 +550,10 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
         profile: Some(Profile::Lead),
         session: main.session_file,
         name: main.name,
-        model: None,
+        model: main.model.map(|model| SessionModel {
+            model,
+            thinking: main.model_effort,
+        }),
         pane: main.pane,
         home: main.home,
         brief: None,

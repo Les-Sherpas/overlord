@@ -575,13 +575,19 @@ impl Run<'_> {
         // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
         // and what the main session's command names.
         let back = if let Some(model) = &agent.model {
-            model.clone()
+            SessionModel {
+                model: model.clone(),
+                thinking: agent.thinking.clone(),
+            }
         } else {
             let launch = RoleLaunch::read(&lock(self.db), key, agent.profile)?;
             launch
                 .launch(self.env)
                 .await?
-                .unwrap_or_else(|| r.model.clone())
+                .unwrap_or_else(|| SessionModel {
+                    model: r.model.clone(),
+                    thinking: None,
+                })
         };
         let thread = if agent.profile.is_ticket_session() {
             thread_of(&lock(self.db), key, &agent.name)?

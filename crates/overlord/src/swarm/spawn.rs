@@ -18,6 +18,7 @@ use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
 use crate::role_models::RoleLaunch;
+use crate::session_files::session::SessionModel;
 use crate::session_host::{Home, PROGRAM};
 use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
@@ -188,31 +189,33 @@ pub async fn spawnable(
     s: &Swarm,
     key: &str,
     profile: Profile,
-    model: Option<&str>,
+    model: Option<SessionModel>,
 ) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
-    let (r, main, launch) = {
+    let (workspace, main, launch) = {
         let db = s.db();
+        let workspace = read_workspace(&db, key)?;
+        let main = main_session(&db, key)?;
+        if main.home.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::refused(format!(
+                "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
+            )));
+        }
         let launch = if model.is_none() {
             Some(RoleLaunch::read(&db, key, profile)?)
         } else {
             None
         };
-        (read_workspace(&db, key)?, main_session(&db, key)?, launch)
+        (workspace, main.name, launch)
     };
+    let cwd = workspace_cwd(key, workspace.cwd.as_deref(), state.path())?;
     let model = match launch {
         Some(launch) => launch.launch(&s.env).await?,
-        None => model.map(str::to_owned),
+        None => model,
     };
-    let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
-        return Err(Error::refused(format!(
-            "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
-        )));
-    }
-    let cwd = workspace_cwd(key, r.cwd.as_deref(), state.path())?;
     Ok(Spawnable {
-        workspace: r,
-        main: main.name,
+        workspace,
+        main,
         cwd,
         model,
     })
@@ -273,7 +276,11 @@ pub async fn spawn_special(
     spec: &SpecialSpawn<'_>,
 ) -> Result<SpawnedSpecial, Error> {
     let profile = spec.profile;
-    let r = spawnable(s, key, profile, spec.model).await?;
+    let model = spec.model.map(|model| SessionModel {
+        model: model.to_owned(),
+        thinking: None,
+    });
+    let r = spawnable(s, key, profile, model).await?;
     let old = live_standing(&s.db(), key, profile)?;
     let who = profile.name();
     if let Some(old) = &old
@@ -319,6 +326,7 @@ pub async fn spawn_special(
                         brief: Some(brief),
                         model: model.as_ref().map(|m| m.model.as_str()),
                         model_effort: model.as_ref().and_then(|m| m.thinking.as_deref()),
+                        model_exact: model.is_some() && spec.model.is_none(),
                     },
                     now,
                 )?;

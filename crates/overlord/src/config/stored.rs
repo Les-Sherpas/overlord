@@ -979,7 +979,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Memory: embeddings".to_owned(),
         note: |_| {
-            "How records are searched by meaning. Local (the default) runs a small model on the CPU, downloaded once; API sends every indexed text to Mimic's /v1/embeddings; Off uses keywords only. With no model or key, search falls back to keywords.".to_owned()
+            "How records are searched by meaning. Local (the default) runs a small model on the CPU, downloaded once; API sends indexed text to the selected embedding provider; Off uses keywords only. With no model or key, search falls back to keywords.".to_owned()
         },
         options: &[
             StoredOption {
@@ -1008,7 +1008,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Memory: API embedding model".to_owned(),
         note: |_| {
-            "A raw Mimic embedding ID or a provider-qualified native embedding ID. Changing it embeds the workspace's records again at the next index pass.".to_owned()
+            "A raw Mimic embedding ID or a provider-qualified native embedding ID. The default uses Mimic's bundled model. Changing it embeds the workspace's records again at the next index pass.".to_owned()
         },
         when: Some((MEMORY_EMBEDDER, "api")),
         ..plain(

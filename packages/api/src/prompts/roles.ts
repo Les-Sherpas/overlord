@@ -34,6 +34,7 @@ import {
 import type {
   BlastRadiusV1,
   ConfirmV1,
+  EffortV1,
   PartChangeV1,
   PartKindV1,
   PartWrittenV1,
@@ -374,12 +375,31 @@ export function useCreatePart(project: string) {
   });
 }
 
-/** A role's model and effort as a write sets them; null follows the main session's. */
+/** A role's exact model and effort; null leaves that part of its configuration unset. */
 export type RoleModelChange = {
   readonly role: Profile;
   readonly model: string | null;
-  readonly effort: RoleModelV1["effort"];
+  readonly effort: string | null;
 };
+
+const LEGACY_ROLE_EFFORTS: readonly EffortV1[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "auto",
+];
+
+/** Keep the v1 enum readable by old clients; newer OMP values travel in the separate field. */
+function roleModelBody({ model, effort }: RoleModelChange): RoleModelBodyV1 {
+  const legacy = LEGACY_ROLE_EFFORTS.find((level) => level === effort) ?? null;
+  return effort === null || legacy !== null
+    ? { effort: legacy, model }
+    : { configuredEffort: effort, effort: null, model };
+}
 
 /**
  * Sets a role's model and effort: new sessions of the role start on them, live ones keep theirs. It changes no prompt,
@@ -391,11 +411,11 @@ export function useRoleModelWrite(project: string) {
   const queryKey = getApiRolesQueryKey({ query: { project } });
   return useMutation({
     mutationKey: queryKey,
-    mutationFn: async ({ role, ...body }: RoleModelChange): Promise<RoleModelV1> =>
+    mutationFn: async (change: RoleModelChange): Promise<RoleModelV1> =>
       (
         await putApiRolesByRoleModel({
-          body,
-          path: { role },
+          body: roleModelBody(change),
+          path: { role: change.role },
           query: { project },
           throwOnError: true,
         })

@@ -5,6 +5,8 @@ use super::*;
 use crate::daemon::boot::Pass;
 use crate::orchestrator::keep::{ORCHESTRATOR, StandingPass};
 use crate::role_models::{RoleModel, write_role_model};
+use crate::swarm::restore::restore_one;
+use crate::swarm::set_model::{LiveCatalog, SetModelOptions, restart_session, set_model};
 
 fn with_efforts(fx: &mut Fx, efforts: &Value) {
     let catalog = fx.world.state_dir().join("role-catalog.json");
@@ -73,15 +75,31 @@ async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_o
         .unwrap();
     pass.run(&fx.swarm).await.unwrap();
     let next = fx.special(Profile::Orchestrator).unwrap();
-    assert_eq!(
-        next.model.as_deref(),
-        Some("openrouter/other/new-model:super-fast")
-    );
+    assert_eq!(next.model.as_deref(), Some("openrouter/other/new-model"));
+    assert_eq!(next.model_effort.as_deref(), Some("super-fast"));
     let specs = fx.specs();
-    assert_eq!(
-        specs.last().unwrap()["model"],
-        "openrouter/other/new-model:super-fast"
-    );
+    let spec = specs.last().unwrap();
+    assert_eq!(spec["model"], "openrouter/other/new-model");
+    assert_eq!(spec["thinking"], "super-fast");
+
+    write_role_model(
+        &fx.db(),
+        KEY,
+        Profile::Orchestrator,
+        &RoleModel::default(),
+        T,
+    )
+    .unwrap();
+    fx.swarm
+        .host
+        .stop(next.pane.as_deref().unwrap())
+        .await
+        .unwrap();
+    restore_one(&fx.swarm, KEY, &next.name).await.unwrap();
+    let specs = fx.specs();
+    let restored = specs.last().unwrap();
+    assert_eq!(restored["model"], "openrouter/other/new-model");
+    assert_eq!(restored["thinking"], "super-fast");
 }
 
 #[tokio::test]
@@ -116,5 +134,90 @@ async fn the_orchestrator_starts_without_an_inherited_effort_its_model_does_not_
         .unwrap();
     let row = fx.special(Profile::Orchestrator).unwrap();
     assert_eq!(row.model.as_deref(), Some("p/none"));
-    assert_eq!(fx.specs().last().unwrap()["model"], "p/none");
+    assert_eq!(row.model_effort, None);
+    let specs = fx.specs();
+    let spec = specs.last().unwrap();
+    assert_eq!(spec["model"], "p/none");
+    assert!(spec["thinking"].is_null());
+}
+
+#[tokio::test]
+async fn sessions_leave_the_model_to_omp_when_nothing_is_configured() {
+    let fx = Fx::new();
+    {
+        let db = fx.db();
+        let lead = crate::store::sessions::main_session(&db, KEY).unwrap();
+        crate::store::sessions::set_model(&db, KEY, &lead.name, None).unwrap();
+        write_role_model(&db, KEY, Profile::Lead, &RoleModel::default(), T).unwrap();
+    }
+
+    crate::swarm::sessions_life::spawn_session(&fx.swarm, KEY, None)
+        .await
+        .unwrap();
+    StandingPass::new(ORCHESTRATOR)
+        .run(&fx.swarm)
+        .await
+        .unwrap();
+
+    let specs = fx.specs();
+    let [worker, orchestrator] = specs.as_slice() else {
+        panic!("expected a worker and an orchestrator launch, got {specs:?}");
+    };
+    for spec in [worker, orchestrator] {
+        assert!(spec["model"].is_null());
+        assert!(spec["thinking"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn forced_restart_uses_a_live_exact_model_switch_instead_of_stale_argv() {
+    let mut fx = Fx::new();
+    with_efforts(
+        &mut fx,
+        &json!({ "p/literal": ["high"], "p/literal:high": [] }),
+    );
+    StandingPass::new(ORCHESTRATOR)
+        .run(&fx.swarm)
+        .await
+        .unwrap();
+    let row = fx.special(Profile::Orchestrator).unwrap();
+    let pane = row.pane.unwrap();
+    let selector = "p/literal:high";
+    set_model(
+        &fx.swarm,
+        KEY,
+        &row.name,
+        selector,
+        &SetModelOptions {
+            catalog: Some(Arc::new(LiveCatalog {
+                env: fx.swarm.env.clone(),
+            })),
+            ..SetModelOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let rpc = Arc::clone(&fx.rpc);
+    restart_session(
+        &fx.swarm,
+        KEY,
+        &row.name,
+        None,
+        &SetModelOptions {
+            force: true,
+            stop: Some(Arc::new(move |_| {
+                rpc.lock().unwrap().sessions.get_mut(&pane).unwrap().running = false;
+                Ok(())
+            })),
+            ..SetModelOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let specs = fx.specs();
+    let spec = specs.last().unwrap();
+    assert_eq!(spec["model"], selector);
+    assert!(spec["thinking"].is_null());
 }

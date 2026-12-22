@@ -33,7 +33,7 @@ pub const PROMPTS: [&str; 3] = ["reply-draft", "scout-scan", "calendar-order"];
 const LEGACY_VOICE_ROW: &str = "prompt.voice";
 
 /// The model rows Vigie owns, in the order the page draws them.
-const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"];
+pub(crate) const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"];
 
 /// The delivery settings: where Vigie sends what it announces. They belong to the Vigie section.
 const DELIVERY_PREFIX: &str = "delivery.";

@@ -558,10 +558,11 @@ async fn close_home_never_closes_the_mains_and_says_what_happened() {
 #[tokio::test]
 async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good() {
     let original = "anthropic/claude-opus-5.5:low";
-    let live = "openai-codex/gpt-6.2-sol:persistent";
+    let live = "openai-codex/gpt-6.2-sol";
     let f = Fixture::new(|db| {
         crate::role_models::write_lead_selector(db, KEY, original, T0).unwrap();
-        crate::swarm::set_model::persist_model(db, KEY, "Lead", live).unwrap();
+        crate::store::sessions::write_model(db, KEY, "Lead", Some(live), Some("persistent"))
+            .unwrap();
     });
     let file = f.world.root().join("lead-session.jsonl");
     std::fs::write(&file, "{}\n").unwrap();
@@ -576,6 +577,7 @@ async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good(
     let spec = rpc.specs.last().unwrap();
     assert_eq!(spec["restore"], file);
     assert_eq!(spec["model"], live);
+    assert_eq!(spec["thinking"], "persistent");
     drop(rpc);
     assert_eq!(
         crate::role_models::lead_selector(&f.swarm.db(), KEY)

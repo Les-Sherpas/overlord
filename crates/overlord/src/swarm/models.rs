@@ -24,58 +24,56 @@ pub async fn fetch_catalog(env: &Env) -> Result<Vec<CatalogEntry>, Error> {
         .map_err(|e| Error::refused(e.to_string()))
 }
 
-/// Check a launch selector against OMP before committing a workspace or schedule to it. Do not accept a tail
-/// match: the caller passes the original selector to OMP, so another provider's matching suffix proves nothing.
+/// Check a launch selector before committing a workspace or schedule to it. A literal ID wins over a suffix;
+/// another provider's matching tail never proves that the requested model exists.
 pub(crate) async fn check_launch_selector(
     env: &Env,
     selector: &str,
 ) -> Result<SessionModel, Error> {
-    let entries: Vec<_> = fetch_catalog(env)
-        .await?
-        .into_iter()
-        .map(|entry| (entry.key(), entry.thinking))
-        .collect();
-    let (key, effort) = resolve_key(
-        entries
-            .iter()
-            .map(|(key, levels)| (key.as_str(), levels.as_slice())),
-        selector,
-    )
-    .map_err(|why| Error::refused(why.to_string()))?;
-    if key != selector
-        && !selector
-            .rsplit_once(':')
-            .is_some_and(|(base, _)| effort.is_some() && base == key)
-    {
-        return Err(Error::refused(format!(
-            "unknown model {}: no exact provider/id in OMP's catalog",
-            repr(selector)
-        )));
+    let picker = fetch_picker(env).await?;
+    if picker.contains_key(selector) {
+        return Ok(SessionModel {
+            model: selector.to_owned(),
+            thinking: None,
+        });
     }
-    let levels = entries
-        .iter()
-        .find(|(entry, _)| entry == key)
-        .map(|(_, levels)| levels.as_slice());
-    require_launch_model(key, effort, levels)?;
+    let (model, effort) = selector
+        .rsplit_once(':')
+        .filter(|(_, suffix)| !suffix.is_empty() && !suffix.contains('/'))
+        .map_or((selector, None), |(model, suffix)| (model, Some(suffix)));
+    let levels = picker.get(model).map(Vec::as_slice);
+    let effort = effort.and_then(|suffix| {
+        if suffix == "inherit" {
+            return None;
+        }
+        if levels.is_some_and(|levels| levels.iter().any(|level| level == suffix)) {
+            return Some(suffix);
+        }
+        let canonical = crate::model::thinking::ThinkingLevel::parse(suffix)
+            .map_or(suffix, |legacy| legacy.name());
+        (canonical != "inherit").then_some(canonical)
+    });
+    require_launch_model(model, effort, levels)?;
     Ok(SessionModel {
-        model: key.to_owned(),
-        thinking: effort
-            .filter(|level| *level != "inherit")
-            .map(str::to_owned),
+        model: model.to_owned(),
+        thinking: effort.map(str::to_owned),
     })
 }
 
 /// Verify a stored model and effort independently. A literal `id:effort` must never stand in for `id`.
 pub(crate) async fn check_launch_choice(env: &Env, choice: &SessionModel) -> Result<(), Error> {
-    let entry = fetch_catalog(env)
-        .await?
-        .into_iter()
-        .find(|entry| entry.key() == choice.model);
+    let picker = fetch_picker(env).await?;
     require_launch_model(
         &choice.model,
         choice.thinking.as_deref(),
-        entry.as_ref().map(|entry| entry.thinking.as_slice()),
+        picker.get(&choice.model).map(Vec::as_slice),
     )
+}
+
+pub(super) async fn fetch_picker(env: &Env) -> Result<Catalog, Error> {
+    catalog::load_picker_catalog(env)
+        .await
+        .map_err(|e| Error::refused(e.to_string()))
 }
 
 fn require_launch_model(
@@ -90,7 +88,6 @@ fn require_launch_model(
         )));
     };
     if let Some(effort) = effort
-        && !matches!(effort, "auto" | "inherit" | "off")
         && !levels.iter().any(|level| level == effort)
     {
         return Err(Error::refused(format!(
@@ -148,10 +145,14 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
 /// Resolve once from the same OMP listing that validates the selector.
 pub(super) fn resolve_enabled(model: &str, enabled: &Catalog) -> Result<SessionModel, Error> {
     let (key, level) = catalog_key(model, enabled)?;
-    Ok(SessionModel {
+    Ok(resolved_choice(key, level))
+}
+
+fn resolved_choice(key: &str, level: Option<&str>) -> SessionModel {
+    SessionModel {
         model: key.to_owned(),
         thinking: level.filter(|level| *level != "inherit").map(str::to_owned),
-    })
+    }
 }
 
 /// What a swarm verb resolves a selector to and records in a session file; tests replace both.
@@ -162,7 +163,7 @@ pub trait SessionModels: Send + Sync + std::fmt::Debug {
     fn record(&self, session: &Path, want: &SessionModel, now: f64) -> Result<Vec<String>, Error>;
 }
 
-/// The real ones: the catalog [`catalog::load`] reads in `env`, [`record_model`] on the file.
+/// Resolve against OMP's picker options and record the choice on the session file.
 #[derive(Debug, Clone)]
 pub struct CatalogModels {
     pub env: Env,
@@ -174,12 +175,17 @@ impl SessionModels for CatalogModels {
             let cannot = |why: &dyn std::fmt::Display| {
                 Error::refused(format!("cannot run {}: {why}", Value::from(selector)))
             };
-            let all = catalog::load(&self.env).await.map_err(|e| cannot(&e))?;
-            let resolved = catalog::resolve(&all, selector).map_err(|e| cannot(&e))?;
-            Ok(SessionModel {
-                model: format!("{}/{}", resolved.provider, resolved.id),
-                thinking: resolved.level.filter(|level| level != "inherit"),
-            })
+            let picker = catalog::load_picker_catalog(&self.env)
+                .await
+                .map_err(|e| cannot(&e))?;
+            let (key, level) = resolve_key(
+                picker
+                    .iter()
+                    .map(|(key, levels)| (key.as_str(), levels.as_slice())),
+                selector,
+            )
+            .map_err(|e| cannot(&e))?;
+            Ok(resolved_choice(key, level))
         })
     }
 

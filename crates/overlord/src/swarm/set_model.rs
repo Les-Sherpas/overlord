@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::{Catalog, enabled_models, fetch_catalog, resolve_enabled};
+use super::models::{Catalog, fetch_picker, resolve_enabled};
 use super::panes::session_dir;
 use super::restore::restore_one;
 use crate::future::BoxFuture;
@@ -27,7 +27,7 @@ use crate::session_host::{AgentProcess, Launch, PROGRAM, agent_pid, argv_model, 
 use crate::store::overrides::drop_override;
 use crate::store::sessions;
 use crate::store::sessions::{
-    is_member, main_session, read_session, session_load, standing_sessions,
+    RecordedModel, Session, is_member, main_session, read_session, session_load, standing_sessions,
 };
 
 /// Seconds a launch on a session file that is missing gets, before one fresh retry: the agent exits at once on it.
@@ -54,7 +54,7 @@ pub trait CatalogSource: Send + Sync + std::fmt::Debug {
     fn catalog(&self) -> BoxFuture<'_, Catalog>;
 }
 
-/// The enabled catalog Overlord's providers serve (`enabled_models(fetch_catalog(env))`).
+/// The enabled models and the efforts offered in OMP's picker.
 #[derive(Debug, Clone)]
 pub struct LiveCatalog {
     pub env: Env,
@@ -62,10 +62,7 @@ pub struct LiveCatalog {
 
 impl CatalogSource for LiveCatalog {
     fn catalog(&self) -> BoxFuture<'_, Catalog> {
-        Box::pin(async move {
-            let all = fetch_catalog(&self.env).await?;
-            Ok(enabled_models(&all))
-        })
+        Box::pin(fetch_picker(&self.env))
     }
 }
 
@@ -137,17 +134,22 @@ fn relaunch_target(db: &Db, key: &str, name: &str, now: f64) -> Result<Target, E
     })
 }
 
-/// Store `model` where `restore` and the spawn verbs read it back. An empty `model` stores none, so the row inherits the
-/// workspace's again. A name with no row (the main session without an `sessions` row) stores nothing.
-pub fn persist_model(db: &Db, key: &str, name: &str, model: &str) -> Result<(), Error> {
-    let model = Some(model).filter(|m| !m.is_empty());
-    sessions::set_model(db, key, name, model)
-}
-
-/// Store `record` on the row when the relaunch records a model: a relaunch that records nothing (`keep`, a temporary
-/// override, a plain restart) leaves the row alone.
-fn record_model(s: &Swarm, key: &str, name: &str, record: Option<&str>) -> Result<(), Error> {
-    record.map_or(Ok(()), |model| persist_model(&s.db(), key, name, model))
+/// A relaunch that records nothing (`keep`, a temporary override, a plain restart) leaves the row alone.
+fn record_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    record: Option<RecordedModel<'_>>,
+) -> Result<(), Error> {
+    match record {
+        Some(RecordedModel::Exact { model, effort }) => {
+            sessions::write_model(&s.db(), key, name, Some(model), effort)
+        }
+        Some(RecordedModel::Legacy(model)) => {
+            sessions::set_model(&s.db(), key, name, Some(model).filter(|m| !m.is_empty()))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Wait for the relaunched agent on `session` and `model`, `timeout` seconds from its start.
@@ -155,29 +157,30 @@ async fn await_relaunch(
     s: &Swarm,
     pane: &str,
     session: Option<&str>,
-    model: &str,
+    model: Option<&SessionModel>,
     timeout: f64,
 ) -> Result<AgentProcess, Error> {
     let deadline = s.now() + timeout;
     loop {
-        let back = agent_pid(s.host.as_ref(), pane).await?;
-        let argv = back.as_ref().map_or_default(|b| b.argv.clone());
-        if let Some(back) = back
-            && session.is_none_or(|session| argv.iter().any(|a| a == session))
-            && (model.is_empty() || argv.iter().any(|a| a == model))
-        {
-            return Ok(back);
-        }
+        let back = match agent_pid(s.host.as_ref(), pane).await? {
+            Some(back)
+                if session.is_none_or(|session| back.argv.iter().any(|a| a == session))
+                    && model.is_none_or(|m| {
+                        argv_value(&back.argv, "--model") == Some(m.model.as_str())
+                            && argv_value(&back.argv, "--thinking") == m.thinking.as_deref()
+                    }) =>
+            {
+                return Ok(back);
+            }
+            back => back,
+        };
         if s.now() >= deadline {
             return Err(Error::refused(format!(
                 "the agent did not come back in {pane} on {} within {}s (foreground argv {})",
-                if model.is_empty() {
-                    "the default model"
-                } else {
-                    model
-                },
+                model.map_or_else(|| "the default model".to_owned(), SessionModel::label),
                 js_number(timeout),
-                serde_json::to_string(&argv).unwrap_or_default()
+                serde_json::to_string(back.as_ref().map_or(&[][..], |b| b.argv.as_slice()))
+                    .unwrap_or_default()
             )));
         }
         s.clock.sleep(Duration::from_secs(1)).await;
@@ -195,6 +198,22 @@ enum Recording {
     Keep,
 }
 
+impl Recording {
+    fn choice<'a>(
+        self,
+        requested: Option<&'a str>,
+        resolved: Option<&'a SessionModel>,
+    ) -> Option<RecordedModel<'a>> {
+        if self != Self::Model {
+            return None;
+        }
+        requested.map(|model| match resolved {
+            Some(choice) if !model.is_empty() => RecordedModel::from(choice),
+            _ => RecordedModel::Legacy(model),
+        })
+    }
+}
+
 /// The session has no agent to stop: its home is gone or runs no child. Record the model (unless the move is
 /// [`Recording::Temporary`] or [`Recording::Keep`]), then bring it back as a restore pass would (`restore_one`).
 /// Refused when it still cannot start, with the model recorded all the same.
@@ -204,14 +223,10 @@ async fn bring_back(
     name: &str,
     model: &str,
     recording: Recording,
+    resolved: Option<&SessionModel>,
     why: &str,
 ) -> Result<Value, Error> {
-    record_model(
-        s,
-        key,
-        name,
-        (recording == Recording::Model).then_some(model),
-    )?;
+    record_model(s, key, name, recording.choice(Some(model), resolved))?;
     let out = match restore_one(s, key, name).await {
         Ok(out) => out,
         Err(Error::Refused { message, .. }) => {
@@ -297,13 +312,13 @@ async fn live_target(
     let Some(pane_id) = pane_id else {
         let why = format!("{name} has no pane recorded");
         return Ok(Live::Back(
-            bring_back(s, key, name, model, recording, &why).await?,
+            bring_back(s, key, name, model, recording, named.as_ref(), &why).await?,
         ));
     };
     let Some(pane) = s.host.status(&pane_id).await? else {
         let why = format!("{name}'s pane {pane_id} is gone");
         return Ok(Live::Back(
-            bring_back(s, key, name, model, recording, &why).await?,
+            bring_back(s, key, name, model, recording, named.as_ref(), &why).await?,
         ));
     };
     if s.host.is_main(&pane).await? {
@@ -331,19 +346,16 @@ struct Running<'a> {
     pid: u32,
 }
 
-/// Switch the running agent to `want` (`launched`, by its id) without stopping it, and record `model` on its row.
+/// Switch the running agent without stopping it, and record a permanent selection as separate fields.
 async fn switch_in_place(
     s: &Swarm,
     run: &Running<'_>,
-    model: &str,
-    launched: &str,
     want: &SessionModel,
-    temporary: bool,
+    record: Option<RecordedModel<'_>>,
 ) -> Result<Value, Error> {
     s.host.switch_model(&run.pane_id, want).await?;
-    if !temporary {
-        persist_model(&s.db(), run.key, run.name, model)?;
-    }
+    record_model(s, run.key, run.name, record)?;
+    let launched = want.label();
     tracing::info!(
         "set-model {} in {} switched to {launched} in place, pid {}",
         run.name,
@@ -360,16 +372,16 @@ async fn switch_in_place(
     }))
 }
 
-/// Stop the running agent and start it again on its session and `launched`, recording `record` on its row.
+/// Stop the running agent and start it again on its session, recording a permanent selection on its row.
 async fn stop_and_relaunch(
     s: &Swarm,
     run: &Running<'_>,
-    launch: &SessionModel,
-    want: Option<&SessionModel>,
-    record: Option<&str>,
-    timeout: f64,
-    stop: &StopFn,
+    launch: Option<&SessionModel>,
+    record: Option<RecordedModel<'_>>,
+    options: &SetModelOptions,
 ) -> Result<Value, Error> {
+    let timeout = options.timeout.unwrap_or_else(stop_timeout);
+    let stop = options.stop.as_deref().unwrap_or(&sigterm);
     if !stop_and_wait(s, &run.pane_id, run.pid, timeout, stop).await? {
         return Err(Error::refused(format!(
             "the agent pid {} in {} did not exit within {}s after SIGTERM; nothing relaunched, and it may still be running",
@@ -387,8 +399,8 @@ async fn stop_and_relaunch(
         pane: &run.pane_id,
         session: &run.session,
     };
-    let (back, recorded) = relaunch(s, &seat, launch, timeout, want).await?;
-    let launched = &launch.model;
+    let (back, recorded) = relaunch(s, &seat, launch, timeout).await?;
+    let launched = launch.map_or_else(String::new, SessionModel::label);
     tracing::info!(
         "set-model {} in {} to {}, pid {}",
         run.name,
@@ -396,7 +408,7 @@ async fn stop_and_relaunch(
         if launched.is_empty() {
             "default"
         } else {
-            launched
+            &launched
         },
         back.pid
     );
@@ -444,7 +456,7 @@ async fn relaunch_model(
     let pid = running.as_ref().map(|r| r.pid);
     if program.is_none() && pid.is_none() {
         let why = format!("no agent runs in {pane_id}");
-        return bring_back(s, key, name, model, recording, &why).await;
+        return bring_back(s, key, name, model, recording, named.as_ref(), &why).await;
     }
     let (Some(session), Some(pid), true) = (
         session.clone().filter(|s| !s.is_empty()),
@@ -467,33 +479,19 @@ async fn relaunch_model(
         pid,
     };
     let launch = if keep {
-        running
-            .as_ref()
-            .and_then(|r| argv_selection(&r.argv))
-            .unwrap_or_else(|| legacy_selection(model.to_owned()))
-    } else if model.is_empty() {
-        // No model of its own: it runs on the one it inherits, not on the agent's default.
-        inherited_model(s, key, name, &run.target)
-            .await?
-            .unwrap_or_default()
+        match running.as_ref().and_then(|r| argv_selection(&r.argv)) {
+            Some(choice) => resolve_argv_model(s, choice).await.map(Some)?,
+            None if model.is_empty() => None,
+            None => requested_model(s, key, name, &run.target, model, named).await?,
+        }
     } else {
-        legacy_selection(model.to_owned())
+        requested_model(s, key, name, &run.target, model, named).await?
     };
-    let want = resolve_launch(s, &launch, named.filter(|_| launch.model == model)).await?;
-    if !keep && let Some(want) = &want {
-        return switch_in_place(s, &run, model, &launch.model, want, temporary).await;
+    let record = recording.choice(Some(model), launch.as_ref());
+    if !keep && let Some(want) = &launch {
+        return switch_in_place(s, &run, want, record).await;
     }
-    let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
-    stop_and_relaunch(
-        s,
-        &run,
-        &launch,
-        want.as_ref(),
-        if keep || temporary { None } else { Some(model) },
-        options.timeout.unwrap_or_else(stop_timeout),
-        stop.as_ref(),
-    )
-    .await
+    stop_and_relaunch(s, &run, launch.as_ref(), record, options).await
 }
 
 /// Switch through OMP and clear a previously recorded temporary fallback on a manual switch.
@@ -519,7 +517,7 @@ async fn inherited_model(
     key: &str,
     name: &str,
     t: &Target,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<SessionModel>, Error> {
     let launch = {
         let db = s.db();
         let role = match t.profile {
@@ -533,19 +531,89 @@ async fn inherited_model(
     launch.launch(&s.env).await
 }
 
-/// The model `restore` would start `name` on: its own row's, else the one it inherits.
-async fn recorded_model(s: &Swarm, key: &str, name: &str, t: &Target) -> Result<String, Error> {
-    let mine = {
+async fn requested_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    target: &Target,
+    model: &str,
+    named: Option<SessionModel>,
+) -> Result<Option<SessionModel>, Error> {
+    match named {
+        Some(choice) => Ok(Some(choice)),
+        None if model.is_empty() => inherited_model(s, key, name, target).await,
+        None => s.models.resolve(model).await.map(Some),
+    }
+}
+
+fn argv_selection(argv: &[String]) -> Option<SessionModel> {
+    Some(SessionModel {
+        model: argv_model(argv)?,
+        thinking: argv_value(argv, "--thinking").map(str::to_owned),
+    })
+}
+
+async fn resolve_argv_model(s: &Swarm, choice: SessionModel) -> Result<SessionModel, Error> {
+    // Older launches encoded effort in the selector. A separately supplied effort makes the ID opaque.
+    if choice.thinking.is_none()
+        && choice
+            .model
+            .rsplit_once(':')
+            .is_some_and(|(_, tail)| !tail.contains('/'))
+    {
+        s.models.resolve(&choice.model).await
+    } else {
+        Ok(choice)
+    }
+}
+
+/// A saved exact choice tracks live switches that do not rewrite the running process's argv. A legacy row still
+/// yields to the running agent's arguments when they name a model, and a row without a model inherits its role.
+async fn restart_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    target: &Target,
+    running: Option<&AgentProcess>,
+) -> Result<Option<SessionModel>, Error> {
+    let row = {
         let db = s.db();
-        match t.profile {
-            None => session_load(&db, key, name, s.now())?.session.model,
-            Some(_) => read_session(&db, key, name)?.and_then(|a| a.model),
+        match target.profile {
+            None => Some(session_load(&db, key, name, s.now())?.session),
+            Some(_) => read_session(&db, key, name)?,
         }
     };
-    Ok(match mine {
-        Some(mine) => mine,
-        None => inherited_model(s, key, name, t).await?.unwrap_or_default(),
-    })
+    let recorded = row.and_then(
+        |Session {
+             model,
+             model_effort,
+             model_exact,
+             ..
+         }| {
+            let exact = model_exact || model_effort.is_some();
+            model.map(|model| {
+                (
+                    SessionModel {
+                        model,
+                        thinking: model_effort,
+                    },
+                    exact,
+                )
+            })
+        },
+    );
+    let legacy = match recorded {
+        Some((choice, true)) => return Ok(Some(choice)),
+        Some((choice, false)) => Some(choice),
+        None => None,
+    };
+    if let Some(choice) = running.and_then(|r| argv_selection(&r.argv)) {
+        return resolve_argv_model(s, choice).await.map(Some);
+    }
+    match legacy {
+        Some(choice) => s.models.resolve(&choice.model).await.map(Some),
+        None => inherited_model(s, key, name, target).await,
+    }
 }
 
 /// `overlord session restart`: relaunch a session whose agent is gone on the recorded session. A pane where a session
@@ -604,29 +672,12 @@ pub async fn restart_session(
             session,
             pid: running.pid,
         };
-        // A model of none relaunches it on the one it runs now, recording nothing.
-        let launched = match model {
-            Some("") => inherited_model(s, key, name, &run.target)
-                .await?
-                .unwrap_or_default(),
-            Some(m) => m.to_owned(),
-            None => match argv_model(&running.argv) {
-                Some(model) => model,
-                None => recorded_model(s, key, name, &run.target).await?,
-            },
+        let launch = match model {
+            Some(model) => requested_model(s, key, name, &run.target, model, named).await?,
+            None => restart_model(s, key, name, &run.target, Some(&running)).await?,
         };
-        let want = resolve_launch(s, &launch, named).await?;
-        let stop: Arc<StopFn> = options.stop.clone().unwrap_or_else(|| Arc::new(sigterm));
-        return stop_and_relaunch(
-            s,
-            &run,
-            &launch,
-            want.as_ref(),
-            model,
-            options.timeout.unwrap_or_else(stop_timeout),
-            stop.as_ref(),
-        )
-        .await;
+        let record = recording.choice(model, launch.as_ref());
+        return stop_and_relaunch(s, &run, launch.as_ref(), record, options).await;
     }
     let session = match session {
         Some(session) => Some(session),
@@ -637,15 +688,12 @@ pub async fn restart_session(
             "no session recorded for {name}; nothing to restore"
         )));
     };
-    let launched = match model {
-        Some("") => inherited_model(s, key, name, &target)
-            .await?
-            .unwrap_or_default(),
-        Some(m) => m.to_owned(),
-        None => recorded_model(s, key, name, &target).await?,
+    let launch = match model {
+        Some(model) => requested_model(s, key, name, &target, model, named).await?,
+        None => restart_model(s, key, name, &target, None).await?,
     };
-    let want = resolve_launch(s, &launch, named).await?;
-    record_model(s, key, name, model)?;
+    let launch = launch.as_ref();
+    record_model(s, key, name, recording.choice(model, launch))?;
     let timeout = options.timeout.unwrap_or_else(stop_timeout);
     let seat = Seat {
         key,
@@ -654,8 +702,8 @@ pub async fn restart_session(
         pane: &pane_id,
         session: &session,
     };
-    let (back, recorded) = relaunch(s, &seat, &launch, timeout, want.as_ref()).await?;
-    let launched = &launch.model;
+    let (back, recorded) = relaunch(s, &seat, launch, timeout).await?;
+    let launched = launch.map_or_else(String::new, SessionModel::label);
     tracing::info!(
         "restart {name} in {pane_id} on {}, pid {}",
         if launched.is_empty() {
@@ -673,21 +721,6 @@ pub async fn restart_session(
         "pid": back.pid,
         "recorded": recorded,
     }))
-}
-
-/// Reuse the validated name, otherwise resolve an inherited or recorded selector before anything stops.
-async fn resolve_launch(
-    s: &Swarm,
-    launch: &SessionModel,
-    named: Option<SessionModel>,
-) -> Result<Option<SessionModel>, Error> {
-    if named.is_some() || launch.model.is_empty() {
-        return Ok(named);
-    }
-    if launch.thinking.is_some() {
-        return Ok(Some(launch.clone()));
-    }
-    Ok(Some(s.models.resolve(&launch.model).await?))
 }
 
 /// Tell the main session when a launch went wrong where the panel cannot see it: each failed launch is one call, told
@@ -722,14 +755,13 @@ struct Seat<'a> {
 }
 
 /// Start the agent on the seat's session and `model` in its pane, no agent having the session open, and wait for it.
-/// The session first records `want`, so a later resume of it without `--model` runs that model. One it cannot record
+/// The session first records the selection, so a later resume of it without `--model` runs that model. One it cannot record
 /// still gets its agent, then the call fails, naming that risk.
 async fn relaunch(
     s: &Swarm,
     seat: &Seat<'_>,
-    selection: &SessionModel,
+    selection: Option<&SessionModel>,
     timeout: f64,
-    want: Option<&SessionModel>,
 ) -> Result<(AgentProcess, Vec<String>), Error> {
     let Seat {
         key,
@@ -741,8 +773,7 @@ async fn relaunch(
     // The agent writes no session file before its first assistant message, so a session path can name a file that was
     // never there: nothing can resume from it, and it has no model to record.
     let missing = !Path::new(session).exists();
-    let model = selection.model.as_str();
-    let recorded = match want {
+    let recorded = match selection {
         Some(want) if !missing => s.models.record(Path::new(session), want, s.now()),
         _ => Ok(Vec::new()),
     };
@@ -757,7 +788,7 @@ async fn relaunch(
     } else {
         timeout
     };
-    let back = match await_relaunch(s, pane, Some(session), model, window).await {
+    let back = match await_relaunch(s, pane, Some(session), selection, window).await {
         Ok(back) => back,
         Err(e) if !missing => {
             alert_launch(s, key, name, pane, e.message()).await;
@@ -773,7 +804,7 @@ async fn relaunch(
                 &start_launch(s, key, name, target, selection, None)?,
             )
             .await?;
-            match await_relaunch(s, pane, None, model, timeout).await {
+            match await_relaunch(s, pane, None, selection, timeout).await {
                 Ok(back) => back,
                 Err(again) => {
                     alert_launch(s, key, name, pane, again.message()).await;
@@ -786,11 +817,7 @@ async fn relaunch(
         Ok(recorded) => Ok((back, recorded)),
         Err(e) => Err(Error::refused(format!(
             "{name} runs {} again (pid {}), but {session} does not record it ({}): its next resume runs the model the session last recorded",
-            if model.is_empty() {
-                "the default model"
-            } else {
-                model
-            },
+            selection.map_or_else(|| "the default model".to_owned(), SessionModel::label),
             back.pid,
             e.message()
         ))),
@@ -815,7 +842,7 @@ fn start_launch(
     key: &str,
     name: &str,
     target: &Target,
-    selection: &SessionModel,
+    selection: Option<&SessionModel>,
     session: Option<&str>,
 ) -> Result<Launch, Error> {
     let state = s.state_dir()?;
@@ -842,8 +869,8 @@ fn start_launch(
             profile: Some(target.session_profile()),
             main: false,
             brief: brief.as_deref(),
-            model: (!selection.model.is_empty()).then(|| selection.model.clone()),
-            thinking: selection.thinking.clone(),
+            model: selection.map(|selection| selection.model.clone()),
+            thinking: selection.and_then(|selection| selection.thinking.clone()),
             cwd,
             restore: session.map(str::to_owned),
         },

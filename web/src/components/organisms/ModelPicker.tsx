@@ -147,17 +147,24 @@ type InputAttrs = {
 type Choice =
   | {
       readonly fallback: string;
-      readonly onPick: (model: string | null) => void;
+      readonly explicitEffort: string | null;
       /** A role can override effort without overriding its inherited model. */
-      readonly inherited?: {
-        readonly model: string | null;
-        readonly onPick: (effort: string | null) => void;
-      };
+      readonly inherited: { readonly model: string | null };
+      readonly onPickPair: (model: string | null, effort: string | null) => void;
+    }
+  | {
+      readonly fallback?: string;
+      readonly onPick: (model: string | null) => void;
+      readonly explicitEffort?: undefined;
+      readonly inherited?: undefined;
+      readonly onPickPair?: undefined;
     }
   | {
       readonly fallback?: undefined;
       readonly onPick: (model: string) => void;
+      readonly explicitEffort?: undefined;
       readonly inherited?: undefined;
+      readonly onPickPair?: undefined;
     };
 
 /** Search is transient. A change to a model which cannot keep a saved effort waits for an explicit new choice. */
@@ -167,7 +174,6 @@ export function ModelPicker({
   efforts,
   pending = false,
   value,
-  explicitEffort,
   disabled = false,
   className,
   effortUnsetLabel = "No override",
@@ -181,8 +187,6 @@ export function ModelPicker({
   readonly efforts?: ModelEfforts | undefined;
   readonly pending?: boolean;
   readonly value: string | null;
-  /** Roles persist the same choice in two fields instead of a suffixed selector. */
-  readonly explicitEffort?: string | null;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly effortUnsetLabel?: string;
@@ -190,7 +194,8 @@ export function ModelPicker({
   readonly unforced?: readonly string[] | undefined;
   readonly onDraftChange?: (pending: boolean) => void;
 } & Choice) {
-  const { fallback, inherited } = choice;
+  const { fallback, inherited, explicitEffort } = choice;
+  const separate = choice.onPickPair !== undefined;
   const offLabel = "Off: never fall back";
   const id = useId();
   const fieldId = attrs.id ?? id;
@@ -214,7 +219,7 @@ export function ModelPicker({
       ? (efforts[effective] ?? NO_LEVELS)
       : undefined;
   const conflicting =
-    effective === undefined || effective === null
+    separate || effective === undefined || effective === null
       ? undefined
       : levels?.filter((level) => listed?.includes(modelSelection(effective, level)) === true);
   const known = model !== null && (model === off || listed?.includes(model) === true);
@@ -245,19 +250,22 @@ export function ModelPicker({
       key !== off &&
       listed?.includes(key) === true &&
       efforts?.[key]?.includes(level) === true &&
-      !listed.includes(modelSelection(key, level))
+      (separate || !listed.includes(modelSelection(key, level)))
     );
   };
   const pick = (next: string | null, level: string | null) => {
     if (disabled || (level !== null && !available(next, level))) {
       return;
     }
-    if (next === null) {
-      if (inherited !== undefined) {
-        if (value !== null || level !== effort) {
-          inherited.onPick(level);
-        }
-      } else if (choice.fallback !== undefined && value !== null) {
+    if (choice.onPickPair !== undefined) {
+      if (
+        (next === null || listed?.includes(next) === true) &&
+        (next !== value || level !== effort)
+      ) {
+        choice.onPickPair(next, level);
+      }
+    } else if (next === null) {
+      if (choice.fallback !== undefined && value !== null) {
         choice.onPick(null);
       }
     } else if (next === off || listed?.includes(next) === true) {
@@ -373,7 +381,9 @@ export function ModelPicker({
         unsetLabel={changing ? undefined : effortUnsetLabel}
         value={effort}
       />
-      {!changing && canEditEffort && levels?.length === 0 && effort !== null ? (
+      {!changing &&
+      effort !== null &&
+      (canEditEffort ? levels?.length === 0 : separate && saved.model === null) ? (
         <Button
           className="self-start"
           disabled={disabled}

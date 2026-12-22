@@ -413,16 +413,24 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
 /// writes it, then read back as a reload reads it: the value written, marked changed.
 #[tokio::test]
 async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a_reload() {
-    let a = api(Setup::default());
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":[],"q/b":[],"mimic/one":["high"]}}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
     let cases = [
         ("processes.enabled", "on", "on"),
         ("memory.backend", "hindsight", "hindsight"),
         ("supervisor.no-turn-seconds", "700", "700"),
-        (
-            "navigator.model",
-            "mimic/claude-opus-5-5",
-            "mimic/claude-opus-5-5",
-        ),
+        ("navigator.model", "mimic/one:high", "mimic/one:high"),
         ("vocab.session", "knight", "knight"),
         (
             "merge.conventional-owners",
@@ -1180,6 +1188,47 @@ async fn models_lists_exact_picker_levels_and_reads_the_catalog_once_a_minute() 
     a.clock.advance(Duration::from_secs(61));
     a.call(Method::GET, "/models", None, false).await;
     assert_eq!(*a.catalog_reads.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effort() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":["off","low"],"q/b":[],"mimic/one":["auto","high"]},"no_tools":["q/b"]}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
+    let cases = [
+        ("navigator.model", "p/a:batch:low", "p/a:batch:off"),
+        ("schedules.model", "mimic/one:auto", "mimic/one:low"),
+        ("model.fallback", "p/a:batch:off", "missing/provider:off"),
+        ("watchers.model", "mimic/one:high", "mimic/one:auto"),
+        ("watchers.model", "mimic/one:high", "q/b"),
+    ];
+    for (id, valid, invalid) in cases {
+        let path = format!("/settings/{id}?{}", p());
+        let stored = a
+            .call(Method::PUT, &path, Some(json!({"value": valid})), true)
+            .await;
+        assert_eq!(stored.status, StatusCode::OK, "{id}: {}", stored.text);
+        let refused = a
+            .call(Method::PUT, &path, Some(json!({"value": invalid})), true)
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{id}: {}",
+            refused.text
+        );
+        assert_eq!(row_of(&a.list().await, id)["value"], valid, "{id}");
+    }
 }
 
 #[tokio::test]

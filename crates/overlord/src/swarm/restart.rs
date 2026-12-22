@@ -21,7 +21,7 @@ use crate::config::stored::{
 };
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{self, assert_session, main_session, read_session};
 use crate::store::stored::stored_int;
@@ -285,14 +285,15 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         tracing::info!("reload {key}: {main} was told /mcp reload");
         return Ok(json!({ "main": main, "session": file, "reloaded": "mcp" }));
     }
-    let (workspace, model) = {
+    let (workspace, recorded) = {
         let db = s.db();
-        let workspace = read_workspace(&db, key)?;
-        let model = match sessions::main_model(&db, key)? {
-            Some((model, _)) => Some(model),
-            None => launch_choice(&db, key, Profile::Lead)?,
-        };
-        (workspace, model)
+        (read_workspace(&db, key)?, sessions::main_model(&db, key)?)
+    };
+    let model = if let Some((model, _)) = recorded {
+        Some(model)
+    } else {
+        let launch = RoleLaunch::read(&s.db(), key, Profile::Lead)?;
+        launch.launch(&s.env).await?
     };
     let cwd = workspace_cwd(key, workspace.cwd.as_deref(), s.state_dir()?.path())?;
     if let Some(refused) = s.host.stop_for_relaunch(&main).await? {

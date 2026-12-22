@@ -32,7 +32,11 @@ fn with_schedule_catalog(fx: &mut Fx) {
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
             {"provider":"openai-codex","id":"gpt-6.2-sol:auto"},
             {"provider":"openrouter","id":"deepseek/deepseek-v4.1-flash-1017"}
-        ]}"#,
+        ],"efforts":{
+            "openai-codex/gpt-6.2-sol":["persistent","auto"],
+            "openai-codex/gpt-6.2-sol:auto":[],
+            "openrouter/deepseek/deepseek-v4.1-flash-1017":[]
+        }}"#,
     )
     .unwrap();
     fx.swarm.env = fx
@@ -208,7 +212,7 @@ async fn a_schedule_without_a_model_uses_the_roles_provider_and_effort_at_run_ti
         Profile::Documentalist,
         &crate::role_models::RoleModel {
             model: Some("openai-codex/gpt-6.2-sol".to_owned()),
-            effort: Some(crate::model::thinking::ThinkingLevel::Auto),
+            effort: Some("auto".to_owned()),
         },
         T,
     )
@@ -226,7 +230,7 @@ async fn the_queued_schedule_refuses_a_model_whose_effort_went_away_without_star
     let payload = run_now(&fx, "digest").await;
     std::fs::write(
         fx.world.root().join("schedule-models.json"),
-        r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["high"]}]}"#,
+        r#"{"efforts":{"openai-codex/gpt-6.2-sol":["high"]}}"#,
     )
     .unwrap();
 
