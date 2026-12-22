@@ -69,6 +69,20 @@ describe("historyDays", () => {
     expect(run.span).toBe(`${clockOf(second.at)}–${clockOf(first.at)}`);
   });
 
+  it.each([
+    { kept: [8, 7], state: "still present" },
+    { kept: [9, 8], state: "clipped" },
+  ])("gives a split run's existing key to only one part when its anchor is $state", ({ kept }) => {
+    const routine = (id: number) => entry({ id, tier: "routine" });
+    const first = historyDays([routine(8), routine(7)]);
+    const older = [routine(5), routine(4)];
+    const extended = historyDays([routine(8), routine(7), ...older], first);
+    const split = historyDays([...kept.map(routine), entry({ id: 6 }), ...older], extended);
+    const runs = split[0]?.rows.filter((row) => row.kind === "run");
+    expect(runs?.map((row) => row.entries.map(({ id }) => id))).toEqual([kept, [5, 4]]);
+    expect(runs?.map((row) => row.key)).toEqual([7, 4]);
+  });
+
   it("draws a lone routine entry on its own, and never folds a run across a day", () => {
     const rows = historyDays([entry({ id: 2, tier: "routine" }), entry({ id: 1 })])[0]?.rows;
     expect(rows?.map((r) => r.kind)).toEqual(["entry", "entry"]);

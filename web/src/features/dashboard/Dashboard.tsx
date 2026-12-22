@@ -413,9 +413,7 @@ export function Dashboard() {
       for (const cell of cells ?? []) {
         if (byRef.has(cell.ref)) {
           placed[cell.ref] = cell;
-        } else {
-          // A hidden card is not drawn, but its saved rectangle still belongs to it.
-          reserved.push(cell.col + cell.w > COLUMNS ? { ref: cell.ref, ...inGrid(cell) } : cell);
+          continue;
         }
         // Hidden cards keep their cells; a lens missing from a successful inventory no longer owns one.
         if (cell.ref.startsWith("lens:") && lensRefs?.has(cell.ref) === false) {
