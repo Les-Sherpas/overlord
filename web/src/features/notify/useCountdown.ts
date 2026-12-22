@@ -67,14 +67,28 @@ export function useCountdown({
   const bank = memory ?? drawn;
   const [elapsed, setElapsed] = useState(0);
   const done = useEffectEvent(onDone);
-  // Cleanups run before effects: the timer below banks what it ran first, then a restart sets the whole time again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `restart` is the trigger.
-  useEffect(() => {
-    left.current = ms;
-  }, [ms, restart]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `restart` is the trigger.
-  useEffect(() => {
-    if (!Number.isFinite(ms) || paused) {
+
+  useLayoutEffect(() => {
+    const saved = bank.current;
+    const clock =
+      saved?.id === id &&
+      saved.ms === ms &&
+      saved.restart === restart &&
+      saved.expiresAt === expiresAt
+        ? saved
+        : { expiresAt, id, left: ms, ms, restart, until: null };
+    const now = performance.now();
+    const left = leftAt(clock, now);
+
+    // Only a new DOM drain needs an offset; CSS preserves the position on ordinary pause/resume.
+    if (drawn.current !== clock) {
+      drawn.current = clock;
+      setElapsed(Number.isFinite(ms) ? Math.max(0, ms - left) : 0);
+    }
+    bank.current = clock;
+    if (paused) {
+      clock.left = left;
+      clock.until = null;
       return;
     }
     if (!Number.isFinite(left)) {

@@ -7,14 +7,7 @@ import { word } from "@overlord/core/vocab";
 import type { Alert, Remedy } from "@overlord/core/workspace/alerts";
 import { cn } from "cn";
 import { ChevronDownIcon, HourglassIcon, XIcon } from "lucide-react";
-import {
-  Fragment,
-  type ReactNode,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { SessionLink } from "@/components/atoms/SessionLink";
 import { NeedsBand } from "@/components/molecules/NeedsBand";
