@@ -221,19 +221,18 @@ async fn gate_session(
     // ordinary grace from acceptance; a quiet clear or withdrawal gets no new grace.
     let question_stop = handoff_end.as_ref().map_or(last, |end| end.at);
     let watch_stop = abandoned_watch.as_ref().map_or(last, |watch| {
-        watch.wake_accepted_at.unwrap_or(watch.cleared_at)
+        watch.wake_accepted_at.unwrap_or(last).max(watch.cleared_at)
     });
     let stop = question_stop.max(watch_stop);
-    let grace_from = match abandoned_watch
+    let answer_grace = handoff_end
         .as_ref()
-        .filter(|_| watch_stop >= question_stop)
-    {
-        Some(watch) => watch.wake_accepted_at.unwrap_or(last).max(last),
-        None => handoff_end
-            .as_ref()
-            .filter(|end| end.answered)
-            .map_or(last, |end| end.at),
-    };
+        .filter(|end| end.answered)
+        .map_or(last, |end| end.at);
+    let watch_grace = abandoned_watch
+        .as_ref()
+        .and_then(|watch| watch.wake_accepted_at)
+        .unwrap_or(last);
+    let grace_from = answer_grace.max(watch_grace);
     if handoff_end.is_some() || abandoned_watch.is_some() {
         cov.merge_closes = false;
     }

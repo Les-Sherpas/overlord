@@ -216,7 +216,8 @@ fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result
         // B numbers are shared by links and blockers. A managed probe credits its holder only from
         // completion, not the start of transport, which can overlap an already-running turn.
         conn.execute(
-            "UPDATE blockers AS b SET woken_ts=?3 WHERE b.workspace=?1 AND b.id=?2 AND b.cleared_ts IS NOT NULL
+            "UPDATE blockers AS b SET woken_ts=?3, woken_incarnation=?4, woken_epoch=?5
+               WHERE b.workspace=?1 AND b.id=?2 AND b.cleared_ts IS NOT NULL
                AND EXISTS (SELECT 1 FROM ticket_assignments a WHERE a.workspace=b.workspace AND a.slug=b.slug
                  AND a.incarnation=?4 AND a.epoch=?5)",
             params![claim.key, claim.card_id, now, incarnation, epoch],

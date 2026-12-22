@@ -1061,6 +1061,25 @@ async fn clearing_a_main_managed_handoff_waits_for_a_real_wake_but_not_for_a_qui
                 .claim
                 .unwrap()
             };
+            let (later, _) = blockers::raise(
+                &fx.db(),
+                KEY,
+                &NewBlocker {
+                    slug: "a",
+                    kind: BlockerKind::Parked,
+                    name: "probe:other-result-reported",
+                    target: None,
+                    prose: "Wait for another synthetic result",
+                    detail: None,
+                    raised_by: "Lead",
+                    owner: Some("Lead"),
+                    next_ts: Some(T0 + 180.0),
+                    every_s: Some(300.0),
+                },
+                T0 + 180.0,
+            )
+            .unwrap();
+            blockers::clear(&fx.db(), KEY, later, "user", "cleared", T0 + 185.0).unwrap();
             // Transport has not returned, even though the normal stop grace would have elapsed.
             fx.gate(T0 + 235.0).await;
             none(&fx.cards("a"));

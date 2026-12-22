@@ -763,7 +763,11 @@ enum ReassignAt {
 
 /// Keep a started ticket's idle pane observable across assignment changes. A session file with a known mtime
 /// records completed activity before the transport acknowledges the notice.
-async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) -> Vec<String> {
+async fn reconcile_after_manual_wake(
+    activity: bool,
+    reassign_at: ReassignAt,
+    managed_probe: bool,
+) -> Vec<String> {
     let mut fx = Fx::new();
     let clock = FakeClock::new(T0);
     fx.swarm.clock = Arc::new(clock.clone());
@@ -774,9 +778,54 @@ async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) ->
         "UPDATE sessions SET pane=name, home=name WHERE workspace=?1 AND name IN ('Ann', 'Bob')",
         [KEY],
     );
-    let id = fx.task_link("work", "Ann");
-    fx.clear_link(id);
-    let claim = fx.claim(id);
+    let claim = if managed_probe {
+        use crate::idleness::records::{Clearer, LinkClear, LinkDispatch, clear_managed_watch};
+        use crate::store::blockers::{self, BlockerKind, NewBlocker};
+
+        let db = fx.swarm.db();
+        let (id, _) = blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "work",
+                kind: BlockerKind::Parked,
+                name: "probe:synthetic-result-reported",
+                target: None,
+                prose: "Wait for a synthetic result",
+                detail: None,
+                owner: Some("Lead"),
+                raised_by: "Lead",
+                next_ts: Some(T0),
+                every_s: Some(300.0),
+            },
+            T0,
+        )
+        .unwrap();
+        let row = blockers::get(&db, KEY, id).unwrap().unwrap();
+        clear_managed_watch(
+            &db,
+            KEY,
+            &row,
+            Clearer::Session("Lead"),
+            LinkClear {
+                by: "Lead",
+                from: "Lead",
+                outcome: Some("cleared"),
+                reason: None,
+                delivery: LinkDispatch::Cli(Some(&clock)),
+                now: T0,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .delivery
+        .claim
+        .unwrap()
+    } else {
+        let id = fx.task_link("work", "Ann");
+        fx.clear_link(id);
+        fx.claim(id)
+    };
     let (entered, waiting) = oneshot::channel();
     let (release, resume) = oneshot::channel();
     let gate = AckGate(Mutex::new(Some(StatusGate { entered, resume })));
@@ -821,11 +870,11 @@ async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) ->
 #[tokio::test]
 async fn manual_link_wake_watchdog_compares_activity_to_dispatch_not_delayed_ack() {
     assert_eq!(
-        reconcile_after_manual_wake(true, ReassignAt::Never).await,
+        reconcile_after_manual_wake(true, ReassignAt::Never, false).await,
         NONE
     );
     assert_eq!(
-        reconcile_after_manual_wake(false, ReassignAt::Never).await,
+        reconcile_after_manual_wake(false, ReassignAt::Never, false).await,
         ["work:lost-wake"],
     );
 }
@@ -833,7 +882,18 @@ async fn manual_link_wake_watchdog_compares_activity_to_dispatch_not_delayed_ack
 #[tokio::test]
 async fn manual_link_wake_watchdog_ignores_old_assignment_before_and_after_ack() {
     for at in [ReassignAt::BeforeReceipt, ReassignAt::AfterReceipt] {
-        assert_eq!(reconcile_after_manual_wake(false, at).await, NONE);
+        assert_eq!(reconcile_after_manual_wake(false, at, false).await, NONE);
+    }
+}
+
+#[tokio::test]
+async fn a_managed_probe_receipt_never_counts_as_the_successor_assignments_wake() {
+    assert_eq!(
+        reconcile_after_manual_wake(false, ReassignAt::Never, true).await,
+        ["work:lost-wake"],
+    );
+    for at in [ReassignAt::BeforeReceipt, ReassignAt::AfterReceipt] {
+        assert_eq!(reconcile_after_manual_wake(false, at, true).await, NONE);
     }
 }
 

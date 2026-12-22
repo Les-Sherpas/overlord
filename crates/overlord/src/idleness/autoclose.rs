@@ -64,9 +64,12 @@ pub fn nothing_holds(
 fn last_hand_clear(db: &Db, key: &str, slug: &str, session: &str) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
         "SELECT MAX(ts) FROM (
-           SELECT MAX(cleared_ts, COALESCE(woken_ts, cleared_ts)) AS ts FROM blockers
-            WHERE workspace=?1 AND slug=?2 AND kind IN ('wait', 'parked') AND cleared_ts IS NOT NULL
-              AND cleared_by NOT IN (?3, ?4)
+           SELECT MAX(b.cleared_ts, COALESCE(
+               CASE WHEN b.woken_incarnation=a.incarnation AND b.woken_epoch=a.epoch THEN b.woken_ts END,
+               b.cleared_ts)) AS ts
+             FROM blockers b JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug
+            WHERE b.workspace=?1 AND b.slug=?2 AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NOT NULL
+              AND b.cleared_by NOT IN (?3, ?4)
            UNION ALL
            SELECT resolved_ts FROM task_deps
             WHERE workspace=?1 AND slug=?2 AND resolved_ts IS NOT NULL AND resolved_by <> ?4

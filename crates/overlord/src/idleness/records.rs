@@ -122,22 +122,30 @@ pub(crate) fn main_watch_clear_since(
     since: f64,
     now: f64,
 ) -> Result<Option<ManagedWatchClear>, Error> {
-    use rusqlite::OptionalExtension as _;
-    Ok(db.conn().query_row(
-        "SELECT b.cleared_ts, COALESCE(w.deadline>?4, 0), CASE WHEN w.state='accepted' THEN b.woken_ts END
-           FROM blockers b
-           JOIN sessions m ON m.workspace=b.workspace AND m.main=1
-           LEFT JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug
-           LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
-             AND w.incarnation=a.incarnation AND w.epoch=a.epoch
-           WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
-             AND (b.cleared_ts>=?3 OR (w.state='accepted' AND b.woken_ts>=?3) OR w.deadline>?4)
-             AND b.kind IN ('wait', 'parked') AND b.name LIKE 'probe:%'
-             AND b.cleared_by<>'overlord' AND (b.raised_by=m.name OR b.owner=m.name)
-           ORDER BY b.cleared_ts DESC, b.id DESC LIMIT 1",
+    let (cleared_at, wake_pending, wake_accepted_at) = db.conn().query_row(
+        "WITH clears AS (
+           SELECT b.cleared_ts, w.deadline>?4 AS wake_pending,
+                  CASE WHEN b.woken_incarnation=a.incarnation AND b.woken_epoch=a.epoch
+                       THEN b.woken_ts END AS accepted_at
+             FROM blockers b
+             JOIN sessions m ON m.workspace=b.workspace AND m.main=1
+             JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug
+             LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
+               AND w.incarnation=a.incarnation AND w.epoch=a.epoch
+            WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
+              AND b.kind IN ('wait', 'parked') AND b.name LIKE 'probe:%'
+              AND b.cleared_by<>'overlord' AND (b.raised_by=m.name OR b.owner=m.name)
+         )
+         SELECT MAX(cleared_ts), COALESCE(MAX(wake_pending), 0), MAX(accepted_at)
+           FROM clears WHERE cleared_ts>=?3 OR accepted_at>=?3 OR wake_pending",
         (key, slug, since, now),
-        |r| Ok(ManagedWatchClear { cleared_at: r.get(0)?, wake_pending: r.get(1)?, wake_accepted_at: r.get(2)? }),
-    ).optional()?)
+        |r| Ok((r.get::<_, Option<f64>>(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(cleared_at.map(|cleared_at| ManagedWatchClear {
+        cleared_at,
+        wake_pending,
+        wake_accepted_at,
+    }))
 }
 
 /// Open the broken-infra or broken-agent card `cause` on `slug`, raised by Overlord. Idempotent on
