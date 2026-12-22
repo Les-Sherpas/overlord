@@ -20,7 +20,7 @@ type Story = StoryObj<typeof meta>;
 /** A worker's process is gone: why, and asking the main session to restart it. */
 export const Worker: Story = {};
 
-/** The main session itself: its remedy is the Terminal's `overlord restart`. */
+/** The main session itself: how to resume this conversation. */
 export const MainSession: Story = { args: { session: "Lead" } };
 
 /** The snapshot not read yet: the reason is the process's alone. */

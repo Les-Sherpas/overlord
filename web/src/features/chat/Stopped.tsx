@@ -11,9 +11,8 @@ import { AskMain } from "@/features/workspace/Alerts";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 
 /**
- * A stopped session's chat says what the Sessions panel's banner and the home's strip say: why it stopped, what that means, and the
- * one remedy, asking the main session to restart it. The main session cannot be asked to restart itself: its remedy is the Terminal's
- * `overlord restart`. `panel` undefined: the snapshot is not read yet, so the reason is the process's alone.
+ * A stopped worker can ask the main session for a restart. A stopped main session needs a restart on its existing
+ * conversation. Without the snapshot we cannot identify the main session, so only show the reason.
  */
 export function Stopped({
   session,
@@ -28,8 +27,8 @@ export function Stopped({
   const vocab = panel?.vocab ?? {};
   const main = panel?.table.workspace.main ?? null;
   const how = panel !== undefined && downSessions(panel).has(session) ? "ended" : "not-running";
-  // A session the main session can be asked to restart: its remedy is the one thing the alert shows on a phone.
-  const askable = main !== null && main !== session;
+  const isMain = main === session;
+  const askable = main !== null && !isMain;
   return (
     <WorkspacePage
       hrefOf={(link: PanelLink) => router.buildLocation(link).href}
@@ -37,7 +36,7 @@ export function Stopped({
       project={project}
       vocab={vocab}
     >
-      {/* A phone's alert is one line and its remedy: the reason is in the state badge's tap and read aloud here. */}
+      {/* On a phone the worker's remedy stays visible; its reason is also in the state badge. */}
       <Alert variant="warn">
         <TriangleAlertIcon />
         <AlertTitle>{session} stopped</AlertTitle>
@@ -47,20 +46,16 @@ export function Stopped({
             askable && "max-md:ml-auto max-md:basis-auto",
           )}
         >
-          <p className="max-md:sr-only">
-            {capitalise(stoppedWhy(how))}.
-            {main === session ? (
-              <>
-                {" "}
-                From the Terminal,{" "}
-                <code className="font-mono">overlord restart --model &lt;model&gt;</code> starts the{" "}
-                {word(vocab, "main-session")} on a fresh session.
-              </>
-            ) : null}
-          </p>
-          {main === null || main === session ? null : (
-            <AskMain main={main} remedy={stoppedRemedy([session], how)} />
+          <p className="max-md:sr-only">{capitalise(stoppedWhy(how))}.</p>
+          {isMain && (
+            <p>
+              If the model is unavailable, choose an available one in Settings → Roles →{" "}
+              {capitalise(word(vocab, "main-session"))} → Model. To resume this conversation, run{" "}
+              <code className="font-mono">overlord main restart</code> from the{" "}
+              {word(vocab, "workspace")} directory on the Overlord host.
+            </p>
           )}
+          {askable && <AskMain main={main} remedy={stoppedRemedy([session], how)} />}
         </AlertDescription>
       </Alert>
     </WorkspacePage>
