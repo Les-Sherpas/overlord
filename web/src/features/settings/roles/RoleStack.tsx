@@ -419,7 +419,7 @@ export function RoleStack({
   const { vocab } = useContext(MainModel);
   // Removing a missing entry reaches this role alone and drops no rule: it is written once its preview finds nothing
   // to refuse or warn of, with no confirm.
-  const removal = usePromptSave({ confirmed: false, onSaved: () => undefined, project });
+  const removal = usePromptSave({ confirmed: false, project });
   const titles = roleNames(roles);
   const notRemoved = [
     ...removal.refused.map((p) => problemText(p, titles)),

@@ -26,7 +26,7 @@ export function useChangeFlow({
   const [words, setWords] = useState<{ readonly of: (pending: Pending) => ConfirmWords }>({
     of: () => ({ button: "", title: "" }),
   });
-  const flow = usePromptSave({ confirmed: true, onSaved: onSaved ?? (() => undefined), project });
+  const flow = usePromptSave({ confirmed: true, onSaved, project });
   const said = [
     ...flow.refused.map((p) => problemText(p, titles)),
     ...(flow.error === null ? [] : [flow.error]),
@@ -59,5 +59,5 @@ export function useChangeFlow({
     setWords({ of: asked });
     void flow.save(change);
   };
-  return { busy: flow.busy, dialog, pending: flow.pending, problem, start };
+  return { busy: flow.busy, cancel: flow.cancel, dialog, pending: flow.pending, problem, start };
 }

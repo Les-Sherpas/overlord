@@ -1,6 +1,7 @@
 /** Pieces every field of a part editor shares: who a save reaches, the field's save flow, and the notes above it. */
 import type { PartV1, Profile } from "@overlord/api/client/types.gen";
-import type { PartEdit } from "@overlord/api/prompts/roles";
+import type { PartEdit, PromptChange, PromptWritten } from "@overlord/api/prompts/roles";
+import { type DraftField, useDraft } from "@overlord/core/prompts/drafts";
 import { usePromptSave } from "@overlord/core/prompts/promptSave";
 import { editWords, namedRoles, problemText } from "@overlord/core/prompts/roles";
 import { useId } from "react";
@@ -99,7 +100,7 @@ export function useField({
   readonly project: string;
   readonly part: PartV1["part"];
   readonly readers: Readers;
-  readonly onSaved: () => void;
+  readonly onSaved?: (written: PromptWritten, change: PromptChange) => void;
 }) {
   const flow = usePromptSave({ confirmed: readers.shared, onSaved, project });
   const errorId = useId();
@@ -142,4 +143,37 @@ export function useField({
     save,
     saveDraft,
   };
+}
+
+/** Settles exactly the draft submitted, leaving any later edits open over this save's revision. */
+export function useDraftField<T>({
+  field,
+  part,
+  project,
+  readers,
+  rebase,
+}: {
+  readonly field: DraftField;
+  readonly part: PartV1["part"];
+  readonly project: string;
+  readonly readers: Readers;
+  readonly rebase?: (current: T, submitted: T, written: PromptWritten, change: PromptChange) => T;
+}) {
+  const [draft, setDraft, updateDraft] = useDraft<T>(part.id, field);
+  const editor = useField({
+    onSaved: (written, change) => {
+      updateDraft((current) => {
+        if (current === draft) {
+          return null;
+        }
+        return current !== null && draft !== null && rebase !== undefined
+          ? rebase(current, draft, written, change)
+          : current;
+      });
+    },
+    part,
+    project,
+    readers,
+  });
+  return { draft, editor, setDraft };
 }

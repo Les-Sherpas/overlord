@@ -3,10 +3,11 @@
  * the roles it reaches), or an empty one from the Shared group (it changes no text, so it is created at once).
  * Both forms name the part (id, title) and the roles reading it, each right before its own parts or last.
  */
-import type { Profile, RoleV1, RuledBlockV1 } from "@overlord/api/client/types.gen";
+import type { PositionV1, Profile, RoleV1, RuledBlockV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { useCreatePart, useFreshRoles, usePart } from "@overlord/api/prompts/roles";
 import { DraftsContext } from "@overlord/core/prompts/drafts";
+import { usePromptAttempt } from "@overlord/core/prompts/promptSave";
 import { promoteWords, roleName, roleNames } from "@overlord/core/prompts/roles";
 import {
   partIdProblem,
@@ -138,6 +139,34 @@ function namingReady(naming: Naming, taken: readonly string[]): boolean {
   return partIdProblem(naming.id, taken) === null && naming.title.trim() !== "";
 }
 
+/** Reads placement from the latest stacks, but never continues a dismissed form. */
+function useSharedRoles(project: string) {
+  const stacks = useFreshRoles(project);
+  const attempt = usePromptAttempt();
+  const withPositions = async (naming: Naming, proceed: (positions: PositionV1[]) => void) => {
+    const active = attempt.begin();
+    let now: readonly RoleV1[];
+    try {
+      now = (await stacks.mutateAsync()).roles;
+    } catch {
+      // The form shows the read error.
+      return;
+    }
+    if (active()) {
+      proceed(sharedPositions(now, naming.roles, naming.place));
+    }
+  };
+  return {
+    busy: stacks.isPending,
+    error: stacks.error,
+    reset: () => {
+      attempt.cancel();
+      stacks.reset();
+    },
+    withPositions,
+  };
+}
+
 /**
  * Make shared, on a role's own ruled part: pick its rules (or its header or footer) to move into a new shared part,
  * name it and pick who reads it. Preview leads to the confirm; Cancel there comes back to the form.
@@ -166,7 +195,7 @@ export function PromoteControl({
     roles: [role],
     title: "",
   });
-  const stacks = useFreshRoles(project);
+  const stacks = useSharedRoles(project);
   const titles = roleNames(roles);
   const reset = () => {
     setOpen(false);
@@ -190,6 +219,10 @@ export function PromoteControl({
     project,
     titles,
   });
+  const dismiss = () => {
+    flow.cancel();
+    reset();
+  };
   const read = usePart(project, part.id, open);
   const text = read.data;
   const rules = text?.rules.filter((r) => r.generated === null) ?? [];
@@ -198,38 +231,31 @@ export function PromoteControl({
   );
   const ready =
     namingReady(naming, taken) && naming.roles.length > 0 && (picked.length > 0 || block !== null);
-  const preview = async () => {
-    let now: readonly RoleV1[];
-    try {
-      now = (await stacks.mutateAsync()).roles;
-    } catch {
-      // `stacks.error` says it in the form.
-      return;
-    }
-    const at = sharedPositions(now, naming.roles, naming.place);
-    const title = naming.title.trim();
-    flow.start(
-      {
-        change: {
-          id: naming.id.trim(),
-          op: "promote",
-          roles: at,
-          title,
-          ...(picked.length === 0 ? {} : { rules: [...picked] }),
-          ...(block === null ? {} : { block }),
+  const preview = () =>
+    stacks.withPositions(naming, (at) => {
+      const title = naming.title.trim();
+      flow.start(
+        {
+          change: {
+            id: naming.id.trim(),
+            op: "promote",
+            roles: at,
+            title,
+            ...(picked.length === 0 ? {} : { rules: [...picked] }),
+            ...(block === null ? {} : { block }),
+          },
+          on: "part",
+          part: part.id,
         },
-        on: "part",
-        part: part.id,
-      },
-      () => promoteWords(title, at.length),
-    );
-  };
+        () => promoteWords(title, at.length),
+      );
+    });
   return (
     <>
       <Button onClick={() => setOpen(true)} size="dense" variant="outline">
         Make shared…
       </Button>
-      <Dialog onOpenChange={(o) => (o ? null : reset())} open={open && flow.pending === null}>
+      <Dialog onOpenChange={(o) => (o ? null : dismiss())} open={open && flow.pending === null}>
         <DialogContent className="flex max-h-[min(92dvh,48rem)] flex-col sm:max-w-[min(40rem,calc(100%-2rem))]">
           <DialogHeader>
             <DialogTitle>Make part of “{part.title}” shared</DialogTitle>
@@ -275,7 +301,7 @@ export function PromoteControl({
               </fieldset>
             )}
             <NamingFields naming={naming} roles={roles} setNaming={setNaming} taken={taken} />
-            {stacks.isError ? (
+            {stacks.error !== null ? (
               <Callout className="max-w-none" title="Not previewed" tone="fault">
                 {messageOf(stacks.error)}
               </Callout>
@@ -283,10 +309,10 @@ export function PromoteControl({
             {flow.problem}
           </div>
           <DialogFooter>
-            <Button onClick={reset} variant="outline">
+            <Button onClick={dismiss} variant="outline">
               Cancel
             </Button>
-            <Button disabled={!ready || flow.busy || stacks.isPending} onClick={preview}>
+            <Button disabled={!ready || flow.busy || stacks.busy} onClick={preview}>
               Preview
             </Button>
           </DialogFooter>
@@ -321,7 +347,7 @@ export function NewSharedPart({
     title: "",
   });
   const create = useCreatePart(project);
-  const stacks = useFreshRoles(project);
+  const stacks = useSharedRoles(project);
   const close = () => {
     setOpen(false);
     setProse(false);
@@ -335,8 +361,18 @@ export function NewSharedPart({
       <Button className="justify-start" onClick={() => setOpen(true)} size="dense" variant="ghost">
         New shared part
       </Button>
-      <Dialog onOpenChange={(o) => (o ? null : close())} open={open}>
-        <DialogContent className="flex max-h-[min(92dvh,48rem)] flex-col sm:max-w-[min(40rem,calc(100%-2rem))]">
+      <Dialog
+        onOpenChange={(o) => {
+          if (!o && !create.isPending) {
+            close();
+          }
+        }}
+        open={open}
+      >
+        <DialogContent
+          className="flex max-h-[min(92dvh,48rem)] flex-col sm:max-w-[min(40rem,calc(100%-2rem))]"
+          showCloseButton={!create.isPending}
+        >
           <DialogHeader>
             <DialogTitle>New shared part</DialogTitle>
             <DialogDescription>
@@ -368,40 +404,36 @@ export function NewSharedPart({
                 Prose, one text
               </label>
             </fieldset>
-            {create.isError || stacks.isError ? (
+            {create.isError || stacks.error !== null ? (
               <Callout className="max-w-none" title="Not created" tone="fault">
                 {messageOf(create.error ?? stacks.error)}
               </Callout>
             ) : null}
           </div>
           <DialogFooter>
-            <Button onClick={close} variant="outline">
+            <Button disabled={create.isPending} onClick={close} variant="outline">
               Cancel
             </Button>
             <Button
-              disabled={!namingReady(naming, taken) || create.isPending || stacks.isPending}
-              onClick={async () => {
-                let now: readonly RoleV1[];
-                try {
-                  now = (await stacks.mutateAsync()).roles;
-                } catch {
-                  return;
-                }
-                create.mutate(
-                  {
-                    id: naming.id.trim(),
-                    kind: prose ? "prose" : "ruled",
-                    roles: sharedPositions(now, naming.roles, naming.place),
-                    title: naming.title.trim(),
-                  },
-                  {
-                    onSuccess: (made) => {
-                      close();
-                      onMade(made.part);
+              disabled={!namingReady(naming, taken) || create.isPending || stacks.busy}
+              onClick={() =>
+                stacks.withPositions(naming, (roles) => {
+                  create.mutate(
+                    {
+                      id: naming.id.trim(),
+                      kind: prose ? "prose" : "ruled",
+                      roles,
+                      title: naming.title.trim(),
                     },
-                  },
-                );
-              }}
+                    {
+                      onSuccess: (made) => {
+                        close();
+                        onMade(made.part);
+                      },
+                    },
+                  );
+                })
+              }
             >
               Create
             </Button>

@@ -14,6 +14,7 @@ export type DraftStore = {
   readonly get: (part: string, field: DraftField) => unknown;
   /** `undefined` drops the field's draft. */
   readonly set: (part: string, field: DraftField, value: unknown) => void;
+  readonly update: (part: string, field: DraftField, revise: (current: unknown) => unknown) => void;
   /** Whether any field of `part` holds a draft. */
   readonly holds: (part: string) => boolean;
   /** Every draft of part `from` now part `to`'s: a fork's copy takes the drafts typed over its source. */
@@ -27,23 +28,36 @@ type Drafts = ReadonlyMap<string, ReadonlyMap<DraftField, unknown>>;
 /** A store of drafts living as long as the component that holds it. */
 export function useDraftStore(): DraftStore {
   const [drafts, setDrafts] = useState<Drafts>(new Map());
-  const set = useCallback((part: string, field: DraftField, value: unknown) => {
-    setDrafts((was) => {
-      const fields = new Map(was.get(part));
-      if (value === undefined) {
-        fields.delete(field);
-      } else {
-        fields.set(field, value);
-      }
-      const next = new Map(was);
-      if (fields.size === 0) {
-        next.delete(part);
-      } else {
-        next.set(part, fields);
-      }
-      return next;
-    });
-  }, []);
+  const update = useCallback(
+    (part: string, field: DraftField, revise: (current: unknown) => unknown) => {
+      setDrafts((was) => {
+        const previous = was.get(part);
+        const current = previous?.get(field);
+        const value = revise(current);
+        if (value === current) {
+          return was;
+        }
+        const fields = new Map(previous);
+        if (value === undefined) {
+          fields.delete(field);
+        } else {
+          fields.set(field, value);
+        }
+        const next = new Map(was);
+        if (fields.size === 0) {
+          next.delete(part);
+        } else {
+          next.set(part, fields);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+  const set = useCallback(
+    (part: string, field: DraftField, value: unknown) => update(part, field, () => value),
+    [update],
+  );
   const move = useCallback((from: string, to: string) => {
     setDrafts((was) => {
       const fields = was.get(from);
@@ -73,8 +87,9 @@ export function useDraftStore(): DraftStore {
       holds: (part) => drafts.has(part),
       move,
       set,
+      update,
     }),
-    [drafts, drop, move, set],
+    [drafts, drop, move, set, update],
   );
 }
 
@@ -88,15 +103,21 @@ export const DraftsContext = createContext<DraftStore | null>(null);
 export function useDraft<T>(
   part: string,
   field: DraftField,
-): [T | null, (value: T | null) => void] {
+): [T | null, (value: T | null) => void, (revise: (current: T | null) => T | null) => void] {
   const store = useContext(DraftsContext);
   const [own, setOwn] = useState<T | null>(null);
   const setShared = useCallback(
     (value: T | null) => store?.set(part, field, value ?? undefined),
     [store, part, field],
   );
+  const updateShared = (revise: (current: T | null) => T | null) =>
+    store?.update(
+      part,
+      field,
+      (current) => revise((current as T | undefined) ?? null) ?? undefined,
+    );
   if (store === null) {
-    return [own, setOwn];
+    return [own, setOwn, setOwn];
   }
-  return [(store.get(part, field) as T | undefined) ?? null, setShared];
+  return [(store.get(part, field) as T | undefined) ?? null, setShared, updateShared];
 }

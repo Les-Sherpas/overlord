@@ -10,7 +10,6 @@
 import type { PartV1, RuleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { usePart, useRevisions } from "@overlord/api/prompts/roles";
-import { useDraft } from "@overlord/core/prompts/drafts";
 import { rulesWithHistory } from "@overlord/core/prompts/history";
 import { newRule, type RuleDraft, ruleIdProblem } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
@@ -19,7 +18,7 @@ import { Button } from "@/components/atoms/Button";
 import { Input } from "@/components/atoms/Input";
 import { BlockField } from "./BlockField";
 import { PartHistoryBar } from "./PartHistory";
-import { type Readers, SharedPanel, useField } from "./partFields";
+import { type Readers, SharedPanel, useDraftField } from "./partFields";
 import { RuleFields } from "./RuleFields";
 import { GeneratedRuleRow, RuleRow } from "./RuleRow";
 
@@ -27,8 +26,6 @@ export type { Readers } from "./partFields";
 
 /** A rule being added, as typed: its id and its draft. */
 type NewRuleDraft = { readonly id: string; readonly draft: RuleDraft };
-
-const EMPTY: NewRuleDraft = { draft: { examples: [], place: null, text: "" }, id: "" };
 
 /** Add rule: a button, then the new rule's id, text, examples and place; last in the part unless placed elsewhere. */
 function NewRule({
@@ -42,13 +39,25 @@ function NewRule({
   readonly rules: readonly RuleV1[];
   readonly readers: Readers;
 }) {
-  const [typed, setTyped] = useDraft<NewRuleDraft>(part.id, "newRule");
+  const {
+    draft: typed,
+    editor: field,
+    setDraft: setTyped,
+  } = useDraftField<NewRuleDraft>({
+    field: "newRule",
+    part,
+    project,
+    readers,
+  });
   const idField = useId();
-  const field = useField({ onSaved: () => setTyped(null), part, project, readers });
   if (typed === null) {
     return (
       <li className="px-4 py-2">
-        <Button onClick={() => setTyped(EMPTY)} size="dense" variant="ghost">
+        <Button
+          onClick={() => setTyped({ draft: { examples: [], place: null, text: "" }, id: "" })}
+          size="dense"
+          variant="ghost"
+        >
           Add a rule
         </Button>
       </li>

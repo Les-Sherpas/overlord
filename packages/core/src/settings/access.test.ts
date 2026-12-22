@@ -23,12 +23,16 @@ describe("role access text", () => {
     expect(parseAccess("-slack, -exa")).toEqual({ mode: "except", names: ["slack", "exa"] });
   });
 
-  it("lets an allowed name win over denials, as the daemon reads the list", () => {
-    expect(parseAccess("exa,-slack")).toEqual({ mode: "only", names: ["exa"] });
+  it("keeps both allowed names and their exceptions", () => {
+    expect(parseAccess("fruit-*,-fruit-pear")).toEqual({
+      excluded: ["fruit-pear"],
+      mode: "mixed",
+      names: ["fruit-*"],
+    });
   });
 
   it("writes back what it read", () => {
-    for (const spec of ["", "a,b", "-a,-b"]) {
+    for (const spec of ["", "a,b", "-a,-b", "fruit-*,-fruit-pear"]) {
       expect(formatAccess(parseAccess(spec))).toBe(spec);
     }
   });
@@ -69,6 +73,18 @@ describe("what a role is allowed, name by name", () => {
     expect(allowedOf(parseAccess("git-*"), ["git-pr", "x"])).toEqual(["git-pr"]);
     expect(entryMatches("a.c*", "a.cd")).toBe(true);
     expect(entryMatches("a.c*", "abcd")).toBe(false);
+  });
+
+  it("shows a harmless exception inside an allowed family, and keeps unknown exceptions distinct", () => {
+    const names = ["fruit-apple", "fruit-pear", "vegetable-carrot"];
+    for (const kind of ["mcp", "skills"] as const) {
+      expect(allowanceOf(parseAccess("fruit-*,-fruit-pear,-fruit-plum"), names, [], kind)).toEqual({
+        allowed: ["fruit-apple"],
+        notAllowed: ["fruit-pear", "vegetable-carrot"],
+        off: [],
+        unknown: ["-fruit-plum"],
+      });
+    }
   });
 
   it("gives a role its own verbs and, as not allowed, every other role's verb once, sorted", () => {

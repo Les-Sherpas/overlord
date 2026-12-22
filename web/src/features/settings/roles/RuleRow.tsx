@@ -1,6 +1,5 @@
 import type { PartV1, RuleV1 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
-import { useDraft } from "@overlord/core/prompts/drafts";
 import {
   draftPlace,
   examplesText,
@@ -17,7 +16,7 @@ import { Button } from "@/components/atoms/Button";
 import { Switch } from "@/components/atoms/Switch";
 import { Callout } from "@/components/molecules/Callout";
 import { RuleHistory } from "./PartHistory";
-import { DraftMoved, type Readers, SharedPanel, useField } from "./partFields";
+import { DraftMoved, type Readers, SharedPanel, useDraftField, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
 
 /**
@@ -35,7 +34,7 @@ export function GeneratedRuleRow({
   readonly rule: RuleV1;
   readonly readers: Readers;
 }) {
-  const field = useField({ onSaved: () => undefined, part, project, readers });
+  const field = useField({ part, project, readers });
   const legacy = rule.origin === "repo" && rule.edited;
   const meta = [originText(rule), legacy ? "edited before Overlord wrote it" : ""].filter(
     (s) => s !== "",
@@ -89,10 +88,40 @@ export function RuleRow({
   readonly changed: boolean;
   readonly readers: Readers;
 }) {
-  const [draft, setDraft] = useDraft<RuleEditDraft>(part.id, `rule:${rule.id}`);
-  const field = useField({ onSaved: () => setDraft(null), part, project, readers });
+  const {
+    draft,
+    editor: field,
+    setDraft,
+  } = useDraftField<RuleEditDraft>({
+    field: `rule:${rule.id}`,
+    part,
+    project,
+    readers,
+    rebase: (current, submitted, written, change) => {
+      if (
+        change.on !== "part" ||
+        change.change.op !== "editRule" ||
+        current.base.revision !== submitted.base.revision ||
+        current.base.origin !== submitted.base.origin ||
+        ruleMoved(submitted.base, current.base)
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        base: {
+          ...submitted.base,
+          examples: change.change.examples ?? submitted.base.examples,
+          revision: written.revision,
+          template: change.change.text ?? submitted.base.template,
+        },
+        // A place that was saved is no longer a pending move. Keep a different pick made during the save.
+        place: current.place === submitted.place ? null : current.place,
+      };
+    },
+  });
   // The switch saves on its own: an open draft of the text stays open across it.
-  const toggle = useField({ onSaved: () => undefined, part, project, readers });
+  const toggle = useField({ part, project, readers });
   const [history, setHistory] = useState(false);
   const meta = [
     originText(rule),
