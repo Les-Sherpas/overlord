@@ -44,6 +44,9 @@ is the plateau the user saw: not a rounding artefact, but the typical shape.
 Each point of the series is compared with the share of the ticket's clock still ahead of it (`1 − elapsed`), and with
 what the claim implied (`1 − claimed`).
 
+The archived chart's subtitle has the direction reversed: a bar below the dashed line means **less** time was really
+left than the claim implied.
+
 | claimed | points | mean share really left | MAE of (1 − claimed) |
 |---|---|---|---|
 | 0–10% | 18 | 0.97 | 0.06 |
