@@ -392,24 +392,35 @@ impl EngineOps for RealOps {
                     "not a GitHub pull request URL: {url}"
                 )));
             };
-            let number = u64::try_from(number)
-                .map_err(|_| Error::refused(format!("invalid pull request number in {url}")))?;
             let ignored = crate::merge::gh::ignored_checks(&s.db(), key)?;
             let auth = repo_auth(&s.db, &self.exec, &s.github, key, &repo).await?;
-            let (exec, repo_owned) = (Arc::clone(&self.exec), repo.clone());
-            let view = tokio::task::spawn_blocking(move || {
-                crate::merge::gh::read_pr(exec.as_ref(), &repo_owned, number, &auth)
+            let exec = Arc::clone(&self.exec);
+            let (mut state, rollup) = tokio::task::spawn_blocking(move || {
+                use crate::merge::gh_rest;
+                let now = crate::github_quota::wall_now();
+                let pr =
+                    gh_rest::pull(exec.as_ref(), &auth, &repo, number, now)?.ok_or_else(|| {
+                        Error::internal(format!(
+                            "{repo}#{number}: GitHub knows no such pull request"
+                        ))
+                    })?;
+                let state = pr.pr_state();
+                let rollup = if state == PrState::Open {
+                    gh_rest::checks(exec.as_ref(), &auth, &repo, &pr.head.sha, now)?
+                } else {
+                    Vec::new()
+                };
+                Ok::<_, Error>((state, rollup))
             })
             .await
             .map_err(Error::internal)??;
-            let mut state = view.state;
             if state == PrState::Closed {
                 let trains = crate::merge::train::merged_in_train_commits(&s.db(), key)?;
                 if trains.contains_key(&url.to_lowercase()) {
                     state = PrState::Merged;
                 }
             }
-            let (checks, failed_name) = crate::merge::ci::rollup_verdict(&view.rollup, &ignored);
+            let (checks, failed_name) = crate::merge::ci::rollup_verdict(&rollup, &ignored);
             let verdict = match checks {
                 PrChecks::Pass => Some(ChecksVerdict::Passed),
                 PrChecks::Pending => Some(ChecksVerdict::Pending),
