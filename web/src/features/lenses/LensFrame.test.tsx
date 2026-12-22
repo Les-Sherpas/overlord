@@ -60,7 +60,7 @@ function mount() {
   const frame = view.container.querySelector("iframe") as HTMLIFrameElement;
   const target = frame.contentWindow as Window;
   const posted = vi.spyOn(target, "postMessage");
-  return { calls, frame, posted, target };
+  return { calls, frame, posted, target, view };
 }
 
 describe("a lens frame's bridge", () => {
@@ -105,6 +105,32 @@ describe("a lens frame's bridge", () => {
       { body: { value: "on" }, method: "PUT", path: "/api/settings/x" },
     ]);
     expect(posted.mock.calls[0]?.[0]).toMatchObject({ call: 3, status: 200 });
+  });
+
+  it("discards a retired document's confirmation and lets the replacement ask again", async () => {
+    const { calls, frame, target, view } = mount();
+    fromFrame(request(3, "PUT", "/api/settings/old", { value: "old" }), target);
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+
+    view.rerender(
+      <LensFrame host="dashboard" lens={{ ...LENS, html: "<p>Revised</p>" }} project="/w" />,
+    );
+    const replacement = view.container.querySelector("iframe");
+    expect(replacement).not.toBe(frame);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+
+    fromFrame(request(3, "PUT", "/api/settings/new", { value: "new" }), target);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    fromFrame(
+      request(3, "PUT", "/api/settings/new", { value: "new" }),
+      replacement?.contentWindow ?? null,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+    await waitFor(() =>
+      expect(calls).toMatchObject([
+        { body: { value: "new" }, method: "PUT", path: "/api/settings/new" },
+      ]),
+    );
   });
 
   it("does nothing on Deny but tell the frame so", async () => {

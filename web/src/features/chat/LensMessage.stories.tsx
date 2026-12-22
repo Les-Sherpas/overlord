@@ -1,6 +1,10 @@
 import type { QuestionState, Question as QuestionT } from "@overlord/api/client/types.gen";
+import { lensQuery } from "@overlord/api/lenses/query";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import type React from "react";
+import { Button } from "@/components/atoms/Button";
+import { LiveLensFrame } from "@/features/lenses/LiveLensFrame";
 import { CHOICE_Q, GO_Q, questionLens } from "@/features/questions/fixtures";
 import { NOW } from "../../../.storybook/app";
 import { STORY_PROJECT, withDock } from "../../../.storybook/dock";
@@ -152,8 +156,80 @@ export const LongCard: Story = {
 /** The same in the dark. */
 export const LongCardDark: Story = { ...LongCard, globals: { theme: "dark" } };
 
-/** An earlier entry of the same lens id: its title and a Replaced tag, the newer entry holds the lens. */
-export const Replaced: Story = { args: { revised: true } };
+/** The older entry keeps its title even after the newer lens is in the workspace cache. */
+export const Replaced: Story = {
+  args: { revised: true },
+  parameters: {
+    seed: (client: QueryClient) => {
+      client.setQueryData(
+        lensQuery(STORY_PROJECT, "release").queryKey,
+        questionLens({ ...GO_Q, id: "release", title: "Release shipped" }, 7),
+      );
+    },
+  },
+};
+
+/** The first read fails, then Retry restores the live lens in both the chat and its pin. */
+export const ReadRetry: Story = {
+  parameters: {
+    api: () => {
+      let failed = false;
+      const lens = read("release", "Release 0.9.2", STATUS_HTML)["GET /api/lenses/release"];
+      return {
+        "GET /api/lenses/release": () => {
+          if (!failed) {
+            failed = true;
+            return Response.json({ error: "temporarily unavailable" }, { status: 503 });
+          }
+          return Response.json(lens);
+        },
+      };
+    },
+  },
+  render: (args) => (
+    <div className="flex flex-col gap-6">
+      <LensMessage {...args} />
+      <section aria-label="Pinned lens">
+        <LiveLensFrame host="pin" id={args.entry.lens.id} project={args.project} />
+      </section>
+    </div>
+  ),
+};
+
+const CONFIRM_HTML =
+  "<button class=\"ov-button\" onclick=\"window.overlord.call('PUT', '/api/lens-demo', { choice: 'saved' })\">Save draft</button>";
+
+function LensRevision(args: React.ComponentProps<typeof LensMessage>) {
+  const client = useQueryClient();
+  return (
+    <div className="flex flex-col gap-4">
+      <Button
+        className="self-start"
+        onClick={() =>
+          client.setQueryData(lensQuery(args.project, args.entry.lens.id).queryKey, (lens) =>
+            lens == null ? lens : { ...lens, html: "<p>Revised release plan</p>" },
+          )
+        }
+        size="inline"
+        variant="outline"
+      >
+        Replace lens
+      </Button>
+      <LensMessage {...args} />
+    </div>
+  );
+}
+
+/** Requests waiting for approval belong to the old document and vanish when the lens redraws. */
+export const RetiredConfirmation: Story = {
+  parameters: {
+    api: {
+      ...read("release", "Release 0.9.2", CONFIRM_HTML),
+      "PUT /api/lens-demo": { ok: true },
+    },
+  },
+  render: (args) => <LensRevision {...args} />,
+};
 
 /** A diagram as an agent draws one: an SVG scaled to the chat's width, nothing in it scrolls. */
 const DIAGRAM_HTML =

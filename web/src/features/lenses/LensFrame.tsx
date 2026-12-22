@@ -122,7 +122,9 @@ export function LensFrame({
           annotate={annotate ? project : undefined}
           host={host}
           html={lens.html}
+          key={JSON.stringify([project, lens.id])}
           lensId={lens.id}
+          onDocumentRetired={() => setPending((all) => (all.length === 0 ? all : []))}
           onEscape={onEscape}
           onOpen={onOpen}
           onRequest={onRequest}

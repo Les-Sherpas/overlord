@@ -11,7 +11,7 @@ import { EgressAccess } from "@/features/egress/EgressAccess";
 import { LensActions } from "@/features/lenses/LensActions";
 import { LensFrame } from "@/features/lenses/LensFrame";
 import { LensFullscreen, LensFullscreenButton } from "@/features/lenses/LensFullscreen";
-import { LensGone } from "@/features/lenses/LiveLensFrame";
+import { LensGone, LensReadStatus } from "@/features/lenses/LiveLensFrame";
 import { QuestionCard } from "@/features/questions/QuestionCard";
 import { FLASH } from "./flash";
 import { citeData, MessageActions } from "./MessageActions";
@@ -78,7 +78,7 @@ export const LensMessage = memo(function LensMessage({
   const annotate = useAgentationOn(project);
   const [full, setFull] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  const heading = lens?.title ?? title;
+  const heading = revised ? title : (lens?.title ?? title);
   const source = { at: entry.at ?? null, author: session, key: entry.key ?? null };
   return (
     <article
@@ -107,7 +107,9 @@ export const LensMessage = memo(function LensMessage({
           <LensFullscreenButton onClick={() => setFull(true)} ref={opener} title={heading} />
         )}
       </header>
-      {revised || lens === undefined ? null : lens === null ? (
+      {revised ? null : lens === undefined ? (
+        <LensReadStatus failed={read.isError} onRetry={() => void read.refetch()} />
+      ) : lens === null ? (
         <LensGone className="text-(length:--chat-meta) text-muted-foreground" />
       ) : (
         <>
