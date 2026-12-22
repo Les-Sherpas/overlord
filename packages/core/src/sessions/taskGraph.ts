@@ -293,10 +293,13 @@ export function clustersOf(graph: TaskGraph, group: GraphGroup): GraphClusters {
         return group satisfies never;
     }
   };
+  const repoLabelCounts = group === "repo" ? new Map<string, number>() : undefined;
   const labelOf = (key: string): string => {
     switch (group) {
-      case "repo":
-        return repoName(key);
+      case "repo": {
+        const name = repoName(key);
+        return (repoLabelCounts?.get(name) ?? 0) > 1 ? key : name;
+      }
       case "project":
         return graph.projectTitles.get(key) ?? key;
       case "files":
@@ -315,6 +318,12 @@ export function clustersOf(graph: TaskGraph, group: GraphGroup): GraphClusters {
   const members = new Map<string, string[]>();
   for (const [id, key] of clusterOf) {
     members.set(key, [...(members.get(key) ?? []), id]);
+  }
+  if (repoLabelCounts !== undefined) {
+    for (const key of members.keys()) {
+      const name = repoName(key);
+      repoLabelCounts.set(name, (repoLabelCounts.get(name) ?? 0) + 1);
+    }
   }
   const clusters = [...members].map(([key, ids]): GraphCluster => {
     const loud = ids

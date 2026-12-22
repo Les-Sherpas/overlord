@@ -25,21 +25,28 @@ export function slugOf(words: string): string {
 
 /** Marks each heading of a hast tree with a slug unique within that document, in place. */
 export function markHeadings(root: HastNode): void {
-  const used = new Map<string, number>();
-  const visit = (node: HastNode): void => {
+  const headings: { node: HastNode; base: string }[] = [];
+  const nextSuffix = new Map<string, number>();
+  const collect = (node: HastNode): void => {
     if (node.type === "element" && /^h[1-6]$/u.test(node.tagName ?? "")) {
       const base = slugOf(textOf(node));
-      let slug = base;
-      let suffix = used.get(base) ?? 0;
-      while (used.has(slug)) {
-        slug = `${base}-${++suffix}`;
-      }
-      used.set(base, suffix);
-      used.set(slug, 0);
-      node.properties = { ...node.properties, dataAnchor: slug };
+      headings.push({ base, node });
+      nextSuffix.set(base, 0);
       return;
     }
-    node.children?.forEach(visit);
+    node.children?.forEach(collect);
   };
-  visit(root);
+  collect(root);
+  for (const { base, node } of headings) {
+    let slug = base;
+    let suffix = nextSuffix.get(base) ?? 0;
+    if (suffix > 0) {
+      // Reserve every literal fragment, including those from headings later in the document.
+      do {
+        slug = `${base}-${suffix++}`;
+      } while (nextSuffix.has(slug));
+    }
+    nextSuffix.set(base, suffix === 0 ? 1 : suffix);
+    node.properties = { ...node.properties, dataAnchor: slug };
+  }
 }

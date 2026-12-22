@@ -133,6 +133,42 @@ describe("Check now", () => {
     ]);
   });
 
+  it("keeps the check result when an older status read answers later", async () => {
+    const user = userEvent.setup();
+    const queryClient = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Upgrade" });
+    const check = holdAnswer();
+    const stale = holdAnswer();
+    const other = holdAnswer();
+    checkAnswer = () => check.pending;
+
+    await user.click(within(dialog).getByRole("button", { name: "Check now" }));
+    await within(dialog).findByRole("button", { name: "Checking…" });
+    statusAnswer = () => stale.pending;
+    const refreshing = queryClient.refetchQueries({ exact: true, queryKey: upgradeQuery.queryKey });
+    const unrelated = queryClient
+      .fetchQuery({
+        queryFn: () => other.pending,
+        queryKey: [...upgradeQuery.queryKey, "unrelated"],
+      })
+      .catch((error: unknown) => error);
+    try {
+      await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2));
+      check.answer(Response.json(FOUND));
+      await within(dialog).findByText("Release 0.5.0 is out; 0.4.0 is installed.");
+
+      stale.answer(Response.json(CURRENT));
+      await refreshing;
+      expect(queryClient.getQueryData(upgradeQuery.queryKey)).toEqual(FOUND);
+    } finally {
+      check.answer(Response.json(FOUND));
+      stale.answer(Response.json(CURRENT));
+      other.answer(Response.json(null));
+      await Promise.allSettled([refreshing, unrelated]);
+    }
+    await expect(unrelated).resolves.toBeInstanceOf(Response);
+  });
+
   it("shows why a check failed", async () => {
     const user = userEvent.setup();
     checkAnswer = () => ({

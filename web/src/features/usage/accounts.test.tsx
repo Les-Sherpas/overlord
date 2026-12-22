@@ -6,9 +6,11 @@ import {
 } from "@overlord/api/client/zod.gen";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { usageStatusQuery } from "@overlord/api/usage/query";
+import { useMimicSignIn } from "@overlord/core/usage/accounts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Usage } from "./Usage";
 
@@ -282,6 +284,47 @@ describe("the Usage panel's accounts", () => {
     expect(tab.close).toHaveBeenCalledOnce();
     expect(tab.location.href).toBe("");
     expect(screen.queryByRole("dialog", { name: "Add a Mimic account" })).toBeNull();
+  });
+
+  it("cancels the prepared sign-in target during the navigation commit", async () => {
+    const user = userEvent.setup();
+    const start = gate();
+    startHeld = start.ready;
+    const target = { cancel: vi.fn(), show: vi.fn() };
+    const client = new QueryClient();
+
+    function SignIn() {
+      const flow = useMimicSignIn(PROJECT, () => target);
+      return (
+        <button onClick={flow.startSignIn} type="button">
+          Start sign-in
+        </button>
+      );
+    }
+    const canceledAtCommit = vi.fn();
+    function NextPage() {
+      useLayoutEffect(() => {
+        canceledAtCommit(target.cancel.mock.calls.length);
+        start.release();
+      }, []);
+      return <h1>Next page</h1>;
+    }
+
+    const wrap = (signingIn: boolean) => (
+      <QueryClientProvider client={client}>
+        {signingIn ? <SignIn /> : <NextPage />}
+      </QueryClientProvider>
+    );
+    const { rerender } = render(wrap(true));
+    await user.click(screen.getByRole("button", { name: "Start sign-in" }));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+
+    rerender(wrap(false));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(canceledAtCommit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(target.cancel).toHaveBeenCalledOnce();
+    expect(target.show).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Next page" })).toBeTruthy();
   });
 
   it.each(["toggle", "rename"])(

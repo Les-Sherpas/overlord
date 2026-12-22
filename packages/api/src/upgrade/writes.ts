@@ -16,7 +16,11 @@ export function useUpgradeActions() {
   });
   const check = useMutation({
     mutationFn: async () => (await postApiUpgradeCheck({ throwOnError: true })).data,
-    onSuccess: (fresh) => queryClient.setQueryData(upgradeQuery.queryKey, fresh),
+    onSuccess: async (fresh) => {
+      // A stream refresh can still be carrying the status from before this check.
+      await queryClient.cancelQueries({ exact: true, queryKey: upgradeQuery.queryKey });
+      queryClient.setQueryData(upgradeQuery.queryKey, fresh);
+    },
   });
   return { check, start };
 }

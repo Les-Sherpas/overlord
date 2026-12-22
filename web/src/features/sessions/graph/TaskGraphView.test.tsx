@@ -3,7 +3,7 @@ import { type TaskGraph, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { graphSnapshot } from "./fixtures";
-import { readPositions } from "./graphStore";
+import { clearPositions, readPositions } from "./graphStore";
 import { TaskGraphView } from "./TaskGraphView";
 
 const BOX = { bottom: 700, height: 700, left: 0, right: 1100, top: 0, width: 1100, x: 0, y: 0 };
@@ -98,14 +98,19 @@ describe("the Graph view", () => {
     "releases a dragged dot and lets the graph settle after a %s",
     (interrupt) => {
       vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-      const { props } = view({ graph: graphOf(10), reduced: false });
+      const workspace = `test-drag-${interrupt}`;
+      clearPositions(workspace);
+      const { props } = view({ graph: graphOf(10), reduced: false, workspace });
       const target = dot("Serve migration claims on SlotRow");
       const start = { clientX: 10, clientY: 10, pointerId: 1, pointerType: "touch" };
       const moved = { ...start, clientX: 900, clientY: 600 };
       fireEvent.pointerDown(target, start);
       fireEvent.pointerMove(target, moved);
       act(() => vi.advanceTimersByTime(16));
-      const held = target.getAttribute("transform");
+      const held = center();
+      // The SVG rounds world coordinates to a tenth before camera projection.
+      expect(held.x).toBeCloseTo(moved.clientX, 0);
+      expect(held.y).toBeCloseTo(moved.clientY, 0);
 
       if (interrupt === "pinch") {
         const second = { ...moved, clientX: 950, pointerId: 2 };
@@ -117,7 +122,8 @@ describe("the Graph view", () => {
       }
       act(() => vi.advanceTimersByTime(2400));
 
-      expect(target.getAttribute("transform")).not.toBe(held);
+      const settled = center();
+      expect(Math.hypot(settled.x - held.x, settled.y - held.y)).toBeGreaterThan(1);
       expect(readPositions(props.workspace).get("slot-claims-api")).toBeDefined();
       expect(props.onPin).not.toHaveBeenCalled();
     },

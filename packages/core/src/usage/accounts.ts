@@ -8,7 +8,7 @@ import {
   useSetMimicAccountEnabled,
   useStartMimicSignIn,
 } from "@overlord/api/usage/accounts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { type LoginTarget, webPage } from "../settings/mcpServers";
 import type { UsageAccount } from "./useUsage";
 
@@ -160,7 +160,8 @@ export function useMimicSignIn(project: string, openTarget: () => LoginTarget): 
     pending.current = null;
     current?.target.cancel();
   }, []);
-  useEffect(() => cancelPending, [cancelPending]);
+  // Cancel as the page unmounts, before a late start can navigate a tab.
+  useLayoutEffect(() => cancelPending, [cancelPending]);
 
   const start = useStartMimicSignIn<{ readonly target: LoginTarget }>({
     onFailed: (e, started) => {
