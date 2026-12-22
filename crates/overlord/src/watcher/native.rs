@@ -111,11 +111,15 @@ fn read_reply(model: &str, bytes: &[u8]) -> Result<Value, String> {
         return Err(format!("OMP gateway HTTP {status}: {reason}"));
     }
     let answered_model = body.get("model").and_then(Value::as_str);
-    if answered_model != Some(model)
-        && model
-            .rsplit_once(':')
-            .is_none_or(|(base, _)| answered_model != Some(base))
-    {
+    // Exact stdio splits only OMP's canonical THINKING_EFFORTS, never literal suffixes such as :batch.
+    let matched_effort = model.rsplit_once(':').is_some_and(|(base, suffix)| {
+        answered_model == Some(base)
+            && matches!(
+                suffix,
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+            )
+    });
+    if answered_model != Some(model) && !matched_effort {
         return Err("OMP gateway answered with a different model".to_owned());
     }
     let status = body

@@ -546,6 +546,40 @@ async fn failed_native_calls_never_apply_state_or_advance_the_cursor() {
 }
 
 #[tokio::test]
+async fn native_reply_cannot_strip_a_literal_model_suffix() {
+    let model = "openrouter/deepseek/deepseek-v3:batch";
+    let world = World::native();
+    let gateway = Arc::new(Gateway::default());
+    let deps = world.deps(&gateway);
+    store_value(&world.db, KEY, WATCHERS_MODEL, model, T0).unwrap();
+    let valid = json!([native_tool(
+        "ticket_state",
+        &input("Literal model ran.", 0.3)
+    )]);
+    world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+    world.native_reply(200, &native_answer(model, &valid));
+    world.tick(&deps, T0 + 10.0).await;
+    let before = world.row();
+    assert!(before.state.is_some());
+    assert!(before.cursor.is_some());
+    assert_eq!(before.error, None);
+
+    let different = json!([native_tool("ticket_state", &input("Wrong model ran.", 0.4))]);
+    world.append("m2", "assistant", "Still working.", "2026-12-01T12:00:01Z");
+    world.native_reply(
+        200,
+        &native_answer("openrouter/deepseek/deepseek-v3", &different),
+    );
+    world.tick(&deps, T0 + 40.0).await;
+    let after = world.row();
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.cursor, before.cursor);
+    assert_eq!(after.failures, 1);
+    let error = after.error.unwrap();
+    assert!(error.contains("different model"), "{error}");
+}
+
+#[tokio::test]
 async fn a_malformed_model_is_refused_at_save_and_tick() {
     let world = World::unconfigured();
     let gateway = Arc::new(Gateway::default());
