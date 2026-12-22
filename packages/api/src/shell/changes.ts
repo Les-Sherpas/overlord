@@ -3,7 +3,7 @@
  * it follows. A topic this front reads nothing of maps to no query.
  */
 
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
 import { artifactsKey, frameKey } from "../artifacts/api";
@@ -16,6 +16,7 @@ import { lensesKey } from "../lenses/query";
 import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
+import { schedulesQuery } from "../schedules";
 import { mcpServersQuery } from "../settings/mcpServers";
 import { mimicQuery } from "../settings/mimic";
 import { skillsQuery } from "../settings/skills";
@@ -83,8 +84,12 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
   }
   switch (topic) {
     case "snapshot":
-      // A publish or an end moves the snapshot: the artifact lists move with it.
-      return [snapshotQuery(project).queryKey, artifactsKey(project)];
+      // Artifact publishes and schedule runs move the snapshot as well as their own lists.
+      return [
+        snapshotQuery(project).queryKey,
+        artifactsKey(project),
+        schedulesQuery(project).queryKey,
+      ];
     case "sessions":
       return [sessionsQuery(project).queryKey];
     case "artifacts":
@@ -123,15 +128,22 @@ export function topicKeys(project: string, topic: string): readonly QueryKey[] {
   }
 }
 
-/** Every query `topics` make stale, invalidated: the ones on screen are read again at once. */
+/** Invalidate each key once per batch, so overlapping topics do not restart an active read. */
 export async function invalidateTopics(
   queryClient: QueryClient,
   project: string,
   topics: readonly string[],
 ): Promise<void> {
-  await Promise.all(
-    topics
-      .flatMap((topic) => topicKeys(project, topic))
-      .map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-  );
+  const seen = new Set<string>();
+  const pending: Promise<void>[] = [];
+  for (const topic of topics) {
+    for (const queryKey of topicKeys(project, topic)) {
+      const hash = hashKey(queryKey);
+      if (!seen.has(hash)) {
+        seen.add(hash);
+        pending.push(queryClient.invalidateQueries({ queryKey }));
+      }
+    }
+  }
+  await Promise.all(pending);
 }

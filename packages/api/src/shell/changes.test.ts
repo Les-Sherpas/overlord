@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
 import { agentCountsQuery } from "../agentCounts/query";
 import { userApprovalsQuery } from "../approvals/approvals";
-import { artifactsKey, frameKey } from "../artifacts/api";
+import { artifactsKey, artifactsQuery, frameKey } from "../artifacts/api";
 import { chantiersQuery } from "../chantiers/query";
 import { messagePinsKey } from "../chat/messagePins";
 import { sessionLastRequestQuery, sessionStatusQuery } from "../chat/query";
@@ -10,6 +11,7 @@ import { lensesKey } from "../lenses/query";
 import { nodeApprovalsQuery } from "../node/approvals";
 import { pluginFramesKey, pluginSettingsKey, pluginsQuery } from "../plugins/query";
 import { processesQuery } from "../processes/query";
+import { schedulesQuery } from "../schedules";
 import { mcpServersQuery } from "../settings/mcpServers";
 import { mimicQuery } from "../settings/mimic";
 import { skillsQuery } from "../settings/skills";
@@ -18,7 +20,7 @@ import { snapshotQuery } from "../snapshot";
 import { todosKey } from "../todos";
 import { upgradeQuery } from "../upgrade/query";
 import { usageStatusQuery } from "../usage/query";
-import { changedTopics, topicKeys } from "./changes";
+import { changedTopics, invalidateTopics, topicKeys } from "./changes";
 import { sessionsQuery } from "./query";
 
 const P = "/p";
@@ -34,7 +36,11 @@ describe("a change's topics", () => {
   });
 
   it("maps a topic to its read's query, a session's after the first colon, and an unknown topic to none", () => {
-    expect(topicKeys(P, "snapshot")).toEqual([snapshotQuery(P).queryKey, artifactsKey(P)]);
+    expect(topicKeys(P, "snapshot")).toEqual([
+      snapshotQuery(P).queryKey,
+      artifactsKey(P),
+      schedulesQuery(P).queryKey,
+    ]);
     expect(topicKeys(P, "sessions")).toEqual([sessionsQuery(P).queryKey]);
     expect(topicKeys(P, "processes")).toEqual([processesQuery(P).queryKey]);
     expect(topicKeys(P, "usage")).toEqual([usageStatusQuery(P).queryKey]);
@@ -71,5 +77,55 @@ describe("a change's topics", () => {
 
   it("reads the preflight again when Mimic's state moves: the preflight's own print is local", () => {
     expect(topicKeys(P, "mimic")).toEqual([mimicQuery(P).queryKey, preflightQuery.queryKey]);
+  });
+
+  it("refreshes a filtered artifact list once per batch, without aborting its refresh", async () => {
+    const client = new QueryClient();
+    const { queryKey } = artifactsQuery(P, { session: "Ann" });
+    const aborted = vi.fn();
+    const queryFn = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+      signal.addEventListener("abort", aborted, { once: true });
+      return "updated";
+    });
+    const observer = new QueryObserver(client, {
+      initialData: "old",
+      queryFn,
+      queryKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await invalidateTopics(client, P, ["snapshot", "artifacts"]);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(aborted).not.toHaveBeenCalled();
+      expect(observer.getCurrentResult().data).toBe("updated");
+      await invalidateTopics(client, P, ["artifacts"]);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("refreshes the active schedule list once and only marks a closed list stale", async () => {
+    const client = new QueryClient();
+    const { queryKey } = schedulesQuery(P);
+    const queryFn = vi.fn(async () => "updated");
+    const observer = new QueryObserver(client, {
+      initialData: "old",
+      queryFn,
+      queryKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await invalidateTopics(client, P, ["snapshot", "snapshot"]);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().data).toBe("updated");
+    } finally {
+      unsubscribe();
+    }
+    await invalidateTopics(client, P, ["snapshot"]);
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 });
