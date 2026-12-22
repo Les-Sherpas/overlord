@@ -6,7 +6,7 @@
  */
 
 import type { SettingRow } from "@overlord/api/client/types.gen";
-import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
+import { useMinuteNow } from "@overlord/core/now";
 import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import {
   type EditorTab,
@@ -42,8 +42,8 @@ function EditorBody({
   readonly project: string;
   readonly onClose: () => void;
 }) {
-  const now = useNowEvery(AGE_STEP_MS);
-  const editor = useScheduleEditor({ now, onSaved: onClose, project, row });
+  const minuteStart = useMinuteNow();
+  const editor = useScheduleEditor({ minuteStart, onSaved: onClose, project, row });
   const errorId = useId();
   const canSave = editor.error === null && editor.changed && !editor.saving;
   return (
@@ -97,7 +97,7 @@ function EditorBody({
           </p>
         </TabsContent>
       </Tabs>
-      <Summary editor={editor} />
+      <Summary editor={editor} now={minuteStart} />
       {editor.saveError === undefined ? null : (
         <Callout title="Not saved" tone="fault">
           {editor.saveError}
@@ -116,8 +116,7 @@ function EditorBody({
 }
 
 /** What the text means: its sentence, or why it is refused, and when it fires next. */
-function Summary({ editor }: { readonly editor: ScheduleEditorState }) {
-  const now = useNowEvery(AGE_STEP_MS);
+function Summary({ editor, now }: { readonly editor: ScheduleEditorState; readonly now: number }) {
   return (
     <section
       aria-label="What it means"

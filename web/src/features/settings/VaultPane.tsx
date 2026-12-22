@@ -15,7 +15,7 @@ import {
   vaultCapabilities,
   vaultQuery,
 } from "@overlord/api/vault";
-import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
+import { AGE_STEP_MS, useNow, useNowEvery } from "@overlord/core/now";
 import { agoPast, clockTime, MINUTE_MS, msOf } from "@overlord/core/time";
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/atoms/Badge";
@@ -50,6 +50,11 @@ export function timeLeft(untilMs: number, now: number): string {
   return hours === 0 ? `${rest}m left` : `${hours}h ${rest}m left`;
 }
 
+function WindowCountdown({ until }: { readonly until: number }) {
+  const now = useNow();
+  return <span className="font-medium">{timeLeft(until, now)}</span>;
+}
+
 /** How a window opened, as the user did it. */
 const VIA_NAMES: Readonly<Record<VaultWindowView["via"], string>> = {
   biometric: "Touch ID",
@@ -81,7 +86,7 @@ function WindowRow({ window, now }: { readonly window: VaultWindowView; readonly
         </span>
       </div>
       <span className="ms-auto flex flex-col items-end text-xs tabular-nums">
-        <span className="font-medium">{timeLeft(until, now)}</span>
+        <WindowCountdown until={until} />
         <span className="text-muted-foreground">
           until <time dateTime={new Date(until).toISOString()}>{clockTime(until)}</time>
         </span>

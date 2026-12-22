@@ -83,6 +83,34 @@ describe("reading the week at an instant", () => {
     expect(reading.refills.map((r) => r.account)).toEqual(["Work"]);
   });
 
+  it("reports a recovery at the horizon end, but not a lockout merely truncated there", () => {
+    const recovered = project(100, 0, [account("Work", 1, 7 * DAY)]);
+    const before = forecastAt(recovered, recovered.end - HOUR);
+    expect(before).toMatchObject({ locked: true, until: recovered.end });
+    expect(forecastReadout(recovered, before, EN, UTC).lock).toBe("locked until Thu 10:00");
+    expect(jumpCursor(recovered, null, 1)).toBe(recovered.end);
+    expect(forecastAt(recovered, recovered.end)).toMatchObject({
+      leftPct: 100,
+      locked: false,
+      until: null,
+    });
+
+    const truncated = project(100, 0, []);
+    expect(forecastAt(truncated, truncated.end - HOUR).until).toBeNull();
+    expect(jumpCursor(truncated, null, 1)).toBeNull();
+  });
+
+  it("reports depletion exactly at the horizon end even without a lockout interval", () => {
+    const depleted = project(0, 1, []);
+    const before = forecastAt(depleted, depleted.end - HOUR);
+    expect(before).toMatchObject({ locked: false, until: depleted.end });
+    expect(forecastReadout(depleted, before, EN, UTC).lock).toBe("lockout in 1h 0m");
+    expect(jumpCursor(depleted, null, 1)).toBe(depleted.end);
+    const atEnd = forecastAt(depleted, depleted.end);
+    expect(atEnd).toMatchObject({ leftPct: 0, locked: true, until: null });
+    expect(forecastReadout(depleted, atEnd, EN, UTC).lock).toBe("lockout starts here");
+  });
+
   it("clamps into the horizon and reads the second curve beside the first", () => {
     const two = forecastOfStatus(status(REPORT), NOW);
     expect(two && forecastAt(two, NOW - DAY).at).toBe(NOW);

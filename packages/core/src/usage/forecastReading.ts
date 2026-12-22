@@ -44,17 +44,29 @@ export type ForecastReading = {
   readonly until: number | null;
 };
 
+/** Exact-end depletion has no interval: the curve reaches zero but has no time left to sit there. */
+function depletesAtEnd(forecast: Forecast): boolean {
+  return forecast.points.at(-1)?.leftPct === 0 && forecast.lockouts.at(-1)?.to !== forecast.end;
+}
+
 /** The week at `at`, clamped into the horizon. */
 export function forecastAt(forecast: Forecast, at: number): ForecastReading {
   const t = clampTo(forecast, at);
   const leftPct = levelAt(forecast.points, t);
   const locked = leftPct <= 0;
-  let until: number | null;
+  let until: number | null = null;
   if (locked) {
     const inside = forecast.lockouts.find((l) => l.from <= t && t <= l.to);
-    until = inside === undefined || inside.to >= forecast.end ? null : inside.to;
+    if (
+      inside !== undefined &&
+      (inside.to < forecast.end || levelAt(forecast.points, forecast.end) > 0)
+    ) {
+      until = inside.to;
+    }
   } else {
-    until = forecast.lockouts.find((l) => l.from > t)?.from ?? null;
+    until =
+      forecast.lockouts.find((l) => l.from > t)?.from ??
+      (depletesAtEnd(forecast) ? forecast.end : null);
   }
   return {
     at: t,
@@ -66,13 +78,25 @@ export function forecastAt(forecast: Forecast, at: number): ForecastReading {
   };
 }
 
-/** The instants worth stopping at, in order: each refill and each lockout's edges, inside the horizon. */
+/** Each actual refill or lockout transition after now, including one at the end of the horizon. */
 export function forecastEvents(forecast: Forecast): readonly number[] {
-  const times = [
-    ...forecast.refills.map((r) => r.at),
-    ...forecast.lockouts.flatMap((l) => [l.from, l.to]),
-  ].filter((t) => t > forecast.start && t < forecast.end);
-  return [...new Set(times)].sort((a, b) => a - b);
+  const times = new Set<number>();
+  for (const refill of forecast.refills) {
+    times.add(refill.at);
+  }
+  for (const { from, to } of forecast.lockouts) {
+    if (from > forecast.start) {
+      times.add(from);
+    }
+    // A real recovery at the end already appears as a refill; otherwise this interval was truncated.
+    if (to < forecast.end) {
+      times.add(to);
+    }
+  }
+  if (depletesAtEnd(forecast)) {
+    times.add(forecast.end);
+  }
+  return [...times].sort((a, b) => a - b);
 }
 
 const localOffset = (at: number): number => new Date(at).getTimezoneOffset() * 60_000;
@@ -199,7 +223,9 @@ export function forecastReadout(
     refill = `${names} ${labels.length === 1 ? "refills" : "refill"} ${gain > 0 ? `+${gain}%` : "(pool already full)"}`;
   }
   let lock: string | null = null;
-  if (reading.locked) {
+  if (reading.locked && reading.at === forecast.end && depletesAtEnd(forecast)) {
+    lock = "lockout starts here";
+  } else if (reading.locked) {
     lock =
       reading.until === null
         ? "locked for the rest of the week"

@@ -123,6 +123,20 @@ describe("a schedule's line", () => {
     expect(within(line("digest")).getByText("Every weekday at 09:00")).toBeTruthy();
   });
 
+  it("keeps the imminent run in the row and editor until its minute begins", async () => {
+    vi.setSystemTime(Date.parse("2026-12-08T03:16:55Z"));
+    await mount();
+    const backup = within(line("backup"));
+    const dialog = within(await edit("backup"));
+
+    expect(backup.getByText(/^Next today 04:17,/u)).toBeTruthy();
+    expect(dialog.getByText("Today 04:17")).toBeTruthy();
+
+    vi.setSystemTime(Date.parse("2026-12-08T03:17:00Z"));
+    expect(await backup.findByText(/^Next tomorrow 04:17,/u, {}, { timeout: 2_500 })).toBeTruthy();
+    expect(dialog.getByText("Tomorrow 04:17")).toBeTruthy();
+  });
+
   it("folds the switch row into the line: one switch, no separate row, none for an off schedule's next run", async () => {
     await mount();
     expect(screen.queryByText("backup enabled")).toBeNull();

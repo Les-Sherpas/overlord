@@ -1,8 +1,8 @@
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import type { VaultView } from "@overlord/api/vault";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { timeLeft, VaultPane } from "./VaultPane";
 
 const NOW_S = Date.now() / 1000;
@@ -116,6 +116,29 @@ describe("Settings → Vault", () => {
     const nodes = within(screen.getByRole("list", { name: "laptop's vaults" }));
     expect(nodes.getByText("1Password")).toBeTruthy();
     expect(screen.queryByText(/has run on the Mac/u)).toBeNull();
+  });
+
+  it("keeps a window open until the clock reaches its deadline", async () => {
+    const now = Date.parse("2026-12-08T11:00:05Z");
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    try {
+      serve({
+        "GET /api/vault": () => ({
+          ...OPEN,
+          windows: [{ ...WINDOW, opened_ts: now / 1000 - 60, until_ts: now / 1000 + 2 }],
+        }),
+      });
+      draw();
+      const windows = within(await screen.findByRole("list", { name: "Open windows" }));
+      expect(windows.getByText("Under a minute left")).toBeTruthy();
+      expect(windows.queryByText("Closing")).toBeNull();
+
+      vi.setSystemTime(now + 2_000);
+      expect(await windows.findByText("Closing", {}, { timeout: 2_500 })).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("with no item created, says agents file them with create_credential behind Touch ID", async () => {

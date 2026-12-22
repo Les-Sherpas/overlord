@@ -3,7 +3,6 @@ import { messageOf } from "@overlord/api/errors";
 import { useWriteSetting } from "@overlord/api/settings/writes";
 import { useContext, useMemo, useState } from "react";
 import { Announce } from "../settings/announce";
-import { MINUTE_MS } from "../time";
 import { checkSchedule, describeSchedule, nextRuns } from "./cron";
 import {
   buildExpression,
@@ -59,12 +58,12 @@ export interface ScheduleEditorState {
 export function useScheduleEditor({
   row,
   project,
-  now,
+  minuteStart,
   onSaved,
 }: {
   readonly row: SettingRow;
   readonly project: string;
-  readonly now: number;
+  readonly minuteStart: number;
   readonly onSaved: () => void;
 }): ScheduleEditorState {
   const announce = useContext(Announce);
@@ -82,8 +81,7 @@ export function useScheduleEditor({
   });
   const fields = useMemo(() => parseFields(text), [text]);
   const error = useMemo(() => checkSchedule(text), [text]);
-  const minute = Math.floor(now / MINUTE_MS);
-  const runs = useMemo(() => nextRuns(text, minute * MINUTE_MS, PREVIEW_RUNS), [text, minute]);
+  const runs = useMemo(() => nextRuns(text, minuteStart, PREVIEW_RUNS), [text, minuteStart]);
   let preset: PresetId | null = null;
   if (fields !== null) {
     preset = pinnedCustom ? "custom" : presetOf(fields);
