@@ -120,7 +120,10 @@ describe("the update reload", () => {
     offerReload("a1", queryClient)(activated("b2"));
     await vi.waitFor(() => expect(lastNotice()?.action?.label).toBe("Reload"));
     lastNotice()?.action?.run();
-    await vi.waitFor(() => expect(window.sessionStorage.getItem("overlord.reload")).not.toBeNull());
+    await vi.waitFor(() =>
+      expect(JSON.parse(window.sessionStorage.getItem("overlord.composer-carry") ?? "null"))
+        .toEqual([expect.objectContaining({ key: chat })]),
+    );
 
     composerDrafts.clearVisit();
     restoreAfterReload();

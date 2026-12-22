@@ -34,24 +34,35 @@ afterEach(() => {
   clearDrafts();
 });
 
-it("does not leave composer data for another reload when the tab refuses to keep the visit", async () => {
-  composerDrafts.save(CHAT, DRAFT);
-  restoreAskDrafts([ASK]);
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new DOMException("Storage full", "QuotaExceededError");
-  });
+it.each(["overlord.composer-carry", ASK_CARRY_KEY, "overlord.reloaded-for"])(
+  "does not leave partial carry when storing %s fails",
+  async (refused) => {
+    composerDrafts.save(CHAT, DRAFT);
+    restoreAskDrafts([ASK]);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === refused) {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
 
-  await expect(carryAcrossReload("new")).resolves.toBe(false);
-  expect(lastReloadTarget()).toBeNull();
-  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [EXCERPT] });
-  expect(peekAskDraft("test", 1)).toEqual([PART]);
+    await expect(carryAcrossReload("new")).resolves.toBe(false);
+    expect(lastReloadTarget()).toBeNull();
+    expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [EXCERPT] });
+    expect(peekAskDraft("test", 1)).toEqual([PART]);
 
-  composerDrafts.clearVisit();
-  clearDrafts();
-  restoreAfterReload();
-  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [], text: "kept" });
-  expect(peekAskDraft("test", 1)).toBeUndefined();
-});
+    composerDrafts.clearVisit();
+    clearDrafts();
+    restoreAfterReload();
+    expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [], text: "kept" });
+    expect(peekAskDraft("test", 1)).toBeUndefined();
+  },
+);
 
 it("restores valid old ask drafts even when the previous composer carry is malformed", () => {
   tabStore.write("overlord.reloaded-for", "new");
@@ -67,8 +78,7 @@ it("restores valid old ask drafts even when the previous composer carry is malfo
   expect(peekAskDraft("test", 2)).toBeUndefined();
 });
 
-it("does not revive a partial carry from an older page that stopped before committing the reload", async () => {
-  await carryAcrossReload("earlier");
+it("does not revive a partial carry from an older page that stopped before committing the reload", () => {
   tabStore.write("overlord.reloaded-for", "earlier");
   composerDrafts.save(CHAT, DRAFT);
   tabStore.write(
@@ -84,8 +94,7 @@ it("does not revive a partial carry from an older page that stopped before commi
   expect(tabStore.read("overlord.composer-carry")).toBeNull();
 });
 
-it("restores a completed rollback handoff once despite an earlier new-format guard", async () => {
-  await carryAcrossReload("earlier");
+it("restores a completed rollback handoff once", () => {
   tabStore.write("overlord.reloaded-for", "rollback-target");
   composerDrafts.save(CHAT, DRAFT);
   tabStore.write(
@@ -103,7 +112,6 @@ it("restores a completed rollback handoff once despite an earlier new-format gua
 
   composerDrafts.clearVisit();
   clearDrafts();
-  tabStore.write("overlord.reloaded-for", null);
   restoreAfterReload();
 
   expect(lastReloadTarget()).toBe("rollback-target");
@@ -111,21 +119,33 @@ it("restores a completed rollback handoff once despite an earlier new-format gua
   expect(peekAskDraft("test", 1)).toBeUndefined();
 });
 
-it("retains a completed rollback handoff when writing its new guard is refused", async () => {
-  await carryAcrossReload("earlier");
+it("restores a completed rollback handoff even if the tab cannot allocate more storage", () => {
   tabStore.write("overlord.reloaded-for", "rollback-target");
   tabStore.write(ASK_CARRY_KEY, JSON.stringify([ASK]));
-  const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new DOMException("Storage full", "QuotaExceededError");
   });
 
   restoreAfterReload();
-  expect(lastReloadTarget()).toBe("earlier");
-  expect(peekAskDraft("test", 1)).toBeUndefined();
 
-  reject.mockRestore();
-  restoreAfterReload();
   expect(lastReloadTarget()).toBe("rollback-target");
+  expect(peekAskDraft("test", 1)).toEqual([PART]);
+  expect(tabStore.read(ASK_CARRY_KEY)).toBeNull();
+});
+
+it("writes a handoff that the rollback page can return to both draft stores", async () => {
+  restoreAskDrafts([ASK]);
+  composerDrafts.save(CHAT, DRAFT);
+
+  await expect(carryAcrossReload("older-build")).resolves.toBe(true);
+  composerDrafts.clearVisit();
+  clearDrafts();
+
+  // The released reader reads the two draft keys independently; it does not know this module.
+  composerDrafts.restoreCarried(JSON.parse(tabStore.read("overlord.composer-carry") ?? "null"));
+  restoreAskDrafts(JSON.parse(tabStore.read(ASK_CARRY_KEY) ?? "null"));
+  expect(tabStore.read("overlord.reloaded-for")).toBe("older-build");
+  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [{ excerpt: "quoted" }] });
   expect(peekAskDraft("test", 1)).toEqual([PART]);
 });
 
