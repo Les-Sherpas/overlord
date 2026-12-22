@@ -6,6 +6,7 @@
 //! The slow `set_model`, `compact` and `navigate_tree` need no timeout lifted: the axum listener sets no idle timeout,
 //! so a slow answer is already waited for.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{self, PathBuf};
 
@@ -28,11 +29,11 @@ use crate::api::http::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::api::schema::{self, MaybeProject, wire_name};
 use crate::api::session_tree::rewind_tree;
 use crate::api::system_prompt::{OverlordTexts, SessionSystemPrompt, label_system_prompt};
-use crate::catalog::split;
 use crate::model::thinking::ThinkingLevel;
 use crate::profile::Role;
 use crate::rpc::agent_commands::AgentCommand;
-use crate::store::overrides::drop_override;
+use crate::rpc::backend::Backend;
+use crate::store::overrides::{drop_override, override_of};
 use crate::store::sessions::{find_session, set_session_file};
 use crate::swarm::brief::session_prompt_path;
 use crate::swarm::panes::{brief_dir, session_home};
@@ -265,15 +266,8 @@ fn agent_answer<T: DeserializeOwned>(
     })
 }
 
-/// The model a `POST /sessions/{id}/model` body picks, `provider/id`, and its thinking level: a picked row
-/// (`provider` and `modelId`), or a whole selector (`model`), as the panel's "back to its own model" sends the provider
-/// fallback's.
-fn selector_of(body: &schema::ModelBody) -> Result<(String, Option<&str>), Error> {
-    if let Some(model) = body.model.as_deref().filter(|m| !m.trim().is_empty()) {
-        let (picked, level) = split(model)
-            .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(model))))?;
-        return Ok((picked, level.map(ThinkingLevel::name)));
-    }
+/// A picked row already separates OMP's provider, model ID and effort.
+fn selector_from_row(body: &schema::ModelBody) -> Result<(String, Option<&str>), Error> {
     match (&body.provider, &body.model_id) {
         (Some(provider), Some(model_id)) => Ok((
             format!("{provider}/{model_id}"),
@@ -283,6 +277,65 @@ fn selector_of(body: &schema::ModelBody) -> Result<(String, Option<&str>), Error
             "set a `model`, or a `provider` and a `modelId`".to_owned(),
         )),
     }
+}
+
+/// Find the literal id in the target child's own picker, never in the central's catalog. Picker search is
+/// fuzzy, so only an exact row counts.
+async fn picker_row(
+    rpc: &dyn Backend,
+    session: &str,
+    selector: &str,
+) -> Result<Option<Value>, Error> {
+    let (provider, id) = selector
+        .split_once('/')
+        .filter(|(provider, id)| !provider.is_empty() && !id.is_empty())
+        .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(selector))))?;
+    let command = AgentCommand::GetModelPicker {
+        query: Some(selector.to_owned()),
+        limit: Some(500),
+    };
+    let data = rpc.command(session, &command).await?;
+    let picker = agent_answer::<schema::ModelPicker>(session, &command, data)?;
+    Ok(picker.rows.into_iter().find(|row| {
+        row.get("provider").and_then(Value::as_str) == Some(provider)
+            && row.get("id").and_then(Value::as_str) == Some(id)
+    }))
+}
+
+/// A whole selector can be an exact id containing `:` or an id with an `:effort` suffix, in that order.
+async fn selector_from_text<'s>(
+    rpc: &dyn Backend,
+    session: &str,
+    text: &'s str,
+) -> Result<(&'s str, Option<&'s str>), Error> {
+    if picker_row(rpc, session, text).await?.is_some() {
+        return Ok((text, None));
+    }
+    if let Some((id, suffix)) = text.rsplit_once(':')
+        && !suffix.is_empty()
+        && !suffix.contains('/')
+        && id.split_once('/').is_some_and(|(_, id)| !id.is_empty())
+        && let Some(row) = picker_row(rpc, session, id).await?
+    {
+        let effort = ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name());
+        if matches!(effort, "auto" | "inherit" | "off")
+            || row
+                .get("thinking")
+                .and_then(Value::as_array)
+                .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
+        {
+            return Ok((id, Some(effort)));
+        }
+        return Err(Error::refused(format!(
+            "model {} does not offer effort {}",
+            repr(id),
+            repr(effort)
+        )));
+    }
+    Err(Error::refused(format!(
+        "model {} is not in this session's picker",
+        repr(text)
+    )))
 }
 
 pub fn router() -> OpenApiRouter<Shared> {
@@ -330,7 +383,8 @@ async fn session_models(
     )?)
 }
 
-/// The agent's `set_model` on the running child, in place, then the model recorded on the session's row so a restart keeps it, and the provider fallback's temporary override dropped: a model set by hand is permanent. Takes a picked row (`provider` and `modelId`) or a whole selector (`model`). The main session may have no `sessions` row: then nothing is recorded, and its next start runs the workspace's model.
+/// Switch the running child in place and record its selection for restart, independently of the role's launch default.
+/// A manual switch also ends any temporary provider fallback. Takes a picker row or a whole model selector.
 #[utoipa::path(
     post,
     path = "/sessions/{id}/model",
@@ -358,14 +412,25 @@ async fn session_model(
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
     refuse_bearer_to_main(&call.deps, &rec.name, &call.caller())?;
-    let (picked, thinking) = selector_of(&body)?;
+    let (picked, thinking) = if let Some(text) = body
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        let (model, effort) = selector_from_text(call.deps.rpc.as_ref(), &rec.name, text).await?;
+        (Cow::Borrowed(model), effort)
+    } else {
+        let (model, effort) = selector_from_row(&body)?;
+        (Cow::Owned(model), effort)
+    };
     call.deps
         .rpc
         .set_model(&rec.name, &picked, thinking, body.role.as_deref())
         .await?;
     let stored = match thinking {
         Some(level) => format!("{picked}:{level}"),
-        None => picked,
+        None => picked.into_owned(),
     };
     persist_model(&call.deps.db(), &rec.workspace, &rec.name, &stored)?;
     // A model picked by hand is permanent: the provider fallback's temporary override is over.
@@ -439,14 +504,35 @@ async fn set_thinking(
     Json(body): Json<schema::ThinkingBody>,
 ) -> Result<Reply, ApiError> {
     call.user_only("only the user's chat sets the thinking level: no CLI verb does")?;
-    let session = rpc_session(&call.deps, &name, project.as_deref())?;
-    let level = wire_name(&body.level);
-    let command = AgentCommand::SetThinkingLevel {
-        level: level.clone(),
+    let Some(rec) = find_session(&call.deps.db(), &name, project.as_deref())? else {
+        return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
-    call.deps.rpc.command(&session, &command).await?;
+    let command = AgentCommand::SetThinkingLevel {
+        level: wire_name(&body.level),
+    };
+    let rpc = &call.deps.rpc;
+    let applied = |data: &Value| state_of(data).and_then(|(level, model)| level.zip(model));
+    let answer = rpc.command(&rec.name, &command).await?;
+    let effective = match applied(&answer) {
+        Some(effective) => Some(effective),
+        // Older nodes answer the mutation alone; read its effective level before storing it.
+        None => applied(&rpc.command(&rec.name, &AgentCommand::GetState).await?),
+    };
+    let Some((level, model)) = effective else {
+        return Err(Error::refused(format!(
+            "rpc {}: get_state did not report the effective model and thinking level",
+            rec.name
+        ))
+        .into());
+    };
+    let db = call.deps.db();
+    // An effort change on a temporary fallback must not pin that provider as the session's own.
+    if override_of(&db, &rec.workspace, &rec.name)?.is_none() {
+        let selector = format!("{}:{level}", model.ref_);
+        persist_model(&db, &rec.workspace, &rec.name, &selector)?;
+    }
     Ok(ok(schema::ThinkingSet {
-        session,
+        session: rec.name,
         level: level.clone(),
     })?
     .detail(level))
@@ -763,7 +849,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{agent_answer, pick_entries, selector_of, with_folders};
+    use super::{agent_answer, pick_entries, selector_from_row, with_folders};
     use crate::api::schema;
     use crate::rpc::agent_commands::AgentCommand;
 
@@ -796,7 +882,7 @@ mod tests {
     }
 
     fn selector(body: serde_json::Value) -> Result<(String, Option<String>), String> {
-        selector_of(&serde_json::from_value(body).unwrap())
+        selector_from_row(&serde_json::from_value(body).unwrap())
             .map(|(model, level)| (model, level.map(str::to_owned)))
             .map_err(|e| e.message().to_owned())
     }

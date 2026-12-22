@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value, json};
 
 use super::Swarm;
+use super::models::check_launch_selector;
 use super::names::{SESSION_NAME_PATTERN, is_session_name, reserve};
 use super::rebrief::rebrief;
 use super::repo::workspace_cwd;
@@ -20,6 +21,7 @@ use crate::config::stored::{
 };
 use crate::notice::{Notice, OVERLORD, tell_main};
 use crate::profile::Profile;
+use crate::role_models::launch_model;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{self, assert_session, main_session, read_session};
 use crate::store::stored::stored_int;
@@ -126,6 +128,9 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
             main_detail(replaced),
         ));
     }
+    if !spec.model.is_empty() {
+        check_launch_selector(&s.env, spec.model).await?;
+    }
     reserve(&s.db(), &main_session)?;
     if let Some(replaced) = &replaced
         && let Some(refused) = s.host.stop(replaced).await?
@@ -153,6 +158,8 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
         },
     )
     .await?;
+    // A fresh start takes its explicit model, not an earlier live override of the same session row.
+    sessions::set_model(&s.db(), key, &main_session, None)?;
     let briefed = rebrief(s, key, true).await?;
     tracing::info!(
         "restart {key}: {main_session} started in {} on {}, a fresh session",
@@ -276,7 +283,15 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         tracing::info!("reload {key}: {main} was told /mcp reload");
         return Ok(json!({ "main": main, "session": file, "reloaded": "mcp" }));
     }
-    let workspace = read_workspace(&s.db(), key)?;
+    let (workspace, model) = {
+        let db = s.db();
+        let workspace = read_workspace(&db, key)?;
+        let model = match sessions::main_model(&db, key)? {
+            Some(model) => Some(model),
+            None => launch_model(&db, key, Profile::Lead)?,
+        };
+        (workspace, model)
+    };
     let cwd = workspace_cwd(key, workspace.cwd.as_deref(), s.state_dir()?.path())?;
     if let Some(refused) = s.host.stop_for_relaunch(&main).await? {
         return Err(Error::refused(format!(
@@ -289,7 +304,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         MainLaunch {
             cwd: &cwd,
             session: &main,
-            model: workspace.model.as_deref().unwrap_or_default(),
+            model: model.as_deref().unwrap_or_default(),
             label: None,
             name: None,
             restore: Some(&file),

@@ -128,6 +128,7 @@ mod mimic_gateway;
 mod mimic_models_yml;
 mod mimic_sync;
 mod mimic_upgrade;
+mod model_native;
 mod models;
 mod node_routes;
 mod node_verbs;

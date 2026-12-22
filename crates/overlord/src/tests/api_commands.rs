@@ -189,6 +189,17 @@ async fn each_route_answers_the_childs_data() {
         thinking.json(),
         json!({ "current": "off", "levels": ["off", "low", "high"], "model": { "name": "Fake One", "ref": "fake/one" } })
     );
+    // An older node acknowledges the mutation without reporting state. The API reads back what it actually applied.
+    script(
+        &f.rpc,
+        &[(
+            "get_state",
+            json!({
+                "thinkingLevel": "medium",
+                "model": { "provider": "openai-codex", "id": "gpt-6.2-sol" }
+            }),
+        )],
+    );
     let set = post_as(
         &api,
         &format!("/api/sessions/{WORKER}/thinking"),
@@ -196,10 +207,16 @@ async fn each_route_answers_the_childs_data() {
         &user,
     )
     .await;
-    assert_eq!(set.json(), json!({ "session": WORKER, "level": "high" }));
+    assert_eq!(set.json(), json!({ "session": WORKER, "level": "medium" }));
+    assert!(commands_sent(&f.rpc).ends_with(&[
+        json!({ "type": "set_thinking_level", "level": "high" }),
+        json!({ "type": "get_state" }),
+    ]));
     assert_eq!(
-        commands_sent(&f.rpc).last().unwrap(),
-        &json!({ "type": "set_thinking_level", "level": "high" })
+        crate::store::sessions::recorded_model(&f.open_db(), KEY, WORKER)
+            .unwrap()
+            .as_deref(),
+        Some("openai-codex/gpt-6.2-sol:medium")
     );
     let compact = post_as(
         &api,
@@ -279,7 +296,16 @@ async fn a_state_that_does_not_fit_reads_null_and_levels_that_do_not_are_refused
 #[tokio::test]
 async fn sets_the_thinking_level_compacts_and_moves_the_leaf_for_a_session_only() {
     let (f, api, user) = world(None);
-    script(&f.rpc, &[("set_thinking_level", Value::Null)]);
+    script(
+        &f.rpc,
+        &[(
+            "set_thinking_level",
+            json!({
+                "thinkingLevel": "low",
+                "model": { "provider": "openai-codex", "id": "gpt-6.2-sol" }
+            }),
+        )],
+    );
     for (path, body) in [
         ("thinking", json!({ "level": "low" })),
         ("compact", json!({})),
@@ -302,6 +328,10 @@ async fn sets_the_thinking_level_compacts_and_moves_the_leaf_for_a_session_only(
     )
     .await;
     assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(
+        commands_sent(&f.rpc),
+        [json!({"type": "set_thinking_level", "level": "low"})]
+    );
     let rows = api_support::audit_rows(&f.open_db());
     assert_eq!(
         rows[0],
@@ -409,6 +439,77 @@ async fn setup_accepts_native_omp_models_without_mimic_but_not_a_stale_mimic_lis
 }
 
 #[tokio::test]
+async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort() {
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("models.json");
+    std::fs::write(
+        &catalog,
+        r#"{"models":[
+            {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
+            {"provider":"openrouter","id":"other/gpt-6.2-sol"},
+            {"provider":"openrouter","id":"native/model:high"}
+        ]}"#,
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
+    let mut deps = f.deps_at(T0 + 1.0);
+    deps.web = Some(Fixture::web());
+    let user = As::Session(sign_in(&f.open_db(), T0 + 1.0));
+    let api = app(deps);
+    let path = "/api/workspaces?project=%2Ftest%2Fnative";
+    for invalid in ["other/gpt-6.2-sol", "openai-codex/gpt-6.2-sol:high"] {
+        let response = post_as(
+            &api,
+            path,
+            &json!({ "name": "Native", "model": invalid }),
+            &user,
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text);
+    }
+    assert_eq!(f.rpc.calls(), Vec::<Value>::new());
+    assert!(crate::store::workspaces::assert_workspace(&f.open_db(), "/test/native").is_err());
+
+    let selector = "openai-codex/gpt-6.2-sol:persistent";
+    let response = post_as(
+        &api,
+        path,
+        &json!({ "name": "Native", "model": selector }),
+        &user,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    let calls = f.rpc.calls();
+    let launch = calls.iter().find(|call| call[0] == "start").unwrap();
+    assert!(launch[1].as_str().unwrap().contains(selector));
+    assert_eq!(
+        crate::store::workspaces::read_workspace(&f.open_db(), "/test/native")
+            .unwrap()
+            .model
+            .as_deref(),
+        Some(selector),
+    );
+
+    let literal = "openrouter/native/model:high";
+    let response = post_as(
+        &api,
+        "/api/workspaces?project=%2Ftest%2Fliteral",
+        &json!({ "name": "Literal", "model": literal }),
+        &user,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert!(
+        f.rpc
+            .calls()
+            .iter()
+            .any(|call| call[0] == "start" && call[1].as_str().unwrap().contains(literal))
+    );
+}
+
+#[tokio::test]
 async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_sessions_row() {
     let (f, api, _) = world(None);
     let res = post(
@@ -440,6 +541,61 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
     let rows = api_support::audit_rows(&db);
     assert_eq!(rows[0].1, "session.model");
     assert_eq!(rows[0].4.as_deref(), Some("fake/one:persistent"));
+}
+
+#[tokio::test]
+async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids() {
+    let (f, api, _) = world(None);
+    script(
+        &f.rpc,
+        &[(
+            "get_model_picker",
+            json!({
+                "rows": [
+                    {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
+                    {"provider":"openrouter","id":"gpt-6.2-sol","thinking":["high"]},
+                    {"provider":"openrouter","id":"other/model"},
+                    {"provider":"openrouter","id":"other/model:high"}
+                ],
+                "recent": 0, "total": 4
+            }),
+        )],
+    );
+    let path = format!("/api/sessions/{WORKER}/model");
+    for invalid in [
+        "missing/gpt-6.2-sol:persistent",
+        "openai-codex/gpt-6.2-sol:high",
+    ] {
+        let refused = post(&api, &path, &json!({ "model": invalid })).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    assert!(f.rpc.calls().iter().all(|call| call[0] != "set_model"));
+    for (selector, model, effort) in [
+        (
+            "openai-codex/gpt-6.2-sol:persistent",
+            "openai-codex/gpt-6.2-sol",
+            Some("persistent"),
+        ),
+        (
+            "openrouter/other/model:high",
+            "openrouter/other/model:high",
+            None,
+        ),
+    ] {
+        let switched = post(&api, &path, &json!({ "model": selector })).await;
+        assert_eq!(switched.status, StatusCode::OK, "{}", switched.text);
+        assert!(
+            f.rpc
+                .calls()
+                .contains(&json!(["set_model", WORKER, model, effort, null]))
+        );
+        assert_eq!(
+            crate::store::sessions::recorded_model(&f.open_db(), KEY, WORKER)
+                .unwrap()
+                .as_deref(),
+            Some(selector)
+        );
+    }
 }
 
 #[tokio::test]

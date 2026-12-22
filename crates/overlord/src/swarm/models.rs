@@ -24,6 +24,46 @@ pub async fn fetch_catalog(env: &Env) -> Result<Vec<CatalogEntry>, Error> {
         .map_err(|e| Error::refused(e.to_string()))
 }
 
+/// Check a launch selector against OMP before committing a workspace or schedule to it. Do not accept a tail
+/// match: the caller passes the original selector to OMP, so another provider's matching suffix proves nothing.
+pub(crate) async fn check_launch_selector(env: &Env, selector: &str) -> Result<(), Error> {
+    let entries: Vec<_> = fetch_catalog(env)
+        .await?
+        .into_iter()
+        .map(|entry| (entry.key(), entry.thinking))
+        .collect();
+    let (key, effort) = resolve_key(
+        entries
+            .iter()
+            .map(|(key, levels)| (key.as_str(), levels.as_slice())),
+        selector,
+    )
+    .map_err(|why| Error::refused(why.to_string()))?;
+    if key != selector
+        && !selector
+            .rsplit_once(':')
+            .is_some_and(|(base, _)| effort.is_some() && base == key)
+    {
+        return Err(Error::refused(format!(
+            "unknown model {}: no exact provider/id in OMP's catalog",
+            repr(selector)
+        )));
+    }
+    if let Some(effort) = effort
+        && !matches!(effort, "auto" | "inherit" | "off")
+        && !entries
+            .iter()
+            .any(|(entry, levels)| entry == key && levels.iter().any(|level| level == effort))
+    {
+        return Err(Error::refused(format!(
+            "model {} does not offer effort {}",
+            repr(key),
+            repr(effort)
+        )));
+    }
+    Ok(())
+}
+
 /// The catalog as `provider/id` keys, each with the thinking levels it serves. A leading `~` is part of the id,
 /// `OpenRouter`'s routing alias, never a disabled mark.
 pub fn enabled_models(catalog: &[CatalogEntry]) -> Catalog {

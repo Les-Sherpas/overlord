@@ -1771,15 +1771,27 @@ impl Supervisor {
         }
         self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
             .await?;
-        let mut state = self.lock();
-        if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
-            entry.spec.model = Some(match thinking {
+        self.persist_selector(
+            session,
+            id,
+            match thinking {
                 Some(level) => format!("{model}:{level}"),
                 None => model.to_owned(),
-            });
-        }
-        self.persist(&state);
+            },
+        );
         Ok(())
+    }
+
+    fn persist_selector(&self, session: &str, id: u64, selector: String) {
+        let mut state = self.lock();
+        if let Some(entry) = state
+            .entries
+            .get_mut(session)
+            .filter(|entry| entry.id == id)
+        {
+            entry.spec.model = Some(selector);
+            self.persist(&state);
+        }
     }
 
     /// One allowlisted agent command to the running child, answered with its `data`; a summarizing one gets
@@ -1791,8 +1803,22 @@ impl Supervisor {
             COMMAND_TIMEOUT
         };
         let id = self.ready_awake(session, command.kind()).await?;
-        self.request(session, Some(id), command.to_json(), timeout)
-            .await
+        let answer = self
+            .request(session, Some(id), command.to_json(), timeout)
+            .await?;
+        if matches!(command, AgentCommand::SetThinkingLevel { .. }) {
+            // OMP records the effective level in the session file, but the spec's --model would override it
+            // on a crash restart. Read the actual model and level rather than splitting a possibly literal ID.
+            let state = self.get_state(session, id).await?;
+            if let Some(provider) = state.pointer("/model/provider").and_then(Value::as_str)
+                && let Some(model) = state.pointer("/model/id").and_then(Value::as_str)
+                && let Some(level) = state.get("thinkingLevel").and_then(Value::as_str)
+            {
+                self.persist_selector(session, id, format!("{provider}/{model}:{level}"));
+            }
+            return Ok(state);
+        }
+        Ok(answer)
     }
 
     /// A vault value to the running child, or one taken back. A `register_secret` wakes a hibernated child (its

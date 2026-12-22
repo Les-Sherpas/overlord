@@ -41,7 +41,16 @@ struct T {
 
 impl T {
     fn new() -> T {
-        let f = Fixture::new();
+        let mut f = Fixture::new();
+        let catalog = f.world.root().join("models.json");
+        std::fs::write(
+            &catalog,
+            r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}]}"#,
+        )
+        .unwrap();
+        f.env = f
+            .env
+            .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
         cron_add(
             &f.open_db(),
             KEY,
@@ -137,6 +146,45 @@ async fn the_user_adds_an_enabled_schedule_and_lists_it_with_the_roles() {
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(roles, ["worker", "documentalist"]);
+}
+
+#[tokio::test]
+async fn saving_a_schedule_checks_a_changed_model_but_does_not_require_its_old_provider() {
+    let t = T::new();
+    let mut body = input();
+    body["name"] = json!("digest");
+    for invalid in [
+        "missing/gpt-6.2-sol:persistent",
+        "openai-codex/gpt-6.2-sol:high",
+    ] {
+        body["model"] = json!(invalid);
+        let refused = t
+            .as_user(Method::POST, &format!("/schedules?{P}"), Some(&body))
+            .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    assert!(find_row(&t.f.open_db(), KEY, "digest").unwrap().is_none());
+
+    let selected = "openai-codex/gpt-6.2-sol:persistent";
+    body["model"] = json!(selected);
+    let added = t
+        .as_user(Method::POST, &format!("/schedules?{P}"), Some(&body))
+        .await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text);
+    assert_eq!(added.json()["model"], selected);
+
+    let path = format!("/schedules/digest?{P}");
+    body["model"] = json!("openai-codex/gpt-6.2-sol:high");
+    let refused = t.as_user(Method::PUT, &path, Some(&body)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+
+    std::fs::write(t.f.world.root().join("models.json"), r#"{"models":[]}"#).unwrap();
+    body["title"] = json!("A changed title");
+    body["model"] = json!(selected);
+    let edited = t.as_user(Method::PUT, &path, Some(&body)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text);
+    assert_eq!(edited.json()["title"], "A changed title");
+    assert_eq!(edited.json()["model"], selected);
 }
 
 #[tokio::test]

@@ -178,7 +178,7 @@ pub struct Spawnable {
     /// The main session's name: the one every spawn serves.
     pub main: String,
     pub cwd: String,
-    pub model: String,
+    pub model: Option<String>,
 }
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
@@ -189,11 +189,11 @@ pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Er
     let r = read_workspace(&db, key)?;
     let main = main_session(&db, key)?;
     let model = launch_model(&db, key, profile)?;
-    let (Some(model), Some(_)) = (model, main.home.as_deref().filter(|h| !h.is_empty())) else {
+    if main.home.as_deref().is_none_or(str::is_empty) {
         return Err(Error::refused(format!(
-            "workspace {key} has no model/home recorded: run `overlord create` or `overlord restart`"
+            "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
         )));
-    };
+    }
     let cwd = workspace_cwd(key, r.cwd.as_deref(), state.path())?;
     Ok(Spawnable {
         workspace: r,
@@ -270,7 +270,7 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec.model.map_or_else(|| r.model.clone(), str::to_owned);
+    let model = spec.model.map(str::to_owned).or(r.model);
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),
@@ -283,7 +283,7 @@ pub async fn spawn_special(
             key: key.to_owned(),
             name: name.to_owned(),
             label,
-            model: Some(model.clone()),
+            model: model.clone(),
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
             node: None,
@@ -302,7 +302,7 @@ pub async fn spawn_special(
                         pane: Some(&home.pane),
                         home: Some(&home.home),
                         brief: Some(brief),
-                        model: Some(&model),
+                        model: model.as_deref(),
                     },
                     now,
                 )?;
@@ -319,7 +319,7 @@ pub async fn spawn_special(
     );
     Ok(SpawnedSpecial {
         brief: launched.brief,
-        model,
+        model: model.unwrap_or_default(),
         name,
         pane: launched.home.pane,
         home: launched.home.home,

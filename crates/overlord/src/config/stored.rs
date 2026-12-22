@@ -990,7 +990,7 @@ pub const STORED: &[StoredSpec] = &[
             StoredOption {
                 value: "api",
                 label: "API",
-                description: "Mimic's /v1/embeddings",
+                description: "An authenticated OMP embedding model or Mimic",
             },
             StoredOption {
                 value: "off",
@@ -1008,7 +1008,7 @@ pub const STORED: &[StoredSpec] = &[
     StoredSpec {
         label: |_| "Memory: API embedding model".to_owned(),
         note: |_| {
-            "The model id asked of Mimic's /v1/embeddings; empty uses Mimic's bundled model. Changing it embeds the workspace's records again at the next index pass.".to_owned()
+            "The embedding model, as provider/model. Empty uses Mimic's bundled model. Changing models embeds the workspace's records again at the next index pass.".to_owned()
         },
         when: Some((MEMORY_EMBEDDER, "api")),
         ..plain(

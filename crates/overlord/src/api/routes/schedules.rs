@@ -185,7 +185,8 @@ async fn schedule_add(
         &draft,
         &Author::User,
         call.now(),
-    )?;
+    )
+    .await?;
     ok(added)
 }
 
@@ -236,7 +237,8 @@ async fn schedule_edit(
         &change,
         &Author::User,
         call.now(),
-    )?;
+    )
+    .await?;
     ok(edited)
 }
 

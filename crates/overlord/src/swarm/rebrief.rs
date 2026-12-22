@@ -17,6 +17,7 @@ use super::launch::{
 };
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::profile::Profile;
+use crate::role_models::launch_model;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{
     ListOptions, ListScope, Session, list_sessions, main_session, sessions, set_brief,
@@ -357,6 +358,10 @@ async fn start_in_shell(
     target: &RebriefTarget,
     pane: &str,
 ) -> Result<(), Error> {
+    let model = match &target.model {
+        Some(model) => Some(model.clone()),
+        None => launch_model(&s.db(), key, target.profile)?,
+    };
     let launch = launch_for(
         s,
         key,
@@ -365,7 +370,7 @@ async fn start_in_shell(
             profile: Some(target.profile),
             main: target.main,
             brief: Some(&target.brief),
-            model: target.model.clone(),
+            model,
             cwd: target.cwd.clone(),
             restore: None,
         },

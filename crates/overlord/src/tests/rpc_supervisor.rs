@@ -1516,6 +1516,36 @@ async fn switches_the_model_in_place_same_child_and_a_crash_restart_keeps_the_ne
 }
 
 #[tokio::test]
+async fn an_effort_only_switch_survives_crash_restart_with_the_same_provider() {
+    let fake = Fake::new();
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    sup.set_model(SESSION, "openai-codex/gpt-6.1-terra", Some("low"), None)
+        .await
+        .unwrap();
+    sup.command(
+        SESSION,
+        &AgentCommand::SetThinkingLevel {
+            level: "high".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pid_of(&sup).await, pid);
+
+    fake.kill(pid, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    sup.tick().await;
+    let restarted = argvs(&fake).pop().unwrap();
+    let at = restarted.iter().position(|a| a == "--model").unwrap();
+    assert_eq!(restarted[at + 1], "openai-codex/gpt-6.1-terra:high");
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
 async fn switches_without_a_thinking_level_and_refuses_a_bare_id_or_a_session_with_no_child() {
     let fake = Fake::new();
     let (sup, _, _) = supervisor(&fake, &clock(), |_| {});

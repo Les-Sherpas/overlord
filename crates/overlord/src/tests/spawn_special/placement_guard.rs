@@ -430,6 +430,109 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
 }
 
 #[tokio::test]
+async fn provider_fallback_temporarily_switches_provider_and_effort_then_restores_the_original_pair()
+ {
+    use crate::config::stored::FALLBACK_SETTING;
+    use crate::store::overrides::override_of;
+    use crate::swarm::fallback::{FallbackEpisodes, SwarmFallback, fallback_idle};
+    use crate::swarm::models::CatalogModels;
+    use overlord_core::state::iso_millis;
+
+    let mut fx = Fx::new();
+    let catalog = fx.world.root().join("fallback-models.json");
+    std::fs::write(
+        &catalog,
+        r#"{"models":[
+            {"provider":"anthropic","id":"claude-opus-5.5","thinking":["high"]},
+            {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}
+        ]}"#,
+    )
+    .unwrap();
+    fx.swarm.env = fx
+        .swarm
+        .env
+        .clone()
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
+    fx.swarm.models = Arc::new(CatalogModels {
+        env: fx.swarm.env.clone(),
+    });
+    let original = "anthropic/claude-opus-5.5:high";
+    let fallback = "openai-codex/gpt-6.2-sol:persistent";
+    store_value(&fx.db(), KEY, FALLBACK_SETTING, fallback, T).unwrap();
+
+    let spawned = spawn_session(&fx.swarm, KEY, Some(original)).await.unwrap();
+    let file = fx.world.root().join("fallback-session.jsonl");
+    let own = |stop_reason, at| {
+        json!({
+            "type": "message",
+            "timestamp": iso_millis(at).unwrap(),
+            "message": {
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5.5",
+                "stopReason": stop_reason, "errorMessage": "service unavailable"
+            }
+        })
+    };
+    std::fs::write(&file, format!("{}\n", own("error", T))).unwrap();
+    fx.rpc
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(&spawned.pane)
+        .unwrap()
+        .session = Some(file.to_str().unwrap().to_owned());
+    let ops = SwarmFallback { swarm: &fx.swarm };
+    let mut episodes = FallbackEpisodes::default();
+
+    let moved = fallback_idle(
+        &fx.swarm.db,
+        KEY,
+        T,
+        fx.notices.as_ref(),
+        &ops,
+        &mut episodes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.moved, std::slice::from_ref(&spawned.name));
+    assert_eq!(
+        fx.rpc.lock().unwrap().sessions[&spawned.pane]
+            .model
+            .as_deref(),
+        Some(fallback),
+    );
+    let over = override_of(&fx.db(), KEY, &spawned.name).unwrap().unwrap();
+    assert_eq!(
+        (over.model.as_str(), over.back.as_str()),
+        (fallback, original)
+    );
+    assert_eq!(
+        crate::store::sessions::recorded_model(&fx.db(), KEY, &spawned.name)
+            .unwrap()
+            .as_deref(),
+        Some(original),
+    );
+
+    std::fs::write(&file, format!("{}\n", own("stop", T + 1.0))).unwrap();
+    fallback_idle(
+        &fx.swarm.db,
+        KEY,
+        T + 1.0,
+        fx.notices.as_ref(),
+        &ops,
+        &mut episodes,
+    )
+    .await
+    .unwrap();
+    assert!(override_of(&fx.db(), KEY, &spawned.name).unwrap().is_none());
+    assert_eq!(
+        fx.rpc.lock().unwrap().sessions[&spawned.pane]
+            .model
+            .as_deref(),
+        Some(original),
+    );
+}
+
+#[tokio::test]
 async fn with_only_dead_nodes_sessions_spawn_send_restart_and_stop_as_with_no_node() {
     let asks = asks_naming_no_node();
     // Before nodes: no registry row, a session host that knows no node, tickets that ask nothing of placement.

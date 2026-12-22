@@ -482,6 +482,11 @@ async fn failed_native_calls_never_apply_state_or_advance_the_cursor() {
     let cases = [
         (404, status_reply, "No available model"),
         (
+            400,
+            json!({"error": {"message": "Model does not support tool calls"}}),
+            "does not support tool calls",
+        ),
+        (
             200,
             native_answer("wrong/model", &json!([valid_tool])),
             "different model",
@@ -581,7 +586,7 @@ async fn excess_native_output_keeps_the_state_and_cursor_even_with_a_valid_tool(
         assert_eq!(after.cursor, before.cursor, "{stream}");
         assert_eq!(after.failures, 1, "{stream}");
         assert!(
-            after.error.unwrap().contains("watcher output limit"),
+            after.error.unwrap().contains("model output limit"),
             "{stream}"
         );
         assert!(gateway.requests.lock().unwrap().is_empty());

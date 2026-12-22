@@ -16,7 +16,30 @@ use crate::tests::schedules::{OnExec, clone_at};
 use overlord_core::exec::FakeExec;
 use overlord_core::{FakeClock, RealExec};
 
-const SCHEDULE_MODEL: &str = "openrouter/other/schedule-model";
+const SCHEDULE_MODEL: &str = "openai-codex/gpt-6.2-sol:persistent";
+
+fn schedule_fx() -> Fx {
+    let mut fx = Fx::new();
+    with_schedule_catalog(&mut fx);
+    fx
+}
+
+fn with_schedule_catalog(fx: &mut Fx) {
+    let catalog = fx.world.root().join("schedule-models.json");
+    std::fs::write(
+        &catalog,
+        r#"{"models":[
+            {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
+            {"provider":"openrouter","id":"deepseek/deepseek-v4.1-flash-1017"}
+        ]}"#,
+    )
+    .unwrap();
+    fx.swarm.env = fx
+        .swarm
+        .env
+        .clone()
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
+}
 
 fn add(fx: &Fx, name: &str, profile: &str) {
     add_in(fx, name, profile, None);
@@ -30,7 +53,8 @@ fn add_in(fx: &Fx, name: &str, profile: &str, repo: Option<&str>) {
 
 fn add_on(s: &Swarm, name: &str, profile: &str, repo: Option<&str>) {
     let exec = RealExec::new(s.env.clone());
-    user::add(
+    // The catalog override is a local file; no provider process needs to be awaited in this fixture.
+    futures_util::FutureExt::now_or_never(user::add(
         &s.db,
         RepoLookup {
             exec: &exec,
@@ -50,7 +74,8 @@ fn add_on(s: &Swarm, name: &str, profile: &str, repo: Option<&str>) {
         },
         &Author::User,
         T,
-    )
+    ))
+    .unwrap()
     .unwrap();
 }
 
@@ -103,7 +128,7 @@ fn queued_schedule_payload(db: &Db, job: &str) -> JobPayload {
 
 #[tokio::test]
 async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_records_it() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
@@ -120,6 +145,7 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
         .unwrap();
     assert_eq!(row.profile, Some(Profile::Documentalist));
     assert_eq!(row.model.as_deref(), Some(SCHEDULE_MODEL));
+    assert_eq!(fx.specs()[0]["model"], SCHEDULE_MODEL);
 
     let runs = user::runs(&fx.db(), KEY, "digest", 20).unwrap();
     assert_eq!(runs.len(), 1);
@@ -149,8 +175,78 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
 }
 
 #[tokio::test]
+async fn a_schedule_without_a_model_uses_the_roles_provider_and_effort_at_run_time() {
+    let fx = schedule_fx();
+    add(&fx, "digest", "documentalist");
+    let exec = FakeExec::new();
+    user::edit(
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &exec,
+            env: &fx.swarm.env,
+        },
+        KEY,
+        "digest",
+        &user::ScheduleChange {
+            model: Some(None),
+            ..user::ScheduleChange::default()
+        },
+        &Author::User,
+        T,
+    )
+    .await
+    .unwrap();
+    let payload = run_now(&fx, "digest").await;
+    assert!(payload.get("model").is_none_or(Value::is_null));
+
+    crate::role_models::write_role_model(
+        &fx.db(),
+        KEY,
+        Profile::Documentalist,
+        &crate::role_models::RoleModel {
+            model: Some("openai-codex/gpt-6.2-sol".to_owned()),
+            effort: Some(crate::model::thinking::ThinkingLevel::Auto),
+        },
+        T,
+    )
+    .unwrap();
+    let result = dispatch_schedule(&fx.swarm, &exec, &payload).await.unwrap();
+    assert!(result["session"].is_string(), "{result}");
+    assert_eq!(fx.specs()[0]["model"], "openai-codex/gpt-6.2-sol:auto");
+}
+
+#[tokio::test]
+async fn the_queued_schedule_refuses_a_model_whose_effort_went_away_without_starting_a_ticket() {
+    let fx = schedule_fx();
+    add(&fx, "digest", "documentalist");
+    let payload = run_now(&fx, "digest").await;
+    std::fs::write(
+        fx.world.root().join("schedule-models.json"),
+        r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["high"]}]}"#,
+    )
+    .unwrap();
+
+    let result = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
+        .await
+        .unwrap();
+    let error = result["error"].as_str().unwrap();
+    assert!(
+        error.contains("openai-codex/gpt-6.2-sol") && error.contains("persistent"),
+        "{error}"
+    );
+    assert!(fx.specs().is_empty());
+    assert_eq!(
+        fx.count("SELECT count(*) FROM subjects WHERE workspace=?", [KEY]),
+        0
+    );
+    let runs = user::runs(&fx.db(), KEY, "digest", 20).unwrap();
+    assert_eq!(runs[0].status, ScheduleRunStatus::Failed);
+    assert_eq!(runs[0].error.as_deref(), Some(error));
+}
+
+#[tokio::test]
 async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     let exec = FakeExec::new();
@@ -170,7 +266,7 @@ async fn two_runs_of_one_minute_running_at_once_get_two_tickets_not_a_failure() 
 
 #[tokio::test]
 async fn a_worker_run_dispatches_into_the_schedule_s_clone_not_the_workspace_s() {
-    let mut fx = Fx::new();
+    let mut fx = schedule_fx();
     let app = with_clones(&mut fx);
     add_in(&fx, "fixes", "worker", Some("app"));
     let payload = run_now(&fx, "fixes").await;
@@ -201,7 +297,7 @@ async fn a_worker_run_dispatches_into_the_schedule_s_clone_not_the_workspace_s()
 
 #[tokio::test]
 async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the_queue() {
-    let mut fx = Fx::new();
+    let mut fx = schedule_fx();
     let app = with_clones(&mut fx);
     add_in(&fx, "fixes", "worker", Some(&app.to_string_lossy()));
     std::fs::remove_dir_all(&app).unwrap();
@@ -227,7 +323,7 @@ async fn a_dispatch_that_fails_is_recorded_and_answered_without_an_error_for_the
 
 #[tokio::test]
 async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refused() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     let refused = user::add(
         &fx.swarm.db,
         RepoLookup {
@@ -248,6 +344,7 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
         &Author::User,
         T,
     )
+    .await
     .unwrap_err();
     assert!(
         refused.message().contains("no ticket role") && refused.message().contains("generic"),
@@ -280,7 +377,7 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
 
 #[tokio::test]
 async fn a_queued_run_cannot_dispatch_after_a_same_clock_recreation() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     user::remove(&fx.db(), KEY, "digest").unwrap();
@@ -299,7 +396,7 @@ async fn a_queued_run_cannot_dispatch_after_a_same_clock_recreation() {
 
 #[tokio::test]
 async fn an_admitted_run_finishing_after_recreation_does_not_update_the_successor() {
-    let mut fx = Fx::new();
+    let mut fx = schedule_fx();
     let app = with_clones(&mut fx);
     add_in(&fx, "digest", "documentalist", app.to_str());
     run_now(&fx, "digest").await;
@@ -355,7 +452,7 @@ async fn an_admitted_run_finishing_after_recreation_does_not_update_the_successo
 
 #[tokio::test]
 async fn an_existing_queued_run_keeps_its_snapshot_after_pause_and_edit() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let payload = run_now(&fx, "digest").await;
     user::pause(&fx.db(), KEY, "digest", T).unwrap();
@@ -374,6 +471,7 @@ async fn an_existing_queued_run_keeps_its_snapshot_after_pause_and_edit() {
         &Author::User,
         T,
     )
+    .await
     .unwrap();
     assert!(!edited.enabled);
     let refused = user::run_now(
@@ -403,7 +501,7 @@ async fn an_existing_queued_run_keeps_its_snapshot_after_pause_and_edit() {
 
 #[tokio::test]
 async fn only_a_provable_legacy_job_survives_a_schedule_edit() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let mut unproven = run_now(&fx, "digest").await;
     let mut proven = run_now(&fx, "digest").await;
@@ -446,6 +544,7 @@ async fn only_a_provable_legacy_job_survives_a_schedule_edit() {
         &Author::User,
         T,
     )
+    .await
     .unwrap();
     let finished = dispatch_schedule(&fx.swarm, &exec, &proven).await.unwrap();
     assert_eq!(
@@ -471,7 +570,8 @@ async fn direct_schedule_job_enqueue_binds_only_the_requested_existing_schedule(
     let world = World::new();
     std::fs::create_dir_all(world.state_dir()).unwrap();
     let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
-    let fx = Fx::over(Arc::new(Mutex::new(db)), |local| local);
+    let mut fx = Fx::over(Arc::new(Mutex::new(db)), |local| local);
+    with_schedule_catalog(&mut fx);
     add(&fx, "digest", "documentalist");
     let enqueue = |payload: &Value| {
         verb_support::Cli::new(&world)
@@ -549,7 +649,7 @@ fn retry_schedule_job(fx: &Fx, dead_id: &str) -> JobPayload {
 
 #[tokio::test]
 async fn requeue_before_enrollment_preserves_the_original_schedule_witness() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     legacy_dead_schedule(&fx);
     let retried = retry_schedule_job(&fx, "11");
     let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &retried)
@@ -560,7 +660,7 @@ async fn requeue_before_enrollment_preserves_the_original_schedule_witness() {
 
 #[tokio::test]
 async fn enrollment_preserves_only_the_witnessed_dead_letter_after_a_new_firing() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     legacy_dead_schedule(&fx);
     run_now(&fx, "digest").await; // Enrolls the schedule and replaces its last queued id.
     let exec = FakeExec::new();
@@ -578,7 +678,7 @@ async fn enrollment_preserves_only_the_witnessed_dead_letter_after_a_new_firing(
 #[tokio::test]
 async fn a_legacy_dead_letter_never_rebinds_to_a_same_clock_replacement() {
     for enroll in [false, true] {
-        let fx = Fx::new();
+        let fx = schedule_fx();
         legacy_dead_schedule(&fx);
         if enroll {
             run_now(&fx, "digest").await;
@@ -601,7 +701,7 @@ async fn a_legacy_dead_letter_never_rebinds_to_a_same_clock_replacement() {
 
 #[test]
 fn a_schedule_keeps_its_newest_fifty_runs() {
-    let fx = Fx::new();
+    let fx = schedule_fx();
     add(&fx, "digest", "documentalist");
     let incarnation = find_row(&fx.db(), KEY, "digest")
         .unwrap()

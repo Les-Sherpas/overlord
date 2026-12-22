@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
+use super::models::check_launch_selector;
 use super::names::pick_name;
 use super::panes::{close_home, kebab};
 use super::placement::{node_states, place_ticket_session};
@@ -75,8 +76,7 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the role's (`role_models::launch_model`): a session never inherits the agent's configured
-/// default.
+/// `model` when given, else the role's (`role_models::launch_model`). With neither, OMP's default runs.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
     spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
 }
@@ -110,7 +110,7 @@ pub async fn spawn_ticket_session(
         }
     };
     let node = on_node.as_ref().map(|on| on.node.clone());
-    let chosen = model.map_or_else(|| workspace.model.clone(), str::to_owned);
+    let chosen = model.map(str::to_owned).or(workspace.model);
     let Named { name, launched } = name_and_launch(
         s,
         |name| LaunchOptions {
@@ -132,7 +132,7 @@ pub async fn spawn_ticket_session(
                     )
                 },
             ),
-            model: Some(chosen.clone()),
+            model: chosen.clone(),
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
             node: on_node,
@@ -148,7 +148,7 @@ pub async fn spawn_ticket_session(
                     pane: Some(&home.pane),
                     home: Some(&home.home),
                     brief: Some(brief),
-                    model: Some(&chosen),
+                    model: chosen.as_deref(),
                     ..NewSession::default()
                 },
                 s.now(),
@@ -274,7 +274,7 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         s.now(),
         &WorkspaceFields {
             pane: Some(&home.pane),
-            model: Some(model),
+            model: restore.is_none().then_some(model),
             home: Some(&home.home),
             cwd: Some(cwd),
             name,
@@ -331,6 +331,9 @@ pub async fn create(
             )));
         }
         check_name(&db, key, spec.name)?;
+    }
+    if !spec.model.is_empty() {
+        check_launch_selector(&s.env, spec.model).await?;
     }
     let cwd = match spec.repo {
         None => workspace_cwd(key, None, state.path())?,

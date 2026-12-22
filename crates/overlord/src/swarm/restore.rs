@@ -542,7 +542,10 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
         profile: Some(Profile::Lead),
         session: main.session_file,
         name: main.name,
-        model: role_model(Profile::Lead)?,
+        model: match main.model {
+            Some(model) => Some(model),
+            None => role_model(Profile::Lead)?,
+        },
         pane: main.pane,
         home: main.home,
         brief: None,

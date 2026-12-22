@@ -12,6 +12,7 @@ pub mod events;
 pub mod forward;
 pub mod handoff;
 pub mod ids;
+pub(crate) mod inference;
 pub mod merge;
 pub mod outbox;
 pub mod reconcile;
