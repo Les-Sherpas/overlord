@@ -486,9 +486,9 @@ enum Admission {
     Unrecorded,
     /// Aborted, past `queued_s`, or cancelled before the admit: never run.
     Cancelled,
-    /// An opted-in runner could not confirm enrollment: never start on an unknown answer.
+    /// An opted-in runner could not confirm enrollment or find its request: never start.
     Unconfirmed,
-    /// The queue-off claim did not authorize a run; clean up without waiting for its reply.
+    /// The queue-off claim may have left a permit, but did not authorize a run in time.
     ClaimRefused(&'static str),
 }
 
@@ -531,21 +531,15 @@ async fn wait_admission(
     let since = (deps.now)();
     let elapsed_s = || ms_to_s((deps.now)() - since);
     let expired = || abort.is_some_and(Abort::is_aborted) || elapsed_s().round() >= queued_s;
-    let mut claimed = false;
     loop {
-        let refuse = if claimed {
-            Admission::ClaimRefused(CANCELLED_ADMISSION)
-        } else {
-            Admission::Cancelled
-        };
         if expired() {
-            return refuse;
+            return Admission::Cancelled;
         }
         let Some(state) = settled_or_tick(deps, abort).await else {
-            return refuse;
+            return Admission::Cancelled;
         };
         if state.cancelled || expired() {
-            return refuse;
+            return Admission::Cancelled;
         }
         if state.admitted {
             return Admission::Admitted;
@@ -558,7 +552,6 @@ async fn wait_admission(
             if let Some(admission) = claim_admission(deps, abort, elapsed_s, queued_s).await {
                 return admission;
             }
-            claimed = true;
         }
         if let Some(update) = on_update {
             update(&format!("queued, {}s", elapsed_s().round()));
@@ -584,7 +577,7 @@ async fn claim_admission(
     };
     let remaining = time_left();
     if abort.is_some_and(Abort::is_aborted) || remaining.is_zero() {
-        return Some(Admission::ClaimRefused(CANCELLED_ADMISSION));
+        return Some(Admission::Cancelled);
     }
 
     let (queue, id) = (Arc::clone(&deps.queue), deps.id.clone());
@@ -609,13 +602,17 @@ async fn claim_admission(
         reply = reply => reply.ok().flatten(),
     };
     if abort.is_some_and(Abort::is_aborted) || time_left().is_zero() {
-        return Some(Admission::ClaimRefused(CANCELLED_ADMISSION));
+        return Some(match dispatch {
+            Some(Dispatch::Waiting | Dispatch::Cancelled | Dispatch::Gone) => Admission::Cancelled,
+            Some(Dispatch::Admitted) | None => Admission::ClaimRefused(CANCELLED_ADMISSION),
+        });
     }
     match dispatch {
         Some(Dispatch::Admitted) => Some(Admission::Admitted),
-        Some(Dispatch::Cancelled) => Some(Admission::ClaimRefused(CANCELLED_ADMISSION)),
+        Some(Dispatch::Cancelled) => Some(Admission::Cancelled),
         Some(Dispatch::Waiting) => None,
-        Some(Dispatch::Gone) | None => Some(Admission::ClaimRefused(UNCONFIRMED_ADMISSION)),
+        Some(Dispatch::Gone) => Some(Admission::Unconfirmed),
+        None => Some(Admission::ClaimRefused(UNCONFIRMED_ADMISSION)),
     }
 }
 
@@ -923,7 +920,7 @@ mod tests {
     struct QueueRecovery {
         claimed: AtomicBool,
         expired: AtomicBool,
-        cleanups: std::sync::atomic::AtomicUsize,
+        removed: AtomicBool,
     }
 
     impl crate::processes::queue::Queue for UncertainQueue {
@@ -962,11 +959,17 @@ mod tests {
         }
         fn done(&self, _: &str, _: i32) {}
         fn cancel(&self, _: &str) {}
-        fn remove(&self, _: &str) {}
-        fn remove_after_claim(&self, _: &str, _: Duration) -> bool {
+        fn remove(&self, _: &str) {
             if let Some(recovery) = &self.recovery {
-                recovery.cleanups.fetch_add(1, Ordering::SeqCst);
+                recovery.removed.store(true, Ordering::SeqCst);
             }
+        }
+        fn remove_after_claim(&self, id: &str, grace: Duration) -> bool {
+            // Model a recovered queue that can remove the request, but needs two seconds.
+            if self.recovery.is_some() && grace < Duration::from_secs(2) {
+                return false;
+            }
+            self.remove(id);
             true
         }
         fn output(&self, _: &str, _: &[String]) {}
@@ -1093,7 +1096,7 @@ mod tests {
             run_process(&deps, &params, None, None).await,
             Outcome::Refused("cancelled before admission".to_owned())
         );
-        assert_eq!(recovery.cleanups.load(Ordering::SeqCst), 1);
+        assert!(recovery.removed.load(Ordering::SeqCst));
         assert!(!Path::new(&s.cwd).join("ran").exists());
     }
 
@@ -1126,11 +1129,11 @@ mod tests {
         }
         fn done(&self, _: &str, _: i32) {}
         fn cancel(&self, _: &str) {}
-        fn remove(&self, id: &str) {
-            self.removals.fetch_add(1, Ordering::SeqCst);
-            self.file.remove(id);
+        fn remove(&self, _: &str) {
+            panic!("a pending claim must use bounded removal");
         }
         fn remove_after_claim(&self, id: &str, grace: Duration) -> bool {
+            assert!(grace <= Duration::from_secs(1));
             self.removals.fetch_add(1, Ordering::SeqCst);
             self.file.remove_after_claim(id, grace)
         }

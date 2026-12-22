@@ -14,7 +14,7 @@ use super::files::{processes_dir, s_to_ms};
 use super::host::{alive, kill_group, known_session, processes_enabled, working_sessions};
 use super::load::Ranked;
 use super::measure::HostLoad;
-use super::pass::{PassDeps, RankRequest, apply_plan, plan_queue};
+use super::pass::{PassDeps, RankRequest, apply_plan, observe_queue, plan_queue};
 use super::pool::{Res, capacity_override, host_capacity_with};
 use crate::daemon::Loop;
 use crate::locks::lock;
@@ -142,23 +142,27 @@ struct PassWork {
 impl PassWork {
     fn run(&self, now_ms: f64, sessions: u32) {
         let enabled = processes_enabled(&self.env);
+        let observed = observe_queue(&self.dir);
         let plan = {
             let db = lock(&self.db);
-            plan_queue(&PassDeps {
-                dir: &self.dir,
-                now_ms,
-                capacity: self.capacity,
-                enabled,
-                sessions,
-                host: HostLoad::Declared,
-                known: &|workspace, session| known_session(&db, workspace, session),
-                alive: &alive,
-                kill: &kill_group,
-                ticket_open: &|workspace, ticket| ticket_open(&db, workspace, ticket),
-                ranked_for: &|request| (self.ranked_for)(&db, request),
-            })
+            plan_queue(
+                &PassDeps {
+                    dir: &self.dir,
+                    now_ms,
+                    capacity: self.capacity,
+                    enabled,
+                    sessions,
+                    host: HostLoad::Declared,
+                    known: &|workspace, session| known_session(&db, workspace, session),
+                    alive: &alive,
+                    kill: &kill_group,
+                    ticket_open: &|workspace, ticket| ticket_open(&db, workspace, ticket),
+                    ranked_for: &|request| (self.ranked_for)(&db, request),
+                },
+                &observed,
+            )
         };
-        // Applying defers contended admissions and needs no database reads.
+        // Applying revalidates the observation without database reads or waiting for the admission lock.
         apply_plan(&self.dir, &plan, &kill_group);
     }
 }
