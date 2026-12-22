@@ -443,7 +443,17 @@ pub async fn run_process(
         .timeout_s
         .unwrap_or(deps.clocks.queued_s)
         .min(deps.clocks.max_s);
-    let outcome = queued(deps, params, abort, on_update, queued_s, availability).await;
+    let outcome = match wait_admission(deps, params, abort, on_update, queued_s, availability).await
+    {
+        Admission::Cancelled => Outcome::Refused(CANCELLED_ADMISSION.to_owned()),
+        Admission::Unconfirmed => Outcome::Refused(UNCONFIRMED_ADMISSION.to_owned()),
+        Admission::ClaimRefused(why) => {
+            remove_after_claim(deps).await;
+            return Outcome::Refused(why.to_owned());
+        }
+        Admission::Unrecorded => run_now(deps, params, abort, on_update).await,
+        Admission::Admitted => run_admitted(deps, params, abort, on_update).await,
+    };
     deps.queue.remove(&deps.id);
     outcome
 }
@@ -1009,6 +1019,127 @@ mod tests {
             Outcome::Refused("cancelled before admission".to_owned())
         );
         assert!(!Path::new(&s.cwd).join("ran").exists());
+    }
+
+    /// The claim has been sent but has not reached the file admission decision yet.
+    #[derive(Debug)]
+    struct PendingClaimQueue {
+        file: FileQueue,
+        started: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        finished: std::sync::mpsc::Sender<super::Dispatch>,
+        removals: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::processes::queue::Queue for PendingClaimQueue {
+        fn availability(&self) -> super::Availability {
+            super::Availability::ClaimDispatch
+        }
+        fn request(&self, id: &str, request: &super::Request) -> bool {
+            self.file.request(id, request)
+        }
+        fn state(&self, _: &str, _: Duration) -> super::QueueState {
+            super::QueueState::default()
+        }
+        fn claim_dispatch_within(&self, id: &str, _: Duration) -> Option<super::Dispatch> {
+            self.started.send(()).ok()?;
+            self.release.lock().unwrap().recv().ok()?;
+            let dispatch = self.file.claim_dispatch(id)?;
+            self.finished.send(dispatch).ok()?;
+            Some(dispatch)
+        }
+        fn done(&self, _: &str, _: i32) {}
+        fn cancel(&self, _: &str) {}
+        fn remove(&self, id: &str) {
+            self.removals.fetch_add(1, Ordering::SeqCst);
+            self.file.remove(id);
+        }
+        fn output(&self, _: &str, _: &[String]) {}
+    }
+
+    fn cancel_during_pending_claim(expire: bool) {
+        use std::sync::mpsc::channel;
+
+        const WAIT: Duration = Duration::from_secs(2);
+        let s = setup();
+        let aborted = Abort::new();
+        let abort = aborted.clone();
+        let expired = Arc::new(AtomicBool::new(false));
+        let clock_expired = Arc::clone(&expired);
+        let (started_send, started) = channel();
+        let (release, release_recv) = channel();
+        let (finished_send, finished) = channel();
+        let queue = Arc::new(PendingClaimQueue {
+            file: FileQueue {
+                dir: s.dir.clone(),
+                now_ms: Box::new(system_now_ms),
+            },
+            started: started_send,
+            release: std::sync::Mutex::new(release_recv),
+            finished: finished_send,
+            removals: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let deps = RunnerDeps {
+            // A fractional timeout of 0.75s expires when elapsed time rounds up at 0.5s.
+            now: Arc::new(move || {
+                if clock_expired.load(Ordering::SeqCst) {
+                    500.0
+                } else {
+                    0.0
+                }
+            }),
+            queue: queue.clone(),
+            ..deps(&s, "e.pending")
+        };
+        let params = Params {
+            command: "touch ran".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: Some(0.75),
+            service: false,
+            port: None,
+            ticket: None,
+            on_move: None,
+        };
+        let (answer_send, answer) = channel();
+        let runner = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let outcome = runtime.block_on(run_process(&deps, &params, Some(&abort), None));
+            // A detached spawn_blocking task would still hold CLI runtime shutdown open.
+            drop(runtime);
+            answer_send.send(outcome).unwrap();
+        });
+        started.recv_timeout(WAIT).unwrap();
+        if expire {
+            expired.store(true, Ordering::SeqCst);
+        } else {
+            aborted.abort();
+        }
+        assert_eq!(
+            answer
+                .recv_timeout(WAIT)
+                .expect("runner waited for the pending claim"),
+            Outcome::Refused("cancelled before admission".to_owned())
+        );
+        assert!(leftover(&s).is_empty());
+        release.send(()).unwrap();
+        assert_eq!(finished.recv_timeout(WAIT).unwrap(), super::Dispatch::Gone);
+        assert!(leftover(&s).is_empty());
+        assert_eq!(queue.removals.load(Ordering::SeqCst), 1);
+        assert!(!Path::new(&s.cwd).join("ran").exists());
+        runner.join().unwrap();
+    }
+
+    #[test]
+    fn abort_during_pending_claim_cleans_up_without_waiting_for_it() {
+        cancel_during_pending_claim(false);
+    }
+
+    #[test]
+    fn queue_deadline_during_pending_claim_cleans_up_without_waiting_for_it() {
+        cancel_during_pending_claim(true);
     }
 
     /// Admits at once, but each `state` takes `slow` (a slow round trip to overlordd); records the calls it gets.

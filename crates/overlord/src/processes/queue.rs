@@ -168,7 +168,13 @@ pub struct RemoteQueue {
 const SLACK: Duration = Duration::from_secs(10);
 
 impl RemoteQueue {
-    fn run(&self, verb: &str, id: Option<&str>, more: &[String], wait: Duration) -> Option<Value> {
+    fn run(
+        &self,
+        verb: &str,
+        id: Option<&str>,
+        more: &[String],
+        timeout: Duration,
+    ) -> Option<Value> {
         let mut argv = vec![
             "guard".to_owned(),
             verb.to_owned(),
@@ -278,7 +284,7 @@ impl Queue for RemoteQueue {
             "queue-mark",
             Some(id),
             &["--output".to_owned(), lines],
-            Duration::ZERO,
+            SLACK,
         );
     }
 }
