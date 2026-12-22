@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import { Button } from "@/components/atoms/Button";
 import { postNotice } from "@/lib/notify";
 import { withReading } from "../../../.storybook/frame";
 import { withNotices } from "../../../.storybook/notify";
-import { WorkSlot } from "./WorkSlot";
+import { FloatingWork, WorkSlot } from "./WorkSlot";
 
 const meta = {
   component: WorkSlot,
@@ -42,6 +44,44 @@ export const Receipt: Story = {
 
 /** Nothing in flight: nothing drawn. */
 export const Empty: Story = { parameters: { notices: () => undefined } };
+
+function MovingWork() {
+  const [composer, setComposer] = useState(false);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        <Button
+          onClick={() =>
+            postNotice({
+              area: "Todos",
+              kind: "success",
+              title: "Marked done",
+              undo: { ms: 8_000, run: () => undefined },
+            })
+          }
+          size="dense"
+        >
+          Show Undo
+        </Button>
+        <Button onClick={() => setComposer(!composer)} size="dense" variant="outline">
+          {composer ? "Close composer" : "Open composer"}
+        </Button>
+      </div>
+      {composer ? (
+        <section aria-label="Composer">
+          <WorkSlot />
+        </section>
+      ) : null}
+      <FloatingWork />
+    </div>
+  );
+}
+
+/** Move a running countdown between the floating host and the composer. */
+export const MovingCountdown: Story = {
+  parameters: { notices: () => undefined },
+  render: () => <MovingWork />,
+};
 
 /** The dark theme. */
 export const OverTheComposerDark: Story = { globals: { theme: "dark" } };

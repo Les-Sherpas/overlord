@@ -1,6 +1,7 @@
 import { stoppedRemedy, stoppedWhy } from "@overlord/core/workspace/alerts";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
+import { Button } from "@/components/atoms/Button";
 import { withPanel } from "../../../.storybook/app";
 import { Alerts } from "./Alerts";
 

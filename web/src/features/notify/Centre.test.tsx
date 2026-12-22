@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { postFailure, postNotice } from "@/lib/notify";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Centre } from "./Centre";
@@ -93,6 +93,78 @@ describe("the notification centre", () => {
     expect(screen.getByText("All caught up")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByText("Opened PR #1204")).toBeTruthy();
+  });
+
+  it("marks a hovered unread row read but keeps Retry available", async () => {
+    const user = userEvent.setup();
+    const retry = vi.fn();
+    renderCentre();
+    act(() => {
+      postFailure("Upload failed", "", {
+        action: { label: "Retry upload", run: retry },
+        area: "Files",
+        cause: "system",
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: "Unread" }));
+    const retryButton = screen.getByRole("button", { name: "Retry upload" });
+    await user.hover(retryButton);
+    expect(screen.queryByText("Failed, unread:")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry upload" }));
+    expect(retry).toHaveBeenCalledOnce();
+    await user.hover(screen.getByRole("button", { name: "Mark all read" }));
+    // Focus still holds the row until the owner leaves it with the keyboard too.
+    expect(screen.getByRole("button", { name: "Retry upload" })).toBe(document.activeElement);
+    await user.tab();
+    expect(screen.queryByRole("button", { name: "Retry upload" })).toBeNull();
+  });
+
+  it("does not mistake a touch press for hover before Retry is activated", async () => {
+    const user = userEvent.setup();
+    const retry = vi.fn();
+    renderCentre();
+    act(() => {
+      postFailure("Upload failed", "", {
+        action: { label: "Retry upload", run: retry },
+        area: "Files",
+        cause: "system",
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: "Unread" }));
+    const target = screen.getByRole("button", { name: "Retry upload" });
+    await user.pointer({ keys: "[TouchA>]", target });
+    expect(screen.getByText("Failed, unread:")).toBeTruthy();
+    await user.pointer("[/TouchA]");
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a row in Needs you while tabbing between its Details and Retry", async () => {
+    const user = userEvent.setup();
+    const retry = vi.fn();
+    renderCentre();
+    act(() => {
+      postNotice({
+        action: { label: "Retry upload", run: retry },
+        area: "Files",
+        cause: "system",
+        details: "Synthetic request refused",
+        kind: "error",
+        title: "Upload failed",
+      });
+    });
+    await user.click(await screen.findByRole("button", { name: "Needs you" }));
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByText("Details"));
+    expect(screen.queryByText("Failed, unread:")).toBeNull();
+    // jsdom also tabs through the closed disclosure's Copy button.
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry upload" }));
+    await user.keyboard("{Enter}");
+    expect(retry).toHaveBeenCalledOnce();
+    await user.tab();
+    expect(screen.queryByText("Upload failed")).toBeNull();
   });
 
   it("lists the open asks from the snapshot as the home does, each only pointing at its Questions row", async () => {
